@@ -39,6 +39,7 @@ from pullbox.services.issue_metadata_editor import (
 )
 from pullbox.services.locg_addresses import linked_address, remember_addresses
 from pullbox.services.locg_cache import DETAIL_TTL
+from pullbox.services.locg_editions import Edition
 from pullbox.services.locg_releases import base_release, release_choices
 from pullbox.services.metadata_cover_listings import save_cover_listings
 from pullbox.services.metadata_editor_origins import choice_proof, locg_links, sign_comparison
@@ -128,6 +129,23 @@ class LocgEditor:
     stale: bool = False
     last: _Observation | None = None
     fresh: _Observation | None = None
+    edition: Edition | None = None
+    located: Publication | None = None
+
+    async def address(self) -> Publication | None:
+        if not self.edition or self.linked:
+            return self.linked
+        if not self.located:
+            self.located = await self.reader.recover_edition(self.parent.id, self.external_id)
+        return self.edition.address(self.located, self.number)
+
+    def same_address(self, current: "LocgEditor") -> bool:
+        if self.edition and self.located:
+            return current.edition == self.edition and current.linked in (
+                None,
+                self.edition.address(self.located, self.number),
+            )
+        return current.linked == self.linked
 
     @property
     def parent_id(self) -> str:
@@ -158,7 +176,7 @@ class LocgEditor:
 
     async def _release(self, state: SeriesRefreshState) -> tuple[datetime, dict[str, str]] | None:
         store = self.reader.store
-        if not store:
+        if not store or self.edition:
             return None
         found = None
         for checked, item in await store.release_items(self.external_id):
@@ -193,6 +211,7 @@ class LocgEditor:
         last = self.last
         if (
             not self.stale
+            and not self.edition
             and (cached := self.reader.cached_editor_issue(*args))
             and (not last or cached[0] > last[0])
         ):
@@ -206,7 +225,7 @@ class LocgEditor:
                 self.number,
                 self.external_id,
                 self.binding,
-                bound_only=last is not None,
+                bound_only=self.edition is not None or last is not None,
             )
             if saved and (not last or saved[0] > last[0]):
                 last = saved
@@ -237,7 +256,7 @@ class LocgEditor:
                     *args,
                     revalidate=self.stale or force or bool(last),
                     cursor=cursor,
-                    linked=self.linked,
+                    linked=await self.address(),
                 )
                 if isinstance(result, CatalogProgress):
                     units = "entry" if result.checked == 1 else "entries"
@@ -323,7 +342,9 @@ class LocgEditor:
     async def remember(self, session: AsyncSession) -> None:
         if not self.fresh:
             return
-        if self.checked_slug and not self.linked:
+        if self.edition and (row := self.located or self.edition.publication):
+            await self.edition.retain_address(session, row)
+        elif self.checked_slug and not self.linked:
             await remember_addresses(
                 session, [(self.local_id, int(self.external_id), self.checked_slug)]
             )
@@ -331,7 +352,9 @@ class LocgEditor:
         facts = _Facts(
             issue_id=self.external_id, parent_id=self.parent_id, number=self.number, detail=detail
         )
-        saved = await observations.store(
+        # The detail cache is bound to the publication confirmation event. Do
+        # not attach observations to an unrelated series through a parent FK.
+        saved = self.edition is not None or await observations.store(
             session,
             IssueProviderObservation,
             self.binding,
@@ -363,6 +386,26 @@ async def prepare(
     state: SeriesRefreshState,
     bindings: observations.Bindings,
 ) -> LocgEditor | None:
+    if reader and (edition := state.series.edition) and len(state.issues) == 1:
+        member = state.issues[0]
+        row = edition.publication
+        if member.local_id != edition.issue_id or len(locg_links(state)) != 2:
+            return None
+        try:
+            number = normalize_issue_number_text(member.values.issue_number_text or "")
+            address = edition.address(row, number) if row and row.slug else None
+        except ValueError:
+            return None
+        return LocgEditor(
+            reader,
+            edition.binding,
+            SeriesHit(id=int(edition.parent_id), title=row.title if row else "LOCG"),
+            edition.external_id,
+            number,
+            member.local_id,
+            linked=address,
+            edition=edition,
+        )
     binding = bindings.get(IdentityNamespace.LOCG)
     if not reader or not binding or len(locg_links(state)) != 2:
         return None

@@ -121,7 +121,7 @@ async def issue_details(
                 editor.number,
                 editor.external_id,
                 editor.binding,
-                linked=editor.linked,
+                linked=await editor.address(),
                 revalidate=not cache_first,
             )
     except LocgDeniedError as exc:

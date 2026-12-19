@@ -75,6 +75,9 @@ _EDITION_TYPES = {
     "Trade paperback": SeriesType.TPB,
     "Hardcover": SeriesType.HARDCOVER,
     "Omnibus": SeriesType.OMNIBUS,
+    "Compendium": SeriesType.COMPENDIUM,
+    "Deluxe": SeriesType.DELUXE,
+    "Graphic novel": SeriesType.GRAPHIC_NOVEL,
 }
 
 
@@ -191,10 +194,6 @@ async def _record_new_edition(
     session: AsyncSession, series: Series, issue: Issue, selection: CatalogSelection, user_id: int
 ) -> ExternalIdentityRef:
     """Record only a new standalone issue. Its LOCG parent is evidence, not its owner."""
-    if not await session.scalar(
-        select(User.id).where(User.id == user_id, User.is_active.is_(True))
-    ):
-        raise IdentityReviewRequiredError("An active operator is required")
     parent = ExternalIdentityRef(
         IdentityNamespace.LOCG, MetadataEntityKind.SERIES, str(selection.series.id)
     )
@@ -209,6 +208,24 @@ async def _record_new_edition(
     # new evidence to an existing library issue or replace an earlier decision.
     session.add(issue)
     await session.flush()
+    return await record_edition_identity(session, issue, selection, user_id)
+
+
+async def record_edition_identity(
+    session: AsyncSession, issue: Issue, selection: CatalogSelection, user_id: int
+) -> ExternalIdentityRef:
+    from pullbox.services.locg_editions import edition_locator
+
+    row = selection.publication
+    if not row or row.variant_of or len(selection.issues) != 1 or row.id != selection.issues[0].id:
+        raise CatalogPreviewError("Review the exact LOCG edition again.")
+    if not await session.scalar(
+        select(User.id).where(User.id == user_id, User.is_active.is_(True))
+    ):
+        raise IdentityReviewRequiredError("An active operator is required")
+    parent = ExternalIdentityRef(
+        IdentityNamespace.LOCG, MetadataEntityKind.SERIES, str(selection.series.id)
+    )
     request = locg_confirmation(
         user_id, selection.revision, issue.id, selection.issues[0].id, parent
     )
@@ -224,7 +241,13 @@ async def _record_new_edition(
     )
     session.add(
         IssueExternalIdentity(
-            **fields, evidence_locator=payload.request_json, verified_at=now, last_seen_at=now
+            **fields,
+            evidence_locator=edition_locator(payload.request_json, row, selection.series.publisher),
+            resource_url=f"https://leagueofcomicgeeks.com/comic/{row.id}/{row.slug}"
+            if row.slug
+            else None,
+            verified_at=now,
+            last_seen_at=now,
         )
     )
     session.add(

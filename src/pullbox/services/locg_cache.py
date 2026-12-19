@@ -21,6 +21,7 @@ from pullbox.providers.metadata.locg import (
     CATALOG_TTL,
     CatalogPage,
     CatalogPreviewError,
+    EditionDetail,
     IssueDetails,
     Publication,
     PublicationPage,
@@ -418,11 +419,19 @@ def _validated_detail(
     bound_only: bool = False,
 ) -> tuple[datetime, IssueDetails] | None:
     try:
+        raw = row.payload["row"]
+        hit: Publication
+        if "local_number" in raw:
+            hit = EditionDetail.model_validate(raw)
+            if hit.parent_id != parent or binding is None or not row.payload["binding"]:
+                return None
+        else:
+            hit = Publication.model_validate(raw)
         if (
             row.payload["parent"] == parent
             and (not bound_only or row.payload["binding"] is not None)
             and row.payload["binding"] in (None, hashlib.sha256(repr(binding).encode()).hexdigest())
-            and _matches(Publication.model_validate(row.payload["row"]), number, external_id)
+            and _matches(hit, number, external_id)
         ):
             return row.fetched_at, IssueDetails.model_validate(row.payload["detail"])
     except (ValueError, KeyError, TypeError, CatalogPreviewError):

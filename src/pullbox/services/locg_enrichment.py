@@ -30,6 +30,36 @@ async def read_cached(
 ) -> dict[int, Evidence]:
     """Key 0 is the series; issue keys are library IDs, not issue numbers."""
     series = state.series
+    if edition := series.edition:
+        member = next(
+            (
+                m
+                for m in state.issues
+                if m.local_id == edition.issue_id and _verified(m) == edition.external_id
+            ),
+            None,
+        )
+        if (
+            not member
+            or not member.values.issue_number_text
+            or not gaps.get(member.local_id, frozenset()) & locg_refresh.AUTOMATIC_DETAIL_FIELDS
+        ):
+            return {}
+        details = await locg_cache.peek_details(
+            db,
+            int(edition.parent_id),
+            {edition.external_id: (member.values.issue_number_text, edition.binding)},
+            datetime.now(UTC),
+            require_binding=frozenset({edition.external_id}),
+        )
+        if cached := details.get(edition.external_id):
+            checked, detail = cached
+            return {
+                member.local_id: {
+                    k: (checked, v) for k, v in locg_refresh.detail_values(detail).items()
+                }
+            }
+        return {}
     external_id = _verified(series)
     if not external_id or series.values.series_type != SeriesType.STANDARD:
         return {}

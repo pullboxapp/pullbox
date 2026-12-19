@@ -23,12 +23,13 @@ from pullbox.providers.metadata.locg import LocgDiscovery
 from pullbox.schemas.metadata_sources import (
     Comparison,
     ComparisonSource,
+    LocgComparisonSource,
     ProviderSeriesRead,
     SourceCapability,
     SourceOutcome,
     SourceStatus,
 )
-from pullbox.services import locg_series_editor
+from pullbox.services import locg_editions, locg_series_editor
 from pullbox.services.editor_observations import store_series
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_editor_origins import sign_comparison
@@ -134,6 +135,11 @@ async def compare_series_sources(
     if title is None:
         raise NotFoundError("Series", series_id)
     links = await _links(session, series_id)
+    edition = (
+        await locg_editions.linked_edition(session, series_id)
+        if locg and IdentityNamespace.LOCG not in links
+        else None
+    )
     runtime = await load_source_runtime(session, gcd_api_enabled=gcd_api_enabled)
     reader = MetadataSourceRegistry(
         runtime,
@@ -262,6 +268,23 @@ async def compare_series_sources(
             series_links=series_links,
         )
     comparison = Comparison(sources=rows, can_fetch=can_fetch)
+    if edition and (edition_hit := edition.profile):
+        if await locg_editions.linked_edition(session, series_id) != edition:
+            raise ValueError("The LOCG edition changed. Reopen the editor.")
+        publication = LocgComparisonSource(
+            label="LOCG",
+            status=SourceStatus.OK,
+            checked_at=edition.checked,
+            values=locg_series_editor.choices(edition_hit),
+        )
+        sign_comparison(
+            publication,
+            MetadataEntityKind.SERIES,
+            series_id,
+            edition.external_id,
+            series_links=(*series_links, edition.proof),
+        )
+        comparison.sources.append(publication)
     if experimental and locg_link:
         locg_row, facts = experimental
         if facts and locg_row.checked_at:

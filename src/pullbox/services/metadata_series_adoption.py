@@ -118,6 +118,8 @@ class SourceSeriesBundle:
     catalog_total: int
     catalog_started_at: datetime | None = None
     excluded_issues: tuple[ProviderIssueRead, ...] = ()
+    # Refresh-only projection of a verified standalone [nn] onto the library's #1.
+    uses_library_number: bool = False
 
 
 @dataclass(frozen=True)

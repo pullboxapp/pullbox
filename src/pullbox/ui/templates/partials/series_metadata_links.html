@@ -114,7 +114,8 @@
   </div>
   <p class="text-sm text-pb-error" role="alert" x-show="error && !open" x-text="error" x-cloak></p>
   {% call entity_link_dialog("series-link-title", "Link metadata provider", "Link this series") %}
-    <p class="text-sm text-pb-text-sec">Linking checks existing issues and adds verified missing issues without downloading comics. Metadata follows your provider priorities, field locks and file sync settings.</p>
+    <p class="text-sm text-pb-text-sec" x-show="!sources.some(item => item.source === source && item.edition_only) && !candidate?.candidate?.edition_parent_id">Linking checks existing issues and adds verified missing issues without downloading comics. Metadata follows your provider priorities, field locks and file sync settings.</p>
+    <p class="text-sm text-pb-text-sec" x-show="!candidate && sources.some(item => item.source === source && item.edition_only)">Choose the exact LOCG edition for this book. If you don't see it, search for the parent series title without the format or volume number.</p>
     {% include "partials/series_link_picker_fields.html" %}
   {% endcall %}
 </section>

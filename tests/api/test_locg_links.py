@@ -23,6 +23,7 @@ from pullbox.providers.metadata.locg import (
     LocgDiscovery,
     LocgPausedError,
     Publication,
+    PublicationPage,
     SeriesHit,
     SeriesPage,
 )
@@ -508,15 +509,241 @@ async def test_recheck_owner_and_parent_before_saving(target, authenticated_clie
         assert await session.scalar(select(IssueExternalIdentity)) is None
 
 
+@pytest.mark.parametrize(
+    "kind",
+    [
+        SeriesType.HARDCOVER,
+        SeriesType.TPB,
+        SeriesType.OMNIBUS,
+        SeriesType.COMPENDIUM,
+        SeriesType.DELUXE,
+        SeriesType.ANNUAL,
+        SeriesType.GRAPHIC_NOVEL,
+        SeriesType.VOLUME,
+        SeriesType.SPECIAL,
+        SeriesType.ONE_SHOT,
+    ],
+)
+async def test_standalone_links_one_publication_not_parent(
+    target, authenticated_client, sec_db, kind
+):
+    reader, series, issue = target
+    client = authenticated_client
+    async with sec_db.begin() as db:
+        await db.execute(update(Series).values(series_type=kind, issue_count=1))
+        await db.execute(update(Issue).values(issue_number_text="1"))
+    reader.publications.return_value = PublicationPage(
+        series_id=42,
+        total=3,
+        items=(
+            Publication(id=74, title="Book Omnibus HC", slug="book-omnibus-hc", year=2010),
+            Publication(id=75, title="Book Omnibus HC", variant_of=74),
+            Publication(id=76, title="Book Vol. 2 TPB", slug="book-vol-2-tpb", year=2011),
+        ),
+    )
+    assert await available(client, series)
+    assert (await client.get(issue)).json()["can_link_locg_edition"]
+    response = await post(client, series, action="search", query="Book")
+    assert response.status_code == 200, response.text
+    rows = response.json()["results"]
+    assert not response.json()["count_ticket"]
+    assert [r["external_id"] for r in rows if r.get("edition_parent_id")] == ["74", "76"]
+    assert (
+        await post(
+            client, series, action="preview", query="Book", external_id="75", edition_parent_id="42"
+        )
+    ).status_code == 409
+    if kind == SeriesType.OMNIBUS:
+        assert (
+            await post(client, series, action="preview", query="Book", external_id="42")
+        ).status_code == 409
+    choice = await reviewed(client, series, query="Book", external_id="74", edition_parent_id="42")
+    response = await post(client, series, action="confirm", **choice)
+    assert response.status_code == 200, response.text
+    assert not await available(client, series)
+    for url in (issue, series):
+        data = (await client.get(url)).json()
+        assert data["identities"][0]["external_id"] == "74"
+        assert data["identities"][0]["page_url"].endswith("/comic/74/book-omnibus-hc")
+        if url == issue:
+            assert data["can_refresh"]
+            assert not data.get("can_link_locg_edition")
+    async with sec_db() as db:
+        assert await db.scalar(select(SeriesExternalIdentity)) is None
+        assert (await db.scalar(select(IssueExternalIdentity))).external_id == "74"
+    reader.catalog.assert_not_awaited()
+    reader.issue_details.assert_not_awaited()
+
+
+async def test_edition_refresh_editor_enrichment_and_unlink(
+    target, authenticated_client, sec_db, sec_app
+):
+    from pullbox.providers.metadata.locg import IssueDetails
+    from pullbox.services import locg_enrichment, locg_refresh, series_provider_sync
+    from pullbox.services.metadata_series_refresh import refresh_series_catalog_from_sources
+    from pullbox.services.metadata_series_refresh_state import read_series_refresh_state
+    from tests.api.test_issue_unlink import unlink
+
+    reader, series, issue = target
+    sid, iid = int(series.split("/")[-2]), int(issue.split("/")[-2])
+    client = authenticated_client
+    async with sec_db.begin() as db:
+        await db.execute(update(Series).values(series_type=SeriesType.OMNIBUS, issue_count=1))
+        await db.execute(update(Issue).values(issue_number_text="1"))
+    reader.publications.return_value = PublicationPage(
+        series_id=42,
+        total=1,
+        items=(Publication(id=74, title="Book Omnibus HC", slug="book-omnibus-hc", year=2010),),
+    )
+    reader.issue_details.return_value = IssueDetails(
+        description="The selected book.", page_count=320
+    )
+    discovery = LocgDiscovery(reader, store=LocgStore(sec_db))
+    sec_app.state.locg_discovery = discovery
+    await post(client, series, action="search", query="Book")
+    args = dict(query="Book", external_id="74", edition_parent_id="42")
+    choice = await reviewed(client, series, **args)
+    assert (await post(client, series, action="confirm", **choice)).status_code == 200
+    async with sec_db() as db:
+        state = await read_series_refresh_state(db, sid)
+        editor = await locg_refresh.prepare_issue(db, discovery, state)
+        assert editor and editor.external_id == "74" and editor.parent_id == "42"
+        await db.rollback()
+        row = await editor.compare(state, remote=True)
+        assert row.values["page_count"] == "320"
+        assert reader.issue_details.await_args.args[1].title == "Book Omnibus HC"
+        assert reader.issue_details.await_args.args[1].slug == "book-omnibus-hc"
+        await editor.remember(db)
+        await db.commit()
+        assert (await locg_enrichment.read_cached(db, state, {iid: frozenset(["description"])}))[
+            iid
+        ]["description"][1] == "The selected book."
+        assert "locg" in await series_provider_sync._parents(db, sid)
+        await db.rollback()
+        await refresh_series_catalog_from_sources(db, sid, locg=discovery)
+        await db.commit()
+        assert len((await read_series_refresh_state(db, sid)).issues) == 1
+    reader.catalog.assert_not_awaited()
+    reader.issue_details.assert_awaited_once()
+    preview = await unlink(client, iid, namespace="locg", external_id="74")
+    assert preview.status_code == 200, preview.text
+    confirmed = await unlink(
+        client, iid, preview.json()["review_key"], namespace="locg", external_id="74"
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    assert await available(client, series)
+    assert (await post(client, series, action="confirm", **choice)).status_code == 409
+    again = await reviewed(client, series, **args)
+    assert (await post(client, series, action="confirm", **again)).status_code == 200
+
+
+@pytest.mark.parametrize("multiple", [False, True])
+async def test_edition_without_format_needs_a_complete_singleton_catalog(
+    target, authenticated_client, sec_db, multiple
+):
+    reader, series, _ = target
+    client = authenticated_client
+    async with sec_db.begin() as db:
+        await db.execute(update(Series).values(series_type=SeriesType.HARDCOVER, issue_count=1))
+        await db.execute(update(Issue).values(issue_number_text="1"))
+    reader.publications.return_value = PublicationPage(series_id=42, total=0, items=())
+    reader.catalog.side_effect = [
+        CatalogPage(
+            series_id=42,
+            offset=0,
+            total=2,
+            items=(
+                Publication(id=74, title="Book", slug="book"),
+                Publication(id=75, title="Book #2", variant_of=None if multiple else 74),
+            ),
+        )
+    ]
+    rows = (await post(client, series, action="search", query="Book")).json()["results"]
+    assert rows[0]["check_single"]
+    reader.catalog.assert_not_awaited()
+    result = await post(
+        client, series, action="search", query="Book", selected="42", check_single=True
+    )
+    if multiple:
+        assert result.status_code == 409
+        return
+    assert result.status_code == 200, result.text
+    assert [x["external_id"] for x in result.json()["results"]] == ["74"]
+    choice = await reviewed(client, series, query="Book", external_id="74", edition_parent_id="42")
+    assert (await post(client, series, action="confirm", **choice)).status_code == 200
+    assert not await available(client, series)
+    reader.catalog.assert_awaited_once()
+
+
+async def test_old_edition_after_expired_search_recovers_only_exact_publication(
+    target, authenticated_client, sec_db, sec_app
+):
+    from sqlalchemy import delete
+
+    from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
+    from pullbox.providers.metadata.locg import IssueDetails
+    from pullbox.services import locg_refresh
+    from pullbox.services.metadata_series_refresh_state import read_series_refresh_state
+
+    reader, series, _ = target
+    sid = int(series.split("/")[-2])
+    client = authenticated_client
+    async with sec_db.begin() as db:
+        await db.execute(
+            update(Series).values(
+                series_type=SeriesType.OMNIBUS, issue_count=1, metadata_source="locg"
+            )
+        )
+        await db.execute(update(Issue).values(issue_number_text="1"))
+    reader.publications.return_value = PublicationPage(
+        series_id=42,
+        total=2,
+        items=(
+            Publication(id=75, title="Sibling Omnibus HC", slug="sibling-hc"),
+            Publication(id=74, title="Book Omnibus HC", slug="book-omnibus-hc"),
+        ),
+    )
+    reader.issue_details.return_value = IssueDetails(page_count=300)
+    await post(client, series, action="search", query="Book")
+    choice = await reviewed(client, series, query="Book", external_id="74", edition_parent_id="42")
+    assert (await post(client, series, action="confirm", **choice)).status_code == 200
+    async with sec_db.begin() as db:
+        event = await db.scalar(select(IssueIdentityEvent))
+        await db.execute(
+            update(IssueExternalIdentity).values(
+                evidence_locator=event.request_json, resource_url=None
+            )
+        )
+    reader.reset_mock()
+    discovery = LocgDiscovery(reader, store=LocgStore(sec_db))
+    async with sec_db() as db:
+        state = await read_series_refresh_state(db, sid)
+        editor = await locg_refresh.prepare_issue(db, discovery, state)
+        assert editor
+        await db.rollback()
+        await editor.compare(state, remote=False)
+        reader.publications.assert_not_awaited()
+        detail, notice = await locg_refresh.issue_details(editor)
+        assert detail and not notice
+        reader.publications.assert_awaited_once_with("", 42)
+        assert reader.issue_details.await_args.args[1].id == 74
+        await editor.remember(db)
+        await db.execute(delete(Entry).where(Entry.cache_kind == "locg-search-v1"))
+        await db.commit()
+    links = (await client.get(series)).json()
+    assert links["identities"][0]["page_url"].endswith("/comic/74/book-omnibus-hc")
+    reader.catalog.assert_not_awaited()
+
+
 async def test_standalone_cannot_claim_parent_series(target, authenticated_client, sec_db):
     reader, series, _issue = target
     async with sec_db.begin() as session:
         (
             await session.scalar(select(Series).where(Series.title == "Existing"))
         ).series_type = SeriesType.OMNIBUS
-    assert not await available(authenticated_client, series)
+    assert await available(authenticated_client, series)
     assert (
-        await post(authenticated_client, series, action="search", query="Book")
+        await post(authenticated_client, series, action="preview", query="Book", external_id="42")
     ).status_code == 409
     reader.series.assert_not_awaited()
 

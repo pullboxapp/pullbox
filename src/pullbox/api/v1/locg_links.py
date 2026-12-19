@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Path, Request
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.exc import IntegrityError
 
 from pullbox.api.deps import DbSession, InteractiveOperatorUser
 from pullbox.core.exceptions import ValidationError
@@ -15,12 +16,14 @@ from pullbox.providers.metadata.locg import (
     LocgPausedError,
     SeriesHit,
 )
+from pullbox.services import locg_editions
 from pullbox.services import series_provider_sync as sync
 from pullbox.services.locg_issue_linking import check_series_issues
 from pullbox.services.locg_links import (
     LinkChoice,
     available_series,
     cached_release_result,
+    edition_result,
     issue_designation,
     issue_result,
     linked_parent,
@@ -39,6 +42,8 @@ class Search(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
     query: Title
     offset: int = Field(default=0, ge=0, le=10000)
+    selected: ProviderId | None = None
+    check_single: bool = False
 
 
 class LinkedSeries(BaseModel):
@@ -60,6 +65,7 @@ class Selection(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
     external_id: ProviderId
     query: Title | None = None
+    edition_parent_id: ProviderId | None = None
     parent_id: ProviderId | None = None
     release_revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
@@ -68,10 +74,17 @@ class Selection(BaseModel):
             (kind == "issues") != bool(self.parent_id)
             or (kind == "series") != bool(self.query)
             or (kind == "series" and self.release_revision)
+            or (kind != "series" and self.edition_parent_id)
         ):
             raise HTTPException(422, "Select a result for this library record.")
         return LinkChoice(
-            local_id, user_id, self.external_id, self.query, self.parent_id, self.release_revision
+            local_id,
+            user_id,
+            self.external_id,
+            self.query,
+            self.parent_id,
+            self.release_revision,
+            self.edition_parent_id,
         )
 
 
@@ -135,18 +148,59 @@ async def search(
 ) -> dict[str, object]:
     reader = discovery(request)
     try:
-        await available_series(session, local_id)
+        links = await available_series(session, local_id)
+        target = await locg_editions.target(session, local_id)
     except CatalogPreviewError as exc:
         raise HTTPException(409, str(exc)) from exc
     await session.rollback()
-    found = await reader.search(body.query, cached_only=bool(body.offset), series_only=True)
+    editions = target.issue is not None
+    selected = int(body.selected) if body.selected and editions else None
+    found = await reader.search(
+        body.query,
+        cached_only=bool(body.offset or body.check_single),
+        series_only=not editions,
+        selected=selected,
+        year=links.current.year_start,
+    )
     if not found.groups and found.notice:
+        raise HTTPException(409, found.notice)
+    rows = []
+    for group in found.groups:
+        if selected and group.series.id != selected:
+            continue
+        if body.check_single:
+            if not selected or not group.publications or group.publications.more or group.editions:
+                raise HTTPException(409, "Review the current LOCG edition results first.")
+            try:
+                page = await reader.catalog(body.query, selected, 1)
+                if not page.ready_for_review or len(page.items) != 1:
+                    raise CatalogPreviewError(
+                        "LOCG did not verify a single primary publication. No match was made."
+                    )
+                reader.reviewed_edition(body.query, selected, page.items[0].id)
+            except LocgPausedError as exc:
+                raise HTTPException(429, str(exc)) from exc
+            except CatalogPreviewError as exc:
+                raise HTTPException(409, str(exc)) from exc
+            rows.append(edition_result(group.series, page.items[0]))
+            continue
+        if target.kind not in locg_editions.EDITION_ONLY:
+            rows.append(series_result(group.series))
+        if editions:
+            if group.publications is None and not group.failed:
+                rows.append({**series_result(group.series), "browse_editions": True})
+            elif group.publications and not group.publications.more and not group.editions:
+                rows.append(
+                    {**series_result(group.series), "browse_editions": True, "check_single": True}
+                )
+            rows.extend(edition_result(group.series, row) for row, _ in group.editions)
+    if not rows and found.notice:
         raise HTTPException(409, found.notice)
     end = body.offset + 10
     return dict(
-        count_ticket=found.count_ticket,
-        results=[series_result(group.series) for group in found.groups[body.offset : end]],
-        outcome=dict(source="locg", next_offset=end if end < len(found.groups) else None),
+        count_ticket="" if editions else found.count_ticket,
+        results=rows[body.offset : end],
+        outcome=dict(source="locg", next_offset=end if end < len(rows) else None),
     )
 
 
@@ -238,9 +292,17 @@ async def confirm(
             session, reader, body.fingerprint
         )
         await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            409, "This identity changed or was already linked. Review it again."
+        ) from exc
     except (CatalogPreviewError, ValidationError) as exc:
         raise HTTPException(409, str(exc)) from exc
     result: dict[str, object] = {"source": "locg", "external_id": body.external_id}
+    if body.edition_parent_id:
+        result["edition"] = True
+        await _sync_link(request, session, local_id, username, result)
     if parent:
         result.update(
             await check_series_issues(

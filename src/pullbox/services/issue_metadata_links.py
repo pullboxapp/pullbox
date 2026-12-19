@@ -220,6 +220,8 @@ async def read_issue_links(
         parent_identities=state.series.identities,
     )
     verified = {ref.namespace for ref in issue.identities} & parents.keys()
+    if state.series.edition and state.series.edition.issue_id == issue_id:
+        verified.add(IdentityNamespace.LOCG)
     # Cached page addresses are for display, not part of link approval fingerprints.
     pages = (
         {(p.namespace, p.external_id): p.url for p in issue.provider_links}
@@ -227,6 +229,9 @@ async def read_issue_links(
         else {}
     )
     return IssueLinksRead(
+        can_link_locg_edition=locg_enabled
+        and not syncing
+        and state.series.edition_target == issue_id,
         current=_context_from_state(state, MetadataSource.METRON_API).current,
         identities=[
             SeriesLinkIdentity(

@@ -39,6 +39,7 @@ from pullbox.schemas.series_metadata_links import (
     SeriesLinkSource,
     SeriesLinksRead,
 )
+from pullbox.services import locg_editions
 from pullbox.services.metadata_discovery import MetadataSourceRegistry, describe_source_policies
 from pullbox.services.metadata_identity_review import (
     apply_identity_review,
@@ -104,21 +105,6 @@ async def _current(session: AsyncSession, series_id: int) -> SeriesLinkCurrent:
     )
 
 
-async def _supports_locg_series(session: AsyncSession, series_id: int) -> bool:
-    # Standalone editions own publication IDs, never the regular series' identity.
-    from pullbox.models.series import SeriesType
-
-    kind = await session.scalar(select(Series.series_type).where(Series.id == series_id))
-    return kind not in {
-        SeriesType.ANNUAL,
-        SeriesType.TPB,
-        SeriesType.HARDCOVER,
-        SeriesType.OMNIBUS,
-        SeriesType.COMPENDIUM,
-        SeriesType.DELUXE,
-    }
-
-
 async def read_series_links(
     session: AsyncSession,
     series_id: int,
@@ -153,6 +139,19 @@ async def read_series_links(
         )
     ]
     owned = {item.namespace for item in identities}
+    target = None
+    if IdentityNamespace.LOCG not in owned:
+        target = await locg_editions.target(session, series_id)
+        if edition := target.edition:
+            identities.append(
+                SeriesLinkIdentity(
+                    namespace=IdentityNamespace.LOCG,
+                    external_id=edition.external_id,
+                    edition_issue_id=edition.issue_id,
+                    state=locg_editions.VERIFIED,
+                    page_url=edition.url if include_page_urls else None,
+                )
+            )
     sources = describe_source_policies(policies, gcd_api_enabled=gcd_api_enabled)
     return SeriesLinksRead(
         current=current,
@@ -166,10 +165,14 @@ async def read_series_links(
             and SourceCapability.SERIES_SEARCH in item.capabilities
         ]
         + (
-            [SeriesLinkSource(source="locg", label="LOCG (experimental)")]
-            if locg_enabled
-            and IdentityNamespace.LOCG not in owned
-            and await _supports_locg_series(session, series_id)
+            [
+                SeriesLinkSource(
+                    source="locg",
+                    label="LOCG (experimental)",
+                    edition_only=target.kind in locg_editions.EDITION_ONLY,
+                )
+            ]
+            if locg_enabled and target and target.can_link
             else []
         ),
     )

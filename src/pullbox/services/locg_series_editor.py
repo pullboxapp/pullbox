@@ -50,7 +50,7 @@ async def remember_selection(session: AsyncSession, series_id: int, hit: SeriesH
     )
 
 
-def _choices(hit: SeriesHit) -> dict[str, str]:
+def choices(hit: SeriesHit) -> dict[str, str]:
     values = {}
     for field, value in (
         ("title", hit.title),
@@ -89,7 +89,7 @@ async def compare(
             and str(old.hit.id) == external_id
         ):
             title = old.hit.title
-            row.values = _choices(old.hit)
+            row.values = choices(old.hit)
             row.status = SourceStatus.OK
             row.checked_at = saved[2]
     if not remote and saved:
@@ -125,7 +125,7 @@ async def compare(
             )
         else:
             row.checked_at, hit = match
-            row.values, row.status = _choices(hit), SourceStatus.OK
+            row.values, row.status = choices(hit), SourceStatus.OK
             fresh = SeriesFacts(series_id=series_id, revision=revision, hit=hit) if remote else None
             return row, fresh
     if row.checked_at:

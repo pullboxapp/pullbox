@@ -18,6 +18,7 @@ class SeriesLinkCurrent(BaseModel):
 
 
 class SeriesLinkIdentity(BaseModel):
+    edition_issue_id: int | None = Field(default=None, exclude_if=lambda value: value is None)
     namespace: IdentityNamespace
     external_id: str
     state: IdentityVerificationState
@@ -25,6 +26,7 @@ class SeriesLinkIdentity(BaseModel):
 
 
 class SeriesLinkSource(BaseModel):
+    edition_only: bool = Field(default=False, exclude_if=lambda value: not value)
     source: MetadataSource | Literal["locg"]
     label: str
 

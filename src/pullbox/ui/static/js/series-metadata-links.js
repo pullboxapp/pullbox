@@ -266,7 +266,7 @@ function metadataEntityLinks(kind, localId) {
   var endpoint = "/api/v1/" + kind + "/" + localId + "/metadata-links";
   return {
     ...locgCatalogControls(),
-    unlinkEntity: issueMode ? "issue" : "series",
+    unlinkEntity: issueMode ? "issue" : "series", unlinkEndpoint: endpoint,
     unlinkBusy() {
       return this.loading || this.busy || this.linking || this.refreshingIssue || this.unlinkSaving ||
         (!issueMode && (this.refreshing || this.syncActive() || !!this.catalogStep || this.continuingLinks));
@@ -281,11 +281,14 @@ function metadataEntityLinks(kind, localId) {
       const version = ++this.unlinkVersion;
       this.trigger = button;
       this.unlinkTarget = { namespace: identity.namespace, external_id: identity.external_id };
+      this.unlinkEntity = issueMode || identity.edition_issue_id ? "issue" : "series";
+      this.unlinkEndpoint = identity.edition_issue_id
+        ? "/api/v1/issues/" + identity.edition_issue_id + "/metadata-links" : endpoint;
       this.unlinkReview = null;
       this.unlinkError = "";
       this.$nextTick(() => this.$refs.unlinkDialog.focus({ preventScroll: true }));
       try {
-        const result = await this.request(endpoint + "/unlink/preview", this.unlinkTarget);
+        const result = await this.request(this.unlinkEndpoint + "/unlink/preview", this.unlinkTarget);
         if (version === this.unlinkVersion && !this.disposed) this.unlinkReview = result;
       } catch (error) {
         if (version === this.unlinkVersion && !this.disposed) this.unlinkError = error.message;
@@ -302,7 +305,7 @@ function metadataEntityLinks(kind, localId) {
       if (!this.unlinkReview || this.unlinkSaving || this.unlinkError) return;
       this.unlinkSaving = true;
       try {
-        await this.request(endpoint + "/unlink/confirm",
+        await this.request(this.unlinkEndpoint + "/unlink/confirm",
           { ...this.unlinkTarget, review_key: this.unlinkReview.review_key });
         if (!this.disposed) window.location.reload();
       } catch (error) {
@@ -315,6 +318,7 @@ function metadataEntityLinks(kind, localId) {
     busy: false, error: "", message: "", trigger: null, retryTarget: null,
     current: {}, identities: [], sources: [], source: "", query: "",
     locgHints: {}, locgPending: false, locgVersion: 0,
+    editionParent: null, checkSingle: false, canLinkLocgEdition: false,
     locgReview: [], locgReviewOpen: false, locgReviewStart: 0,
     locgPage: 0, results: [], candidate: null, searched: false, offset: 0, nextOffset: null, resultSource: "",
     generation: 0, disposed: false, linking: false, refreshingIssue: false, syncReview: false,
@@ -361,6 +365,7 @@ function metadataEntityLinks(kind, localId) {
         this.sources = data.sources;
         if (this.readSync) void this.readSync();
         this.canRefresh = !!data.can_refresh;
+        this.canLinkLocgEdition = !!data.can_link_locg_edition;
         this.syncing = !!data.syncing;
         this.source = this.sources.length ? this.sources[0].source : "";
         this.query = this.current.title;
@@ -410,6 +415,9 @@ function metadataEntityLinks(kind, localId) {
     },
     describe: function (series) {
       if (series.source === "locg") {
+        if (series.check_single) return "No labeled editions. Check whether LOCG lists just one primary publication.";
+        if (series.browse_editions) return [series.publisher, series.year_start, "Choose a publication from this series"].filter(Boolean).join(" · ");
+        if (series.edition_parent_id) return [series.publisher, series.year_start, series.format_label, "1 issue"].filter(Boolean).join(" · ");
         const hints = this.locgHints[series.external_id] || {};
         if (issueMode) {
           if (series.release_revision) {
@@ -474,7 +482,9 @@ function metadataEntityLinks(kind, localId) {
       this.error = "";
     },
     readSeriesPage: async function (source, query, offset) {
-      if (source === "locg") return this.request(endpoint + "/locg/search", { query, offset: offset || 0 });
+      if (source === "locg") return this.request(endpoint + "/locg/search", {
+        query, offset: offset || 0, ...(this.editionParent ? { selected: this.editionParent, check_single: this.checkSingle } : {}),
+      });
       var data = await this.request("/api/v1/metadata/search", {
         query, sources: [source], limit_per_source: 10,
         offsets: { [source]: offset || 0 }, search_mode: "full",
@@ -492,7 +502,11 @@ function metadataEntityLinks(kind, localId) {
     search: async function (offset) {
       if (issueMode) return this.browseIssues(offset || 0);
       if (this.busy || !this.source || !this.query.trim()) return;
-      if (offset === undefined) this.resetSearch();
+      if (offset === undefined) {
+        this.editionParent = null;
+        this.checkSingle = false;
+        this.resetSearch();
+      }
       var generation = ++this.generation;
       if (!this.results.length) this.searched = false;
       this.busy = true;
@@ -592,12 +606,18 @@ function metadataEntityLinks(kind, localId) {
     },
     preview: async function (result) {
       if (this.busy) return;
+      if (result.browse_editions) {
+        this.editionParent = result.external_id;
+        this.checkSingle = !!result.check_single;
+        return this.search(0);
+      }
       var generation = ++this.generation;
       this.busy = true;
       this.error = "";
       try {
         const choice = result.source === "locg" ? {
           external_id: result.external_id,
+          ...(result.edition_parent_id ? { edition_parent_id: result.edition_parent_id } : {}),
           ...(result.release_revision ? { release_revision: result.release_revision } : {}),
           ...(issueMode ? { parent_id: this.locgParent() } : { query: this.query.trim() }),
         } : null;
@@ -622,6 +642,7 @@ function metadataEntityLinks(kind, localId) {
     linkOutcome: function (result) {
       const locg = result.source === "locg";
       if (locg && issueMode) return "LOCG issue linked. No metadata or files changed.";
+      if (locg && result.edition) return "LOCG edition linked to this book and its only issue.";
       if (result.catalog_progress) return "LOCG series linked. Checking existing issues.";
       const message = [locg ? "LOCG series linked." : "Provider linked."];
       const issues = result.issue_links;

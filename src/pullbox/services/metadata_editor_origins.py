@@ -104,6 +104,11 @@ def featured_choices(
 
 def locg_links(state: SeriesRefreshState) -> SeriesLinks:
     """Bind an issue choice to both verified link revisions, even after a same-ID relink."""
+    if (edition := state.series.edition) and edition.issue_id == state.issues[0].local_id:
+        return (
+            (IdentityNamespace.LOCG, f"edition-parent:{edition.parent_id}", edition.event_id),
+            (IdentityNamespace.LOCG, f"issue:{edition.external_id}", edition.revision),
+        )
     return tuple(
         (ref.namespace, f"{role}:{ref.external_id}", revision)
         for role, entity in (("series", state.series), ("issue", state.issues[0]))
@@ -171,8 +176,26 @@ def verified_selection(
         external_id = next(
             (ref.external_id for ref in identities if ref.namespace == namespace), ""
         )
+        if source == "locg" and kind == MetadataEntityKind.SERIES and not external_id:
+            external_id = next(
+                (
+                    key.removeprefix("edition:")
+                    for ns, key, _ in series_links
+                    if ns == namespace and key.startswith("edition:")
+                ),
+                "",
+            )
         if kind == MetadataEntityKind.ISSUE:
             parent_id = next((ref.external_id for ref in parents if ref.namespace == namespace), "")
+            if source == "locg" and not parent_id:
+                parent_id = next(
+                    (
+                        key.removeprefix("edition-parent:")
+                        for ns, key, _ in series_links
+                        if ns == namespace and key.startswith("edition-parent:")
+                    ),
+                    "",
+                )
         if not external_id or (kind == MetadataEntityKind.ISSUE and not parent_id):
             raise ValueError(
                 "The provider link changed. Reopen the editor and choose a source again."

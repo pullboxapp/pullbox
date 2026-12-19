@@ -45,6 +45,9 @@ to GCD or identifying the owned printing. If the series start years differ,
 the saved Store date must exactly match a confirmed GCD Local on-sale date
 in GCD's publication year. A cover year or a variant date alone cannot qualify.
 The same proof applies to GCD API choices, issue refresh and editor comparisons.
+Series refresh also requires an existing verified link to that exact issue.
+It uses #1 for comparison only, without changing the cached GCD designation,
+attributing the number to GCD or creating an issue from an unnumbered row.
 Changing the Store date invalidates an outstanding unnumbered preview.
 
 With the flag enabled, Metadata settings offers a masked GCD API token field,

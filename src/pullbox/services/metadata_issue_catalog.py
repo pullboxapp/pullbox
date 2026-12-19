@@ -53,6 +53,7 @@ async def apply_issue_batch(
     *,
     complete: bool = False,
     reconcile_crosswalks: bool = False,
+    preserve_issue_number: bool = False,
     replace_managed: bool = False,
     release_facts: tuple[IssueReleaseFacts, ...] = (),
     deferred_matches: list[ProviderIssueRead] | None = None,
@@ -189,7 +190,7 @@ async def apply_issue_batch(
             previous=existing.baseline if existing else None,
             parent_identities=state.series.identities,
             replace_managed=replace_managed,
-            fields=ISSUE_FIELDS,
+            fields=ISSUE_FIELDS - {"issue_number_text"} if preserve_issue_number else ISSUE_FIELDS,
         )
         if existing is not None:
             snapshot = enrich_issue_snapshot(

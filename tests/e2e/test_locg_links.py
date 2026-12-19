@@ -13,11 +13,95 @@ from pullbox.providers.metadata.locg import (
     CatalogPage,
     LocgDiscovery,
     Publication,
+    PublicationPage,
     SeriesHit,
     SeriesPage,
 )
 
 pytestmark = pytest.mark.e2e
+
+
+def test_link_standalone_book_and_preview_publication_unlink(
+    authed_page, seeded_server, monkeypatch
+):
+    from pullbox.database import get_session_factory
+    from pullbox.models import Issue, Series
+    from pullbox.models.series import SeriesType
+    from pullbox.ui import series_routes
+
+    async def create_book():
+        async with get_session_factory().begin() as db:
+            book = Series(
+                title="Marvel Weddings",
+                sort_title="Marvel Weddings",
+                series_type=SeriesType.TPB,
+                year_start=2005,
+                issue_count=1,
+            )
+            db.add(book)
+            await db.flush()
+            issue = Issue(series_id=book.id, issue_number=1, issue_number_text="1")
+            db.add(issue)
+            await db.flush()
+            return book.id, issue.id
+
+    sid, iid = seeded_server.run_on_server(create_book())
+    reader = AsyncMock()
+    reader.series.return_value = SeriesPage(
+        total=2,
+        items=(
+            SeriesHit(id=42, title="Marvel Weddings", year=1988),
+            SeriesHit(id=43, title="Marvel Weddings Special", year=1989),
+        ),
+    )
+    reader.publications.return_value = PublicationPage(
+        series_id=42,
+        total=1,
+        items=(
+            Publication(id=74, title="Marvel Weddings TPB", year=2005, slug="marvel-weddings-tpb"),
+        ),
+    )
+    discovery = LocgDiscovery(reader)
+    monkeypatch.setattr(locg_links, "get_discovery", lambda request: discovery)
+    monkeypatch.setattr(series_routes, "locg_reader", lambda request, source: discovery)
+    page = authed_page
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.goto(f"{seeded_server}/issues/{iid}")
+    page.get_by_test_id("issue-metadata-links").get_by_role(
+        "button", name="Link provider", exact=True
+    ).click()
+    page.get_by_role("link", name="Link LOCG edition").click(timeout=5000)
+    expect(page).to_have_url(f"{seeded_server}/series/{sid}")
+    card = page.get_by_test_id("series-metadata-links")
+    dialog = page.get_by_role("dialog", name="Link metadata provider", exact=True)
+    trigger = dialog.locator("#series-link-source-trigger")
+    expect(trigger).to_contain_text("LOCG")
+    dialog.get_by_role("button", name="Search provider").click()
+    dialog.get_by_role("button", name="Show editions for Marvel Weddings", exact=True).click(
+        timeout=5000
+    )
+    dialog.get_by_role("button", name="Review Marvel Weddings TPB").click(timeout=5000)
+    expect(dialog).to_contain_text("Confirm this is the same edition")
+    dialog.get_by_role("button", name="Link this series").click()
+    expect(dialog).not_to_be_visible()
+    page.reload()
+    expect(card.get_by_role("link", name="LOCG 74", exact=True)).to_have_attribute(
+        "href", "https://leagueofcomicgeeks.com/comic/74/marvel-weddings-tpb"
+    )
+    card.get_by_role("button", name="Unlink LOCG 74").click()
+    unlink = page.get_by_role("dialog", name="Unlink series provider")
+    expect(unlink).to_contain_text("No comic file.")
+    expect(unlink).not_to_contain_text("Series files")
+    unlink.get_by_role("button", name="Cancel").click()
+    page.goto(f"{seeded_server}/issues/{iid}")
+    issue_card = page.get_by_test_id("issue-metadata-links")
+    expect(issue_card.get_by_role("link", name="LOCG 74", exact=True)).to_have_attribute(
+        "href", "https://leagueofcomicgeeks.com/comic/74/marvel-weddings-tpb"
+    )
+    reader.publications.assert_awaited_once_with("", 42)
+    reader.catalog.assert_not_awaited()
+    assert not errors
 
 
 def test_series_link_reports_matches_and_opens_unlinked_issue_without_details(

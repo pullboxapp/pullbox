@@ -459,6 +459,7 @@ async def prepare_series_editor(
             protected_value = edit.action != "reset" and edit.protect_from_refresh is not False
             copied_from = None
             if edit.selection:
+                edition = state.series.edition
                 copied_from = verified_selection(
                     edit.selection,
                     snapshot.entity_kind,
@@ -466,7 +467,9 @@ async def prepare_series_editor(
                     field,
                     _display(values[field]),
                     state.series.identities,
-                    series_links=series_links,
+                    series_links=(*series_links, edition.proof)
+                    if edition and edit.selection.source == "locg"
+                    else series_links,
                 )
             elif edit.action in {"library", "reset"}:
                 copied_from = retained_source(previous)

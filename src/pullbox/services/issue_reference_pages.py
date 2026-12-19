@@ -86,6 +86,12 @@ async def issue_pages(
     for claim in verified:
         ns, key = claim.identity_namespace, claim.external_id
         address = claim.resource_url
+        if (
+            ns is IdentityNamespace.LOCG
+            and parent.edition
+            and parent.edition.issue_id == claim.issue_id
+        ):
+            address = parent.edition.url
         if ns is IdentityNamespace.METRON and not address:
             address = cached.get(key)
         if url := ProviderIssueLink.page(ns, key, address):

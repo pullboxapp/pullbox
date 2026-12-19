@@ -26,6 +26,7 @@ class IssueLinkSource(SeriesLinkSource):
 
 
 class IssueLinksRead(BaseModel):
+    can_link_locg_edition: bool = Field(default=False, exclude_if=lambda v: not v)
     current: IssueLinkCurrent
     identities: list[SeriesLinkIdentity]
     sources: list[IssueLinkSource]

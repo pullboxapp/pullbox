@@ -166,7 +166,9 @@ async def guard_issue_unlink(
 
 
 async def _parents(db: AsyncSession, sid: int) -> dict[str, str]:
-    return {
+    from pullbox.services.locg_editions import linked_edition
+
+    parents = {
         str(ns): key
         for ns, key in await db.execute(
             select(
@@ -177,6 +179,10 @@ async def _parents(db: AsyncSession, sid: int) -> dict[str, str]:
             )
         )
     }
+
+    if "locg" not in parents and (edition := await linked_edition(db, sid)):
+        parents["locg"] = f"edition:{edition.external_id}:{edition.event_id}"
+    return parents
 
 
 async def _bounds(db: AsyncSession, sid: int, work: _Work) -> None:

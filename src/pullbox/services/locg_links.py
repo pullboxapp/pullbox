@@ -23,13 +23,19 @@ from pullbox.models.metadata_identity import (
     SeriesExternalIdentity,
     SeriesIdentityEvent,
 )
-from pullbox.providers.metadata.locg import CatalogPreviewError, LocgDiscovery, SeriesHit
+from pullbox.providers.metadata.locg import (
+    CatalogPreviewError,
+    LocgDiscovery,
+    Publication,
+    SeriesHit,
+)
 from pullbox.schemas.issue_metadata_links import IssueLinkCurrent, IssueLinksRead
 from pullbox.schemas.series_metadata_links import SeriesLinksRead
+from pullbox.services import locg_editions
 from pullbox.services.issue_metadata_links import read_issue_links
 from pullbox.services.locg_addresses import remember_addresses
 from pullbox.services.locg_releases import release_candidate
-from pullbox.services.locg_series_add import locg_confirmation
+from pullbox.services.locg_series_add import locg_confirmation, record_edition_identity
 from pullbox.services.locg_series_editor import remember_selection
 from pullbox.services.metadata_identity_review import (
     confirm_locg_issue_selection,
@@ -79,6 +85,18 @@ def series_result(hit: SeriesHit) -> dict[str, object]:
         publisher=hit.publisher,
         issue_count=hit.issue_count,
     )
+
+
+def edition_result(parent: SeriesHit, row: Publication) -> dict[str, object]:
+    return {
+        **series_result(parent),
+        "external_id": str(row.id),
+        "edition_parent_id": str(parent.id),
+        "title": row.title,
+        "year_start": row.year,
+        "issue_count": 1,
+        "format_label": row.format_label or "Single publication",
+    }
 
 
 def issue_designation(current: IssueLinkCurrent) -> str:
@@ -158,6 +176,7 @@ class LinkChoice:
     query: str | None = None
     parent_id: str | None = None
     release_revision: str | None = None
+    edition_parent_id: str | None = None
 
     async def review(self, session: AsyncSession, reader: LocgDiscovery) -> LinkPreview:
         preview, _, _ = await self._review(session, reader)
@@ -169,8 +188,35 @@ class LinkChoice:
         slug = None
         hit = None
         parent_revision = None
-        result: dict[str, object] | None
-        if self.parent_id:
+        result: dict[str, object]
+        event_local_id = self.local_id
+        if self.edition_parent_id:
+            series = await available_series(session, self.local_id)
+            target = await locg_editions.target(session, self.local_id)
+            if not target.issue:
+                raise CatalogPreviewError("Review the standalone edition and its only issue again.")
+            selection = reader.reviewed_edition(
+                self.query or "", int(self.edition_parent_id), int(self.external_id)
+            )
+            if not selection.publication or selection.publication.variant_of:
+                raise CatalogPreviewError("Select a primary edition, not a variant.")
+            try:
+                local_number = normalize_issue_number_text(target.issue.issue_number_text or "")
+            except ValueError as exc:
+                raise CatalogPreviewError("Check the local issue number before linking.") from exc
+            if "#" in selection.title and selection.issues[0].text != local_number:
+                raise CatalogPreviewError("The publication number does not match this issue.")
+            event_local_id = target.issue.id
+            result = edition_result(selection.series, selection.publication)
+            revision = selection.revision
+            current = series.current.model_dump(mode="json")
+            current.update(
+                issue_id=event_local_id,
+                issue_number_text=target.issue.issue_number_text,
+                series_type=target.kind.value,
+            )
+            claims = series.identities
+        elif self.parent_id:
             issue, parent, parent_revision = await linked_parent(
                 session, self.local_id, self.parent_id
             )
@@ -183,11 +229,17 @@ class LinkChoice:
                 result, slug = cached
                 revision = self.release_revision
             else:
-                result, revision, slug = issue_result(reader, parent, issue.current)
+                candidate, revision, slug = issue_result(reader, parent, issue.current)
+                if candidate is None:
+                    raise CatalogPreviewError(
+                        "Browse LOCG again to review the exact numbered issue."
+                    )
+                result = candidate
             if not result or result["external_id"] != self.external_id:
                 raise CatalogPreviewError("Browse LOCG again to review the exact numbered issue.")
             current = issue.current.model_dump(mode="json")
             claims = issue.identities
+        if self.parent_id or self.edition_parent_id:
             owner_query = select(IssueExternalIdentity.issue_id).where(
                 IssueExternalIdentity.identity_namespace == IdentityNamespace.LOCG,
                 IssueExternalIdentity.external_id == self.external_id,
@@ -200,7 +252,7 @@ class LinkChoice:
                     IssueIdentityEvent.request_fingerprint,
                 )
                 .where(
-                    IssueIdentityEvent.issue_id == self.local_id,
+                    IssueIdentityEvent.issue_id == event_local_id,
                     IssueIdentityEvent.identity_namespace == IdentityNamespace.LOCG,
                     IssueIdentityEvent.external_id == self.external_id,
                 )
@@ -208,6 +260,10 @@ class LinkChoice:
             )
         else:
             series = await available_series(session, self.local_id)
+            if any(source.source == "locg" and source.edition_only for source in series.sources):
+                raise CatalogPreviewError(
+                    "Select an individual LOCG edition, not its parent series."
+                )
             hit, revision = reader.link_series(self.query or "", int(self.external_id))
             result = series_result(hit)
             current = series.current.model_dump(mode="json")
@@ -231,8 +287,14 @@ class LinkChoice:
                 .order_by(SeriesIdentityEvent.id.desc())
             )
         owner = await session.scalar(owner_query)
+        if owner and self.edition_parent_id:
+            owner = await session.scalar(select(Issue.series_id).where(Issue.id == owner))
         last = (await session.execute(event_query.limit(1))).first()
-        kind = MetadataEntityKind.ISSUE if self.parent_id else MetadataEntityKind.SERIES
+        kind = (
+            MetadataEntityKind.ISSUE
+            if self.parent_id or self.edition_parent_id
+            else MetadataEntityKind.SERIES
+        )
         if last and (
             last.verification_state == IdentityVerificationState.CONFLICTED
             or (
@@ -240,7 +302,7 @@ class LinkChoice:
                 and not (
                     hashlib.sha256(last.request_json.encode()).hexdigest()
                     == last.request_fingerprint
-                    and is_explicit_unlink(last.request_json, kind, self.local_id)
+                    and is_explicit_unlink(last.request_json, kind, event_local_id)
                 )
             )
         ):
@@ -296,6 +358,10 @@ class LinkChoice:
                     IdentityNamespace.LOCG, MetadataEntityKind.SERIES, self.parent_id
                 )
             await session.scalar(select(Series.id).where(Series.id == series_id).with_for_update())
+            if self.edition_parent_id:
+                await session.execute(
+                    select(Issue.id).where(Issue.series_id == series_id).limit(2).with_for_update()
+                )
             if parent:
                 await session.scalar(
                     select(Issue.id).where(Issue.id == self.local_id).with_for_update()
@@ -308,6 +374,15 @@ class LinkChoice:
                 raise CatalogPreviewError(
                     "The match changed or is already linked. Review the LOCG result again."
                 )
+            if self.edition_parent_id:
+                selection = reader.reviewed_edition(
+                    self.query or "", int(self.edition_parent_id), int(self.external_id)
+                )
+                target = await locg_editions.target(session, series_id)
+                if not target.issue or target.issue.id != data["current"]["issue_id"]:
+                    raise CatalogPreviewError("The standalone issue changed. Review it again.")
+                await record_edition_identity(session, target.issue, selection, self.user_id)
+                return None
             request = locg_confirmation(
                 self.user_id, fingerprint, self.local_id, int(self.external_id), parent
             )

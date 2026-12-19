@@ -743,7 +743,10 @@ async def preview_series_enrichment(
     if (
         use_cache
         and locg_cache_enabled()
-        and any(ref.namespace == IdentityNamespace.LOCG for ref in parent.identities)
+        and (
+            parent.edition
+            or any(ref.namespace == IdentityNamespace.LOCG for ref in parent.identities)
+        )
     ):
         gaps = {
             pk: _missing_fields(member, _ENRICH_ISSUE, classified=pk in selected.classified_ids)

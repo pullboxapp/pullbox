@@ -37,7 +37,11 @@
     <p class="text-sm text-pb-text-sec" role="status" x-show="busy && !catalogStep" x-text="locgPage ? 'Checking LOCG catalog, page ' + locgPage + '...' : 'Loading provider metadata...'"></p>
     {% include "partials/locg_catalog_progress.html" %}
     <div x-show="!candidate" class="space-y-4">
-      <p x-show="!sources.length" class="text-sm text-pb-text-sec">No additional linked series provider is available for this issue. <a class="text-pb-accent underline" href="/series/{{ issue.series_id }}">Link a provider on Series Details</a> first, or enable one in <a class="text-pb-accent underline" href="/settings?tab=metadata">Metadata settings</a>.</p>
+      <p x-show="!sources.length && !canLinkLocgEdition" class="text-sm text-pb-text-sec">No additional linked series provider is available for this issue. <a class="text-pb-accent underline" href="/series/{{ issue.series_id }}">Link a provider on Series Details</a> first, or enable one in <a class="text-pb-accent underline" href="/settings?tab=metadata">Metadata settings</a>.</p>
+      <div x-show="canLinkLocgEdition && !comparing" class="space-y-2 text-sm text-pb-text-sec">
+        <p>This book has one issue. Choose its LOCG edition on Series Details to link both.</p>
+        <a class="btn-ghost btn-sm" hx-boost="false" href="/series/{{ issue.series_id }}#link-provider=locg">Link LOCG edition</a>
+      </div>
       <form hx-boost="false" @submit.prevent="search(0)" class="space-y-4" x-show="sources.length">
         {{ provider_select("issue-link-source-trigger", {"name":"issue-link-source", "local_model":"source", "options_expression":"sourceOptions()", "local_on_change":"resetSearch()", "disabled_expression":"busy"}) }}
         <button type="submit" class="btn-primary btn-sm" :disabled="busy">Browse provider issues</button>

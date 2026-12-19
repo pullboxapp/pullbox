@@ -37,10 +37,10 @@
     {% if series_link_offer %}
     <p x-show="searched && source === 'gcd_local' && resultSource === 'gcd_api_v2' && results.length" role="status">No matches in GCD Local. Showing results from the GCD API.</p>
     {% endif %}
-    <template x-for="result in results" :key="result.source + ':' + result.external_id">
+    <template x-for="result in results" :key="result.source + ':' + (result.edition_parent_id || (result.browse_editions ? 'browse' : 'series')) + ':' + result.external_id">
       <article class="flex items-center justify-between gap-3 rounded-lg border border-pb-border p-3">
         <div class="min-w-0"><p class="text-sm font-semibold text-pb-text break-words" x-text="result.title"></p><p class="text-xs text-pb-text-sec" x-text="describe(result)"></p><p class="text-xs text-pb-text-sec" x-text="label(result.identity_namespace) + ' ' + result.external_id"></p></div>
-        <button type="button" class="btn-ghost btn-sm shrink-0" @click="preview(result)" :disabled="busy" :aria-label="'Review ' + result.title">Review</button>
+        <button type="button" class="btn-ghost btn-sm shrink-0" @click="preview(result)" :disabled="busy" :aria-label="(result.check_single ? 'Check single issue for ' : result.browse_editions ? 'Show editions for ' : 'Review ') + result.title" x-text="result.check_single ? 'Check single issue' : result.browse_editions ? 'Show editions' : 'Review'">Review</button>
       </article>
     </template>
     <p x-show="searched && !results.length" role="status" class="text-sm text-pb-text-sec">{% if series_link_offer %}<span x-text="source === 'gcd_local' && resultSource === 'gcd_api_v2' && !offset ? 'No matches in GCD Local or the GCD API.' : 'No matches found.'"></span>{% else %}No matches found.{% endif %} Try a shorter title<span x-show="sources.length > 1"> or another provider</span>.</p>
@@ -55,7 +55,8 @@
   </div>
 </div>
 <div x-show="candidate" class="space-y-3" data-testid="series-link-review">
-  <h3 class="text-sm font-semibold text-pb-text" tabindex="-1" x-ref="reviewHeading">Confirm this is the same series</h3>
+  <h3 class="text-sm font-semibold text-pb-text" tabindex="-1" x-ref="reviewHeading" x-text="candidate?.candidate?.edition_parent_id ? 'Confirm this is the same edition' : 'Confirm this is the same series'">Confirm this is the same series</h3>
+  <p class="text-sm text-pb-text-sec" x-show="candidate?.candidate?.edition_parent_id">This links only the selected publication to this book and its single issue. Other editions in the parent series will not be added.</p>
   <div class="grid gap-3 sm:grid-cols-2">
     <div class="rounded-lg border border-pb-border p-3"><p class="text-xs text-pb-text-sec">Your library</p><p class="text-sm font-semibold text-pb-text" x-text="candidate && candidate.current.title"></p><p class="text-sm text-pb-text-sec" x-text="candidate && describe(candidate.current)"></p></div>
     <div class="rounded-lg border border-pb-border p-3"><p class="text-xs text-pb-text-sec" x-text="candidate && label(candidate.candidate.identity_namespace) + ' ' + candidate.candidate.external_id"></p><p class="text-sm font-semibold text-pb-text" x-text="candidate && candidate.candidate.title"></p><p class="text-sm text-pb-text-sec" x-text="candidate && describe(candidate.candidate)"></p></div>

@@ -292,7 +292,7 @@ async def refresh_issue_from_sources(
             if (
                 not confirmed
                 or confirmed.binding != experimental.binding
-                or confirmed.linked != experimental.linked
+                or not experimental.same_address(confirmed)
             ):
                 raise IssueRefreshConflictError(
                     "changed_link", "The LOCG issue link changed. Retry the refresh."

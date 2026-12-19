@@ -15,7 +15,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.config import get_settings
 from pullbox.core.exceptions import ValidationError
-from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
+from pullbox.core.metadata_identity import (
+    ExternalIdentityRef,
+    IdentityNamespace,
+    MetadataEntityKind,
+    MetadataSource,
+)
 from pullbox.models import Issue, Series
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.models.series import IssueCatalogState
@@ -31,6 +36,11 @@ from pullbox.schemas.metadata_sources import (
 )
 from pullbox.services import locg_catalog_refresh
 from pullbox.services.cover_resolver import resolve_covers_dir
+from pullbox.services.gcd_unnumbered import (
+    is_gcd_unnumbered,
+    recheck_standalone_issue,
+    verify_unnumbered_issue,
+)
 from pullbox.services.import_metadata_progress import refresh_existing_catalog_activity
 from pullbox.services.locg_issue_linking import link_refresh_siblings
 from pullbox.services.metadata_assembly import assemble_metadata
@@ -283,7 +293,9 @@ async def refresh_series_catalog_from_sources(
             session, before.series.identities, now=datetime.now(UTC)
         )
         issue_release_facts = await read_issue_release_facts(session, before, release_facts)
-        if not before.series.identities:
+        standalone = before.series.edition if locg else None
+        edition_only = standalone is not None and not before.series.identities
+        if not before.series.identities and not standalone:
             raise SeriesRefreshError(
                 "This series needs a verified metadata identity before refresh. Review its match."
             )
@@ -379,7 +391,11 @@ async def refresh_series_catalog_from_sources(
                     )
                     for bundle in bundles
                 )
-            if unavailable and not locg_catalog_refresh.linked_series(locg, before):
+            if (
+                unavailable
+                and not edition_only
+                and not locg_catalog_refresh.linked_series(locg, before)
+            ):
                 raise unavailable
             independent = frozenset(
                 identifier
@@ -435,7 +451,7 @@ async def refresh_series_catalog_from_sources(
                     )
         except TimeoutError:
             notice = "LOCG metadata check timed out. Try again later."
-        if unavailable and not supplemental:
+        if unavailable and not supplemental and not edition_only:
             if notice:
                 raise SeriesRefreshError(
                     notice, outcomes=unavailable.outcomes, previously_used=_previous_sources(before)
@@ -561,6 +577,17 @@ async def refresh_series_catalog_from_sources(
                 supplemental=supplemental,
                 locg_excluded=locg_excluded,
             )
+            # Another catalog in this same write must not turn a standalone into a run.
+            projected = next((b for b in bundles if b.uses_library_number), None)
+            if projected:
+                try:
+                    await recheck_standalone_issue(
+                        session, registry, series_id, before.issues[0].local_id
+                    )
+                except ValueError as exc:
+                    raise SeriesRefreshError(
+                        f"{_unnumbered_label(projected.issues[0])} {exc}"
+                    ) from exc
             # The next refresh still needs to check these IDs, even if the provider
             # reports no new changes since this catalog read.
             partial = {row.source for row in deferred}
@@ -697,6 +724,55 @@ def _unverified_notices(rows: list[ProviderIssueRead]) -> tuple[str, ...]:
     return tuple(notices)
 
 
+def _unnumbered_label(row: ProviderIssueRead) -> str:
+    return f"{SOURCE_LABELS[row.source]} lists issue ID {row.external_id} as unnumbered [nn]."
+
+
+async def _standalone_catalog(
+    registry: MetadataSourceRegistry, state: SeriesRefreshState, bundle: SourceSeriesBundle
+) -> SourceSeriesBundle:
+    """Only an existing verified match can supply a local number for a GCD refresh."""
+    row = next((item for item in bundle.issues if is_gcd_unnumbered(item)), None)
+    if row is None:
+        return bundle
+    identity = ExternalIdentityRef(IdentityNamespace.GCD, MetadataEntityKind.ISSUE, row.external_id)
+    label = _unnumbered_label(row)
+    if (
+        bundle.catalog_total != 1
+        or len(bundle.issues) != 1
+        or bundle.excluded_issues
+        or len(state.issues) != 1
+        or state.issues[0].values.issue_number_text != "1"
+        or row.series_external_id != bundle.series.external_id
+    ):
+        raise SeriesRefreshError(
+            f"{label} Review the series link. This match requires #1 to be the only issue "
+            "in the library series and the linked GCD series to have just one base issue."
+        )
+    if identity not in state.issues[0].identities:
+        raise SeriesRefreshError(
+            f"{label} Open library issue #1 and choose Link provider to review the GCD match. "
+            "Confirm only if the issue IDs match."
+        )
+    member = state.issues[0].values
+    try:
+        await verify_unnumbered_issue(
+            registry,
+            row,
+            member.issue_number_text,
+            state.series.values.year_start,
+            store_date=member.store_date,
+        )
+    except ValueError as exc:
+        raise SeriesRefreshError(f"{label} {exc}") from exc
+    # Do not mutate the provider cache or attribute the library number to GCD.
+    return replace(
+        bundle,
+        issues=(row.model_copy(update={"issue_number_text": "1"}),),
+        uses_library_number=True,
+    )
+
+
 async def _catalogs(
     registry: MetadataSourceRegistry,
     state: SeriesRefreshState,
@@ -767,6 +843,8 @@ async def _catalogs(
                 profile=profile,
             )
             bundle = apply_catalog_exclusions(bundle, state.catalog_exclusions)
+            if source.identity_namespace is IdentityNamespace.GCD:
+                bundle = await _standalone_catalog(registry, state, bundle)
             _validate_bundle(bundle)
             if needs_anchor and not corroborated_ids(members, bundle):
                 continue
@@ -785,8 +863,9 @@ async def _catalogs(
         except SeriesAdoptionError as exc:
             if exc.status is None or exc.status is SourceStatus.INCOMPATIBLE_RESPONSE:
                 raise SeriesRefreshError(
-                    "The provider issue catalog changed or disagrees with this series. "
-                    "Review the issue match before retrying."
+                    f"{SOURCE_LABELS[source]}: the issue catalog for series ID "
+                    f"{known[source.identity_namespace]} changed or disagrees with this series. "
+                    "Review the provider link before retrying."
                 ) from exc
             logger.info(
                 "metadata_series_catalog_unavailable", source=source.value, status=exc.status.value
@@ -930,6 +1009,7 @@ async def _apply(
             now,
             complete=True,
             reconcile_crosswalks=True,
+            preserve_issue_number=bundle.uses_library_number,
             deferred_matches=deferred_matches,
             replace_managed=replace_managed,
             release_facts=release_facts,

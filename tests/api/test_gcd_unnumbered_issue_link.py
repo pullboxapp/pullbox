@@ -14,6 +14,12 @@ from pullbox.models.issue import IssueStatus, IssueType
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.models.provider_cache import MetadataProviderCacheEntry
 from pullbox.models.series import SeriesType
+from pullbox.services.metadata_discovery import MetadataSourceRegistry
+from pullbox.services.metadata_series_refresh import (
+    SeriesRefreshError,
+    refresh_series_catalog_from_sources,
+)
+from pullbox.services.metadata_sources import load_source_runtime
 from tests.api.test_gcd_local import activate, gcd_dump
 from tests.api.test_metadata_sources_api import csrf
 from tests.api.test_series_metadata_links import confirmation
@@ -89,6 +95,87 @@ async def _preview_omnibus(client, issue, source="gcd_local", identifier="261039
         json={"source": source, "external_id": identifier},
         headers=csrf(client),
     )
+
+
+@pytest.mark.parametrize("api", [False, True])
+async def test_series_refresh_preserves_verified_unnumbered_issue(
+    authenticated_client, sec_app, sec_db, monkeypatch, civil_war, api
+):
+    client = authenticated_client
+    if api:
+        await _stub_api(client, sec_app, monkeypatch, 300965, 18798, catalog=True)
+    async with sec_db.begin() as session:
+        series_id = (await session.get(Issue, civil_war)).series_id
+        session.add(
+            IssueExternalIdentity(
+                issue_id=civil_war,
+                identity_namespace="gcd",
+                external_id="300965",
+                verification_state="verified",
+                evidence_kind="user_selection",
+            )
+        )
+    async with sec_db() as session:
+        registry = MetadataSourceRegistry(
+            await load_source_runtime(session, gcd_api_enabled=api), gcd_api_enabled=api
+        )
+        result = await refresh_series_catalog_from_sources(session, series_id, registry=registry)
+        assert not result.notices and not result.created_issue_ids
+        assert result.series.issue_count == 1
+        await session.commit()
+    async with sec_db() as session:
+        issue = (await session.scalars(select(Issue))).one()
+        assert (issue.id, issue.issue_number_text, issue.page_count) == (
+            civil_war,
+            "1",
+            36 if api else 32,
+        )
+    links = await client.get(f"/api/v1/issues/{civil_war}/metadata-links")
+    origins = {row["field"]: row["source"] for row in links.json()["origins"]}
+    assert origins["page_count"] == ("gcd_api_v2" if api else "gcd_local")
+    assert not origins.get("issue_number_text")
+
+
+@pytest.mark.parametrize(
+    "omnibus,problem,guidance",
+    [
+        (None, "unlinked", "Link provider"),
+        (None, "wrong_id", "Link provider"),
+        (None, "stale", "Link provider"),
+        (None, "second_issue", "only issue"),
+        ("second_issue", "multiple_base_issues", "only issue"),
+        (None, "date", "Store date"),
+    ],
+    indirect=["omnibus"],
+)
+async def test_series_refresh_rejects_unproven_unnumbered_issue(sec_db, omnibus, problem, guidance):
+    async with sec_db.begin() as session:
+        issue = await session.get(Issue, omnibus)
+        series_id = issue.series_id
+        if problem != "unlinked":
+            session.add(
+                IssueExternalIdentity(
+                    issue_id=omnibus,
+                    identity_namespace="gcd",
+                    external_id="2610895" if problem == "wrong_id" else "2610396",
+                    verification_state="stale" if problem == "stale" else "verified",
+                    evidence_kind="user_selection",
+                )
+            )
+        if problem == "second_issue":
+            session.add(Issue(series_id=series_id, issue_number=2, issue_number_text="2"))
+        if problem == "date":
+            issue.store_date = date(2024, 2, 21)
+    async with sec_db() as session:
+        with pytest.raises(SeriesRefreshError) as error:
+            await refresh_series_catalog_from_sources(session, series_id)
+        message = str(error.value)
+        assert "GCD Local" in message and "2610396" in message and "[nn]" in message
+        assert guidance in message
+        await session.commit()
+    async with sec_db() as session:
+        assert (await session.get(Issue, omnibus)).page_count is None
+        assert (await session.get(Series, series_id)).metadata_last_refreshed is None
 
 
 async def test_unnumbered_omnibus_uses_exact_sale_date_through_refresh(
@@ -321,14 +408,14 @@ async def test_confirm_rejects_changed_one_shot_evidence(
         assert await session.scalar(select(IssueExternalIdentity)) is None
 
 
-async def _stub_api(client, sec_app, monkeypatch, identifier, parent, sale=""):
+async def _stub_api(client, sec_app, monkeypatch, identifier, parent, sale="", *, catalog=False):
     import httpx
 
     from pullbox.api.deps import get_settings_dep
     from pullbox.config import get_settings
     from pullbox.providers.metadata import sources
     from tests.api.test_metadata_sources_api import policy
-    from tests.unit.test_gcd_api_v2 import TOKEN, issue_row, source
+    from tests.unit.test_gcd_api_v2 import TOKEN, issue_row, series_row, source
 
     settings = get_settings().model_copy(update={"metadata_gcd_api_v2_enabled": True})
     sec_app.dependency_overrides[get_settings_dep] = lambda: settings
@@ -340,10 +427,21 @@ async def _stub_api(client, sec_app, monkeypatch, identifier, parent, sale=""):
     assert saved.status_code == 200, saved.text
 
     def handle(request):
-        assert request.url.path == f"/api/v2/issues/{identifier}/"
+        if catalog and request.url.path == f"/api/v2/series/{parent}/":
+            profile = dict(
+                series_row(parent),
+                year_began=2006,
+                year_ended=2006,
+                issue_count=1,
+                active_issue_ids=[identifier],
+            )
+            return httpx.Response(200, json=profile)
         row = issue_row(identifier, "[nn]")
         row["series"] = {"id": parent}
         row["on_sale_date"] = sale
+        if catalog and request.url.path == "/api/v2/issues/":
+            return httpx.Response(200, json={"count": 1, "next": None, "results": [row]})
+        assert request.url.path == f"/api/v2/issues/{identifier}/"
         return httpx.Response(200, json=row)
 
     monkeypatch.setattr(sources, "GcdApiV2Source", lambda credential: source(handle))

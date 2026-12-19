@@ -23,6 +23,7 @@ from pullbox.models.series import IssueCatalogState
 from pullbox.schemas.metadata_issue_links import ProviderIssueLink
 from pullbox.schemas.metadata_snapshot import ContentRating, MetadataSnapshot, MetadataValues
 from pullbox.schemas.metadata_sources import CatalogExcludedIssue, SourcePolicyRead
+from pullbox.services import locg_editions
 from pullbox.services.issue_reference_pages import issue_pages
 from pullbox.services.metadata_baselines import (
     MetadataBaselineConflictError,
@@ -96,6 +97,8 @@ class RefreshEntityState:
     # File approvals independently bind the rendered bytes and the complete read set.
     provider_links: tuple[ProviderIssueLink, ...] = field(default=(), compare=False)
     issue_type: IssueType | None = None
+    edition: locg_editions.Edition | None = None
+    edition_target: int | None = field(default=None, compare=False)
 
     @property
     def identities(self) -> tuple[ExternalIdentityRef, ...]:
@@ -242,6 +245,9 @@ async def read_series_refresh_state(
     event_id = await session.scalar(
         select(func.max(SeriesIdentityEvent.id)).where(SeriesIdentityEvent.series_id == series_id)
     )
+    target = None
+    if not any(ref.namespace == locg_editions.LOCG for ref, _, _ in claims):
+        target = await locg_editions.target(session, series_id, kind=series.series_type)
     parent = RefreshEntityState(
         series_id,
         MetadataValues.model_validate(values),
@@ -251,6 +257,8 @@ async def read_series_refresh_state(
         event_id or 0,
         series.comicvine_id,
         frozenset({"status", "year_end"}) if series.status_override else frozenset(),
+        edition=target.edition if target else None,
+        edition_target=target.issue.id if target and target.issue else None,
     )
     if not include_issues:
         if issue_ids is not None:

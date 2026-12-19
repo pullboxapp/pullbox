@@ -111,6 +111,12 @@ class Publication(_Row):
             return "Annual"
         if "#" in title:
             return None
+        if re.search(r"\bcompendium(?:\s+vol\.?\s+\d+)?(?:\s+(?:hc|tpb?))?$", title):
+            return "Compendium"
+        if re.search(r"\bdeluxe edition(?:\s+(?:hc|hardcover|tpb?))?$", title):
+            return "Deluxe"
+        if re.search(r"\b(?:ogn|graphic novel)$", title):
+            return "Graphic novel"
         if re.search(r"\bomnibus(?:\s+vol\.?\s+\d+)?(?:\s+(?:hc|hardcover|tpb?))?$", title):
             return "Omnibus"
         if re.search(r"\b(?:tpb?|trade paperback)$", title):
@@ -132,6 +138,31 @@ class LinkedPublication(Publication):
     """A saved address, where the local series title may differ from LOCG's."""
 
     expected_number: _Text = Field(exclude=True)
+
+
+class EditionDetail(Publication):
+    """An individually confirmed book, not a numbered issue in its parent's catalog.
+
+    Keep the exact discovery title for heading verification. Unlike LinkedPublication,
+    an alternative parent-title + issue-number heading must never match this book.
+    """
+
+    parent_id: _Id
+    local_number: _Text
+
+    @model_validator(mode="after")
+    def check_edition(self) -> "EditionDetail":
+        if not self.slug or self.variant_of:
+            raise ValueError("Missing primary LOCG edition evidence.")
+        return self
+
+    @property
+    def format_label(self) -> None:
+        # Only discovery rows are classified for separation from a regular catalog.
+        return None
+
+    def matches_issue(self, number: str) -> bool:
+        return number == self.local_number
 
 
 class _Page[T: _Row](BaseModel):
@@ -658,6 +689,42 @@ class LocgDiscovery:
                         return current.selection(series)
         raise CatalogPreviewError("The LOCG preview expired. Search again and review the issues.")
 
+    def reviewed_edition(self, query: str, series_id: int, publication_id: int) -> CatalogSelection:
+        """Link-only fallback for a book filed without a recognizable format suffix."""
+        entry = self._current(" ".join(query.split()).casefold())
+        series, generation = self.link_series(query, series_id)
+        editions = entry.editions.get(series_id) if entry else None
+        if editions and not editions.more and not any(p.format_label for p in editions.items):
+            catalog = self._catalogs.get(series_id)
+            if (
+                catalog
+                and self._clock() < catalog.expires
+                and not catalog.failure
+                and catalog.pages
+            ):
+                page = catalog.preview(series, 1)
+                if page.ready_for_review and len(page.items) == 1:
+                    row = page.items[0]
+                    if row.id == publication_id and row.slug and not row.variant_of:
+                        number, text = (
+                            _designation(row)
+                            if "#" in row.title and not row.format_label
+                            else _edition_designation(row)
+                        )
+                        revision = hashlib.sha256(
+                            f"{generation}:{catalog.generation}:{row.id}".encode()
+                        ).hexdigest()
+                        return CatalogSelection(
+                            series,
+                            (CatalogIssue(row.id, number, text, store_date=row.store_date),),
+                            revision,
+                            publication=row,
+                        )
+            raise CatalogPreviewError(
+                "LOCG could not verify a single primary publication. No match was made."
+            )
+        return self.selection(query, series_id, publication_id)
+
     def cached_cover(self, selection: CatalogSelection) -> bytes | None:
         """Do not substitute the parent artwork for an edition with no cover."""
         key = (selection.publication or selection.series).cover_id
@@ -939,6 +1006,25 @@ class LocgDiscovery:
         cached.binding = binding
         return cached.checked, cached.value
 
+    async def recover_edition(self, parent: int, external_id: str) -> Publication:
+        """Resolve a pre-address link from its exact parent only on an explicit read."""
+        async with self._lock:
+            cached = await self.store.editions(parent) if self.store else None
+            if cached:
+                page = cached[0]
+            else:
+                await self._check_access_hold()
+                page = await self._reader.publications("", parent)
+                if self.store and page.series_id == parent:
+                    await self.store.save_editions(page)
+            if page.series_id == parent:
+                for row in page.items:
+                    if str(row.id) == external_id and row.format_label and row.slug:
+                        return row
+            raise CatalogPreviewError(
+                "LOCG did not return the linked edition. Check its provider link."
+            )
+
     async def editor_issue(
         self,
         parent: SeriesHit,
@@ -953,6 +1039,31 @@ class LocgDiscovery:
     ) -> CheckedIssue | CatalogProgress | None:
         """An explicit fetch may read one missing catalog page and one exact issue."""
         async with self._lock:
+            if isinstance(linked, EditionDetail):
+                if (
+                    linked.parent_id != parent.id
+                    or str(linked.id) != external_id
+                    or not linked.matches_issue(number)
+                    or cursor
+                ):
+                    return None
+                if self.store and not revalidate:
+                    same = await self.store.detail(
+                        parent.id, number, external_id, binding, bound_only=True
+                    )
+                    if same:
+                        await self.store.hit()
+                        return CheckedIssue(same)
+                if cache_only:
+                    return None
+                await self._check_access_hold()
+                checked = self.store.now() if self.store else datetime.now(UTC)
+                detail = await self._reader.issue_details(parent.id, linked)
+                if not detail:
+                    return None
+                if self.store:
+                    await self.store.save_detail(parent.id, linked, detail, checked, binding)
+                return CheckedIssue((checked, detail), linked.slug)
             catalog = self._catalogs.get(parent.id)
             if catalog and self._clock() >= catalog.expires:
                 catalog = None

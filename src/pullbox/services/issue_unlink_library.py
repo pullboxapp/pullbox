@@ -386,6 +386,14 @@ async def apply_unlink(
                 if parent.namespace == ref.namespace:
                     await forget_catalog(db, parent.external_id)
         if ref.namespace == IdentityNamespace.LOCG:
+            if (edition := state.series.edition) and edition.external_id == ref.external_id:
+                await db.execute(
+                    delete(Entry).where(
+                        Entry.provider_name == "locg",
+                        Entry.cache_kind == "locg-detail-v1",
+                        Entry.cache_key == f"{edition.parent_id}:{ref.external_id}",
+                    )
+                )
             for parent in state.series.identities:
                 if parent.namespace == ref.namespace:
                     await db.execute(

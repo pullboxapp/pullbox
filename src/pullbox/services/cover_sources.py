@@ -174,6 +174,13 @@ async def choices(
         )
     ):
         links[link.issue_id][link.identity_namespace.value] = link.external_id
+    from pullbox.services.locg_editions import linked_edition
+
+    edition = (
+        await linked_edition(db, series.id)
+        if locg and "locg" not in links[0] and any("locg" in group for group in links.values())
+        else None
+    )
     cached = await _cached_urls(
         db,
         policies,
@@ -218,8 +225,9 @@ async def choices(
                 and not parent
                 and not (
                     namespace == "locg"
-                    and series.metadata_source == "locg"
-                    and series.issue_count == 1
+                    and edition
+                    and edition.issue_id == iid
+                    and edition.external_id == identifier
                 )
             ):
                 continue
