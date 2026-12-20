@@ -10,6 +10,7 @@
   class="series-domain-page space-y-4"
   data-testid="series-detail-page"
   hx-history="false"
+  @visibilitychange.document="pollMetadataSyncState()"
   @series-files-rescanned.window="refreshIssuesPanel()"
   @series-link-enriched.window="if ($event.detail === {{ series.id }}) refreshIssuesPanel()"
   @series-sidecar-written.window="updateSidecarNotice($event.detail)"

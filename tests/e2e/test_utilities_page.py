@@ -269,6 +269,29 @@ class TestUtilitiesPage:
         assert utilities.gauges.locator(".utilities-gauge").count() == 2
         assert utilities.gauges.get_by_text("Done", exact=True).count() == 0
 
+    def test_hidden_queue_waits_for_visibility_and_refreshes_once(
+        self, authed_page, seeded_server: str
+    ) -> None:
+        page = authed_page
+        page.add_init_script(
+            """Object.defineProperty(document, 'hidden', {configurable: true, value: true});"""
+        )
+        requests = []
+        queue = "/api/v1/utilities/queue"
+        jobs = "/api/v1/utilities/jobs?limit=50"
+        page.on("request", lambda r: requests.append(r.url))
+        utilities = UtilitiesPage(page, seeded_server)
+        utilities.goto("queue")
+        page.wait_for_timeout(5200)
+        assert not any(url.endswith((queue, jobs)) for url in requests)
+        with page.expect_response("**" + queue), page.expect_response("**" + jobs):
+            page.evaluate("""() => {
+                delete document.hidden;
+                document.dispatchEvent(new Event('visibilitychange'));
+            }""")
+        assert sum(url.endswith(queue) for url in requests) == 1
+        assert sum(url.endswith(jobs) for url in requests) == 1
+
     @pytest.mark.parametrize("initial_state", ["empty", "completed"])
     def test_utilities_queue_active_and_queued_rows_use_compact_action_contract(
         self,

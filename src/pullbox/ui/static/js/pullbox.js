@@ -890,6 +890,9 @@ function readingStateActions() {
       if (!url) {
         return Promise.resolve();
       }
+      // A row-only swap no longer represents the last full panel snapshot.
+      var issues = root.closest("#series-issues-panel");
+      if (issues) issues.removeAttribute("data-issues-version");
       return window.htmx.ajax("GET", url, {
         target: root,
         swap: "outerHTML",
@@ -9640,6 +9643,7 @@ function utilitiesQueue(config) {
     jobLogs: {},
     expandedJob: null,
     _pollInterval: null,
+    _queueLoading: false,
     _pendingRollbacks: {},
 
     // Log viewer state (shared scope — no separate x-data)
@@ -9658,7 +9662,7 @@ function utilitiesQueue(config) {
       var self = this;
       this.logViewer._host = this;
       if (cfg.disableInitialQueueLoad !== true && !this.jobs.length) {
-        this.loadQueue();
+        this.pollQueue();
       }
       if (cfg.pollQueue !== false) {
         this.startPolling();
@@ -10085,27 +10089,24 @@ function utilitiesQueue(config) {
       });
     },
 
+    destroy: function () {
+      clearInterval(this._pollInterval);
+      clearTimeout(this._logDebounceTimer);
+    },
+
+    pollQueue: function () {
+      // Leave an expanded log viewer undisturbed, including when switching tabs.
+      if (!document.hidden && !this.expandedJob && !this._queueLoading) this.loadQueue();
+    },
+
     startPolling: function () {
-      var self = this;
-      if (self._pollInterval) {
-        clearInterval(self._pollInterval);
-      }
-      self._pollInterval = window.setInterval(function () {
-        if (!self.$el || !document.body.contains(self.$el)) {
-          clearInterval(self._pollInterval);
-          self._pollInterval = null;
-          return;
-        }
-        // Keep the expanded log viewer stable while the user is inspecting or filtering it.
-        if (self.expandedJob) {
-          return;
-        }
-        self.loadQueue();
-      }, 5000);
+      clearInterval(this._pollInterval);
+      this._pollInterval = window.setInterval(() => this.pollQueue(), 5000);
     },
 
     loadQueue: async function () {
       var self = this;
+      self._queueLoading = true;
       try {
         var responses = await Promise.all([
           fetch("/api/v1/utilities/queue", { headers: { "X-CSRF-Token": self.csrfToken() } }),
@@ -10129,6 +10130,8 @@ function utilitiesQueue(config) {
         }
       } catch (error) {
         console.error("Failed to load utilities queue:", error);
+      } finally {
+        self._queueLoading = false;
       }
     },
 
@@ -20439,6 +20442,7 @@ function seriesDetailPage(config) {
     searching: false,
     metadataSyncing: false,
     metadataSyncTimer: null,
+    metadataSyncReading: false,
     issueSearchState: {},
     refreshSourceNotices: [],
     refreshFeedback: detailNotice(),
@@ -20490,6 +20494,7 @@ function seriesDetailPage(config) {
 
     destroy: function () {
       this.refreshFeedback.clear();
+      this.metadataSyncing = false;
       if (this.metadataSyncTimer !== null) {
         clearTimeout(this.metadataSyncTimer);
         this.metadataSyncTimer = null;
@@ -20498,7 +20503,7 @@ function seriesDetailPage(config) {
 
     startMetadataSyncPolling: function () {
       var self = this;
-      if (!self.metadataSyncing || self.metadataSyncTimer !== null) {
+      if (document.hidden || !self.metadataSyncing || self.metadataSyncTimer !== null) {
         return;
       }
       self.metadataSyncTimer = window.setTimeout(function () {
@@ -20509,9 +20514,12 @@ function seriesDetailPage(config) {
 
     pollMetadataSyncState: function () {
       var self = this;
-      if (!self.metadataSyncing || !cfg.updateUrl) {
+      if (document.hidden || !self.metadataSyncing || self.metadataSyncReading || !cfg.updateUrl) {
         return;
       }
+      clearTimeout(self.metadataSyncTimer);
+      self.metadataSyncTimer = null;
+      self.metadataSyncReading = true;
       fetch(cfg.updateUrl, {
         method: "GET",
         headers: { Accept: "application/json" },
@@ -20522,14 +20530,14 @@ function seriesDetailPage(config) {
           return response.json();
         })
         .then(function (data) {
-          if (data.issue_catalog_state !== "hydrating") {
+          if (self.metadataSyncing && data.issue_catalog_state !== "hydrating") {
             self.metadataSyncing = false;
-            self.refreshIssuesPanel();
-            return;
+            if (!document.hidden) self.refreshIssuesPanel();
           }
-          self.startMetadataSyncPolling();
         })
-        .catch(function () {
+        .catch(function () { /* Retry on the next visible poll. */ })
+        .finally(function () {
+          self.metadataSyncReading = false;
           self.startMetadataSyncPolling();
         });
     },
@@ -20586,10 +20594,7 @@ function seriesDetailPage(config) {
         return;
       }
 
-      htmx.ajax("GET", issuesPanel.getAttribute("hx-get"), {
-        target: "#series-issues-panel",
-        swap: "morph:outerHTML",
-      });
+      htmx.trigger(issuesPanel, "refresh");
     },
 
     normalizeIssuesPanelAfterRestore: function () {
@@ -21012,7 +21017,7 @@ function seriesIssuesPanel() {
 }
 
 window.pullboxSeriesIssuesCanPoll = function () {
-  if (!window.pullboxLiveUpdatesEnabled()) return false;
+  if (document.hidden || !window.pullboxLiveUpdatesEnabled()) return false;
   var active = document.activeElement;
   return !(
     active &&
@@ -22471,6 +22476,10 @@ persistSeriesStateFromLocation();
 // For /series navigation, restore the last canonical series URL so the server
 // returns the current list state in a single request.
 document.body.addEventListener("htmx:configRequest", function (e) {
+  var source = e.detail.elt;
+  if (source && source.id === "series-issues-panel" && source.dataset.issuesVersion) {
+    e.detail.headers["X-Pullbox-Issues-Version"] = source.dataset.issuesVersion;
+  }
   if (e.detail.boosted) {
     e.detail.indicator = document.querySelector("[data-testid='app-header'] .htmx-indicator");
     delete e.detail.headers["HX-Request"];
@@ -24093,13 +24102,16 @@ document.addEventListener("visibilitychange", function () {
   if (document.visibilityState === "hidden") {
     _clearContentSwapPhase();
     _sanitizeTransientHistoryOverlays(document, true);
-    _sanitizeSeriesDetailHistoryState();
     return;
   }
 
   _clearDetailHistoryHidden();
   _clearContentSwapPhase();
   syncAppShellNavigation(document);
+  var panel = document.getElementById("series-issues-panel");
+  if (panel && window.htmx && window.pullboxSeriesIssuesCanPoll()) {
+    window.htmx.trigger(panel, "refresh");
+  }
 });
 
 window.addEventListener("pageshow", function (event) {

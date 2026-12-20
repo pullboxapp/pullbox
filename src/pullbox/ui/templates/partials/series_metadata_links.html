@@ -1,6 +1,7 @@
 {% from "components/metadata_sources_card.html" import card_class, metadata_sources_card, provider_row %}
 {% from "components/provider_link_dialog.html" import entity_link_dialog %}
-<section class="{{ card_class }}" data-testid="series-metadata-links" x-data="seriesMetadataLinks({{ series.id }})" aria-labelledby="series-metadata-heading">
+<section class="{{ card_class }}" data-testid="series-metadata-links" x-data="seriesMetadataLinks({{ series.id }})"
+         @visibilitychange.document="syncVisibilityChanged()" aria-labelledby="series-metadata-heading">
   {% call(slot) metadata_sources_card("series-metadata-heading") %}
     {% if slot == "providers" %}
       <p x-show="loading" class="text-sm text-pb-text-sec">Loading linked providers...</p>

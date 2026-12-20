@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -325,6 +326,48 @@ class TestSeriesDetailRouteContracts:
         assert "window.__autoSearching" not in response.text
         assert "htmx.ajax('POST', '/htmx/series/" not in response.text
 
+    async def test_series_issue_poll_skips_unchanged_html_but_tracks_rows_and_footer(
+        self, authenticated_client, sec_db, seeded_series_detail_ui_data
+    ) -> None:  # type: ignore[no-untyped-def]
+        from pullbox.models.issue import Issue
+        from pullbox.models.series import Series
+
+        series_id = seeded_series_detail_ui_data["series_id"]
+        path = f"/htmx/series/{series_id}/issues"
+        page = await authenticated_client.get(f"/series/{series_id}")
+
+        def version(html: str) -> dict[str, str]:
+            match = re.search(r'data-issues-version="([a-f0-9]+)"', html)
+            assert match
+            return {"X-Pullbox-Issues-Version": match[1]}
+
+        headers = version(page.text)
+        unchanged = await authenticated_client.get(path, headers=headers)
+        assert unchanged.status_code == 204
+        assert not unchanged.content
+        assert (await authenticated_client.get(path)).status_code == 200
+        filtered = await authenticated_client.get(path + "?issue_status=wanted", headers=headers)
+        assert filtered.status_code == 200
+        assert version(filtered.text) != headers
+
+        async with sec_db() as session:
+            issue = await session.get(Issue, seeded_series_detail_ui_data["owned_issue_id"])
+            issue.title = "New issue title"
+            await session.commit()
+        changed = await authenticated_client.get(path, headers=headers)
+        assert changed.status_code == 200
+        assert "New issue title" in changed.text
+        headers = version(changed.text)
+        assert (await authenticated_client.get(path, headers=headers)).status_code == 204
+
+        async with sec_db() as session:
+            series = await session.get(Series, series_id)
+            series.monitored = not series.monitored
+            await session.commit()
+        footer = await authenticated_client.get(path, headers=headers)
+        assert footer.status_code == 200
+        assert version(footer.text) != headers
+
     async def test_series_issue_rows_render_reading_state_and_distinct_series_summary(
         self,
         authenticated_client,
@@ -336,6 +379,10 @@ class TestSeriesDetailRouteContracts:
 
         now = datetime.now(UTC)
         issue_id = seeded_series_detail_ui_data["owned_issue_id"]
+        panel_url = f"/htmx/series/{seeded_series_detail_ui_data['series_id']}/issues"
+        initial = await authenticated_client.get(panel_url)
+        version = re.search(r'data-issues-version="([a-f0-9]+)"', initial.text)
+        assert version
         async with sec_db() as session:
             session.add(
                 IssueReaderState(
@@ -357,6 +404,11 @@ class TestSeriesDetailRouteContracts:
         )
 
         assert response.status_code == 200
+        updated = await authenticated_client.get(
+            panel_url, headers={"X-Pullbox-Issues-Version": version[1]}
+        )
+        assert updated.status_code == 200
+        assert "Page 2/5" in updated.text
         assert 'Reading<span class="sr-only"> state</span>' in response.text
         assert 'data-testid="series-reading-summary"' in response.text
         assert "Read 0 of 1 readable" in response.text

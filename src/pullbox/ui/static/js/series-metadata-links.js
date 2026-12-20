@@ -49,6 +49,13 @@ function seriesMetadataLinks(seriesId) {
     ...metadataEntityLinks("series", seriesId),
     continuingLinks: false,
     seriesRun: null, syncBusy: false, syncUnavailable: false, syncRead: 0, syncTimer: null,
+    syncReading: false,
+    syncVisibilityChanged() {
+      clearTimeout(this.syncTimer);
+      if (!document.hidden && !this.syncReading && this.syncActive() && !this.seriesRun.paused) {
+        void this.readSync();
+      }
+    },
     syncActive() {
       return !!this.seriesRun && !["finished", "failed", "cancelled"].includes(this.seriesRun.phase);
     },
@@ -91,6 +98,7 @@ function seriesMetadataLinks(seriesId) {
       if (action) this.feedback.clear();
       clearTimeout(this.syncTimer);
       const read = ++this.syncRead;
+      this.syncReading = true;
       if (action) this.syncBusy = true;
       try {
         const state = await this.request("/api/v1/series/" + seriesId + "/metadata-sync",
@@ -102,7 +110,7 @@ function seriesMetadataLinks(seriesId) {
         if (fresh) this.refreshSyncQueued = false;
         this.seriesRun = state;
         this.syncUnavailable = false;
-        if (this.syncActive() && !state.paused) {
+        if (!document.hidden && this.syncActive() && !state.paused) {
           this.syncTimer = setTimeout(() => this.readSync(), state.waiting ? 10000 : 3000);
         } else if (state && !this.syncActive() && !this.syncNeedsAttention() && (active || action || fresh)) {
           this.feedback.show(this.syncLabel());
@@ -112,7 +120,10 @@ function seriesMetadataLinks(seriesId) {
         }
       } catch {
         if (!this.disposed && read === this.syncRead) this.syncUnavailable = true;
-      } finally { if (action) this.syncBusy = false; }
+      } finally {
+        if (read === this.syncRead) this.syncReading = false;
+        if (action) this.syncBusy = false;
+      }
     },
     saveCatalogStep(value) {
       // Store only the UI's intent. Offsets and ownership come from the server.

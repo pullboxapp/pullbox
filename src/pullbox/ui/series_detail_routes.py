@@ -1,11 +1,12 @@
 """Series and issue detail UI routes."""
 
 import asyncio
+import hashlib
 import json
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import suppress
-from typing import Annotated
+from typing import Annotated, cast
 from urllib.parse import unquote, urlencode, urlsplit
 
 import structlog
@@ -14,7 +15,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Stre
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError as SchemaValidationError
 from sqlalchemy import and_, false, func, select
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import joinedload, load_only
 from starlette.responses import Response
 
 from pullbox.api.deps import AuthenticatedUser, DbSession
@@ -164,9 +165,7 @@ async def load_series_issues_context(
     if issue_status:
         issue_filters.append(Issue.status == issue_status)
 
-    filtered_total: int = (
-        await session.execute(select(func.count(Issue.id)).where(*issue_filters))
-    ).scalar_one()
+    filtered_total = status_counts.get(issue_status, 0) if issue_status else total_issue_count
     total_pages = max(1, (filtered_total + per_page - 1) // per_page)
     page = min(page, total_pages)
     offset = (page - 1) * per_page
@@ -189,9 +188,19 @@ async def load_series_issues_context(
 
     issues_result = await session.execute(
         select(Issue)
-        .options(joinedload(Issue.library_file))
+        .options(
+            load_only(
+                Issue.id,
+                Issue.issue_number,
+                Issue.issue_number_text,
+                Issue.title,
+                Issue.release_date,
+                Issue.status,
+            ),
+            joinedload(Issue.library_file).load_only(LibraryFile.file_format),
+        )
         .where(*issue_filters)
-        .order_by(order_clause)
+        .order_by(order_clause, Issue.id)
         .limit(per_page)
         .offset(offset)
     )
@@ -230,6 +239,30 @@ async def load_series_issues_context(
         "issue_reading_views": issue_reading_views,
         "series_reading_aggregate": reading_aggregates.get(series_id),
     }
+
+
+def _issues_version(
+    series: Series, user_id: int, context: Mapping[str, object], request: Request
+) -> str:
+    """Fingerprint the panel and its out-of-band footer before rendering either one."""
+    rows = [
+        (i.id, i.issue_number, i.issue_number_text, i.title, i.release_date, i.status)
+        for i in cast("list[Issue]", context["issues"])
+    ]
+    # The rest of the context includes per-user reading views, totals, sort and page.
+    inputs = (
+        user_id,
+        get_settings().reader_enabled,
+        request.query_params.get("import_source") == "copy",
+        series.id,
+        series.title,
+        series.year_start,
+        series.monitored,
+        series.comicvine_id,
+        rows,
+        {k: v for k, v in context.items() if k != "issues"},
+    )
+    return hashlib.sha256(repr(inputs).encode()).hexdigest()
 
 
 def _issue_is_readable(issue: Issue, *, reader_enabled: bool) -> bool:
@@ -350,6 +383,7 @@ async def series_detail(
             request,
             user,
             series=series,
+            issues_version=_issues_version(series, user.id, issues_ctx, request),
             metadata_sync=await sync_settings(session, series_id),
             file_count=file_count,
             series_read_action=series_read_action,
@@ -1171,7 +1205,11 @@ async def htmx_series_issues(
     issue_sort: str = Query("-issue_number"),
 ) -> Response:
     """Return the series issues panel partial for HTMX polling."""
-    series = await session.get(Series, series_id)
+    series = await session.get(
+        Series,
+        series_id,
+        options=[load_only(Series.title, Series.year_start, Series.monitored, Series.comicvine_id)],
+    )
     if series is None:
         return Response(status_code=404)
 
@@ -1184,8 +1222,12 @@ async def htmx_series_issues(
         sort=issue_sort,
     )
 
+    version = _issues_version(series, user.id, issues_ctx, request)
+    if request.headers.get("X-Pullbox-Issues-Version") == version:
+        return Response(status_code=204, headers={"Cache-Control": "private, no-store"})
+
     return _templates().TemplateResponse(
         request,
         "partials/series_issues_bundle.html",
-        _ctx(request, user, series=series, **issues_ctx),
+        _ctx(request, user, series=series, issues_version=version, **issues_ctx),
     )

@@ -53,6 +53,7 @@ def _request(
 ) -> FormRequest:
     return FormRequest(
         headers={},
+        query_params={},
         cookies={},
         state=SimpleNamespace(),
         form_data=form_data or {},

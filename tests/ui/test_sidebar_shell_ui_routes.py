@@ -156,6 +156,7 @@ class TestSidebarShellRouteContracts:
         assert 'data-sidebar-badge-endpoint="/htmx/intervention/count"' in response.text
         assert 'data-sidebar-badge-endpoint="/health/badge"' in response.text
         assert 'data-sidebar-badge-trigger="every 10s"' in response.text
+        assert response.text.count('hx-trigger="every 10s [!document.hidden]"') >= 2
         assert 'data-testid="header-add-menu"' in response.text
         assert 'data-split-action-menu="true"' in response.text
         assert re.search(

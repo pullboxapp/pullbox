@@ -10,7 +10,7 @@
   {% if catalog_sync_refresh_active|default(false) %}
   data-catalog-refresh-active="true"
   hx-get="{{ request.url.path }}{% if request.url.query %}?{{ request.url.query }}{% endif %}"
-  hx-trigger="every 10s"
+  hx-trigger="every 10s [!document.hidden]"
   hx-target="#series-results-body"
   hx-select="#series-results-body"
   hx-sync="#series-results-body:replace"

@@ -3,6 +3,7 @@
 
 {#- Build base URL for HTMX requests preserving filter + sort state -#}
 {% set _qs_parts = [] %}
+{% if request.query_params.get('import_source') == 'copy' %}{% set _ = _qs_parts.append("import_source=copy") %}{% endif %}
 {% if issue_status %}{% set _ = _qs_parts.append("issue_status=" ~ issue_status) %}{% endif %}
 {% if issue_sort and issue_sort != "-issue_number" %}{% set _ = _qs_parts.append("issue_sort=" ~ issue_sort) %}{% endif %}
 {% if page > 1 %}{% set _ = _qs_parts.append("page=" ~ page) %}{% endif %}
@@ -10,6 +11,7 @@
 {% set completion_pct = ((owned_count / total_issue_count * 100)|round|int) if total_issue_count > 0 else 0 %}
 
 <section id="series-issues-panel"
+     data-issues-version="{{ issues_version }}"
      data-testid="series-detail-issues-section"
      x-data="seriesIssuesPanel()"
      x-init="init()"

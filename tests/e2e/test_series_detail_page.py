@@ -195,6 +195,75 @@ class TestSeriesDetailPage:
             == "Continue Batman #1"
         )
 
+    def test_hidden_series_stops_polling_and_preserves_filter_on_return(
+        self, authed_page, seeded_server: str
+    ) -> None:
+        page = authed_page
+        series = SeriesDetailPage(page, seeded_server)
+        sync = "/api/v1/series/1/metadata-sync"
+        panel = "/htmx/series/1/issues"
+        page.route(
+            "**" + sync,
+            lambda route: route.fulfill(
+                json={"run_id": "test", "phase": "issues", "done": 1, "total": 3}
+            ),
+        )
+        series.goto(1)
+        series.select_issue_status_filter("wanted")
+        page.wait_for_function(
+            """() => Alpine.$data(document.querySelector('[data-testid="series-metadata-links"]')).seriesRun?.phase === 'issues'"""
+        )
+        requests = []
+        page.on("request", lambda r: requests.append(r.url))
+        visibility = """hidden => {
+            Object.defineProperty(document, 'hidden', {configurable: true, value: hidden});
+            Object.defineProperty(document, 'visibilityState', {
+                configurable: true, value: hidden ? 'hidden' : 'visible'
+            });
+            document.dispatchEvent(new Event('visibilitychange'));
+        }"""
+        page.evaluate(visibility, True)
+        page.wait_for_timeout(3300)
+        assert not any(panel in url or sync in url for url in requests)
+        with (
+            page.expect_response(lambda r: panel in r.url) as poll,
+            page.expect_response("**" + sync),
+        ):
+            page.evaluate(visibility, False)
+        assert "issue_status=wanted" in poll.value.url
+        assert poll.value.status == 204
+        assert series.dropdown_label("series-detail-issues-status-select") == "Wanted"
+
+    def test_issue_poll_picks_up_another_tabs_reading_change_only_once(
+        self, authed_page, seeded_server: str, seeded_reader_state_guard: None
+    ) -> None:
+        page = authed_page
+        series = SeriesDetailPage(page, seeded_server)
+        series.goto(1)
+        panel = page.locator("#series-issues-panel")
+        version = panel.get_attribute("data-issues-version")
+        assert version
+        # Drive both checks explicitly so a timer can't consume the first change.
+        page.evaluate("window.pullboxSeriesIssuesCanPoll = () => false")
+        other = page.context.new_page()
+        try:
+            SeriesDetailPage(other, seeded_server).goto(1)
+            row = other.locator("#issue-1")
+            row.locator("[data-testid='series-issue-reading-menu'] > button").click()
+            row.get_by_role("menuitem", name="Mark read").click()
+            expect(row.get_by_test_id("series-issue-reading")).to_have_text("Read")
+        finally:
+            other.close()
+
+        with page.expect_response("**/htmx/series/1/issues") as changed:
+            panel.evaluate("el => htmx.trigger(el, 'refresh')")
+        assert changed.value.status == 200
+        expect(page.locator("#issue-1").get_by_test_id("series-issue-reading")).to_have_text("Read")
+        expect(panel).not_to_have_attribute("data-issues-version", version)
+        with page.expect_response("**/htmx/series/1/issues") as unchanged:
+            page.evaluate("window.dispatchEvent(new CustomEvent('series-files-rescanned'))")
+        assert unchanged.value.status == 204
+
     def test_issue_polling_pauses_while_a_reading_menu_has_focus(
         self,
         authed_page,

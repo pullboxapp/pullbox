@@ -67,7 +67,7 @@
         aria-atomic="true"
         class="app-sidebar-badge-slot"
         hx-get="{{ badge.endpoint }}"
-        hx-trigger="{{ badge.trigger|default('load') }}"
+        hx-trigger="{{ badge.trigger|default('load') }} [!document.hidden]"
         hx-target="this"
         hx-swap="innerHTML"
       >
