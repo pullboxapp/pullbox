@@ -33,8 +33,12 @@ from pullbox.schemas.issue_metadata_links import IssueLinkCurrent, IssueLinksRea
 from pullbox.schemas.series_metadata_links import SeriesLinksRead
 from pullbox.services import locg_editions
 from pullbox.services.issue_metadata_links import read_issue_links
-from pullbox.services.locg_addresses import publication_page, remember_addresses
-from pullbox.services.locg_releases import release_candidate
+from pullbox.services.locg_addresses import (
+    publication_page,
+    remember_addresses,
+    remember_series_address,
+)
+from pullbox.services.locg_releases import release_candidate, release_series_candidate
 from pullbox.services.locg_series_add import locg_confirmation, record_edition_identity
 from pullbox.services.locg_series_editor import remember_selection
 from pullbox.services.metadata_identity_review import (
@@ -309,8 +313,24 @@ class LinkChoice:
                 raise CatalogPreviewError(
                     "Select an individual LOCG edition, not its parent series."
                 )
-            hit, revision = reader.link_series(self.query or "", int(self.external_id))
+            if self.release_revision:
+                candidate = await release_series_candidate(
+                    session, self.local_id, series, self.query or ""
+                )
+                if (
+                    not candidate
+                    or str(candidate[0].id) != self.external_id
+                    or candidate[1] != self.release_revision
+                ):
+                    raise CatalogPreviewError(
+                        "The cached What's New series changed. Search again before linking."
+                    )
+                hit, revision = candidate
+            else:
+                hit, revision = reader.link_series(self.query or "", int(self.external_id))
             result = series_result(hit)
+            if self.release_revision:
+                result["release_revision"] = revision
             current = series.current.model_dump(mode="json")
             claims = series.identities
             owner_query = select(SeriesExternalIdentity.series_id).where(
@@ -451,5 +471,8 @@ class LinkChoice:
             else:
                 await confirm_locg_series_selection(session, request)
                 assert hit is not None
-                await remember_selection(session, self.local_id, hit)
+                if self.release_revision:
+                    await remember_series_address(session, self.local_id, hit)
+                else:
+                    await remember_selection(session, self.local_id, hit)
             return hit

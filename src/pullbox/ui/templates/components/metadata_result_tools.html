@@ -63,5 +63,6 @@
     <button type="button" class="btn-ghost btn-sm" @click="movePage(1)" :disabled="busy || offset + pageSize >= matchCount">Next</button>
   </div>
   <button type="button" class="btn-ghost btn-sm" x-show="searched && nextProviderPage"
-          @click="search(nextProviderPage)" :disabled="busy">Load more results</button>
+          @click="search(nextProviderPage)" :disabled="busy"
+          {% if kind == "series" %}x-text="typeof nextProviderPage === 'string' ? 'Load more LOCG results' : 'Load more results'"{% endif %}>Load more results</button>
 {% endmacro %}

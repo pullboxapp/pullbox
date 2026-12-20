@@ -6,15 +6,18 @@ import re
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import Text, cast, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.issue_community_rating import shared_score
 from pullbox.core.issue_numbers import normalize_issue_number_text
+from pullbox.models import Issue, Series
 from pullbox.models.metadata_identity import SeriesExternalIdentity
+from pullbox.models.series import SeriesType
 from pullbox.models.whats_new import WhatsNewReleaseCache
 from pullbox.providers.metadata.locg import Publication, SeriesHit
 from pullbox.schemas.issue_metadata_links import IssueLinksRead
+from pullbox.schemas.series_metadata_links import SeriesLinksRead
 from pullbox.services.issue_metadata_editor import custom_issue_value, display_editor_value
 from pullbox.services.locg_cache import release_address, release_rows
 from pullbox.services.whats_new_cache_service import DEFAULT_STALE_AFTER
@@ -135,6 +138,95 @@ class ReleaseIndex:
         ):
             return None
         return item, hit.slug
+
+
+async def release_series_candidate(
+    db: AsyncSession, series_id: int, links: SeriesLinksRead, query: str
+) -> tuple[SeriesHit, str] | None:
+    """Historical weeks can suggest a parent for manual review, never link an issue."""
+    title = links.current.title.strip()
+    if (
+        query.casefold() != title.casefold()
+        or await db.scalar(select(Series.series_type).where(Series.id == series_id))
+        != SeriesType.STANDARD
+    ):
+        return None
+    issues = (
+        await db.execute(
+            select(Issue.issue_number_text, Issue.store_date)
+            .where(Issue.series_id == series_id, Issue.store_date.is_not(None))
+            .limit(10001)
+        )
+    ).all()
+    if not issues or len(issues) > 10000:
+        return None
+    dates = {number: day.isoformat() for number, day in issues if day and number}
+    weeks = await db.stream_scalars(
+        select(WhatsNewReleaseCache.payload)
+        .where(cast(WhatsNewReleaseCache.payload, Text).icontains(title, autoescape=True))
+        .order_by(WhatsNewReleaseCache.fetched_at.desc())
+        .limit(53)
+        .execution_options(yield_per=1)
+    )
+    evidence: dict[str, tuple[str, str]] = {}
+    hit: SeriesHit | None = None
+    checked = 0
+    async for payload in weeks:
+        checked += 1
+        if checked > 52:
+            return None
+        for item in release_rows(payload):
+            series = item.get("series")
+            if (
+                not isinstance(series, dict)
+                or str(series.get("title")).strip().casefold() != title.casefold()
+            ):
+                continue
+            number = str(item.get("issue_number"))
+            if number not in dates or dates[number] != item.get("store_date"):
+                continue
+            match = re.fullmatch(
+                r"https://leagueofcomicgeeks\.com/comics/series/([1-9][0-9]{0,18})/([a-zA-Z0-9_-]{1,200})",
+                str(series.get("locg_url")),
+            )
+            if not match or str(series.get("locg_series_id")) != match[1]:
+                continue
+            publisher = item.get("publisher")
+            try:
+                parent = SeriesHit(
+                    id=int(match[1]),
+                    title=title,
+                    slug=match[2],
+                    year=series.get("start_year"),
+                    publisher=publisher.get("name") if isinstance(publisher, dict) else None,
+                )
+            except ValueError:
+                continue
+            external_id = str(item.get("locg_issue_id"))
+            row = base_release(item, parent, number, external_id)
+            if not row or row.title.partition("#")[0].strip().casefold() != title.casefold():
+                continue
+            if parent.year and links.current.year_start and parent.year != links.current.year_start:
+                continue
+            for identity in links.identities:
+                claim = series.get(f"{identity.namespace.value}_series_id")
+                if claim is not None and str(claim) != identity.external_id:
+                    return None
+            if hit and (
+                hit.id != parent.id
+                or hit.slug != parent.slug
+                or (hit.year and parent.year and hit.year != parent.year)
+            ):
+                return None
+            if not hit or (not hit.year and parent.year):
+                hit = parent
+            proof = (external_id, dates[number])
+            if evidence.setdefault(number, proof) != proof:
+                return None
+    if not hit:
+        return None
+    snapshot = json.dumps([hit.model_dump(), hit.slug, evidence], sort_keys=True)
+    return hit, hashlib.sha256(snapshot.encode()).hexdigest()
 
 
 async def release_index(db: AsyncSession, parent: SeriesHit, now: datetime) -> ReleaseIndex | None:

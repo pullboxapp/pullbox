@@ -138,7 +138,11 @@ class LocgStore(LocgLedger):
             logger.warning("locg_cache_store_failed", kind=kind)
 
     @staticmethod
-    def _search_key(query: str, standard: bool) -> str:
+    def _search_key(query: str, standard: bool, continuation: str = "") -> str:
+        if continuation:
+            return (
+                "page:" + hashlib.sha256(f"{query.casefold()}:{continuation}".encode()).hexdigest()
+            )
         key = hashlib.sha256(query.casefold().encode()).hexdigest()
         return ("counts:" if standard else "series:") + key
 
@@ -169,17 +173,19 @@ class LocgStore(LocgLedger):
             return None
 
     async def search(
-        self, query: str, *, standard: bool = False, count_hit: bool = True
+        self, query: str, *, standard: bool = False, count_hit: bool = True, continuation: str = ""
     ) -> tuple[SeriesPage, float] | None:
         return await self._recent(
-            self._search_key(query, standard), SeriesPage, count_hit=count_hit
+            self._search_key(query, standard, continuation), SeriesPage, count_hit=count_hit
         )
 
-    async def save_search(self, query: str, page: SeriesPage, *, standard: bool = False) -> None:
+    async def save_search(
+        self, query: str, page: SeriesPage, *, standard: bool = False, continuation: str = ""
+    ) -> None:
         data = page.model_dump(mode="json")
         for row, item in zip(data["items"], page.items, strict=True):
             row.update(cover_id=item.cover_id, issue_count=item.issue_count, slug=item.slug)
-        await self._save(_SEARCH, self._search_key(query, standard), data, self.now())
+        await self._save(_SEARCH, self._search_key(query, standard, continuation), data, self.now())
 
     async def editions(self, series_id: int) -> tuple[PublicationPage, float] | None:
         return await self._recent(f"editions:{series_id}", PublicationPage)

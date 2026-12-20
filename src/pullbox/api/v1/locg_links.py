@@ -31,6 +31,7 @@ from pullbox.services.locg_links import (
     linked_parent,
     series_result,
 )
+from pullbox.services.locg_releases import release_series_candidate
 from pullbox.services.metadata_sync import before_sync
 
 router = APIRouter(tags=["metadata"])
@@ -47,6 +48,7 @@ class Search(BaseModel):
     limit: int = Field(default=20, ge=1, le=1000)
     selected: ProviderId | None = None
     check_single: bool = False
+    more_ticket: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
 
 
 class LinkedSeries(BaseModel):
@@ -76,7 +78,7 @@ class Selection(BaseModel):
         if (
             (kind == "issues") != bool(self.parent_id)
             or (kind == "series") != bool(self.query)
-            or (kind == "series" and self.release_revision)
+            or (self.edition_parent_id and self.release_revision)
             or (kind != "series" and self.edition_parent_id)
         ):
             raise HTTPException(422, "Select a result for this library record.")
@@ -154,24 +156,47 @@ async def search(
     _user: InteractiveOperatorUser,
 ) -> dict[str, object]:
     reader = discovery(request)
+    if body.more_ticket and (body.selected or body.check_single):
+        raise HTTPException(422, "Choose just one LOCG search action.")
     try:
         links = await available_series(session, local_id)
         target = await locg_editions.target(session, local_id)
+        cached = (
+            None
+            if target.issue
+            else await release_series_candidate(session, local_id, links, body.query)
+        )
     except CatalogPreviewError as exc:
         raise HTTPException(409, str(exc)) from exc
     await session.rollback()
     editions = target.issue is not None
     selected = int(body.selected) if body.selected and editions else None
-    found = await reader.search(
-        body.query,
-        cached_only=bool(body.offset or body.check_single),
-        series_only=not editions,
-        selected=selected,
-        year=links.current.year_start,
-    )
-    if not found.groups and found.notice:
-        raise HTTPException(409, found.notice)
-    rows = []
+    if body.more_ticket:
+        try:
+            found = await reader.more_series(body.query, body.more_ticket)
+        except LocgPausedError as exc:
+            raise HTTPException(429, str(exc)) from exc
+        except CatalogPreviewError as exc:
+            raise HTTPException(409, str(exc)) from exc
+    else:
+        found = await reader.search(
+            body.query,
+            cached_only=bool(body.offset or body.check_single),
+            series_only=not editions,
+            selected=selected,
+            year=links.current.year_start,
+        )
+    rows: list[dict[str, object]] = []
+    # A continuation counts previously delivered provider cards, not the
+    # temporary What's New suggestion. Never pass this UI offset upstream.
+    start = body.offset
+    if cached and not any(group.series.id == cached[0].id for group in found.groups):
+        hit, revision = cached
+        rows.append(
+            {**series_result(hit), "page_url": series_page(hit), "release_revision": revision}
+        )
+        if body.more_ticket and start:
+            start += 1
     for group in found.groups:
         if selected and group.series.id != selected:
             continue
@@ -202,11 +227,12 @@ async def search(
             rows.extend(_edition_card(group.series, row) for row, _ in group.editions)
     if not rows and found.notice:
         raise HTTPException(409, found.notice)
-    end = body.offset + body.limit
+    end = start + body.limit
     return dict(
-        count_ticket="" if editions else found.count_ticket,
+        count_ticket="" if editions or body.offset else found.count_ticket,
+        more_ticket=found.more_ticket if not selected and end >= len(rows) else "",
         notice=found.notice,
-        results=rows[body.offset : end],
+        results=rows[start:end],
         outcome=dict(source="locg", next_offset=end if end < len(rows) else None),
     )
 

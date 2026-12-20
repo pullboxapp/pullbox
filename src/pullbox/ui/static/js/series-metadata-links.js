@@ -343,6 +343,7 @@ function metadataMatches(issueMode) {
     return natural.compare(number(left), number(right));
   }
   function compare(left, right) {
+    if (!issueMode && !!left.release_revision !== !!right.release_revision) return left.release_revision ? -1 : 1;
     return (issueMode ? compareIssues(left, right) : natural.compare(title(left), title(right)))
       || (year(left) || 10000) - (year(right) || 10000);
   }
@@ -359,12 +360,15 @@ function metadataMatches(issueMode) {
     setMatches(rows, next = null, append = false, notice = "") {
       const known = new Set(append ? this.providerRows.map(identity) : []);
       const added = rows.filter(row => !known.has(identity(row)));
-      const all = append ? [...this.providerRows, ...added] : added;
+      // A provider page may replace a What's New suggestion for the same ID.
+      const all = append === "merge"
+        ? [...new Map([...this.providerRows, ...rows].map(row => [identity(row), row])).values()]
+        : append ? [...this.providerRows, ...added] : added;
       this.providerRows = all.sort(compare);
       this.nextProviderPage = next;
       this.resultNotice = notice;
-      if (!append) this.resultYear = "";
       const years = [...new Set(all.map(yearKey))].sort((a, b) => (Number(b) || 0) - (Number(a) || 0));
+      if (!append || !years.includes(this.resultYear)) this.resultYear = "";
       this.resultYears = [{ value: "", label: "All years" }, ...years.map(value => ({
         value, label: value === "unknown" ? "Unknown" : value,
       }))];
@@ -377,6 +381,7 @@ function metadataMatches(issueMode) {
         const firstNew = matches.findIndex(row => !known.has(identity(row)));
         if (firstNew >= 0) start = Math.floor(firstNew / this.pageSize) * this.pageSize;
       }
+      start = Math.min(start, Math.floor(Math.max(0, matches.length - 1) / this.pageSize) * this.pageSize);
       this.offset = start;
       this.results = matches.slice(start, start + this.pageSize);
     },
@@ -550,6 +555,8 @@ function metadataEntityLinks(kind, localId) {
     describe: function (series) {
       if (issueMode && series.format_label) return this.editionDetails(series);
       if (series.source === "locg") {
+        if (!issueMode && series.release_revision) return ["Cached from What's New", series.year_start,
+          series.publisher].filter(Boolean).join(" · ");
         if (series.check_single) return "No labeled editions. Check whether LOCG lists just one primary publication.";
         if (series.browse_editions) return [series.publisher, series.year_start, "Choose a publication from this series"].filter(Boolean).join(" · ");
         if (series.edition_parent_id) return [series.publisher, series.format_label,
@@ -617,7 +624,10 @@ function metadataEntityLinks(kind, localId) {
     },
     readSeriesPage: async function (source, query, offset) {
       if (source === "locg") return this.request(endpoint + "/locg/search", {
-        query, offset: offset || 0, limit: 1000, ...(this.editionParent ? { selected: this.editionParent, check_single: this.checkSingle } : {}),
+        query, limit: 1000, ...(typeof offset === "string"
+          ? { more_ticket: offset, offset: this.providerRows.filter(row => !row.release_revision).length }
+          : { offset: offset || 0 }),
+        ...(this.editionParent ? { selected: this.editionParent, check_single: this.checkSingle } : {}),
       });
       var data = await this.request("/api/v1/metadata/search", {
         query, sources: [source], limit_per_source: 100,
@@ -650,7 +660,8 @@ function metadataEntityLinks(kind, localId) {
         if (this.disposed || generation !== this.generation) return;
         const notice = page.notice || (page.outcome.truncated && !page.outcome.next_offset
           ? "Only part of the catalog was returned. Narrow your search for more matches." : "");
-        this.setMatches(page.results, page.outcome.next_offset, !!offset, notice);
+        this.setMatches(page.results, page.outcome.next_offset ?? (page.more_ticket || null),
+          typeof offset === "string" ? "merge" : !!offset, notice);
         this.resultSource = page.outcome.source;
         this.candidate = null;
         this.searched = true;

@@ -224,6 +224,102 @@ def test_link_standalone_book_and_preview_publication_unlink(
     assert not errors
 
 
+def test_add_series_more_locg_search_results(authed_page, seeded_server, monkeypatch):
+    from pullbox.ui import series_routes
+
+    reader = AsyncMock()
+    reader.series.side_effect = [
+        SeriesPage(items=(SeriesHit(id=112, title="Alpha", issue_count=3),), total=1, more=True),
+        SeriesPage(items=(SeriesHit(id=113, title="Earth", issue_count=5),), total=1),
+    ]
+    discovery = LocgDiscovery(reader)
+    monkeypatch.setattr(series_routes, "locg_reader", lambda request, source: discovery)
+    page = authed_page
+    page.goto(f"{seeded_server}/series/add?source=locg&q=Earth")
+    more = page.get_by_role("button", name="Load more LOCG results")
+    expect(more).to_be_visible()
+    reader.series.assert_awaited_once()
+    more.click()
+    expect(page.locator("#metadata-result-locg-series-113")).to_be_visible()
+    expect(page.locator("#metadata-result-locg-series-112")).to_be_visible()
+    expect(more).to_be_hidden()
+    assert reader.series.await_count == 2
+    reader.publications.assert_not_awaited()
+    reader.catalog.assert_not_awaited()
+
+
+def test_link_series_locg_pages_and_saved_release(authed_page, seeded_server, monkeypatch):
+    from datetime import UTC, datetime
+
+    from pullbox.database import get_session_factory
+    from pullbox.models import Issue, Series
+    from pullbox.models.whats_new import WhatsNewCacheKind, WhatsNewReleaseCache
+    from pullbox.ui import series_routes
+
+    async def seed():
+        async with get_session_factory().begin() as db:
+            series = Series(title="Of the Earth", sort_title="Of the Earth", year_start=2026)
+            db.add(series)
+            await db.flush()
+            db.add(Issue(series_id=series.id, issue_number=1, store_date=date(2026, 6, 1)))
+            item = {
+                "title": f"{series.title} #1",
+                "issue_number": "1",
+                "store_date": "2026-06-01",
+                "series": {
+                    "title": series.title,
+                    "locg_series_id": 206998,
+                    "locg_url": "https://leagueofcomicgeeks.com/comics/series/206998/of-the-earth",
+                },
+                "locg_series_id": 206998,
+                "locg_issue_id": 90001,
+                "locg_url": "https://leagueofcomicgeeks.com/comic/90001/of-the-earth-1",
+            }
+            now = datetime.now(UTC)
+            db.add(
+                WhatsNewReleaseCache(
+                    cache_kind=WhatsNewCacheKind.CURRENT_WEEK,
+                    cache_key="week:link",
+                    payload={"issues": [item]},
+                    fetched_at=now,
+                    last_successful_refresh_at=now,
+                )
+            )
+            return series.id, series.title
+
+    sid, title = seeded_server.run_on_server(seed())
+    reader = AsyncMock()
+    reader.series.side_effect = [
+        SeriesPage(
+            items=tuple(SeriesHit(id=i, title=f"Alpha {i}") for i in range(1, 22)),
+            total=21,
+            more=True,
+        ),
+        SeriesPage(items=(SeriesHit(id=206998, title=title, year=2026),), total=1),
+    ]
+    discovery = LocgDiscovery(reader)
+    monkeypatch.setattr(locg_links, "get_discovery", lambda request: discovery)
+    monkeypatch.setattr(series_routes, "locg_reader", lambda request, source: discovery)
+    page = authed_page
+    page.goto(f"{seeded_server}/series/{sid}#link-provider=locg")
+    dialog = page.get_by_role("dialog", name="Link metadata provider", exact=True)
+    dialog.get_by_role("button", name="Search provider").click()
+    expect(dialog.get_by_text("Cached from What's New", exact=False)).to_be_visible()
+    dialog.get_by_role("button", name="Next", exact=True).click()
+    expect(dialog.get_by_text("Page 2", exact=True)).to_be_visible()
+    reader.series.assert_awaited_once()
+    more = dialog.get_by_role("button", name="Load more LOCG results")
+    more.click()
+    expect(more).to_be_hidden()
+    expect(dialog).not_to_contain_text("Cached from What's New")
+    expect(dialog).to_contain_text("22 results")
+    dialog.get_by_role("button", name=f"Review {title}").click()
+    expect(dialog.get_by_role("button", name="Link this series")).to_be_visible()
+    assert reader.series.await_count == 2
+    reader.standard_series.assert_not_awaited()
+    reader.catalog.assert_not_awaited()
+
+
 def test_series_link_reports_matches_and_opens_unlinked_issue_without_details(
     authed_page, seeded_server, monkeypatch
 ):

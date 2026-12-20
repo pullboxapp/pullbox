@@ -1,6 +1,7 @@
 """Experimental Add Series discovery against disposable provider responses only."""
 
 import io
+import re
 import sys
 from datetime import date
 from pathlib import Path
@@ -423,10 +424,34 @@ def reader(sec_app, monkeypatch):
     return source
 
 
+async def test_locg_search_pages_advance_only_on_demand(authenticated_client, reader):
+    from pullbox.providers.metadata.locg import SeriesHit, SeriesPage
+
+    reader.series.side_effect = [
+        SeriesPage(items=(SeriesHit(id=101, title="Alpha"),), total=1, more=True),
+        SeriesPage(items=(SeriesHit(id=102, title="Thor"),), total=1),
+    ]
+    first = await authenticated_client.get(QUERY)
+    assert "Load more LOCG results" in first.text
+    cursor = re.search(r'"X-Pullbox-LOCG-More":\s*"([0-9a-f]{32})"', first.text)[1]
+    quick = await authenticated_client.get(QUERY + "&search_mode=preview")
+    assert "Load more LOCG results" not in quick.text
+    reader.series.assert_awaited_once()
+    headers = {"HX-Request": "true", "X-Pullbox-LOCG-More": cursor}
+    for _ in range(2):
+        result = await authenticated_client.get(QUERY, headers=headers)
+        assert "metadata-result-locg-series-101" in result.text
+        assert "metadata-result-locg-series-102" in result.text
+        assert "Load more LOCG results" not in result.text
+    reader.series.assert_awaited_with("Thor by Straczynski", offset=1)
+    assert reader.series.await_count == 2
+    reader.publications.assert_not_awaited()
+    reader.standard_series.assert_not_awaited()
+
+
 async def test_card_metadata_only_uses_active_search_and_never_changes_add(
     authenticated_client, reader
 ):
-    import re
 
     client = authenticated_client
     row = reader.series.return_value.items[0]

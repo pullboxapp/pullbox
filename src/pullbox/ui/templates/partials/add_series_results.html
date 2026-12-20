@@ -53,6 +53,14 @@
       <div>{% for message in search_source_messages %}<p>{{ message }}</p>{% endfor %}</div>
     </div>
   {% endif %}
+  {% if locg_more_ticket %}
+    <button type="button" class="btn-ghost btn-sm"
+            hx-get="{{ search_pagination_base_url }}"
+            hx-target="#add-series-results" hx-swap="outerHTML" hx-push-url="false"
+            hx-headers='{"X-Pullbox-LOCG-More":"{{ locg_more_ticket }}"}'
+            hx-sync="#add-series-search-form:drop" hx-disabled-elt="this"
+            hx-indicator="#add-series-results-loading">Load more LOCG results</button>
+  {% endif %}
 
   {% if search_error %}
     <div class="inline-alert inline-alert-danger" role="alert">

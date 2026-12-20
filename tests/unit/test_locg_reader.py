@@ -789,6 +789,227 @@ async def test_lazy_catalog_keeps_rejecting_bad_rows_and_cursors(transport, prob
     get.assert_awaited_once()
 
 
+@pytest.mark.parametrize(
+    "operation,stage",
+    [
+        ("Search", "series_row"),
+        ("Issue counts", "series_row"),
+        ("Editions", "publication_row"),
+        ("Catalog", "publication_row"),
+    ],
+)
+async def test_list_failure_identifies_bad_row_without_exposing_data(
+    transport, monkeypatch, operation, stage
+):
+    from pullbox.providers.metadata import locg_reader
+    from pullbox.providers.metadata.locg import CatalogPreviewError
+
+    _, get = transport
+    log = Mock()
+    monkeypatch.setattr(locg_reader, "logger", log)
+    reader = LocgPreviewReader()
+    grouped = operation in ("Search", "Issue counts")
+    body = large_search(3) if grouped else large_publications(3)
+    if operation == "Catalog":
+        body["configurator"]["list"] = "series"
+    body["list"] = body["list"].replace("/2/book", "/private-response/book")
+    get.side_effect = response(body)
+    with pytest.raises(CatalogPreviewError) as error:
+        if operation == "Search":
+            await reader.series("private-query")
+        elif operation == "Issue counts":
+            await reader.standard_series("private-query")
+        elif operation == "Editions":
+            await reader.publications("", 42)
+        else:
+            await reader.catalog(42, 0)
+    log.warning.assert_called_once()
+    assert log.warning.call_args.args == ("locg_list_failed",)
+    fields = log.warning.call_args.kwargs
+    assert (fields["operation"], fields["stage"], fields["row_number"]) == (operation, stage, 2)
+    assert fields["http_status"] == 200 and fields["observed_bytes"] == len(json.dumps(body))
+    assert fields["reported_rows"] == fields["observed_rows"] == 3
+    assert fields["locg_series_id"] == (None if grouped else 42)
+    assert fields["offset"] == (0 if operation == "Catalog" else None)
+    assert "private" not in str(log.mock_calls) + str(error.value)
+    with pytest.raises(CatalogPreviewError, match="stopped"):
+        await reader.series("Other")
+    get.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "case,stage,reason",
+    [
+        ("transport", "transport", "transport_error"),
+        ("html", "json", "unexpected_markup"),
+        ("json", "json", "invalid_json"),
+        ("missing", "envelope", "missing_field"),
+        ("counts", "series_count", "count_mismatch"),
+        ("duplicate", "page", "duplicate_ids"),
+        ("year", "series_row", "validation_error"),
+    ],
+)
+async def test_search_failure_diagnostics_explain_the_stage_safely(
+    transport, monkeypatch, case, stage, reason
+):
+    from pullbox.providers.metadata import locg_reader
+    from pullbox.providers.metadata.locg import CatalogPreviewError
+
+    _, get = transport
+    log = Mock()
+    monkeypatch.setattr(locg_reader, "logger", log)
+    body = titles()
+    if case == "missing":
+        del body["configurator"]
+    elif case == "counts":
+        body["series_count"] = 42
+    elif case == "duplicate":
+        body = large_search(2)
+        body["list"] = body["list"].replace("/2/book", "/1/book")
+    elif case == "year":
+        body["list"] = body["list"].replace("2026", "0000")
+    body["private-key"] = "private-content"
+    raw = json.dumps(body).encode()
+    if case == "html":
+        raw = b"  <html>private-content</html>"
+    elif case == "json":
+        raw = b'{"private-key":'
+
+    async def send(*args, content_callback, **kwargs):
+        if case == "transport":
+            raise RuntimeError("private-credentials")
+        content_callback(raw)
+        return SimpleNamespace(status_code=200)
+
+    get.side_effect = send
+    reader = LocgPreviewReader()
+    with pytest.raises(CatalogPreviewError) as error:
+        await reader.series("private-query")
+    log.warning.assert_called_once()
+    fields = log.warning.call_args.kwargs
+    assert (fields["stage"], fields["reason"]) == (stage, reason)
+    assert fields["http_status"] == (None if case == "transport" else 200)
+    if case == "counts":
+        assert fields["series_count"] == 42 and fields["reported_total"] == 1
+    if case == "duplicate":
+        assert fields["distinct_ids"] == 1 and fields["observed_rows"] == 2
+    if case == "year":
+        assert fields["validation_field"] == "year"
+        assert fields["validation_code"] == "greater_than_equal"
+    assert "private" not in str(log.mock_calls) + str(error.value)
+    get.assert_awaited_once()
+
+
+async def test_extendable_search_with_page_sized_total_keeps_rows_and_counts(
+    transport, monkeypatch
+):
+    _, get = transport
+    wait = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", wait)
+    source = LocgDiscovery(LocgPreviewReader(clock=lambda: 0))
+    body = large_search(300)
+    body["configurator"]["extendable"] = 1
+    body["list"] = body["list"].replace("private-response", "Of the Earth", 1)
+    get.side_effect = response(body)
+
+    result = await source.search("Of the Earth")
+    assert len(result.groups) == 300
+    assert "Narrow your search" in result.notice
+    assert result.groups[0].publications is None
+    assert (await source.search("Of the Earth", cached_only=True)).groups == result.groups
+    get.assert_awaited_once()
+
+    body["configurator"]["format"] = ["1"]
+    body["list"] = body["list"].replace("<li>", '<li><span class="count-issues">6</span>', 1)
+    assert await source.series_counts(result.count_ticket) == {1: 6}
+    assert get.await_count == 2
+    wait.assert_awaited_once_with(30)
+
+
+async def test_extendable_editions_can_report_page_size_but_catalog_cannot(transport, monkeypatch):
+    from pullbox.providers.metadata.locg import CatalogPreviewError
+
+    _, get = transport
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    reader = LocgPreviewReader()
+    body = editions()
+    body["configurator"]["result_count"] = body["count"]
+    get.side_effect = response(body)
+    page = await reader.publications("", 42)
+    assert page.more and page.total == len(page.items) == 3
+    assert page.items[-1].variant_of == 3
+
+    body["configurator"]["list"] = "series"
+    with pytest.raises(CatalogPreviewError, match="another page after all 3"):
+        await reader.catalog(42, 0)
+    assert get.await_count == 2
+
+
+@pytest.mark.parametrize("echo", [300, 0, None])
+async def test_search_continuation_uses_raw_offset_once_and_retains_first_page(
+    transport, monkeypatch, echo
+):
+    from pullbox.providers.metadata.locg import CatalogPreviewError
+
+    _, get = transport
+    wait = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", wait)
+    source = LocgDiscovery(LocgPreviewReader(clock=lambda: 0))
+    first = large_search(300)
+    first["configurator"]["extendable"] = 1
+    get.side_effect = response(first)
+    initial = await source.search("Earth", series_only=True)
+    assert initial.more_ticket
+    cached = await source.search("Earth", cached_only=True)
+    assert cached.more_ticket == initial.more_ticket
+    with pytest.raises(CatalogPreviewError):
+        await source.more_series("Another", initial.more_ticket)
+    get.assert_awaited_once()
+    second = titles()
+    second["list"] = second["list"].replace("/42/book", "/301/book")
+    if echo is not None:
+        second["configurator"]["list_mode_offset"] = echo
+    get.side_effect = response(second)
+    combined = await source.more_series("Earth", initial.more_ticket)
+    assert [g.series.id for g in combined.groups] == list(range(1, 302))
+    assert source.link_series("Earth", 301)[0].title == "Book"
+    assert not combined.more_ticket and not combined.count_ticket
+    params = dict(get.await_args.kwargs["params"])
+    assert params["list"] == "search" and params["list_mode_offset"] == "300"
+    assert params["title"] == "Earth" and params["list_option"] == "series"
+    with pytest.raises(CatalogPreviewError):
+        await source.more_series("Earth", initial.more_ticket)
+    assert get.await_count == 2
+    wait.assert_awaited_once_with(30)
+
+
+@pytest.mark.parametrize("echo,more", [(0, True), (12, False), ("invalid", False)])
+async def test_search_continuation_rejects_an_unrelated_offset(transport, echo, more):
+    from pullbox.providers.metadata.locg import CatalogPreviewError
+
+    _, get = transport
+    body = titles()
+    body["configurator"].update(list_mode_offset=echo, extendable=int(more))
+    get.side_effect = response(body)
+    with pytest.raises(CatalogPreviewError, match="page offset"):
+        await LocgPreviewReader().series("Earth", offset=300)
+    get.assert_awaited_once()
+
+
+@pytest.mark.parametrize("size,total", [(0, 0), (0, 1), (2, 1)])
+async def test_extendable_search_rejects_empty_or_underreported_pages(transport, size, total):
+    from pullbox.providers.metadata.locg import CatalogPreviewError
+
+    _, get = transport
+    body = large_search(size)
+    body["configurator"].update(extendable=1, result_count=total)
+    body["series_count"] = total
+    get.side_effect = response(body)
+    with pytest.raises(CatalogPreviewError):
+        await LocgPreviewReader().series("Book")
+    get.assert_awaited_once()
+
+
 @pytest.mark.parametrize("size", [201, 1000])
 async def test_large_search_and_edition_responses_are_validated_and_cached(transport, size):
     _, get = transport
@@ -1026,7 +1247,9 @@ async def test_limit_keeps_verified_editions_and_counts_failed_attempts(monkeypa
         series_id=42, items=(Publication(id=52, title="Book Annual #1"),), total=1
     )
     monkeypatch.setattr(
-        locg_reader, "_parse", lambda _, key, offset, *, operation: series if key is None else page
+        locg_reader,
+        "_parse",
+        lambda _, key, offset, *, operation, diagnostics: series if key is None else page,
     )
     monkeypatch.setattr(asyncio, "sleep", AsyncMock())
     cached = await source.search("Book")

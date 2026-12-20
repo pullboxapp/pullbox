@@ -183,7 +183,9 @@ class _Page[T: _Row](BaseModel):
         if len({row.id for row in self.items}) != len(self.items):
             raise ValueError("Duplicate LOCG row")
         if self.more:
-            if not 0 < len(self.items) < self.total:
+            # Discovery can report only the current page size. Keep "more" authoritative
+            # for incomplete results; catalog offsets and totals are checked separately.
+            if not 0 < len(self.items) <= self.total:
                 raise ValueError("Invalid LOCG continuation")
         elif self.total != len(self.items):
             raise ValueError("Incomplete LOCG result")
@@ -556,7 +558,7 @@ class LocgReader(Protocol):
 
     async def aclose(self) -> None: ...
 
-    async def series(self, query: str) -> SeriesPage: ...
+    async def series(self, query: str, *, offset: int | None = None) -> SeriesPage: ...
 
     async def standard_series(self, query: str) -> SeriesPage: ...
 
@@ -613,6 +615,7 @@ class Discovery:
     groups: tuple[Group, ...] = ()
     notice: str = ""
     count_ticket: str = field(default="", compare=False)
+    more_ticket: str = field(default="", compare=False)
 
 
 def _in_title(query: str, title: str) -> bool:
@@ -626,8 +629,10 @@ def _in_title(query: str, title: str) -> bool:
 @dataclass(slots=True)
 class _Entry:
     query: str
-    page: SeriesPage
+    items: tuple[SeriesHit, ...]
+    more: bool
     expires: float
+    cursor: str = field(default_factory=lambda: secrets.token_hex(16))
     editions: dict[int, PublicationPage] = field(default_factory=dict)
     failed: dict[int, str] = field(default_factory=dict)
     generation: str = field(default_factory=lambda: secrets.token_hex(16))
@@ -637,19 +642,19 @@ class _Entry:
         # A grouped count is the number matching the query, not necessarily the
         # series size. Never count an issue-number or issue-subtitle search.
         title = self.query.partition("#")[0].strip()
-        if len(title) >= 2 and any(_in_title(title, s.title) for s in self.page.items):
+        if len(title) >= 2 and any(_in_title(title, s.title) for s in self.items):
             return title
-        if len(self.page.items) == 1:
-            title = self.page.items[0].title
+        if len(self.items) == 1:
+            title = self.items[0].title
             if 2 <= len(title) <= 120 and "#" not in title:
                 return title
         return ""
 
     def target(self, year: int | None) -> int | None:
         """Expand at most one unambiguous parent. Never fan out a broad search."""
-        if self.page.more:
+        if self.more:
             return None
-        rows = [s for s in self.page.items if year is None or s.year == year]
+        rows = [s for s in self.items if year is None or s.year == year]
         if len(rows) == 1:
             return rows[0].id
 
@@ -730,7 +735,7 @@ class LocgDiscovery:
         entry = self._current(" ".join(query.split()).casefold())
         current = self._catalogs.get(series_id)
         if entry:
-            for series in entry.page.items:
+            for series in entry.items:
                 if series.id == series_id:
                     if publication_id is not None:
                         return entry.edition(series, publication_id)
@@ -794,7 +799,7 @@ class LocgDiscovery:
         for entry in self._cache.values():
             if self._clock() >= entry.expires:
                 continue
-            if any(s.cover_id == cover_id for s in entry.page.items) or any(
+            if any(s.cover_id == cover_id for s in entry.items) or any(
                 p.cover_id == cover_id and p.format_label
                 for page in entry.editions.values()
                 for p in page.items
@@ -804,7 +809,7 @@ class LocgDiscovery:
 
     def _counts(self, entry: _Entry) -> dict[int, int]:
         counts = dict(entry.counts or {})
-        for row in entry.page.items:
+        for row in entry.items:
             catalog = self._catalogs.get(row.id)
             if catalog and catalog.expires > self._clock() and catalog.reviewed_count:
                 counts[row.id] = catalog.reviewed_count
@@ -831,7 +836,7 @@ class LocgDiscovery:
                 except (OSError, ValueError, RuntimeError):
                     return self._counts(entry)
                 by_id = {hit.id: hit for hit in page.items}
-                for row in entry.page.items:
+                for row in entry.items:
                     hit = by_id.get(row.id)
                     if (
                         hit
@@ -853,12 +858,12 @@ class LocgDiscovery:
                 entry.editions.get(row.id),
                 row.id in entry.failed,
             )
-            for row in entry.page.items
+            for row in entry.items
             if selected is None or selected == row.id
         )
         notices = []
-        if entry.page.more and selected is None:
-            notices.append("LOCG returned more series. Narrow your search for additional matches.")
+        if entry.more and selected is None:
+            notices.append("LOCG returned more series. Narrow your search or load more results.")
         elif len(groups) > 1 and not entry.editions and not entry.failed:
             notices.append(
                 "For LOCG annuals and collections, narrow the title or add the series "
@@ -877,7 +882,47 @@ class LocgDiscovery:
             and any(g.series.id not in counts for g in groups)
             and entry.count_query()
         )
-        return Discovery(groups, " ".join(notices), entry.generation if needs_counts else "")
+        more = entry.cursor if entry.more and selected is None and len(entry.items) < 10000 else ""
+        return Discovery(groups, " ".join(notices), entry.generation if needs_counts else "", more)
+
+    async def more_series(self, query: str, ticket: str) -> Discovery:
+        """Append exactly one provider page, never an offset supplied by the client."""
+        key = " ".join(query.split()).casefold()
+        async with self._lock:
+            entry = self._current(key)
+            if not entry or not entry.more or entry.cursor != ticket or len(entry.items) >= 10000:
+                raise CatalogPreviewError("The LOCG search changed or expired. Search again.")
+            ids = [row.id for row in entry.items]
+            # Never splice a saved page into a different ordering of the same query.
+            prior = hashlib.sha256(json.dumps(ids).encode()).hexdigest()
+            saved = await self.store.search(entry.query, continuation=prior) if self.store else None
+            if saved:
+                page, left = saved
+                entry.expires = min(entry.expires, self._clock() + left)
+            else:
+                await self._check_access_hold()
+                try:
+                    page = await self._reader.series(entry.query, offset=len(ids))
+                except (LocgPausedError, CatalogPreviewError):
+                    raise
+                except (OSError, RuntimeError, ValueError):
+                    raise CatalogPreviewError(
+                        "The next LOCG page is unavailable. Earlier results are unchanged."
+                    ) from None
+            if self._current(key) is not entry:
+                raise CatalogPreviewError("The LOCG search expired. Search again.")
+            if not page.items or not set(ids).isdisjoint(row.id for row in page.items):
+                raise CatalogPreviewError(
+                    "LOCG returned an empty or overlapping page. Earlier results are unchanged."
+                )
+            if len(ids) + len(page.items) > 10000:
+                raise CatalogPreviewError("Narrow your LOCG search to fewer than 10,000 results.")
+            if self.store and not saved:
+                await self.store.save_search(entry.query, page, continuation=prior)
+            entry.items += page.items
+            entry.more = page.more
+            entry.cursor = secrets.token_hex(16)
+            return self._result(entry)
 
     async def catalog(
         self, query: str, series_id: int, page: int, *, stepwise: bool = False
@@ -886,9 +931,7 @@ class LocgDiscovery:
         async with self._lock:
             entry = self._current(" ".join(query.split()).casefold())
             series = (
-                next((row for row in entry.page.items if row.id == series_id), None)
-                if entry
-                else None
+                next((row for row in entry.items if row.id == series_id), None) if entry else None
             )
             if series is None:
                 raise CatalogPreviewError("Search again before previewing this series.")
@@ -1270,7 +1313,7 @@ class LocgDiscovery:
             left = CATALOG_TTL.total_seconds() if page.items else 15 * 60
             if self.store:
                 await self.store.save_search(query, page)
-        entry = _Entry(query, page, self._clock() + left)
+        entry = _Entry(query, page.items, page.more, self._clock() + left)
         if len(self._cache) >= 32 and key not in self._cache:
             self._cache.popitem(last=False)
         self._cache[key] = entry
@@ -1291,14 +1334,15 @@ class LocgDiscovery:
             # Opening an editor never waits on the network lock or records a request.
             entry = self._current(query.casefold())
         if entry:
-            page, left = entry.page, entry.expires - self._clock()
+            rows, left = entry.items, entry.expires - self._clock()
         elif self.store and (cached := await self.store.search(query, count_hit=False)):
             page, left = cached
+            rows = page.items
         else:
             return None
         now = self.store.now() if self.store else datetime.now(UTC)
         checked = now - CATALOG_TTL + timedelta(seconds=left)
-        return next(((checked, row) for row in page.items if str(row.id) == external_id), None)
+        return next(((checked, row) for row in rows if str(row.id) == external_id), None)
 
     async def search(
         self,
@@ -1323,7 +1367,7 @@ class LocgDiscovery:
         async with self._lock:
             entry = self._current(key)
             if selected is not None and (
-                entry is None or not any(row.id == selected for row in entry.page.items)
+                entry is None or not any(row.id == selected for row in entry.items)
             ):
                 return Discovery(notice="Search again before choosing a series for LOCG editions.")
             if entry is None:

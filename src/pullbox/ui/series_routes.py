@@ -571,6 +571,7 @@ async def add_series_page(
         source=source if isinstance(source, MetadataSource) else None,
         locg=locg_reader(request, source),
         locg_only=source == "locg",
+        locg_more=request.headers.get("X-Pullbox-LOCG-More", ""),
         result_year=request.query_params.get("result_year", ""),
         filter_only=request.headers.get(FILTER_HEADER) == "1",
         cache_only=request.headers.get("X-Pullbox-Local-Results") == "1",
@@ -651,6 +652,7 @@ async def load_add_series_search_context(
     explicit_local_query: bool = False,
     locg: LocgDiscovery | None = None,
     locg_only: bool = False,
+    locg_more: str = "",
     cache_only: bool = False,
     result_year: str = "",
     filter_only: bool = False,
@@ -764,11 +766,21 @@ async def load_add_series_search_context(
         locg_results = Discovery()
         include_locg = locg is not None and source is None and allowed_sources is None
         if include_locg and locg is not None:
-            locg_results = await locg.search(
-                parsed_query.title_query,
-                cached_only=preview_mode or cache_only or filter_only or requested_page != 1,
-                year=parsed_query.year_hint,
-            )
+            if locg_more and not preview_mode and not cache_only:
+                filter_only = True
+                try:
+                    locg_results = await locg.more_series(parsed_query.title_query, locg_more)
+                except (CatalogPreviewError, LocgPausedError) as exc:
+                    prior = await locg.search(parsed_query.title_query, cached_only=True)
+                    locg_results = Discovery(prior.groups, str(exc), more_ticket=prior.more_ticket)
+            else:
+                locg_results = await locg.search(
+                    parsed_query.title_query,
+                    cached_only=preview_mode or cache_only or filter_only or requested_page != 1,
+                    year=parsed_query.year_hint,
+                )
+            if not preview_mode and not cache_only:
+                base_context["locg_more_ticket"] = locg_results.more_ticket
         snapshot = (
             SeriesDiscoveryRead(results=[], sources=[])
             if locg_only

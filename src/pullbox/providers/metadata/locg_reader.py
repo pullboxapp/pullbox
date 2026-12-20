@@ -217,40 +217,59 @@ def _check_field_limit(
 
 
 def _parse(
-    raw: bytearray, series_id: int | None, offset: int | None, *, operation: Operation
+    raw: bytearray,
+    series_id: int | None,
+    offset: int | None,
+    *,
+    operation: Operation,
+    diagnostics: "_ListDiagnostics",
 ) -> SeriesPage | PublicationPage | CatalogPage:
+    diagnostics.stage = "json"
     data = json.loads(raw)
+    diagnostics.stage = "envelope"
     cfg = data["configurator"]
     grouped = series_id is None
+    catalog = operation == "Catalog"
+    diagnostics.stage = "series_id"
     if str(cfg.get("series_id") or 0) != str(series_id or 0):
         raise CatalogPreviewError("LOCG did not confirm the selected series ID.")
+    diagnostics.stage = "envelope"
     if (
-        cfg["list"] != ("search" if offset is None else "series")
-        or (offset is None and cfg["list_option"] != ("series" if grouped else ""))
+        cfg["list"] != ("series" if catalog else "search")
+        or (not catalog and cfg["list_option"] != ("series" if grouped else ""))
         or str(cfg["extendable"]) not in ("0", "1")
         or not isinstance(data["list"], str)
     ):
         raise ValueError
-    count = _count(data["count"])
-    limit = SEARCH_ROW_LIMIT if offset is None else CATALOG_ROW_LIMIT
-    more = str(cfg["extendable"]) == "1"
-    lazy = offset is not None and str(cfg.get("lazy")) == "1"
-    # LOCG resets the echoed cursor to zero on the last lazy page. Keep the
-    # requested offset: the catalog still verifies continuity and ID disjointness.
+    diagnostics.stage = "row_count"
+    count = diagnostics.reported_rows = _count(data["count"])
+    limit = CATALOG_ROW_LIMIT if catalog else SEARCH_ROW_LIMIT
+    more = diagnostics.more = str(cfg["extendable"]) == "1"
+    lazy = catalog and str(cfg.get("lazy")) == "1"
+    # On a final page the next cursor can reset to zero (or be absent on
+    # grouped searches). Both consumers reject any overlap with earlier IDs.
+    echoed = cfg.get("list_mode_offset")
+    if re.fullmatch(r"[0-9]{1,9}", str(echoed)):
+        diagnostics.reported_offset = int(str(echoed))
     terminal_reset = (
-        lazy
-        and offset is not None
+        offset is not None
         and offset > 0
         and not more
         and count > 0
-        and str(cfg.get("list_mode_offset")) == "0"
+        and (
+            (lazy and str(echoed) == "0")
+            or (operation == "Search" and (echoed is None or str(echoed) == "0"))
+        )
     )
+    diagnostics.stage = "offset"
     if not terminal_reset and str(cfg.get("list_mode_offset", 0)) != str(offset or 0):
         raise CatalogPreviewError(
             "LOCG returned a different page offset. The list was not extended."
         )
+    diagnostics.stage = "markup"
     tree = import_module("selectolax.parser").HTMLParser(data["list"])
     nodes = tree.css("#comic-list-titles > li" if grouped else "#comic-list-issues > li")
+    diagnostics.observed_rows = len(nodes)
     if max(count, len(nodes)) > limit:
         logger.warning(
             "locg_response_row_limit",
@@ -263,6 +282,7 @@ def _parse(
             locg_series_id=series_id,
             offset=offset,
         )
+    diagnostics.stage = "row_count"
     if len(nodes) != count:
         raise CatalogPreviewError("The publication rows did not match LOCG's page count.")
     if count > limit:
@@ -275,12 +295,13 @@ def _parse(
         raise LocgResponseLimitError(
             f"LOCG returned {count:,} rows, above the {limit:,}-row limit. {guidance}"
         )
-    if offset is not None:
-        if series_id is None:
+    diagnostics.stage = "total"
+    if catalog:
+        if series_id is None or offset is None:
             raise CatalogPreviewError("LOCG did not confirm the selected series ID.")
-        total = _catalog_total(data, count, lazy=lazy)
+        total = diagnostics.reported_total = _catalog_total(data, count, lazy=lazy)
         try:
-            items = tuple(map(_publication, nodes))
+            items = diagnostics.rows("publication_row", nodes, _publication)
         except (ValueError, KeyError, TypeError, OverflowError, OSError) as exc:
             if isinstance(exc, ValidationError):
                 _check_field_limit(exc, operation, series_id)
@@ -295,18 +316,25 @@ def _parse(
             lazy=lazy,
             total=total,
         )
-    total = _count(cfg["result_count"])
+    total = diagnostics.reported_total = _count(cfg["result_count"])
     if series_id is None:
-        if _count(data.get("series_count", total)) != total:
+        diagnostics.stage = "series_count"
+        diagnostics.series_count = _count(data.get("series_count", total))
+        if diagnostics.series_count != total:
             raise ValueError
         verified_filter = operation == "Issue counts" and cfg.get("format") == ["1"]
         return SeriesPage(
-            items=tuple(_series(node, standard=verified_filter) for node in nodes),
-            total=total,
+            items=diagnostics.rows(
+                "series_row", nodes, lambda node: _series(node, standard=verified_filter)
+            ),
+            total=count if offset and not more and total == offset + count else total,
             more=more,
         )
     return PublicationPage(
-        series_id=series_id, items=tuple(map(_publication, nodes)), total=total, more=more
+        series_id=series_id,
+        items=diagnostics.rows("publication_row", nodes, _publication),
+        total=total,
+        more=more,
     )
 
 
@@ -806,11 +834,11 @@ async def _fetch(
             ("user_id", "0"),
             ("order", "date-desc"),
         ]
-        if offset is not None
+        if series_id is not None and offset is not None
         else [
             ("addons", "1"),
             ("list", "search"),
-            ("list_mode_offset", "0"),
+            ("list_mode_offset", str(offset or 0)),
             ("list_option", "series" if series_id is None else ""),
             ("user_id", "0"),
             ("view", "thumbs"),
@@ -896,6 +924,116 @@ class _ResponseDiagnostics:
             http_status=self.http_status,
             observed_bytes=self.observed_bytes,
             byte_limit=DETAIL_BYTE_LIMIT,
+            validation_field=field,
+            validation_code=code,
+        )
+
+
+@dataclass(slots=True)
+class _ListDiagnostics(_ResponseDiagnostics):
+    """Request-local parser progress. Never retain a query, row, or response body."""
+
+    stage: str = "transport"
+    reported_rows: int | None = None
+    reported_offset: int | None = None
+    observed_rows: int | None = None
+    reported_total: int | None = None
+    series_count: int | None = None
+    more: bool | None = None
+    row_number: int | None = None
+    distinct_ids: int | None = None
+
+    def rows[T: (SeriesHit, Publication)](
+        self,
+        stage: Literal["series_row", "publication_row"],
+        nodes: list[Any],
+        parse: Callable[[Any], T],
+    ) -> tuple[T, ...]:
+        self.stage = stage
+        rows = []
+        for index, node in enumerate(nodes, 1):
+            self.row_number = index
+            rows.append(parse(node))
+        self.row_number = None
+        self.stage = "page"
+        self.distinct_ids = len({row.id for row in rows})
+        return tuple(rows)
+
+    def report(
+        self,
+        operation: Operation,
+        series_id: int | None,
+        offset: int | None,
+        exc: Exception,
+        raw: bytearray | None = None,
+    ) -> None:
+        field = code = None
+        if self.http_status is None:
+            reason = "transport_error"
+        elif self.stage == "json":
+            reason = (
+                "unexpected_markup" if raw and raw.lstrip().startswith(b"<") else "invalid_json"
+            )
+        elif self.distinct_ids is not None and self.distinct_ids != self.observed_rows:
+            reason = "duplicate_ids"
+        elif isinstance(exc, KeyError):
+            reason = "missing_field"
+            if exc.args and exc.args[0] in (
+                "configurator",
+                "list",
+                "list_option",
+                "extendable",
+                "count",
+                "result_count",
+                "data-comic",
+                "href",
+            ):
+                field = exc.args[0]
+        elif isinstance(exc, ValidationError):
+            reason = "validation_error"
+            errors = exc.errors(include_input=False, include_context=False, include_url=False)
+            if errors:
+                location = errors[0]["loc"]
+                if location and location[0] in (
+                    SeriesHit.model_fields | Publication.model_fields | CatalogPage.model_fields
+                ):
+                    field = location[0]
+                kind = errors[0]["type"]
+                if kind in {
+                    "greater_than",
+                    "greater_than_equal",
+                    "less_than_equal",
+                    "int_type",
+                    "string_too_short",
+                    "string_pattern_mismatch",
+                    "value_error",
+                    "missing",
+                }:
+                    code = kind
+        elif (self.stage == "series_count" and self.series_count is not None) or (
+            self.stage == "row_count" and self.observed_rows is not None
+        ):
+            reason = "count_mismatch"
+        else:
+            reason = "parse_error"
+        logger.warning(
+            "locg_list_failed",
+            operation=operation,
+            stage=self.stage,
+            reason=reason,
+            locg_series_id=series_id,
+            offset=offset,
+            http_status=self.http_status,
+            observed_bytes=self.observed_bytes,
+            byte_limit=_BYTE_LIMIT,
+            reported_rows=self.reported_rows,
+            reported_offset=self.reported_offset,
+            observed_rows=self.observed_rows,
+            reported_total=self.reported_total,
+            series_count=self.series_count,
+            more=self.more,
+            row_number=self.row_number,
+            distinct_ids=self.distinct_ids,
             validation_field=field,
             validation_code=code,
         )
@@ -1118,8 +1256,8 @@ class LocgPreviewReader:
             raise ArtworkDeferredError("cooldown", now + timedelta(seconds=pause))
         return pixels
 
-    async def series(self, query: str) -> SeriesPage:
-        page = await self._read(query, None)
+    async def series(self, query: str, *, offset: int | None = None) -> SeriesPage:
+        page = await self._read(query, None, offset)
         assert isinstance(page, SeriesPage)
         return page
 
@@ -1174,7 +1312,7 @@ class LocgPreviewReader:
     ) -> SeriesPage | PublicationPage | CatalogPage:
         operation: Operation = (
             "Catalog"
-            if offset is not None
+            if series_id is not None and offset is not None
             else "Editions"
             if series_id is not None
             else "Issue counts"
@@ -1182,7 +1320,7 @@ class LocgPreviewReader:
             else "Search"
         )
         async with self._paced(operation) as proxy:
-            diagnostics = _ResponseDiagnostics()
+            diagnostics = _ListDiagnostics()
             try:
                 raw = await _fetch(
                     query,
@@ -1195,16 +1333,21 @@ class LocgPreviewReader:
                 )
             except (LocgPausedError, LocgDeniedError, LocgProxyError):
                 raise
-            except Exception:
+            except Exception as exc:
                 # A client may wrap the callback error. Trust the byte counter, not its message.
                 diagnostics.check_list_size(operation, series_id, offset)
+                diagnostics.report(operation, series_id, offset, exc)
                 raise
             diagnostics.http_status = 200
             diagnostics.check_list_size(operation, series_id, offset)
             try:
-                return _parse(raw, series_id, offset, operation=operation)
-            except ValidationError as exc:
-                _check_field_limit(exc, operation, series_id)
+                return _parse(raw, series_id, offset, operation=operation, diagnostics=diagnostics)
+            except LocgResponseLimitError:
+                raise
+            except Exception as exc:
+                if isinstance(exc, ValidationError):
+                    _check_field_limit(exc, operation, series_id)
+                diagnostics.report(operation, series_id, offset, exc, raw)
                 raise
 
     @asynccontextmanager

@@ -145,6 +145,155 @@ async def seed_releases(db, *items, upcoming=False):
         )
 
 
+async def test_link_search_continuation_is_explicit_and_cached(
+    target, authenticated_client, sec_app, sec_db
+):
+    reader, url, _ = target
+    store = LocgStore(sec_db)
+    sec_app.state.locg_discovery = LocgDiscovery(reader, store=store)
+    first = SeriesHit(id=42, title="Alpha")
+    reader.series.return_value = SeriesPage(items=(first,), total=1, more=True)
+    query = {"query": "Book", "action": "search"}
+    data = (await post(authenticated_client, url, **query)).json()
+    ticket = data["more_ticket"]
+    reader.series.return_value = SeriesPage(items=(first,), total=1)
+    bad = await post(authenticated_client, url, more_ticket=ticket, **query)
+    assert bad.status_code == 409
+    assert (await post(authenticated_client, url, **query)).json()["results"] == data["results"]
+    reader.series.return_value = SeriesPage(items=(SeriesHit(id=50, title="Book"),), total=1)
+    result = await post(authenticated_client, url, more_ticket=ticket, **query)
+    assert [r["external_id"] for r in result.json()["results"]] == ["42", "50"]
+    await reviewed(authenticated_client, url, query="Book", external_id="50")
+    assert reader.series.await_args_list == [
+        call("Book"),
+        call("Book", offset=1),
+        call("Book", offset=1),
+    ]
+    reader.reset_mock()
+    sec_app.state.locg_discovery = LocgDiscovery(reader, store=store)
+    loaded = (await post(authenticated_client, url, **query)).json()
+    replay = await post(authenticated_client, url, more_ticket=loaded["more_ticket"], **query)
+    assert replay.json()["results"] == result.json()["results"]
+    reader.series.assert_not_awaited()
+
+
+async def test_more_series_slices_loaded_cards_independently_of_provider_offset(
+    target, authenticated_client, sec_db
+):
+    reader, url, _ = target
+    async with sec_db.begin() as db:
+        await db.execute(update(Issue).values(store_date=date(2011, 2, 9)))
+    await seed_releases(sec_db, series_release())
+    first = tuple(SeriesHit(id=i, title=f"Title {i}") for i in range(1001, 2001))
+    reader.series.side_effect = [
+        SeriesPage(items=first, total=1000, more=True),
+        SeriesPage(items=(SeriesHit(id=42, title="Existing"),), total=1),
+    ]
+    query = dict(action="search", query="Existing", limit=1000)
+    start = (await post(authenticated_client, url, **query)).json()
+    assert start["outcome"]["next_offset"] == 1000 and not start["more_ticket"]
+    tail = (await post(authenticated_client, url, offset=1000, **query)).json()
+    assert tail["results"][0]["external_id"] == "2000"
+    reader.series.assert_awaited_once()
+    end = await post(
+        authenticated_client, url, offset=1000, more_ticket=tail["more_ticket"], **query
+    )
+    assert end.status_code == 200
+    assert [r["external_id"] for r in end.json()["results"]] == ["42"]
+    assert not end.json()["more_ticket"] and not end.json()["outcome"]["next_offset"]
+    reader.series.assert_awaited_with("Existing", offset=1000)
+
+
+def series_release(**changes):
+    return release(
+        **{
+            "series": {
+                "title": "Existing",
+                "start_year": 2010,
+                "locg_series_id": 42,
+                "locg_url": "https://leagueofcomicgeeks.com/comics/series/42/existing",
+            },
+            "publisher": {"name": "Press"},
+            "title": "Existing #1A",
+            **changes,
+        }
+    )
+
+
+@pytest.mark.parametrize("changed", [True, False])
+async def test_cached_series_can_be_reviewed_but_must_be_rechecked(
+    target, authenticated_client, sec_db, sec_app, changed
+):
+    reader, url, _ = target
+    sec_app.state.locg_discovery = LocgDiscovery(reader, store=LocgStore(sec_db))
+    await seed_releases(sec_db, series_release())
+    async with sec_db.begin() as db:
+        await db.execute(update(Issue).values(store_date=date(2011, 2, 9)))
+        await db.execute(
+            update(WhatsNewReleaseCache).values(fetched_at=datetime.now(UTC) - timedelta(days=80))
+        )
+    reader.series.return_value = SeriesPage(
+        items=(SeriesHit(id=99, title="Another"),), total=1, more=True
+    )
+    reply = (await post(authenticated_client, url, query="Existing", action="search")).json()
+    assert [row["external_id"] for row in reply["results"]] == ["42", "99"]
+    cached = reply["results"][0]
+    assert cached["page_url"].endswith("/42/existing") and cached["issue_count"] is None
+    choice = await reviewed(
+        authenticated_client,
+        url,
+        query="Existing",
+        external_id="42",
+        release_revision=cached["release_revision"],
+    )
+    reader.catalog.assert_not_awaited()
+    if changed:
+        async with sec_db.begin() as db:
+            await db.execute(update(WhatsNewReleaseCache).values(payload={"issues": []}))
+    result = await post(authenticated_client, url, action="confirm", **choice)
+    assert result.status_code == (409 if changed else 200), result.text
+    reader.series.assert_awaited_once()
+    if changed:
+        reader.catalog.assert_not_awaited()
+
+
+async def test_no_cached_suggestion_for_competing_series(target, authenticated_client, sec_db):
+    reader, url, _ = target
+    async with sec_db.begin() as db:
+        await db.execute(update(Issue).values(store_date=date(2011, 2, 9)))
+    other = series_release(locg_series_id=77)
+    other["series"].update(
+        locg_series_id=77, locg_url="https://leagueofcomicgeeks.com/comics/series/77/existing"
+    )
+    await seed_releases(sec_db, series_release(), other)
+    reader.series.return_value = SeriesPage(items=(), total=0)
+    response = await post(authenticated_client, url, action="search", query="Existing")
+    assert response.json()["results"] == []
+
+
+async def test_link_search_ignores_contradictory_cached_series_and_prefers_live(
+    target, authenticated_client, sec_db, sec_app
+):
+    reader, url, _ = target
+    sec_app.state.locg_discovery = LocgDiscovery(reader, store=LocgStore(sec_db))
+    async with sec_db.begin() as db:
+        await db.execute(update(Issue).values(store_date=date(2011, 2, 9)))
+    await seed_releases(sec_db, series_release(locg_series_id=77))
+    reader.series.return_value = SeriesPage(items=(SeriesHit(id=55, title="Other"),), total=1)
+    result = await post(authenticated_client, url, action="search", query="Existing")
+    assert [r["external_id"] for r in result.json()["results"]] == ["55"]
+    async with sec_db.begin() as db:
+        await db.execute(
+            update(WhatsNewReleaseCache).values(payload={"issues": [series_release()]})
+        )
+    reader.series.return_value = SeriesPage(items=(SeriesHit(id=42, title="Existing"),), total=1)
+    sec_app.state.locg_discovery = LocgDiscovery(reader)
+    rows = (await post(authenticated_client, url, action="search", query="Existing")).json()[
+        "results"
+    ]
+    assert len(rows) == 1 and rows[0]["external_id"] == "42" and "release_revision" not in rows[0]
+
+
 async def test_link_retains_locg_series_page_after_search_cache_expires(
     target, authenticated_client, sec_db, sec_app
 ):
