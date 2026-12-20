@@ -238,7 +238,12 @@ async def test_standalone_series_link_leaves_unproven_issue_for_review(
 
 
 @pytest.fixture
-async def sentient(authenticated_client, sec_db, tmp_path, request):
+def local_binding():
+    return "Trade Paperback"
+
+
+@pytest.fixture
+async def sentient(authenticated_client, sec_db, tmp_path, request, local_binding):
     path = gcd_dump(tmp_path / "gcd.db")
     case = getattr(request, "param", None)
     with closing(sqlite3.connect(path)) as db, db:
@@ -247,13 +252,14 @@ async def sentient(authenticated_client, sec_db, tmp_path, request):
             ALTER TABLE gcd_series ADD COLUMN binding TEXT;
             INSERT INTO gcd_publisher VALUES (2,'TKO Studios',0);
             INSERT INTO gcd_series VALUES
-                (161786,'Sentient','Sentient',2019,2019,2,1,1,0,0,1,'',1,'Trade Paperback');
+                (161786,'Sentient','Sentient',2019,2019,2,1,1,0,0,1,'',1,NULL);
             INSERT INTO gcd_issue VALUES
                 (2125699,161786,'[nn]','',1,0,NULL,'','2019-00-00','',180);
             ALTER TABLE gcd_issue ADD COLUMN on_sale_date_uncertain INTEGER DEFAULT 0;
             ALTER TABLE gcd_issue ADD COLUMN isbn TEXT;
             UPDATE gcd_issue SET isbn='978-1-7327485-4-5' WHERE id=2125699;
         """)
+        db.execute("UPDATE gcd_series SET binding=? WHERE id=161786", (local_binding,))
         if case == "printing":
             db.execute("""INSERT INTO gcd_issue (id,series_id,number,deleted,variant_of_id)
                           VALUES (2125700,161786,'[nn]',0,2125699)""")
@@ -350,6 +356,64 @@ async def test_undated_edition_refresh_uses_verified_binding(
             36 if api else 180,
         )
         assert (await session.scalar(select(IssueExternalIdentity))).external_id == "2125699"
+
+
+@pytest.mark.parametrize("sentient", ["both_missing"], indirect=True)
+@pytest.mark.parametrize(
+    "local_binding,api_binding,hardcover,linked",
+    [
+        ("squarebound; trade paperback", None, False, True),
+        ("squarebound; trade paperback", "squarebound; trade paperback", False, True),
+        ("softcover; trade paperback", "perfect bound (TPB)", False, True),
+        ("squarebound; hard cover", "cloth-bound [HC] with dust jacket", True, True),
+        ("hardcover with no dust jacket", "hardcover; without dustjacket", True, True),
+        ("squarebound", None, False, False),
+        ("trade paperback; hardcover", None, False, False),
+        ("hardcover (first edition), trade paperback (second edition)", None, True, False),
+        ("Trade Paperback", "paperback / hard-cover", False, False),
+        ("Trade Paperback", "squarebound; hardcover", False, False),
+        ("paperback ?", None, False, False),
+        ("not a paperback", None, False, False),
+        ("no trade paperback", None, False, False),
+        ("paperbackish", None, False, False),
+    ],
+)
+async def test_compound_binding_refresh(
+    authenticated_client, sec_app, sec_db, monkeypatch, sentient, api_binding, hardcover, linked
+):
+    series_id, issue_id = sentient
+    if hardcover:
+        async with sec_db.begin() as session:
+            (await session.get(Series, series_id)).series_type = SeriesType.HARDCOVER
+            (await session.get(Issue, issue_id)).issue_type = IssueType.HC
+    if api_binding:
+        await _stub_api(
+            authenticated_client,
+            sec_app,
+            monkeypatch,
+            2125699,
+            161786,
+            catalog=True,
+            year=2019,
+            edition=True,
+            edition_binding=api_binding,
+        )
+    if not linked:
+        with pytest.raises(SeriesRefreshError, match="binding"):
+            await _sentient_refresh(sec_db, series_id, bool(api_binding))
+        async with sec_db() as session:
+            assert await session.scalar(select(IssueExternalIdentity)) is None
+        return
+    await _sentient_refresh(sec_db, series_id, bool(api_binding))
+    async with sec_db() as session:
+        link = (await session.scalars(select(IssueExternalIdentity))).one()
+        assert (link.issue_id, link.external_id, link.verification_state) == (
+            issue_id,
+            "2125699",
+            "verified",
+        )
+        issue = (await session.scalars(select(Issue))).one()
+        assert (issue.issue_number_text, issue.store_date) == ("1", None)
 
 
 async def _graphic_novel(sec_db, sentient, *, files=(), catalog=None, binding=None):
@@ -486,8 +550,18 @@ async def test_undated_edition_api_does_not_hide_a_local_date_conflict(
         assert await session.scalar(select(IssueExternalIdentity)) is None
 
 
-@pytest.mark.parametrize("isbn,linked", [("9781732748545", 1), ("0-306-40615-2", 0)])
-async def test_undated_edition_respects_saved_isbn(authenticated_client, sentient, isbn, linked):
+@pytest.mark.parametrize(
+    "field,value,linked",
+    [
+        ("isbn", "9781732748545", 1),
+        ("isbn", "0-306-40615-2", 0),
+        ("edition_format", "squarebound; trade paperback", 1),
+        ("edition_format", "hardcover; trade paperback", 0),
+    ],
+)
+async def test_undated_edition_respects_saved_edition_fields(
+    authenticated_client, sentient, field, value, linked
+):
     client = authenticated_client
     series_id, issue_id = sentient
     url = f"/api/v1/issues/{issue_id}/metadata-editor/library"
@@ -496,7 +570,7 @@ async def test_undated_edition_respects_saved_isbn(authenticated_client, sentien
         url,
         json={
             "library_revision": revision,
-            "edits": {"isbn": {"source": "custom", "value": isbn, "protect": True}},
+            "edits": {field: {"source": "custom", "value": value, "protect": True}},
         },
         headers=csrf(client),
     )
@@ -1191,6 +1265,7 @@ async def _stub_api(
     year=2006,
     edition=False,
     edition_pages="36.000",
+    edition_binding="Trade Paperback",
 ):
     import httpx
 
@@ -1222,7 +1297,7 @@ async def _stub_api(
                 profile.update(
                     name="Sentient",
                     publisher={"id": 2, "name": "TKO Studios"},
-                    binding="Trade Paperback",
+                    binding=edition_binding,
                 )
             return httpx.Response(200, json=profile)
         row = issue_row(identifier, "[nn]")

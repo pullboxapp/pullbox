@@ -261,9 +261,13 @@ def _undated_edition_problem(
         for label in (
             series.series_type,
             member.issue_type.value if member.issue_type else None,
-            member.values.edition_format,
         )
     } - {None}
+    # A generic format like "Graphic Novel" says nothing about binding, but a
+    # mixed or uncertain binding must not fall back to the page count.
+    edition_format = member.values.edition_format
+    if edition_format and _BINDING_TERM.search(edition_format):
+        formats.add(_binding(edition_format))
     if series.binding:
         formats.add(_binding(series.binding))
     if (
@@ -354,13 +358,27 @@ async def provider_edition(
     )
 
 
+_BINDING_TERM = re.compile(
+    r"\b(?:(?P<hardcover>hc|hard[\s-]*(?:cover|back))"
+    r"|(?P<paperback>tpb?|(?:trade)?paper[\s-]*back|soft[\s-]*cover))\b",
+    re.I,
+)
+
+
 def _binding(label: object) -> str | None:
-    value = text_fact(label) or ""
-    if value == "hc" or value.startswith(("hardcover", "hard cover")):
-        return "hardcover"
-    if value in {"tp", "tpb"} or value.startswith(("trade paperback", "softcover", "paperback")):
-        return "paperback"
-    return None
+    """GCD may list construction first or describe multiple printings in one field."""
+    value = text_fact(label)
+    if not value or re.search(r"\?|\b(?:possibly|uncertain|maybe|or)\b", value):
+        return None
+    binding = None
+    for match in _BINDING_TERM.finditer(value):
+        if binding and binding != match.lastgroup:
+            return None
+        # "No hardcover" negates the binding; "hardcover with no jacket" does not.
+        if re.search(r"\b(?:not|no|non|without)\b[^;,]*$", value[: match.start()]):
+            return None
+        binding = match.lastgroup
+    return binding
 
 
 async def compare_edition(
