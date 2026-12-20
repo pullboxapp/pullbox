@@ -38,6 +38,10 @@ from pullbox.services.metadata_series_refresh_state import RefreshEntityState, S
 _LOCG = IdentityNamespace.LOCG
 _ISSUE = MetadataEntityKind.ISSUE
 NEEDS_MATCH = "LOCG: confirm a matching issue with Link provider before refreshing this series."
+NEEDS_STANDALONE_ISSUE = (
+    "LOCG: a standalone publication needs a single verified issue. "
+    "Review the issue link under Metadata Sources."
+)
 
 type PendingMatch = tuple[int, str, str]  # Library ID, designation, expected LOCG issue ID.
 
@@ -61,11 +65,14 @@ def linked_issue_count(state: SeriesRefreshState) -> int:
     return sum(_linked(issue) is not None for issue in state.issues)
 
 
-def _standalone(state: SeriesRefreshState) -> bool:
+def standalone_format(series_type: str | None, sole_issue_type: IssueType | None) -> bool:
     # Older records can carry the format only on their sole issue.
-    return state.series.values.series_type != SeriesType.STANDARD or (
-        len(state.issues) == 1 and state.issues[0].issue_type not in (None, IssueType.ISSUE)
-    )
+    return series_type != SeriesType.STANDARD or sole_issue_type not in (None, IssueType.ISSUE)
+
+
+def _standalone(state: SeriesRefreshState) -> bool:
+    sole_issue_type = state.issues[0].issue_type if len(state.issues) == 1 else None
+    return standalone_format(state.series.values.series_type, sole_issue_type)
 
 
 def _exact_standalone(state: SeriesRefreshState, selection: CatalogSelection) -> bool:
@@ -108,11 +115,7 @@ async def read_catalog(
         return None, "LOCG: review the series type before refreshing this catalog."
     standalone = _standalone(state)
     if standalone and (len(state.issues) != 1 or not _linked(state.issues[0])):
-        return (
-            None,
-            "LOCG: a standalone publication needs a single verified issue. "
-            "Review the issue link under Metadata Sources.",
-        )
+        return None, NEEDS_STANDALONE_ISSUE
     reviewed = state.issues[0].edition if standalone else None
     linked = {
         key: member.values.issue_number_text for member in state.issues if (key := _linked(member))

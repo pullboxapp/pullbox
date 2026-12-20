@@ -1,21 +1,28 @@
 """Recheck actionable warnings against saved identities, without any provider requests."""
 
+import json
 import re
 from datetime import UTC, datetime
 
 from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import MetadataSource
 from pullbox.core.metadata_identity_state import IdentityVerificationState
-from pullbox.models import Issue
+from pullbox.models import Issue, Series
 from pullbox.models.metadata_identity import IssueExternalIdentity as Link
 from pullbox.models.metadata_identity import SeriesExternalIdentity as Parent
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.schemas.series_metadata_links import SeriesSyncStatus
 from pullbox.services.locg_cache import peek_dates
-from pullbox.services.locg_catalog_refresh import PendingMatch, review_notice
+from pullbox.services.locg_catalog_refresh import (
+    NEEDS_STANDALONE_ISSUE,
+    PendingMatch,
+    review_notice,
+    standalone_format,
+)
 from pullbox.services.metadata_read_cache import cached_issue_details
 
 _VERIFIED = IdentityVerificationState.VERIFIED
@@ -38,11 +45,41 @@ def _links(sid: int, namespace: str, parent: str) -> Select[int, str | None, str
     )
 
 
+async def _standalone_linked(db: AsyncSession, sid: int, parent: str) -> bool:
+    # Count unlinked siblings too. A single verified link is not necessarily a sole issue.
+    sibling = aliased(Issue)
+    siblings = select(sibling.id).where(sibling.series_id == sid, sibling.id != Issue.id)
+    statement = (
+        _links(sid, "locg", parent)
+        .join(Series, Series.id == Issue.series_id)
+        .add_columns(Series.series_type, Issue.issue_type, Link.evidence_locator)
+        .where(~siblings.exists())
+    )
+    row = (await db.execute(statement)).one_or_none()
+    if not row or not standalone_format(row.series_type, row.issue_type):
+        return False
+    # Use the saved confirmation, not a catalog page that can expire before this run.
+    try:
+        evidence = json.loads(row.evidence_locator or "{}")
+    except ValueError:
+        return False
+    return (
+        isinstance(evidence, dict)
+        and evidence.get("local_id") == row.id
+        and evidence.get("identity")
+        == {"namespace": "locg", "entity_kind": "issue", "external_id": row.external_id}
+        and evidence.get("parent_identity")
+        == {"namespace": "locg", "entity_kind": "series", "external_id": parent}
+    )
+
+
 async def _locg(
     db: AsyncSession, sid: int, parent: str, state: SeriesSyncStatus, reviews: list[PendingMatch]
 ) -> None:
     if not parent.isdecimal():
         return
+    if NEEDS_STANDALONE_ISSUE in state.notices and await _standalone_linked(db, sid, parent):
+        state.notices.remove(NEEDS_STANDALONE_ISSUE)
     notice = next(
         (n for n in state.notices if n.startswith("LOCG: ") and " unconfirmed (" in n), None
     )

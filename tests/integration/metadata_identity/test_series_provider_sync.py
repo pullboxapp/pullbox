@@ -201,6 +201,80 @@ async def test_only_resolved_locg_reviews_disappear_from_completed_status(
         assert (await sync._row(db, sid)).payload["progress"]["notices"][1].startswith("LOCG: 2")
 
 
+async def test_completed_standalone_notice_tracks_the_current_verified_issue(identity_probe_db):
+    from pullbox.core.metadata_identity_events import prepare_identity_event
+    from pullbox.models.issue import IssueType
+    from pullbox.models.series import SeriesType
+    from pullbox.providers.metadata.locg import SeriesHit
+    from pullbox.services import series_provider_sync as sync
+    from pullbox.services.locg_issue_linking import catalog_request
+
+    _, factory, _ = identity_probe_db
+    sid, _ = await superman(factory, 1, age=25)
+    notice = (
+        "LOCG: a standalone publication needs a single verified issue. "
+        "Review the issue link under Metadata Sources."
+    )
+    mismatch = "LOCG: a verified issue is missing or renumbered. Review the issue links."
+    async with factory.begin() as db:
+        series = await db.get(Series, sid)
+        series.series_type = SeriesType.ONE_SHOT
+        issue = await db.scalar(select(Issue).where(Issue.series_id == sid))
+        child = await db.scalar(
+            select(IssueExternalIdentity).where(IssueExternalIdentity.issue_id == issue.id)
+        )
+        child.verification_state = "stale"
+        await sync.enqueue(db, sid, "test", linked=True, before=None)
+        await db.flush()
+        row = await sync._row(db, sid)
+        work = sync._Work.model_validate(row.payload)
+        work.progress.phase = "finished"
+        work.notice(notice)
+        work.notice(mismatch)
+        sync._save(row, work)
+
+        async def notices():
+            await db.flush()
+            return (await sync.status(db, sid)).notices
+
+        def evidence(parent):
+            hit = SeriesHit(id=parent, title=series.title)
+            request = catalog_request(hit, issue.id, 5001, "a" * 64)
+            return prepare_identity_event(request).request_json
+
+        child.evidence_locator = evidence(178013)
+        assert await notices() == [notice, mismatch]
+        child.verification_state = "verified"
+        for invalid in (None, "malformed", evidence(999999)):
+            child.evidence_locator = invalid
+            assert await notices() == [notice, mismatch]
+        child.evidence_locator = evidence(178013)
+        parent = await db.scalar(
+            select(SeriesExternalIdentity).where(
+                SeriesExternalIdentity.series_id == sid,
+                SeriesExternalIdentity.identity_namespace == "locg",
+            )
+        )
+        parent.verification_state = "stale"
+        assert await notices() == [notice, mismatch]
+        parent.verification_state = "verified"
+        for kind in SeriesType:
+            series.series_type = kind
+            expected = [notice, mismatch] if kind == SeriesType.STANDARD else [mismatch]
+            assert await notices() == expected, kind
+
+        series.series_type = SeriesType.STANDARD
+        issue.issue_type = IssueType.OMNIBUS
+        assert await notices() == [mismatch]
+        series.series_type = SeriesType.ONE_SHOT
+        child.external_id = "9999"
+        assert await notices() == [notice, mismatch]
+        child.external_id = "5001"
+        db.add(Issue(series_id=sid, issue_number=2, issue_number_text="2"))
+        assert await notices() == [notice, mismatch]
+        assert row.payload["progress"]["notices"] == [notice, mismatch]
+
+
 @pytest.mark.parametrize("age,expected", [(0, 2), (25, 0)])
 async def test_link_uses_verified_fresh_locg_date_not_number(
     identity_probe_db, age, expected, monkeypatch
