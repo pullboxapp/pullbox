@@ -605,7 +605,7 @@ class TestSeriesDetailRouteContracts:
             assert "Metadata syncing" in refresh_html
             assert "metadataSyncing: true" in response.text
             assert (
-                ':disabled="refreshing || metadataSyncing || !!catalogStep'
+                ':disabled="refreshing || metadataSyncing || syncActive() || !!catalogStep'
                 ' || continuingLinks || linking"' in refresh_html
             )
             assert "metadataSyncing ? 'Metadata syncing...' : 'Refresh metadata'" in refresh_html

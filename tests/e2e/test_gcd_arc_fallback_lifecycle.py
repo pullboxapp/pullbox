@@ -122,7 +122,10 @@ def test_local_fallback_add_and_refresh_preserve_review(
     form.get_by_label("Library root for new series").click()
     page.get_by_role("option", name=re.compile("E2E Library")).click()
     form.get_by_role("button", name="Add Story Arc", exact=True).click()
-    page.wait_for_url(re.compile(r"/story-arcs/\d+\?notice=catalog-added$"))
+    expect(
+        page.get_by_text("Story arc added with your reviewed reading order.", exact=False)
+    ).to_be_visible()
+    expect(page).to_have_url(re.compile(r"/story-arcs/\d+$"))
     arc_url = page.url.split("?")[0]
     arc_id = int(arc_url.rsplit("/", 1)[1])
     source, initial = _run_async_blocking(saved_arc(arc_id))
@@ -169,7 +172,8 @@ def test_local_fallback_add_and_refresh_preserve_review(
     assert gcd_arc_wire["calls"] == calls_before
     page.get_by_label("I reviewed these provider changes").check()
     page.get_by_role("button", name="Save reviewed changes").click()
-    page.wait_for_url(f"{arc_url}?notice=catalog-refreshed")
+    expect(page.get_by_text("Provider changes saved.", exact=False)).to_be_visible()
+    expect(page).to_have_url(arc_url)
     expect(page.locator('[data-exact-issue-number="[nn]"]')).to_contain_text("Unnumbered chapter")
     source, refreshed = _run_async_blocking(saved_arc(arc_id))
     assert source == "gcd_local" and refreshed[:3] == initial

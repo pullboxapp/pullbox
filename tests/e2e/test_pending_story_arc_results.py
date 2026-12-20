@@ -130,7 +130,10 @@ def test_open_and_save_local_arc_during_search(authed_page, seeded_server, remot
     form.get_by_label("Library root for new series").click()
     page.get_by_role("option", name=re.compile("E2E Library")).click()
     form.get_by_role("button", name="Add Story Arc", exact=True).click()
-    page.wait_for_url(re.compile(r"/story-arcs/\d+\?notice=catalog-added$"))
+    expect(
+        page.get_by_text("Story arc added with your reviewed reading order.", exact=False)
+    ).to_be_visible()
+    expect(page).to_have_url(re.compile(r"/story-arcs/\d+$"))
     identifier = int(page.url.split("?")[0].rsplit("/", 1)[1])
     saved_source, members = _run_async_blocking(saved_arc(identifier))
     assert saved_source == "gcd_local"

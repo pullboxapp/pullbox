@@ -29,7 +29,8 @@
   {% include "partials/metadata_links_read_error.html" %}
   <p class="text-sm text-pb-text-sec" role="status" x-show="!linksUnavailable && syncing" x-cloak>Initial series metadata sync is in progress. Refresh will be available after it finishes.</p>
   <p class="text-sm text-pb-text-sec" role="status" x-show="refreshingIssue" x-cloak>Refreshing this issue's metadata...</p>
-  <p class="text-sm text-pb-success" role="status" x-show="message" x-text="message" x-cloak></p>
+  {% include "partials/metadata_feedback.html" %}
+  <p class="text-sm text-pb-warning" role="status" x-show="linkWarning" x-text="linkWarning" x-cloak></p>
   <p class="text-sm text-pb-error" role="alert" x-show="error && !open" x-text="error" x-cloak></p>
   {% call entity_link_dialog("issue-link-title", "Link issue metadata provider", "Link this issue", edition_picker=true) %}
     <p class="text-sm text-pb-text-sec" x-show="!comparing && !candidate && source !== 'locg'">Choose the same issue from a provider already linked to this series. Linking can fill missing library fields without changing saved values, protected blanks, the issue number or any files.</p>

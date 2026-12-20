@@ -1,3 +1,13 @@
+{% macro file_result() %}
+  {% if file_sync_message %}
+    {% if file_sync_success %}
+      <p role="status" class="text-sm text-pb-success" x-data="detailNotice()"
+         x-init="show($el.textContent)" x-show="text">{{ file_sync_message }}</p>
+    {% else %}
+      <p role="alert" class="text-sm text-pb-warning">{{ file_sync_message }}</p>
+    {% endif %}
+  {% endif %}
+{% endmacro %}
 <section id="story-arc-file-sync" aria-label="Story Arc files"
          hx-get="/story-arcs/{{ file_sync.arc_id }}/file-sync"
          hx-trigger="{% if file_sync.pending %}every 3s{% else %}story-arc-files-refresh{% endif %}"
@@ -6,7 +16,7 @@
   {% if file_sync.enabled and file_sync.total %}
     <div class="rounded-lg border border-pb-border bg-pb-card p-4 space-y-3">
       <p class="text-sm font-semibold text-pb-text">Story Arc files: {{ file_sync.completed - (file_sync.kept_count|default(0)) }} of {{ file_sync.total }} synchronized{% if file_sync.kept_count %}; {{ file_sync.kept_count }} kept by choice{% endif %}</p>
-      {% if file_sync_message %}<p role="status" class="text-sm text-pb-text-sec">{{ file_sync_message }}</p>{% endif %}
+      {{ file_result() }}
       {% if file_sync.destination_failures %}
         <p class="text-sm text-pb-warning">{{ file_sync.destination_failures }} files could not synchronize because the destination folder was unavailable. Check permissions and the mount for <span class="font-mono break-all">{{ file_sync.destination }}</span>, then recheck and retry.</p>
       {% elif file_sync.failed > file_sync.changed_count %}
@@ -51,8 +61,8 @@
         </form>
       {% endif %}
     </div>
-  {% elif file_sync_message %}
-    <p role="status" class="text-sm text-pb-text-sec">{{ file_sync_message }}</p>
+  {% else %}
+    {{ file_result() }}
   {% endif %}
 </section>
 {% if file_sync_oob %}

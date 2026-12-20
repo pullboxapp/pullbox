@@ -170,7 +170,8 @@ def test_existing_metron_order_preview_and_apply(authed_page, seeded_server):
         expect(body.get_by_role("alert")).to_contain_text("Nothing was applied")
         assert page.url == url
         apply.click()
-        page.wait_for_url(f"**/story-arcs/{arc_id}?notice=publication-order")
+        expect(page.get_by_text("Metron publication order applied.", exact=False)).to_be_visible()
+        expect(page).to_have_url(url)
         preview.click()
         expect(body.get_by_text("already in Metron publication order", exact=False)).to_be_visible()
         expect(apply).to_have_count(0)
@@ -427,7 +428,10 @@ def test_keyboard_catalog_add_and_refresh_preserve_reviewed_order(
         page, name="story-arc-catalog-review", include=["[data-testid='story-arc-catalog-preview']"]
     )
     form.get_by_role("button", name="Add Story Arc", exact=True).click()
-    page.wait_for_url(re.compile(r"/story-arcs/\d+\?notice=catalog-added$"))
+    expect(
+        page.get_by_text("Story arc added with your reviewed reading order.", exact=False)
+    ).to_be_visible()
+    expect(page).to_have_url(re.compile(r"/story-arcs/\d+$"))
     arc_url = page.url.split("?", 1)[0]
     page.goto(f"{arc_url}?per_page=1", wait_until="networkidle")
     rows = page.locator('[data-testid="story-arc-reading-order-table"] tbody')
@@ -516,7 +520,8 @@ def test_keyboard_catalog_add_and_refresh_preserve_reviewed_order(
     ):
         monitor.press("Space")
     assert monitored.value.status in (204, 303), monitored.value.text()
-    page.wait_for_url(re.compile(r"/story-arcs/\d+\?notice=updated$"))
+    expect(page.get_by_text("Story arc monitoring updated.", exact=True)).to_be_visible()
+    expect(page).to_have_url(arc_url)
     expect(monitor).to_be_checked()
     with page.expect_navigation(wait_until="load"):
         monitor.press("Space")
@@ -650,7 +655,8 @@ def test_keyboard_catalog_add_and_refresh_preserve_reviewed_order(
     check.click()
     page.get_by_label("I reviewed these provider changes").check()
     page.get_by_role("button", name="Save reviewed changes").click()
-    page.wait_for_url(re.compile(r"/story-arcs/\d+\?notice=catalog-refreshed$"))
+    expect(page.get_by_text("Provider changes saved.", exact=False)).to_be_visible()
+    expect(page).to_have_url(arc_url)
     expect(page.locator("[data-membership-id]")).to_have_count(3)
     expect(page.locator("[data-membership-id]").nth(0)).to_have_attribute(
         "data-exact-issue-number", "1AU"
@@ -668,7 +674,8 @@ def test_keyboard_catalog_add_and_refresh_preserve_reviewed_order(
     expect(page.get_by_role("button", name="Confirm reading order")).to_be_visible()
     expect(page.get_by_role("button", name="Search library")).to_have_count(0)
     page.get_by_role("button", name="Confirm reading order").click()
-    page.wait_for_url(re.compile(r"/story-arcs/\d+\?.*notice=resolved.*$"))
+    expect(page.get_by_text("Story arc entry matched to the canonical issue.")).to_be_visible()
+    expect(page).not_to_have_url(re.compile("notice="))
     expect(page.get_by_role("button", name="Review issue 2 match")).to_have_count(0)
     page.goto(f"{seeded_server}/story-arcs/add")
     page.get_by_label("Story Arc name").fill("Numbering")
@@ -890,7 +897,10 @@ def test_preview_pagination_retry_and_add_keep_all_page_choices(
         )
     ) as submitted:
         page.get_by_role("button", name="Add Story Arc", exact=True).click()
-    page.wait_for_url(re.compile(r"/story-arcs/\d+\?notice=catalog-added$"))
+    expect(
+        page.get_by_text("Story arc added with your reviewed reading order.", exact=False)
+    ).to_be_visible()
+    expect(page).to_have_url(re.compile(r"/story-arcs/\d+$"))
     body = submitted.value.post_data or ""
     assert body.count('name="issue_provider_ids"') == 51
     assert body.count('name="skipped_issue_provider_ids"') == 2

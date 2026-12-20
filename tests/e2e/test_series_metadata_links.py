@@ -425,6 +425,69 @@ def test_series_sync_retry_failed_lookups(authed_page, seeded_server):
     assert posts == [{"run_id": "a" * 32, "action": "retry"}]
 
 
+def test_series_completion_only_appears_for_a_live_retry(authed_page, seeded_server):
+    page = authed_page
+    page.clock.install()
+    run = {
+        "run_id": "a" * 32,
+        "phase": "finished",
+        "done": 1,
+        "total": 1,
+        "can_retry": True,
+        "failures": [{"number": "700", "provider": "LOCG", "message": "Check the link."}],
+    }
+
+    def sync(route):
+        if route.request.method == "POST":
+            run.update(run_id="b" * 32, phase="issues", done=0, can_retry=False, retrying=True)
+        route.fulfill(json=run)
+
+    page.route("**/api/v1/series/1/metadata-sync", sync)
+    SeriesDetailPage(page, seeded_server).goto(1)
+    card = page.get_by_test_id("series-metadata-links")
+    retry = card.get_by_role("button", name="Retry failed lookups")
+    expect(retry).to_be_visible()
+    page.clock.fast_forward(6000)
+    expect(card.get_by_text("#700 · LOCG: Check the link.")).to_be_visible()
+    retry.click()
+    progress = card.get_by_text("Retrying failed lookups:", exact=False)
+    expect(progress).to_be_visible()
+    page.clock.fast_forward(6000)
+    expect(progress).to_be_visible()
+    run.update(phase="finished", done=1, failures=[])
+    page.clock.fast_forward(3100)
+    complete = card.get_by_text("Lookup retry complete.", exact=False)
+    expect(complete).to_be_visible()
+    page.clock.fast_forward(4000)
+    expect(complete).to_be_visible()
+    page.clock.fast_forward(1100)
+    expect(complete).to_be_hidden(timeout=1000)
+    with page.expect_response("**/api/v1/series/1/metadata-sync"):
+        page.reload()
+    expect(card.get_by_test_id("series-sync-status")).to_be_hidden()
+    expect(complete).to_be_hidden()
+
+
+def test_fast_series_refresh_shows_a_finished_run_once(authed_page, seeded_server):
+    page = authed_page
+    run = {"run_id": "b" * 32, "phase": "finished", "done": 2, "total": 2}
+    page.route("**/api/v1/series/1/metadata-sync", lambda route: route.fulfill(json=run))
+    page.route(
+        "**/api/v1/series/1/refresh",
+        lambda route: route.fulfill(json={}, headers={"X-Pullbox-Series-Sync": "queued"}),
+    )
+    SeriesDetailPage(page, seeded_server).goto(1)
+    complete = page.get_by_text("Metadata check complete. 2 of 2 issues checked.", exact=True)
+    expect(complete).to_be_hidden()
+    with page.expect_navigation():
+        page.get_by_test_id("series-action-refresh").click()
+    expect(complete).to_be_visible()
+    with page.expect_response("**/api/v1/series/1/metadata-sync"):
+        page.reload()
+    expect(complete).to_be_hidden()
+    assert not page.evaluate("window.history.state?.pullboxSeriesRefresh")
+
+
 def test_series_sync_can_pause_resume_and_cancel(authed_page, seeded_server):
     page = authed_page
     status = {"run_id": "1" * 32, "phase": "issues", "total": 28, "done": 2, "notices": []}

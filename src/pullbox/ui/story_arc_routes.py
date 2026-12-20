@@ -437,6 +437,7 @@ async def _file_sync_response(
     story_arc_id: int,
     *,
     message: str = "",
+    success: bool = False,
 ) -> Response:
     try:
         status = await load_story_arc_file_sync_status(session, story_arc_id)
@@ -445,7 +446,14 @@ async def _file_sync_response(
     return _templates().TemplateResponse(
         request,
         "partials/story_arc_file_sync.html",
-        _ctx(request, user, file_sync=status, file_sync_message=message, file_sync_oob=True),
+        _ctx(
+            request,
+            user,
+            file_sync=status,
+            file_sync_message=message,
+            file_sync_success=success,
+            file_sync_oob=True,
+        ),
     )
 
 
@@ -489,6 +497,7 @@ async def story_arc_file_sync_retry(
         session,
         story_arc_id,
         message=f"{count} files queued for recheck. Original library files stay unchanged.",
+        success=True,
     )
 
 
@@ -539,6 +548,7 @@ async def story_arc_copy_replace(
         user,
         session,
         story_arc_id,
+        success=True,
         message=(
             "Current arc copy kept. Neither file was changed."
             if decision == "keep"

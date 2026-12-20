@@ -492,6 +492,30 @@ def test_link_review_stays_on_arc_and_only_body_scrolls(
     assert page.url == url
 
 
+def test_arc_notice_expires_and_is_not_replayed(authed_page, seeded_server, review_arc):
+    page = authed_page
+    page.clock.install()
+    arc_id, _, _ = review_arc
+    base = f"{seeded_server}/story-arcs/{arc_id}"
+    url = f"{base}?notice=metadata-saved&page=1#linked-providers"
+    page.goto(url)
+    notice = page.get_by_text("Story Arc metadata saved.", exact=True)
+    expect(notice).to_be_visible()
+    expect(page).to_have_url(f"{base}?page=1#linked-providers", timeout=1500)
+    page.clock.fast_forward(5100)
+    expect(notice).to_be_hidden(timeout=1000)
+    page.goto(url)
+    expect(notice).to_be_visible()
+    page.reload()
+    expect(notice).to_be_hidden()
+    page.goto(url)
+    expect(notice).to_be_visible()
+    page.goto(f"{seeded_server}/series/1")
+    page.go_back()
+    expect(page.get_by_test_id("story-arc-detail-page")).to_be_visible()
+    expect(notice).to_be_hidden()
+
+
 def test_descriptive_refresh_is_separate_from_chapter_review(
     authed_page, seeded_server, review_arc
 ):

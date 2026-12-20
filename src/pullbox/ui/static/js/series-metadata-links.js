@@ -52,10 +52,15 @@ function seriesMetadataLinks(seriesId) {
     syncActive() {
       return !!this.seriesRun && !["finished", "failed", "cancelled"].includes(this.seriesRun.phase);
     },
+    syncNeedsAttention() {
+      const run = this.seriesRun;
+      return !!run && (run.phase === "failed" || run.can_retry || run.failures?.length ||
+        run.review || run.locg_access || run.locg_unreleased || run.notices?.length);
+    },
     syncLabel() {
       const run = this.seriesRun;
       if (!run) return "";
-      const count = run.done + " of " + run.total + " issues checked";
+      const count = run.done + " of " + run.total + (run.total === 1 ? " issue checked" : " issues checked");
       if (run.paused) return "Synchronization paused. " + (run.wait_reason ? run.wait_reason + ". " : "") + count + ".";
       if (run.waiting) return (run.wait_reason || "Waiting for the provider") + ". " + count + ". Pullbox will resume automatically.";
       if (run.retrying && run.phase === "issues") return "Retrying failed lookups: " + count + ".";
@@ -83,6 +88,7 @@ function seriesMetadataLinks(seriesId) {
     },
     async readSync(action = null) {
       if (this.disposed || this.syncBusy) return;
+      if (action) this.feedback.clear();
       clearTimeout(this.syncTimer);
       const read = ++this.syncRead;
       if (action) this.syncBusy = true;
@@ -90,12 +96,18 @@ function seriesMetadataLinks(seriesId) {
         const state = await this.request("/api/v1/series/" + seriesId + "/metadata-sync",
           action ? {action, run_id: this.seriesRun.run_id} : undefined);
         if (this.disposed || read !== this.syncRead) return;
-        const active = this.syncActive();
+        const active = this.syncActive() && this.seriesRun.run_id === state?.run_id;
+        // A refresh can finish during the redirect. Consume its one-visit marker once.
+        const fresh = this.refreshSyncQueued;
+        if (fresh) this.refreshSyncQueued = false;
         this.seriesRun = state;
         this.syncUnavailable = false;
         if (this.syncActive() && !state.paused) {
           this.syncTimer = setTimeout(() => this.readSync(), state.waiting ? 10000 : 3000);
-        } else if (active && state?.phase === "finished") {
+        } else if (state && !this.syncActive() && !this.syncNeedsAttention() && (active || action || fresh)) {
+          this.feedback.show(this.syncLabel());
+        }
+        if (active && state?.phase === "finished") {
           window.dispatchEvent(new CustomEvent("series-link-enriched", {detail: seriesId}));
         }
       } catch {
@@ -137,7 +149,7 @@ function seriesMetadataLinks(seriesId) {
           this.locgReview = result.review_issues || [];
           this.locgReviewStart = 0;
           this.locgReviewOpen = false;
-          this.message = this.linkOutcome(result);
+          this.showLinkOutcome(result);
           void this.readSync();
         }
       } catch (error) {
@@ -148,6 +160,8 @@ function seriesMetadataLinks(seriesId) {
       } finally { this.continuingLinks = false; }
     },
     startSeriesRefresh(previous = null) {
+      this.feedback.clear();
+      this.linkWarning = "";
       this.refreshMetadata((page, failed) => {
         if (this.disposed) return;
         if (page) void this.nextCatalogStep(page, false);
@@ -281,7 +295,7 @@ function issueMetadataLinks(issueId) {
           if (owner.disposed) return;
           owner.linking = false;
           owner.resetSearch();
-          owner.message = "LOCG edition linked to this book and its only issue.";
+          owner.feedback.show("LOCG edition linked to this book and its only issue.");
           owner.closeLink();
         },
       };
@@ -428,7 +442,7 @@ function metadataEntityLinks(kind, localId) {
       }
     },
     open: false, loading: true, linksUnavailable: false, readGeneration: 0,
-    busy: false, error: "", message: "", trigger: null, retryTarget: null,
+    busy: false, error: "", feedback: detailNotice(), linkWarning: "", trigger: null, retryTarget: null,
     current: {}, identities: [], sources: [], source: "", query: "",
     locgHints: {}, locgPending: false, locgVersion: 0,
     editionParent: null, checkSingle: false, canLinkLocgEdition: false,
@@ -452,7 +466,7 @@ function metadataEntityLinks(kind, localId) {
       this.source = review[1];
       this.openLink();
     },
-    destroy: function () { clearTimeout(this.syncTimer); this.disposed = true; this.generation += 1; this.endCatalogWait(); },
+    destroy: function () { this.feedback.clear(); clearTimeout(this.syncTimer); this.disposed = true; this.generation += 1; this.endCatalogWait(); },
     request: async function (url, body) {
       var response = await fetch(url, body === undefined ? { cache: "no-store" } : {
         method: "POST", headers: {
@@ -564,6 +578,7 @@ function metadataEntityLinks(kind, localId) {
     },
     openLink: function () {
       if (this.loading || this.linksUnavailable) return;
+      this.feedback.clear();
       this.trigger = this.$refs.linkProvider;
       this.retryTarget = this.$refs.retryLinks;
       this.open = true;
@@ -733,6 +748,13 @@ function metadataEntityLinks(kind, localId) {
       if (review.current_external_id && review.current_external_id !== review.external_id) return "This " + (issueMode ? "issue" : "series") + " already has a different match for this provider. No match will be replaced.";
       return "";
     },
+    showLinkOutcome(result) {
+      const needsAttention = result.fill_skipped || result.issue_links?.unavailable ||
+        result.issue_links?.unmatched || (!issueMode && !result.issue_links && !result.edition && !result.catalog_progress);
+      const text = this.linkOutcome(result);
+      this.linkWarning = needsAttention ? text : "";
+      this.feedback.show(needsAttention ? "" : text);
+    },
     linkOutcome: function (result) {
       const locg = result.source === "locg";
       if (locg && issueMode) return "LOCG issue linked. No metadata or files changed.";
@@ -794,7 +816,7 @@ function metadataEntityLinks(kind, localId) {
         this.locgReview = result.review_issues || [];
         this.locgReviewOpen = false;
         this.locgReviewStart = 0;
-        this.message = this.linkOutcome(result);
+        this.showLinkOutcome(result);
         this.clearLocgHints();
         this.closeLink();
         if (result.catalog_progress) void this.nextCatalogStep(result.catalog_progress, true);
@@ -805,7 +827,10 @@ function metadataEntityLinks(kind, localId) {
         if (issueMode && result.filled_fields) {
           try { await this.reloadIssueDetails(); }
           catch (_) {
-            if (!this.disposed) this.message += " Reload the page to see the saved values.";
+            if (!this.disposed) {
+              this.feedback.clear();
+              this.linkWarning = this.linkOutcome(result) + " Reload the page to see the saved values.";
+            }
           }
         }
       } catch (error) { if (!this.disposed) this.error = error.message; }
@@ -818,7 +843,8 @@ function metadataEntityLinks(kind, localId) {
     refreshIssueMetadata: async function () {
       if (this.refreshingIssue || this.loading || this.linksUnavailable || !this.canRefresh) return;
       this.refreshingIssue = true;
-      this.message = "";
+      this.feedback.clear();
+      this.linkWarning = "";
       this.error = "";
       try {
         var result = await this.request("/api/v1/issues/" + localId + "/refresh-metadata", {});
@@ -826,9 +852,12 @@ function metadataEntityLinks(kind, localId) {
         await this.reloadIssueDetails();
         if (this.disposed) return;
         await this.load();
-        this.message = result.outcomes.length || result.notices?.length
-          ? ["Metadata refreshed with available providers."].concat(result.notices || []).join(" ")
-          : result.file_sync ? "Issue metadata refreshed." : "Issue metadata refreshed. Your edits, reading progress and files were preserved.";
+        if (result.outcomes.length || result.notices?.length) {
+          this.linkWarning = ["Metadata refreshed with available providers."].concat(result.notices || []).join(" ");
+        } else {
+          this.feedback.show(result.file_sync ? "Issue metadata refreshed." :
+            "Issue metadata refreshed. Your edits, reading progress and files were preserved.");
+        }
         this.syncReview = result.file_sync === "review";
         if (result.file_sync) {
           window.dispatchEvent(new CustomEvent("issue-sync-result", {detail:{id:localId, state:result.file_sync}}));

@@ -30,9 +30,12 @@ function storyArcReviewPage(url) {
 
 function storyArcReviewDialog() {
   return {
+    feedback: detailNotice(),
+    destroy() { this.feedback.clear(); },
     refreshing: false,
     async refreshDetails(id) {
       if (this.refreshing || this.phase) return;
+      this.feedback.clear();
       this.refreshing = true;
       this.notice = "Refreshing Story Arc metadata...";
       try {
@@ -60,6 +63,7 @@ function storyArcReviewDialog() {
       this.unlinking = event.detail.elt.hasAttribute('data-arc-unlink');
       this.phase = event.detail.requestConfig.verb === 'post' ? 'saving' : 'loading';
       if (!this.$refs.dialog.open) {
+        this.feedback.clear();
         this.notice = '';
         this.opener = event.detail.elt;
         this.$refs.dialog.showModal();
@@ -86,7 +90,7 @@ function storyArcReviewDialog() {
       this.xhr = null;
       this.phase = '';
       this.close();
-      this.notice = 'Provider linked.';
+      this.feedback.show('Provider linked.');
       this.$refs.heading.focus({preventScroll: true});
     },
   };
@@ -180,6 +184,12 @@ function storyArcMetadataEditor(id) {
 
 function storyArcDetail() {
   return {
+    consumeArcNotice() {
+      const url = new URL(window.location.href);
+      if (!url.searchParams.has("notice")) return;
+      url.searchParams.delete("notice");
+      window.history.replaceState(window.history.state, "", url);
+    },
     coverModalOpen: false, coverModalUrl: '', reordering: false, reorderError: '',
     deletePreview: null, deletePhase: '', deleteError: '', deleteUrl: '', deleteGeneration: 0,
     showPaths: false, pathItems: [], pathCursors: [0], pathNext: null, pathBusy: false, pathError: '', pathRetry: [0],

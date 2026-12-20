@@ -798,11 +798,38 @@ function readCsrfTokenFromBody() {
   }
 }
 
+// A confirmation belongs to the current visit, not to the saved job or its history.
+function detailNotice() {
+  let timer, listeners;
+  return {
+    text: "",
+    clear() {
+      clearTimeout(timer);
+      listeners?.abort();
+      this.text = "";
+    },
+    show(text) {
+      this.clear();
+      if (!text) return;
+      this.text = text;
+      listeners = new AbortController();
+      const dismiss = () => this.clear();
+      window.addEventListener("pagehide", dismiss, { signal: listeners.signal });
+      document.addEventListener("htmx:beforeHistorySave", dismiss, { signal: listeners.signal });
+      timer = setTimeout(dismiss, 5000);
+    },
+    destroy() { this.clear(); },
+  };
+}
+
 function readingStateActions() {
   return {
+    savedNotice: detailNotice(),
+    destroy() { this.savedNotice.clear(); },
     busy: false,
     readingMenuOpen: false,
-    statusMessage: "",
+    readingStatus: "",
+    get statusMessage() { return this.readingStatus || this.savedNotice.text; },
     statusIsError: false,
 
     issueId: function () {
@@ -823,7 +850,8 @@ function readingStateActions() {
       }
 
       this.busy = true;
-      this.statusMessage = "Saving…";
+      this.savedNotice.clear();
+      this.readingStatus = "Saving…";
       this.statusIsError = false;
       try {
         var response = await fetch(
@@ -841,10 +869,12 @@ function readingStateActions() {
         if (!response.ok) {
           throw new Error("reading-state-update-failed");
         }
-        this.statusMessage = "Saved";
+        this.readingStatus = "";
+        this.savedNotice.show("Saved");
         await this.refreshReadingSurface();
       } catch (_error) {
-        this.statusMessage = "That reading update didn’t save. Try again.";
+        this.savedNotice.clear();
+        this.readingStatus = "That reading update didn’t save. Try again.";
         this.statusIsError = true;
       } finally {
         this.busy = false;
@@ -20411,7 +20441,8 @@ function seriesDetailPage(config) {
     metadataSyncTimer: null,
     issueSearchState: {},
     refreshSourceNotices: [],
-    refreshLocgLinked: 0,
+    refreshFeedback: detailNotice(),
+    refreshSyncQueued: false,
 
     init: function () {
       this.monitored = !!cfg.monitored;
@@ -20422,7 +20453,13 @@ function seriesDetailPage(config) {
         var report = state.pullboxSeriesRefresh;
         if (report.seriesId === cfg.seriesId && Array.isArray(report.notices)) {
           this.refreshSourceNotices = report.notices;
-          this.refreshLocgLinked = Number.isSafeInteger(report.locgLinked) ? report.locgLinked : 0;
+          this.refreshSyncQueued = !!report.syncQueued;
+          var linked = report.locgLinked;
+          if (Number.isSafeInteger(linked) && linked > 0) {
+            this.refreshFeedback.show("LOCG linked " + linked + (linked === 1 ? " existing issue." : " existing issues."));
+          } else if (!report.notices.length && !report.syncQueued) {
+            this.refreshFeedback.show("Metadata refreshed.");
+          }
         }
         state = Object.assign({}, state);
         delete state.pullboxSeriesRefresh;
@@ -20452,6 +20489,7 @@ function seriesDetailPage(config) {
     },
 
     destroy: function () {
+      this.refreshFeedback.clear();
       if (this.metadataSyncTimer !== null) {
         clearTimeout(this.metadataSyncTimer);
         this.metadataSyncTimer = null;
@@ -20783,7 +20821,8 @@ function seriesDetailPage(config) {
       if (self.refreshing) return;
       self.refreshing = true;
       self.refreshSourceNotices = [];
-      self.refreshLocgLinked = 0;
+      self.refreshFeedback.clear();
+      self.refreshSyncQueued = false;
       self.sidecarOutcome = "";
       self.sidecarCounts = null;
       var failureMessage = "Failed to refresh metadata";
@@ -20817,11 +20856,12 @@ function seriesDetailPage(config) {
             destination.searchParams.set("series-json", sidecars);
             var counts = self.parseSidecarCounts(response.headers.get("X-Pullbox-Series-Json-Counts"));
             if (counts) destination.searchParams.set("series-json-counts", JSON.stringify(counts));
-          } else if (!notices.length && !linked) self.dispatchToast(response.headers.get("X-Pullbox-Series-Sync") ? "Series checked. Synchronizing issues..." : "Metadata refreshed", "success");
-          if (notices.length || linked) {
+          }
+          var syncQueued = !!response.headers.get("X-Pullbox-Series-Sync");
+          if (notices.length || linked || syncQueued || !sidecars) {
             // Show this result after reloading the saved series, without putting messages in URLs.
             window.history.replaceState(Object.assign({}, window.history.state, {
-              pullboxSeriesRefresh: { seriesId: cfg.seriesId, notices: notices, locgLinked: linked }
+              pullboxSeriesRefresh: { seriesId: cfg.seriesId, notices: notices, locgLinked: linked, syncQueued: syncQueued }
             }), "", destination);
             window.location.reload();
             return;

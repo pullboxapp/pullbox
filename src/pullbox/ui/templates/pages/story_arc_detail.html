@@ -78,6 +78,7 @@
           {% endif %}
         {% endif %}
       {% endcall %}
+      {% include "partials/metadata_feedback.html" %}
       <p role="status" x-show="notice" x-cloak x-text="notice"></p>
       {% if story_arc.catalog_detached %}
         <p class="text-sm text-pb-text-sec">The chapter list is saved locally. Linking a provider does not replace it or restart automatic chapter updates.</p>
@@ -85,19 +86,15 @@
       {% if story_arc.catalog_source_label or story_arc.catalog_detached %}{% include "partials/story_arc_review_dialog.html" %}{% endif %}
     </section>
   {% endif %}
+  {% if notice_message %}
+    <p role="status" class="text-sm text-pb-success" x-data="detailNotice()"
+       x-init="consumeArcNotice(); show($el.textContent)" x-show="text">{{ notice_message }}</p>
+  {% elif error_message %}
+    <div role="alert" class="rounded-lg border border-pb-error/40 bg-pb-error/10 px-4 py-3 text-sm text-pb-text">
+      {{ error_message }}
+    </div>
+  {% endif %}
   {% include "partials/story_arc_file_sync.html" %}
-
-  <div role="status" aria-live="polite" class="min-h-0">
-    {% if notice_message %}
-      <div class="rounded-lg border border-pb-success/40 bg-pb-success/10 px-4 py-3 text-sm text-pb-text">
-        {{ notice_message }}
-      </div>
-    {% elif error_message %}
-      <div role="alert" class="rounded-lg border border-pb-error/40 bg-pb-error/10 px-4 py-3 text-sm text-pb-text">
-        {{ error_message }}
-      </div>
-    {% endif %}
-  </div>
 
   {% if story_arc.catalog_refresh_error %}
     <p role="status" class="rounded-lg border border-pb-warning/40 bg-pb-warning/10 px-4 py-3 text-sm text-pb-text">

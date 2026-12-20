@@ -40,9 +40,9 @@
     {% endif %}
   {% endcall %}
   {% with entity = "series" %}{% include "partials/provider_unlink.html" %}{% endwith %}
-  <div x-cloak x-show="seriesRun || syncUnavailable" data-testid="series-sync-status" class="space-y-2 text-sm text-pb-text">
+  <div x-cloak x-show="syncActive() || syncUnavailable || syncNeedsAttention()" data-testid="series-sync-status" class="space-y-2 text-sm text-pb-text">
     <div class="flex flex-wrap items-center gap-2">
-      <p aria-live="polite" x-text="syncUnavailable ? 'Could not check synchronization progress.' : syncLabel()"></p>
+      <p aria-live="polite" x-text="syncUnavailable ? 'Could not check synchronization progress.' : (syncActive() || seriesRun?.phase === 'failed' ? syncLabel() : '')"></p>
       <button type="button" class="btn-ghost btn-sm" x-show="syncUnavailable" @click="readSync()">Retry status</button>
       <template x-if="seriesRun?.phase === 'finished' && seriesRun.can_retry && !syncUnavailable">
         <button type="button" class="btn-ghost btn-sm" :disabled="syncBusy" @click="readSync('retry')">Retry failed lookups</button>
@@ -78,8 +78,7 @@
   {% include "partials/series_metadata_propagation.html" %}
   {% include "partials/series_sidecar.html" %}
   {% include "partials/metadata_links_read_error.html" %}
-  <p role="status" class="text-sm text-pb-success" x-show="refreshLocgLinked > 0" x-cloak
-     x-text="'LOCG linked ' + refreshLocgLinked + (refreshLocgLinked === 1 ? ' existing issue.' : ' existing issues.')"></p>
+  <p role="status" class="text-sm text-pb-success" x-show="refreshFeedback.text" x-cloak x-text="refreshFeedback.text"></p>
   <div role="status" class="space-y-1 text-sm text-pb-text" x-show="refreshSourceNotices.length" x-cloak>
     <p class="font-semibold text-pb-warning">Series partially refreshed.</p>
     <template x-for="notice in refreshSourceNotices" :key="notice"><p x-text="notice"></p></template>
@@ -89,7 +88,8 @@
     <p class="text-sm text-pb-text" role="status" x-text="sidecarOutcome === 'review' ? sidecarNotice() : ''"></p>
     <button type="button" class="btn-ghost btn-sm" @click="$dispatch('review-series-sidecar')">Review series.json folders</button>
   </div>
-  <p class="text-sm text-pb-success" role="status" x-show="message" x-text="message" x-cloak></p>
+  {% include "partials/metadata_feedback.html" %}
+  <p class="text-sm text-pb-warning" role="status" x-show="linkWarning" x-text="linkWarning" x-cloak></p>
   {% with dismiss_catalog=true %}{% include "partials/locg_catalog_progress.html" %}{% endwith %}
   <p x-show="continuingLinks" x-cloak class="text-sm text-pb-text-sec" role="status">Checking the next LOCG catalog page...</p>
   <div x-cloak x-show="locgReview.length" class="space-y-2">

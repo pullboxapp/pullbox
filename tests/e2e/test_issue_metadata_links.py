@@ -455,6 +455,7 @@ def test_issue_provider_review_and_refresh_without_page_reload(
 
 def test_refresh_only_offers_review_for_an_existing_difference(authed_page, seeded_server):
     page = authed_page
+    page.clock.install()
     page.route(
         "**/api/v1/issues/1/metadata-links",
         lambda route: route.fulfill(
@@ -475,6 +476,11 @@ def test_refresh_only_offers_review_for_an_existing_difference(authed_page, seed
     refresh = card.get_by_role("button", name="Refresh metadata")
     expect(review).to_be_hidden()
     refresh.click()
+    confirmation = card.get_by_text("Issue metadata refreshed.", exact=True)
+    expect(confirmation).to_be_visible()
+    page.clock.fast_forward(5100)
+    expect(confirmation).to_be_hidden(timeout=1000)
+    expect(review).to_be_visible()
     review.click(timeout=4000)
     editor = page.get_by_role("dialog", name="Edit issue metadata", exact=True)
     expect(editor).to_be_visible()
@@ -484,3 +490,9 @@ def test_refresh_only_offers_review_for_an_existing_difference(authed_page, seed
     expect(card.get_by_text("Issue metadata refreshed.", exact=True)).to_be_visible()
     expect(review).to_be_hidden()
     expect(card.get_by_text("The comic file is already up to date.", exact=False)).to_be_hidden()
+    result["notices"] = ["Check the provider link."]
+    refresh.click()
+    warning = card.get_by_text("Check the provider link.", exact=False)
+    expect(warning).to_be_visible()
+    page.clock.fast_forward(6000)
+    expect(warning).to_be_visible()

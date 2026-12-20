@@ -250,7 +250,8 @@ def test_new_arc_copy_policy_keeps_original_names_with_optional_prefix(
         include=["[data-testid='story-arcs-create-form']"],
     )
     form.get_by_role("button", name="Create empty Story Arc").click()
-    page.wait_for_url(re.compile(r"/story-arcs/\d+\?notice=created$"))
+    expect(page.get_by_text("Story arc created. Add issues when you are ready.")).to_be_visible()
+    expect(page).to_have_url(re.compile(r"/story-arcs/\d+$"))
     expect(page.get_by_test_id("story-arc-detail-page")).to_be_visible()
     expect(page.get_by_test_id("story-arc-placement-policy-form")).to_have_count(0)
     expect(page.get_by_test_id("story-arc-arc-files-summary")).to_contain_text(
