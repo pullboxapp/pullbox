@@ -48,6 +48,7 @@ def _request(
     return SimpleNamespace(
         headers=headers or {},
         cookies=cookies or {},
+        query_params={},
         state=SimpleNamespace(),
     )
 

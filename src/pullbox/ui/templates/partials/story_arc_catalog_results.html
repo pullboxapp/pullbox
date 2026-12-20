@@ -35,6 +35,7 @@
             </h3>
             <div class="add-series-result-meta">
               {{ result_sources(result.source_label, result.also_from_labels) }}
+              {% if result.metadata.year_first_published %}<span>{{ result.metadata.year_first_published }}{{ "?" if result.metadata.year_first_published_uncertain else "" }}</span>{% endif %}
               {% if library_href and result.page_url %}
                 {{ result_link(result.page_url, result.source_label ~ " " ~ result.metadata.provider_id, result.source_label) }}
               {% endif %}

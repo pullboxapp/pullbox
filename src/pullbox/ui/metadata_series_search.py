@@ -28,9 +28,14 @@ from pullbox.services.metadata_discovery import (
     group_series_matches,
 )
 from pullbox.services.metadata_provider_pages import result_page
-from pullbox.services.metadata_search_cache import MetadataSearchCache, discovery_cache_key
+from pullbox.services.metadata_search_cache import (
+    MetadataSearchBusyError,
+    MetadataSearchCache,
+    discovery_cache_key,
+)
 from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.provider_artwork import allowed_artwork_url, browser_cover
+from pullbox.ui.metadata_result_order import EXPIRED_SEARCH
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -80,6 +85,7 @@ async def search_snapshot(
     *,
     gcd_api_enabled: bool,
     read_cache: MetadataReadCache | None = None,
+    filter_only: bool = False,
 ) -> SeriesDiscoveryRead:
     registry = MetadataSourceRegistry(runtime, gcd_api_enabled=gcd_api_enabled)
     registry.read_cache = read_cache
@@ -143,6 +149,8 @@ async def search_snapshot(
     )
 
     async def load() -> SeriesDiscoveryRead:
+        if filter_only:
+            raise MetadataSearchBusyError(EXPIRED_SEARCH)
         search = registry.discover if query.search_mode == "preview" else registry.discover_all
         return await search(query, keep_source_rows=recheck)
 

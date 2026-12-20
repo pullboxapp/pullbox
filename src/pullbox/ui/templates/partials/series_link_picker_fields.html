@@ -1,5 +1,6 @@
 {% from "components/provider_link_dialog.html" import picker_fields %}
 {% from "components/comicvine_result_card.html" import picker_result_title %}
+{% from "components/metadata_result_tools.html" import link_tools, link_pager %}
 <p class="text-sm text-pb-error" role="alert" x-show="error" x-text="error"></p>
 <p class="flex items-center gap-2 text-sm text-pb-text-sec" role="status" x-show="busy">
   <svg x-show="linking" class="h-4 w-4 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true">
@@ -34,6 +35,7 @@
     <p x-show="source === 'gcd_api_v2'" class="text-sm text-pb-text-sec">Searches the GCD API.</p>
     {% endcall %}
   </form>
+  {{ link_tools("series") }}
   <div class="space-y-2" data-testid="series-link-results">
     {% if series_link_offer %}
     <p x-show="searched && source === 'gcd_local' && resultSource === 'gcd_api_v2' && results.length" role="status">No matches in GCD Local. Showing results from the GCD API.</p>
@@ -52,11 +54,7 @@
     <button type="button" class="btn-ghost btn-sm" x-show="shorterTitle()" :disabled="busy" @click="searchShorter()" x-text="'Search for ' + shorterTitle()"></button>
     {% endif %}
   </div>
-  <div class="flex items-center justify-between gap-2" x-show="searched && (offset > 0 || nextOffset !== null)">
-    <button type="button" class="btn-ghost btn-sm" @click="search(offset - 10)" :disabled="busy || offset === 0">Previous</button>
-    <span class="text-sm text-pb-text-sec" x-text="'Page ' + (offset / 10 + 1)"></span>
-    <button type="button" class="btn-ghost btn-sm" @click="search(nextOffset)" :disabled="busy || nextOffset === null">Next</button>
-  </div>
+  {{ link_pager("series") }}
 </div>
 <div x-show="candidate" class="space-y-3" data-testid="series-link-review">
   <h3 class="text-sm font-semibold text-pb-text" tabindex="-1" x-ref="reviewHeading" x-text="candidate?.candidate?.edition_parent_id ? 'Confirm this is the same edition' : 'Confirm this is the same series'">Confirm this is the same series</h3>

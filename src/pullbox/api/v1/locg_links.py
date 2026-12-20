@@ -44,6 +44,7 @@ class Search(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
     query: Title
     offset: int = Field(default=0, ge=0, le=10000)
+    limit: int = Field(default=20, ge=1, le=1000)
     selected: ProviderId | None = None
     check_single: bool = False
 
@@ -201,9 +202,10 @@ async def search(
             rows.extend(_edition_card(group.series, row) for row, _ in group.editions)
     if not rows and found.notice:
         raise HTTPException(409, found.notice)
-    end = body.offset + 10
+    end = body.offset + body.limit
     return dict(
         count_ticket="" if editions else found.count_ticket,
+        notice=found.notice,
         results=rows[body.offset : end],
         outcome=dict(source="locg", next_offset=end if end < len(rows) else None),
     )

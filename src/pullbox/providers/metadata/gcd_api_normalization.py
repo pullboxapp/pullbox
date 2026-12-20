@@ -242,11 +242,16 @@ def story_arc(value: object) -> ProviderStoryArcRead:
     # The detail's primary stories exclude some reprints and are not a member catalog.
     # Only the paginated native issue endpoint establishes complete membership.
     notes = _text(row.get("notes"), limit=20000)
+    year = row.get("year_first_published")
+    uncertain = row.get("year_first_published_uncertain")
+    published = year if type(year) is int and 1 <= year <= 9999 else None
     return ProviderStoryArcRead(
         source=SOURCE,
         identity_namespace=SOURCE.identity_namespace,
         external_id=identifier,
         title=_text(row.get("name"), required=True) or "",
+        year_first_published=published,
+        year_first_published_uncertain=uncertain if published and type(uncertain) is bool else None,
         description=html.escape(notes) if notes else None,
         resource_url=f"https://www.comics.org/story_arc/{identifier}/",
         arc_notes=notes if notes and "\x00" not in notes else None,

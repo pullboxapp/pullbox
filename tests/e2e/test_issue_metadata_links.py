@@ -128,14 +128,16 @@ def test_issue_provider_review_and_refresh_without_page_reload(
             "issue_number_text": str(i),
             "title": f"Provider issue {i}",
             "page_count": 32,
-            "cover_date": "2024-01-01",
+            "cover_date": "2024-01-01" if i <= 20 else "2025-02-01",
         }
         for i in range(1, 26)
     ]
+    pages = []
 
     def candidates(route):
         provider_page = route.request.post_data_json["page"]
-        rows = results
+        pages.append(provider_page)
+        rows = results[::-1]
         if provider_page == 2:
             rows = [
                 {**results[0], "external_id": str(i), "issue_number_text": str(i)}
@@ -228,21 +230,27 @@ def test_issue_provider_review_and_refresh_without_page_reload(
         "el => { el.scrollTop = el.scrollHeight; return el.scrollTop > 0 }"
     )
     assert cancel.bounding_box() == before
-    expect(dialog.get_by_role("button", name="Review issue 11", exact=True)).to_have_count(0)
+    expect(dialog.locator("article")).to_have_count(20)
+    expect(dialog.locator("article").first).to_contain_text("Matching number")
+    expect(dialog.get_by_role("button", name="Review issue 21", exact=True)).to_have_count(0)
     dialog.get_by_role("button", name="Next", exact=True).click()
-    expect(dialog.get_by_role("button", name="Review issue 11", exact=True)).to_be_visible()
+    expect(dialog.get_by_role("button", name="Review issue 21", exact=True)).to_be_visible()
+    expect(dialog.get_by_role("button", name="Review issue 25", exact=True)).to_be_visible()
+    assert pages == [1]
     if remote_page:
-        dialog.get_by_role("button", name="Next", exact=True).click()
-        expect(dialog.get_by_role("button", name="Review issue 25", exact=True)).to_be_visible()
-        dialog.get_by_role("button", name="Next", exact=True).click()
-        expect(dialog.get_by_text("Issues 26-33", exact=True)).to_be_visible()
+        dialog.get_by_role("button", name="Load more results").click()
+        expect(dialog.get_by_text("Issues 21-33", exact=True)).to_be_visible()
         expect(dialog.get_by_role("button", name="Review issue 26", exact=True)).to_be_visible()
         expect(dialog.get_by_role("button", name="Next", exact=True)).to_be_disabled()
-        dialog.get_by_role("button", name="Previous", exact=True).click()
-        expect(dialog.get_by_role("button", name="Review issue 21", exact=True)).to_be_visible()
-        expect(dialog.get_by_role("button", name="Review issue 25", exact=True)).to_be_visible()
-        dialog.get_by_role("button", name="Previous", exact=True).click()
+    year = dialog.get_by_test_id("result-year-filter").locator("button").first
+    year.click()
+    page.get_by_role("option", name="2025", exact=True).click()
+    expect(dialog.locator("article")).to_have_count(5)
+    year.click()
+    page.get_by_role("option", name="All years", exact=True).click()
+    dialog.get_by_role("button", name="Next", exact=True).click()
     dialog.get_by_role("button", name="Previous", exact=True).click()
+    assert pages == ([1, 2] if remote_page else [1])
     dialog.get_by_role("button", name="Review issue 1", exact=True).click()
     expect(dialog.get_by_text("Confirm this is the same issue")).to_be_focused()
     expect(dialog).to_contain_text("GCD series 799")

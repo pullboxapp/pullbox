@@ -9,9 +9,12 @@ import pytest
 from pullbox.core.metadata_identity import MetadataSource as Source
 from pullbox.schemas.metadata_sources import (
     ProviderSeriesRead,
+    ProviderStoryArcRead,
     SeriesDiscoveryRead,
     SourceOutcome,
     SourceStatus,
+    StoryArcDiscoveryRead,
+    StoryArcSourceOutcome,
 )
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 
@@ -297,6 +300,81 @@ async def test_filter_preview_and_pagination_keep_source_and_do_not_repeat_searc
     query = discovery[1].await_args.args[0]
     assert query.sources == [Source.METRON_API] and query.limit_per_source == 20
     assert query.search_mode == "preview"
+
+
+async def test_expired_year_filter_does_not_send_a_fresh_search(authenticated_client, discovery):
+    response = await authenticated_client.get(
+        "/series/add?q=Expired&source=metron_api&result_year=2024",
+        headers={"HX-Request": "true", "X-Pullbox-Filter-Results": "1"},
+    )
+    assert "These results have expired" in response.text
+    discovery[0].assert_not_awaited()
+
+
+async def test_title_sort_and_year_filter_use_all_loaded_series(authenticated_client, discovery):
+    rows = [
+        candidate(Source.METRON_API, n, title).model_copy(update={"year_start": year})
+        for n, (title, year) in enumerate(
+            [
+                ("Punisher", 2001),
+                ("The Punisher", 1986),
+                ("A Punisher", None),
+                ("Punisher Vol. 10", 2001),
+                ("An Origin", 1986),
+                ("The Punisher Vol. 2", 2001),
+                *((f"X-Men {n}", 2024) for n in range(21)),
+            ],
+            1,
+        )
+    ]
+    discovery[0].return_value = SeriesDiscoveryRead(
+        results=rows, sources=[SourceOutcome(source=Source.METRON_API, status=SourceStatus.OK)]
+    )
+    url = "/series/add?q=Example&source=metron_api&sort=title"
+    html = (await authenticated_client.get(url)).text
+    assert html.count('data-testid="add-series-result-card"') == 20
+    assert 'data-testid="result-year-filter"' in html
+    positions = [html.index(f'data-series-external-id="{n}"') for n in (5, 2, 1, 3, 6, 4)]
+    assert positions == sorted(positions)
+    headers = {"HX-Request": "true", "X-Pullbox-Filter-Results": "1"}
+    year = (await authenticated_client.get(url + "&result_year=2024", headers=headers)).text
+    assert 'data-series-external-id="2"' not in year
+    assert "result_year=2024&amp;page=2" in year
+    page = (await authenticated_client.get(url + "&result_year=2024&page=2")).text
+    assert page.count('data-testid="add-series-result-card"') == 1
+    unknown = (await authenticated_client.get(url + "&result_year=unknown", headers=headers)).text
+    assert unknown.count('data-testid="add-series-result-card"') == 1
+    assert 'data-series-external-id="3"' in unknown
+    assert discovery[0].await_count == 1
+
+
+async def test_arc_year_filter_and_title_order_precede_paging(authenticated_client, monkeypatch):
+    source = Source.METRON_API
+    rows = [
+        ProviderStoryArcRead(
+            source=source,
+            identity_namespace=source.identity_namespace,
+            external_id=str(n),
+            title=f"The Arc {n}" if n == 2 else f"Arc {n}",
+            year_first_published=2020 if n < 22 else 2021,
+        )
+        for n in range(22, 0, -1)
+    ]
+    search = AsyncMock(
+        return_value=StoryArcDiscoveryRead(
+            results=rows, sources=[StoryArcSourceOutcome(source=source, status=SourceStatus.OK)]
+        )
+    )
+    monkeypatch.setattr("pullbox.ui.metadata_arc_search.collect_arc_candidates", search)
+    url = "/story-arcs/add?q=Arc&source=metron_api&sort=title"
+    html = (await authenticated_client.get(url)).text
+    assert html.count('data-testid="story-arc-result-card"') == 20
+    assert html.index("The Arc 2") < html.index("Arc 10")
+    assert 'data-testid="result-year-filter"' in html
+    filtered = (await authenticated_client.get(url + "&result_year=2021")).text
+    assert filtered.count('data-testid="story-arc-result-card"') == 1
+    assert "Arc 22" in filtered
+    assert search.await_count == 1
 
 
 async def test_native_namespaces_do_not_collide_or_round_large_ids(authenticated_client, discovery):

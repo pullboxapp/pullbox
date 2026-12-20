@@ -110,6 +110,7 @@
                 size="sm",
                 options=add_series_sort_options,
                 root_testid="add-series-sort-select",
+                on_change="preserveResultYear()",
                 hx_get="/series/add",
                 hx_target="#add-series-results",
                 hx_swap="morph:outerHTML",

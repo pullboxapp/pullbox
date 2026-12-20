@@ -1,5 +1,6 @@
 {% from "components/provider_link_dialog.html" import picker_fields %}
 {% from "components/comicvine_result_card.html" import result_link %}
+{% from "components/metadata_result_tools.html" import result_tools %}
 <div class="modal-body min-h-0 space-y-4 p-5 text-sm" role="region" aria-label="Find a provider match">
   {% if suggestions %}
     <h3 class="text-sm font-semibold text-pb-text">Suggested matches</h3>
@@ -19,11 +20,12 @@
   {% for message in search.source_notices %}<p role="status">{{ message }}</p>{% endfor %}
   {% if search.error_message %}<p role="alert">{{ search.error_message }}</p>{% endif %}
   {% if search.results %}
+    {{ result_tools(search.filter_url, search.years, search.total, mode="arc-link") }}
     <ul class="space-y-2" aria-label="Provider matches">
     {% for row in search.results %}
       <li class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-pb-border p-3">
         <div><strong>{{ result_link(row.page_url, row.metadata.title, row.source_label) }}</strong>
-          <p class="text-xs text-pb-text-sec">{{ row.source_label }} {{ row.metadata.provider_id }}{% if row.metadata.publisher %} · {{ row.metadata.publisher }}{% endif %}{% if row.metadata.declared_issue_count is not none %} · {{ row.metadata.declared_issue_count }} chapters{% endif %}</p>
+          <p class="text-xs text-pb-text-sec">{{ row.source_label }} {{ row.metadata.provider_id }}{% if row.metadata.year_first_published %} · {{ row.metadata.year_first_published }}{{ "?" if row.metadata.year_first_published_uncertain else "" }}{% endif %}{% if row.metadata.publisher %} · {{ row.metadata.publisher }}{% endif %}{% if row.metadata.declared_issue_count is not none %} · {{ row.metadata.declared_issue_count }} chapters{% endif %}</p>
         </div>
         {% if row.existing_id %}<span class="pill pill-warning">Already linked</span>{% else %}
           <button type="button" class="btn-ghost btn-sm" hx-get="{{ picker_url }}/{{ selected.value }}/{{ row.metadata.provider_id }}" hx-indicator="#arc-provider-review-loading">Review chapters</button>

@@ -63,7 +63,8 @@ async def test_search_and_detail_keep_native_identity_without_treating_stories_a
     def handle(request):
         calls.append(request)
         if request.url.path.endswith("/story-arcs/"):
-            return httpx.Response(200, json=envelope(request, [arc_row(), arc_row(5)]))
+            dated = dict(arc_row(5), year_first_published=2006, year_first_published_uncertain=True)
+            return httpx.Response(200, json=envelope(request, [arc_row(), dated]))
         assert request.url.path == "/api/v2/story-arcs/4/"
         return httpx.Response(200, json=arc_row())
 
@@ -71,6 +72,8 @@ async def test_search_and_detail_keep_native_identity_without_treating_stories_a
     try:
         results = await client.story_arcs(" Civil War ")
         assert [row.external_id for row in results.results] == ["4", "5"]
+        assert results.results[1].year_first_published == 2006
+        assert results.results[1].year_first_published_uncertain is True
         assert results.total == 2 and not results.order_is_reading_order
         assert dict(calls[0].url.params) == {"name": "Civil War", "page": "1", "page_size": "100"}
         arc = (await client.story_arc("0004")).data

@@ -112,7 +112,13 @@ async def test_arc_publication_detail_keeps_exact_and_unknown_distinct(
             "year_first_published=?, year_first_published_uncertain=? WHERE id=4",
             (year, flag),
         )
-    result = await (await registry(path)).story_arc(Source.GCD_LOCAL, "4")
+    source = await registry(path)
+    search = await source.discover_arcs(
+        StoryArcDiscoveryQuery(query="Civil War", sources=[Source.GCD_LOCAL])
+    )
+    hit = next(row for row in search.results if row.external_id == "4")
+    assert (hit.year_first_published, hit.year_first_published_uncertain) == expected
+    result = await source.story_arc(Source.GCD_LOCAL, "4")
     assert result.status is SourceStatus.OK
     arc = result.data
     assert (arc.year_first_published, arc.year_first_published_uncertain) == expected

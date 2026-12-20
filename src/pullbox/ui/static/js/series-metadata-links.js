@@ -252,11 +252,66 @@ function issueMetadataLinks(issueId) {
       await this.browseIssues(0);
       if (this.comparing !== null && this.open && this.searched && !this.nextProviderPage) {
         const exact = this.providerRows.filter(row => row.issue_number_text === this.current.issue_number_text);
-        if (exact.length && exact.length <= 10) {
-          this.results = exact;
-          this.nextOffset = null;
-        }
+        if (exact.length && exact.length <= this.pageSize) this.setMatches(exact);
       }
+    },
+  };
+}
+
+// Provider cursors address remote batches. Only the visible 20-row window uses offset.
+function metadataMatches(issueMode) {
+  const natural = new Intl.Collator("en", { numeric: true, sensitivity: "accent" });
+  const title = row => row.title.trim().replace(/^(the|an|a)\s+/i, "");
+  const number = row => row.issue_number_key || row.issue_number_text;
+  const year = row => issueMode
+    ? Number((row.cover_date || row.store_date || "").slice(0, 4)) || row.year
+    : row.year_start;
+  const yearKey = row => String(year(row) || "unknown");
+  const identity = row => [row.source, row.edition_parent_id || (row.browse_editions ? "browse" : "series"), row.external_id].join(":");
+  function compareIssues(left, right) {
+    const a = /^([+-]?(?:\d+\.?\d*|\.\d+))(.*)$/.exec(number(left));
+    const b = /^([+-]?(?:\d+\.?\d*|\.\d+))(.*)$/.exec(number(right));
+    if (a && b) return Number(a[1]) - Number(b[1]) || natural.compare(a[2], b[2]);
+    if (a || b) return a ? -1 : 1;
+    return natural.compare(number(left), number(right));
+  }
+  function compare(left, right) {
+    return (issueMode ? compareIssues(left, right) : natural.compare(title(left), title(right)))
+      || (year(left) || 10000) - (year(right) || 10000);
+  }
+  return {
+    pageSize: 20, offset: 0, results: [], providerRows: [], nextProviderPage: null,
+    resultYear: "", resultYears: [], matchCount: 0, resultNotice: "",
+    matchesNumber(row) {
+      return issueMode && number(row) === this.current.issue_number_text;
+    },
+    setMatches(rows, next = null, append = false, notice = "") {
+      const known = new Set(append ? this.providerRows.map(identity) : []);
+      const added = rows.filter(row => !known.has(identity(row)));
+      const all = append ? [...this.providerRows, ...added] : added;
+      this.providerRows = all.sort(compare);
+      this.nextProviderPage = next;
+      this.resultNotice = notice;
+      if (!append) this.resultYear = "";
+      const years = [...new Set(all.map(yearKey))].sort((a, b) => (Number(b) || 0) - (Number(a) || 0));
+      this.resultYears = [{ value: "", label: "All years" }, ...years.map(value => ({
+        value, label: value === "unknown" ? "Unknown" : value,
+      }))];
+      this.showMatches(append ? this.offset : 0, append ? known : null);
+    },
+    showMatches(start, known = null) {
+      const matches = this.resultYear ? this.providerRows.filter(row => yearKey(row) === this.resultYear) : this.providerRows;
+      this.matchCount = matches.length;
+      if (known) {
+        const firstNew = matches.findIndex(row => !known.has(identity(row)));
+        if (firstNew >= 0) start = Math.floor(firstNew / this.pageSize) * this.pageSize;
+      }
+      this.offset = start;
+      this.results = matches.slice(start, start + this.pageSize);
+    },
+    movePage(step) {
+      this.showMatches(this.offset + step * this.pageSize);
+      this.$nextTick(() => this.$refs.matchTools?.scrollIntoView({ block: "nearest" }));
     },
   };
 }
@@ -266,6 +321,7 @@ function metadataEntityLinks(kind, localId) {
   var endpoint = "/api/v1/" + kind + "/" + localId + "/metadata-links";
   return {
     ...locgCatalogControls(),
+    ...metadataMatches(issueMode),
     unlinkEntity: issueMode ? "issue" : "series", unlinkEndpoint: endpoint,
     unlinkBusy() {
       return this.loading || this.busy || this.linking || this.refreshingIssue || this.unlinkSaving ||
@@ -320,9 +376,9 @@ function metadataEntityLinks(kind, localId) {
     locgHints: {}, locgPending: false, locgVersion: 0,
     editionParent: null, checkSingle: false, canLinkLocgEdition: false,
     locgReview: [], locgReviewOpen: false, locgReviewStart: 0,
-    locgPage: 0, results: [], candidate: null, searched: false, offset: 0, nextOffset: null, resultSource: "",
+    locgPage: 0, candidate: null, searched: false, resultSource: "",
     generation: 0, disposed: false, linking: false, refreshingIssue: false, syncReview: false,
-    canRefresh: false, syncing: false, providerRows: [], providerPage: 0, providerStart: 0, pageStarts: {}, nextProviderPage: null,
+    canRefresh: false, syncing: false,
     init: async function () {
       await this.load();
       if (this.disposed || this.linksUnavailable || this.loading || this.open ||
@@ -468,25 +524,18 @@ function metadataEntityLinks(kind, localId) {
       this.clearLocgHints();
       this.generation += 1;
       this.busy = false;
-      this.results = [];
+      this.setMatches([]);
       this.candidate = null;
       this.searched = false;
       this.resultSource = "";
-      this.nextOffset = null;
-      this.offset = 0;
-      this.providerRows = [];
-      this.providerPage = 0;
-      this.providerStart = 0;
-      this.pageStarts = {};
-      this.nextProviderPage = null;
       this.error = "";
     },
     readSeriesPage: async function (source, query, offset) {
       if (source === "locg") return this.request(endpoint + "/locg/search", {
-        query, offset: offset || 0, ...(this.editionParent ? { selected: this.editionParent, check_single: this.checkSingle } : {}),
+        query, offset: offset || 0, limit: 1000, ...(this.editionParent ? { selected: this.editionParent, check_single: this.checkSingle } : {}),
       });
       var data = await this.request("/api/v1/metadata/search", {
-        query, sources: [source], limit_per_source: 10,
+        query, sources: [source], limit_per_source: 100,
         offsets: { [source]: offset || 0 }, search_mode: "full",
       });
       var outcome = data.sources.find(item => item.source === source);
@@ -514,10 +563,10 @@ function metadataEntityLinks(kind, localId) {
       try {
         var page = await this.findSeriesPage(offset, generation);
         if (this.disposed || generation !== this.generation) return;
-        this.results = page.results;
+        const notice = page.notice || (page.outcome.truncated && !page.outcome.next_offset
+          ? "Only part of the catalog was returned. Narrow your search for more matches." : "");
+        this.setMatches(page.results, page.outcome.next_offset, !!offset, notice);
         this.resultSource = page.outcome.source;
-        this.offset = offset || 0;
-        this.nextOffset = page.outcome.next_offset;
         this.candidate = null;
         this.searched = true;
         if (this.source === "locg") void this.loadLocgHints(page.count_ticket);
@@ -530,9 +579,7 @@ function metadataEntityLinks(kind, localId) {
     browseLocg: async function (generation) {
       const parent_id = this.locgParent();
       this.searched = false;
-      this.results = [];
-      this.nextOffset = null;
-      this.offset = 0;
+      this.setMatches([]);
       this.locgPage = 1;
       try {
         while (!this.disposed && generation === this.generation) {
@@ -544,7 +591,7 @@ function metadataEntityLinks(kind, localId) {
             continue;
           }
           if (!data.next_page) {
-            this.results = data.results;
+            this.setMatches(data.results);
             this.searched = true;
             void this.loadLocgHints();
             return;
@@ -555,54 +602,30 @@ function metadataEntityLinks(kind, localId) {
         if (generation === this.generation) this.locgPage = 0;
       }
     },
-    browseIssues: async function (offset) {
+    browseIssues: async function (page) {
       if (this.busy || !this.source) return;
       var generation = ++this.generation;
       this.busy = true;
       this.error = "";
       try {
         if (this.source === "locg") return await this.browseLocg(generation);
-        var providerPage = this.providerPage || 1;
-        var providerStart = this.providerStart;
-        if (offset === 0) { providerPage = 1; providerStart = 0; }
-        else if (offset < this.providerStart) {
-          providerPage -= 1;
-          providerStart = this.pageStarts[providerPage];
-        } else if (offset >= this.providerStart + this.providerRows.length) {
-          providerPage = this.nextProviderPage;
-          providerStart = offset;
+        var data = await this.request(endpoint + "/candidates", { source: this.source, page: page || 1 });
+        if (this.disposed || generation !== this.generation) return;
+        if (data.status === "unconfigured") {
+          var selected = this.sources.find(item => item.source === this.source);
+          var others = this.sources.filter(item => item.source !== this.source);
+          var action = others.length === 1 ? "Select " + others[0].label + " under Provider, then browse again."
+            : others.length ? "Select another linked provider, then browse again."
+            : "Configure it in Metadata settings, then browse again.";
+          throw new Error((selected ? selected.label : "This provider") + " is not configured. " + action);
         }
-        if (this.providerPage !== providerPage) {
-          var data = await this.request(endpoint + "/candidates", { source: this.source, page: providerPage });
-          if (this.disposed || generation !== this.generation) return;
-          if (data.status === "unconfigured") {
-            var selected = this.sources.find(item => item.source === this.source);
-            var others = this.sources.filter(item => item.source !== this.source);
-            var action = others.length === 1 ? "Select " + others[0].label + " under Provider, then browse again."
-              : others.length ? "Select another linked provider, then browse again."
-              : "Configure it in Metadata settings, then browse again.";
-            throw new Error((selected ? selected.label : "This provider") + " is not configured. " + action);
-          }
-          if (data.status !== "ok" && data.status !== "empty") throw new Error("This provider could not load the issue list. Check Metadata settings or try again later.");
-          this.providerRows = data.data ? data.data.results : [];
-          this.nextProviderPage = data.data ? data.data.next_page : null;
-          this.providerPage = providerPage;
-          this.providerStart = providerStart;
-          this.pageStarts[providerPage] = providerStart;
-        }
-        var start = offset - this.providerStart;
-        this.results = this.providerRows.slice(start, start + 10);
-        this.offset = offset;
-        this.nextOffset = start + 10 < this.providerRows.length ? offset + 10 : (this.nextProviderPage ? this.providerStart + this.providerRows.length : null);
+        if (data.status !== "ok" && data.status !== "empty") throw new Error("This provider could not load the issue list. Check Metadata settings or try again later.");
+        this.setMatches(data.data?.results || [], data.data?.next_page, !!page,
+          data.data?.truncated && !data.data.next_page ? "Only part of the issue list was returned." : "");
         this.searched = true;
         this.candidate = null;
       } catch (error) { if (generation === this.generation) this.error = error.message; }
       finally { if (generation === this.generation) this.busy = false; }
-    },
-    previousIssueOffset: function () {
-      if (this.offset > this.providerStart) return Math.max(this.providerStart, this.offset - 10);
-      var previousStart = this.pageStarts[this.providerPage - 1] || 0;
-      return previousStart + Math.floor((this.providerStart - previousStart - 1) / 10) * 10;
     },
     preview: async function (result) {
       if (this.busy) return;
@@ -693,7 +716,7 @@ function metadataEntityLinks(kind, localId) {
         if (this.afterLinked) { this.afterLinked(); return; }
         await this.load();
         this.candidate = null;
-        this.results = [];
+        this.setMatches([]);
         this.searched = false;
         const reviewFile = issueMode && this.comparing && this.open;
         this.locgReview = result.review_issues || [];

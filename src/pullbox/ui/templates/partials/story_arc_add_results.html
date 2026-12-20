@@ -1,6 +1,8 @@
 {% from "components/comicvine_search_loading.html" import comicvine_search_loading %}
+{% from "components/metadata_result_tools.html" import result_tools %}
 
 <section id="story-arc-add-results" data-testid="story-arc-add-results" class="add-series-results-shell space-y-3">
   {{ comicvine_search_loading("story-arc-add-results-loading", "story-arc-add-results-loading", label="Searching metadata sources") }}
+  {% if results %}{{ result_tools(filter_url, years, total, mode="arc", sort=result_sort) }}{% endif %}
   {% include "partials/story_arc_catalog_results.html" %}
 </section>

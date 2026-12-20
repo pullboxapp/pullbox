@@ -218,22 +218,26 @@ def test_provider_review_search_pagination_and_confirmation(
             "source": "metron_api",
             "identity_namespace": "metron",
             "external_id": str(i),
-            "title": f"Provider series {i}",
+            "title": f"Provider series {i}" if i <= 20 else f"The Collection {i}",
+            "year_start": 1986 if i != 11 else 2026,
         }
-        for i in range(1, 21)
+        for i in range(1, 31)
     ]
+    requests = []
 
     def search(route):
         query = route.request.post_data_json
+        requests.append(query)
         offset = query["offsets"]["metron_api"]
+        limit = query["limit_per_source"]
         route.fulfill(
             json={
-                "results": profiles[offset : offset + 10],
+                "results": profiles[::-1][offset : offset + limit],
                 "sources": [
                     {
                         "source": "metron_api",
                         "status": "ok",
-                        "next_offset": 10 if not offset else None,
+                        "next_offset": offset + limit if offset + limit < len(profiles) else None,
                     }
                 ],
             }
@@ -311,7 +315,19 @@ def test_provider_review_search_pagination_and_confirmation(
         dialog.get_by_role("button", name="Review Provider series 1", exact=True)
     ).to_be_visible()
     expect(dialog.get_by_role("alert")).to_be_hidden()
+    entries = dialog.locator("article")
+    expect(entries).to_have_count(20)
+    expect(entries.first).to_contain_text("The Collection 21")
+    expect(entries.last).to_contain_text("Provider series 10")
+    year = dialog.get_by_test_id("result-year-filter").locator("button").first
+    year.click()
+    page.get_by_role("option", name="2026", exact=True).click()
+    expect(entries).to_have_count(1)
+    expect(entries.first).to_contain_text("Provider series 11")
+    year.click()
+    page.get_by_role("option", name="All years", exact=True).click()
     dialog.get_by_role("button", name="Next", exact=True).press("Enter")
+    assert len(requests) == 1
     expect(
         dialog.get_by_role("button", name="Review Provider series 11", exact=True)
     ).to_be_visible()

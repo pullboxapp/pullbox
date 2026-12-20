@@ -13,11 +13,12 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from pullbox.core.naming import format_series_folder
 from pullbox.models.series import Series
 from pullbox.services.comicvine_persistent_cache import PersistentComicVineCacheProvider
+from pullbox.ui.metadata_result_order import RESULTS_PER_PAGE, title_key
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-ADD_SERIES_PER_PAGE = 20
+ADD_SERIES_PER_PAGE = RESULTS_PER_PAGE
 COMICVINE_SERIES_SEARCH_LIMIT = 1000
 IMPORT_CV_MATCH_DISPLAY_LIMIT = 100
 
@@ -274,8 +275,8 @@ def sort_comicvine_series_results[T](
         return sorted(
             results,
             key=lambda item: (
-                str(_result_value(item, "title") or "").lower(),
-                _result_value(item, "year_start") is None,
+                title_key(_result_value(item, "title")),
+                not _result_value(item, "year_start"),
                 _object_to_int(_result_value(item, "year_start")),
             ),
         )
@@ -286,7 +287,7 @@ def sort_comicvine_series_results[T](
                 _result_value(item, "year_start") is None,
                 _object_to_int(_result_value(item, "year_start")),
                 _title_match_rank(_result_value(item, "title"), query),
-                str(_result_value(item, "title") or "").lower(),
+                title_key(_result_value(item, "title")),
             ),
         )
     if normalized_sort == "-year_start":
@@ -296,7 +297,7 @@ def sort_comicvine_series_results[T](
                 _result_value(item, "year_start") is None,
                 -(_object_to_int(_result_value(item, "year_start"))),
                 _title_match_rank(_result_value(item, "title"), query),
-                str(_result_value(item, "title") or "").lower(),
+                title_key(_result_value(item, "title")),
             ),
         )
     if normalized_sort == "-issue_count":
@@ -305,7 +306,8 @@ def sort_comicvine_series_results[T](
             key=lambda item: (
                 _result_value(item, "issue_count") is None,
                 -(_object_to_int(_result_value(item, "issue_count"))),
-                str(_result_value(item, "title") or "").lower(),
+                title_key(_result_value(item, "title")),
+                _object_to_int(_result_value(item, "year_start")) or 10000,
             ),
         )
     return [

@@ -72,14 +72,24 @@ def require_arcs(db: sqlite3.Connection) -> None:
         )
 
 
-def arc_query() -> Select[Any]:
-    return select(
+def arc_query(db: sqlite3.Connection | None = None) -> Select[Any]:
+    query = select(
         ARC.c.id,
         func.substr(ARC.c.name, 1, 501).label("name"),
         func.substr(ARC.c.disambiguation, 1, 501).label("disambiguation"),
         func.substr(ARC.c.description, 1, 20000).label("description"),
         func.substr(ARC.c.notes, 1, 20000).label("notes"),
     ).where(not_(ARC.c.deleted))
+    if db is not None:
+        # Older dumps omit one or both columns. Read dates in the same batch as titles.
+        available = {
+            r[0] for r in db.execute("SELECT name FROM pragma_table_info('gcd_story_arc')")
+        }
+        for key in ("year_first_published", "year_first_published_uncertain"):
+            if key in available:
+                value = column(key, Integer)
+                query = query.add_columns(case((func.typeof(value) == "integer", value)).label(key))
+    return query
 
 
 def members_query(identifier: str) -> Select[Any]:
@@ -134,11 +144,17 @@ def arc_row(
             "The GCD arc title is incompatible.", SourceStatus.INCOMPATIBLE_RESPONSE
         )
     description = "\n\n".join(text for text in (row["description"], row["notes"]) if text)
+    fields = dict(row)
+    year = fields.get("year_first_published")
+    flag = fields.get("year_first_published_uncertain")
+    dated = type(year) is int and 1 <= year <= 9999
     return ProviderStoryArcRead(
         source=MetadataSource.GCD_LOCAL,
         identity_namespace=MetadataSource.GCD_LOCAL.identity_namespace,
         external_id=str(row["id"]),
         title=title,
+        year_first_published=year if dated else None,
+        year_first_published_uncertain=bool(flag) if dated and flag in (0, 1) else None,
         description=html.escape(description[:20000]) or None,
         resource_url=f"https://www.comics.org/story_arc/{row['id']}/",
         source_updated_at=snapshot.validated_at,
@@ -153,21 +169,13 @@ def find_arc(
     db: sqlite3.Connection, identifier: str, *, details: bool = False
 ) -> sqlite3.Row | None:
     require_arcs(db)
-    query = arc_query().where(ARC.c.id == identifier)
+    query = arc_query(db if details else None).where(ARC.c.id == identifier)
     if details:
         query = query.outerjoin(LANGUAGE, LANGUAGE.c.id == ARC.c.language_id).add_columns(
             func.substr(ARC.c.sort_name, 1, 501).label("sort_name"),
             func.substr(LANGUAGE.c.code, 1, 101).label("language"),
             (func.length(ARC.c.notes) <= 20000).label("complete_notes"),
         )
-        # The first-publication columns are absent from older compatible dumps.
-        available = {
-            r[0] for r in db.execute("SELECT name FROM pragma_table_info('gcd_story_arc')")
-        }
-        for key in ("year_first_published", "year_first_published_uncertain"):
-            if key in available:
-                value = column(key, Integer)
-                query = query.add_columns(case((func.typeof(value) == "integer", value)).label(key))
     found = rows(db, query)
     return found[0] if found else None
 
@@ -198,13 +206,6 @@ def read_arc(
     arc.disambiguation = _arc_text(found["disambiguation"], 255)
     if found["complete_notes"]:
         arc.arc_notes = _arc_text(found["notes"], 20000)
-    row = dict(found)
-    year = row.get("year_first_published")
-    flag = row.get("year_first_published_uncertain")
-    if type(year) is int and 1 <= year <= 9999:
-        arc.year_first_published = year
-        if type(flag) is int and flag in (0, 1):
-            arc.year_first_published_uncertain = bool(flag)
     return arc
 
 
@@ -241,7 +242,7 @@ def search_arcs(
     total = rows(db, select(func.count()).select_from(ARC).where(*conditions))[0][0]
     found = rows(
         db,
-        arc_query()
+        arc_query(db)
         .where(*conditions)
         .order_by(
             case((func.lower(ARC.c.name) == query.lower(), 0), else_=1),

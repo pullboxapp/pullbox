@@ -70,7 +70,7 @@ async def arc_provider_picker(
         results["error_message"] = "This provider is no longer available to link."
     elif chosen and q.strip():
         results = await arc_search_context(
-            request, session, q=q, page=page, source=chosen, base_url=base
+            request, session, q=q, page=page, source=chosen, base_url=base, linking=True
         )
     return _render(
         request,

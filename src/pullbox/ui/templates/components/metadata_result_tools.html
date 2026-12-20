@@ -1,0 +1,67 @@
+{% from "components/dropdown_select.html" import dropdown_select %}
+
+{% macro result_tools(url, years, count, mode, sort="") %}
+  {% set linking = mode == "arc-link" %}
+  {% set series = mode == "series" %}
+  {% set show_year = years and years.options|length > 2 %}
+  {% if show_year or sort %}
+    {% set target = "" if linking else "#add-series-results" if series else "#story-arc-add-results" %}
+    {% set sync = "" if linking else "#add-series-search-form:replace" if series else "#story-arc-catalog-search:replace" %}
+    <form data-result-tools class="flex flex-wrap items-center justify-between gap-3"
+         hx-get="{{ url }}"
+         {% if linking %}data-arc-link-picker{% else %}
+         hx-target="{{ target }}" hx-sync="{{ sync }}" hx-swap="outerHTML" hx-push-url="true"
+         {% endif %}
+         hx-headers='{"X-Pullbox-Filter-Results":"1"}'
+         hx-indicator="{{ '#arc-link-picker-loading' if linking else target ~ '-loading' }}">
+      <span class="text-sm text-pb-text-sec" role="status">{{ count }} result{{ "" if count == 1 else "s" }}</span>
+      <div class="flex flex-wrap items-center gap-3">
+        {% if sort %}
+          <label class="sr-only" for="arc-result-sort">Sort results</label>
+          {{ dropdown_select(name="sort", trigger_id="arc-result-sort", value=sort,
+              options=[("relevance", "Best Match"), ("title", "Title A-Z")], size="sm", fit_width=true) }}
+        {% endif %}
+        {% if show_year %}
+          <label class="sr-only" for="{{ mode }}-result-year">{{ "Start year" if series else "First publication year" }}</label>
+          {{ dropdown_select(name="result_year", trigger_id=mode ~ "-result-year", value=years.selected,
+              options=years.options, root_testid="result-year-filter", size="sm", fit_width=true,
+              panel_host="#arc-link-year-options" if linking else "body") }}
+          {% if linking %}<div id="arc-link-year-options"></div>{% endif %}
+        {% endif %}
+      </div>
+    </form>
+  {% endif %}
+{% endmacro %}
+
+{% macro link_tools(kind) %}
+  <div x-show="searched && providerRows.length" x-ref="matchTools" class="space-y-2">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <span role="status" class="text-sm text-pb-text-sec"
+            x-text="matchCount + (matchCount === 1 ? ' result' : ' results') + (nextProviderPage ? ' in ' + providerRows.length + ' loaded' : '')"></span>
+      <template x-if="resultYears.length > 2">
+        <div class="flex items-center gap-2">
+          <label class="text-sm text-pb-text-sec" for="{{ kind }}-link-year">{{ "Start year" if kind == "series" else "Year" }}</label>
+          {{ dropdown_select(name="result_year", trigger_id=kind ~ "-link-year", root_testid="result-year-filter",
+               local_model="resultYear", options_expression="resultYears", local_on_change="showMatches(0)",
+               disabled_expression="busy", size="sm", fit_width=true) }}
+        </div>
+      </template>
+    </div>
+    <p class="text-sm text-pb-text-sec" x-show="nextProviderPage">More results available. Sorting and year filters apply to loaded results.</p>
+    <p class="text-sm text-pb-text-sec" x-show="resultNotice" x-text="resultNotice"></p>
+  </div>
+{% endmacro %}
+
+{% macro link_pager(kind) %}
+  <div class="flex items-center justify-between gap-2" x-show="searched && matchCount > pageSize">
+    <button type="button" class="btn-ghost btn-sm" @click="movePage(-1)" :disabled="busy || offset === 0">Previous</button>
+    {% if kind == "series" %}
+      <span class="text-sm text-pb-text-sec" x-text="'Page ' + (offset / pageSize + 1)"></span>
+    {% else %}
+      <span class="text-sm text-pb-text-sec" x-text="'Issues ' + (offset + 1) + '-' + (offset + results.length)"></span>
+    {% endif %}
+    <button type="button" class="btn-ghost btn-sm" @click="movePage(1)" :disabled="busy || offset + pageSize >= matchCount">Next</button>
+  </div>
+  <button type="button" class="btn-ghost btn-sm" x-show="searched && nextProviderPage"
+          @click="search(nextProviderPage)" :disabled="busy">Load more results</button>
+{% endmacro %}

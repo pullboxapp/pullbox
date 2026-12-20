@@ -192,18 +192,21 @@ class TestInterventionPage:
                 found = source == selected and (
                     gcd_case not in {"shorter", "api_off"} or body["query"] == shorter
                 )
-                offset = body["offsets"][source]
+                matches = [result] if found and not error else []
+                if gcd_case == "api_hit" and found:
+                    matches.extend(
+                        {**result, "external_id": str(50000 + i), "title": f"Other series {i}"}
+                        for i in range(20)
+                    )
                 route.fulfill(
                     json={
-                        "results": [result] if found and not error else [],
+                        "results": matches,
                         "sources": [
                             {
                                 "source": source,
                                 "status": "timeout" if error else "ok" if found else "empty",
-                                "total": 11 if gcd_case == "api_hit" and found else int(found),
-                                "next_offset": 10
-                                if gcd_case == "api_hit" and found and not offset
-                                else None,
+                                "total": len(matches),
+                                "next_offset": None,
                             }
                         ],
                     }
@@ -291,8 +294,6 @@ class TestInterventionPage:
                 expected.append(("gcd_api_v2", result_title if collection else library_title))
             if gcd_case in {"shorter", "api_off"}:
                 expected.append(("gcd_local", shorter))
-            if gcd_case == "api_hit":
-                expected.extend([("gcd_api_v2", library_title)] * 2)
             assert searches[searches_before_retry:] == expected
             pick_result.click()
             picker.get_by_role("button", name="Link this series").click()

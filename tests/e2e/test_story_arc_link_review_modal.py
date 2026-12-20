@@ -2,6 +2,7 @@
 
 import asyncio
 from threading import Event
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -26,6 +27,12 @@ from pullbox.database import get_session_factory
 from pullbox.models import StoryArc, StoryArcExternalIdentity
 from pullbox.models.config import SystemConfig
 from pullbox.models.metadata_source import MetadataSourceConfig
+from pullbox.schemas.metadata_sources import (
+    ProviderStoryArcRead,
+    SourceStatus,
+    StoryArcDiscoveryRead,
+    StoryArcSourceOutcome,
+)
 from pullbox.services.metadata_arc_catalog import fetch_source_arc_catalog
 from pullbox.services.metadata_identity_review import record_identity_observation
 from pullbox.services.story_arc_catalog_types import catalog_snapshot
@@ -156,24 +163,39 @@ def test_search_then_review_and_link_without_a_suggestion(
     arc_id, release, key = review_arc
     page = authed_page
 
-    async def search(request, session, *, q, page, source, base_url):
-        assert source is MetadataSource.COMICVINE_API and q == "Long provider review"
-        return {
-            "results": [
-                {
-                    "metadata": {
-                        "title": "Matching arc",
-                        "provider_id": key,
-                        "declared_issue_count": 120,
-                    },
-                    "existing_id": None,
-                    "source_label": "Comic Vine",
-                    "page_url": f"https://comicvine.gamespot.com/story-arc/4045-{key}/",
-                }
-            ]
+    source = MetadataSource.COMICVINE_API
+    match = ProviderStoryArcRead(
+        title="Matching arc",
+        external_id=key,
+        declared_issue_count=120,
+        source=source,
+        identity_namespace=source.identity_namespace,
+        year_first_published=2016,
+    )
+    other = match.model_copy(
+        update={
+            "title": "The Earlier arc",
+            "external_id": str(int(key) + 1),
+            "year_first_published": 2006,
         }
-
-    monkeypatch.setattr("pullbox.ui.story_arc_provider_picker.arc_search_context", search)
+    )
+    search = AsyncMock(
+        return_value=StoryArcDiscoveryRead(
+            results=[match, other],
+            sources=[StoryArcSourceOutcome(source=source, status=SourceStatus.OK)],
+        )
+    )
+    monkeypatch.setattr("pullbox.ui.metadata_arc_search.collect_arc_candidates", search)
+    page.goto(f"{seeded_server}/story-arcs/add?source=comicvine_api&q=Long+provider+review")
+    cards = page.get_by_test_id("story-arc-result-card")
+    expect(cards.first).to_contain_text("Matching arc")
+    page.locator("#arc-result-sort").click()
+    page.get_by_role("option", name="Title A-Z", exact=True).click()
+    expect(cards.first).to_contain_text("The Earlier arc")
+    page.get_by_test_id("result-year-filter").get_by_role("button").click()
+    page.get_by_role("option", name="2016", exact=True).click()
+    expect(cards).to_have_count(1)
+    expect(cards.first).to_contain_text("Matching arc")
     url = f"{seeded_server}/story-arcs/{arc_id}"
     page.goto(url)
     card = page.get_by_role("region", name="Metadata Sources", exact=True)
@@ -183,6 +205,14 @@ def test_search_then_review_and_link_without_a_suggestion(
     picker.get_by_label("Provider", exact=True).click()
     picker.get_by_role("option", name="ComicVine API").click()
     picker.get_by_role("button", name="Search provider").click()
+    expect(picker.get_by_role("listitem").first).to_contain_text("The Earlier arc")
+    picker.get_by_test_id("result-year-filter").get_by_role("button").click()
+    picker.get_by_role("option", name="2016", exact=True).click()
+    expect(picker.get_by_role("listitem")).to_have_count(1)
+    assert page.url == url
+    search.assert_awaited_once()
+    assert search.await_args.args[1].sources == [source]
+    assert search.await_args.args[1].query == "Long provider review"
     expect(picker.get_by_role("link", name="Matching arc")).to_have_attribute(
         "href", f"https://comicvine.gamespot.com/story-arc/4045-{key}/"
     )
@@ -213,7 +243,10 @@ def test_search_then_review_and_link_without_a_suggestion(
     card.get_by_role("button", name="Link provider", exact=True).click()
     expect(picker.get_by_role("button", name="Review link")).to_have_count(0)
     picker.get_by_role("button", name="Search provider").click()
-    picker.get_by_role("button", name="Review chapters").click()
+    expect(picker.get_by_role("listitem")).to_have_count(2)
+    picker.get_by_role("listitem").filter(has_text="Matching arc").get_by_role(
+        "button", name="Review chapters"
+    ).click()
     review.get_by_role("button", name="Link Comic Vine").click()
     expect(review).to_be_hidden()
     expect(unlink).to_be_visible()

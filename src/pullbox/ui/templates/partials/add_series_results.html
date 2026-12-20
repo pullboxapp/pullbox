@@ -1,4 +1,5 @@
 {% from "components/comicvine_search_loading.html" import comicvine_search_loading %}
+{% from "components/metadata_result_tools.html" import result_tools %}
 
 <section
   id="add-series-results"
@@ -62,6 +63,7 @@
       <span>{{ search_error }}</span>
     </div>
   {% elif search_results %}
+    {{ result_tools(filter_url, years, search_total_results, mode="series") }}
     <div data-testid="add-series-results-list" class="add-series-results-list">
       {% for r in search_results %}
         {% include "partials/search_result_card.html" %}

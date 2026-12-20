@@ -27,6 +27,13 @@ from pullbox.services.metadata_search_cache import MetadataSearchBusyError, disc
 from pullbox.services.metadata_sources import load_source_runtime
 from pullbox.services.provider_artwork import allowed_artwork_url
 from pullbox.services.story_arc_catalog_identity import catalog_owners
+from pullbox.ui.metadata_result_order import (
+    EXPIRED_SEARCH,
+    FILTER_HEADER,
+    RESULTS_PER_PAGE,
+    filter_years,
+    title_key,
+)
 from pullbox.ui.metadata_series_search import SOURCE_LABELS, source_messages
 from pullbox.ui.series_routes import _request_search_cache
 
@@ -40,6 +47,7 @@ async def arc_search_context(
     source: MetadataSource | None,
     base_url: str,
     pending_local: bool = False,
+    linking: bool = False,
 ) -> dict[str, object]:
     flag = get_settings().metadata_gcd_api_v2_enabled
     runtime = await load_source_runtime(session, gcd_api_enabled=flag)
@@ -79,6 +87,12 @@ async def arc_search_context(
                 # Do not paginate or cache a single page as a complete catalog search.
                 snapshot = await registry.discover_arcs(search)
             else:
+
+                async def load() -> StoryArcDiscoveryRead:
+                    if request.headers.get(FILTER_HEADER) == "1":
+                        raise MetadataSearchBusyError(EXPIRED_SEARCH)
+                    return await collect_arc_candidates(registry, search)
+
                 snapshot = await _request_search_cache(request).get_arcs(
                     discovery_cache_key(
                         search,
@@ -87,7 +101,7 @@ async def arc_search_context(
                         gcd_api_enabled=flag,
                         gcd_generation=generation,
                     ),
-                    lambda: collect_arc_candidates(registry, search),
+                    load,
                     cache_result=generation != "unreadable",
                 )
             if gcd_runtime is not None:
@@ -117,10 +131,20 @@ async def arc_search_context(
         row.status not in {SourceStatus.OK, SourceStatus.EMPTY} for row in snapshot.sources
     ):
         error = "Story Arc search failed. Check the source status below and retry."
-    total = len(snapshot.results)
-    total_pages = max(1, (total + 19) // 20)
+    candidates, years = filter_years(
+        snapshot.results,
+        request.query_params.get("result_year", ""),
+        lambda row: row.year_first_published,
+    )
+    alphabetical = linking or request.query_params.get("sort") == "title"
+    if alphabetical:
+        candidates = sorted(
+            candidates, key=lambda row: (title_key(row.title), row.year_first_published or 10000)
+        )
+    total = len(candidates)
+    total_pages = max(1, (total + RESULTS_PER_PAGE - 1) // RESULTS_PER_PAGE)
     page = min(page, total_pages)
-    visible = snapshot.results[(page - 1) * 20 : page * 20]
+    visible = candidates[(page - 1) * RESULTS_PER_PAGE : page * RESULTS_PER_PAGE]
     owners = {}
     for transport in {row.source for row in visible}:
         found = await catalog_owners(
@@ -152,7 +176,15 @@ async def arc_search_context(
             }
         )
     params = {"q": query, **({"source": source.value} if source else {})}
+    filter_url = f"{base_url}?{urlencode(params)}"
+    if alphabetical and not linking:
+        params["sort"] = "title"
+    if years.selected:
+        params["result_year"] = years.selected
     return {
+        "years": years,
+        "filter_url": filter_url,
+        "result_sort": "title" if alphabetical else "relevance",
         "local_preview_available": MetadataSource.GCD_LOCAL in available and len(available) > 1,
         "query": query,
         "catalog_query": query,

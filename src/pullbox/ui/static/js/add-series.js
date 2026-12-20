@@ -188,6 +188,20 @@ function addSeries(config = {}) {
 
     previewLabel: 'Loading preview...',
 
+    preserveResultYear() {
+      const tools = document.querySelector('#add-series-results [data-result-tools]');
+      const form = document.getElementById('add-series-search-form');
+      if (!tools || !form) return;
+      const params = new URL(tools.getAttribute('hx-get'), location.href).searchParams;
+      if (params.get('q') !== form.elements.q.value.trim() ||
+          (params.get('source') || 'all') !== form.elements.source.value) return;
+      form.addEventListener('htmx:configRequest', ({detail}) => {
+        detail.parameters.result_year = tools.elements.result_year.value;
+        detail.headers['X-Pullbox-Filter-Results'] = '1';
+        if (params.has('search_mode')) detail.parameters.search_mode = params.get('search_mode');
+      }, { once: true });
+    },
+
     async loadLocgCounts(marker) {
       const ticket = marker.dataset.countTicket;
       if (!/^[a-f0-9]{32}$/.test(ticket)) return;

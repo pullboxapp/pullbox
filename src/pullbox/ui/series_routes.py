@@ -34,6 +34,7 @@ from pullbox.providers.metadata.locg import (
     LocgPausedError,
 )
 from pullbox.schemas.metadata_sources import (
+    ProviderSeriesRead,
     SeriesDiscoveryQuery,
     SeriesDiscoveryRead,
     SourceCapability,
@@ -56,6 +57,7 @@ from pullbox.ui.comicvine_series_search import (
 )
 from pullbox.ui.locg_search import LocgResult, locg_cards, locg_reader
 from pullbox.ui.locg_search import locg_results as flatten_locg_results
+from pullbox.ui.metadata_result_order import FILTER_HEADER, filter_years
 from pullbox.ui.metadata_series_search import (
     SOURCE_LABELS,
     format_source_series_results,
@@ -569,6 +571,8 @@ async def add_series_page(
         source=source if isinstance(source, MetadataSource) else None,
         locg=locg_reader(request, source),
         locg_only=source == "locg",
+        result_year=request.query_params.get("result_year", ""),
+        filter_only=request.headers.get(FILTER_HEADER) == "1",
         cache_only=request.headers.get("X-Pullbox-Local-Results") == "1",
         cache=_request_search_cache(request),
     )
@@ -579,7 +583,7 @@ async def add_series_page(
     chapter_return = None
     if arc_id and chapter_id:
         chapter_return = f"/story-arcs/{arc_id}/memberships/{chapter_id}/exact-matches"
-        for key in ("add_series_full_search_url", "search_pagination_base_url"):
+        for key in ("add_series_full_search_url", "search_pagination_base_url", "filter_url"):
             url = add_series_search_ctx.get(key)
             if isinstance(url, str) and url:
                 add_series_search_ctx[key] = (
@@ -648,6 +652,8 @@ async def load_add_series_search_context(
     locg: LocgDiscovery | None = None,
     locg_only: bool = False,
     cache_only: bool = False,
+    result_year: str = "",
+    filter_only: bool = False,
 ) -> dict[str, object]:
     if source is not None and allowed_sources is not None and source not in allowed_sources:
         raise ValueError("The selected source is outside this search scope.")
@@ -760,7 +766,7 @@ async def load_add_series_search_context(
         if include_locg and locg is not None:
             locg_results = await locg.search(
                 parsed_query.title_query,
-                cached_only=preview_mode or cache_only or requested_page != 1,
+                cached_only=preview_mode or cache_only or filter_only or requested_page != 1,
                 year=parsed_query.year_hint,
             )
         snapshot = (
@@ -782,6 +788,7 @@ async def load_add_series_search_context(
                 cache or MetadataSearchCache(),
                 gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
                 read_cache=source_read_cache(session),
+                filter_only=filter_only,
             )
         )
         base_context["search_performed"] = True
@@ -839,12 +846,14 @@ async def load_add_series_search_context(
             )
             return base_context
         locg_hits = flatten_locg_results(locg_results.groups)
-        searchable_total = len(snapshot.results) + len(locg_hits)
+        combined: list[ProviderSeriesRead | LocgResult] = [*snapshot.results, *locg_hits]
+        candidates, years = filter_years(combined, result_year, lambda item: item.year_start)
+        searchable_total = len(candidates)
         total_pages = max(1, (searchable_total + per_page - 1) // per_page)
         resolved_page = min(requested_page, total_pages)
 
         sorted_results = sort_add_series_results(
-            [*snapshot.results, *locg_hits],
+            candidates,
             normalized_sort,
             query=parsed_query.title_query,
             year_hint=parsed_query.year_hint,
@@ -884,6 +893,7 @@ async def load_add_series_search_context(
     in_library_count = sum(1 for item in search_results if bool(item.get("already_added")))
     shown_count = len(search_results)
 
+    filter_url = full_search_url + ("&search_mode=preview" if preview_mode else "")
     base_context.update(
         {
             "search_results": search_results,
@@ -892,8 +902,10 @@ async def load_add_series_search_context(
             "search_in_library_count": in_library_count,
             "search_page": resolved_page,
             "search_total_pages": total_pages,
-            "search_pagination_base_url": full_search_url
-            + ("&search_mode=preview" if preview_mode else ""),
+            "years": years,
+            "filter_url": filter_url,
+            "search_pagination_base_url": filter_url
+            + ("&result_year=" + years.selected if years.selected else ""),
         }
     )
     return base_context
@@ -942,6 +954,8 @@ async def htmx_search_series(
         source=source if isinstance(source, MetadataSource) else None,
         locg=locg_reader(request, source),
         locg_only=source == "locg",
+        result_year=request.query_params.get("result_year", ""),
+        filter_only=request.headers.get(FILTER_HEADER) == "1",
         cache_only=request.headers.get("X-Pullbox-Local-Results") == "1",
         cache=_request_search_cache(request),
     )
