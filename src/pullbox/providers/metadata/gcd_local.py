@@ -340,16 +340,22 @@ class GcdLocalSource:
         return await self._read(read)
 
     async def unnumbered_issue_id(
-        self, series_id: str, year: int, *, store_date: date | None = None
+        self, series_id: str, year: int, *, store_date: date | None = None, automatic: bool = False
     ) -> str | None:
         """A standalone publication need not be marketed as a one-shot to link its issue."""
         member = await self._standalone_issue(
-            series_id, year, require_one_shot=False, store_date=store_date
+            series_id, year, require_one_shot=False, store_date=store_date, automatic=automatic
         )
         return member[0] if member and member[1] == "[nn]" else None
 
     async def _standalone_issue(
-        self, series_id: str, year: int, *, require_one_shot: bool, store_date: date | None = None
+        self,
+        series_id: str,
+        year: int,
+        *,
+        require_one_shot: bool,
+        store_date: date | None = None,
+        automatic: bool = False,
     ) -> tuple[str, str] | None:
 
         def read(db: sqlite3.Connection) -> tuple[str, str] | None:
@@ -371,13 +377,16 @@ class GcdLocalSource:
                 if not any(term.strip() in {"one-shot", "one shot"} for term in formats):
                     return None
             members = issue_query().where(ISSUE.c.series_id == series_id).limit(2)
-            if matches[0]["year_began"] != year:
-                # A volume may be announced before publication. Only an exact, certain
-                # on-sale date can bridge the years for an issue link, never a download.
+            different_year = matches[0]["year_began"] != year
+            if automatic and different_year:
+                return None
+            if automatic or different_year:
+                # Only a reviewed link can bridge publication years. Automatic
+                # matches always need a certain sale date, even in the same year.
                 if (
                     require_one_shot
                     or store_date is None
-                    or store_date.year != matches[0]["year_began"]
+                    or (different_year and store_date.year != matches[0]["year_began"])
                 ):
                     return None
                 columns = {

@@ -96,10 +96,12 @@ from pullbox.services.provider_artwork import ProviderArtworkClient, pending_pro
 from pullbox.services.series_issue_linking import (
     LibraryMember,
     SeriesIssueCheck,
+    can_link_standalone,
     corroborated_ids,
     corroborating_members,
     library_members,
     link_existing_issues,
+    project_standalone,
     with_catalog_variants,
 )
 from pullbox.services.series_metadata_links import SOURCE_LABELS
@@ -565,6 +567,17 @@ async def refresh_series_catalog_from_sources(
                         raise SeriesRefreshError(
                             "Review the provider issue matches before refreshing this series."
                         )
+            projected = next((b for b in bundles if b.uses_library_number), None)
+            if projected and not any(
+                ref.namespace is IdentityNamespace.GCD
+                and ref.external_id == projected.issues[0].external_id
+                for ref in current.issues[0].identities
+            ):
+                # A prior unlink or another owner may have vetoed the proposed link.
+                raise SeriesRefreshError(
+                    f"{_unnumbered_label(projected.issues[0])} Open #1 and choose Link provider "
+                    "to review the existing match."
+                )
             deferred: list[ProviderIssueRead] = []
             result = await _apply(
                 session,
@@ -580,7 +593,6 @@ async def refresh_series_catalog_from_sources(
                 locg_excluded=locg_excluded,
             )
             # Another catalog in this same write must not turn a standalone into a run.
-            projected = next((b for b in bundles if b.uses_library_number), None)
             if projected:
                 try:
                     await recheck_standalone_issue(
@@ -731,9 +743,12 @@ def _unnumbered_label(row: ProviderIssueRead) -> str:
 
 
 async def _standalone_catalog(
-    registry: MetadataSourceRegistry, state: SeriesRefreshState, bundle: SourceSeriesBundle
+    registry: MetadataSourceRegistry,
+    state: SeriesRefreshState,
+    bundle: SourceSeriesBundle,
+    members: list[LibraryMember],
 ) -> SourceSeriesBundle:
-    """Only an existing verified match can supply a local number for a GCD refresh."""
+    """Project a verified match or an independently corroborated singleton for linking."""
     row = next((item for item in bundle.issues if is_gcd_unnumbered(item)), None)
     if row is None:
         return bundle
@@ -773,6 +788,10 @@ async def _standalone_catalog(
                 "Check the GCD series link and printing on Series Details before linking #1. "
                 "No GCD issue was linked."
             )
+        if members and await can_link_standalone(registry, state, bundle):
+            projected = project_standalone(bundle)
+            if corroborated_ids(members, projected):
+                return projected
         raise SeriesRefreshError(
             f"{label} Library #1 has no verified GCD issue link. Open #1 and choose "
             "Link provider to compare the edition and Store date before confirming."
@@ -788,12 +807,7 @@ async def _standalone_catalog(
         )
     except ValueError as exc:
         raise SeriesRefreshError(f"{label} {exc}") from exc
-    # Do not mutate the provider cache or attribute the library number to GCD.
-    return replace(
-        bundle,
-        issues=(row.model_copy(update={"issue_number_text": "1"}),),
-        uses_library_number=True,
-    )
+    return project_standalone(bundle)
 
 
 async def _catalogs(
@@ -867,7 +881,7 @@ async def _catalogs(
             )
             bundle = apply_catalog_exclusions(bundle, state.catalog_exclusions)
             if source.identity_namespace is IdentityNamespace.GCD:
-                bundle = await _standalone_catalog(registry, state, bundle)
+                bundle = await _standalone_catalog(registry, state, bundle, members)
             _validate_bundle(bundle)
             if members:
                 bundle = await with_catalog_variants(registry, bundle)

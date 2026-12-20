@@ -29,6 +29,213 @@ pytest_plugins = ["conftest_security"]
 
 
 @pytest.fixture
+async def archival_quality(authenticated_client, sec_db, tmp_path, request):
+    path = gcd_dump(tmp_path / "gcd.db")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""
+            ALTER TABLE gcd_series ADD COLUMN is_singleton INTEGER;
+            INSERT INTO gcd_series VALUES
+                (122854,'Archival Quality','Archival Quality',2018,2018,1,1,1,0,0,1,'',1);
+            INSERT INTO gcd_issue VALUES
+                (1791723,122854,'[nn]','',1,0,NULL,'','2018-03-14','2018-03-14',286);
+            ALTER TABLE gcd_issue ADD COLUMN on_sale_date_uncertain INTEGER DEFAULT 0;
+        """)
+        if getattr(request, "param", None) == "uncertain":
+            db.execute("UPDATE gcd_issue SET on_sale_date_uncertain=1 WHERE id=1791723")
+    assert (await activate(authenticated_client, path)).status_code == 200
+    async with sec_db.begin() as session:
+        series = Series(
+            title="Archival Quality",
+            sort_title="archival quality",
+            year_start=2018,
+            series_type=SeriesType.GRAPHIC_NOVEL,
+            issue_count=1,
+        )
+        session.add(series)
+        await session.flush()
+        issue = Issue(
+            series_id=series.id,
+            issue_number=1,
+            issue_number_text="1",
+            issue_type=IssueType.GN,
+            store_date=date(2018, 3, 14),
+            release_date=date(2018, 3, 31),
+        )
+        session.add(issue)
+        await session.flush()
+        return series.id, issue.id
+
+
+async def _link_archival_series(client, series_id):
+    base = f"/api/v1/series/{series_id}/metadata-links"
+    preview = await client.post(
+        base + "/preview",
+        json={"source": "gcd_local", "external_id": "122854"},
+        headers=csrf(client),
+    )
+    assert preview.status_code == 200, preview.text
+    result = await client.post(
+        base + "/confirm", json=confirmation(preview.json()), headers=csrf(client)
+    )
+    assert result.status_code == 200, result.text
+    return result.json()["issue_links"]
+
+
+async def test_standalone_issue_links_on_series_confirmation(
+    authenticated_client, sec_db, archival_quality
+):
+    series_id, issue_id = archival_quality
+    summary = await _link_archival_series(authenticated_client, series_id)
+    assert summary["linked"] == 1 and not summary["unmatched"]
+    async with sec_db() as session:
+        link = (await session.scalars(select(IssueExternalIdentity))).one()
+        assert (link.issue_id, link.external_id, link.verification_state) == (
+            issue_id,
+            "1791723",
+            "verified",
+        )
+        assert (await session.get(Issue, issue_id)).issue_number_text == "1"
+
+
+@pytest.mark.parametrize("api", [False, True])
+async def test_standalone_refresh_links_existing_graphic_novel(
+    authenticated_client, sec_app, sec_db, monkeypatch, archival_quality, api
+):
+    series_id, issue_id = archival_quality
+    if api:
+        await _stub_api(
+            authenticated_client,
+            sec_app,
+            monkeypatch,
+            1791723,
+            122854,
+            "2018-03-14",
+            catalog=True,
+            year=2018,
+        )
+    async with sec_db.begin() as session:
+        session.add_all(
+            [
+                SeriesExternalIdentity(
+                    series_id=series_id,
+                    identity_namespace="gcd",
+                    external_id="122854",
+                    verification_state="verified",
+                    evidence_kind="user_selection",
+                ),
+                SeriesExternalIdentity(
+                    series_id=series_id,
+                    identity_namespace="comicvine",
+                    external_id="109078",
+                    verification_state="verified",
+                    evidence_kind="user_selection",
+                ),
+                IssueExternalIdentity(
+                    issue_id=issue_id,
+                    identity_namespace="comicvine",
+                    external_id="662163",
+                    verification_state="verified",
+                    evidence_kind="user_selection",
+                ),
+            ]
+        )
+        (await session.get(Series, series_id)).comicvine_id = 109078
+        (await session.get(Issue, issue_id)).comicvine_id = 662163
+    async with sec_db() as session:
+        registry = MetadataSourceRegistry(
+            await load_source_runtime(session, gcd_api_enabled=api), gcd_api_enabled=api
+        )
+        result = await refresh_series_catalog_from_sources(
+            session, series_id, registry=registry, defer_unverified=True
+        )
+        assert not result.created_issue_ids
+        await session.commit()
+    async with sec_db() as session:
+        issue = (await session.scalars(select(Issue))).one()
+        assert (issue.id, issue.issue_number_text, issue.page_count) == (
+            issue_id,
+            "1",
+            36 if api else 286,
+        )
+        assert {
+            row.external_id
+            for row in await session.scalars(select(IssueExternalIdentity))
+            if row.issue_id == issue_id and row.verification_state == "verified"
+        } == {"662163", "1791723"}
+    links = await authenticated_client.get(f"/api/v1/issues/{issue_id}/metadata-links")
+    origins = {row["field"]: row["source"] for row in links.json()["origins"]}
+    assert origins["page_count"] == ("gcd_api_v2" if api else "gcd_local")
+    assert origins.get("issue_number_text") is None
+
+
+async def test_standalone_refresh_respects_issue_unlink(
+    authenticated_client, sec_db, archival_quality
+):
+    from tests.api.test_issue_unlink import unlink
+
+    series_id, issue_id = archival_quality
+    client = authenticated_client
+    assert (await _link_archival_series(client, series_id))["linked"] == 1
+    params = {"namespace": "gcd", "external_id": "1791723"}
+    preview = await unlink(client, issue_id, **params)
+    assert preview.status_code == 200, preview.text
+    result = await unlink(client, issue_id, preview.json()["review_key"], **params)
+    assert result.status_code == 200, result.text
+    async with sec_db() as session:
+        with pytest.raises(SeriesRefreshError, match="Link provider"):
+            await refresh_series_catalog_from_sources(session, series_id, defer_unverified=True)
+        await session.commit()
+    async with sec_db() as session:
+        assert await session.scalar(select(IssueExternalIdentity)) is None
+        assert (await session.get(Issue, issue_id)).issue_number_text == "1"
+
+
+@pytest.mark.parametrize(
+    "archival_quality,problem",
+    [
+        (None, "date"),
+        (None, "missing"),
+        (None, "year"),
+        ("uncertain", "uncertain"),
+        (None, "another_issue"),
+        (None, "wrong_id"),
+    ],
+    indirect=["archival_quality"],
+)
+async def test_standalone_series_link_leaves_unproven_issue_for_review(
+    authenticated_client, sec_db, archival_quality, problem
+):
+    series_id, issue_id = archival_quality
+    async with sec_db.begin() as session:
+        issue = await session.get(Issue, issue_id)
+        if problem == "date":
+            issue.store_date = date(2018, 3, 15)
+        elif problem == "missing":
+            issue.store_date = None
+        elif problem == "year":
+            (await session.get(Series, series_id)).year_start = 2017
+        elif problem == "another_issue":
+            session.add(Issue(series_id=series_id, issue_number=2, issue_number_text="2"))
+        elif problem == "wrong_id":
+            session.add(
+                IssueExternalIdentity(
+                    issue_id=issue_id,
+                    identity_namespace="gcd",
+                    external_id="1791724",
+                    verification_state="verified",
+                    evidence_kind="user_selection",
+                )
+            )
+    summary = await _link_archival_series(authenticated_client, series_id)
+    assert not summary["linked"]
+    async with sec_db() as session:
+        assert (await session.scalar(select(SeriesExternalIdentity))).external_id == "122854"
+        assert list(await session.scalars(select(IssueExternalIdentity.external_id))) == (
+            ["1791724"] if problem == "wrong_id" else []
+        )
+
+
+@pytest.fixture
 async def omnibus(authenticated_client, sec_db, tmp_path, request):
     """One issue, two printings and a series start before the actual release."""
     path = gcd_dump(tmp_path / "gcd.db")
@@ -679,7 +886,9 @@ async def test_confirm_rejects_changed_one_shot_evidence(
         assert await session.scalar(select(IssueExternalIdentity)) is None
 
 
-async def _stub_api(client, sec_app, monkeypatch, identifier, parent, sale="", *, catalog=False):
+async def _stub_api(
+    client, sec_app, monkeypatch, identifier, parent, sale="", *, catalog=False, year=2006
+):
     import httpx
 
     from pullbox.api.deps import get_settings_dep
@@ -701,8 +910,8 @@ async def _stub_api(client, sec_app, monkeypatch, identifier, parent, sale="", *
         if catalog and request.url.path == f"/api/v2/series/{parent}/":
             profile = dict(
                 series_row(parent),
-                year_began=2006,
-                year_ended=2006,
+                year_began=year,
+                year_ended=year,
                 issue_count=1,
                 active_issue_ids=[identifier],
             )
@@ -710,6 +919,8 @@ async def _stub_api(client, sec_app, monkeypatch, identifier, parent, sale="", *
         row = issue_row(identifier, "[nn]")
         row["series"] = {"id": parent}
         row["on_sale_date"] = sale
+        if catalog and sale:
+            row["key_date"] = sale
         if catalog and request.url.path == "/api/v2/issues/":
             return httpx.Response(200, json={"count": 1, "next": None, "results": [row]})
         assert request.url.path == f"/api/v2/issues/{identifier}/"

@@ -27,6 +27,7 @@ from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExtern
 from pullbox.models.series import IssueCatalogState, SeriesType
 from pullbox.schemas.metadata_sources import ProviderIssueRead
 from pullbox.schemas.series_metadata_links import IssueLinkSummary
+from pullbox.services.gcd_unnumbered import automatic_unnumbered_match, is_gcd_unnumbered
 from pullbox.services.gcd_variants import cached_variant_codes
 from pullbox.services.issue_upc_matching import catalog_codes, issue_code, library_codes
 from pullbox.services.locg_cache import peek_dates
@@ -41,6 +42,11 @@ from pullbox.services.metadata_series_adoption import (
     _request,
     fetch_source_series_bundle,
 )
+from pullbox.services.metadata_series_refresh_state import (
+    SeriesRefreshState,
+    read_series_refresh_state,
+)
+from pullbox.services.metadata_sources import load_source_runtime
 
 ISSUE_CHECK_LIMIT = 10_000
 
@@ -199,6 +205,45 @@ async def corroborating_members(
     ]
 
 
+def project_standalone(bundle: SourceSeriesBundle) -> SourceSeriesBundle:
+    """Keep [nn] in the source cache and #1 in the library, without a number alias."""
+    return replace(
+        bundle,
+        issues=(bundle.issues[0].model_copy(update={"issue_number_text": "1"}),),
+        uses_library_number=True,
+    )
+
+
+async def can_link_standalone(
+    registry: MetadataSourceRegistry, state: SeriesRefreshState, bundle: SourceSeriesBundle
+) -> bool:
+    if (
+        len(state.issues) != 1
+        or bundle.catalog_total != 1
+        or len(bundle.issues) != 1
+        or bundle.excluded_issues
+        or state.catalog_exclusions
+    ):
+        return False
+    member = state.issues[0]
+    row = bundle.issues[0]
+    year = state.series.values.year_start
+    sale = member.values.store_date
+    if (
+        not is_gcd_unnumbered(row)
+        or row.series_external_id != bundle.series.external_id
+        or member.values.issue_number_text != "1"
+        or not year
+        or state.series.values.year_start_uncertain
+        or bundle.series.year_start != year
+        or not sale
+        or any(ref.namespace is IdentityNamespace.GCD for ref, _, _ in member.claims)
+        or any(w.gcd_id and w.gcd_id != row.external_id for w in member.witnesses)
+    ):
+        return False
+    return await automatic_unnumbered_match(registry, row, year, sale)
+
+
 def _candidates(
     members: list[LibraryMember], bundle: SourceSeriesBundle
 ) -> dict[int, tuple[ProviderIssueRead, bool]]:
@@ -248,7 +293,8 @@ def corroborated_ids(members: list[LibraryMember], bundle: SourceSeriesBundle) -
     return {
         row.external_id
         for member in members
-        if member.issue_type is IssueType.ISSUE and member.id in candidates
+        if (member.issue_type is IssueType.ISSUE or bundle.uses_library_number)
+        and member.id in candidates
         for row, matched in (candidates[member.id],)
         if _corroborated(member, row, matched)
     }
@@ -384,6 +430,16 @@ async def link_existing_issues(
         .execution_options(populate_existing=True)
     ):
         claims[claim.issue_id][claim.identity_namespace] = claim
+
+    if len(members) == 1 and len(bundle.issues) == 1 and is_gcd_unnumbered(bundle.issues[0]):
+        # Series confirmation has locked and verified the parent. Only read the
+        # local catalog here; never fetch provider details inside the write.
+        runtime = await load_source_runtime(
+            session, gcd_api_enabled=False, sources=frozenset({MetadataSource.GCD_LOCAL})
+        )
+        state = await read_series_refresh_state(session, series_id)
+        if await can_link_standalone(MetadataSourceRegistry(runtime), state, bundle):
+            bundle = project_standalone(bundle)
 
     candidates = _candidates(members, bundle)
     groups = []

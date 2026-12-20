@@ -163,6 +163,24 @@ def proof_token(registry: MetadataSourceRegistry) -> str | None:
     return f"{local.policy.revision}:{snapshot.sha256}:{snapshot.validated_at.isoformat()}"
 
 
+async def automatic_unnumbered_match(
+    registry: MetadataSourceRegistry,
+    candidate: ProviderIssueRead,
+    year: int,
+    store_date: date,
+) -> bool:
+    """A provider list alone cannot prove that [nn] is the library's #1."""
+    if candidate.store_date != store_date or not proof_token(registry):
+        return False
+    try:
+        member = await _catalog(registry).unnumbered_issue_id(
+            candidate.series_external_id, year, store_date=store_date, automatic=True
+        )
+    except MetadataSourceError:
+        return False
+    return member == candidate.external_id
+
+
 async def provider_edition(
     registry: MetadataSourceRegistry, candidate: ProviderSeriesRead | ProviderIssueRead
 ) -> EditionFacts | None:
