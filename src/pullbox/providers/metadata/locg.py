@@ -129,6 +129,8 @@ class Publication(_Row):
             return "Trade paperback"
         if re.search(r"\b(?:hc(?: premiere(?: hardcover)?)?|hardcover)$", title):
             return "Hardcover"
+        if _VOLUME.fullmatch(" ".join(title.split())):
+            return "Volume"
         return None
 
     def matches_issue(self, number: str) -> bool:
@@ -380,8 +382,33 @@ def _edition_designation(row: Publication) -> tuple[float, str]:
         raise CatalogPreviewError("Unsupported annual number.") from exc
 
 
+_BOOK_WORDS = (
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+    "twenty",
+)
+_BOOK_LABEL = (
+    rf"(?:book|vol(?:ume)?\.?)(?:\s+|(?=[0-9]))(?P<number>[0-9]{{1,5}}|{'|'.join(_BOOK_WORDS)})\b"
+)
 _VOLUME = re.compile(
-    r"(?P<stem>.+?)\s+vol(?:ume)?\.?\s*(?P<number>[0-9]{1,5})"
+    rf"(?P<stem>.+?)\s+{_BOOK_LABEL}"
     r"(?:\s+(?:gn|ogn|graphic novel|omnibus|compendium|deluxe edition|"
     r"tpb?|trade paperback|hc|hardcover))*$"
 )
@@ -391,9 +418,12 @@ def _volume_key(row: Publication) -> tuple[str, str] | None:
     if not row.slug or row.format_label in (None, "Annual"):
         return None
     match = _VOLUME.fullmatch(" ".join(row.title.casefold().split()))
-    if not match or not int(match["number"]) or re.search(r"\bvol(?:ume)?\.?\s*\d", match["stem"]):
+    if not match or re.search(rf"\b{_BOOK_LABEL}", match["stem"]):
         return None
-    return match["stem"], str(int(match["number"]))
+    stem = match["stem"].rstrip(" -:\u2013\u2014")
+    raw = match["number"]
+    number = int(raw) if raw.isdigit() else _BOOK_WORDS.index(raw) + 1
+    return (stem, str(number)) if stem and number else None
 
 
 def volume_number(row: Publication) -> str | None:
@@ -418,7 +448,7 @@ def volume_format(row: Publication) -> str | None:
 
 
 def _volumes(rows: tuple[Publication, ...]) -> dict[str, list[Publication]]:
-    """Only a complete, edition-only run can give Vol. N its issue meaning."""
+    """Only a complete, edition-only run can assign book numbers to issues."""
     result: dict[str, list[Publication]] = {}
     stem = None
     for row in rows:
@@ -603,7 +633,7 @@ class _Catalog:
                 "No LOCG issues were added."
             )
         volumes = _volumes(bases) if allow_volumes or linked_volumes is not None else {}
-        if linked_volumes is not None and not volumes:
+        if linked_volumes is not None and not volumes and not allow_volumes:
             raise CatalogPreviewError(
                 "LOCG could not verify numbered collected volumes. Check the series link."
             )
@@ -629,8 +659,13 @@ class _Catalog:
                     )
                 issues.append(CatalogIssue(row.id, number, text, row.slug, row.store_date, row))
                 seen.add(text)
-        if not 1 <= len(issues) <= 10000:
-            raise CatalogPreviewError("Select a series with 1 to 10,000 numbered issues.")
+        if not issues:
+            raise CatalogPreviewError(
+                "LOCG lists no numbered issues or distinct collected volumes here. "
+                "Review the series link or select an individual edition."
+            )
+        if len(issues) > 10000:
+            raise CatalogPreviewError("Select a series with at most 10,000 numbered issues.")
         if not standalone:
             self.reviewed_count = len(issues)
         revision = hashlib.sha256(
@@ -1093,18 +1128,25 @@ class LocgDiscovery:
         standalone: bool = False,
         reviewed: Publication | None = None,
         linked_volumes: dict[str, str] | None = None,
+        allow_volumes: bool = False,
     ) -> CatalogSelection:
         """As with Add Series, ambiguous or unsupported primary issues block additions."""
         return (
             await self._complete_catalog(parent, stepwise=stepwise, refresh=revalidate)
-        ).selection(parent, standalone=standalone, reviewed=reviewed, linked_volumes=linked_volumes)
+        ).selection(
+            parent,
+            standalone=standalone,
+            reviewed=reviewed,
+            linked_volumes=linked_volumes,
+            allow_volumes=allow_volumes,
+        )
 
     async def linking_publications(
         self, parent: SeriesHit, *, stepwise: bool = False, collected: bool = False
     ) -> dict[str, Publication]:
         current = await self._complete_catalog(parent, stepwise=stepwise)
-        if collected:
-            volumes = _volumes(current.edition_rows(parent))
+        volumes = _volumes(current.edition_rows(parent))
+        if collected or volumes:
             return {n: items[0] for n, items in volumes.items() if len(items) == 1}
         # A duplicate designation cannot authorize either printing. Other unique
         # siblings can still be linked, unlike Add Series which needs every row.
@@ -1152,10 +1194,10 @@ class LocgDiscovery:
         rows = current.edition_rows(parent)
         if len(rows) > 10000:
             raise CatalogPreviewError("LOCG returned more than 10,000 primary editions.")
-        if collected:
-            return tuple(_volumes(rows).get(number, ())), current.generation
         if not rows:
             return None
+        if collected:
+            return tuple(_volumes(rows).get(number, ())), current.generation
         return (
             tuple(
                 row

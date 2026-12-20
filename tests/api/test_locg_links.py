@@ -1095,6 +1095,124 @@ async def test_collected_volumes_share_parent_but_keep_book_identity(
         assert set(values) == {iid} and values[iid]["description"][1] == "Second volume"
 
 
+@pytest.mark.parametrize("case", ["refresh", "link", "disputed", "duplicate", "typed"])
+async def test_expand_book_catalog_from_verified_first_book(
+    target, authenticated_client, sec_db, sec_app, case
+):
+    from pullbox.models.series import IssueCatalogState
+    from pullbox.providers.metadata.locg import EditionDetail
+    from pullbox.services import locg_refresh
+    from pullbox.services.metadata_series_refresh import (
+        SeriesRefreshError,
+        refresh_series_catalog_from_sources,
+    )
+    from pullbox.services.metadata_series_refresh_state import read_series_refresh_state
+
+    reader, series, issue = target
+    sid, iid = (int(url.split("/")[-2]) for url in (series, issue))
+    discovery = sec_app.state.locg_discovery
+    days = (date(2024, 1, 3), date(2024, 11, 5), date(2025, 4, 22))
+    async with sec_db.begin() as db:
+        await db.execute(
+            update(Series).values(
+                title="Book",
+                monitored=False,
+                issue_count=1,
+                series_type=SeriesType.STANDARD,
+                issue_catalog_state=IssueCatalogState.COMPLETE,
+            )
+        )
+        await db.execute(
+            update(Issue).values(
+                issue_number_text="1",
+                title="Book One",
+                issue_type=IssueType.ISSUE,
+                store_date=date(2024, 1, 4) if case == "disputed" else days[0],
+            )
+        )
+        if case == "typed":
+            await db.execute(update(Series).values(series_type=SeriesType.TPB, issue_count=2))
+            await db.execute(update(Issue).values(issue_type=IssueType.TPB))
+            db.add(
+                Issue(
+                    series_id=sid,
+                    issue_number=2,
+                    issue_number_text="2",
+                    issue_type=IssueType.TPB,
+                    store_date=days[1],
+                    status=IssueStatus.SKIPPED,
+                )
+            )
+        if case != "link":
+            db.add(
+                SeriesExternalIdentity(
+                    series_id=sid,
+                    identity_namespace="locg",
+                    external_id="42",
+                    verification_state="verified",
+                    evidence_kind="user_selection",
+                )
+            )
+    rows = [
+        Publication(
+            id=81 + n, title=f"Book \u2013 Book {name} TP", slug=f"book-{n + 1}", store_date=days[n]
+        )
+        for n, name in enumerate(("One", "Two", "Three"))
+    ]
+    if case == "duplicate":
+        rows.append(rows[1].model_copy(update={"id": 84, "slug": "second-printing"}))
+    reader.catalog.side_effect = None
+    reader.catalog.return_value = CatalogPage(
+        series_id=42, offset=0, items=tuple(reversed(rows)), lazy=True
+    )
+    if case == "link":
+        choice = await search(authenticated_client, series)
+        response = await post(authenticated_client, series, action="confirm", **choice)
+        assert response.status_code == 200, response.text
+        assert response.json()["issue_links"]["linked"] == 1
+    if case == "disputed":
+        async with sec_db() as db:
+            with pytest.raises(SeriesRefreshError, match="confirm a matching issue"):
+                await refresh_series_catalog_from_sources(db, sid, locg=discovery)
+            await db.rollback()
+            assert (await db.get(Series, sid)).issue_count == 1
+            assert not await db.scalar(select(IssueExternalIdentity))
+        response = await post(authenticated_client, issue, action="candidates", parent_id="42")
+        assert response.status_code == 200, response.text
+        assert [r["external_id"] for r in response.json()["results"]] == ["81"]
+        return
+    expected = {"1": "81", "3": "83"}
+    if case != "duplicate":
+        expected["2"] = "82"
+    for _ in range(2):
+        async with sec_db(autoflush=False) as db:
+            result = await refresh_series_catalog_from_sources(db, sid, locg=discovery)
+            assert result.series.issue_count == len(expected), result.notices
+            assert bool(result.notices) == (case == "duplicate")
+            await db.commit()
+    async with sec_db() as db:
+        saved = (
+            await db.execute(
+                select(Issue, IssueExternalIdentity.external_id).join(
+                    IssueExternalIdentity, Issue.id == IssueExternalIdentity.issue_id
+                )
+            )
+        ).all()
+        assert {book.issue_number_text: key for book, key in saved} == expected
+        for book, key in saved:
+            row = rows[int(key) - 81]
+            assert book.store_date == row.store_date
+            if book.id == iid:
+                assert book.status is IssueStatus.OWNED and book.title == "Book One"
+            else:
+                assert book.status is IssueStatus.SKIPPED and book.issue_type is IssueType.TPB
+            state = await read_series_refresh_state(db, sid, issue_ids=(book.id,))
+            editor = await locg_refresh.prepare_issue(db, discovery, state)
+            assert editor and isinstance(editor.linked, EditionDetail)
+            assert editor.linked.title == row.title and editor.linked.slug == row.slug
+    reader.issue_details.assert_not_awaited()
+
+
 def joker_editions():
     return (
         Publication(

@@ -54,6 +54,30 @@ async def setup_source(clock=lambda: 0):
     return source, reader
 
 
+@pytest.mark.parametrize("label", ["Book One", "Book 1", "Volume One", "Vol. 01"])
+@pytest.mark.parametrize("suffix", [" TP", ""])
+async def test_book_labels_are_numbered_for_add_and_link(label, suffix):
+    source, reader = await setup_source()
+    reader.catalog.side_effect = [
+        CatalogPage(
+            series_id=42,
+            offset=0,
+            total=3,
+            items=(
+                Publication(id=3, title=f"Book \u2013 Book Three{suffix}", slug="three"),
+                Publication(id=2, title=f"Book \u2013 Book Two{suffix}", slug="two"),
+                Publication(id=1, title=f"Book \u2013 {label}{suffix}", slug="one"),
+            ),
+        )
+    ]
+    await source.catalog("Book annual", 42, 1)
+    selection = source.selection("Book annual", 42)
+    assert selection.volume_format == ("Trade paperback" if suffix else "Volume")
+    assert {r.text: r.id for r in selection.issues} == {"1": 1, "2": 2, "3": 3}
+    linked = await source.linking_publications(selection.series)
+    assert {key: row.id for key, row in linked.items()} == {"1": 1, "2": 2, "3": 3}
+
+
 @pytest.mark.parametrize(
     "other",
     [
@@ -63,6 +87,11 @@ async def setup_source(clock=lambda: 0):
         "Book 2020 TP",
         "Book Vol. 2-3 TP",
         "Book Vol. 2 Vol. 3 TP",
+        "Book Book One HC",
+        "Book Book Two-Three TP",
+        "Book Book Two Vol. 3 TP",
+        "Book Book Zero TP",
+        "Book Book One and Two TP",
     ],
 )
 async def test_collection_requires_explicit_distinct_volumes_in_same_run(other):

@@ -75,11 +75,16 @@ class _Library:
     members: list[LibraryMember]
     claims: dict[int, Claims]
     collected: bool = False
+    standard: bool = False
 
     def eligible(self, member: LibraryMember) -> bool:
         if self.collected:
             return issue_type_family(member.issue_type) == TypeFamily.COLLECTION
-        return member.issue_type is IssueType.ISSUE
+        return member.issue_type is IssueType.ISSUE or (
+            self.standard
+            and len(self.members) > 1
+            and issue_type_family(member.issue_type) == TypeFamily.COLLECTION
+        )
 
 
 async def _library(
@@ -118,7 +123,14 @@ async def _library(
             if claim.verification_state is IdentityVerificationState.VERIFIED
             else None
         )
-    return _Library(revision, parents, members, claims, collected_series(kind, len(members)))
+    return _Library(
+        revision,
+        parents,
+        members,
+        claims,
+        collected_series(kind, len(members)),
+        kind == SeriesType.STANDARD,
+    )
 
 
 def _proof(
@@ -126,12 +138,16 @@ def _proof(
 ) -> str | None:
     """A number locates a candidate; only an exact day or paired IDs can verify it."""
     day = row.store_date
-    if library.collected and (
-        not day
-        or member.sale != day
-        or canonical_series_type_for_issue_type(member.issue_type)
-        not in (SeriesType.VOLUME, volume_type(row))
-    ):
+    if row.format_label:
+        if not (library.collected or library.standard) or not day or member.sale != day:
+            return None
+        kind = canonical_series_type_for_issue_type(member.issue_type)
+        if member.issue_type != IssueType.ISSUE and kind not in (
+            SeriesType.VOLUME,
+            volume_type(row),
+        ):
+            return None
+    elif library.collected or member.issue_type != IssueType.ISSUE:
         return None
     exact = False
     release = None
@@ -244,10 +260,14 @@ async def _apply(
             routes[member.id] = (member.id, row.id, row.slug)
     linked = await attach_issue_groups(db, groups)
     await remember_addresses(db, (routes[key] for key in linked))
-    if library.collected:
-        await remember_volumes(
-            db, {m.id: catalog[m.number] for m in library.members if m.id in linked}
-        )
+    await remember_volumes(
+        db,
+        {
+            m.id: catalog[m.number]
+            for m in library.members
+            if m.id in linked and catalog[m.number].format_label
+        },
+    )
     return linked
 
 

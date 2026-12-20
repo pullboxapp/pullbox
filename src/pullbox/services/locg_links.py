@@ -18,6 +18,7 @@ from pullbox.core.metadata_identity import (
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.core.type_semantics import TypeFamily, issue_type_family
 from pullbox.models import Issue, Series
+from pullbox.models.issue import IssueType
 from pullbox.models.metadata_identity import (
     IssueExternalIdentity,
     IssueIdentityEvent,
@@ -151,13 +152,21 @@ async def issue_options(
     number = issue_designation(issue.current)
     current = issue.current.model_dump(mode="json")
     target = await locg_editions.target(session, issue.current.series_id)
-    editions = reader.linked_editions(parent, number, collected=target.collected)
+    editions = reader.linked_editions(parent, number, collected=target.accepts_volumes)
+    if target.collected and not editions:
+        raise CatalogPreviewError(
+            "LOCG could not verify numbered collected volumes. Check the series link."
+        )
     if editions is not None:
         rows, revision = editions
         book = target.issue
-        if target.collected:
+        if target.accepts_volumes and rows:
             book = await session.get(Issue, issue_id)
-            if book and issue_type_family(book.issue_type) != TypeFamily.COLLECTION:
+            if (
+                book
+                and issue_type_family(book.issue_type) != TypeFamily.COLLECTION
+                and (target.collected or book.issue_type != IssueType.ISSUE)
+            ):
                 raise CatalogPreviewError("Review the collected volume format before linking.")
         if not book or book.id != issue_id:
             raise CatalogPreviewError(

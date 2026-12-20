@@ -130,6 +130,11 @@ class Target:
     collected: bool = False
 
     @property
+    def accepts_volumes(self) -> bool:
+        # Older Comic Vine imports can have a generic series and issue type.
+        return self.collected or self.kind == SeriesType.STANDARD
+
+    @property
     def edition_only(self) -> bool:
         return not self.collected and self.kind in EDITION_ONLY
 
@@ -354,10 +359,10 @@ async def reviewed_printing(
     if link.verification_state != VERIFIED or '"edition"' not in (link.evidence_locator or ""):
         return None
     current = await target(db, series.id, kind=series.series_type)
-    book = await _verified(db, link, volume=True) if current.collected else current.edition
+    book = await _verified(db, link, volume=True) if current.accepts_volumes else current.edition
     if not book or book.legacy or book.identity_id != link.id or book.parent_id != parent_id:
         return None
-    if current.collected and (
+    if current.accepts_volumes and (
         not book.publication or not number or volume_number(book.publication) != number
     ):
         return None

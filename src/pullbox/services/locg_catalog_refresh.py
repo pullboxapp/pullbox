@@ -14,6 +14,7 @@ from pullbox.core.metadata_identity import (
     IdentityNamespace,
     MetadataEntityKind,
 )
+from pullbox.core.type_semantics import canonical_issue_type_for_series_type
 from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueStatus, IssueType
 from pullbox.models.series import SeriesType
@@ -28,7 +29,7 @@ from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
 from pullbox.schemas.metadata_sources import SourcePolicyRead
 from pullbox.services.locg_addresses import remember_addresses, remember_series_address
 from pullbox.services.locg_budget import MIN_INTERVAL
-from pullbox.services.locg_editions import collected_series
+from pullbox.services.locg_editions import collected_series, remember_volumes, volume_type
 from pullbox.services.locg_issue_linking import catalog_request
 from pullbox.services.locg_refresh import eligible, supplement
 from pullbox.services.metadata_assembly import assemble_metadata
@@ -149,9 +150,8 @@ async def read_catalog(
                 revalidate=not held and not cache_first,
                 standalone=standalone,
                 reviewed=reviewed.publication if reviewed else None,
-                linked_volumes={n: k for k, n in linked.items() if n}
-                if _collected(state)
-                else None,
+                linked_volumes={n: k for k, n in linked.items() if n} if not standalone else None,
+                allow_volumes=not standalone and not _collected(state),
             )
     except (CatalogPreviewError, LocgPausedError) as exc:
         return None, str(exc)
@@ -170,7 +170,7 @@ async def read_catalog(
         return (
             Catalog(selection, None),
             f"LOCG lists multiple printings for {sample}. "
-            "Use Link provider on each volume to review.",
+            "These volumes were not added or changed. Use Link provider to review existing books.",
         )
     notice = (
         f"{usage.message} Used the cached LOCG catalog without a live check."
@@ -224,7 +224,7 @@ async def apply_catalog(
     if (
         series.series_type != state.series.values.series_type
         or (_standalone(state) and not _exact_standalone(state, selection))
-        or _collected(state) != bool(selection.volume_format)
+        or (_collected(state) and not selection.volume_format)
     ):
         raise ValueError("The linked LOCG series changed.")
     if catalog.profile:
@@ -232,6 +232,11 @@ async def apply_catalog(
     by_number = {i.values.issue_number_text: i for i in state.issues}
     if len(by_number) != len(state.issues):
         raise ValueError("The library has ambiguous issue numbers.")
+    if selection.volume_format and not any(
+        (member := by_number.get(item.text)) and _linked(member) == str(item.id)
+        for item in selection.issues
+    ):
+        raise ValueError("Confirm a matching LOCG book before extending this collection.")
     new_count = sum(row.text not in by_number for row in selection.issues)
     if len(state.issues) + new_count > 10000:
         raise ValueError("The combined catalog exceeds the 10,000 issue limit.")
@@ -244,9 +249,6 @@ async def apply_catalog(
         pending = []
         for item in group:
             existing = by_number.get(item.text)
-            if selection.volume_format and not existing:
-                # A new printing must not create a wanted issue in an existing collection.
-                continue
             if existing:
                 if existing.local_id in excluded:
                     continue
@@ -263,6 +265,10 @@ async def apply_catalog(
                     status=IssueStatus.WANTED if series.monitored else IssueStatus.SKIPPED,
                     metadata_source="locg",
                 )
+                if selection.volume_format and item.publication:
+                    issue.issue_type = canonical_issue_type_for_series_type(
+                        volume_type(item.publication)
+                    )
                 session.add(issue)
                 identities = (ExternalIdentityRef(_LOCG, _ISSUE, str(item.id)),)
             baseline = None
@@ -298,6 +304,15 @@ async def apply_catalog(
         await remember_addresses(
             session, ((issue.id, item.id, item.slug) for issue, _, item, _ in pending)
         )
+        if selection.volume_format:
+            await remember_volumes(
+                session,
+                {
+                    issue.id: item.publication
+                    for issue, old, item, _ in pending
+                    if not old and item.publication
+                },
+            )
         await save_metadata_baselines(
             session,
             [
