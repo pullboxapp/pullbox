@@ -100,6 +100,7 @@ from pullbox.services.series_issue_linking import (
     corroborating_members,
     library_members,
     link_existing_issues,
+    with_catalog_variants,
 )
 from pullbox.services.series_metadata_links import SOURCE_LABELS
 
@@ -867,6 +868,8 @@ async def _catalogs(
             if source.identity_namespace is IdentityNamespace.GCD:
                 bundle = await _standalone_catalog(registry, state, bundle)
             _validate_bundle(bundle)
+            if members:
+                bundle = await with_catalog_variants(registry, bundle)
             if needs_anchor and not corroborated_ids(members, bundle):
                 continue
             bundles.append(bundle)

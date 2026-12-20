@@ -19,6 +19,7 @@ from pullbox.core.edition_evidence import (
     text_fact,
     title_key,
 )
+from pullbox.core.issue_barcodes import exact_cover_code
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.issue_publication_date import gcd_publication_date
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
@@ -33,6 +34,8 @@ from pullbox.providers.metadata.gcd_creator_registry import (
 from pullbox.providers.metadata.gcd_local_contents import no_character_links, read_contents
 from pullbox.providers.metadata.gcd_local_credits import read_credits
 from pullbox.providers.metadata.gcd_local_database import (
+    HAS_BARCODE,
+    HAS_NO_BARCODE_FLAG,
     HAS_PAGE_CERTAINTY,
     ISSUE,
     LANGUAGE,
@@ -97,6 +100,8 @@ def _variants(
         for name in ("variant_name", "price", "barcode", "publication_date")
         if name in columns
     ]
+    if "no_barcode" in columns:
+        fields.append(literal_column("gcd_issue.no_barcode"))
     data = rows(
         db,
         select(ISSUE.c.id, *fields)
@@ -123,13 +128,47 @@ def _variants(
                     name=row.get("variant_name") or f"GCD variant {key}",
                     resource_url=f"https://www.comics.org/issue/{key}/",
                     price=row.get("price") or None,
-                    barcode=row.get("barcode") or None,
+                    barcode=None if row.get("no_barcode") else row.get("barcode") or None,
                     publication_date=row.get("publication_date") or None,
                 )
             )
         except ValueError:
             continue
     return tuple(covers)
+
+
+def _catalog_barcodes(
+    db: sqlite3.Connection,
+    series: int,
+    issues: list[ProviderIssueRead],
+    *,
+    has_no_barcode_flag: bool,
+) -> None:
+    """Collect base and sibling barcodes in one bounded read per catalog page."""
+    by_id = {int(issue.external_id): issue for issue in issues}
+    barcode = literal_column("gcd_issue.barcode", type_=String())
+    query = select(ISSUE.c.id, ISSUE.c.variant_of_id, barcode).where(
+        ISSUE.c.series_id == series,
+        ISSUE_PUBLIC,
+        func.length(barcode).between(12, 40),
+        or_(ISSUE.c.id.in_(by_id.keys()), ISSUE.c.variant_of_id.in_(by_id.keys())),
+    )
+    if has_no_barcode_flag:
+        query = query.where(literal_column("gcd_issue.no_barcode") == 0)
+    found = rows(db, query.limit(10001))
+    if len(found) > 10000:
+        return
+    variants: dict[int, list[str]] = {}
+    for row in found:
+        if row["variant_of_id"] is None:
+            by_id[row["id"]].catalog_upc = exact_cover_code(row["barcode"])
+        elif row["variant_of_id"] in by_id and (code := exact_cover_code(row["barcode"])):
+            variants.setdefault(row["variant_of_id"], []).append(code)
+    for parent, codes in variants.items():
+        if len(codes) <= 1000:
+            by_id[parent].alternate_upcs = tuple(codes)
+        else:
+            by_id[parent].catalog_upc = None
 
 
 def issue_query() -> Select[Any]:
@@ -537,7 +576,11 @@ class GcdLocalSource:
             profile = rows(
                 db,
                 series_query()
-                .add_columns(HAS_PAGE_CERTAINTY.label("has_certainty"))
+                .add_columns(
+                    HAS_PAGE_CERTAINTY.label("has_certainty"),
+                    HAS_BARCODE.label("has_barcode"),
+                    HAS_NO_BARCODE_FLAG.label("has_no_barcode_flag"),
+                )
                 .where(SERIES.c.id == identifier),
             )
             if not profile:
@@ -553,10 +596,15 @@ class GcdLocalSource:
             )
             more = page * PAGE_SIZE < total
             credits = read_credits(db, [row["id"] for row in found])
+            issues = [_issue(row, self.snapshot, credits.get(row["id"])) for row in found]
+            if issues and profile[0]["has_barcode"]:
+                _catalog_barcodes(
+                    db, identifier, issues, has_no_barcode_flag=profile[0]["has_no_barcode_flag"]
+                )
             return MetadataFetch(
                 status=SourceStatus.OK,
                 data=MetadataPage(
-                    results=[_issue(row, self.snapshot, credits.get(row["id"])) for row in found],
+                    results=issues,
                     total=total,
                     next_page=page + 1 if more and page < MAX_PAGE else None,
                     truncated=more and page == MAX_PAGE,

@@ -11,6 +11,7 @@ import structlog
 from sqlalchemy import delete, select
 
 from pullbox.config import get_settings
+from pullbox.core.issue_barcodes import exact_cover_code
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataSource
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models import Issue, MetadataSourceConfig
@@ -175,6 +176,40 @@ async def _catalog(
                 return None
             return list(items.values())
     return None
+
+
+async def cached_variant_codes(
+    reader: MetadataSourceRegistry, series: str
+) -> tuple[str, ...] | None:
+    if reader.source_availability(API, _LIST) is not None:
+        return None
+    rows = await _catalog(reader, series, cached_only=True)
+    if rows is None:
+        return None
+    return tuple(code for row in rows if (code := exact_cover_code(row.barcode)))
+
+
+async def cached_cover_family(
+    reader: MetadataSourceRegistry, series: str, base: str, number: str
+) -> ProviderIssueRead | None:
+    """Cross-reference proof may use complete cached GCD data, never trigger API fan-out."""
+    if (
+        not reader.read_cache
+        or reader.source_availability(API, _LIST) is not None
+        or reader.source_availability(API, SourceCapability.ISSUE_DETAILS) is not None
+    ):
+        return None
+    hit = await reader.read_cache.peek_issue(API, reader.runtime[API].policy.revision, base)
+    if not hit:
+        return None
+    rows = await _catalog(reader, series, cached_only=True)
+    if rows is None:
+        rows = await _catalog(reader, series, number, cached_only=True)
+    if rows is None:
+        return None
+    return hit[1].model_copy(
+        update={"alternate_covers": tuple(v.listing() for v in rows if v.base_id == base)}
+    )
 
 
 async def issue_variants(

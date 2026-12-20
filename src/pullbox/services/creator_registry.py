@@ -11,7 +11,7 @@ from sqlalchemy import delete, insert, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from pullbox.core.issue_barcodes import barcode_gtin, upc_supplement
+from pullbox.core.issue_barcodes import exact_cover_code as exact_cover_code
 from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models import Creator
 from pullbox.models import CreatorCredit as Credit
@@ -113,14 +113,6 @@ async def _profiles(
             if not person.image_url and items[person.external_id].image_url:
                 person.image_url = items[person.external_id].image_url
     return profiles
-
-
-def exact_cover_code(upc: str | None) -> str | None:
-    if not upc:
-        return None
-    gtin = barcode_gtin("upc", upc)
-    suffix = upc_supplement(upc)
-    return gtin + suffix if gtin and len(gtin) == 12 and suffix and len(suffix) == 5 else None
 
 
 async def _exact_page_splits(

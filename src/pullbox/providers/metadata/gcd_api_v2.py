@@ -71,7 +71,7 @@ class GcdVariant(BaseModel):
             series_id=normalize.external_id(series.get("id")),
             base_id=normalize.external_id(raw.get("variant_of")),
             name=text("variant_name", 1024) or f"GCD variant {key}",
-            barcode=text("barcode"),
+            barcode=None if raw.get("no_barcode") else text("barcode"),
             price=text("price"),
             publication_date=text("publication_date"),
         )

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 
-from pullbox.core.issue_barcodes import barcode_gtin, upc_supplement
+from pullbox.core.issue_barcodes import exact_cover_code
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models import Issue, IssueCoverListing
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
@@ -111,12 +111,8 @@ def _evidence(row: Listing) -> _Evidence:
     special = frozenset(w for w in words if w in _SPECIAL)
     significant = [w for w in words if w not in special and len(w) > 1]
     caption = " ".join(words) if len(significant) >= 2 else None
-    code = row.barcode or ""
-    base = barcode_gtin("upc", code)
-    addon = upc_supplement(code)
-    upc = base + addon if base and len(base) == 12 and addon and len(addon) == 5 else None
     return _Evidence(
-        upc,
+        exact_cover_code(row.barcode),
         caption,
         printing,
         row.ratio or (ratio[0] if ratio else None),

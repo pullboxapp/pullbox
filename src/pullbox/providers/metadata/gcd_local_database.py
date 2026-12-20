@@ -93,6 +93,8 @@ _VALIDATION_SLOT = threading.BoundedSemaphore(1)
 # Probe optional schema in the existing page-count query, not once per issue.
 _ISSUE_COLUMNS = func.pragma_table_info("gcd_issue").table_valued("name")
 HAS_PAGE_CERTAINTY = select(1).where(_ISSUE_COLUMNS.c.name == "page_count_uncertain").exists()
+HAS_BARCODE = select(1).where(_ISSUE_COLUMNS.c.name == "barcode").exists()
+HAS_NO_BARCODE_FLAG = select(1).where(_ISSUE_COLUMNS.c.name == "no_barcode").exists()
 
 
 def with_page_certainty(query: Select[Any], available: bool) -> Select[Any]:

@@ -536,7 +536,15 @@ class CatalogCover(BaseModel):
     retailer: ContentName | None = None
 
 
+FullUPC = Annotated[str, Field(pattern=r"^[0-9]{17}$")]
+
+
 class ProviderIssueRead(BaseModel):
+    # List caches omit artwork. Retain only the full codes needed to reject ambiguous matches.
+    catalog_upc: FullUPC | None = Field(default=None, exclude_if=lambda v: v is None)
+    alternate_upcs: tuple[FullUPC, ...] = Field(
+        default=(), max_length=1000, exclude_if=lambda v: not v
+    )
     creator_credits: tuple[CreatorEvidence, ...] = Field(default=(), exclude=True, max_length=4096)
     alternate_covers: tuple[CatalogCover, ...] = Field(default=(), exclude=True, max_length=1000)
     universe_choices: IssueUniverseList | None = Field(default=None, exclude_if=lambda v: v is None)

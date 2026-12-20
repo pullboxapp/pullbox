@@ -51,6 +51,54 @@ def variant(identifier=9001, base=9000):
     }
 
 
+async def test_upc_proof_requires_complete_cached_gcd_variants_and_never_fetches_extra_pages(
+    identity_probe_db,
+):
+    from pullbox.models.issue import IssueType
+    from pullbox.providers.metadata.gcd_api_normalization import issue
+    from pullbox.services import gcd_variants, series_issue_linking
+    from pullbox.services.metadata_series_adoption import SourceSeriesBundle
+    from pullbox.services.series_issue_linking import LibraryMember, corroborated_ids
+    from tests.unit.test_metadata_discovery import row
+
+    _, factory, _ = identity_probe_db
+    first, second = "75960621641300111", "75960621641300211"
+    base = {**variant(9000, None), "barcode": first}
+    other = {**variant(9010, None), "barcode": second, "number": "2"}
+    bundle = SourceSeriesBundle(row(API, "2999"), (issue(base), issue(other)), 1, 2)
+    members = [
+        LibraryMember(n, str(n), None, None, None, None, IssueType.ISSUE, frozenset({code}))
+        for n, code in enumerate((first, second), 1)
+    ]
+    assert not corroborated_ids(members, bundle)
+    calls = []
+
+    def handle(request):
+        calls.append(request.url.path)
+        if request.url.path.endswith("/9000/"):
+            return httpx.Response(200, json=base)
+        covers = [
+            {**variant(), "barcode": "75960621641300121"},
+            {**variant(9011, 9010), "barcode": second},
+        ]
+        return httpx.Response(200, json={"count": 2, "next": None, "results": covers})
+
+    api = reader(factory, handle)
+    assert not corroborated_ids(
+        members, await series_issue_linking.with_catalog_variants(api, bundle)
+    )
+    assert calls == []
+    await api.issue(API, "9000")
+    await gcd_variants._catalog(api, "2999")
+    assert len(calls) == 2
+    assert corroborated_ids(
+        members, await series_issue_linking.with_catalog_variants(api, bundle)
+    ) == {"9000"}
+    profile = await gcd_variants.cached_cover_family(api, "2999", "9000", "1")
+    assert [c.external_id for c in profile.alternate_covers] == ["9001"]
+    assert len(calls) == 2
+
+
 async def test_issue_refresh_caches_only_safe_variant_metadata_for_one_day(identity_probe_db):
     _, factory, _ = identity_probe_db
     issue_id, _ = await seed_gcd_link(factory)

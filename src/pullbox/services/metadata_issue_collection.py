@@ -15,6 +15,7 @@ from pullbox.services.metadata_cover_listings import save_cover_listings
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_issue_contents import save_issue_contents
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState, SeriesRefreshState
+from pullbox.services.metron_crosslinks import reconcile_issue_references
 
 
 def matches_identity(
@@ -48,9 +49,17 @@ async def matches_issue(
 ) -> bool:
     """Require the same verified issue, parent and designation as the editor."""
     member = before.issues[0]
-    if not matches_identity(before.series, member, source, profile):
-        return False
     try:
+        profile = await reconcile_issue_references(
+            reader,
+            profile,
+            member.identities,
+            before.series.identities,
+            member.values.issue_number_text,
+            member.values.upc,
+        )
+        if not matches_identity(before.series, member, source, profile):
+            return False
         if is_gcd_unnumbered(profile):
             await verify_unnumbered_issue(
                 reader,

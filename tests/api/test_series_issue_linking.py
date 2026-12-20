@@ -31,6 +31,116 @@ pytest_plugins = ["conftest_security"]
 provider_target = _link_target
 
 
+async def test_only_unique_full_upcs_corroborate_a_verified_series_and_number(
+    authenticated_client, provider_target, sec_db, monkeypatch
+):
+    from pullbox.models.issue_edition import IssueEdition, IssueEditionIdentifier
+    from pullbox.providers.metadata.metron_normalization import issue
+    from pullbox.schemas.metadata_sources import ProviderIssueRead
+
+    sale = date(2026, 4, 1)
+    base = "759606216413"
+    async with sec_db.begin() as session:
+        for n in range(1, 9):
+            item = Issue(
+                series_id=provider_target,
+                issue_number=n,
+                store_date=sale if n in {4, 5, 6, 7, 8} else None,
+                comicvine_id=900 if n == 8 else None,
+            )
+            session.add(item)
+            await session.flush()
+            edition = IssueEdition(issue_id=item.id, edition_key="library")
+            session.add(edition)
+            await session.flush()
+            suffix = f"00{n}11"
+            session.add(
+                IssueEditionIdentifier(
+                    issue_edition_id=edition.id,
+                    scheme="upc",
+                    literal=f"{base}+{suffix}",
+                    normalized=base,
+                    supplement=suffix,
+                )
+            )
+
+    async def catalog(self, source, external_id, *, page=1):
+        items = [
+            issue(
+                {
+                    "id": 100 + n,
+                    "series": {"id": int(external_id)},
+                    "number": "3A" if n == 3 else str(n),
+                    "store_date": sale.isoformat(),
+                    "upc": code,
+                    "variants": [{"id": 80, "name": "Cover B", "upc": code}] if n == 7 else [],
+                    "cv_id": 901 if n == 8 else None,
+                }
+            )
+            for n, code in enumerate(
+                [
+                    base + "00111",
+                    base,
+                    base + "00311",
+                    base + "00421",
+                    base + "00511",
+                    base + "00511",
+                    base + "00711",
+                    base + "00811",
+                ],
+                1,
+            )
+        ]
+        page = MetadataPage[ProviderIssueRead](results=items, total=8)
+        # A cached list excludes full artwork records but must retain barcode ambiguity.
+        return MetadataFetch(
+            status=SourceStatus.OK, data=type(page).model_validate_json(page.model_dump_json())
+        )
+
+    monkeypatch.setattr(MetadataSourceRegistry, "issues", catalog)
+    candidate = (await preview(authenticated_client, provider_target)).json()
+    result = await authenticated_client.post(
+        url(provider_target) + "/confirm",
+        json=confirmation(candidate),
+        headers=csrf(authenticated_client),
+    )
+    assert result.status_code == 200, result.text
+    async with sec_db() as session:
+        assert list(await session.scalars(select(IssueExternalIdentity.external_id))) == ["101"]
+
+
+async def test_gcd_catalog_includes_verified_upcs_without_hiding_shared_variant_codes(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from pullbox.models.issue import IssueType
+    from pullbox.providers.metadata.gcd_local import GcdLocalSource
+    from pullbox.providers.metadata.gcd_local_database import validate_candidate
+    from pullbox.services.metadata_series_adoption import SourceSeriesBundle
+    from pullbox.services.series_issue_linking import LibraryMember, corroborated_ids
+
+    path = gcd_dump(tmp_path / "barcodes.db")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""
+            ALTER TABLE gcd_issue ADD COLUMN barcode TEXT;
+            ALTER TABLE gcd_issue ADD COLUMN no_barcode INTEGER DEFAULT 0;
+            UPDATE gcd_issue SET barcode='759606216413-01311' WHERE id=10;
+            UPDATE gcd_issue SET barcode='75960621641301311' WHERE id=13;
+            UPDATE gcd_issue SET barcode='75960621641301321' WHERE id=11;
+            UPDATE gcd_issue SET barcode='75960621641305011',no_barcode=1 WHERE id=12;
+        """)
+    source = GcdLocalSource(await validate_candidate(str(path)))
+    series = (await source.series("2999")).data
+    rows = (await source.issues("2999")).data.results
+    library = [
+        LibraryMember(
+            i, n, None, None, None, None, IssueType.ISSUE, frozenset({"759606216413" + s})
+        )
+        for i, (n, s) in enumerate([("13A", "01311"), ("13B", "01321"), ("50-X", "05011")])
+    ]
+    assert corroborated_ids(library, SourceSeriesBundle(series, tuple(rows), 1, 3)) == {"11"}
+
+
 async def test_confirming_legacy_comicvine_series_checks_existing_issues(
     authenticated_client, sec_db, monkeypatch
 ):

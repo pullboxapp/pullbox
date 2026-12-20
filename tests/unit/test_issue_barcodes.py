@@ -25,3 +25,14 @@ from pullbox.core.issue_barcodes import barcode_gtin
 )
 def test_barcode_comparison_does_not_guess_or_drop_leading_zeroes(field, text, expected):
     assert barcode_gtin(field, text) == expected
+
+
+@pytest.mark.parametrize(
+    "code",
+    ["759606216413", "759606216413+01", "75960621641200111", "0123455800311", None],
+)
+def test_cover_match_requires_a_valid_full_upc_a_and_five_digit_supplement(code):
+    from pullbox.core.issue_barcodes import exact_cover_code
+
+    assert exact_cover_code(code) is None
+    assert exact_cover_code("036000291452-00311") == "03600029145200311"

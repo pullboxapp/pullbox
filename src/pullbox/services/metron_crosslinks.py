@@ -6,6 +6,8 @@ from uuid import uuid4
 from pydantic import TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from pullbox.core.issue_barcodes import exact_cover_code
+from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import (
     ExactIdentityEvidence,
     ExternalIdentityRef,
@@ -20,12 +22,108 @@ from pullbox.core.metadata_identity_state import (
     IdentityVerificationState,
 )
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
-from pullbox.schemas.metadata_sources import ProviderIssueRead, SourceStatus
+from pullbox.schemas.metadata_sources import ProviderIssueRead, SourceCapability, SourceStatus
+from pullbox.services.gcd_variants import cached_cover_family
+from pullbox.services.issue_upc_matching import catalog_codes, issue_code
+from pullbox.services.metadata_assembly import MetadataAssemblyError
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_identity_attachment import attach_verified_identities
 
 _TARGETS = {IdentityNamespace.COMICVINE, IdentityNamespace.GCD}
 _SAVED_LINKS = TypeAdapter(tuple[ExternalIdentityRef, ...])
+
+
+class IssueCrossReferenceConflictError(MetadataAssemblyError):
+    """A provider's issue reference contradicts a verified issue link."""
+
+
+async def _points_to_variant(
+    reader: MetadataSourceRegistry,
+    metron: ProviderIssueRead,
+    base: str,
+    variant: str,
+    series: str,
+    number: str,
+    library_upc: str | None,
+) -> bool:
+    code = issue_code(metron)
+    if (
+        not code
+        or catalog_codes([metron])[code] != 1
+        or exact_cover_code(library_upc) not in (None, code)
+    ):
+        return False
+    source = MetadataSource.GCD_LOCAL
+    gcd = None
+    if reader.source_availability(source, SourceCapability.ISSUE_DETAILS) is None:
+        result = await reader.issue(source, base)
+        if result.status is SourceStatus.OK:
+            gcd = result.data
+    if gcd is None:
+        gcd = await cached_cover_family(reader, series, base, number)
+    if (
+        not gcd
+        or gcd.identity_namespace is not IdentityNamespace.GCD
+        or gcd.external_id != base
+        or gcd.series_external_id != series
+        or issue_code(gcd) != code
+        or catalog_codes([gcd])[code] != 1
+    ):
+        return False
+    try:
+        if normalize_issue_number_text(gcd.issue_number_text) != number:
+            return False
+    except ValueError:
+        return False
+    # Both GCD adapters restrict this collection to direct children of the exact
+    # base in the same series. A matching label or an unrelated barcode isn't proof.
+    targets = [c for c in gcd.alternate_covers if c.external_id == variant]
+    return len(targets) == 1 and exact_cover_code(targets[0].barcode) not in (None, code)
+
+
+async def reconcile_issue_references(
+    reader: MetadataSourceRegistry,
+    candidate: ProviderIssueRead,
+    identities: Sequence[ExternalIdentityRef],
+    parents: Sequence[ExternalIdentityRef],
+    number: str | None,
+    library_upc: str | None,
+) -> ProviderIssueRead:
+    """Filter a proven cover-only hint on a copy, never change a native identity."""
+    if candidate.source is not MetadataSource.METRON_API or not candidate.cross_identities:
+        return candidate
+    known = {r.namespace: r.external_id for r in identities}
+    parent = {r.namespace: r.external_id for r in parents}
+    for ref in candidate.cross_identities:
+        linked = known.get(ref.namespace)
+        if not linked or ref.external_id == linked or ref.namespace not in _TARGETS:
+            continue
+        gcd = ref.namespace is IdentityNamespace.GCD
+        series = parent.get(IdentityNamespace.GCD)
+        if (
+            gcd
+            and series
+            and number
+            and ref.entity_kind is MetadataEntityKind.ISSUE
+            and candidate.identity_namespace is IdentityNamespace.METRON
+            and candidate.external_id == known.get(IdentityNamespace.METRON)
+            and candidate.series_external_id == parent.get(IdentityNamespace.METRON)
+            and normalize_issue_number_text(candidate.issue_number_text) == number
+            and await _points_to_variant(
+                reader, candidate, linked, ref.external_id, series, number, library_upc
+            )
+        ):
+            candidate = candidate.model_copy(
+                update={"cross_identities": [r for r in candidate.cross_identities if r != ref]}
+            )
+            continue
+        provider = "GCD" if gcd else "Comic Vine"
+        raise IssueCrossReferenceConflictError(
+            f"Metron issue {candidate.external_id} references {provider} issue {ref.external_id}, "
+            f"but this issue is linked to {provider} {linked}. Review the provider links and "
+            "cover before retrying. No links were changed."
+        )
+    return candidate
 
 
 def saved_links(

@@ -27,6 +27,8 @@ from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExtern
 from pullbox.models.series import IssueCatalogState, SeriesType
 from pullbox.schemas.metadata_sources import ProviderIssueRead
 from pullbox.schemas.series_metadata_links import IssueLinkSummary
+from pullbox.services.gcd_variants import cached_variant_codes
+from pullbox.services.issue_upc_matching import catalog_codes, issue_code, library_codes
 from pullbox.services.locg_cache import peek_dates
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_identity_attachment import (
@@ -52,6 +54,7 @@ class LibraryMember:
     cover: date | None
     sale: date | None
     issue_type: IssueType
+    codes: frozenset[str] = frozenset()
 
 
 async def library_members(
@@ -86,6 +89,17 @@ class SeriesIssueCheck:
     catalog: SourceSeriesBundle | None
 
 
+async def with_catalog_variants(
+    registry: MetadataSourceRegistry, bundle: SourceSeriesBundle
+) -> SourceSeriesBundle:
+    if bundle.series.source is not MetadataSource.GCD_API_V2 or not any(
+        issue_code(row) for row in bundle.issues
+    ):
+        return bundle
+    codes = await cached_variant_codes(registry, bundle.series.external_id)
+    return replace(bundle, gcd_variant_upcs=codes)
+
+
 async def prepare_issue_check(
     session: AsyncSession,
     series_id: int,
@@ -118,14 +132,19 @@ async def prepare_issue_check(
     except ValueError:
         # A series can be valid even when its catalog is unavailable or incomplete.
         return SeriesIssueCheck(before, None)
-    return SeriesIssueCheck(before, bundle)
+    return SeriesIssueCheck(before, await with_catalog_variants(registry, bundle))
 
 
 async def corroborating_members(
     db: AsyncSession, series_id: int, members: list[LibraryMember]
 ) -> list[LibraryMember]:
     """Verified, current issue evidence is useful even before its date is saved."""
-    if not config.get_settings().metadata_locg_experimental_enabled or not members:
+    if not members:
+        return members
+    locg = config.get_settings().metadata_locg_experimental_enabled
+    codes = await library_codes(db, series_id, {m.id: m.number for m in members}, include_locg=locg)
+    members = [replace(m, codes=frozenset(codes[m.id])) if m.id in codes else m for m in members]
+    if not locg:
         return members
     parent = await db.scalar(
         select(SeriesExternalIdentity.external_id)
@@ -167,22 +186,62 @@ async def corroborating_members(
     ]
 
 
+def _candidates(
+    members: list[LibraryMember], bundle: SourceSeriesBundle
+) -> dict[int, tuple[ProviderIssueRead, bool]]:
+    """Check number and barcode uniqueness across the entire catalog, not one page."""
+    counts = Counter(m.number for m in members)
+    library = Counter(code for member in members for code in member.codes)
+    catalog = catalog_codes((*bundle.issues, *bundle.excluded_issues))
+    catalog.update(bundle.gcd_variant_upcs or ())
+    rows: dict[str, ProviderIssueRead | None] = {}
+    for item in bundle.issues:
+        if (
+            item.source != bundle.series.source
+            or item.series_external_id != bundle.series.external_id
+        ):
+            return {}
+        try:
+            number = normalize_issue_number_text(item.issue_number_text)
+        except ValueError:
+            continue
+        rows[number] = None if number in rows else item
+    eligible = {}
+    for member in members:
+        row = rows.get(member.number)
+        if row is None or counts[member.number] != 1:
+            continue
+        code = issue_code(row)
+        match = False
+        if code and member.codes:
+            if member.codes != {code} or catalog[code] != 1 or library[code] != 1:
+                # A date or title must not paper over an edition conflict.
+                continue
+            match = (
+                member.issue_type is IssueType.ISSUE
+                and not bundle.uses_library_number
+                and (
+                    row.source is not MetadataSource.GCD_API_V2
+                    or bundle.gcd_variant_upcs is not None
+                )
+            )
+        eligible[member.id] = (row, match)
+    return eligible
+
+
 def corroborated_ids(members: list[LibraryMember], bundle: SourceSeriesBundle) -> set[str]:
     """Preflight only. The writer checks ownership, duplicate numbers and all claims again."""
-    counts = Counter(m.number for m in members)
-    unique = {
-        m.number: m for m in members if counts[m.number] == 1 and m.issue_type is IssueType.ISSUE
-    }
-    rows = [(normalize_issue_number_text(row.issue_number_text), row) for row in bundle.issues]
-    row_counts = Counter(n for n, _ in rows)
+    candidates = _candidates(members, bundle)
     return {
         row.external_id
-        for n, row in rows
-        if n in unique and row_counts[n] == 1 and _corroborated(unique[n], row)
+        for member in members
+        if member.issue_type is IssueType.ISSUE and member.id in candidates
+        for row, matched in (candidates[member.id],)
+        if _corroborated(member, row, matched)
     }
 
 
-def _corroborated(member: LibraryMember, row: ProviderIssueRead) -> bool:
+def _corroborated(member: LibraryMember, row: ProviderIssueRead, upc_match: bool) -> bool:
     if (
         member.cover
         and row.cover_date
@@ -191,6 +250,8 @@ def _corroborated(member: LibraryMember, row: ProviderIssueRead) -> bool:
         return False
     if member.sale and row.store_date:
         return member.sale == row.store_date
+    if upc_match:
+        return True
     title = " ".join((member.title or "").casefold().split())
     return bool(
         member.cover
@@ -205,6 +266,7 @@ def _matches(
     row: ProviderIssueRead,
     parents: set[IdentityNamespace],
     claims: dict[IdentityNamespace, IssueExternalIdentity],
+    upc_match: bool,
 ) -> bool:
     exact = False
     for ref in _identities(row, MetadataEntityKind.ISSUE):
@@ -220,7 +282,7 @@ def _matches(
             ):
                 return False
             exact |= ref.namespace in parents
-    return exact or _corroborated(member, row)
+    return exact or _corroborated(member, row, upc_match)
 
 
 async def attach_issue_groups(
@@ -306,20 +368,14 @@ async def link_existing_issues(
     ):
         claims[claim.issue_id][claim.identity_namespace] = claim
 
-    rows: dict[str, ProviderIssueRead | None] = {}
-    for item in bundle.issues:
-        try:
-            number = normalize_issue_number_text(item.issue_number_text)
-        except ValueError:
-            continue
-        # Two printings of the same number need an explicit choice.
-        rows[number] = None if number in rows else item
-    counts = Counter(member.number for member in members)
+    candidates = _candidates(members, bundle)
     groups = []
     for member in members:
-        row = rows.get(member.number)
+        if member.id not in candidates:
+            continue
+        row, upc_match = candidates[member.id]
         known = claims[member.id]
-        if row is None or counts[member.number] != 1 or not _matches(member, row, paired, known):
+        if not _matches(member, row, paired, known, upc_match):
             continue
         refs = _identities(row, MetadataEntityKind.ISSUE)
         additions = [
@@ -338,8 +394,8 @@ async def link_existing_issues(
     unmatched = []
     matches = {}
     for member in members:
-        if member.id in linked and (candidate := rows.get(member.number)) is not None:
-            matches[member.id] = candidate
+        if member.id in linked:
+            matches[member.id] = candidates[member.id][0]
             continue
         current = claims[member.id].get(profile.identity_namespace)
         if current is None or current.verification_state is not IdentityVerificationState.VERIFIED:

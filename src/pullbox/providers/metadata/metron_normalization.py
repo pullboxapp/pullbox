@@ -10,6 +10,7 @@ from pullbox.core.comicinfo_text import selectable_single_line
 from pullbox.core.edition_evidence import EditionPrinting, isbn_fact
 from pullbox.core.featured_names import cast_names, list_choices, resource_names
 from pullbox.core.html_sanitizer import sanitize_rich_html
+from pullbox.core.issue_barcodes import exact_cover_code
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import (
     ExternalIdentityRef,
@@ -274,11 +275,14 @@ def issue(value: object) -> ProviderIssueRead:
     except ValueError:
         key = None
     variants = row.get("variants")
+    covers = _variants(variants)
     cover_date = _date(row.get("cover_date"))
     rating = row.get("rating")
     evidence: list[CreatorEvidence] = []
     return ProviderIssueRead(
-        alternate_covers=_variants(variants),
+        catalog_upc=exact_cover_code(row.get("upc")),
+        alternate_covers=covers,
+        alternate_upcs=tuple(code for c in covers if (code := exact_cover_code(c.barcode))),
         content_rating=provider_content_rating(
             rating.get("name") if isinstance(rating, dict) else None
         ),

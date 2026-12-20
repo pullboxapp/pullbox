@@ -29,6 +29,7 @@ from pullbox.services.metadata_assembly import (
     missing_metadata_value,
 )
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
+from pullbox.services.metron_crosslinks import reconcile_issue_references
 
 
 class MetadataRefreshSnapshot(BaseModel):
@@ -158,9 +159,22 @@ async def fetch_metadata_snapshot(
                 raise MetadataAssemblyError("Issue refresh requires verified parent identities.")
             remaining.add(source)
 
+    async def checked(candidate: MetadataCandidate) -> MetadataCandidate:
+        if isinstance(candidate, ProviderIssueRead) and current is not None:
+            return await reconcile_issue_references(
+                reader,
+                candidate,
+                identities,
+                parent_identities,
+                current.issue_number_text,
+                current.upc,
+            )
+        return candidate
+
     # A freshly fetched catalog may already include this exact descriptive row.
     # Validate it through the same assembler, but still consult higher priorities.
-    candidates.extend(initial_candidates)
+    for initial_candidate in initial_candidates:
+        candidates.append(await checked(initial_candidate))
     snapshot = assemble(local=True)
     for candidate in initial_candidates:
         remaining.discard(candidate.source)
@@ -247,7 +261,7 @@ async def fetch_metadata_snapshot(
                 needed.discard("issue_number_text")
                 unnumbered[source] = candidate
                 candidate = candidate.model_copy(update={"issue_number_text": "1"})
-            candidates.append(candidate)
+            candidates.append(await checked(candidate))
             snapshot = assemble(local=True)
     return MetadataRefreshSnapshot(
         snapshot=snapshot,

@@ -120,6 +120,8 @@ class SourceSeriesBundle:
     excluded_issues: tuple[ProviderIssueRead, ...] = ()
     # Refresh-only projection of a verified standalone [nn] onto the library's #1.
     uses_library_number: bool = False
+    # GCD API pages exclude variants. None means their UPCs have not been checked.
+    gcd_variant_upcs: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)

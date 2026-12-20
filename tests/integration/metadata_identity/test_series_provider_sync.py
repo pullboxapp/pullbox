@@ -136,6 +136,52 @@ async def test_link_uses_verified_fresh_locg_date_not_number(
         assert "2" in summary.examples
 
 
+async def test_upc_from_locg_comparison_is_bound_to_both_current_links_and_exact_number(
+    identity_probe_db, monkeypatch
+):
+    from pullbox.config import get_settings
+    from pullbox.models.metadata_identity import IssueProviderObservation
+
+    monkeypatch.setattr(
+        "pullbox.config.get_settings",
+        lambda: get_settings().model_copy(update={"metadata_locg_experimental_enabled": True}),
+    )
+    _, factory, _ = identity_probe_db
+    sid, data = await superman(factory, 7, age=25)
+    async with factory.begin() as db:
+        parent = await db.scalar(
+            select(SeriesExternalIdentity).where(
+                SeriesExternalIdentity.identity_namespace == "locg"
+            )
+        )
+        children = await db.scalars(
+            select(IssueExternalIdentity).order_by(IssueExternalIdentity.id)
+        )
+        for n, (child, item) in enumerate(zip(children, data.issues, strict=True), 1):
+            item.catalog_upc = f"75960621641300{n}11"
+            db.add(
+                IssueProviderObservation(
+                    source="locg",
+                    identity_id=child.id,
+                    parent_id=parent.id,
+                    identity_revision=child.revision + (n == 2),
+                    parent_revision=parent.revision + (n == 3),
+                    checked_at=datetime.now(UTC),
+                    values_json={
+                        "issue_id": "999" if n == 4 else child.external_id,
+                        "parent_id": "999" if n == 5 else parent.external_id,
+                        "number": "6A" if n == 6 else str(n),
+                        "detail": {"upc": item.catalog_upc if n != 7 else item.catalog_upc[:12]},
+                    },
+                )
+            )
+    async with factory.begin() as db:
+        members = await library_members(db, sid)
+        summary, matches = await link_existing_issues(db, sid, SeriesIssueCheck(members, data))
+        assert summary.linked == 1
+        assert [row.issue_number_text for row in matches.values()] == ["1"]
+
+
 async def test_absolute_superman_refresh_does_not_require_28_detail_proofs(
     identity_probe_db, monkeypatch
 ):

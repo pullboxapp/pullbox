@@ -42,6 +42,17 @@ def upc_supplement(value: str) -> str | None:
     return match[2] if match else None
 
 
+def exact_cover_code(upc: object) -> str | None:
+    """A validated retail UPC plus the complete five-digit issue/cover supplement."""
+    if not isinstance(upc, str):
+        return None
+    # A 13-digit input might be an EAN, not UPC-E with an add-on.
+    match = _UPC.fullmatch(upc)
+    if not match or len(match[1]) != 12 or not match[2] or len(match[2]) != 5:
+        return None
+    return match[1] + match[2] if barcode_gtin("upc", match[1]) else None
+
+
 def barcode_gtin(field: str, value: object) -> str | None:
     """Return the comparable retail number, without altering the original display text."""
     if not isinstance(value, str) or len(value) > 40 or value != value.strip():

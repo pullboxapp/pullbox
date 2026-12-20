@@ -62,6 +62,128 @@ def reader(*adapters, gcd_api_enabled=False):
     )
 
 
+@pytest.mark.parametrize(
+    "problem",
+    [
+        None,
+        "shared",
+        "base_only",
+        "other_parent",
+        "other_number",
+        "unrelated",
+        "other_upc",
+        "no_barcode",
+        "sibling",
+    ],
+)
+async def test_metron_variant_cross_reference_requires_independent_gcd_proof(
+    identity_probe_db, problem
+):
+    from pullbox.models import IssueCoverListing
+    from pullbox.providers.metadata.metron_normalization import issue_detail
+    from pullbox.schemas.metadata_sources import CatalogCover, EditionChoices
+    from pullbox.services.metadata_issue_refresh import IssueRefreshConflictError
+    from tests.unit.test_metadata_source_reads import issue_row
+
+    _, factory, _ = identity_probe_db
+    series_id, issue_id, _ = await seed(factory)
+    async with factory.begin() as session:
+        for field, model, local, external in [
+            ("series_id", SeriesExternalIdentity, series_id, "234549"),
+            ("issue_id", IssueExternalIdentity, issue_id, "2819807"),
+        ]:
+            session.add(
+                model(
+                    **{field: local},
+                    identity_namespace=Namespace.GCD,
+                    external_id=external,
+                    verification_state="verified",
+                    evidence_kind="user_selection",
+                )
+            )
+    base = "75960621641300111"
+    variant = "75960621641300121"
+    metron = issue_detail(
+        {
+            "id": 100,
+            "series": {"id": 42},
+            "number": "1",
+            "gcd_id": 2825506,
+            "upc": base[:12] if problem == "base_only" else base,
+            "title": "Duel of Kings",
+        }
+    )
+    covers = [
+        CatalogCover(
+            external_id="999" if problem == "unrelated" else "2825506",
+            name="Cover B",
+            category="other",
+            barcode=None if problem == "no_barcode" else base if problem == "shared" else variant,
+        )
+    ]
+    if problem == "sibling":
+        covers.append(
+            CatalogCover(external_id="123", name="Cover C", category="other", barcode=base)
+        )
+    gcd = issue_row(
+        source=Source.GCD_LOCAL,
+        identity_namespace=Namespace.GCD,
+        series_external_id="9" if problem == "other_parent" else "234549",
+        external_id="2819807",
+        issue_number_text="1A" if problem == "other_number" else "1",
+        issue_number_key="1A" if problem == "other_number" else "1",
+        edition_choices=EditionChoices(
+            upc=variant if problem == "other_upc" else "759606216413-00111"
+        ),
+        alternate_covers=tuple(covers),
+    )
+    registry = reader(IssueAdapter(metron), IssueAdapter(gcd))
+    async with factory() as session:
+        if problem:
+            with pytest.raises(IssueRefreshConflictError, match=r"Metron.*100.*2825506.*2819807"):
+                await refresh_issue_from_sources(
+                    session, issue_id, gcd_api_enabled=False, registry=registry, series_sync=True
+                )
+        else:
+            from pullbox.services.metadata_catalog_crosswalks import (
+                hydrate_metron_catalog_crosswalks,
+            )
+            from pullbox.services.metadata_refresh_snapshot import fetch_metadata_snapshot
+            from pullbox.services.metadata_series_refresh_state import read_series_refresh_state
+            from tests.integration.metadata_identity.test_series_adoption import bundle
+
+            before = await read_series_refresh_state(session, series_id, issue_ids=(issue_id,))
+            current = before.issues[0]
+            await session.rollback()
+            cached = await fetch_metadata_snapshot(
+                registry,
+                Kind.ISSUE,
+                current.identities,
+                now=datetime.now(UTC),
+                current=current.values,
+                parent_identities=before.series.identities,
+                requested_fields=frozenset({"title"}),
+                initial_candidates=[metron],
+            )
+            assert not cached.candidates[0].cross_identities
+            page = bundle(numbers=("1",))
+            page.issues[0].cross_identities = metron.cross_identities
+            page.issues[0].catalog_upc = base
+            (checked,) = await hydrate_metron_catalog_crosswalks(registry, before, (page,))
+            assert not checked.issues[0].cross_identities
+            assert page.issues[0].cross_identities
+            await refresh_issue_from_sources(
+                session, issue_id, gcd_api_enabled=False, registry=registry
+            )
+            assert (await session.get(Issue, issue_id)).title == "Duel of Kings"
+            assert await session.scalar(select(IssueCoverListing.external_id)) == "2825506"
+        assert {x.external_id for x in metron.cross_identities} == {"2825506"}
+        assert set(await session.scalars(select(IssueExternalIdentity.external_id))) == {
+            "100",
+            "2819807",
+        }
+
+
 async def test_cached_refresh_persists_verified_variants_once_without_ownership(identity_probe_db):
     from pydantic import SecretStr
 

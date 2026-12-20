@@ -9,6 +9,10 @@ from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_issue_catalog import IssueCatalogConflictError
 from pullbox.services.metadata_series_adoption import SourceSeriesBundle, _validate_bundle
 from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
+from pullbox.services.metron_crosslinks import (
+    IssueCrossReferenceConflictError,
+    reconcile_issue_references,
+)
 
 _MAX_DETAIL_READS = 25
 
@@ -23,10 +27,10 @@ async def hydrate_metron_catalog_crosswalks(
 ) -> tuple[SourceSeriesBundle, ...]:
     """Fetch proof, never infer a match from an overlapping issue designation.
 
-    Already verified native issues need no detail read. Only the crosswalks
-    augment the list row; the normal atomic writer still decides ownership.
+    Already verified native issues need no detail read. Keep the edition proof
+    from a required read; the normal atomic writer still decides ownership.
     """
-    known = {identity for issue in state.issues for identity in issue.identities}
+    known = {identity: issue for issue in state.issues for identity in issue.identities}
     numbers = {issue.values.issue_number_text for issue in state.issues}
     for bundle in bundles:
         if bundle.series.source is not MetadataSource.METRON_API:
@@ -37,6 +41,27 @@ async def hydrate_metron_catalog_crosswalks(
         if source is not MetadataSource.METRON_API:
             result.append(bundle)
             continue
+        checked = {}
+        for row in bundle.issues:
+            if not row.cross_identities:
+                continue
+            owner = known.get(
+                ExternalIdentityRef(
+                    source.identity_namespace, MetadataEntityKind.ISSUE, row.external_id
+                )
+            )
+            if owner:
+                try:
+                    checked[row.external_id] = await reconcile_issue_references(
+                        registry,
+                        row,
+                        owner.identities,
+                        state.series.identities,
+                        owner.values.issue_number_text,
+                        owner.values.upc,
+                    )
+                except IssueCrossReferenceConflictError as exc:
+                    raise IssueCatalogConflictError(str(exc)) from exc
         pending = [
             row
             for row, (_, text) in zip(bundle.issues, _validate_bundle(bundle), strict=True)
@@ -51,13 +76,12 @@ async def hydrate_metron_catalog_crosswalks(
         if len(pending) > _MAX_DETAIL_READS:
             if defer_unverified:
                 # Let the interactive writer report unproven collisions individually.
-                result.append(bundle)
-                continue
-            raise IssueCatalogConflictError(
-                "The linked Metron catalog needs more issue identity checks than one refresh "
-                "can safely perform. Review the issue matches; no library metadata was changed."
-            )
-        checked = {}
+                pending = []
+            else:
+                raise IssueCatalogConflictError(
+                    "The linked Metron catalog needs more issue identity checks than one refresh "
+                    "can safely perform. Review the issue matches; no library metadata was changed."
+                )
         for row in pending:
             fetched = await registry.issue(source, row.external_id)
             detail = fetched.data
@@ -74,7 +98,11 @@ async def hydrate_metron_catalog_crosswalks(
                     "no library metadata was changed."
                 )
             checked[row.external_id] = row.model_copy(
-                update={"cross_identities": detail.cross_identities}
+                update={
+                    "cross_identities": detail.cross_identities,
+                    "catalog_upc": detail.catalog_upc or row.catalog_upc,
+                    "alternate_upcs": detail.alternate_upcs or row.alternate_upcs,
+                }
             )
         enriched = replace(
             bundle, issues=tuple(checked.get(row.external_id, row) for row in bundle.issues)

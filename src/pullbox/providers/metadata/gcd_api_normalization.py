@@ -10,6 +10,7 @@ from typing import cast
 
 from pullbox.core.catalog_page_count import gcd_catalog_pages
 from pullbox.core.edition_evidence import EditionPrinting, GcdEditionSeries, text_fact
+from pullbox.core.issue_barcodes import exact_cover_code
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.issue_publication_date import gcd_publication_date
 from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind, MetadataSource
@@ -144,6 +145,9 @@ def issue(value: object) -> ProviderIssueRead:
         raise ValueError("Invalid GCD page count")
     page_count, choice = gcd_catalog_pages(pages, row.get("page_count_uncertain"))
     return ProviderIssueRead(
+        catalog_upc=None
+        if row.get("no_barcode") or row.get("variant_of") is not None
+        else exact_cover_code(row.get("barcode")),
         edition_printing=EditionPrinting.gcd(row),
         content_rating=provider_content_rating(row.get("rating")),
         source=SOURCE,
