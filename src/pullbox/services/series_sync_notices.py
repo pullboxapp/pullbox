@@ -117,6 +117,14 @@ async def _locg(
 _EDITION = re.compile(
     r"^(GCD (?:API|Local) (?:lists )?issue ID (\d+)(?: as unnumbered \[nn\])?\. )"
 )
+_LEGACY_CATALOG = (
+    "The provider issue catalog changed or disagrees with this series. "
+    "Review the issue match before retrying."
+)
+_RECHECK_CATALOG = (
+    "An earlier refresh could not verify the issue catalog. "
+    "Choose Refresh metadata to check the current provider links."
+)
 
 
 async def _edition_notices(
@@ -129,7 +137,8 @@ async def _edition_notices(
         for notice in state.notices
         if (match := _EDITION.match(notice)) and "Open #1 and choose Link provider" in notice
     ]
-    if not notices:
+    legacy = _LEGACY_CATALOG in state.notices
+    if not notices and not legacy:
         return
     books = (
         await db.execute(
@@ -152,32 +161,45 @@ async def _edition_notices(
     if len(books) != 1 or books[0].issue_number_text != "1":
         return
     linked = (await db.execute(_links(sid, "gcd", parent))).one_or_none()
+    outdated = []
     for notice, match in notices:
         if linked:
             if linked.external_id == match[2]:
                 state.notices.remove(notice)
-            continue
-        if not ("no verified GCD issue link" in notice or "publication year is missing" in notice):
-            continue
-        # Older checkpoints predate partial Store dates. Recover the comparison
-        # only from the exact base in the enabled local dump, never an API call.
-        runtime = await load_source_runtime(
-            db, gcd_api_enabled=False, sources=frozenset({MetadataSource.GCD_LOCAL})
+        elif "no verified GCD issue link" in notice or "publication year is missing" in notice:
+            outdated.append((notice, match))
+    if not outdated and not legacy:
+        return
+    # An old generic warning names neither provider nor issue. Only describe a
+    # current conflict proven by the linked singleton in the enabled local dump.
+    runtime = await load_source_runtime(
+        db, gcd_api_enabled=False, sources=frozenset({MetadataSource.GCD_LOCAL})
+    )
+    if not runtime or not runtime[0].gcd_snapshot:
+        return
+    try:
+        edition = await GcdLocalSource(runtime[0].gcd_snapshot).standalone_edition(
+            parent, review_base=True
         )
-        if not runtime or not runtime[0].gcd_snapshot:
-            continue
-        try:
-            edition = await GcdLocalSource(runtime[0].gcd_snapshot).standalone_edition(
-                parent, review_base=True
-            )
-        except MetadataSourceError:
-            continue
-        if edition and edition[1].external_id == match[2]:
-            warning = edition_date_warning(
-                books[0].year_start, books[0].store_date, edition[0].year_start, edition[1]
-            )
-            if warning:
-                state.notices[state.notices.index(notice)] = match[1] + warning
+    except MetadataSourceError:
+        return
+    if not edition:
+        return
+    series, issue = edition
+    warning = edition_date_warning(
+        books[0].year_start, books[0].store_date, series.year_start, issue
+    )
+    if not warning:
+        return
+    for notice, match in outdated:
+        if issue.external_id == match[2]:
+            state.notices[state.notices.index(notice)] = match[1] + warning
+    if legacy:
+        if linked is None:
+            message = f"GCD Local lists issue ID {issue.external_id} as unnumbered [nn]. {warning}"
+            state.notices[state.notices.index(_LEGACY_CATALOG)] = message
+        elif linked.external_id == issue.external_id:
+            state.notices.remove(_LEGACY_CATALOG)
 
 
 async def reconcile_notices(
@@ -191,6 +213,8 @@ async def reconcile_notices(
         await _locg(db, sid, parents["locg"], state, reviews)
     if "gcd" in parents:
         await _edition_notices(db, sid, parents["gcd"], state)
+    if _LEGACY_CATALOG in state.notices:
+        state.notices[state.notices.index(_LEGACY_CATALOG)] = _RECHECK_CATALOG
     # Older runs treated a missing local row as a bad link even after the API
     # returned the verified issue. Require a current, exact cached response.
     stale = {

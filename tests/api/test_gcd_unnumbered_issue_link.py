@@ -1107,9 +1107,70 @@ async def test_old_api_catalog_can_explain_year_conflict_only_for_same_edition(
         assert await session.scalar(select(IssueExternalIdentity)) is None
 
 
-@pytest.mark.parametrize("numbered", [False, True])
+_LEGACY_CATALOG = (
+    "The provider issue catalog changed or disagrees with this series. "
+    "Review the issue match before retrying."
+)
+
+
+async def _finished_with_notice(sec_db, sid, notice):
+    from pullbox.services import series_provider_sync as sync
+
+    async with sec_db.begin() as session:
+        await sync.enqueue(session, sid, "test", linked=True, before=None)
+        await session.flush()
+        row = await sync._row(session, sid)
+        work = sync._Work.model_validate(row.payload)
+        work.progress.phase = "finished"
+        work.notice("Unrelated warning.")
+        work.notice(notice)
+        sync._save(row, work)
+
+
+@pytest.mark.parametrize("case", ["date", "same_date", "changed_parent", "no_catalog", "siblings"])
+async def test_legacy_catalog_notice_uses_current_verified_edition_only(
+    authenticated_client, sec_db, omnibus, tmp_path, case
+):
+    from pullbox.services import series_provider_sync as sync
+
+    async with sec_db.begin() as session:
+        issue = await session.get(Issue, omnibus)
+        sid = issue.series_id
+        if case != "same_date":
+            issue.store_date = date(2024, 2, 21)
+    await _finished_with_notice(sec_db, sid, _LEGACY_CATALOG)
+    if case == "no_catalog":
+        (tmp_path / "gcd.db").unlink()
+    async with sec_db.begin() as session:
+        if case == "changed_parent":
+            (await session.scalar(select(SeriesExternalIdentity))).external_id = "123"
+        if case == "siblings":
+            session.add(Issue(series_id=sid, issue_number=2, issue_number_text="2"))
+    async with sec_db() as session:
+        notices = (await sync.status(session, sid)).notices
+        assert notices[0] == "Unrelated warning." and len(notices) == 2
+        assert _LEGACY_CATALOG not in notices
+        if case == "date":
+            assert all(
+                part in notices[1]
+                for part in (
+                    "GCD Local",
+                    "2610396",
+                    "[nn]",
+                    "2024-02-21",
+                    "2024-02-20",
+                    "Link provider",
+                )
+            )
+        else:
+            assert "Refresh metadata" in notices[1] and "GCD" not in notices[1]
+        assert await session.scalar(select(IssueExternalIdentity)) is None
+        assert (await sync._row(session, sid)).payload["progress"]["notices"][1] == _LEGACY_CATALOG
+
+
+@pytest.mark.parametrize("kind", ["unnumbered", "numbered", "legacy"])
 async def test_stale_edition_notice_tracks_the_exact_issue(
-    authenticated_client, sec_db, conflicting_edition, numbered
+    authenticated_client, sec_db, conflicting_edition, kind
 ):
     from pullbox.services import series_provider_sync as sync
 
@@ -1119,25 +1180,19 @@ async def test_stale_edition_notice_tracks_the_exact_issue(
         "GCD issue link. Open #1 and choose Link provider to compare the edition and Store "
         "date before confirming."
     )
-    if numbered:
+    if kind == "numbered":
         old = (
             "GCD Local issue ID 2610396. Store date: 2021-11-30 for library #1, "
             "2021-12-01 on GCD. Check the series link and printing. Open #1 and choose "
             "Link provider to review the edition."
         )
-    async with sec_db.begin() as session:
-        await sync.enqueue(session, sid, "test", linked=True, before=None)
-        await session.flush()
-        row = await sync._row(session, sid)
-        work = sync._Work.model_validate(row.payload)
-        work.progress.phase = "finished"
-        work.notice("Unrelated warning.")
-        work.notice(old)
-        sync._save(row, work)
+    elif kind == "legacy":
+        old = _LEGACY_CATALOG
+    await _finished_with_notice(sec_db, sid, old)
     async with sec_db.begin() as session:
         status = await sync.status(session, sid)
         assert len(status.notices) == 2
-        sale = "2021-12-01" if numbered else "2022-08"
+        sale = "2021-12-01" if kind == "numbered" else "2022-08"
         assert all(part in status.notices[1] for part in ("2021-11-30", sale, "2610396"))
         session.add(
             IssueExternalIdentity(
