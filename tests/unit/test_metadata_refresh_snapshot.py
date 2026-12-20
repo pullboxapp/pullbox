@@ -51,6 +51,30 @@ async def fetch(registry, **kwargs):
     )
 
 
+async def test_refresh_seeks_gcd_alternate_number_without_querying_comic_vine():
+    from tests.unit.test_metadata_source_reads import issue_row
+
+    registry, adapters = setup()
+    source = Source.GCD_LOCAL
+    data = issue_row(
+        source=source, identity_namespace=source.identity_namespace, alternative_number_choice="688"
+    )
+    adapter = ReadAdapter(result=MetadataFetch(status=SourceStatus.OK, data=data))
+    adapter.source = source
+    registry.runtime[source] = runtime(source)
+    registry.factories[source] = registration(adapter, capabilities=list(SourceCapability))
+    result = await fetch_metadata_snapshot(
+        registry,
+        Kind.ISSUE,
+        [identity(s, Kind.ISSUE, "123") for s in (source, CV)],
+        parent_identities=[identity(source), identity(CV)],
+        now=NOW,
+        requested_fields=frozenset({"alternative_number"}),
+    )
+    assert not adapters[CV].calls and len(adapter.calls) == 1
+    assert result.snapshot.values.alternative_number == "688"
+
+
 async def test_uses_only_exact_native_identity_and_stops_when_domains_satisfied():
     registry, adapters = setup()
     result = await fetch(registry)
@@ -73,6 +97,71 @@ async def test_separate_domain_priority_and_gap_fill_without_repeat_fetch():
     assert result.snapshot.values.description == "Description"
     assert result.snapshot.values.image_url == "https://metron.cloud/media/cover.jpg"
     assert all(len(a.calls) == 1 and a.closed == 1 for a in adapters.values())
+
+
+@pytest.mark.parametrize("replace_managed", [False, True])
+async def test_calendar_context_yields_to_a_verified_provider_only_on_explicit_refresh(
+    replace_managed,
+):
+    from pullbox.schemas.metadata_snapshot import FieldOrigin, MetadataValues
+    from tests.unit.test_metadata_locg_enrichment import IDENTITY, evidence, snapshot
+
+    registry, adapters = setup()
+    adapters[METRON].result.data.publisher = "Verified publisher"
+    before = snapshot(
+        identities=(IDENTITY, identity(METRON)),
+        values=MetadataValues(publisher="Calendar publisher"),
+        origins=(
+            FieldOrigin(
+                field="publisher", domain=Domain.CORE, observed_at=NOW, passive_release=evidence()
+            ),
+        ),
+    )
+    result = await fetch(
+        registry,
+        identities=before.identities,
+        fields=frozenset({"publisher"}),
+        previous=before,
+        replace_managed=replace_managed,
+    )
+    assert not adapters[CV].calls
+    assert len(adapters[METRON].calls) == int(replace_managed)
+    assert result.snapshot.values.publisher == (
+        "Verified publisher" if replace_managed else "Calendar publisher"
+    )
+    assert result.snapshot.origins[0].source is (METRON if replace_managed else None)
+
+
+@pytest.mark.parametrize("source", [METRON, Source.GCD_API_V2])
+async def test_rating_gap_can_reach_the_same_sources_as_an_issue_detail_read(source):
+    from tests.unit.test_metadata_source_reads import issue_row
+
+    registry, adapters = setup(gcd_api_enabled=True)
+    adapter = adapters[METRON]
+    adapter.source = source
+    adapter.result = MetadataFetch(
+        status=SourceStatus.OK,
+        data=issue_row(
+            source=source, identity_namespace=source.identity_namespace, content_rating="Teen"
+        ),
+    )
+    registry.runtime[source] = runtime(source)
+    registry.factories[source] = registration(adapter, capabilities=list(SourceCapability))
+    args = dict(
+        parent_identities=[identity(source)],
+        requested_fields=frozenset({"content_rating"}),
+        now=NOW,
+    )
+    refs = [identity(source, Kind.ISSUE, "123")]
+    result = await fetch_metadata_snapshot(registry, Kind.ISSUE, refs, **args)
+    assert adapter.calls == [("issue", "123", None)]
+    assert result.snapshot.values.content_rating.label == "Teen"
+    assert result.snapshot.origins[0].source is source
+    protected = await fetch_metadata_snapshot(
+        registry, Kind.ISSUE, refs, overrides=frozenset({"content_rating"}), **args
+    )
+    assert protected.snapshot.values.content_rating is None
+    assert len(adapter.calls) == 1
 
 
 async def test_fresh_catalog_evidence_is_reused_without_skipping_higher_priority():

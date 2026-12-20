@@ -930,7 +930,9 @@ async def conflicting_edition(authenticated_client, sec_db, tmp_path, paperback,
     with closing(sqlite3.connect(tmp_path / "gcd.db")) as db, db:
         db.executescript("""
             ALTER TABLE gcd_issue ADD COLUMN isbn TEXT;
-            UPDATE gcd_issue SET isbn='9781534319998', key_date='2022-08-01'
+            ALTER TABLE gcd_issue ADD COLUMN publication_date TEXT;
+            UPDATE gcd_issue SET isbn='9781534319998', key_date='2022-08-01',
+                publication_date='August 2022'
                 WHERE series_id=209077;
             UPDATE gcd_issue SET on_sale_date='2023-03' WHERE id=2610895;
         """)
@@ -992,6 +994,7 @@ async def test_manual_edition_review_preserves_dates_through_refresh(
         issue = await session.get(Issue, iid)
         assert (book.year_start, book.year_end) == (2021, 2021)
         assert issue.release_date == issue.store_date == date(2021, 11, 30)
+        assert issue.publication_date is None
 
 
 @pytest.mark.parametrize("numbered", [True, False])

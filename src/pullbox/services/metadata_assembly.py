@@ -25,12 +25,14 @@ from pullbox.schemas.metadata_snapshot import (
 )
 from pullbox.schemas.metadata_sources import (
     MetadataDomain,
+    PrioritySource,
     ProviderIssueRead,
     ProviderSeriesRead,
     ProviderStoryArcRead,
     SourcePolicyRead,
 )
 from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReconciliation
+from pullbox.services.metadata_publication_refresh import publication_values
 from pullbox.services.provider_artwork import allowed_artwork_url
 
 type MetadataCandidate = ProviderSeriesRead | ProviderIssueRead | ProviderStoryArcRead
@@ -51,6 +53,96 @@ class EmbeddedIdentityMismatchError(MetadataAssemblyError):
 
 def missing_metadata_value(value: object) -> bool:
     return value is None or (isinstance(value, str) and not value.strip()) or value == ()
+
+
+type FieldRank = tuple[int, bool, str]
+
+
+class FieldPriority:
+    """Rank field evidence independently of which providers this run contacted."""
+
+    def __init__(self, policies: Sequence[SourcePolicyRead]) -> None:
+        self.registered = {policy.source: policy for policy in policies}
+        if len(self.registered) != len(policies):
+            raise MetadataAssemblyError("Metadata source policies repeat a source.")
+        self.locg = next((p.locg_priority for p in policies if p.locg_priority), None)
+
+    def rank(self, source: PrioritySource, domain: MetadataDomain) -> FieldRank:
+        if source == "locg":
+            # Without a saved position, LOCG fills gaps after all enabled sources.
+            # A tie also favors a registered source, as in SourcePolicyRead.prefers_locg.
+            return (self.locg.rank(domain) if self.locg else 1001, True, source)
+        policy = self.registered.get(source)
+        if not policy or not policy.enabled:
+            return (1002, False, source.value)
+        return (policy.domain_priorities.get(domain, policy.priority), False, source.value)
+
+    def may_replace(
+        self, source: PrioritySource, prior: FieldOrigin | None, *, locg_linked: bool
+    ) -> bool:
+        if not prior or prior.user_override or prior.embedded_documents:
+            return False
+        saved: PrioritySource | None = prior.managed_source
+        if prior.provider_managed and prior.copied_from == "locg":
+            if not locg_linked or not locg_enabled():
+                return True
+            saved = "locg"
+        if saved is None:
+            # Only explicitly unlocked edits and inferred/release facts are replaceable.
+            return (
+                prior.provider_managed
+                or prior.derivation is not None
+                or prior.passive_release is not None
+            )
+        return self.rank(source, prior.domain) <= self.rank(saved, prior.domain)
+
+
+def eligible(
+    snapshot: MetadataSnapshot,
+    field: str,
+    policies: Sequence[SourcePolicyRead] = (),
+    *,
+    source: PrioritySource = "locg",
+) -> bool:
+    """Apply the same replacement rules to supplemental, verified detail facts."""
+    prior = next((o for o in snapshot.origins if o.field == field), None)
+    if prior and (prior.user_override or prior.embedded_documents):
+        return False
+    if any(d.startswith(f"archive:{snapshot.entity_kind}:{field}:") for d in snapshot.diagnostics):
+        return False
+    if missing_metadata_value(getattr(snapshot.values, field)):
+        return True
+    return bool(policies) and FieldPriority(policies).may_replace(
+        source,
+        prior,
+        locg_linked=any(ref.namespace is IdentityNamespace.LOCG for ref in snapshot.identities),
+    )
+
+
+def supplement(
+    snapshot: MetadataSnapshot,
+    fields: dict[str, object],
+    checked: datetime,
+    policies: Sequence[SourcePolicyRead] = (),
+    *,
+    source: PrioritySource = "locg",
+) -> MetadataSnapshot:
+    values = snapshot.values.model_dump()
+    origins = {o.field: o for o in snapshot.origins}
+    for field, value in fields.items():
+        if missing_metadata_value(value) or not eligible(snapshot, field, policies, source=source):
+            continue
+        values[field] = value
+        origins[field] = FieldOrigin(
+            field=field,
+            domain=field_domain(snapshot.entity_kind, field),
+            observed_at=checked,
+            provider_managed=True,
+            copied_from=source,
+        )
+    return MetadataSnapshot.model_validate(
+        {**snapshot.model_dump(), "values": values, "origins": tuple(origins.values())}
+    )
 
 
 def _identity_map(
@@ -86,6 +178,8 @@ def _candidate_values(
     }
     if isinstance(candidate, ProviderIssueRead) and candidate.content_rating:
         values["content_rating"] = ContentRating(label=candidate.content_rating)
+    if fields and isinstance(candidate, (ProviderSeriesRead, ProviderIssueRead)):
+        values.update(publication_values(candidate, fields))
     # List choices are opt-in. Ordinary refresh, add and link must not pick a cast.
     if isinstance(candidate, ProviderIssueRead) and fields:
         for key in APPEARANCE_FIELDS:
@@ -150,9 +244,8 @@ def assemble_metadata(
         previous.entity_kind is not kind or not set(previous.identities) <= set(identities)
     ):
         raise MetadataAssemblyError("The previous snapshot belongs to different identities.")
-    policy = {item.source: item for item in policies}
-    if len(policy) != len(policies):
-        raise MetadataAssemblyError("Metadata source policies repeat a source.")
+    priority = FieldPriority(policies)
+    policy = priority.registered
     current = current or (previous.values if previous else MetadataValues())
     diagnostics = {
         item
@@ -211,14 +304,6 @@ def assemble_metadata(
     values = {field: getattr(current, field) for field in MetadataValues.model_fields}
     assembled: list[FieldOrigin] = []
 
-    def rank(source: MetadataSource, domain: MetadataDomain) -> tuple[int, str]:
-        config = policy.get(source)
-        return (
-            (config.domain_priorities.get(domain, config.priority), source.value)
-            if (config and config.enabled)
-            else (1001, source.value)
-        )
-
     for field, existing in values.items():
         domain = field_domain(kind, field)
         prior = origins.get(field)
@@ -267,11 +352,21 @@ def assemble_metadata(
                 if not missing_metadata_value(values[field]) or chosen.embedded_documents:
                     assembled.append(chosen)
                 continue
-            for source in sorted(normalized, key=lambda source: rank(source, domain)):
+            for source in sorted(normalized, key=lambda source: priority.rank(source, domain)):
                 candidate, incoming = normalized[source]
                 value = getattr(incoming, field)
                 if missing_metadata_value(value):
                     continue
+                if kind is MetadataEntityKind.SERIES:
+                    if field in {"year_start_uncertain", "year_end_uncertain"}:
+                        year = field.removesuffix("_uncertain")
+                        if not values[year] or values[year] != getattr(incoming, year):
+                            continue
+                    if field == "imprint" and (
+                        not values["publisher"]
+                        or (incoming.publisher and incoming.publisher != values["publisher"])
+                    ):
+                        continue
                 # A matching provider summary is weaker evidence than the catalog itself.
                 if (
                     field == "issue_count"
@@ -280,29 +375,8 @@ def assemble_metadata(
                     and value == existing
                 ):
                     break
-                # A verified LOCG editor choice is managed, not an unranked custom value.
-                # A failed or selective refresh must not demote its saved provenance.
-                if (
-                    prior
-                    and prior.provider_managed
-                    and prior.copied_from == "locg"
-                    and policy[source].prefers_locg(domain)
-                    and any(ref.namespace is IdentityNamespace.LOCG for ref in identities)
-                    and locg_enabled()
-                ):
-                    break
-                may_replace = (
-                    replace_managed
-                    and prior is not None
-                    and (
-                        (prior.provider_managed and prior.managed_source is None)
-                        or prior.derivation is not None
-                        or prior.passive_release is not None
-                        or (
-                            prior.managed_source is not None
-                            and rank(source, domain) <= rank(prior.managed_source, domain)
-                        )
-                    )
+                may_replace = replace_managed and priority.may_replace(
+                    source, prior, locg_linked=IdentityNamespace.LOCG in verified
                 )
                 if missing_metadata_value(existing) or may_replace:
                     if (
@@ -312,15 +386,15 @@ def assemble_metadata(
                     ):
                         value = existing
                     values[field] = value
-                    appearance = (
-                        isinstance(candidate, ProviderIssueRead) and field in APPEARANCE_GROUP
-                    )
+                    # Ordered lists have their own relational projections and need
+                    # the same managed provenance as a provider choice in the editor.
+                    managed_list = field in APPEARANCE_GROUP or field == "keywords"
                     chosen = FieldOrigin(
                         field=field,
                         domain=domain,
-                        source=None if appearance else source,
-                        copied_from=source if appearance else None,
-                        provider_managed=appearance,
+                        source=None if managed_list else source,
+                        copied_from=source if managed_list else None,
+                        provider_managed=managed_list,
                         resource_ids=candidate.resource_ids.get(field, ())
                         if isinstance(candidate, ProviderIssueRead) and field in APPEARANCE_FIELDS
                         else (),

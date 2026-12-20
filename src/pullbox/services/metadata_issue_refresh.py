@@ -23,6 +23,7 @@ from pullbox.services.locg_budget import DetailTiming, access_kind
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
+from pullbox.services.metadata_edition_refresh import apply_verified_editions, provider_offers
 from pullbox.services.metadata_entity_values import apply_issue_metadata_values
 from pullbox.services.metadata_identity_review import unlinked_issue_ids, unlinked_series_ids
 from pullbox.services.metadata_issue_collection import catalog_only, save_issue_catalog
@@ -31,6 +32,7 @@ from pullbox.services.metadata_locg_enrichment import (
     read_issue_release_facts,
     read_series_release_facts,
 )
+from pullbox.services.metadata_publication_refresh import ISSUE_PUBLICATION
 from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_refresh_snapshot import fetch_metadata_snapshot
 from pullbox.services.metadata_series_refresh_state import ISSUE_FIELDS, read_series_refresh_state
@@ -107,6 +109,9 @@ async def refresh_issue_from_sources(
                 "changed_link", "LOCG is unavailable or its link changed."
             )
     await session.rollback()
+    fields = ISSUE_FIELDS | ISSUE_PUBLICATION | {"content_rating", *APPEARANCE_GROUP}
+    if not before.series.values.publisher:
+        fields = fields - {"imprint"}
     try:
         async with asyncio.timeout(65) as budget:
             fetched = await fetch_metadata_snapshot(
@@ -114,7 +119,7 @@ async def refresh_issue_from_sources(
                 MetadataEntityKind.ISSUE,
                 member.identities,
                 now=datetime.now(UTC),
-                requested_fields=ISSUE_FIELDS | {"content_rating", *APPEARANCE_GROUP},
+                requested_fields=fields,
                 cache_first=cache_first,
                 current=member.values,
                 previous=member.baseline,
@@ -233,6 +238,7 @@ async def refresh_issue_from_sources(
             async with asyncio.timeout_at(None if series_sync else budget.when()):
                 detail, notice = await locg_refresh.issue_details(
                     experimental,
+                    before,
                     cache_first=cache_first or (series_sync and comparison_only),
                     defer_waits=series_sync,
                     timing=locg_timing,
@@ -244,6 +250,14 @@ async def refresh_issue_from_sources(
             notice = "LOCG issue check timed out. Try again later."
         if notice:
             result.notices.append(notice)
+    elif (
+        experimental
+        and series_sync
+        and experimental.last
+        and experimental.is_fresh(experimental.last[0])
+        and not failures
+    ):
+        detail = await locg_refresh.refresh_values(experimental, before, *experimental.last)
     if series_sync and not fetched.candidates and detail is None and result.notices:
         # Keep the individual outcomes even if no source succeeded. Do not write
         # a new baseline for a failed lookup.
@@ -314,6 +328,11 @@ async def refresh_issue_from_sources(
         )
         issue = await session.get(Issue, issue_id)
         assert issue is not None
+        offers = provider_offers(
+            [row for row in fetched.candidates if isinstance(row, ProviderIssueRead)],
+            datetime.now(UTC),
+            reviewed_gcd=member.gcd_edition is not None,
+        )
         if experimental and detail:
             confirmed = await locg_refresh.prepare_issue(session, locg, current)
             if (
@@ -324,11 +343,13 @@ async def refresh_issue_from_sources(
                 raise IssueRefreshConflictError(
                     "changed_link", "The LOCG issue link changed. Retry the refresh."
                 )
-            if not comparison_only:
-                snapshot = locg_refresh.supplement(
-                    snapshot, detail.values, detail.checked, current.policies
-                )
+            snapshot = locg_refresh.supplement(
+                snapshot, detail.values, detail.checked, current.policies
+            )
+            if detail.edition:
+                offers.append(detail.edition)
             await experimental.remember(session)
+        snapshot = apply_verified_editions(snapshot, offers, current.policies)
         if metron and additions:
             await attach_links(
                 session,

@@ -17,13 +17,16 @@ from pullbox.providers.metadata.locg import (
     LocgProxyError,
     LocgResponseLimitError,
 )
-from pullbox.schemas.metadata_snapshot import FieldOrigin, MetadataSnapshot, field_domain
+from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.schemas.metadata_sources import SourcePolicyRead
 from pullbox.services import locg_issue_editor
 from pullbox.services.editor_observations import issue_bindings
 from pullbox.services.issue_metadata_editor import custom_issue_value
 from pullbox.services.locg_budget import DetailTiming, detail_timeout
-from pullbox.services.metadata_assembly import missing_metadata_value
+from pullbox.services.metadata_assembly import eligible as eligible
+from pullbox.services.metadata_assembly import supplement as supplement
+from pullbox.services.metadata_edition_refresh import EditionOffer
+from pullbox.services.metadata_editions import EDITION_FIELDS
 from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
 
 _LOCG = IdentityNamespace.LOCG
@@ -34,50 +37,8 @@ _RELATIONSHIPS = ("credits", "characters")
 AUTOMATIC_DETAIL_FIELDS = frozenset((*_DETAIL_FIELDS, *_RELATIONSHIPS))
 
 
-def eligible(
-    snapshot: MetadataSnapshot, field: str, policies: Sequence[SourcePolicyRead] = ()
-) -> bool:
-    """Only compete with ranked provider values, never unowned or protected data."""
-    prior = next((o for o in snapshot.origins if o.field == field), None)
-    if prior and (prior.user_override or prior.embedded_documents):
-        return False
-    if any(d.startswith(f"archive:{snapshot.entity_kind}:{field}:") for d in snapshot.diagnostics):
-        return False
-    if missing_metadata_value(getattr(snapshot.values, field)):
-        return True
-    if not prior:
-        return False
-    if prior.provider_managed and prior.copied_from == "locg":
-        return True
-    return any(p.source == prior.managed_source and p.prefers_locg(prior.domain) for p in policies)
-
-
 def can_supply_detail(snapshot: MetadataSnapshot, policies: Sequence[SourcePolicyRead]) -> bool:
     return any(eligible(snapshot, field, policies) for field in AUTOMATIC_DETAIL_FIELDS)
-
-
-def supplement(
-    snapshot: MetadataSnapshot,
-    fields: dict[str, object],
-    checked: datetime,
-    policies: Sequence[SourcePolicyRead] = (),
-) -> MetadataSnapshot:
-    values = snapshot.values.model_dump()
-    origins = {o.field: o for o in snapshot.origins}
-    for field, value in fields.items():
-        if missing_metadata_value(value) or not eligible(snapshot, field, policies):
-            continue
-        values[field] = value
-        origins[field] = FieldOrigin(
-            field=field,
-            domain=field_domain(snapshot.entity_kind, field),
-            observed_at=checked,
-            provider_managed=True,
-            copied_from="locg",
-        )
-    return MetadataSnapshot.model_validate(
-        {**snapshot.model_dump(), "values": values, "origins": tuple(origins.values())}
-    )
 
 
 async def prepare_issue(
@@ -94,10 +55,31 @@ async def prepare_issue(
 class IssueResult:
     checked: datetime
     values: dict[str, object]
+    edition: EditionOffer | None = None
+
+
+async def refresh_values(
+    editor: locg_issue_editor.LocgEditor,
+    state: SeriesRefreshState,
+    checked: datetime,
+    detail: IssueDetails,
+) -> IssueResult:
+    choices = locg_issue_editor.locg_choices(detail)
+    release = await editor.verified_release(state, detail.price)
+    if release:
+        choices.update({k: v for k, v in release[1].items() if k not in choices})
+    fields = detail_values(detail)
+    for key in ("foc_date", "community_rating", "store_date"):
+        if key in choices:
+            fields[key] = custom_issue_value(key, choices[key])
+    edition = {k: custom_issue_value(k, choices[k]) for k in EDITION_FIELDS & choices.keys()}
+    return IssueResult(
+        checked, fields, EditionOffer("locg", edition, checked, detail.alternate_covers)
+    )
 
 
 def detail_values(detail: IssueDetails) -> dict[str, object]:
-    """Keep edition-specific values explicit editor choices, including on cache hits."""
+    """General issue facts only. Printing evidence is checked separately on refresh."""
     choices = locg_issue_editor.locg_choices(detail)
     values = {k: custom_issue_value(k, choices[k]) for k in _DETAIL_FIELDS if k in choices}
     # An absent story index is not a reason to schedule another detail lookup.
@@ -109,6 +91,7 @@ def detail_values(detail: IssueDetails) -> dict[str, object]:
 
 async def issue_details(
     editor: locg_issue_editor.LocgEditor,
+    state: SeriesRefreshState,
     *,
     cache_first: bool = False,
     defer_waits: bool = False,
@@ -166,7 +149,6 @@ async def issue_details(
         timing.failure = "unverified_edition"
         return None, "LOCG could not verify this issue and edition. Check the provider link."
     checked, detail = result.observation
-    values = detail_values(detail)
     editor.fresh = result.observation
     editor.checked_slug = result.slug
-    return IssueResult(checked, values), None
+    return await refresh_values(editor, state, checked, detail), None

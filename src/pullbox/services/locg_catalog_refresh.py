@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from itertools import batched
 
 from sqlalchemy import select
@@ -99,6 +99,7 @@ def _exact_standalone(state: SeriesRefreshState, selection: CatalogSelection) ->
 class Catalog:
     selection: CatalogSelection
     profile: tuple[datetime, SeriesHit] | None
+    fill_only: bool = False
 
     def supplement_series(
         self, snapshot: MetadataSnapshot, policies: Sequence[SourcePolicyRead]
@@ -168,7 +169,7 @@ async def read_catalog(
     if selection.ambiguous_volumes:
         sample = ", ".join(f"#{n}" for n in selection.ambiguous_volumes[:5])
         return (
-            Catalog(selection, None),
+            Catalog(selection, None, fill_only=True),
             f"LOCG lists multiple printings for {sample}. "
             "These volumes were not added or changed. Use Link provider to review existing books.",
         )
@@ -177,7 +178,7 @@ async def read_catalog(
         if usage and held
         else None
     )
-    return Catalog(selection, None), notice
+    return Catalog(selection, None, fill_only=held), notice
 
 
 async def read_profile(
@@ -210,6 +211,24 @@ async def read_profile(
     return Catalog(catalog.selection, hit), None
 
 
+def _offer_date(
+    existing: RefreshEntityState, incoming: date, policies: Sequence[SourcePolicyRead]
+) -> bool:
+    # Don't reassemble thousands of unchanged issues. A matching date can
+    # still change ownership when the operator promotes LOCG in Settings.
+    current = existing.values.store_date
+    if not current:
+        return True
+    baseline = existing.baseline
+    if not policies or not baseline or current != baseline.values.store_date:
+        return False
+    if incoming == current and any(
+        o.field == "store_date" and o.copied_from == "locg" for o in baseline.origins
+    ):
+        return False
+    return eligible(baseline, "store_date", policies)
+
+
 async def apply_catalog(
     session: AsyncSession,
     series: Series,
@@ -217,6 +236,8 @@ async def apply_catalog(
     catalog: Catalog,
     now: datetime,
     excluded: frozenset[int] = frozenset(),
+    *,
+    replace_managed: bool = False,
 ) -> tuple[tuple[int, ...], tuple[PendingMatch, ...]]:
     selection = catalog.selection
     if _linked(state.series) != str(selection.series.id) or state.catalog_exclusions:
@@ -245,6 +266,7 @@ async def apply_catalog(
     }
     created: list[int] = []
     review: list[PendingMatch] = []
+    policies = state.policies if replace_managed and not catalog.fill_only else ()
     for group in batched(selection.issues, 200):
         pending = []
         for item in group:
@@ -272,7 +294,9 @@ async def apply_catalog(
                 session.add(issue)
                 identities = (ExternalIdentityRef(_LOCG, _ISSUE, str(item.id)),)
             baseline = None
-            if not existing or (item.store_date and not existing.values.store_date):
+            if not existing or (
+                item.store_date and _offer_date(existing, item.store_date, policies)
+            ):
                 snapshot = assemble_metadata(
                     _ISSUE,
                     identities,
@@ -285,8 +309,8 @@ async def apply_catalog(
                     previous=existing.baseline if existing else None,
                     parent_identities=state.series.identities,
                 )
-                if item.store_date and eligible(snapshot, "store_date"):
-                    snapshot = supplement(snapshot, {"store_date": item.store_date}, now)
+                if item.store_date and eligible(snapshot, "store_date", policies):
+                    snapshot = supplement(snapshot, {"store_date": item.store_date}, now, policies)
                     issue.store_date = item.store_date
                     baseline = snapshot
                 elif not existing:

@@ -18,7 +18,7 @@ from tests.integration.metadata_identity.test_series_adoption import (
 )
 
 
-async def test_library_alternative_is_explicit_and_keeps_exact_number(identity_probe_db):
+async def test_library_alternative_refreshes_until_locked_and_keeps_exact_number(identity_probe_db):
     from pullbox.core.metadata_identity import MetadataEntityKind
     from pullbox.services.metadata_editor_origins import choice_proof
     from pullbox.services.metadata_issue_refresh import refresh_issue_from_sources
@@ -35,7 +35,7 @@ async def test_library_alternative_is_explicit_and_keeps_exact_number(identity_p
         "alt_number": "0150-X",
     }
     profile = metron_normalization.issue_detail(row)
-    assert "alternative_number" not in _values(metron_normalization.issue(row))
+    assert _values(metron_normalization.issue(row))["alternative_number"] == "0150-X"
     choices = _values(profile)
     assert choices["alternative_number"] == "0150-X" and "alternate_number" not in choices
     async with factory() as session:
@@ -44,7 +44,9 @@ async def test_library_alternative_is_explicit_and_keeps_exact_number(identity_p
         )
         await session.commit()
     before = await read(factory, issue_id)
-    assert not before.values["alternative_number"]
+    assert before.values["alternative_number"] == "0150-X"
+    assert before.source_labels["alternative_number"] == "Metron"
+    assert "alternative_number" not in before.protected_fields
     proof = choice_proof(
         MetadataEntityKind.ISSUE,
         issue_id,

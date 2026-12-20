@@ -963,7 +963,7 @@ async def test_old_edition_after_expired_search_recovers_only_exact_publication(
         await db.rollback()
         await editor.compare(state, remote=False)
         reader.publications.assert_not_awaited()
-        detail, notice = await locg_refresh.issue_details(editor)
+        detail, notice = await locg_refresh.issue_details(editor, state)
         assert detail and not notice
         reader.publications.assert_awaited_once_with("", 42)
         assert reader.issue_details.await_args.args[1].id == 74
@@ -1108,7 +1108,7 @@ async def test_collected_volumes_share_parent_but_keep_book_identity(
         assert editor and isinstance(editor.linked, EditionDetail)
         assert editor.linked.title == rows[0].title and editor.linked.local_number == "2"
         reader.issue_details.return_value = IssueDetails(description="Second volume")
-        result, notice = await locg_refresh.issue_details(editor)
+        result, notice = await locg_refresh.issue_details(editor, subset)
         assert result and not notice and result.values["description"] == "Second volume"
         reader.issue_details.assert_awaited_once_with(42, editor.linked)
         assert (await db.get(Issue, iid)).store_date == second

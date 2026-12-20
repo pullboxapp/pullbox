@@ -100,6 +100,30 @@ series is linked. A new review still checks ownership and provider evidence.
 
 ### Refresh priority
 
+Refresh chooses each supported field separately. Pullbox uses the first usable
+value in **Settings > Metadata > Metadata priority**, including enabled LOCG.
+An advanced order takes precedence for its domain. For example, LOCG can
+supply an issue's summary and credits while Metron supplies its Content rating.
+Lists such as credits are selected as a whole, not combined across providers.
+Check **Saved source** under each field in **Edit metadata**.
+
+Linking checks only newly linked providers. Their values can fill gaps or
+replace lower-priority managed values, but a missing or unavailable source
+doesn't demote a saved higher-priority value. A locked field stays locked,
+even if blank. See [Issue metadata](ISSUE_METADATA_EDITOR.md) for the
+additional checks on prices and barcodes.
+
+Series refresh also considers publisher-scoped imprints, country, publication
+frequency and notes, color, dimensions, paper stock, binding, year certainty
+and complete keyword lists when the linked series details supply them.
+Certainty applies only to the corresponding year. Issue frequency and
+individual story genres are not series facts. Alternate publication titles
+and genres still come from the editor or a reviewed sidecar, not search aliases.
+
+Story Arc refresh also considers sort title, language, first publication year
+and its certainty, disambiguation and catalog notes. This does not change
+which provider supplies the chapters or how the reading order is approved.
+
 To change which linked provider supplies a series description, open
 **Settings > Metadata > Advanced domain priorities**, enable **Use a separate
 order for Core metadata**, move the preferred provider up, and save. On the

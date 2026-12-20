@@ -71,6 +71,7 @@ from pullbox.services.metadata_locg_enrichment import (
     read_series_release_facts,
 )
 from pullbox.services.metadata_provider_pages import remember_metron_series_page
+from pullbox.services.metadata_publication_refresh import SERIES_PUBLICATION
 from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_refresh_snapshot import fetch_metadata_snapshot
 from pullbox.services.metadata_series_adoption import (
@@ -356,7 +357,7 @@ async def refresh_series_catalog_from_sources(
                 MetadataEntityKind.SERIES,
                 before.series.identities,
                 now=now,
-                requested_fields=SERIES_FIELDS,
+                requested_fields=SERIES_FIELDS | SERIES_PUBLICATION,
                 only_sources=(
                     frozenset(
                         s.value for s in registry.runtime if s.identity_namespace in only_providers
@@ -460,7 +461,7 @@ async def refresh_series_catalog_from_sources(
             previous=before.series.baseline,
             overrides=before.series.overrides,
             replace_managed=replace_managed,
-            fields=SERIES_FIELDS,
+            fields=SERIES_FIELDS | SERIES_PUBLICATION,
         )
         # Optional lookups may spend only the remaining interactive fetch budget.
         # A timeout here must not discard a complete primary catalog.
@@ -1086,7 +1087,12 @@ def _reconcile_year_certainty(
             origins.pop(year, None)
             if year in prior:
                 origins[year] = prior[year]
-        else:
+        elif not (
+            flag in origins
+            and year in origins
+            and origins[flag].source is not None
+            and origins[flag].observed_at == origins[year].observed_at
+        ):
             updates[flag] = None
             origins.pop(flag, None)
     if not updates:
@@ -1151,7 +1157,13 @@ async def _apply(
         if bundles:
             current = await read_series_refresh_state(session, series.id)
         additional, reviews = await locg_catalog_refresh.apply_catalog(
-            session, series, current, supplemental, now, locg_excluded
+            session,
+            series,
+            current,
+            supplemental,
+            now,
+            locg_excluded,
+            replace_managed=replace_managed,
         )
         if reviews:
             notices = (locg_catalog_refresh.review_notice([n for _, n, _ in reviews]),)

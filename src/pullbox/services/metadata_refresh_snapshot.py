@@ -29,12 +29,19 @@ from pullbox.services.gcd_unnumbered import (
     verify_standalone_issue,
 )
 from pullbox.services.metadata_assembly import (
+    FieldPriority,
+    FieldRank,
     MetadataAssemblyError,
     MetadataCandidate,
     assemble_metadata,
     missing_metadata_value,
 )
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
+from pullbox.services.metadata_publication_refresh import (
+    ISSUE_PUBLICATION,
+    SERIES_PUBLICATION,
+    offers_publication_field,
+)
 from pullbox.services.metron_crosslinks import reconcile_issue_references
 
 
@@ -48,7 +55,11 @@ class MetadataRefreshSnapshot(BaseModel):
 
 def can_supply_issue_field(source: MetadataSource, field: str) -> bool:
     if field == "content_rating":
-        return source == MetadataSource.GCD_LOCAL
+        return source in {
+            MetadataSource.GCD_LOCAL,
+            MetadataSource.GCD_API_V2,
+            MetadataSource.METRON_API,
+        }
     if field in APPEARANCE_GROUP:
         # The local CV catalog omits cast. GCD API story text mixes people and groups.
         if source == MetadataSource.GCD_LOCAL:
@@ -87,8 +98,10 @@ async def fetch_metadata_snapshot(
     not permission to apply metadata after ownership/configuration has changed.
     """
     fields = {
-        MetadataEntityKind.SERIES: ProviderSeriesRead.model_fields.keys(),
-        MetadataEntityKind.ISSUE: ProviderIssueRead.model_fields.keys() | set(APPEARANCE_GROUP),
+        MetadataEntityKind.SERIES: ProviderSeriesRead.model_fields.keys() | SERIES_PUBLICATION,
+        MetadataEntityKind.ISSUE: ProviderIssueRead.model_fields.keys()
+        | set(APPEARANCE_GROUP)
+        | ISSUE_PUBLICATION,
         MetadataEntityKind.STORY_ARC: ProviderStoryArcRead.model_fields.keys(),
     }[kind]
     if not requested_fields or requested_fields - (fields & MetadataValues.model_fields.keys()):
@@ -106,6 +119,7 @@ async def fetch_metadata_snapshot(
         include_issue_contents=include_issue_contents,
     )
     policies = [runtime.policy for runtime in reader.runtime.values()]
+    priority = FieldPriority(policies)
     candidates: list[MetadataCandidate] = []
     unnumbered: dict[MetadataSource, ProviderIssueRead] = {}
 
@@ -139,6 +153,7 @@ async def fetch_metadata_snapshot(
             and (
                 origin.source is not None
                 or origin.derivation is not None
+                or origin.passive_release is not None
                 or origin.provider_managed
             )
         ):
@@ -187,10 +202,8 @@ async def fetch_metadata_snapshot(
         remaining.discard(candidate.source)
         outcomes[candidate.source] = SourceOutcome(source=candidate.source, status=SourceStatus.OK)
 
-    def rank(source: MetadataSource, field: str) -> tuple[int, str]:
-        policy = reader.runtime[source].policy
-        domain = field_domain(kind, field)
-        return policy.domain_priorities.get(domain, policy.priority), source.value
+    def rank(source: MetadataSource, field: str) -> FieldRank:
+        return priority.rank(source, field_domain(kind, field))
 
     revisions = {source: runtime.policy.revision for source, runtime in reader.runtime.items()}
     deadline = asyncio.get_running_loop().time() + reader.total_timeout
@@ -208,6 +221,7 @@ async def fetch_metadata_snapshot(
                     or source not in {MetadataSource.GCD_LOCAL, MetadataSource.GCD_API_V2}
                 )
                 and (kind != MetadataEntityKind.ISSUE or can_supply_issue_field(source, field))
+                and offers_publication_field(kind, source, field)
                 and (winner is None or rank(source, field) < rank(winner, field))
             ]
             if eligible:
@@ -264,8 +278,20 @@ async def fetch_metadata_snapshot(
                     approved=gcd_edition,
                 )
                 if gcd_edition:
-                    requested_fields = requested_fields - {"store_date", "cover_date"}
-                    needed.difference_update({"store_date", "cover_date"})
+                    # A reviewed link can intentionally point at a different printing.
+                    # Keep this record for identity and catalog purposes, but don't
+                    # transfer the other printing's publication facts to the library.
+                    dates = {"store_date", "cover_date", "publication_date"}
+                    requested_fields = requested_fields - dates
+                    needed.difference_update(dates)
+                    candidate = candidate.model_copy(
+                        update={
+                            "indicia_publisher": None,
+                            "cover_brands": None,
+                            "publication_frequency": None,
+                            "page_count_choice": None,
+                        }
+                    )
                 if is_gcd_unnumbered(candidate):
                     # GCD supplied no number: never attribute the local #1 to the provider.
                     requested_fields = requested_fields - {"issue_number_text"}

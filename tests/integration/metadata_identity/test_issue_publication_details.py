@@ -132,7 +132,9 @@ async def test_cast_names_require_exact_link_and_explicit_choice(
         )
         await session.commit()
     current = await read(factory, issue_id)
-    assert not current.values["keywords"]
+    assert current.values["keywords"] == "Signed\nNew York, NY"
+    assert current.source_labels["keywords"] == row.label
+    assert "keywords" not in current.protected_fields
     assert not current.values["main_character_or_team"]
     choice = row.featured_choices[1]
     async with factory.begin() as session:

@@ -231,13 +231,13 @@ zero amounts, decimal spelling and order are preserved.
 **Variant name**, **Cover type** and **Printing** describe your edition in the
 library only. A linked GCD issue can offer its name, such as Direct Edition,
 even without a barcode or price. Check it against your copy before choosing.
-Enter cover type and printing yourself. Each field can be locked or cleared
+LOCG can supply cover type. Printing remains manual. Each field can be locked or cleared
 independently. These labels do not change either XML file, the tracked issue,
 its artwork, prices or barcodes.
 
 **Edition format** describes this copy, for example `Trade paperback` or
 `Oversized hardcover`. Use **Cover type** for a finish such as `Foil`.
-Enter the format manually; a series can have more than one format. This
+Use the verified edition's format or enter it manually; a series can have more than one format. This
 library-only field does not change the series format, issue type, filename
 or the Format tag in either XML document.
 
@@ -250,8 +250,17 @@ own lock and does not change the barcode or either embedded XML document.
 for the printing you want to record. Pullbox validates the check digits
 and keeps punctuation, leading zeros and UPC supplements. If a GTIN and
 the corresponding ISBN or UPC disagree, correct or clear one before saving.
-An issue link alone does not establish your printing. Pullbox does not
-automatically import a linked provider's barcode or price.
+An issue link alone does not establish your printing. Refresh checks the
+full UPC (including the five-digit cover supplement) or normalized ISBN
+against the selected library edition. Without a selected identifier, two
+independent linked providers must agree. GCD Local and GCD API count once.
+An ambiguous alternate cover or a conflicting code needs manual selection.
+An identity-only link to a different GCD printing is not an edition match.
+
+On an exact match, prices, ISBN, UPC, GTIN, variant name, cover type, format
+and distributor SKU follow field priority and locks. A bare dollar sign
+does not identify a currency. A price with currency but no country stays
+in the library; Pullbox never guesses a country to write MetronInfo.xml.
 
 Open the field's dropdown to see choices from the linked GCD Local issue
 and cached provider details. **Fetch provider values** checks GCD API and
@@ -456,8 +465,10 @@ provider data. The existing progress and cancellation controls still apply.
 An additional field can be stored in the issue's metadata snapshot even
 without a dedicated issue column. Reading an XML option is not a database
 update. The What's New release cache is also separate from that snapshot:
-a price or community rating displayed there is not automatically saved on
-the issue. Verified LOCG release context can fill a missing store date.
+opening the editor does not save release data. During refresh of a linked
+LOCG issue, a fresh exact release can supply a community score, store date
+or currency-qualified price. Prices must pass the edition checks and cannot
+contradict the issue detail amount.
 
 **Catalog page count** describes the publication. **File page count** is
 read-only and counts the pages the reader can open in this particular copy.
@@ -531,6 +542,13 @@ blank field. Refresh reports the source that failed and what to check. A saved
 higher-priority value and a manual correction stay in place. If no linked source
 can respond, no metadata changes. Open **Edit metadata** and check **Saved source**
 under each field to see where the value came from.
+
+Both the issue refresh and the detail stage of series synchronization can
+also select a printed publication date, indicia publisher, cover brands,
+publication frequency, imprint, keywords, alternative number, final order
+cutoff date and precise catalog page count. The alternative number never
+renumbers the issue. User notes, personal reviews and ownership are not
+provider fields. Story genres are not silently promoted to issue genres.
 
 In manual import and recovery, with **Edit issue fields** open,
 **Use ComicInfo.xml** or **Use MetronInfo.xml** chooses

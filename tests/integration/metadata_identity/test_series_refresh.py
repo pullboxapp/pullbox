@@ -223,6 +223,47 @@ async def seed(factory, *, count=1):
     return series_id, issue_id, data
 
 
+async def test_series_refresh_cascades_publication_choices_and_labels(identity_probe_db):
+    from pullbox.services.metadata_series_refresh_state import read_series_refresh_state
+
+    _, factory, _ = identity_probe_db
+    sid, _, data = await seed(factory)
+    data.series.publisher = "Publisher"
+    data.series.year_start = 1998
+    data.series.keyword_choices = ("Time travel", "Science fiction")
+    data.series.publication_choices = {
+        "imprint": "Imprint",
+        "country": "US",
+        "binding": "Saddle-stitched",
+        "dimensions": "17 cm",
+        "paper_stock": "Glossy",
+        "color": "Color",
+        "publication_notes": "Published quarterly",
+        "year_start_uncertain": True,
+        "year_end_uncertain": True,
+        "title": "Not a title source",
+    }
+    for _ in range(2):
+        async with factory() as db:
+            await refresh_series_from_sources(
+                db, sid, registry=refresh_registry(RefreshAdapter(data))
+            )
+            await db.commit()
+        async with factory() as db:
+            saved = (await read_series_refresh_state(db, sid)).series
+        values = saved.values
+        assert values.country == "US" and values.imprint == "Imprint"
+        assert values.binding == "Saddle-stitched" and values.color == "Color"
+        assert values.paper_stock == "Glossy" and values.dimensions == "17 cm"
+        assert values.year_start == 1998 and values.year_start_uncertain is True
+        assert values.year_end_uncertain is None and values.title == data.series.title
+        assert values.keywords == data.series.keyword_choices
+        assert values.publication_notes == "Published quarterly"
+        assert next(o for o in saved.baseline.origins if o.field == "keywords").managed_source == (
+            Source.METRON_API
+        )
+
+
 async def test_series_provider_page_survives_add_and_refresh_without_a_warm_cache(
     identity_probe_db,
 ):

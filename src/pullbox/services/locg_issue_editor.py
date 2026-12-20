@@ -50,6 +50,12 @@ from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
 _DOLLAR_PRICE = re.compile(r"\$[0-9]{1,5}(?:\.[0-9]{2})?")
 
 
+def _same_price(price: str, release: str) -> bool:
+    return bool(_DOLLAR_PRICE.fullmatch(price)) and Decimal(price[1:]) == Decimal(
+        release.split()[0]
+    )
+
+
 def locg_choices(detail: IssueDetails) -> dict[str, str]:
     """Validate each choice independently. A bare dollar sign is not a currency code."""
     values = {}
@@ -175,7 +181,9 @@ class LocgEditor:
             options.append(LocgPriceOption(value=value, proof=proof))
         return LocgPriceConfirmation(display=price, choices=tuple(options))
 
-    async def _release(self, state: SeriesRefreshState) -> tuple[datetime, dict[str, str]] | None:
+    async def verified_release(
+        self, state: SeriesRefreshState, price: str | None = None
+    ) -> tuple[datetime, dict[str, str]] | None:
         store = self.reader.store
         if not store or self.edition or isinstance(self.linked, EditionDetail):
             return None
@@ -197,6 +205,9 @@ class LocgEditor:
                 return None
             if not found:
                 found = checked, values
+        # Never attach a release currency to a different issue-page amount.
+        if found and price and "prices" in found[1] and not _same_price(price, found[1]["prices"]):
+            del found[1]["prices"]
         return found
 
     async def compare(
@@ -231,7 +242,7 @@ class LocgEditor:
             )
             if saved and (not last or saved[0] > last[0]):
                 last = saved
-        release = await self._release(state)
+        release = await self.verified_release(state)
         now = store.now() if store else datetime.now(UTC)
         if store and not cursor and (not last or (release and now - last[0] >= DETAIL_TTL)):
             try:
@@ -309,11 +320,8 @@ class LocgEditor:
         price = last[1].price if last else None
         if release:
             checked, values = release
-            # Never attach a release currency to a different issue-page amount.
-            if price and "prices" in values:
-                amount = values["prices"].split()[0]
-                if not _DOLLAR_PRICE.fullmatch(price) or Decimal(price[1:]) != Decimal(amount):
-                    del values["prices"]
+            if price and "prices" in values and not _same_price(price, values["prices"]):
+                del values["prices"]
             for field, value in values.items():
                 if field not in row.values:
                     row.values[field] = value

@@ -19,7 +19,7 @@ from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.models.publisher import Publisher
 from pullbox.schemas.metadata_snapshot import MetadataValues
 from pullbox.schemas.metadata_sources import SourcePolicyRead
-from pullbox.services.metadata_arc_baselines import arc_publication
+from pullbox.services.metadata_arc_baselines import PUBLICATION_FIELDS, arc_publication
 from pullbox.services.metadata_assembly import MetadataAssemblyError
 from pullbox.services.metadata_baselines import (
     MetadataBaselineConflictError,
@@ -36,7 +36,7 @@ from pullbox.services.metadata_sources import load_source_runtime, read_source_p
 from pullbox.services.story_arc_catalog_types import StoryArcCatalogError, StoryArcCatalogPreview
 from pullbox.services.story_arc_service import StoryArcService
 
-ARC_FIELDS = frozenset({"title", "description", "publisher", "image_url"})
+ARC_FIELDS = frozenset({"title", "description", "publisher", "image_url", *PUBLICATION_FIELDS})
 
 
 @dataclass(frozen=True)

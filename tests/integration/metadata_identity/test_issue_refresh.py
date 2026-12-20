@@ -62,6 +62,64 @@ def reader(*adapters, gcd_api_enabled=False):
     )
 
 
+async def test_issue_publication_details_persist_without_importing_personal_or_edition_fields(
+    identity_probe_db,
+):
+    from pullbox.schemas.metadata_sources import EditionChoices
+    from pullbox.services.metadata_series_refresh_state import read_series_refresh_state
+    from tests.unit.test_metadata_source_reads import issue_row
+
+    _, factory, _ = identity_probe_db
+    sid, iid, _ = await seed(factory)
+    async with factory.begin() as db:
+        for key, model, pk, external in [
+            ("series_id", SeriesExternalIdentity, sid, "200"),
+            ("issue_id", IssueExternalIdentity, iid, "501"),
+        ]:
+            db.add(
+                model(
+                    **{key: pk},
+                    identity_namespace=Namespace.GCD,
+                    external_id=external,
+                    verification_state="verified",
+                    evidence_kind="user_selection",
+                )
+            )
+    profile = issue_row(
+        source=Source.GCD_LOCAL,
+        identity_namespace=Namespace.GCD,
+        external_id="501",
+        series_external_id="200",
+        issue_number_text="1",
+        issue_number_key="1",
+        publication_date_choice="December 2009",
+        page_count_choice="31.5?",
+        indicia_publisher="Print House",
+        cover_brands=("Skyline",),
+        publication_frequency="Monthly",
+        notes_choice="Provider notes",
+        keyword_choices=("mystery", "blue, gray"),
+        edition_choices=EditionChoices(upc="75960621641300111", prices="4.99 USD"),
+    )
+    for _ in range(2):
+        async with factory() as db:
+            await refresh_issue_from_sources(
+                db, iid, gcd_api_enabled=False, registry=reader(IssueAdapter(profile))
+            )
+            await db.commit()
+        async with factory() as db:
+            issue = (await read_series_refresh_state(db, sid)).issues[0]
+            assert issue.values.publication_date == "December 2009"
+            assert str(issue.values.page_count) == "31.5?"
+            assert issue.values.indicia_publisher == "Print House"
+            assert issue.values.cover_brands == ("Skyline",)
+            assert issue.values.publication_frequency == "Monthly"
+            assert issue.values.keywords == ("mystery", "blue, gray")
+            assert not issue.values.notes and not issue.values.prices and not issue.values.upc
+            origins = {o.field: o for o in issue.baseline.origins}
+            assert origins["keywords"].managed_source == Source.GCD_LOCAL
+
+
 @pytest.mark.parametrize(
     "problem",
     [

@@ -704,6 +704,178 @@ async def mixed(book, authenticated_client, sec_db):
     return book
 
 
+@pytest.mark.parametrize("series_sync", [True, False])
+async def test_verified_edition_cascades_per_field_without_guessing_currency(
+    mixed, authenticated_client, sec_db, sec_app, monkeypatch, series_sync
+):
+    from unittest.mock import AsyncMock
+
+    from pullbox.providers.metadata.metron_normalization import issue_detail
+    from pullbox.schemas.metadata_sources import MetadataFetch, SourceStatus
+    from pullbox.services.metadata_discovery import MetadataSourceRegistry
+
+    reader, sid, iid = mixed
+    client = authenticated_client
+    await set_locg_priority(client)
+    data = issue_detail(
+        {
+            "id": 123,
+            "series": {"id": 42},
+            "number": "18",
+            "alt_number": "688",
+            "upc": "75960621641300111",
+            "price": "4.99",
+            "price_currency": "USD",
+        }
+    )
+    metron = AsyncMock(return_value=MetadataFetch(status=SourceStatus.OK, data=data))
+    monkeypatch.setattr(MetadataSourceRegistry, "issue", metron)
+    reader.issue_details.return_value = IssueDetails(
+        upc="759606216413-00111",
+        price="$5.99",
+        cover_type="Card stock",
+        distributor_sku="ABC-123",
+        edition_format="Comic",
+        foc_date="2026-02-02",
+    )
+    url = f"/api/v1/issues/{iid}/metadata-editor/library"
+    saved = (await client.get(url)).json()
+    edited = await client.patch(
+        url,
+        headers=csrf(client),
+        json={
+            "library_revision": saved["revision"],
+            "edits": {"distributor_sku": {"source": "clear", "protect": True}},
+        },
+    )
+    assert edited.is_success, edited.text
+    for _ in range(2):
+        async with sec_db() as db:
+            await refresh_issue_from_sources(
+                db,
+                iid,
+                gcd_api_enabled=False,
+                series_sync=series_sync,
+                locg=sec_app.state.locg_discovery,
+            )
+            await db.commit()
+        async with sec_db() as db:
+            issue = (await read_series_refresh_state(db, sid)).issues[0]
+        values = issue.values
+        assert values.alternative_number == "688"
+        assert values.foc_date == date(2026, 2, 2)
+        assert values.upc == "759606216413-00111"
+        assert values.gtin == "759606216413"
+        assert values.prices[0].label() == "4.99 USD"
+        assert values.cover_type == "Card stock" and values.edition_format == "Comic"
+        assert values.distributor_sku is None
+        origins = {o.field: o for o in issue.baseline.origins}
+        assert origins["upc"].copied_from == "locg"
+        assert origins["prices"].managed_source == "metron_api"
+        assert origins["distributor_sku"].user_override
+
+
+@pytest.mark.parametrize(
+    "metron_upc,locg_upc,duplicate",
+    [
+        ("75960621641300111", "75960621641300121", False),
+        ("759606216413", "759606216413", False),
+        ("75960621641300111", "75960621641300111", True),
+    ],
+)
+async def test_conflicting_or_ambiguous_covers_do_not_block_description(
+    mixed, authenticated_client, sec_db, monkeypatch, metron_upc, locg_upc, duplicate
+):
+    from unittest.mock import AsyncMock
+
+    from pullbox.schemas.metadata_sources import (
+        CatalogCover,
+        EditionChoices,
+        MetadataFetch,
+        SourceStatus,
+    )
+    from pullbox.services.metadata_discovery import MetadataSourceRegistry
+    from tests.unit.test_metadata_source_reads import issue_row
+
+    reader, sid, iid = mixed
+    data = issue_row(
+        issue_number_text="18",
+        issue_number_key="18",
+        edition_choices=EditionChoices(upc=metron_upc, prices="5.99 USD"),
+    )
+    if duplicate:
+        data.alternate_covers = (CatalogCover(category="other", name="B", barcode=metron_upc),)
+    monkeypatch.setattr(
+        MetadataSourceRegistry,
+        "issue",
+        AsyncMock(return_value=MetadataFetch(status=SourceStatus.OK, data=data)),
+    )
+    reader.issue_details.return_value = IssueDetails(
+        upc=locg_upc,
+        description="Verified summary",
+        edition_format="Print",
+    )
+    result = await refresh_issue(authenticated_client, iid)
+    assert result.is_success, result.text
+    async with sec_db() as db:
+        values = (await read_series_refresh_state(db, sid)).issues[0].values
+    assert values.description == "Verified summary"
+    assert not values.upc and not values.prices and not values.edition_format
+
+
+@pytest.mark.parametrize("price,expected", [("$4.99", "4.99 USD"), ("$3.99", None)])
+async def test_verified_cached_release_confirms_currency_not_a_different_amount(
+    book, authenticated_client, sec_db, sec_app, price, expected
+):
+    from tests.api.test_locg_persistence import exact_release, insert_feed, storage
+
+    reader, sid, iid = book
+    client = authenticated_client
+    sec_app.state.locg_discovery = LocgDiscovery(reader, store=storage(sec_db))
+    await insert_feed(sec_db, exact_release())
+    url = f"/api/v1/issues/{iid}/metadata-editor/library"
+    upc = "75960621641300111"
+    edited = await client.patch(
+        url,
+        headers=csrf(client),
+        json={
+            "library_revision": (await client.get(url)).json()["revision"],
+            "edits": {"upc": {"source": "custom", "value": upc, "protect": True}},
+        },
+    )
+    assert edited.is_success, edited.text
+    reader.issue_details.return_value = IssueDetails(upc=upc, price=price)
+    result = await refresh_issue(client, iid)
+    assert result.is_success, result.text
+    async with sec_db() as db:
+        values = (await read_series_refresh_state(db, sid)).issues[0].values
+    assert (values.prices[0].label() if values.prices else None) == expected
+    assert values.community_rating == "4.4"
+    reader.issue_details.assert_awaited_once()
+
+
+async def test_saved_isbn_confirms_only_the_same_edition(book, authenticated_client, sec_db):
+    reader, sid, iid = book
+    client = authenticated_client
+    url = f"/api/v1/issues/{iid}/metadata-editor/library"
+    edited = await client.patch(
+        url,
+        headers=csrf(client),
+        json={
+            "library_revision": (await client.get(url)).json()["revision"],
+            "edits": {"isbn": {"source": "custom", "value": "0-306-40615-2", "protect": True}},
+        },
+    )
+    assert edited.is_success, edited.text
+    for code, expected in (("9783161484100", None), ("9780306406157", "Hardcover")):
+        reader.issue_details.return_value = IssueDetails(isbn=code, edition_format="Hardcover")
+        response = await refresh_issue(client, iid)
+        assert response.is_success, response.text
+        async with sec_db() as db:
+            values = (await read_series_refresh_state(db, sid)).issues[0].values
+        assert values.isbn == "0-306-40615-2" and values.edition_format == expected
+
+
 async def test_restored_locg_link_does_not_call_existing_metron_or_report_its_outage(
     mixed, sec_db, sec_app, monkeypatch
 ):
@@ -745,6 +917,73 @@ async def set_locg_priority(client, *, prefer_core=True):
         },
     )
     assert result.status_code == 200, result.text
+
+
+async def test_scoped_locg_link_cascades_into_unlocked_edits_not_protected_or_ranked_values(
+    mixed, authenticated_client, sec_db, sec_app, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from pullbox.schemas.metadata_sources import MetadataFetch, SourceStatus
+    from pullbox.services.metadata_discovery import MetadataSourceRegistry
+    from tests.unit.test_metadata_source_reads import issue_row
+
+    reader, sid, iid = mixed
+    client = authenticated_client
+    data = issue_row(issue_number_text="18", issue_number_key="18", page_count=36)
+    metron = AsyncMock(return_value=MetadataFetch(status=SourceStatus.OK, data=data))
+    monkeypatch.setattr(MetadataSourceRegistry, "issue", metron)
+    async with sec_db() as db:
+        await refresh_issue_from_sources(
+            db, iid, gcd_api_enabled=False, only_sources=frozenset({"metron_api"})
+        )
+        await db.commit()
+    url = f"/api/v1/issues/{iid}/metadata-editor/library"
+    saved = (await client.get(url)).json()
+    edited = await client.patch(
+        url,
+        json={
+            "library_revision": saved["revision"],
+            "edits": {
+                "description": {"source": "custom", "value": "Unlocked draft", "protect": False},
+                "store_date": {"source": "clear", "protect": True},
+            },
+        },
+        headers=csrf(client),
+    )
+    assert edited.is_success, edited.text
+    reader.issue_details.return_value = IssueDetails(
+        description="LOCG summary",
+        characters=("Bruce Wayne",),
+        page_count=28,
+        release_date="2026-03-11",
+        price="$4.99",
+    )
+    async with sec_db() as db:
+        await refresh_issue_from_sources(
+            db,
+            iid,
+            gcd_api_enabled=False,
+            series_sync=True,
+            scoped_link=True,
+            locg=sec_app.state.locg_discovery,
+            only_sources=frozenset({"locg"}),
+        )
+        await db.commit()
+    metron.assert_awaited_once()
+    reader.issue_details.assert_awaited_once()
+    async with sec_db() as db:
+        item = (await read_series_refresh_state(db, sid)).issues[0]
+    values = item.values
+    assert values.description == "LOCG summary"
+    assert values.characters == ("Bruce Wayne",)
+    assert values.page_count == 36 and values.store_date is None
+    assert values.title == "Keep me" and not values.prices
+    origins = {o.field: o for o in item.baseline.origins}
+    assert origins["description"].copied_from == "locg"
+    assert origins["characters"].copied_from == "locg"
+    assert origins["page_count"].source == "metron_api"
+    assert origins["store_date"].user_override
 
 
 async def test_locg_priority_protects_saved_details_and_respects_core_override(
@@ -979,6 +1218,57 @@ async def test_linked_series_refresh_uses_priority_and_keeps_working_when_locg_p
         assert state.series.values.publisher == ("DC" if prefer_locg else "Metron publisher")
         assert state.issues[0].values.page_count == (28 if prefer_locg else 36)
         assert (state.issues[0].values.store_date == DAY) == (not paused)
+
+
+async def test_locg_catalog_store_date_follows_core_priority_even_without_detail_date(
+    mixed, authenticated_client, sec_db, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from pullbox.schemas.metadata_sources import MetadataFetch, MetadataPage, SourceStatus
+    from pullbox.services.metadata_discovery import MetadataSourceRegistry
+    from tests.unit.test_metadata_discovery import row
+    from tests.unit.test_metadata_source_reads import issue_row
+
+    reader, sid, iid = mixed
+    client = authenticated_client
+    metron_date = date(2026, 3, 12)
+    data = issue_row(
+        issue_number_text="18",
+        issue_number_key="18",
+        store_date=metron_date,
+        page_count=36,
+        description="Metron issue",
+    )
+    profile = row(data.source).model_copy(
+        update={"publisher": "Metron publisher", "description": "Metron summary", "issue_count": 1}
+    )
+    for method, result in (("series", profile), ("issues", MetadataPage(results=[data], total=1))):
+        monkeypatch.setattr(
+            MetadataSourceRegistry,
+            method,
+            AsyncMock(return_value=MetadataFetch(status=SourceStatus.OK, data=result)),
+        )
+    reader.catalog.return_value = CatalogPage(
+        series_id=178012,
+        offset=0,
+        total=1,
+        items=(Publication(id=1511525, title="Absolute Batman #18", store_date=DAY),),
+    )
+    for prefer_locg in (False, True, False):
+        await set_locg_priority(client, prefer_core=prefer_locg)
+        result = await refresh(client, sid)
+        assert result.is_success, result.text
+        async with sec_db() as db:
+            state = await read_series_refresh_state(db, sid, issue_ids=(iid,))
+        assert state.series.values.publisher == ("DC" if prefer_locg else "Metron publisher")
+        assert state.series.values.description == "Metron summary"
+        issue = state.issues[0]
+        assert issue.values.description == "Metron issue" and issue.values.page_count == 36
+        assert issue.values.store_date == (DAY if prefer_locg else metron_date)
+        origin = next(o for o in issue.baseline.origins if o.field == "store_date")
+        assert (origin.copied_from or origin.source) == ("locg" if prefer_locg else "metron_api")
+    reader.issue_details.assert_not_awaited()
 
 
 @pytest.mark.parametrize("store_date", [None, date(2099, 1, 1)])
