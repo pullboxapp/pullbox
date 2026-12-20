@@ -309,7 +309,15 @@ async def read_series_refresh_state(
             .execution_options(populate_existing=True)
         )
     )
+    locg_parent = next(
+        (ref.external_id for ref in parent.identities if ref.namespace is locg_editions.LOCG), None
+    )
+    member_edition = None
     for claim in issue_identities:
+        if len(members) == 1 and locg_parent and claim.identity_namespace is locg_editions.LOCG:
+            member_edition = await locg_editions.reviewed_printing(
+                session, series, claim, locg_parent
+            )
         issue_claims.setdefault(claim.issue_id, []).append(
             (
                 ExternalIdentityRef(
@@ -498,7 +506,7 @@ async def read_series_refresh_state(
                 session,
                 series_id,
                 issue.id,
-                parent.edition,
+                parent.edition or member_edition,
                 {ref.namespace: ref.external_id for ref in parent.identities},
                 {
                     ref.namespace: ref.external_id
@@ -517,6 +525,7 @@ async def read_series_refresh_state(
                 issue.comicvine_id,
                 provider_links=pages.get(issue.id, ()),
                 issue_type=issue.issue_type,
+                edition=member_edition,
                 witnesses=witnesses,
             )
         )

@@ -15,6 +15,7 @@ from pullbox.models.metadata_identity import IssueExternalIdentity, IssueProvide
 from pullbox.providers.metadata.locg import (
     CatalogPreviewError,
     CatalogProgress,
+    EditionDetail,
     IssueDetails,
     LocgDeniedError,
     LocgDiscovery,
@@ -176,7 +177,7 @@ class LocgEditor:
 
     async def _release(self, state: SeriesRefreshState) -> tuple[datetime, dict[str, str]] | None:
         store = self.reader.store
-        if not store or self.edition:
+        if not store or self.edition or isinstance(self.linked, EditionDetail):
             return None
         found = None
         for checked, item in await store.release_items(self.external_id):
@@ -209,9 +210,10 @@ class LocgEditor:
         row = LocgComparisonSource(label="LOCG", status=SourceStatus.NOT_QUERIED)
         args = self.parent, self.number, self.external_id, self.binding
         last = self.last
+        publication = self.edition is not None or isinstance(self.linked, EditionDetail)
         if (
             not self.stale
-            and not self.edition
+            and not publication
             and (cached := self.reader.cached_editor_issue(*args))
             and (not last or cached[0] > last[0])
         ):
@@ -225,7 +227,7 @@ class LocgEditor:
                 self.number,
                 self.external_id,
                 self.binding,
-                bound_only=self.edition is not None or last is not None,
+                bound_only=publication or last is not None,
             )
             if saved and (not last or saved[0] > last[0]):
                 last = saved
@@ -443,6 +445,15 @@ async def prepare(
     if not saved:
         return None
     url, record = saved
+    linked = linked_address(url, parent, number, external_id)
+    if edition := member.edition:
+        if (
+            not edition.publication
+            or edition.parent_id != parent_id
+            or edition.external_id != external_id
+        ):
+            return None
+        linked = edition.address(edition.publication, number)
     editor = LocgEditor(
         reader,
         binding,
@@ -450,7 +461,7 @@ async def prepare(
         external_id,
         number,
         member.local_id,
-        linked=linked_address(url, parent, number, external_id),
+        linked=linked,
     )
     if record:
         editor.last = verified_observation(record, binding, external_id, parent_id, number)

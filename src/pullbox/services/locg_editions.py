@@ -247,7 +247,11 @@ async def target(db: AsyncSession, sid: int, *, kind: SeriesType | None = None) 
     if len(rows) != 1:
         return Target(kind)
     issue, link = rows[0]
-    if kind == SeriesType.STANDARD:
+    if kind == SeriesType.STANDARD or (
+        kind == SeriesType.VOLUME
+        and issue.issue_type
+        in (IssueType.TPB, IssueType.HC, IssueType.OMNIBUS, IssueType.DELUXE, IssueType.COMPENDIUM)
+    ):
         # Older imports sometimes only classified the publication, not its folder.
         if issue.issue_type in (None, IssueType.ISSUE):
             return Target(kind)
@@ -281,3 +285,15 @@ async def linked_edition(db: AsyncSession, sid: int) -> Edition | None:
     ):
         return None
     return (await target(db, sid)).edition
+
+
+async def reviewed_printing(
+    db: AsyncSession, series: Series, link: Link, parent_id: str
+) -> Edition | None:
+    """A linked catalog remains the parent; only the sole issue owns this printing."""
+    if link.verification_state != VERIFIED or '"edition"' not in (link.evidence_locator or ""):
+        return None
+    book = (await target(db, series.id, kind=series.series_type)).edition
+    if not book or book.legacy or book.identity_id != link.id or book.parent_id != parent_id:
+        return None
+    return book

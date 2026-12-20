@@ -321,6 +321,7 @@ function metadataMatches(issueMode) {
   const yearKey = row => String(year(row) || "unknown");
   const identity = row => [row.source, row.edition_parent_id || (row.browse_editions ? "browse" : "series"), row.external_id].join(":");
   function compareIssues(left, right) {
+    if (left.format_label && right.format_label) return natural.compare(title(left), title(right));
     const a = /^([+-]?(?:\d+\.?\d*|\.\d+))(.*)$/.exec(number(left));
     const b = /^([+-]?(?:\d+\.?\d*|\.\d+))(.*)$/.exec(number(right));
     if (a && b) return Number(a[1]) - Number(b[1]) || natural.compare(a[2], b[2]);
@@ -497,7 +498,7 @@ function metadataEntityLinks(kind, localId) {
     },
     loadLocgHints: async function (ticket) {
       this.clearLocgHints();
-      if (!this.results.length || this.results[0].release_revision || (!issueMode && !ticket)) return;
+      if (!this.results.length || this.results[0].release_revision || this.results[0].format_label || (!issueMode && !ticket)) return;
       const version = this.locgVersion;
       this.locgPending = true;
       try {
@@ -529,6 +530,7 @@ function metadataEntityLinks(kind, localId) {
         facts.file_pages && facts.file_pages + " file pages"].filter(Boolean).join(" · ");
     },
     describe: function (series) {
+      if (issueMode && series.format_label) return this.editionDetails(series);
       if (series.source === "locg") {
         if (series.check_single) return "No labeled editions. Check whether LOCG lists just one primary publication.";
         if (series.browse_editions) return [series.publisher, series.year_start, "Choose a publication from this series"].filter(Boolean).join(" · ");

@@ -104,6 +104,7 @@ async def read_catalog(
             "LOCG: a standalone publication needs a single verified issue. "
             "Review the issue link under Metadata Sources.",
         )
+    reviewed = state.issues[0].edition if standalone else None
     linked = {
         key: member.values.issue_number_text for member in state.issues if (key := _linked(member))
     }
@@ -123,6 +124,7 @@ async def read_catalog(
                 stepwise=stepwise,
                 revalidate=not held and not cache_first,
                 standalone=standalone,
+                reviewed=reviewed.publication if reviewed else None,
             )
     except (CatalogPreviewError, LocgPausedError) as exc:
         return None, str(exc)

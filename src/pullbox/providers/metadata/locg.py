@@ -468,7 +468,7 @@ class _Catalog:
             ready_for_review=ready and number == len(self.pages),
         )
 
-    def selection(self, series: SeriesHit, *, standalone: bool = False) -> CatalogSelection:
+    def _primary_rows(self, series: SeriesHit) -> tuple[Publication, ...]:
         # Lazy catalogs validate each raw page and its continuation flag. Never
         # infer a terminal page from the displayed (variant-filtered) row count.
         if (
@@ -477,15 +477,43 @@ class _Catalog:
             or not self.preview(series, len(self.pages)).ready_for_review
         ):
             raise CatalogPreviewError("LOCG could not verify the complete issue list.")
-        bases = tuple(row for page in self.pages for row in page)
-        # Never filter a parent catalog down to an apparent singleton for refresh.
+        if len(series.title) > 500 or len(series.publisher or "") > 255:
+            raise CatalogPreviewError("The series or publisher name is too long to add.")
+        return tuple(row for page in self.pages for row in page)
+
+    def edition_rows(self, series: SeriesHit) -> tuple[Publication, ...]:
+        # Avoid validating the whole catalog twice for ordinary numbered runs.
+        if self.pages and self.pages[0] and not self.pages[0][0].format_label:
+            return ()
+        rows = self._primary_rows(series)
+        return rows if all(row.format_label for row in rows) else ()
+
+    def selection(
+        self,
+        series: SeriesHit,
+        *,
+        standalone: bool = False,
+        reviewed: Publication | None = None,
+    ) -> CatalogSelection:
+        bases = self._primary_rows(series)
+        # Only an explicitly reviewed edition may select one printing among siblings.
+        if reviewed is not None:
+            exact = next((row for row in bases if row.id == reviewed.id), None)
+            if (
+                not standalone
+                or not all(row.format_label for row in bases)
+                or not exact
+                or exact.model_dump() != reviewed.model_dump()
+            ):
+                raise CatalogPreviewError(
+                    "LOCG: the confirmed edition changed or is missing. Review the issue link."
+                )
+            bases = (exact,)
         if standalone and len(bases) != 1:
             raise CatalogPreviewError(
                 "LOCG: expected one primary publication. Review the series and issue links. "
                 "No LOCG issues were added."
             )
-        if len(series.title) > 500 or len(series.publisher or "") > 255:
-            raise CatalogPreviewError("The series or publisher name is too long to add.")
         issues = []
         seen: set[str] = set()
         for row in bases:
@@ -918,11 +946,12 @@ class LocgDiscovery:
         stepwise: bool = False,
         revalidate: bool = True,
         standalone: bool = False,
+        reviewed: Publication | None = None,
     ) -> CatalogSelection:
         """As with Add Series, ambiguous or unsupported primary issues block additions."""
         return (
             await self._complete_catalog(parent, stepwise=stepwise, refresh=revalidate)
-        ).selection(parent, standalone=standalone)
+        ).selection(parent, standalone=standalone, reviewed=reviewed)
 
     async def linking_publications(
         self, parent: SeriesHit, *, stepwise: bool = False
@@ -963,6 +992,27 @@ class LocgDiscovery:
                 if group.series.id == series_id:
                     return group.series, entry.generation
         raise CatalogPreviewError("Search LOCG again before reviewing this series.")
+
+    def linked_editions(
+        self, parent: SeriesHit, number: str
+    ) -> tuple[tuple[Publication, ...], str] | None:
+        """Offer separate primary printings only for a complete edition-only catalog."""
+        current = self._catalogs.get(parent.id)
+        if current is None or self._clock() >= current.expires:
+            raise CatalogPreviewError("Browse the linked LOCG series again.")
+        rows = current.edition_rows(parent)
+        if not rows:
+            return None
+        if len(rows) > 10000:
+            raise CatalogPreviewError("LOCG returned more than 10,000 primary editions.")
+        return (
+            tuple(
+                row
+                for row in rows
+                if row.slug and len(row.title) <= 500 and _edition_designation(row)[1] == number
+            ),
+            current.generation,
+        )
 
     def link_issue(self, parent: SeriesHit, number: str) -> tuple[Publication | None, str]:
         current = self._catalogs.get(parent.id)

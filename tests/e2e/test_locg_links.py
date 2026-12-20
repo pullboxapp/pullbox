@@ -21,6 +21,94 @@ from pullbox.providers.metadata.locg import (
 pytestmark = pytest.mark.e2e
 
 
+def test_review_linked_locg_printings(authed_page, seeded_server, monkeypatch):
+    from pullbox.database import get_session_factory
+    from pullbox.models import Issue, Series
+    from pullbox.models.issue import IssueType
+    from pullbox.models.metadata_identity import SeriesExternalIdentity
+    from pullbox.models.series import SeriesType
+
+    title = "The Joker: Death of the Family"
+
+    async def create_book():
+        async with get_session_factory().begin() as db:
+            series = Series(
+                title=title,
+                sort_title=title,
+                year_start=2013,
+                series_type=SeriesType.VOLUME,
+                issue_count=1,
+            )
+            db.add(series)
+            await db.flush()
+            db.add(
+                SeriesExternalIdentity(
+                    series_id=series.id,
+                    identity_namespace="locg",
+                    external_id="107949",
+                    verification_state="verified",
+                    evidence_kind="user_selection",
+                )
+            )
+            book = Issue(
+                series_id=series.id,
+                issue_number=1,
+                issue_number_text="1",
+                issue_type=IssueType.TPB,
+                store_date=date(2013, 10, 16),
+            )
+            db.add(book)
+            await db.flush()
+            return book.id
+
+    iid = seeded_server.run_on_server(create_book())
+    reader = AsyncMock()
+    reader.catalog.return_value = CatalogPage(
+        series_id=107949,
+        total=2,
+        offset=0,
+        items=(
+            Publication(
+                id=4150415, title=title + " TP", slug="book-tp", store_date=date(2014, 4, 16)
+            ),
+            Publication(
+                id=9202616, title=title + " HC", slug="book-hc", store_date=date(2013, 10, 16)
+            ),
+        ),
+    )
+    discovery = LocgDiscovery(reader)
+    monkeypatch.setattr(locg_links, "get_discovery", lambda request: discovery)
+    page = authed_page
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.goto(f"{seeded_server}/issues/{iid}#link-provider=locg")
+    dialog = page.get_by_role("dialog", name="Link issue metadata provider")
+    dialog.get_by_role("button", name="Browse provider issues").click()
+    expect(dialog.get_by_role("link", name=title + " TP", exact=True)).to_have_attribute(
+        "href", "https://leagueofcomicgeeks.com/comic/4150415/book-tp"
+    )
+    expect(dialog.get_by_role("link", name=title + " HC")).to_be_visible()
+    expect(dialog.get_by_text("Matching number").filter(visible=True)).to_have_count(0)
+    dialog.get_by_role("button", name="Review " + title + " HC").click()
+    expect(dialog).to_contain_text("Hardcover")
+    expect(dialog).to_contain_text("TPB")
+    expect(dialog).to_contain_text("Check the binding")
+    dialog.get_by_role("button", name="Back to matches").click()
+    dialog.get_by_role("button", name="Review " + title + " TP").click()
+    expect(dialog).to_contain_text("Trade paperback")
+    for day in ("2013-10-16", "2014-04-16"):
+        expect(dialog).to_contain_text(
+            page.evaluate("day => window._pb.formatCalendarDate(day)", day)
+        )
+    expect(dialog).not_to_contain_text("undefined")
+    dialog.get_by_role("button", name="Link this edition").click()
+    expect(dialog).not_to_be_visible()
+    expect(page.get_by_role("link", name="LOCG 4150415")).to_be_visible()
+    reader.catalog.assert_awaited_once_with(107949, 0)
+    reader.issue_details.assert_not_awaited()
+    assert not errors
+
+
 @pytest.mark.parametrize("from_issue", [True, False])
 def test_link_standalone_book_and_preview_publication_unlink(
     authed_page, seeded_server, monkeypatch, from_issue

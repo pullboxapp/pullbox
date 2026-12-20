@@ -27,7 +27,7 @@ from pullbox.services.locg_links import (
     cached_release_result,
     edition_result,
     issue_designation,
-    issue_result,
+    issue_options,
     linked_parent,
     series_result,
 )
@@ -236,10 +236,8 @@ async def candidates(
         )
         if next_page is not None:
             return dict(next_page=next_page, results=[])
-        candidate, _, slug = issue_result(reader, parent, issue.current)
-        if candidate:
-            candidate["page_url"] = publication_page(str(candidate["external_id"]), slug)
-        return dict(next_page=None, results=[candidate] if candidate else [])
+        options = await issue_options(session, reader, parent, issue, local_id)
+        return dict(next_page=None, results=[options.result(row) for row in options.publications])
     except CatalogPendingError as pending:
         return {"catalog_progress": pending.progress}
     except LocgPausedError as exc:

@@ -3,14 +3,14 @@
 import json
 import os
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock, call
 
 import pytest
 from sqlalchemy import select, update
 
 from pullbox.models import Issue, Series
-from pullbox.models.issue import IssueStatus
+from pullbox.models.issue import IssueStatus, IssueType
 from pullbox.models.metadata_identity import (
     IssueExternalIdentity,
     IssueIdentityEvent,
@@ -809,6 +809,181 @@ async def test_standalone_cannot_claim_parent_series(target, authenticated_clien
         await post(authenticated_client, series, action="preview", query="Book", external_id="42")
     ).status_code == 409
     reader.series.assert_not_awaited()
+
+
+def joker_editions():
+    return (
+        Publication(
+            id=4150415,
+            title="The Joker: Death of the Family TP",
+            slug="the-joker-death-of-the-family-tp",
+            store_date=date(2014, 4, 16),
+            year=2014,
+        ),
+        Publication(
+            id=9202616,
+            title="The Joker: Death of the Family HC",
+            slug="the-joker-death-of-the-family-hc",
+            store_date=date(2013, 10, 16),
+            year=2013,
+        ),
+        Publication(id=77, title="The Joker: Death of the Family HC", variant_of=9202616),
+    )
+
+
+async def joker_volume(sec_db):
+    async with sec_db.begin() as db:
+        await db.execute(update(Series).values(series_type=SeriesType.VOLUME, issue_count=1))
+        await db.execute(
+            update(Issue).values(
+                issue_type=IssueType.TPB, issue_number_text="1", store_date=date(2013, 10, 16)
+            )
+        )
+
+
+async def test_volume_with_one_tpb_offers_editions_not_parent(target, authenticated_client, sec_db):
+    reader, series, _ = target
+    await joker_volume(sec_db)
+    reader.publications.return_value = PublicationPage(
+        series_id=42, items=joker_editions(), total=3
+    )
+    result = await post(authenticated_client, series, action="search", query="Book")
+    assert result.status_code == 200, result.text
+    assert {row["external_id"] for row in result.json()["results"]} == {"4150415", "9202616"}
+    assert (
+        await post(authenticated_client, series, action="preview", query="Book", external_id="42")
+    ).status_code == 409
+
+
+@pytest.fixture
+async def linked_joker(target, authenticated_client, sec_db):
+    reader, series, issue = target
+    choice = await search(authenticated_client, series)
+    assert (await post(authenticated_client, series, action="confirm", **choice)).status_code == 200
+    await joker_volume(sec_db)
+    reader.catalog.side_effect = None
+    reader.catalog.return_value = CatalogPage(
+        series_id=42, offset=0, items=joker_editions(), total=3
+    )
+    return reader, series, issue
+
+
+@pytest.mark.parametrize("chosen", ["4150415", "9202616"])
+async def test_link_exact_edition_under_verified_parent(
+    linked_joker, authenticated_client, sec_db, sec_app, chosen
+):
+    from pullbox.providers.metadata.locg import EditionDetail
+    from pullbox.services import locg_catalog_refresh, locg_refresh
+    from pullbox.services.metadata_series_refresh_state import read_series_refresh_state
+
+    reader, series, issue = linked_joker
+    client = authenticated_client
+    result = await post(client, issue, action="candidates", parent_id="42")
+    assert result.status_code == 200, result.text
+    rows = {row["external_id"]: row for row in result.json()["results"]}
+    assert set(rows) == {"4150415", "9202616"}
+    assert rows["4150415"]["format_label"] == "Trade paperback"
+    assert rows["9202616"]["store_date"] == "2013-10-16"
+    printing = next(row for row in joker_editions() if str(row.id) == chosen)
+    assert rows[chosen]["page_url"].endswith(printing.slug)
+    for invalid in ("77", "42", "123"):
+        invalid_preview = await post(
+            client, issue, action="preview", parent_id="42", external_id=invalid
+        )
+        assert invalid_preview.status_code == 409
+    preview = await post(client, issue, action="preview", parent_id="42", external_id=chosen)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["current"]["format_label"] == "TPB"
+    assert preview.json()["current"]["store_date"] == "2013-10-16"
+    assert preview.json()["candidate"]["title"] == rows[chosen]["title"]
+    async with sec_db() as db:
+        assert await db.scalar(select(IssueExternalIdentity)) is None
+    confirmed = await post(
+        client,
+        issue,
+        action="confirm",
+        parent_id="42",
+        external_id=chosen,
+        fingerprint=preview.json()["review"]["fingerprint"],
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    reader.catalog.assert_awaited_once_with(42, 0)
+    reader.issue_details.assert_not_awaited()
+    discovery = sec_app.state.locg_discovery
+    async with sec_db() as db:
+        assert (await db.scalar(select(SeriesExternalIdentity))).external_id == "42"
+        assert (await db.scalar(select(IssueExternalIdentity))).external_id == chosen
+        state = await read_series_refresh_state(db, int(series.split("/")[-2]))
+        assert state.issues[0].values.store_date == date(2013, 10, 16)
+        editor = await locg_refresh.prepare_issue(db, discovery, state)
+        assert editor and isinstance(editor.linked, EditionDetail)
+        assert str(editor.linked.id) == chosen and editor.linked.title == rows[chosen]["title"]
+        await db.rollback()
+        catalog, notice = await locg_catalog_refresh.read_catalog(discovery, state)
+        assert not notice and catalog
+        assert [str(i.id) for i in catalog.selection.issues] == [chosen]
+        other = next(
+            row for row in joker_editions() if not row.variant_of and str(row.id) != chosen
+        )
+        reader.catalog.return_value = CatalogPage(series_id=42, offset=0, items=(other,), total=1)
+        catalog, notice = await locg_catalog_refresh.read_catalog(discovery, state)
+        assert not catalog and notice
+
+
+async def test_edition_only_catalog_does_not_link_a_regular_issue(
+    linked_joker, authenticated_client, sec_db
+):
+    _, _, issue = linked_joker
+    async with sec_db.begin() as db:
+        await db.execute(update(Series).values(series_type=SeriesType.STANDARD))
+        await db.execute(update(Issue).values(issue_type=IssueType.ISSUE))
+    response = await post(authenticated_client, issue, action="candidates", parent_id="42")
+    assert response.status_code == 409 and "Check the series link" in response.text
+    response = await post(
+        authenticated_client, issue, action="preview", parent_id="42", external_id="4150415"
+    )
+    assert response.status_code == 409
+
+
+async def test_linked_editions_require_complete_catalog_without_numbered_issues(
+    linked_joker, authenticated_client
+):
+    reader, _, issue = linked_joker
+    reader.catalog.side_effect = [
+        CatalogPage(series_id=42, offset=0, items=joker_editions(), total=4, more=True),
+        CatalogPage(series_id=42, offset=3, items=(Publication(id=81, title="Book #1"),), total=4),
+    ]
+    first = await post(authenticated_client, issue, action="candidates", parent_id="42")
+    assert first.json() == {"next_page": 2, "results": []}
+    args = dict(action="preview", parent_id="42", external_id="4150415")
+    assert (await post(authenticated_client, issue, **args)).status_code == 409
+    second = await post(authenticated_client, issue, action="candidates", parent_id="42", page=2)
+    assert [row["external_id"] for row in second.json()["results"]] == ["81"]
+    assert (await post(authenticated_client, issue, **args)).status_code == 409
+
+
+@pytest.mark.parametrize("change", ["parent", "sibling", "catalog", "date"])
+async def test_linked_edition_rechecks_preview(
+    linked_joker, authenticated_client, sec_db, sec_app, change
+):
+    _, series, issue = linked_joker
+    client = authenticated_client
+    assert (await post(client, issue, action="candidates", parent_id="42")).status_code == 200
+    choice = await reviewed(client, issue, parent_id="42", external_id="4150415")
+    async with sec_db.begin() as db:
+        if change == "parent":
+            await db.execute(update(SeriesExternalIdentity).values(revision=2))
+        elif change == "sibling":
+            db.add(
+                Issue(series_id=int(series.split("/")[-2]), issue_number=2, issue_number_text="2")
+            )
+        elif change == "date":
+            await db.execute(update(Issue).values(store_date=date(2014, 4, 16)))
+        else:
+            sec_app.state.locg_discovery.clear_responses()
+    assert (await post(client, issue, action="confirm", **choice)).status_code == 409
+    async with sec_db() as db:
+        assert await db.scalar(select(IssueExternalIdentity)) is None
 
 
 @pytest.mark.parametrize("ambiguous", [True, False])
