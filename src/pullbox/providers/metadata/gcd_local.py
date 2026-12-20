@@ -20,7 +20,6 @@ from pullbox.core.edition_evidence import (
     title_key,
 )
 from pullbox.core.issue_barcodes import exact_cover_code
-from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.issue_publication_date import gcd_publication_date
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.providers.metadata import gcd_local_arcs
@@ -49,6 +48,7 @@ from pullbox.providers.metadata.gcd_local_database import (
     rows,
     with_page_certainty,
 )
+from pullbox.providers.metadata.gcd_numbers import cover_label, normalize_gcd_issue
 from pullbox.providers.metadata.gcd_publication_details import (
     local_keywords,
     local_publication_details,
@@ -104,7 +104,7 @@ def _variants(
         fields.append(literal_column("gcd_issue.no_barcode"))
     data = rows(
         db,
-        select(ISSUE.c.id, *fields)
+        select(ISSUE.c.id, ISSUE.c.number, *fields)
         .where(
             ISSUE.c.variant_of_id == base,
             ISSUE.c.series_id == series,
@@ -125,7 +125,9 @@ def _variants(
                 CatalogCover(
                     external_id=key,
                     category="other",
-                    name=row.get("variant_name") or f"GCD variant {key}",
+                    name=row.get("variant_name")
+                    or cover_label(row["number"])
+                    or f"GCD variant {key}",
                     resource_url=f"https://www.comics.org/issue/{key}/",
                     price=row.get("price") or None,
                     barcode=None if row.get("no_barcode") else row.get("barcode") or None,
@@ -231,23 +233,19 @@ def _issue(
     row: sqlite3.Row,
     snapshot: GcdSnapshot,
     credits: tuple[MetadataCredit, ...] | None = None,
+    *,
+    detail: bool = False,
 ) -> ProviderIssueRead:
-    number = row["number"]
-    try:
-        key = normalize_issue_number_text(number)
-    except ValueError:
-        key = None
     pages, choice = gcd_catalog_pages(row["page_count"], dict(row).get("page_count_uncertain"))
     rating = row["rating"] if "rating" in row.keys() else None  # noqa: SIM118 - Row tests values
-    return ProviderIssueRead(
+    result = ProviderIssueRead(
         content_rating=provider_content_rating(rating),
         credits=credits,
         source=SOURCE,
         identity_namespace=SOURCE.identity_namespace,
         external_id=str(row["id"]),
         series_external_id=str(row["series_id"]),
-        issue_number_text=number,
-        issue_number_key=key,
+        issue_number_text=row["number"],
         title=row["title"] or None,
         cover_date=_date(row["key_date"]),
         store_date=_date(row["on_sale_date"]),
@@ -256,6 +254,9 @@ def _issue(
         resource_url=f"https://www.comics.org/issue/{row['id']}/",
         source_updated_at=snapshot.validated_at,
     )
+    if detail:
+        result.edition_choices = gcd_choices(dict(row))
+    return normalize_gcd_issue(result, detail=detail)
 
 
 class GcdLocalSource:
@@ -660,9 +661,8 @@ class GcdLocalSource:
             if not found:
                 return None
             credits = read_credits(db, [identifier])
-            profile = _issue(found[0], self.snapshot, credits.get(identifier))
+            profile = _issue(found[0], self.snapshot, credits.get(identifier), detail=True)
             row = dict(found[0])
-            profile.edition_choices = gcd_choices(row)
             profile.alternate_covers = _variants(db, identifier, row["series_id"], columns)
             load_local_cast(db, identifier, profile)
             local_publication_details(db, profile, row)

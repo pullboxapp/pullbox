@@ -85,6 +85,30 @@ class ReleaseIndex:
                 continue
             self.by_number.setdefault(number, []).append(row)
 
+    def unparented(self, number: str, row: Publication) -> tuple[dict[str, Any], str] | None:
+        """Check an incomplete weekly row against a known catalog page, never the reverse."""
+        items = self.by_id.get(str(row.id), [])
+        if not items or number in self.by_number or not row.slug:
+            return None
+        item = items[0]
+        series = item.get("series")
+        if (
+            any(other != item for other in items[1:])
+            or not isinstance(series, dict)
+            or series.get("locg_series_id") is not None
+            or item.get("locg_series_id") is not None
+            or series.get("title") != self.parent.title
+            or item.get("title") != row.title
+            or str(item.get("issue_number")) != number
+            or item.get("locg_url") != f"https://leagueofcomicgeeks.com/comic/{row.id}/{row.slug}"
+            or any(
+                item.get(key)
+                for key in ("is_variant", "variant_of", "variant_parent_issue_id", "variant_id")
+            )
+        ):
+            return None
+        return item, row.slug
+
     def base(self, number: str) -> tuple[dict[str, Any], str] | None:
         matches = self.by_number.get(number, [])
         # Cover variants may precede the base in a release feed.

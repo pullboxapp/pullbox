@@ -16,6 +16,7 @@ from pullbox.core import metadata_cache_metrics as metrics
 from pullbox.core.metadata_proxy import MetadataTransport
 from pullbox.core.provider_cooldown import ProviderCooldown, provider_cooldown, retry_after_seconds
 from pullbox.providers.metadata import gcd_api_normalization as normalize
+from pullbox.providers.metadata.gcd_numbers import cover_label
 from pullbox.providers.metadata.gcd_thumbnail import cover_ticket
 from pullbox.schemas.metadata_sources import (
     CatalogCover,
@@ -70,7 +71,9 @@ class GcdVariant(BaseModel):
             external_id=key,
             series_id=normalize.external_id(series.get("id")),
             base_id=normalize.external_id(raw.get("variant_of")),
-            name=text("variant_name", 1024) or f"GCD variant {key}",
+            name=text("variant_name", 1024)
+            or cover_label(raw.get("number"))
+            or f"GCD variant {key}",
             barcode=None if raw.get("no_barcode") else text("barcode"),
             price=text("price"),
             publication_date=text("publication_date"),

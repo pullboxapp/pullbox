@@ -567,10 +567,12 @@ class ProviderIssueRead(BaseModel):
     series_external_id: str
     issue_number_text: str
     issue_number_key: str | None = None
+    # Preserve the provider's complete designation for review and exact variant queries.
+    gcd_number: str | None = Field(default=None, max_length=320, exclude_if=lambda v: v is None)
     title: str | None = None
     description: str | None = None
     cover_date: date | None = None
-    # An editor choice only; do not include it in automatic issue assembly.
+    # Corroborating evidence and editor choice, never the primary number.
     alternative_number_choice: str | None = Field(
         default=None, max_length=255, exclude_if=lambda v: v is None
     )

@@ -278,6 +278,13 @@ def issue(value: object) -> ProviderIssueRead:
     covers = _variants(variants)
     cover_date = _date(row.get("cover_date"))
     rating = row.get("rating")
+    alternative = row.get("alt_number")
+    if not (
+        isinstance(alternative, str)
+        and alternative == alternative.strip()
+        and selectable_single_line(alternative)
+    ):
+        alternative = None
     evidence: list[CreatorEvidence] = []
     return ProviderIssueRead(
         catalog_upc=exact_cover_code(row.get("upc")),
@@ -300,6 +307,7 @@ def issue(value: object) -> ProviderIssueRead:
         series_external_id=external_id(object_row(row.get("series")).get("id")),
         issue_number_text=number,
         issue_number_key=key,
+        alternative_number_choice=alternative,
         title=_text(row.get("title")),
         description=_description(row),
         cover_date=cover_date,
@@ -323,13 +331,6 @@ def issue_detail(value: object) -> ProviderIssueRead:
     result.featured_names = cast_names(
         resource_names(row.get("characters")), resource_names(row.get("teams"))
     )
-    alternative = row.get("alt_number")
-    if (
-        isinstance(alternative, str)
-        and alternative == alternative.strip()
-        and selectable_single_line(alternative)
-    ):
-        result.alternative_number_choice = alternative
     result.imprint = _imprint(row)
     return result
 

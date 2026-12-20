@@ -121,6 +121,7 @@ def _context_from_state(state: SeriesRefreshState, source: MetadataSource) -> Is
             series_id=state.series.local_id,
             series_title=state.series.values.title or "Untitled series",
             issue_number_text=issue.values.issue_number_text or "",
+            alternative_number=issue.values.alternative_number,
             title=issue.values.title,
             cover_date=issue.values.cover_date,
             page_count=issue.values.page_count
@@ -328,16 +329,19 @@ async def preview_issue_link(
         raise ValueError(link_review_failure(query, result))
     candidate = result.data
     unnumbered = is_gcd_unnumbered(candidate)
+    try:
+        number = None if unnumbered else normalize_issue_number_text(candidate.issue_number_text)
+    except ValueError:
+        raise ValueError(
+            "This provider designation cannot be verified as an exact issue number. "
+            "Check the printing and choose the base issue. No links were changed."
+        ) from None
     if (
         candidate.source is not query.source
         or candidate.identity_namespace is not query.source.identity_namespace
         or candidate.external_id != query.external_id
         or candidate.series_external_id != parent.external_id
-        or (
-            not unnumbered
-            and normalize_issue_number_text(candidate.issue_number_text)
-            != context.current.issue_number_text
-        )
+        or (not unnumbered and number != context.current.issue_number_text)
     ):
         raise ValueError(
             "This provider issue disagrees with the series or exact issue number. "

@@ -153,6 +153,12 @@ async def refresh_issue_from_sources(
         raise ValueError(
             "Metadata refresh timed out. No issue metadata was changed; retry later."
         ) from exc
+    # The snapshot assembler has already checked the linked issue and parent IDs.
+    # A newer API record can legitimately be absent from the installed dump.
+    api_found = any(
+        isinstance(item, ProviderIssueRead) and item.source is MetadataSource.GCD_API_V2
+        for item in fetched.candidates
+    )
     failures = [
         item
         for item in fetched.outcomes
@@ -161,6 +167,11 @@ async def refresh_issue_from_sources(
             SourceStatus.OK,
             SourceStatus.NOT_QUERIED,
         }
+        and not (
+            api_found
+            and item.source is MetadataSource.GCD_LOCAL
+            and item.status is SourceStatus.NOT_FOUND
+        )
         and (
             only_sources is not None
             or item.status not in {SourceStatus.DISABLED, SourceStatus.FEATURE_DISABLED}
@@ -174,6 +185,12 @@ async def refresh_issue_from_sources(
                 )
     notices = []
     for outcome in failures:
+        if outcome.source is MetadataSource.GCD_LOCAL and outcome.status is SourceStatus.NOT_FOUND:
+            notices.append(
+                "GCD Local: linked issue not found in this dump. "
+                "Update the local catalog or check the GCD link."
+            )
+            continue
         action = source_access_detail(outcome) or (
             "linked issue not found; review the provider match"
             if outcome.status in {SourceStatus.EMPTY, SourceStatus.NOT_FOUND}

@@ -116,6 +116,10 @@ def _proof(
     release = None
     if member.number in releases.by_number or str(row.id) in releases.by_id:
         base = releases.base(member.number)
+        # A parentless weekly record cannot prove a match. Only tolerate it
+        # when the verified catalog and library independently agree on the day.
+        if not base and day and member.sale == day:
+            base = releases.unparented(member.number, row)
         if not base:
             return None
         release, slug = base

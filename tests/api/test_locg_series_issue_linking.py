@@ -24,6 +24,43 @@ pytest_plugins = ["conftest_security"]
 DAY = date(2011, 2, 9)
 
 
+@pytest.mark.parametrize(
+    "problem",
+    [None, "date", "parent", "slug", "variant", "number", "no_catalog_date", "other_id", "title"],
+)
+def test_incomplete_weekly_release_is_not_an_identity_veto_or_proof(problem):
+    from pullbox.providers.metadata.locg import SeriesHit
+    from pullbox.services.locg_issue_linking import _Library, _proof
+    from pullbox.services.locg_releases import ReleaseIndex
+    from pullbox.services.series_issue_linking import LibraryMember
+
+    parent = SeriesHit(id=42, title="Book", year=2011)
+    row = Publication(
+        id=74,
+        title="Book #1A",
+        store_date=None if problem == "no_catalog_date" else DAY,
+        slug="book-1a",
+    )
+    saved = LibraryMember(1, "1A", None, None, None, DAY, IssueType.ISSUE)
+    library = _Library((1, 1), {"locg": "42"}, [saved], {1: {"metron": "78"}})
+    overrides = {
+        "date": {"store_date": "2011-02-10"},
+        "slug": {"locg_url": "https://leagueofcomicgeeks.com/comic/74/other-1a"},
+        "variant": {"is_variant": True},
+        "number": {"issue_number": "2"},
+        "other_id": {"metron_issue_id": 79},
+        "title": {"title": "Another Book #1A"},
+    }
+    partial = release(
+        locg_series_id=None,
+        series={"title": "Book", "locg_series_id": 43 if problem == "parent" else None},
+        **overrides.get(problem, {}),
+    )
+    index = ReleaseIndex(parent, [partial])
+    assert index.base("1A") is None
+    assert bool(_proof(library, saved, row, index)) is (problem is None)
+
+
 async def prepare(db):
     async with db.begin() as session:
         series = await session.scalar(select(Series).where(Series.title == "Existing"))

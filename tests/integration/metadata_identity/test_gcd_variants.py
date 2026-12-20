@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 
 import httpx
+import pytest
 from pydantic import SecretStr
 from sqlalchemy import select
 
@@ -99,7 +100,10 @@ async def test_upc_proof_requires_complete_cached_gcd_variants_and_never_fetches
     assert len(calls) == 2
 
 
-async def test_issue_refresh_caches_only_safe_variant_metadata_for_one_day(identity_probe_db):
+@pytest.mark.parametrize("number", ["1", "1 (688)"])
+async def test_issue_refresh_caches_only_safe_variant_metadata_for_one_day(
+    identity_probe_db, number
+):
     _, factory, _ = identity_probe_db
     issue_id, _ = await seed_gcd_link(factory)
     requests = []
@@ -107,7 +111,7 @@ async def test_issue_refresh_caches_only_safe_variant_metadata_for_one_day(ident
 
     def handle(request):
         if request.url.path.endswith("/9000/"):
-            return httpx.Response(200, json=variant(9000, None))
+            return httpx.Response(200, json={**variant(9000, None), "number": number})
         assert request.url.path.endswith("/issues/")
         requests.append(dict(request.url.params))
         return httpx.Response(
@@ -126,7 +130,7 @@ async def test_issue_refresh_caches_only_safe_variant_metadata_for_one_day(ident
 
     await refresh()
     assert len(requests) == 1
-    assert requests[0]["series"] == "2999" and requests[0]["number"] == "1"
+    assert requests[0]["series"] == "2999" and requests[0]["number"] == number
     assert requests[0]["variant_of"] == "true"
     async with factory() as session:
         row = (await session.scalars(select(IssueCoverListing))).one()

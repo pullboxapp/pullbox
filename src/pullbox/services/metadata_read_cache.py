@@ -21,8 +21,10 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from pullbox.core import metadata_cache_metrics as metrics
 from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
+from pullbox.providers.metadata.gcd_numbers import normalize_gcd_issue
 from pullbox.schemas.metadata_sources import (
     MetadataFetch,
+    MetadataPage,
     ProviderIssueRead,
     ProviderSeriesRead,
     ProviderStoryArcRead,
@@ -83,8 +85,27 @@ def _from_cache[T](model: type[MetadataFetch[T]], payload: object) -> MetadataFe
         and isinstance(payload.get("data"), dict)
         and "indexed_contents" in payload["data"]
     ):
-        return model.model_validate_json(json.dumps(payload))
-    return model.model_validate(payload)
+        result = model.model_validate_json(json.dumps(payload))
+    else:
+        result = model.model_validate(payload)
+    # Older GCD cache entries retain the complete designation but lack a match key.
+    data = result.data
+    for row in data.results if isinstance(data, MetadataPage) else [data]:
+        if (
+            isinstance(row, ProviderIssueRead)
+            and row.source in {MetadataSource.GCD_LOCAL, MetadataSource.GCD_API_V2}
+            and row.issue_number_key is None
+            and row.gcd_number is None
+        ):
+            # Local reads and API catalogs filter variants. Old API details did not
+            # cache that distinction, so recheck those annotated records upstream.
+            detail = isinstance(data, ProviderIssueRead)
+            normalize_gcd_issue(
+                row,
+                detail=detail,
+                variant=None if detail and row.source is MetadataSource.GCD_API_V2 else False,
+            )
+    return result
 
 
 def search_key(query: str, *filters: object) -> str:

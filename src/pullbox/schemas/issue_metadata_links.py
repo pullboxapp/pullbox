@@ -29,6 +29,7 @@ class IssueLinkCurrent(BaseModel):
     series_id: int
     series_title: str
     issue_number_text: str
+    alternative_number: str | None = Field(default=None, exclude_if=lambda v: v is None)
     title: str | None
     cover_date: date | None
     page_count: int | None

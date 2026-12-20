@@ -131,6 +131,7 @@ class SeriesCatalogRefresh:
     outcomes: tuple[SourceOutcome, ...] = ()
     notices: tuple[str, ...] = ()
     locg_linked_count: int = 0
+    locg_reviews: tuple[locg_catalog_refresh.PendingMatch, ...] = ()
 
 
 def _series_refresh_notices(
@@ -1039,12 +1040,15 @@ async def _apply(
             release_facts=release_facts,
         )
     notices: tuple[str, ...] = ()
+    reviews: tuple[locg_catalog_refresh.PendingMatch, ...] = ()
     if supplemental:
         if bundles:
             current = await read_series_refresh_state(session, series.id)
-        additional, notices = await locg_catalog_refresh.apply_catalog(
+        additional, reviews = await locg_catalog_refresh.apply_catalog(
             session, series, current, supplemental, now, locg_excluded
         )
+        if reviews:
+            notices = (locg_catalog_refresh.review_notice([n for _, n, _ in reviews]),)
         created += additional
     series.issue_count = len(state.issues) + len(created)
     # Only a fresh catalog covering the entire library can establish missing
@@ -1086,4 +1090,4 @@ async def _apply(
     await save_metadata_baselines(
         session, [MetadataBaselineWrite(series.id, snapshot, state.series.baseline_revision)]
     )
-    return SeriesCatalogRefresh(series, created, notices=notices)
+    return SeriesCatalogRefresh(series, created, notices=notices, locg_reviews=reviews)

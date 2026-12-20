@@ -31,6 +31,111 @@ pytest_plugins = ["conftest_security"]
 provider_target = _link_target
 
 
+async def test_daredevil_gcd_legacy_number_links_the_base_not_a_cover(
+    authenticated_client, sec_db, tmp_path
+):
+    import sqlite3
+    from contextlib import closing
+
+    from pullbox.providers.metadata.gcd_local import GcdLocalSource
+    from pullbox.providers.metadata.gcd_local_database import validate_candidate
+
+    path = gcd_dump(tmp_path / "legacy.db")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE gcd_issue SET number='1 (688)' WHERE id=10")
+        db.execute("UPDATE gcd_issue SET number='1 (688) [Rose Besch Cover]' WHERE id=13")
+        db.execute("UPDATE gcd_issue SET number='2 (688)' WHERE id=11")
+    assert (await activate(authenticated_client, path)).status_code == 200
+    async with sec_db.begin() as session:
+        series = Series(title="Daredevil", sort_title="daredevil")
+        session.add(series)
+        await session.flush()
+        session.add(
+            SeriesExternalIdentity(
+                series_id=series.id,
+                identity_namespace="gcd",
+                external_id="2999",
+                verification_state="verified",
+                evidence_kind="user_selection",
+            )
+        )
+        issue = Issue(
+            series_id=series.id, issue_number=1, issue_number_text="1", alternative_number="688"
+        )
+        session.add(issue)
+        await session.flush()
+        endpoint = f"/api/v1/issues/{issue.id}/metadata-links"
+
+    async def post(action, data):
+        return await authenticated_client.post(
+            f"{endpoint}/{action}", json=data, headers=csrf(authenticated_client)
+        )
+
+    listing = await post("candidates", {"source": "gcd_local", "page": 1})
+    assert listing.status_code == 200, listing.text
+    rows = listing.json()["data"]["results"]
+    base = next(item for item in rows if item["external_id"] == "10")
+    assert base["issue_number_key"] == "1"
+    assert base["alternative_number_choice"] == "688"
+    assert base["gcd_number"] == "1 (688)"
+    assert not any(item["external_id"] == "13" for item in rows)
+    for wrong in ("11", "13"):
+        result = await post("preview", {"source": "gcd_local", "external_id": wrong})
+        assert result.status_code == 409, result.text
+    result = await post("preview", {"source": "gcd_local", "external_id": "10"})
+    assert result.status_code == 200, result.text
+    assert result.json()["candidate"]["issue_number_text"] == "1"
+    assert result.json()["current"]["alternative_number"] == "688"
+    confirmed = await post("confirm", confirmation(result.json()))
+    assert confirmed.status_code == 200, confirmed.text
+    async with sec_db() as session:
+        assert list(await session.scalars(select(IssueExternalIdentity.external_id))) == ["10"]
+    adapter = GcdLocalSource(await validate_candidate(str(path)))
+    detail = (await adapter.issue("10")).data
+    assert detail.alternate_covers[0].name == "Rose Besch Cover"
+
+
+def test_alternative_number_supports_but_never_replaces_an_exact_number_and_month():
+    from dataclasses import replace
+
+    from pullbox.models.issue import IssueType
+    from pullbox.providers.metadata.gcd_api_normalization import issue, series
+    from pullbox.providers.metadata.metron_normalization import issue as metron
+    from pullbox.services.metadata_series_adoption import SourceSeriesBundle
+    from pullbox.services.series_issue_linking import LibraryMember, corroborated_ids
+    from tests.unit.test_gcd_api_v2 import issue_row as gcd_row
+
+    parent = series({"id": 50494, "name": "Example"})
+    item = issue({**gcd_row(number="1 (688)"), "key_date": "1995-03-01"})
+    stored = metron({"id": 12, "series": {"id": 21}, "number": "1", "alt_number": "688"})
+    assert stored.alternative_number_choice == "688"
+    member = LibraryMember(
+        1,
+        "1",
+        None,
+        None,
+        date(1995, 3, 1),
+        None,
+        IssueType.ISSUE,
+        alternative_number=stored.alternative_number_choice,
+    )
+
+    def match(target, *issues):
+        return corroborated_ids([target], SourceSeriesBundle(parent, issues, 1, len(issues)))
+
+    assert match(member, item) == {"765609"}
+    assert not match(replace(member, cover=None), item)
+    assert not match(replace(member, cover=date(1995, 4, 1)), item)
+    assert not match(replace(member, number="2"), item)
+    assert not match(member, item, issue(gcd_row(765610, "1 (688)")))
+    assert not match(member, issue(gcd_row(number="1 (688) [Rose Besch]")))
+    sale = date(1995, 1, 1)
+    assert not match(
+        replace(member, sale=sale, alternative_number="689"),
+        item.model_copy(update={"store_date": sale}),
+    )
+
+
 async def test_only_unique_full_upcs_corroborate_a_verified_series_and_number(
     authenticated_client, provider_target, sec_db, monkeypatch
 ):

@@ -9,6 +9,68 @@ from tests.e2e.pages.provider_link import assert_metadata_card_layout
 pytestmark = pytest.mark.e2e
 
 
+def test_gcd_link_shows_the_complete_designation_beside_the_library_number(
+    authed_page, seeded_server
+):
+    page = authed_page
+    base = "**/api/v1/issues/1/metadata-links"
+    current = {
+        "series_title": "Daredevil",
+        "series_id": 1,
+        "issue_number_text": "1",
+        "alternative_number": "688",
+    }
+    provider = {"source": "gcd_local", "label": "GCD Local", "series_external_id": "234245"}
+    row = {
+        "source": "gcd_local",
+        "identity_namespace": "gcd",
+        "external_id": "2825108",
+        "issue_number_text": "1",
+        "issue_number_key": "1",
+        "gcd_number": "1 (688)",
+        "alternative_number_choice": "688",
+    }
+    cover = {**row, "external_id": "2825110", "gcd_number": "1 (688) [Rose Besch]"}
+    page.route(
+        base,
+        lambda route: route.fulfill(
+            json={
+                "current": current,
+                "identities": [],
+                "sources": [provider],
+            }
+        ),
+    )
+    page.route(
+        base + "/candidates",
+        lambda route: route.fulfill(
+            json={
+                "status": "ok",
+                "data": {"results": [row, cover]},
+            }
+        ),
+    )
+    page.route(
+        base + "/preview",
+        lambda route: route.fulfill(
+            json={
+                "current": current,
+                "candidate": row,
+                "source_revision": 1,
+                "review": {"event_id": 42, "review_revision": 1, "fingerprint": "a" * 64},
+            }
+        ),
+    )
+    page.goto(f"{seeded_server}/issues/1")
+    page.get_by_test_id("issue-metadata-links").get_by_role("button", name="Link provider").click()
+    dialog = page.get_by_role("dialog", name="Link issue metadata provider")
+    dialog.get_by_role("button", name="Browse provider issues").click()
+    expect(dialog.get_by_test_id("issue-link-results")).to_contain_text("#1 (688) [Rose Besch]")
+    dialog.get_by_role("button", name="Review issue 1 (688)", exact=True).click()
+    review = dialog.get_by_test_id("issue-link-review")
+    expect(review.get_by_text("#1 (688) · Daredevil", exact=True)).to_have_count(2)
+
+
 @pytest.mark.parametrize("supported", [False, True])
 def test_gcd_edition_evidence_before_issue_review(authed_page, seeded_server, supported):
     page = authed_page

@@ -303,7 +303,7 @@ function issueMetadataLinks(issueId) {
       this.comparing = detail;
       await this.browseIssues(0);
       if (this.comparing !== null && this.open && this.searched && !this.nextProviderPage) {
-        const exact = this.providerRows.filter(row => row.issue_number_text === this.current.issue_number_text);
+        const exact = this.providerRows.filter(row => this.matchesNumber(row));
         if (exact.length && exact.length <= this.pageSize) this.setMatches(exact);
       }
     },
@@ -337,6 +337,10 @@ function metadataMatches(issueMode) {
     resultYear: "", resultYears: [], matchCount: 0, resultNotice: "",
     matchesNumber(row) {
       return issueMode && number(row) === this.current.issue_number_text;
+    },
+    displayIssueNumber(row) {
+      const alternate = row.alternative_number_choice || row.alternative_number;
+      return row.gcd_number || row.issue_number_text + (alternate ? " (" + alternate + ")" : "");
     },
     setMatches(rows, next = null, append = false, notice = "") {
       const known = new Set(append ? this.providerRows.map(identity) : []);

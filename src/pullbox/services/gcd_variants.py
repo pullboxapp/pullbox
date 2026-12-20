@@ -204,7 +204,7 @@ async def cached_cover_family(
         return None
     rows = await _catalog(reader, series, cached_only=True)
     if rows is None:
-        rows = await _catalog(reader, series, number, cached_only=True)
+        rows = await _catalog(reader, series, hit[1].gcd_number or number, cached_only=True)
     if rows is None:
         return None
     return hit[1].model_copy(
@@ -231,7 +231,7 @@ async def issue_variants(
     if rows is None:
         number = next(
             (
-                p.issue_number_text
+                p.gcd_number or p.issue_number_text
                 for p in profiles
                 if p.identity_namespace == IdentityNamespace.GCD
                 and p.external_id == base

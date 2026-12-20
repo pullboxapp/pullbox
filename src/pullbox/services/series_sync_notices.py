@@ -1,0 +1,121 @@
+"""Recheck actionable warnings against saved identities, without any provider requests."""
+
+import re
+from datetime import UTC, datetime
+
+from sqlalchemy import Select, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from pullbox.core.issue_numbers import normalize_issue_number_text
+from pullbox.core.metadata_identity import MetadataSource
+from pullbox.core.metadata_identity_state import IdentityVerificationState
+from pullbox.models import Issue
+from pullbox.models.metadata_identity import IssueExternalIdentity as Link
+from pullbox.models.metadata_identity import SeriesExternalIdentity as Parent
+from pullbox.models.metadata_source import MetadataSourceConfig
+from pullbox.schemas.series_metadata_links import SeriesSyncStatus
+from pullbox.services.locg_cache import peek_dates
+from pullbox.services.locg_catalog_refresh import PendingMatch, review_notice
+from pullbox.services.metadata_read_cache import cached_issue_details
+
+_VERIFIED = IdentityVerificationState.VERIFIED
+_API = MetadataSource.GCD_API_V2
+
+
+def _links(sid: int, namespace: str, parent: str) -> Select[int, str | None, str]:
+    return (
+        select(Issue.id, Issue.issue_number_text, Link.external_id)
+        .join(Link, Link.issue_id == Issue.id)
+        .join(Parent, Parent.series_id == Issue.series_id)
+        .where(
+            Issue.series_id == sid,
+            Parent.identity_namespace == namespace,
+            Parent.external_id == parent,
+            Parent.verification_state == _VERIFIED,
+            Link.identity_namespace == namespace,
+            Link.verification_state == _VERIFIED,
+        )
+    )
+
+
+async def _locg(
+    db: AsyncSession, sid: int, parent: str, state: SeriesSyncStatus, reviews: list[PendingMatch]
+) -> None:
+    if not parent.isdecimal():
+        return
+    notice = next(
+        (n for n in state.notices if n.startswith("LOCG: ") and " unconfirmed (" in n), None
+    )
+    if not notice:
+        return
+    numbers = [n for _, n, _ in reviews]
+    if not reviews:
+        # Old runs saved up to five examples, without IDs. Never infer a match
+        # from a truncated notice, a missing catalog, or a number alone.
+        numbers = re.findall(r"#([^,() ]+)", notice)
+    if not numbers or notice != review_notice(numbers):
+        return
+    current = await db.execute(
+        _links(sid, "locg", parent).where(Issue.issue_number_text.in_(numbers))
+    )
+    linked = {(iid, number, eid) for iid, number, eid in current if number}
+    if reviews:
+        reviews[:] = [entry for entry in reviews if entry not in linked]
+        remaining = [n for _, n, _ in reviews]
+    else:
+        ids = {eid: n for _, n, eid in linked}
+        dates = await peek_dates(db, int(parent), ids, datetime.now(UTC))
+        confirmed = {ids[eid] for eid in dates}
+        remaining = [n for n in numbers if n not in confirmed]
+    if remaining:
+        state.notices[state.notices.index(notice)] = review_notice(remaining)
+    else:
+        state.notices.remove(notice)
+
+
+async def reconcile_notices(
+    db: AsyncSession,
+    sid: int,
+    parents: dict[str, str],
+    state: SeriesSyncStatus,
+    reviews: list[PendingMatch],
+) -> None:
+    if "locg" in parents:
+        await _locg(db, sid, parents["locg"], state, reviews)
+    # Older runs treated a missing local row as a bad link even after the API
+    # returned the verified issue. Require a current, exact cached response.
+    stale = {
+        f.issue_id: f.number
+        for f in state.failures
+        if f.provider == "GCD Local" and f.code == "not_found"
+    }
+    if not stale or "gcd" not in parents:
+        return
+    revision = await db.scalar(
+        select(MetadataSourceConfig.revision).where(
+            MetadataSourceConfig.source == _API, MetadataSourceConfig.enabled.is_(True)
+        )
+    )
+    if revision is None:
+        return
+    rows = await db.execute(_links(sid, "gcd", parents["gcd"]).where(Issue.id.in_(stale)))
+    ids = {eid: iid for iid, n, eid in rows if n == stale[iid]}
+    resolved = set()
+    async for item in cached_issue_details(db, _API, revision, set(ids)):
+        if item.series_external_id != parents["gcd"]:
+            continue
+        iid = ids[item.external_id]
+        try:
+            if normalize_issue_number_text(item.issue_number_text) == stale[iid]:
+                resolved.add(iid)
+        except ValueError:
+            continue
+    if resolved:
+        state.failures = [
+            f
+            for f in state.failures
+            if not (f.issue_id in resolved and f.provider == "GCD Local" and f.code == "not_found")
+        ]
+        remaining = {f.issue_id: f.number for f in state.failures}
+        state.review = len(remaining)
+        state.examples = list(remaining.values())[:5]

@@ -116,6 +116,91 @@ async def superman(factory, count=28, *, age=0):
     return sid, data
 
 
+@pytest.mark.parametrize(
+    "series,number,clears", [("2999", "1 (688)", True), ("22", "1", False), ("2999", "2", False)]
+)
+async def test_old_local_miss_requires_current_api_proof(identity_probe_db, series, number, clears):
+    import httpx
+
+    from pullbox.core.metadata_identity import MetadataSource
+    from pullbox.schemas.series_metadata_links import LookupFailure
+    from pullbox.services import series_provider_sync as sync
+    from tests.integration.metadata_identity.test_gcd_variants import reader as gcd_reader
+    from tests.integration.metadata_identity.test_issue_refresh import seed_gcd_link
+    from tests.unit.test_gcd_api_v2 import issue_row
+
+    _, factory, _ = identity_probe_db
+    iid, _ = await seed_gcd_link(factory)
+    payload = {**issue_row(9000, number), "series": {"id": int(series)}}
+    registry = gcd_reader(factory, lambda _: httpx.Response(200, json=payload))
+    await registry.issue(MetadataSource.GCD_API_V2, "9000")
+    async with factory.begin() as db:
+        sid = (await db.get(Issue, iid)).series_id
+        await sync.enqueue(db, sid, "test", linked=True, before=None)
+        await db.flush()
+        row = await sync._row(db, sid)
+        work = sync._Work.model_validate(row.payload)
+        work.progress.phase = "finished"
+        work.record(
+            iid,
+            [
+                LookupFailure(
+                    issue_id=iid,
+                    number="1",
+                    provider="GCD Local",
+                    code="not_found",
+                    message="Missing",
+                )
+            ],
+        )
+        sync._save(row, work)
+    async with factory() as db:
+        result = await sync.status(db, sid)
+        assert result.review == (0 if clears else 1)
+        assert result.examples == ([] if clears else ["1"])
+        assert bool(result.failures) is not clears
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_only_resolved_locg_reviews_disappear_from_completed_status(
+    identity_probe_db, legacy
+):
+    from pullbox.services import series_provider_sync as sync
+
+    _, factory, _ = identity_probe_db
+    sid, _ = await superman(factory, 2)
+    async with factory.begin() as db:
+        members = await library_members(db, sid)
+        await sync.enqueue(db, sid, "test", linked=True, before=None)
+        await db.flush()
+        row = await sync._row(db, sid)
+        work = sync._Work.model_validate(row.payload)
+        work.progress.phase = "finished"
+        work.notice("Unrelated provider warning.")
+        work.notice("LOCG: 2 unconfirmed (#1, #2). Use Link provider on each issue to review.")
+        if not legacy:
+            work.locg_reviews = [(m.id, m.number, str(5000 + i)) for i, m in enumerate(members, 1)]
+        second = await db.scalar(
+            select(IssueExternalIdentity).where(IssueExternalIdentity.issue_id == members[1].id)
+        )
+        second.external_id = "9999"
+        sync._save(row, work)
+    async with factory.begin() as db:
+        result = await sync.status(db, sid)
+        assert result.notices == [
+            "Unrelated provider warning.",
+            "LOCG: 1 unconfirmed (#2). Use Link provider on each issue to review.",
+        ]
+        second = await db.scalar(
+            select(IssueExternalIdentity).where(IssueExternalIdentity.issue_id == members[1].id)
+        )
+        second.external_id = "5002"
+    async with factory() as db:
+        result = await sync.status(db, sid)
+        assert result.notices == ["Unrelated provider warning."]
+        assert (await sync._row(db, sid)).payload["progress"]["notices"][1].startswith("LOCG: 2")
+
+
 @pytest.mark.parametrize("age,expected", [(0, 2), (25, 0)])
 async def test_link_uses_verified_fresh_locg_date_not_number(
     identity_probe_db, age, expected, monkeypatch

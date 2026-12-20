@@ -55,6 +55,7 @@ class LibraryMember:
     sale: date | None
     issue_type: IssueType
     codes: frozenset[str] = frozenset()
+    alternative_number: str | None = None
 
 
 async def library_members(
@@ -70,6 +71,7 @@ async def library_members(
             Issue.release_date,
             Issue.store_date,
             Issue.issue_type,
+            Issue.alternative_number,
         )
         .where(Issue.series_id == series_id)
         .order_by(Issue.id)
@@ -78,8 +80,19 @@ async def library_members(
     if lock:
         query = query.with_for_update()
     return [
-        LibraryMember(pk, normalize_issue_number_text(text or number), cv, title, cover, sale, kind)
-        for pk, text, number, cv, title, cover, sale, kind in await session.execute(query)
+        LibraryMember(
+            pk,
+            normalize_issue_number_text(text or number),
+            cv,
+            title,
+            cover,
+            sale,
+            kind,
+            alternative_number=alternative,
+        )
+        for pk, text, number, cv, title, cover, sale, kind, alternative in await session.execute(
+            query
+        )
     ]
 
 
@@ -242,6 +255,12 @@ def corroborated_ids(members: list[LibraryMember], bundle: SourceSeriesBundle) -
 
 
 def _corroborated(member: LibraryMember, row: ProviderIssueRead, upc_match: bool) -> bool:
+    # Only compare numeric legacy numbers, after the unique primary number and parent.
+    saved = (member.alternative_number or "").strip()
+    supplied = row.alternative_number_choice or ""
+    comparable = saved.isdecimal() and supplied.isdecimal()
+    if comparable and int(saved) != int(supplied):
+        return False
     if (
         member.cover
         and row.cover_date
@@ -253,12 +272,10 @@ def _corroborated(member: LibraryMember, row: ProviderIssueRead, upc_match: bool
     if upc_match:
         return True
     title = " ".join((member.title or "").casefold().split())
-    return bool(
-        member.cover
-        and row.cover_date
-        and title
-        and title == " ".join((row.title or "").casefold().split())
-    )
+    other_title = " ".join((row.title or "").casefold().split())
+    if not member.cover or not row.cover_date:
+        return False
+    return title == other_title if title and other_title else comparable
 
 
 def _matches(

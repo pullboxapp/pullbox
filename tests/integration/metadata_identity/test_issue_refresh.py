@@ -515,6 +515,49 @@ async def seed_gcd_link(factory):
 
 
 @pytest.mark.parametrize(
+    "local_status,api_status,expect_local",
+    [
+        (SourceStatus.NOT_FOUND, SourceStatus.OK, False),
+        (SourceStatus.TIMEOUT, SourceStatus.OK, True),
+        (SourceStatus.NOT_FOUND, SourceStatus.NOT_FOUND, True),
+    ],
+)
+async def test_gcd_local_miss_only_clears_for_verified_api_detail(
+    identity_probe_db, local_status, api_status, expect_local
+):
+    _, factory, _ = identity_probe_db
+    iid, profile = await seed_gcd_link(factory)
+
+    def adapter(source, status):
+        return IssueAdapter(
+            profile.model_copy(
+                update={
+                    "source": source,
+                    "identity_namespace": Namespace.GCD,
+                    "external_id": "9000",
+                    "series_external_id": "2999",
+                    "page_count": 64,
+                }
+            ),
+            status=status,
+        )
+
+    local = adapter(Source.GCD_LOCAL, local_status)
+    api = adapter(Source.GCD_API_V2, api_status)
+    async with factory() as db:
+        result = await refresh_issue_from_sources(
+            db,
+            iid,
+            gcd_api_enabled=True,
+            series_sync=True,
+            registry=reader(IssueAdapter(profile), local, api, gcd_api_enabled=True),
+        )
+        assert local.calls == api.calls == [("issue", "9000")]
+        assert (Source.GCD_LOCAL in [o.source for o in result.outcomes]) == expect_local
+        assert any("GCD Local:" in msg for msg in result.notices) == expect_local
+
+
+@pytest.mark.parametrize(
     "source,source_label", [(Source.GCD_LOCAL, "GCD Local"), (Source.GCD_API_V2, "GCD API")]
 )
 async def test_gcd_rating_decisions_follow_exact_label_and_lock(

@@ -39,6 +39,15 @@ _LOCG = IdentityNamespace.LOCG
 _ISSUE = MetadataEntityKind.ISSUE
 NEEDS_MATCH = "LOCG: confirm a matching issue with Link provider before refreshing this series."
 
+type PendingMatch = tuple[int, str, str]  # Library ID, designation, expected LOCG issue ID.
+
+
+def review_notice(numbers: Sequence[str]) -> str:
+    sample = ", ".join(f"#{n}" for n in numbers[:5])
+    return (
+        f"LOCG: {len(numbers)} unconfirmed ({sample}). Use Link provider on each issue to review."
+    )
+
 
 def _linked(entity: RefreshEntityState) -> str | None:
     return next((ref.external_id for ref in entity.identities if ref.namespace is _LOCG), None)
@@ -183,7 +192,7 @@ async def apply_catalog(
     catalog: Catalog,
     now: datetime,
     excluded: frozenset[int] = frozenset(),
-) -> tuple[tuple[int, ...], tuple[str, ...]]:
+) -> tuple[tuple[int, ...], tuple[PendingMatch, ...]]:
     selection = catalog.selection
     if _linked(state.series) != str(selection.series.id) or state.catalog_exclusions:
         raise ValueError("The linked LOCG series changed.")
@@ -203,7 +212,7 @@ async def apply_catalog(
         i.id: i for i in await session.scalars(select(Issue).where(Issue.series_id == series.id))
     }
     created: list[int] = []
-    review: list[str] = []
+    review: list[PendingMatch] = []
     for group in batched(selection.issues, 200):
         pending = []
         for item in group:
@@ -212,7 +221,7 @@ async def apply_catalog(
                 if existing.local_id in excluded:
                     continue
                 if _linked(existing) != str(item.id):
-                    review.append(item.text)
+                    review.append((existing.local_id, item.text, str(item.id)))
                     continue
                 issue = rows[existing.local_id]
                 identities = existing.identities
@@ -267,10 +276,4 @@ async def apply_catalog(
                 if baseline
             ],
         )
-    if review:
-        numbers = ", ".join(f"#{n}" for n in review[:5])
-        return tuple(created), (
-            f"LOCG: {len(review)} unconfirmed ({numbers}). "
-            "Use Link provider on each issue to review.",
-        )
-    return tuple(created), ()
+    return tuple(created), tuple(review)

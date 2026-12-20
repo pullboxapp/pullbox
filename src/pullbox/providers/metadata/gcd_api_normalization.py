@@ -11,13 +11,13 @@ from typing import cast
 from pullbox.core.catalog_page_count import gcd_catalog_pages
 from pullbox.core.edition_evidence import EditionPrinting, GcdEditionSeries, text_fact
 from pullbox.core.issue_barcodes import exact_cover_code
-from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.issue_publication_date import gcd_publication_date
 from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind, MetadataSource
 from pullbox.providers.metadata.edition_choices import gcd_choices
 from pullbox.providers.metadata.gcd_cast import api_cast
 from pullbox.providers.metadata.gcd_content_attribution import story_genres
 from pullbox.providers.metadata.gcd_local_credits import ROLE_WORDS
+from pullbox.providers.metadata.gcd_numbers import normalize_gcd_issue
 from pullbox.providers.metadata.gcd_publication_details import (
     api_keywords,
     api_publication_details,
@@ -128,15 +128,11 @@ def series(value: object, *, detail: bool = True) -> ProviderSeriesRead:
     )
 
 
-def issue(value: object) -> ProviderIssueRead:
+def issue(value: object, *, detail: bool = False) -> ProviderIssueRead:
     row = object_row(value)
     identifier = external_id(row.get("id"))
     parent = external_id(object_row(row.get("series")).get("id"))
     number = _text(row.get("number"), required=True, limit=320) or ""
-    try:
-        key = normalize_issue_number_text(number)
-    except ValueError:
-        key = None
     pages = _text(row.get("page_count"), limit=32)
     decimal_pages = Decimal(pages) if pages is not None else None
     if decimal_pages is not None and (
@@ -144,7 +140,7 @@ def issue(value: object) -> ProviderIssueRead:
     ):
         raise ValueError("Invalid GCD page count")
     page_count, choice = gcd_catalog_pages(pages, row.get("page_count_uncertain"))
-    return ProviderIssueRead(
+    result = ProviderIssueRead(
         catalog_upc=None
         if row.get("no_barcode") or row.get("variant_of") is not None
         else exact_cover_code(row.get("barcode")),
@@ -155,7 +151,6 @@ def issue(value: object) -> ProviderIssueRead:
         external_id=identifier,
         series_external_id=parent,
         issue_number_text=number,
-        issue_number_key=key,
         title=_text(row.get("title")),
         cover_date=_date(row.get("key_date")),
         store_date=_date(row.get("on_sale_date")),
@@ -164,6 +159,9 @@ def issue(value: object) -> ProviderIssueRead:
         resource_url=f"https://www.comics.org/issue/{identifier}/",
         source_updated_at=_updated(row.get("modified")),
     )
+    if detail:
+        result.edition_choices = gcd_choices(row)
+    return normalize_gcd_issue(result, detail=detail, variant=row.get("variant_of") is not None)
 
 
 def _story_text(value: object, limit: int = 255) -> str | None:
@@ -228,9 +226,8 @@ def _issue_contents(rows: object, parent: str) -> tuple[IndexedContent, ...] | N
 
 
 def issue_detail(value: object) -> ProviderIssueRead:
-    result = issue(value)
+    result = issue(value, detail=True)
     row = object_row(value)
-    result.edition_choices = gcd_choices(row)
     result.featured_names = api_cast(row.get("stories"))
     result.indexed_contents = _issue_contents(row.get("stories"), result.external_id)
     api_publication_details(result, row)

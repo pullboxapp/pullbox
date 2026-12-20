@@ -55,11 +55,11 @@
         <template x-for="result in results" :key="result.source + ':' + result.external_id">
           <article class="flex items-center justify-between gap-3 rounded-lg border border-pb-border p-3">
             <div class="min-w-0">
-              {{ picker_result_title("result.format_label ? result.title : (result.issue_number_text === '[nn]' ? 'Unnumbered [nn]' : '#' + result.issue_number_text) + ' · ' + (result.title || current.series_title)") }}
+              {{ picker_result_title("result.format_label ? result.title : (result.issue_number_text === '[nn]' ? 'Unnumbered [nn]' : '#' + displayIssueNumber(result)) + ' · ' + (result.title || current.series_title)") }}
               <span class="pill pill-info" x-show="matchesNumber(result)">Matching number</span>
               <p class="text-xs text-pb-text-sec" x-text="describe(result)"></p><p class="text-xs text-pb-text-sec" x-text="label(result.identity_namespace) + ' ' + result.external_id"></p>
             </div>
-            <button type="button" class="btn-ghost btn-sm shrink-0" @click="preview(result)" :disabled="busy" :aria-label="result.format_label ? 'Review ' + result.title : 'Review issue ' + result.issue_number_text">Review</button>
+            <button type="button" class="btn-ghost btn-sm shrink-0" @click="preview(result)" :disabled="busy" :aria-label="result.format_label ? 'Review ' + result.title : 'Review issue ' + displayIssueNumber(result)">Review</button>
           </article>
         </template>
         <p x-show="searched && !results.length && source === 'locg'" role="status" class="text-sm text-pb-text-sec" x-text="'No regular issue #' + current.issue_number_text + ' was found in the linked LOCG series. Check the series link or try another provider.'"></p>
@@ -77,8 +77,8 @@
         </div>
       </template>
       <div class="grid gap-3 sm:grid-cols-2" x-show="!candidate?.edition_support">
-        <div class="rounded-lg border border-pb-border p-3"><p class="text-xs text-pb-text-sec">Your library</p><p class="text-sm font-semibold text-pb-text" x-text="candidate && '#' + candidate.current.issue_number_text + ' · ' + (candidate.current.title || candidate.current.series_title)"></p><p class="text-sm text-pb-text-sec" x-text="candidate && describe(candidate.current)"></p></div>
-        <div class="rounded-lg border border-pb-border p-3"><p class="text-xs text-pb-text-sec" x-text="candidate && label(candidate.candidate.identity_namespace) + ' ' + candidate.candidate.external_id"></p><p class="text-sm font-semibold text-pb-text" x-text="candidate && (candidate.candidate.format_label ? candidate.candidate.title : '#' + candidate.candidate.issue_number_text + ' · ' + (candidate.candidate.title || candidate.current.series_title))"></p><p class="text-sm text-pb-text-sec" x-text="candidate && describe(candidate.candidate)"></p></div>
+        <div class="rounded-lg border border-pb-border p-3"><p class="text-xs text-pb-text-sec">Your library</p><p class="text-sm font-semibold text-pb-text" x-text="candidate && '#' + displayIssueNumber(candidate.current) + ' · ' + (candidate.current.title || candidate.current.series_title)"></p><p class="text-sm text-pb-text-sec" x-text="candidate && describe(candidate.current)"></p></div>
+        <div class="rounded-lg border border-pb-border p-3"><p class="text-xs text-pb-text-sec" x-text="candidate && label(candidate.candidate.identity_namespace) + ' ' + candidate.candidate.external_id"></p><p class="text-sm font-semibold text-pb-text" x-text="candidate && (candidate.candidate.format_label ? candidate.candidate.title : '#' + displayIssueNumber(candidate.candidate) + ' · ' + (candidate.candidate.title || candidate.current.series_title))"></p><p class="text-sm text-pb-text-sec" x-text="candidate && describe(candidate.candidate)"></p></div>
       </div>
       {% include "partials/metadata_edition_comparison.html" %}
       {% include "partials/metadata_additional_links.html" %}

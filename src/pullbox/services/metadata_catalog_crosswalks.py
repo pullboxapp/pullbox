@@ -102,6 +102,8 @@ async def hydrate_metron_catalog_crosswalks(
                     "cross_identities": detail.cross_identities,
                     "catalog_upc": detail.catalog_upc or row.catalog_upc,
                     "alternate_upcs": detail.alternate_upcs or row.alternate_upcs,
+                    "alternative_number_choice": detail.alternative_number_choice
+                    or row.alternative_number_choice,
                 }
             )
         enriched = replace(

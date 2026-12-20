@@ -74,6 +74,102 @@ def issue_row(identifier=765609, number="1"):
     }
 
 
+@pytest.mark.parametrize("suffix", ["[Cover I - Invisible Variant]", "[Rose Besch]"])
+def test_gcd_named_cover_and_legacy_number_keep_distinct_evidence(suffix):
+    from pullbox.providers.metadata.gcd_api_normalization import issue_detail
+
+    number = f"1A (688) {suffix}"
+    detail = issue_detail(issue_row(number=number))
+    assert detail.issue_number_text == "1A"
+    assert detail.issue_number_key == "1A"
+    assert detail.alternative_number_choice == "688"
+    assert detail.gcd_number == number
+    assert detail.edition_choices.label == suffix[1:-1]
+    assert (
+        issue_detail({**issue_row(number=number), "variant_name": "Official"}).edition_choices.label
+        == "Official"
+    )
+
+
+@pytest.mark.parametrize(
+    "number",
+    [
+        "[nn]",
+        "1 [2nd Printing]",
+        "4 (cover numbered #3 in error)",
+        "1 (688) (689)",
+        "2 (1) [The Fury Ashcan]",
+        "1 [2022]",
+        "1 (688) extra",
+        "1 (Rose Besch Cover)",
+    ],
+)
+def test_gcd_does_not_guess_base_numbers_from_uncertain_designations(number):
+    from pullbox.providers.metadata.gcd_api_normalization import issue_detail
+
+    row = issue_detail(issue_row(number=number))
+    assert row.issue_number_text == number
+    assert row.issue_number_key is None
+    assert row.alternative_number_choice is None
+
+
+def test_gcd_bracketed_artist_needs_review_and_keeps_its_variant_identity():
+    from pullbox.providers.metadata.gcd_api_normalization import issue, issue_detail
+    from pullbox.providers.metadata.gcd_api_v2 import GcdVariant
+
+    row = issue_row(number="1 [Rose Besch]")
+    assert issue(row).issue_number_text == "1 [Rose Besch]"
+    assert issue(row).issue_number_key == "1"
+    assert issue_detail(row).issue_number_text == "1"
+    cover = GcdVariant.parse_row({**row, "variant_of": 700001})
+    assert (cover.name, cover.base_id) == ("Rose Besch", "700001")
+
+
+@pytest.mark.parametrize("number", ["1 (688)", "1 (688) [Rose Besch]"])
+def test_gcd_api_referenced_variant_cannot_become_the_base_via_number_or_cache(number):
+    from pullbox.providers.metadata.gcd_api_normalization import issue_detail
+    from pullbox.schemas.metadata_sources import MetadataFetch, ProviderIssueRead
+    from pullbox.services.metadata_read_cache import _from_cache
+
+    detail = issue_detail({**issue_row(number=number), "variant_of": 700001})
+    cached = _from_cache(
+        MetadataFetch[ProviderIssueRead],
+        {
+            "status": "ok",
+            "data": detail.model_dump(mode="json"),
+        },
+    ).data
+    for item in (detail, cached):
+        assert item.issue_number_text == number
+        assert item.issue_number_key is None
+        assert item.edition_choices is None
+
+
+def test_preexisting_gcd_cache_keeps_the_wire_number_without_refetching():
+    from pullbox.providers.metadata.gcd_api_normalization import issue
+    from pullbox.schemas.metadata_sources import MetadataFetch, MetadataPage, ProviderIssueRead
+    from pullbox.services.metadata_read_cache import _from_cache
+
+    old = issue(issue_row()).model_dump(mode="json")
+    old.update(issue_number_text="1 (688)", issue_number_key=None)
+    # Old API details did not persist whether GCD named another record as the base.
+    with pytest.raises(ValueError, match="variant"):
+        _from_cache(MetadataFetch[ProviderIssueRead], {"status": "ok", "data": old})
+    listing = _from_cache(
+        MetadataFetch[MetadataPage[ProviderIssueRead]],
+        {
+            "status": "ok",
+            "data": {"total": 1, "results": [old]},
+        },
+    ).data.results[0]
+    local = {**old, "source": "gcd_local"}
+    detail = _from_cache(MetadataFetch[ProviderIssueRead], {"status": "ok", "data": local}).data
+    for result in (detail, listing):
+        assert result.issue_number_text == "1"
+        assert result.gcd_number == "1 (688)"
+        assert result.alternative_number_choice == "688"
+
+
 def source(handler):
     return GcdApiV2Source(
         SecretStr(TOKEN), transport=httpx.MockTransport(handler), cooldown=ProviderCooldown()

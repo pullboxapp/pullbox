@@ -26,6 +26,7 @@ from pullbox.schemas.metadata_snapshot import MetadataValues  # noqa: TC001 - ru
 from pullbox.schemas.series_metadata_links import LookupFailure, SeriesSyncStatus
 from pullbox.services import gcd_variants, series_lookup
 from pullbox.services.locg_budget import DetailTiming
+from pullbox.services.locg_catalog_refresh import PendingMatch  # noqa: TC001 - Pydantic checkpoint
 from pullbox.services.metadata_issue_refresh import (
     IssueRefreshConflictError,
     ProviderWaitError,
@@ -37,6 +38,7 @@ from pullbox.services.metadata_series_refresh import (
 )
 from pullbox.services.metadata_sync import before_sync, queue_series_sync
 from pullbox.services.series_sidecar import sync_refreshed_series_sidecars
+from pullbox.services.series_sync_notices import reconcile_notices
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -72,6 +74,7 @@ class _Work(BaseModel):
     waiting_for_locg: bool = False
     targets: list[series_lookup.LookupTarget] = Field(default_factory=list)
     pending: list[series_lookup.LookupTarget] = Field(default_factory=list)
+    locg_reviews: list[PendingMatch] = Field(default_factory=list)
 
     def deadline(self, reader: LocgDiscovery | None) -> datetime | None:
         return None if self.waiting_for_locg and reader is None else self.due
@@ -250,6 +253,8 @@ async def status(
 async def _previous_run(db: AsyncSession, sid: int, row: Entry, work: _Work) -> None:
     # Project legacy results on read without modifying the saved checkpoint.
     state = work.progress
+    if state.phase == "finished":
+        await reconcile_notices(db, sid, work.parents, state, work.locg_reviews)
     if (
         state.phase != "finished"
         or "failures" in row.payload["progress"]
@@ -508,6 +513,7 @@ class SeriesSyncQueue:
         else:
             for message in result.notices:
                 work.notice(message)
+            work.locg_reviews = list(result.locg_reviews)
             work.parents = await _parents(db, sid)
         await _bounds(db, sid, work)
         work.progress.phase = "issues"
