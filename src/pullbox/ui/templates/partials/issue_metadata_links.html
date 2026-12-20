@@ -37,7 +37,6 @@
     <p class="text-sm text-pb-text-sec" x-show="source === 'locg' && !candidate">Choose the matching issue or edition from the linked LOCG series. Variants are excluded. Linking will not change metadata or files.</p>
     <p class="text-sm text-pb-warning" x-show="comparing" x-text="comparing ? 'Comic: ' + label(comparing.namespace) + ' ' + comparing.embedded + '. Confirm the correct issue for this series. You will return to the editor before changing the file.' : ''"></p>
     <p class="text-sm text-pb-error" role="alert" x-show="error" x-text="error"></p>
-    <p class="text-sm text-pb-text-sec" role="status" x-show="busy && !catalogStep" x-text="locgPage ? 'Checking LOCG catalog, page ' + locgPage + '...' : 'Loading provider metadata...'"></p>
     {% include "partials/locg_catalog_progress.html" %}
     <div x-show="!candidate" class="space-y-4">
       <p x-show="!sources.length && !canLinkLocgEdition" class="text-sm text-pb-text-sec">No additional linked series provider is available for this issue. <a class="text-pb-accent underline" href="/series/{{ issue.series_id }}">Link a provider on Series Details</a> first, or enable one in <a class="text-pb-accent underline" href="/settings?tab=metadata">Metadata settings</a>.</p>

@@ -17,6 +17,7 @@ from pullbox.providers.metadata.locg import (
     SeriesHit,
     SeriesPage,
 )
+from tests.e2e.pages.provider_link import click_with_spinner
 
 pytestmark = pytest.mark.e2e
 
@@ -182,8 +183,11 @@ def test_link_standalone_book_and_preview_publication_unlink(
         dialog = page.get_by_role("dialog", name="Link metadata provider", exact=True)
         expect(dialog.locator("#series-link-source-trigger")).to_contain_text("LOCG")
         dialog.get_by_role("button", name="Search provider").click()
-    dialog.get_by_role("button", name="Show editions for Marvel Weddings", exact=True).click(
-        timeout=5000
+    click_with_spinner(
+        dialog,
+        dialog.get_by_role("button", name="Show editions for Marvel Weddings", exact=True),
+        f"**/series/{sid}/metadata-links/locg/search",
+        "Loading editions",
     )
     link = dialog.get_by_role("link", name="Marvel Weddings TPB", exact=True)
     url = f"https://leagueofcomicgeeks.com/comic/{publication_id}/marvel-weddings-tpb"

@@ -1,9 +1,10 @@
-{% macro comicvine_search_loading(element_id, testid, local_catalog=false, label=none, detail="Large catalogs can take a moment.") -%}
+{% macro comicvine_search_loading(element_id, testid, local_catalog=false, label=none, detail="Large catalogs can take a moment.", active=none, label_expression=none) -%}
   <div
     id="{{ element_id }}"
     data-testid="{{ testid }}"
     data-comicvine-search-loading-contract="v1"
     class="add-series-results-loading htmx-indicator"
+    {% if active %}x-cloak :class="{ 'htmx-request': {{ active }} }"{% endif %}
     role="status"
     aria-live="polite"
   >
@@ -13,8 +14,8 @@
         <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
       </svg>
       <div>
-        <p class="add-series-results-loading-title">{{ label or ('Searching local catalog' if local_catalog else 'Searching ComicVine') }}</p>
-        <p class="add-series-results-loading-copy">{{ detail }}</p>
+        <p class="add-series-results-loading-title"{% if label_expression %} x-text="{{ label_expression }}"{% endif %}>{% if not label_expression %}{{ label or ('Searching local catalog' if local_catalog else 'Searching ComicVine') }}{% endif %}</p>
+        {% if detail %}<p class="add-series-results-loading-copy">{{ detail }}</p>{% endif %}
       </div>
     </div>
   </div>

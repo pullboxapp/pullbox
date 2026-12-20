@@ -447,7 +447,12 @@ function metadataEntityLinks(kind, localId) {
       }
     },
     open: false, loading: true, linksUnavailable: false, readGeneration: 0,
-    busy: false, error: "", feedback: detailNotice(), linkWarning: "", trigger: null, retryTarget: null,
+    busy: false, linkStatus: "", error: "", feedback: detailNotice(), linkWarning: "", trigger: null, retryTarget: null,
+    startLinkAction(message) {
+      this.linkStatus = message;
+      this.busy = true;
+      this.error = "";
+    },
     current: {}, identities: [], sources: [], source: "", query: "",
     locgHints: {}, locgPending: false, locgVersion: 0,
     editionParent: null, checkSingle: false, canLinkLocgEdition: false,
@@ -653,8 +658,8 @@ function metadataEntityLinks(kind, localId) {
       }
       var generation = ++this.generation;
       if (!this.results.length) this.searched = false;
-      this.busy = true;
-      this.error = "";
+      this.startLinkAction(this.checkSingle ? "Checking single issue" : this.editionParent
+        ? "Loading editions" : offset ? "Loading more results" : "Searching for series");
       try {
         var page = await this.findSeriesPage(offset, generation);
         if (this.disposed || generation !== this.generation) return;
@@ -701,8 +706,7 @@ function metadataEntityLinks(kind, localId) {
     browseIssues: async function (page) {
       if (this.busy || !this.source) return;
       var generation = ++this.generation;
-      this.busy = true;
-      this.error = "";
+      this.startLinkAction(page ? "Loading more issues" : "Loading provider issues");
       try {
         if (this.source === "locg") return await this.browseLocg(generation);
         var data = await this.request(endpoint + "/candidates", { source: this.source, page: page || 1 });
@@ -732,8 +736,8 @@ function metadataEntityLinks(kind, localId) {
         return this.search(0);
       }
       var generation = ++this.generation;
-      this.busy = true;
-      this.error = "";
+      this.startLinkAction(result.edition_parent_id || result.format_label
+        ? "Checking edition match" : issueMode ? "Checking issue match" : "Checking series match");
       try {
         const choice = result.source === "locg" ? {
           external_id: result.external_id,
@@ -805,9 +809,9 @@ function metadataEntityLinks(kind, localId) {
     },
     confirm: async function () {
       if (this.busy || !this.candidate || this.conflict()) return;
-      this.busy = true;
-      this.error = "";
       var candidate = this.candidate;
+      this.startLinkAction(candidate.candidate.edition_parent_id || candidate.candidate.format_label
+        ? "Linking edition" : issueMode ? "Linking issue" : "Linking series and checking existing issues");
       this.linking = true;
       try {
         const result = candidate.locgSelection

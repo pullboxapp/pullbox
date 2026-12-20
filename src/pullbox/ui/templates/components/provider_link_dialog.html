@@ -1,5 +1,6 @@
 {% from "components/dropdown_select.html" import dropdown_select %}
 {% from "components/search_field.html" import search_field %}
+{% from "components/comicvine_search_loading.html" import comicvine_search_loading %}
 
 {# The owning controller handles showing, closing and confirming the dialog. #}
 {% macro dialog_panel(title_id, title, close, close_disabled, panel_attrs={}, title_attrs={}, close_label="Close review") %}
@@ -15,6 +16,16 @@
   </section>
 {% endmacro %}
 
+{# Anchor feedback outside the scrolling content and leave the footer accessible. #}
+{% macro provider_body(identifier, active, label_expression, extra_class="", show=none) %}
+  <div class="relative flex min-h-0 flex-1 flex-col"{% if show %} x-show="{{ show }}"{% endif %}>
+    <div class="modal-body min-h-0 space-y-4 p-5 {{ extra_class }}" :aria-busy="{{ active }}" :inert="{{ active }}">
+      {{ caller() }}
+    </div>
+    {{ comicvine_search_loading(identifier, identifier, active=active, label_expression=label_expression, detail=none) }}
+  </div>
+{% endmacro %}
+
 {# Series and Issue share a controller contract, but browse and review different records. #}
 {% macro entity_link_dialog(title_id, title, confirm_label, edition_picker=false) %}
   {% set render_body = caller %}
@@ -26,10 +37,10 @@
         {% if edition_picker %}
           <template x-if="choosingEdition">
             <div class="flex min-h-0 flex-1 flex-col" x-data="editionPicker()">
-              <div class="modal-body min-h-0 space-y-4 p-5" :aria-busy="busy">
+              {% call provider_body("issue-edition-loading", "busy", "linkStatus") %}
                 <p class="text-sm text-pb-text-sec" x-show="!candidate">Choose the exact LOCG edition for this book and its only issue. If needed, search by the parent series title.</p>
                 {% with issue_edition_picker=true %}{% include "partials/series_link_picker_fields.html" %}{% endwith %}
-              </div>
+              {% endcall %}
               <footer class="modal-footer">
                 <button type="button" class="btn-ghost btn-sm" x-ref="backToProviders" @click="backToProviders()" :disabled="linking">Back to providers</button>
                 <button type="button" class="btn-primary btn-sm" x-show="candidate" :disabled="busy || !candidate || !!conflict()" @click="confirm()">Link this edition</button>
@@ -37,7 +48,11 @@
             </div>
           </template>
         {% endif %}
-        <div class="modal-body min-h-0 space-y-4 p-5" :aria-busy="busy"{% if edition_picker %} x-show="!choosingEdition"{% endif %}>{{ render_body() }}</div>
+        {% call provider_body(title_id ~ "-loading", "busy && !catalogStep",
+                              "locgPage ? 'Checking LOCG catalog, page ' + locgPage : linkStatus",
+                              show="!choosingEdition" if edition_picker else none) %}
+          {{ render_body() }}
+        {% endcall %}
         <footer class="modal-footer"{% if edition_picker %} x-show="!choosingEdition"{% endif %}>
           <button type="button" class="btn-ghost btn-sm" @click="closeLink()">Cancel</button>
           <button type="button" class="btn-primary btn-sm" x-show="candidate" :disabled="busy || !candidate || !!conflict()" @click="confirm()"

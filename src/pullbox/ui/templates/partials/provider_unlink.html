@@ -1,4 +1,4 @@
-{% from "components/provider_link_dialog.html" import dialog_panel %}
+{% from "components/provider_link_dialog.html" import dialog_panel, provider_body %}
 <template x-teleport="body">
   <div class="modal-shell" style="align-items: center; padding: 1rem" x-cloak x-show="unlinkTarget"
        @keydown.escape.window="closeUnlink()" @keydown.tab.window="if (unlinkTarget) trapFocus($event, $refs.unlinkDialog)">
@@ -6,9 +6,10 @@
     {% set title_id = "unlink-" ~ entity ~ "-title" %}
     {% call dialog_panel(title_id, "Unlink " ~ entity ~ " provider", "closeUnlink()", "unlinkSaving",
                          {"role":"dialog", "aria-modal":"true", "aria-labelledby":title_id, "tabindex":"-1", "x-ref":"unlinkDialog"}) %}
-      <div class="modal-body min-h-0 space-y-4 p-5 text-sm text-pb-text-sec" :aria-busy="unlinkSaving || (!unlinkReview && !unlinkError)">
+      {% call provider_body(entity ~ "-unlink-loading", "unlinkTarget && (unlinkSaving || (!unlinkReview && !unlinkError))",
+                            "unlinkSaving ? 'Unlinking provider' : 'Checking linked metadata and files'",
+                            "text-sm text-pb-text-sec") %}
         <p class="font-semibold text-pb-text" x-text="unlinkTarget && label(unlinkTarget.namespace) + ' ' + unlinkTarget.external_id + ' · ' + (current.series_title ? current.series_title + ' #' + current.issue_number_text : current.title)"></p>
-        <p x-show="!unlinkReview && !unlinkError" role="status">Checking linked metadata and files...</p>
         <p x-show="unlinkError" x-text="unlinkError" class="text-pb-warning" role="alert"></p>
         <template x-if="unlinkReview">
           <div class="space-y-4">
@@ -80,7 +81,7 @@
             {% endif %}
           </div>
         </template>
-      </div>
+      {% endcall %}
       <footer class="modal-footer">
         <button type="button" class="btn-ghost btn-sm" @click="closeUnlink()" :disabled="unlinkSaving">Cancel</button>
         <button type="button" class="btn-danger btn-sm" @click="confirmUnlink()" :disabled="!unlinkReview || !!unlinkError || unlinkSaving"

@@ -36,7 +36,11 @@ from pullbox.schemas.metadata_sources import (
 from pullbox.services.metadata_arc_catalog import fetch_source_arc_catalog
 from pullbox.services.metadata_identity_review import record_identity_observation
 from pullbox.services.story_arc_catalog_types import catalog_snapshot
-from tests.e2e.pages.provider_link import assert_metadata_card_layout, check_provider_picker
+from tests.e2e.pages.provider_link import (
+    assert_metadata_card_layout,
+    check_provider_picker,
+    click_with_spinner,
+)
 from tests.unit.test_source_arc_catalog_fetch import CatalogAdapter, registry
 
 pytestmark = pytest.mark.e2e
@@ -147,7 +151,12 @@ def test_review_and_unlink_only_catalog_keeps_manual_link_picker(
     modal.get_by_role("button", name="Cancel").click()
     expect(unlink).to_be_focused()
     unlink.click()
-    modal.get_by_role("button", name="Unlink provider").click()
+    click_with_spinner(
+        modal,
+        modal.get_by_role("button", name="Unlink provider"),
+        f"**/story-arcs/{arc_id}/unlink-provider/**",
+        "Unlinking provider",
+    )
     expect(card.get_by_text("No provider links or suggestions.")).to_be_visible()
     expect(unlink).to_have_count(0)
     card.get_by_role("button", name="Link provider", exact=True).click()

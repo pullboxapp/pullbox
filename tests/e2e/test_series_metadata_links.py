@@ -5,7 +5,11 @@ from playwright.sync_api import expect
 
 from tests.e2e.accessibility import assert_no_axe_violations
 from tests.e2e.pages.issue_detail import IssueDetailPage
-from tests.e2e.pages.provider_link import assert_metadata_card_layout, check_provider_picker
+from tests.e2e.pages.provider_link import (
+    assert_metadata_card_layout,
+    check_provider_picker,
+    click_with_spinner,
+)
 from tests.e2e.pages.series_detail import SeriesDetailPage
 
 pytestmark = pytest.mark.e2e
@@ -54,8 +58,10 @@ def test_unlink_series_shows_scope_before_confirmation(authed_page, seeded_serve
     page.route(endpoint + "/unlink/confirm", confirm)
     SeriesDetailPage(page, seeded_server).goto(1)
     button = page.get_by_role("button", name="Unlink LOCG 42")
-    button.click(timeout=5000)
     dialog = page.get_by_role("dialog", name="Unlink series provider")
+    click_with_spinner(
+        dialog, button, endpoint + "/unlink/preview", "Checking linked metadata and files"
+    )
     for detail in (
         "Test series",
         "Link provider",
@@ -70,7 +76,12 @@ def test_unlink_series_shows_scope_before_confirmation(authed_page, seeded_serve
     expect(button).to_be_focused()
     assert sent == []
     button.click()
-    dialog.get_by_role("button", name="Unlink provider", exact=True).click()
+    click_with_spinner(
+        dialog,
+        dialog.get_by_role("button", name="Unlink provider", exact=True),
+        endpoint + "/unlink/confirm",
+        "Unlinking provider",
+    )
     expect(page.get_by_text("No verified provider links yet.", exact=True)).to_be_visible()
     assert sent == [{**identity, "review_key": review["review_key"]}]
 
@@ -310,7 +321,12 @@ def test_provider_review_search_pagination_and_confirmation(
     dialog = page.get_by_role("dialog", name="Link metadata provider", exact=True)
     expect(dialog.get_by_label("Series title", exact=True)).to_be_focused()
     expect(dialog.locator('[data-dropdown-select-contract="v1"]')).to_be_visible()
-    dialog.get_by_role("button", name="Search provider", exact=True).click()
+    click_with_spinner(
+        dialog,
+        dialog.get_by_role("button", name="Search provider", exact=True),
+        "**/api/v1/metadata/search",
+        "Searching for series",
+    )
     expect(
         dialog.get_by_role("button", name="Review Provider series 1", exact=True)
     ).to_be_visible()
@@ -345,7 +361,12 @@ def test_provider_review_search_pagination_and_confirmation(
         include=['[aria-labelledby="series-link-title"]'],
     )
     assert dialog.evaluate("node => node.scrollWidth <= node.clientWidth + 1")
-    dialog.get_by_role("button", name="Link this series", exact=True).click()
+    click_with_spinner(
+        dialog,
+        dialog.get_by_role("button", name="Link this series", exact=True),
+        "**/api/v1/series/1/metadata-links/confirm",
+        "Linking series",
+    )
     expect(dialog.get_by_role("alert")).to_contain_text("Source settings changed")
     expect(
         dialog.get_by_test_id("series-link-review").get_by_text("Provider series 11", exact=True)

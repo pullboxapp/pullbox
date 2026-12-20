@@ -4,7 +4,7 @@ import pytest
 from playwright.sync_api import expect
 
 from tests.e2e.accessibility import assert_no_axe_violations
-from tests.e2e.pages.provider_link import assert_metadata_card_layout
+from tests.e2e.pages.provider_link import assert_metadata_card_layout, click_with_spinner
 
 pytestmark = pytest.mark.e2e
 
@@ -64,9 +64,19 @@ def test_gcd_link_shows_the_complete_designation_beside_the_library_number(
     page.goto(f"{seeded_server}/issues/1")
     page.get_by_test_id("issue-metadata-links").get_by_role("button", name="Link provider").click()
     dialog = page.get_by_role("dialog", name="Link issue metadata provider")
-    dialog.get_by_role("button", name="Browse provider issues").click()
+    click_with_spinner(
+        dialog,
+        dialog.get_by_role("button", name="Browse provider issues"),
+        base + "/candidates",
+        "Loading provider issues",
+    )
     expect(dialog.get_by_test_id("issue-link-results")).to_contain_text("#1 (688) [Rose Besch]")
-    dialog.get_by_role("button", name="Review issue 1 (688)", exact=True).click()
+    click_with_spinner(
+        dialog,
+        dialog.get_by_role("button", name="Review issue 1 (688)", exact=True),
+        base + "/preview",
+        "Checking issue match",
+    )
     review = dialog.get_by_test_id("issue-link-review")
     expect(review.get_by_text("#1 (688) · Daredevil", exact=True)).to_have_count(2)
 
@@ -217,8 +227,10 @@ def test_issue_unlink_requires_a_current_preview(authed_page, seeded_server):
     page.route(base + "/unlink/confirm", confirm)
     page.goto(f"{seeded_server}/issues/1")
     button = page.get_by_role("button", name="Unlink Metron 123")
-    button.click(timeout=5000)
     dialog = page.get_by_role("dialog", name="Unlink issue provider")
+    click_with_spinner(
+        dialog, button, base + "/unlink/preview", "Checking linked metadata and files"
+    )
     expect(dialog).to_contain_text("GCD 500")
     expect(dialog).to_contain_text("Sample.cbz")
     expect(dialog).to_contain_text("Creator credits")
@@ -228,7 +240,12 @@ def test_issue_unlink_requires_a_current_preview(authed_page, seeded_server):
     expect(button).to_be_focused()
     assert not requests
     button.click()
-    dialog.get_by_role("button", name="Unlink provider", exact=True).click()
+    click_with_spinner(
+        dialog,
+        dialog.get_by_role("button", name="Unlink provider", exact=True),
+        base + "/unlink/confirm",
+        "Unlinking provider",
+    )
     expect(page.get_by_text("No verified provider links yet.", exact=True)).to_be_visible()
     assert requests == [{**ref, "review_key": preview["review_key"]}]
 

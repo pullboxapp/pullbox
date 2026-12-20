@@ -1,4 +1,5 @@
-<div class="modal-body space-y-4 p-5 text-sm text-pb-text">
+{% from "components/provider_link_dialog.html" import provider_body %}
+{% call provider_body("arc-unlink-saving", "phase === 'saving'", "'Unlinking provider'", "text-sm text-pb-text") %}
   {% if error %}
     <p role="alert" class="text-pb-warning">{{ error }}</p>
   {% else %}
@@ -23,7 +24,7 @@
     {% endif %}
     <p class="text-pb-text-sec">Pullbox will remember this choice. You can use Link provider to link the same ID again.</p>
   {% endif %}
-</div>
+{% endcall %}
 <footer class="modal-footer gap-2">
   <button type="button" class="btn-ghost btn-sm" :disabled="phase === 'saving'" @click="close()">{{ "Close" if error else "Cancel" }}</button>
   {% if not error %}

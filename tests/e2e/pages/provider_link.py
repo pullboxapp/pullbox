@@ -3,6 +3,28 @@
 from playwright.sync_api import Locator, expect
 
 
+def click_with_spinner(dialog: Locator, button: Locator, url: str, message: str) -> None:
+    """Hold just this request so even a fast response exercises the loading state."""
+    page = dialog.page
+    pending = []
+    page.route(url, lambda route: pending.append(route), times=1)
+    with page.expect_request(url):
+        button.click()
+    spinner = dialog.locator('[data-comicvine-search-loading-contract="v1"]:visible')
+    try:
+        expect(spinner).to_contain_text(message)
+        expect(spinner.locator("svg.animate-spin")).to_be_in_viewport()
+        expect(dialog.locator(".modal-footer:visible")).to_be_in_viewport()
+        assert (
+            spinner.bounding_box()["y"]
+            < dialog.locator(".modal-footer:visible").bounding_box()["y"]
+        )
+    finally:
+        if pending:
+            pending[0].fallback()
+    expect(spinner).to_have_count(0)
+
+
 def assert_metadata_card_layout(card: Locator, *, narrow: bool = False) -> None:
     row = card.locator("[data-provider-row]").last
     expect(row).to_be_visible()
