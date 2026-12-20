@@ -337,6 +337,40 @@ async def test_gcd_publication_date_choice_is_not_a_manufactured_day(label, key,
         await client.close()
 
 
+@pytest.mark.parametrize(
+    "sale,uncertain,prefix,unverified",
+    [
+        ("1995", False, "1995", False),
+        ("1995-02", False, "1995-02", False),
+        ("1995-02-00", False, "1995-02", False),
+        ("1995-00-00", False, "1995", False),
+        ("", False, None, False),
+        ("1995-02-15", True, None, True),
+        ("1995-00-15", False, None, True),
+    ],
+)
+def test_partial_store_date_survives_catalog_cache_without_inventing_a_day(
+    sale, uncertain, prefix, unverified
+):
+    import json
+
+    from pullbox.providers.metadata.gcd_api_normalization import issue
+    from pullbox.schemas.metadata_sources import MetadataFetch, MetadataPage, ProviderIssueRead
+    from pullbox.services.metadata_read_cache import _cache_payload, _from_cache
+
+    row = issue(
+        {**issue_row(number="[nn]"), "on_sale_date": sale, "on_sale_date_uncertain": uncertain}
+    )
+    model = MetadataFetch[MetadataPage[ProviderIssueRead]]
+    payload = _cache_payload(
+        model(status=SourceStatus.OK, data=MetadataPage(results=[row], total=1))
+    )
+    cached = _from_cache(model, json.loads(payload)).data.results[0]
+    assert cached.store_date is None
+    assert cached.gcd_store_date_partial == prefix
+    assert cached.gcd_store_date_unverified is unverified
+
+
 async def test_full_dates_are_distinct_and_fractional_page_counts_stay_unknown():
     row = {
         **issue_row(),

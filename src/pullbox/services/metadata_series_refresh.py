@@ -795,7 +795,13 @@ async def _standalone_catalog(
                 return projected
             reason = "The cover date, alternate number or barcode does not match."
         source = SOURCE_LABELS[row.source]
-        if not member.store_date and not row.store_date:
+        if row.gcd_store_date_unverified:
+            missing = ""
+        elif row.gcd_store_date_partial:
+            missing = (
+                f"{source} supplied only a partial Store date ({row.gcd_store_date_partial}). "
+            )
+        elif not member.store_date and not row.store_date:
             missing = f"Neither {source} nor your library has a Store date. "
         elif not row.store_date:
             missing = f"{source} supplied no Store date. "

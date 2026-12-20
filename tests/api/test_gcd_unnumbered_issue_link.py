@@ -243,7 +243,12 @@ def local_binding():
 
 
 @pytest.fixture
-async def sentient(authenticated_client, sec_db, tmp_path, request, local_binding):
+def local_sale():
+    return ""
+
+
+@pytest.fixture
+async def sentient(authenticated_client, sec_db, tmp_path, request, local_binding, local_sale):
     path = gcd_dump(tmp_path / "gcd.db")
     case = getattr(request, "param", None)
     with closing(sqlite3.connect(path)) as db, db:
@@ -260,6 +265,9 @@ async def sentient(authenticated_client, sec_db, tmp_path, request, local_bindin
             UPDATE gcd_issue SET isbn='978-1-7327485-4-5' WHERE id=2125699;
         """)
         db.execute("UPDATE gcd_series SET binding=? WHERE id=161786", (local_binding,))
+        db.execute("UPDATE gcd_issue SET on_sale_date=? WHERE id=2125699", (local_sale,))
+        if case == "uncertain_sale":
+            db.execute("UPDATE gcd_issue SET on_sale_date_uncertain=1 WHERE id=2125699")
         if case == "printing":
             db.execute("""INSERT INTO gcd_issue (id,series_id,number,deleted,variant_of_id)
                           VALUES (2125700,161786,'[nn]',0,2125699)""")
@@ -356,6 +364,104 @@ async def test_undated_edition_refresh_uses_verified_binding(
             36 if api else 180,
         )
         assert (await session.scalar(select(IssueExternalIdentity))).external_id == "2125699"
+
+
+@pytest.mark.parametrize(
+    "local_sale,api_sale",
+    [
+        ("2019", None),
+        ("2019-11", None),
+        ("2019", ""),
+        ("2019-11", "2019"),
+        ("2019-11-00", "2019-11"),
+        ("2019-00-00", "2019-11-00"),
+        ("2019-11", "2019-11-12"),
+        ("2019-11-12", "2019-11"),
+    ],
+)
+async def test_partial_store_date_preserves_exact_library_day(
+    authenticated_client, sec_app, sec_db, monkeypatch, sentient, api_sale
+):
+    series_id, issue_id = sentient
+    if api_sale is not None:
+        await _stub_api(
+            authenticated_client,
+            sec_app,
+            monkeypatch,
+            2125699,
+            161786,
+            api_sale,
+            catalog=True,
+            year=2019,
+            edition=True,
+        )
+    await _sentient_refresh(sec_db, series_id, api_sale is not None)
+    async with sec_db() as session:
+        link = (await session.scalars(select(IssueExternalIdentity))).one()
+        assert (link.issue_id, link.external_id, link.verification_state) == (
+            issue_id,
+            "2125699",
+            "verified",
+        )
+        issue = (await session.scalars(select(Issue))).one()
+        assert (issue.issue_number_text, issue.store_date) == ("1", date(2019, 11, 12))
+
+
+@pytest.mark.parametrize(
+    "sentient,local_sale,api_sale,api_uncertain",
+    [
+        (None, "2018", None, False),
+        (None, "2019-10", None, False),
+        (None, "2019-13", None, False),
+        (None, "2019-00-12", None, False),
+        (None, "2019-11-13", "2019", False),
+        (None, "2019-10", "2019-11-12", False),
+        (None, "", "2018", False),
+        (None, "2019", "2019-10", False),
+        (None, "", "2019-02-30", False),
+        (None, "2019-11-12", "2019-11-12", True),
+        (None, "", "2019-11", True),
+        ("uncertain_sale", "2019", "", False),
+        ("both_missing", "2019-11", "2019-10", False),
+    ],
+    indirect=["sentient"],
+)
+async def test_partial_store_date_requires_review_for_conflicting_or_unverified_dates(
+    authenticated_client, sec_app, sec_db, monkeypatch, sentient, api_sale, api_uncertain
+):
+    if api_sale is not None:
+        await _stub_api(
+            authenticated_client,
+            sec_app,
+            monkeypatch,
+            2125699,
+            161786,
+            api_sale,
+            catalog=True,
+            year=2019,
+            edition=True,
+            sale_uncertain=api_uncertain,
+        )
+    with pytest.raises(SeriesRefreshError, match="Store date"):
+        await _sentient_refresh(sec_db, sentient[0], api_sale is not None)
+    async with sec_db() as session:
+        assert await session.scalar(select(IssueExternalIdentity)) is None
+
+
+@pytest.mark.parametrize("local_sale", ["2019-11"])
+@pytest.mark.parametrize(
+    "sentient,linked",
+    [("both_missing", 1), ("binding", 0), ("printing", 0), ("title", 0)],
+    indirect=["sentient"],
+)
+async def test_partial_store_date_keeps_standalone_checks_on_confirmation(
+    authenticated_client, sec_db, sentient, linked
+):
+    result = await _link_series(authenticated_client, sentient[0], "161786")
+    assert result["linked"] == linked
+    if linked:
+        async with sec_db() as session:
+            assert (await session.get(Issue, sentient[1])).store_date is None
 
 
 @pytest.mark.parametrize("sentient", ["both_missing"], indirect=True)
@@ -1266,6 +1372,7 @@ async def _stub_api(
     edition=False,
     edition_pages="36.000",
     edition_binding="Trade Paperback",
+    sale_uncertain=False,
 ):
     import httpx
 
@@ -1306,6 +1413,8 @@ async def _stub_api(
             row["page_count"] = edition_pages
         row["series"] = {"id": parent}
         row["on_sale_date"] = sale
+        if sale_uncertain:
+            row["on_sale_date_uncertain"] = True
         if catalog and sale:
             row["key_date"] = sale
         if catalog and request.url.path == "/api/v2/issues/":

@@ -36,6 +36,7 @@ from pullbox.providers.metadata.gcd_local_database import (
     HAS_BARCODE,
     HAS_NO_BARCODE_FLAG,
     HAS_PAGE_CERTAINTY,
+    HAS_SALE_CERTAINTY,
     ISSUE,
     LANGUAGE,
     PUBLISHER,
@@ -53,6 +54,7 @@ from pullbox.providers.metadata.gcd_publication_details import (
     local_keywords,
     local_publication_details,
     local_series_choices,
+    set_store_date,
 )
 from pullbox.schemas.creator import CreatorDetails
 from pullbox.schemas.metadata_sources import (
@@ -248,12 +250,12 @@ def _issue(
         issue_number_text=row["number"],
         title=row["title"] or None,
         cover_date=_date(row["key_date"]),
-        store_date=_date(row["on_sale_date"]),
         page_count=pages,
         page_count_choice=choice,
         resource_url=f"https://www.comics.org/issue/{row['id']}/",
         source_updated_at=snapshot.validated_at,
     )
+    set_store_date(result, row["on_sale_date"], dict(row).get("on_sale_date_uncertain"))
     if detail:
         result.edition_choices = gcd_choices(dict(row))
     return normalize_gcd_issue(result, detail=detail)
@@ -355,9 +357,7 @@ class GcdLocalSource:
                 row = dict(members[0])
                 if row["variant_of_id"] is not None or row.get("variant_name"):
                     return None
-                if row["on_sale_date"] and (
-                    row.get("on_sale_date_uncertain") != 0 or not _date(row["on_sale_date"])
-                ):
+                if row["on_sale_date"] and row.get("on_sale_date_uncertain") is None:
                     return None
             profile = _series(found[0], self.snapshot)
             profile.publication_choices = local_series_choices(db, found[0])
@@ -614,6 +614,7 @@ class GcdLocalSource:
                 series_query()
                 .add_columns(
                     HAS_PAGE_CERTAINTY.label("has_certainty"),
+                    HAS_SALE_CERTAINTY.label("has_sale_certainty"),
                     HAS_BARCODE.label("has_barcode"),
                     HAS_NO_BARCODE_FLAG.label("has_no_barcode_flag"),
                 )
@@ -622,10 +623,12 @@ class GcdLocalSource:
             if not profile:
                 return MetadataFetch(status=SourceStatus.NOT_FOUND)
             total = profile[0]["issue_count"]
+            query = with_page_certainty(issue_query(), profile[0]["has_certainty"])
+            if profile[0]["has_sale_certainty"]:
+                query = query.add_columns(literal_column("gcd_issue.on_sale_date_uncertain"))
             found = rows(
                 db,
-                with_page_certainty(issue_query(), profile[0]["has_certainty"])
-                .where(ISSUE.c.series_id == identifier)
+                query.where(ISSUE.c.series_id == identifier)
                 .order_by(ISSUE.c.sort_code, ISSUE.c.id)
                 .limit(PAGE_SIZE)
                 .offset((page - 1) * PAGE_SIZE),
@@ -679,6 +682,7 @@ class GcdLocalSource:
                 "no_isbn",
                 "no_barcode",
                 "page_count_uncertain",
+                "on_sale_date_uncertain",
                 "indicia_pub_not_printed",
                 "no_indicia_frequency",
                 "no_brand",

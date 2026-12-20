@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import re
+from datetime import date
 from typing import TYPE_CHECKING, Literal
 
 from sqlalchemy import case, column, func, select, table, true
 
 from pullbox.core.issue_notes import safe_notes_prose
+from pullbox.core.issue_publication_date import parse_publication_date
 from pullbox.providers.metadata.gcd_local_database import (
     ISSUE,
     PUBLISHER,
@@ -36,6 +39,26 @@ _ASSIGNMENT = table(
 _TAG = table("taggit_tag", column("id"), column("name"))
 _COUNTRY = table("stddata_country", column("id"), column("code"))
 _PHYSICAL = ("color", "dimensions", "paper_stock", "binding")
+
+
+def set_store_date(issue: ProviderIssueRead, raw: str | None, uncertain: object) -> None:
+    """Keep partial GCD on-sale dates as evidence, not fabricated calendar days."""
+    if uncertain not in (None, 0):
+        issue.gcd_store_date_unverified = True
+        return
+    if not raw:
+        return
+    if not re.fullmatch(r"[0-9]{4}(?:-[0-9]{2}){0,2}", raw):
+        issue.gcd_store_date_unverified = True
+        return
+    try:
+        value = raw.removesuffix("-00").removesuffix("-00")
+        if len(value) == 10:
+            issue.store_date = date.fromisoformat(value)
+        else:
+            issue.gcd_store_date_partial = parse_publication_date(value).iso
+    except ValueError:
+        issue.gcd_store_date_unverified = True
 
 
 def verified_cover_brand(

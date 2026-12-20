@@ -22,6 +22,7 @@ from pullbox.providers.metadata.gcd_publication_details import (
     api_keywords,
     api_publication_details,
     series_choices,
+    set_store_date,
 )
 from pullbox.schemas.metadata_sources import (
     MAX_CONTENT_VALUES,
@@ -153,11 +154,13 @@ def issue(value: object, *, detail: bool = False) -> ProviderIssueRead:
         issue_number_text=number,
         title=_text(row.get("title")),
         cover_date=_date(row.get("key_date")),
-        store_date=_date(row.get("on_sale_date")),
         page_count=page_count,
         page_count_choice=choice,
         resource_url=f"https://www.comics.org/issue/{identifier}/",
         source_updated_at=_updated(row.get("modified")),
+    )
+    set_store_date(
+        result, _text(row.get("on_sale_date"), limit=10), row.get("on_sale_date_uncertain")
     )
     if detail:
         result.edition_choices = gcd_choices(row)

@@ -590,6 +590,11 @@ class ProviderIssueRead(BaseModel):
     )
     imprint: str | None = Field(default=None, max_length=255, exclude_if=lambda v: v is None)
     store_date: date | None = None
+    # GCD can identify a year or month without supplying a writable Store date.
+    gcd_store_date_partial: str | None = Field(
+        default=None, pattern=r"^[0-9]{4}(-(0[1-9]|1[0-2]))?$", exclude_if=lambda v: v is None
+    )
+    gcd_store_date_unverified: bool = Field(default=False, exclude_if=lambda v: not v)
     page_count: int | None = None
     page_count_choice: str | None = Field(
         default=None, max_length=12, exclude_if=lambda v: v is None

@@ -200,6 +200,8 @@ async def automatic_unnumbered_problem(
         return "An existing GCD issue link needs review."
     if any(w.gcd_id and w.gcd_id != candidate.external_id for w in member.witnesses):
         return "Another linked provider identifies a different GCD issue."
+    if candidate.gcd_store_date_unverified:
+        return "The GCD Store date is uncertain or invalid."
     if not proof_token(registry):
         return "Enable a validated GCD Local catalog in Metadata settings to verify this edition."
     catalog = _catalog(registry)
@@ -210,9 +212,10 @@ async def automatic_unnumbered_problem(
             identifier = await catalog.unnumbered_issue_id(
                 candidate.series_external_id, year, store_date=sale, automatic=True
             )
-            if identifier != candidate.external_id:
-                return "GCD Local could not verify the standalone issue and exact Store date."
-            return None
+            if identifier == candidate.external_id:
+                return None
+            # The API can know the day when the local dump has only a year or month.
+            # Never accept that as exact proof; require the full edition checks below.
         local = await catalog.unnumbered_edition(
             candidate.series_external_id, require_single_printing=True
         )
@@ -220,6 +223,10 @@ async def automatic_unnumbered_problem(
         return "GCD Local could not be read. Check the catalog in Metadata settings."
     if local is None:
         return "GCD Local could not verify a single standalone printing."
+    if local[1].gcd_store_date_unverified:
+        return "The GCD Local Store date is uncertain or invalid."
+    if sale and candidate.store_date and not local[1].gcd_store_date_partial:
+        return "GCD Local could not verify the standalone issue and exact Store date."
     return _undated_edition_problem(state, profile, candidate, *local)
 
 
@@ -242,6 +249,16 @@ def _undated_edition_problem(
         return "The GCD API does not identify a single matching printing."
     if issue.store_date and sale and issue.store_date != sale:
         return f"GCD Local lists a conflicting Store date of {issue.store_date}."
+    # Compare only shared calendar components, including between the two GCD sources.
+    known = sale or issue.store_date
+    precision = known.isoformat() if known else str(series.year_start)
+    for partial in (issue.gcd_store_date_partial, candidate.gcd_store_date_partial):
+        if not partial:
+            continue
+        if partial.startswith(precision):
+            precision = partial
+        elif not precision.startswith(partial):
+            return f"The partial GCD Store date {partial} conflicts with {precision}."
     if volume.year_start != series.year_start or any(
         source.publication_choices.get("year_start_uncertain") for source in (volume, profile)
     ):
