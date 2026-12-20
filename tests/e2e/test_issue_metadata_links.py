@@ -9,6 +9,120 @@ from tests.e2e.pages.provider_link import assert_metadata_card_layout
 pytestmark = pytest.mark.e2e
 
 
+@pytest.mark.parametrize("supported", [False, True])
+def test_gcd_edition_evidence_before_issue_review(authed_page, seeded_server, supported):
+    page = authed_page
+    page.set_viewport_size({"width": 390, "height": 840})
+    base = "**/api/v1/issues/1/metadata-links"
+    current = {
+        "issue_number_text": "1",
+        "series_title": "Superman and the Authority",
+        "series_id": 1,
+    }
+    page.route(
+        base,
+        lambda route: route.fulfill(
+            json={
+                "current": current,
+                "identities": [],
+                "sources": [
+                    {"source": "gcd_api_v2", "label": "GCD API", "series_external_id": "192844"}
+                ],
+            }
+        ),
+    )
+    candidate = {
+        "source": "gcd_api_v2",
+        "identity_namespace": "gcd",
+        "external_id": "2453726",
+        "issue_number_text": "[nn]",
+        "page_count": 148,
+        "store_date": "2022-11-22",
+    }
+    comparison = {
+        "library": {
+            "year": 2021,
+            "format_label": "TPB",
+            "file_pages": 152,
+            "store_date": "2021-11-30",
+        },
+        "provider": {
+            "year": 2022,
+            "format_label": "trade paperback",
+            "page_count": 148,
+            "store_date": "2022-11-22",
+        },
+        "warning": "The Store dates differ. Check the binding and printing before linking.",
+    }
+    page.route(
+        base + "/candidates",
+        lambda route: route.fulfill(
+            json={
+                "status": "ok",
+                "data": {"results": [candidate]},
+                "edition_comparison": comparison,
+            }
+        ),
+    )
+    confirmations = []
+
+    def confirm(route):
+        confirmations.append(route.request.post_data_json)
+        route.fulfill(json={"filled_fields": 0})
+
+    page.route(base + "/confirm", confirm)
+    if supported:
+        page.route(
+            base + "/preview",
+            lambda route: route.fulfill(
+                json={
+                    "current": current,
+                    "candidate": candidate,
+                    "edition_comparison": comparison,
+                    "edition_support": "LOCG 2346682",
+                    "source_revision": 1,
+                    "review": {"event_id": 42, "review_revision": 1, "fingerprint": "a" * 64},
+                }
+            ),
+        )
+    else:
+        page.route(
+            base + "/preview",
+            lambda route: route.fulfill(
+                status=409,
+                json={"detail": "Check the GCD series link and printing on Series Details."},
+            ),
+        )
+    page.goto(f"{seeded_server}/issues/1")
+    page.get_by_test_id("issue-metadata-links").get_by_role("button", name="Link provider").click()
+    dialog = page.get_by_role("dialog", name="Link issue metadata provider")
+    dialog.get_by_role("button", name="Browse provider issues").click()
+    evidence = dialog.get_by_role("group", name="Edition comparison")
+    expect(evidence).to_contain_text("152 file pages")
+    expect(evidence).to_contain_text("148 catalog pages")
+    expect(evidence).to_contain_text("trade paperback")
+    expect(evidence).to_contain_text("Store dates differ")
+    for day in ("2021-11-30", "2022-11-22"):
+        expect(evidence).to_contain_text(
+            page.evaluate("day => window._pb.formatCalendarDate(day)", day)
+        )
+    assert evidence.evaluate("node => node.scrollWidth <= node.clientWidth")
+    dialog.get_by_role("button", name="Review issue [nn]").click()
+    if supported:
+        expect(dialog).to_contain_text("LOCG 2346682")
+        expect(dialog).to_contain_text("No metadata or files will change.")
+        expect(evidence).to_contain_text("Store dates differ")
+        expect(dialog.get_by_role("button", name="Link this issue")).not_to_be_visible()
+        assert not confirmations
+        dialog.get_by_role("button", name="Confirm GCD edition").click(timeout=5000)
+        expect(dialog).to_be_hidden()
+        assert len(confirmations) == 1 and confirmations[0]["confirm_edition"] is True
+        return
+    expect(dialog.get_by_role("alert")).to_contain_text("Check the GCD series link")
+    expect(evidence).to_be_visible()
+    expect(dialog.get_by_role("button", name="Link this issue")).not_to_be_visible()
+
+
 def test_issue_unlink_requires_a_current_preview(authed_page, seeded_server):
     page = authed_page
     page.set_viewport_size({"width": 390, "height": 750})

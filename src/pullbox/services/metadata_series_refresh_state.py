@@ -7,7 +7,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.exceptions import NotFoundError
 from pullbox.core.featured_names import APPEARANCE_FIELDS
-from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind
+from pullbox.core.metadata_identity import (
+    ExternalIdentityRef,
+    IdentityNamespace,
+    MetadataEntityKind,
+)
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueCoverBrand, IssueSeriesGroup, IssueType
@@ -24,6 +28,7 @@ from pullbox.schemas.metadata_issue_links import ProviderIssueLink
 from pullbox.schemas.metadata_snapshot import ContentRating, MetadataSnapshot, MetadataValues
 from pullbox.schemas.metadata_sources import CatalogExcludedIssue, SourcePolicyRead
 from pullbox.services import locg_editions
+from pullbox.services.gcd_unnumbered import EditionWitness, edition_witnesses
 from pullbox.services.issue_reference_pages import issue_pages
 from pullbox.services.metadata_baselines import (
     MetadataBaselineConflictError,
@@ -99,6 +104,7 @@ class RefreshEntityState:
     issue_type: IssueType | None = None
     edition: locg_editions.Edition | None = None
     edition_target: int | None = field(default=None, compare=False)
+    witnesses: tuple[EditionWitness, ...] = ()
 
     @property
     def identities(self) -> tuple[ExternalIdentityRef, ...]:
@@ -481,6 +487,25 @@ async def read_series_refresh_state(
                 issue.id, () if previous and previous.values.credits is not None else None
             ),
         )
+        witnesses: tuple[EditionWitness, ...] = ()
+        if (
+            len(members) == 1
+            and issue.effective_issue_number_text == "1"
+            and issue.store_date
+            and any(ref.namespace is IdentityNamespace.GCD for ref in parent.identities)
+        ):
+            witnesses = await edition_witnesses(
+                session,
+                series_id,
+                issue.id,
+                parent.edition,
+                {ref.namespace: ref.external_id for ref in parent.identities},
+                {
+                    ref.namespace: ref.external_id
+                    for ref, status, _ in issue_claims.get(issue.id, ())
+                    if status is IdentityVerificationState.VERIFIED
+                },
+            )
         issues.append(
             RefreshEntityState(
                 issue.id,
@@ -492,6 +517,7 @@ async def read_series_refresh_state(
                 issue.comicvine_id,
                 provider_links=pages.get(issue.id, ()),
                 issue_type=issue.issue_type,
+                witnesses=witnesses,
             )
         )
     return SeriesRefreshState(

@@ -8,8 +8,21 @@ from pydantic import BaseModel, ConfigDict, Field
 from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind, MetadataSource
 from pullbox.schemas.metadata_identity_review import IdentityReviewRead
 from pullbox.schemas.metadata_snapshot import FieldOrigin
-from pullbox.schemas.metadata_sources import ProviderIssueRead, SeriesPreviewQuery, SourceOutcome
-from pullbox.schemas.series_metadata_links import LocgAccess, SeriesLinkIdentity, SeriesLinkSource
+from pullbox.schemas.metadata_sources import (
+    IssueSearchResult,
+    MetadataFetch,
+    MetadataPage,
+    ProviderIssueRead,
+    SeriesPreviewQuery,
+    SourceOutcome,
+)
+from pullbox.schemas.series_metadata_links import (
+    EditionComparison,
+    LocgAccess,
+    SeriesLinkConfirm,
+    SeriesLinkIdentity,
+    SeriesLinkSource,
+)
 
 
 class IssueLinkCurrent(BaseModel):
@@ -45,7 +58,21 @@ class IssueCandidatesQuery(BaseModel):
     page: int = Field(default=1, ge=1, le=10000, strict=True)
 
 
+class IssueLinkCandidates(MetadataFetch[MetadataPage[IssueSearchResult]]):
+    edition_comparison: EditionComparison | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+
+
+class IssueLinkConfirm(SeriesLinkConfirm):
+    confirm_edition: bool = Field(default=False, strict=True)
+
+
 class IssueLinkPreview(BaseModel):
+    edition_support: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    edition_comparison: EditionComparison | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     additional_links: tuple[ExternalIdentityRef, ...] = ()
     current: IssueLinkCurrent
     candidate: ProviderIssueRead

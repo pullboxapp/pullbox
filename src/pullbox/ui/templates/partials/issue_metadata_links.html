@@ -31,8 +31,8 @@
   <p class="text-sm text-pb-text-sec" role="status" x-show="refreshingIssue" x-cloak>Refreshing this issue's metadata...</p>
   <p class="text-sm text-pb-success" role="status" x-show="message" x-text="message" x-cloak></p>
   <p class="text-sm text-pb-error" role="alert" x-show="error && !open" x-text="error" x-cloak></p>
-  {% call entity_link_dialog("issue-link-title", "Link issue metadata provider", "Link this issue") %}
-    <p class="text-sm text-pb-text-sec" x-show="!comparing && source !== 'locg'">Choose the same issue from a provider already linked to this series. Linking fills missing library fields without changing saved values, protected blanks, the issue number or any files.</p>
+  {% call entity_link_dialog("issue-link-title", "Link issue metadata provider", "Link this issue", edition_picker=true) %}
+    <p class="text-sm text-pb-text-sec" x-show="!comparing && !candidate && source !== 'locg'">Choose the same issue from a provider already linked to this series. Linking can fill missing library fields without changing saved values, protected blanks, the issue number or any files.</p>
     <p class="text-sm text-pb-text-sec" x-show="source === 'locg'">Check the linked LOCG series for this exact issue number. Variants and collected editions are excluded. Linking will not change metadata or files.</p>
     <p class="text-sm text-pb-warning" x-show="comparing" x-text="comparing ? 'Comic: ' + label(comparing.namespace) + ' ' + comparing.embedded + '. Confirm the correct issue for this series. You will return to the editor before changing the file.' : ''"></p>
     <p class="text-sm text-pb-error" role="alert" x-show="error" x-text="error"></p>
@@ -41,20 +41,21 @@
     <div x-show="!candidate" class="space-y-4">
       <p x-show="!sources.length && !canLinkLocgEdition" class="text-sm text-pb-text-sec">No additional linked series provider is available for this issue. <a class="text-pb-accent underline" href="/series/{{ issue.series_id }}">Link a provider on Series Details</a> first, or enable one in <a class="text-pb-accent underline" href="/settings?tab=metadata">Metadata settings</a>.</p>
       <div x-show="canLinkLocgEdition && !comparing" class="space-y-2 text-sm text-pb-text-sec">
-        <p>This book has one issue. Choose its LOCG edition on Series Details to link both.</p>
-        <a class="btn-ghost btn-sm" hx-boost="false" href="/series/{{ issue.series_id }}#link-provider=locg">Link LOCG edition</a>
+        <p>Choose one LOCG edition to link both this book and its only issue.</p>
+        <button type="button" class="btn-ghost btn-sm" x-ref="chooseEdition" :disabled="busy" @click="choosingEdition = true">Choose LOCG edition</button>
       </div>
       <form hx-boost="false" @submit.prevent="search(0)" class="space-y-4" x-show="sources.length">
         {{ provider_select("issue-link-source-trigger", {"name":"issue-link-source", "local_model":"source", "options_expression":"sourceOptions()", "local_on_change":"resetSearch()", "disabled_expression":"busy"}) }}
         <button type="submit" class="btn-primary btn-sm" :disabled="busy">Browse provider issues</button>
       </form>
-      <p class="text-sm text-pb-text-sec" x-show="searched && source !== 'locg'" x-text="'Find issue #' + current.issue_number_text + ' in ' + current.series_title + '.'"></p>
+      <p class="text-sm text-pb-text-sec" x-show="searched && source !== 'locg' && !editionMatch" x-text="'Find issue #' + current.issue_number_text + ' in ' + current.series_title + '.'"></p>
+      {% with edition_results=true %}{% include "partials/metadata_edition_comparison.html" %}{% endwith %}
       {{ link_tools("issue") }}
       <div class="space-y-2" data-testid="issue-link-results">
         <template x-for="result in results" :key="result.source + ':' + result.external_id">
           <article class="flex items-center justify-between gap-3 rounded-lg border border-pb-border p-3">
             <div class="min-w-0">
-              {{ picker_result_title("'#' + result.issue_number_text + ' · ' + (result.title || current.series_title)") }}
+              {{ picker_result_title("(result.issue_number_text === '[nn]' ? 'Unnumbered [nn]' : '#' + result.issue_number_text) + ' · ' + (result.title || current.series_title)") }}
               <span class="pill pill-info" x-show="matchesNumber(result)">Matching number</span>
               <p class="text-xs text-pb-text-sec" x-text="describe(result)"></p><p class="text-xs text-pb-text-sec" x-text="label(result.identity_namespace) + ' ' + result.external_id"></p>
             </div>
@@ -67,14 +68,22 @@
       {{ link_pager("issue") }}
     </div>
     <div x-show="candidate" class="space-y-3" data-testid="issue-link-review">
-      <h3 class="text-sm font-semibold text-pb-text" tabindex="-1" x-ref="reviewHeading">Confirm this is the same issue</h3>
-      <div class="grid gap-3 sm:grid-cols-2">
+      <h3 class="text-sm font-semibold text-pb-text" tabindex="-1" x-ref="reviewHeading" x-text="candidate?.edition_support ? 'Review GCD edition' : 'Confirm this is the same issue'"></h3>
+      <template x-if="candidate?.edition_support">
+        <div class="space-y-2 text-sm text-pb-text">
+          <p class="font-semibold" x-text="candidate.current.series_title + ' #' + candidate.current.issue_number_text"></p>
+          <p><span x-text="candidate.edition_support"></span> and GCD issue <span x-text="candidate.candidate.external_id"></span> agree on the edition and Store date. GCD lists this book as unnumbered [nn].</p>
+          <p>Confirm only if this is your edition. No metadata or files will change.</p>
+        </div>
+      </template>
+      <div class="grid gap-3 sm:grid-cols-2" x-show="!candidate?.edition_support">
         <div class="rounded-lg border border-pb-border p-3"><p class="text-xs text-pb-text-sec">Your library</p><p class="text-sm font-semibold text-pb-text" x-text="candidate && '#' + candidate.current.issue_number_text + ' · ' + (candidate.current.title || candidate.current.series_title)"></p><p class="text-sm text-pb-text-sec" x-text="candidate && describe(candidate.current)"></p></div>
         <div class="rounded-lg border border-pb-border p-3"><p class="text-xs text-pb-text-sec" x-text="candidate && label(candidate.candidate.identity_namespace) + ' ' + candidate.candidate.external_id"></p><p class="text-sm font-semibold text-pb-text" x-text="candidate && '#' + candidate.candidate.issue_number_text + ' · ' + (candidate.candidate.title || candidate.current.series_title)"></p><p class="text-sm text-pb-text-sec" x-text="candidate && describe(candidate.candidate)"></p></div>
       </div>
+      {% include "partials/metadata_edition_comparison.html" %}
       {% include "partials/metadata_additional_links.html" %}
-      <p class="text-sm text-pb-text-sec">Check the title, issue designation and publication date before linking. Editions and reprints may share a number.</p>
-      <p class="text-sm text-pb-text-sec" x-show="comparing && source !== 'locg'">Linking can fill missing library fields. You will review the comic separately.</p>
+      <p class="text-sm text-pb-text-sec" x-show="!candidate?.edition_support">Check the title, issue designation and publication date before linking. Editions and reprints may share a number.</p>
+      <p class="text-sm text-pb-text-sec" x-show="comparing && source !== 'locg' && !candidate?.edition_support">Linking can fill missing library fields. You will review the comic separately.</p>
       <p class="text-sm text-pb-warning" x-show="conflict()" x-text="conflict()"></p>
       <button type="button" class="btn-ghost btn-sm" @click="candidate = null; error = ''" :disabled="busy">Back to matches</button>
     </div>

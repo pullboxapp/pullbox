@@ -1,0 +1,14 @@
+{% set comparison = "editionMatch" if edition_results else "candidate?.edition_comparison" %}
+<template x-if="{{ comparison }}">
+  <div class="space-y-2 text-sm" role="group" aria-label="Edition comparison">
+    <div class="grid gap-3 sm:grid-cols-2">
+      {% for key, label in [("library", "Library edition"), ("provider", "GCD edition")] %}
+        <div class="min-w-0 rounded-lg border border-pb-border p-3">
+          <p class="font-semibold text-pb-text">{{ label }}</p>
+          <p class="break-words text-pb-text-sec" x-text="editionDetails({{ comparison }}?.{{ key }})"></p>
+        </div>
+      {% endfor %}
+    </div>
+    <p class="text-pb-warning" role="status" x-show="{{ comparison }}?.warning" x-text="{{ comparison }}?.warning"></p>
+  </div>
+</template>

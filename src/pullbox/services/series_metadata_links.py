@@ -40,6 +40,7 @@ from pullbox.schemas.series_metadata_links import (
     SeriesLinksRead,
 )
 from pullbox.services import locg_editions
+from pullbox.services.gcd_unnumbered import compare_edition, provider_edition
 from pullbox.services.metadata_discovery import MetadataSourceRegistry, describe_source_policies
 from pullbox.services.metadata_identity_review import (
     apply_identity_review,
@@ -264,6 +265,7 @@ async def preview_series_link(
         if query.source is MetadataSource.METRON_API
         else ()
     )
+    edition = await provider_edition(registry, profile)
     async with metadata_write_scope(session):
         await _lock(session, series_id)
         refreshed = await load_source_runtime(session, gcd_api_enabled=gcd_api_enabled)
@@ -300,6 +302,7 @@ async def preview_series_link(
             )
         )
     return SeriesLinkPreview(
+        edition_comparison=await compare_edition(session, series_id, edition),
         current=current,
         candidate=profile,
         source_revision=revision,

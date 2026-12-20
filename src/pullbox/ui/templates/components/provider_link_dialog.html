@@ -16,17 +16,32 @@
 {% endmacro %}
 
 {# Series and Issue share a controller contract, but browse and review different records. #}
-{% macro entity_link_dialog(title_id, title, confirm_label) %}
+{% macro entity_link_dialog(title_id, title, confirm_label, edition_picker=false) %}
   {% set render_body = caller %}
   <template x-teleport="body">
     <div class="modal-shell" style="align-items: center; padding: 1rem" x-show="open" x-cloak @keydown.escape.window="if (open) closeLink()" @keydown.tab.window="trapFocus($event)">
       <div class="modal-backdrop" @click="closeLink()"></div>
       {% call dialog_panel(title_id, title, "closeLink()", "linking",
                            {"role":"dialog", "aria-modal":"true", "aria-labelledby":title_id, "tabindex":"-1", "x-ref":"linkDialog"}) %}
-        <div class="modal-body min-h-0 space-y-4 p-5" :aria-busy="busy">{{ render_body() }}</div>
-        <footer class="modal-footer">
+        {% if edition_picker %}
+          <template x-if="choosingEdition">
+            <div class="flex min-h-0 flex-1 flex-col" x-data="editionPicker()">
+              <div class="modal-body min-h-0 space-y-4 p-5" :aria-busy="busy">
+                <p class="text-sm text-pb-text-sec" x-show="!candidate">Choose the exact LOCG edition for this book and its only issue. If needed, search by the parent series title.</p>
+                {% with issue_edition_picker=true %}{% include "partials/series_link_picker_fields.html" %}{% endwith %}
+              </div>
+              <footer class="modal-footer">
+                <button type="button" class="btn-ghost btn-sm" x-ref="backToProviders" @click="backToProviders()" :disabled="linking">Back to providers</button>
+                <button type="button" class="btn-primary btn-sm" x-show="candidate" :disabled="busy || !candidate || !!conflict()" @click="confirm()">Link this edition</button>
+              </footer>
+            </div>
+          </template>
+        {% endif %}
+        <div class="modal-body min-h-0 space-y-4 p-5" :aria-busy="busy"{% if edition_picker %} x-show="!choosingEdition"{% endif %}>{{ render_body() }}</div>
+        <footer class="modal-footer"{% if edition_picker %} x-show="!choosingEdition"{% endif %}>
           <button type="button" class="btn-ghost btn-sm" @click="closeLink()">Cancel</button>
-          <button type="button" class="btn-primary btn-sm" x-show="candidate" :disabled="busy || !candidate || !!conflict()" @click="confirm()">{{ confirm_label }}</button>
+          <button type="button" class="btn-primary btn-sm" x-show="candidate" :disabled="busy || !candidate || !!conflict()" @click="confirm()"
+                  {% if edition_picker %}x-text="candidate?.edition_support ? 'Confirm GCD edition' : 'Link this issue'"{% endif %}>{{ confirm_label }}</button>
         </footer>
       {% endcall %}
     </div>

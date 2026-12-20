@@ -21,7 +21,8 @@
             "series-link-query", "Series title",
             input_attrs={"required":"", "maxlength":300, "x-ref":"linkQuery", "x-model":"query", "@input":"resetSearch()", ":disabled":"busy",
                          "x-effect":"query; $nextTick(() => syncSearchFieldState($el))"},
-            search_disabled="busy || !query.trim()", custom_provider=series_link_offer|default(false)) %}
+            search_disabled="busy || !query.trim()", custom_provider=series_link_offer or issue_edition_picker) %}
+    {% if not issue_edition_picker %}
     <p class="text-sm text-pb-text-sec" x-show="sources.length === 1">Provider: <span x-text="sources[0]?.label"></span></p>
     <fieldset x-show="sources.length > 1" :disabled="busy">
       <legend class="field-label">Provider</legend>
@@ -33,6 +34,7 @@
     </fieldset>
     <p x-show="source === 'gcd_local'" class="text-sm text-pb-text-sec" x-text="gcdApiAvailable ? 'Searches GCD Local first, then the GCD API if no matches are found.' : 'Searches GCD Local.'"></p>
     <p x-show="source === 'gcd_api_v2'" class="text-sm text-pb-text-sec">Searches the GCD API.</p>
+    {% endif %}
     {% endcall %}
   </form>
   {{ link_tools("series") }}
@@ -63,6 +65,7 @@
     <div class="rounded-lg border border-pb-border p-3"><p class="text-xs text-pb-text-sec">Your library</p><p class="text-sm font-semibold text-pb-text" x-text="candidate && candidate.current.title"></p><p class="text-sm text-pb-text-sec" x-text="candidate && describe(candidate.current)"></p></div>
     <div class="rounded-lg border border-pb-border p-3"><p class="text-xs text-pb-text-sec" x-text="candidate && label(candidate.candidate.identity_namespace) + ' ' + candidate.candidate.external_id"></p><p class="text-sm font-semibold text-pb-text" x-text="candidate && candidate.candidate.title"></p><p class="text-sm text-pb-text-sec" x-text="candidate && describe(candidate.candidate)"></p></div>
   </div>
+  {% include "partials/metadata_edition_comparison.html" %}
   {% include "partials/metadata_additional_links.html" %}
   <p class="text-sm text-pb-text-sec">Check the title, publisher and years. Pullbox links only confirmed matches. A matching number alone is not enough. Missing covers and issue details are checked in the background.</p>
   <p class="text-sm text-pb-warning" x-show="conflict()" x-text="conflict()"></p>

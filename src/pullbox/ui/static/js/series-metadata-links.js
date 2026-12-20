@@ -232,8 +232,60 @@ function interventionSeriesLink(seriesId, eligibleSources, editionQuery) {
 }
 
 function issueMetadataLinks(issueId) {
+  const issue = metadataEntityLinks("issues", issueId);
   return {
-    ...metadataEntityLinks("issues", issueId),
+    ...issue,
+    choosingEdition: false,
+    closeLink() {
+      if (this.choosingEdition && this.linking) return;
+      this.choosingEdition = false;
+      issue.closeLink.call(this);
+    },
+    editionPicker() {
+      const owner = this;
+      const picker = metadataEntityLinks("series", owner.current.series_id);
+      return {
+        ...picker,
+        open: true, loading: false, source: "locg",
+        sources: [{ source: "locg", label: "LOCG (experimental)", edition_only: true }],
+        query: owner.current.series_title,
+        init() {
+          this.$nextTick(() => this.$refs.backToProviders?.focus({ preventScroll: true }));
+          void this.search();
+        },
+        async findSeriesPage(offset) {
+          const page = await picker.findSeriesPage.call(this, offset);
+          // Even if the series has changed, never offer its parent as an issue match.
+          page.results = page.results.filter(row => row.edition_parent_id || row.browse_editions);
+          return page;
+        },
+        backToProviders() {
+          owner.choosingEdition = false;
+          owner.$nextTick(() => owner.$refs.chooseEdition?.focus({ preventScroll: true }));
+        },
+        conflict() {
+          if (this.candidate && (this.candidate.current.issue_id !== issueId ||
+              !this.candidate.candidate.edition_parent_id)) {
+            return "This book's issue changed. Close the dialog and reload the issue before linking.";
+          }
+          return picker.conflict.call(this);
+        },
+        async confirm() {
+          if (owner.linking) return;
+          owner.linking = true;
+          try { await picker.confirm.call(this); }
+          finally { owner.linking = false; }
+        },
+        async afterLinked() {
+          await owner.load();
+          if (owner.disposed) return;
+          owner.linking = false;
+          owner.resetSearch();
+          owner.message = "LOCG edition linked to this book and its only issue.";
+          owner.closeLink();
+        },
+      };
+    },
     comparing: null,
     async compareEmbedded(detail) {
       if (detail.id !== issueId || this.disposed || this.open || this.busy) return;
@@ -376,7 +428,7 @@ function metadataEntityLinks(kind, localId) {
     locgHints: {}, locgPending: false, locgVersion: 0,
     editionParent: null, checkSingle: false, canLinkLocgEdition: false,
     locgReview: [], locgReviewOpen: false, locgReviewStart: 0,
-    locgPage: 0, candidate: null, searched: false, resultSource: "",
+    locgPage: 0, candidate: null, searched: false, resultSource: "", editionMatch: null,
     generation: 0, disposed: false, linking: false, refreshingIssue: false, syncReview: false,
     canRefresh: false, syncing: false,
     init: async function () {
@@ -469,11 +521,19 @@ function metadataEntityLinks(kind, localId) {
         if (!this.disposed && version === this.locgVersion) this.locgPending = false;
       }
     },
+    editionDetails(facts) {
+      if (!facts) return "";
+      return [facts.format_label, facts.year,
+        facts.store_date && "Store date: " + window._pb.formatCalendarDate(facts.store_date),
+        facts.page_count && facts.page_count + " catalog pages",
+        facts.file_pages && facts.file_pages + " file pages"].filter(Boolean).join(" · ");
+    },
     describe: function (series) {
       if (series.source === "locg") {
         if (series.check_single) return "No labeled editions. Check whether LOCG lists just one primary publication.";
         if (series.browse_editions) return [series.publisher, series.year_start, "Choose a publication from this series"].filter(Boolean).join(" · ");
-        if (series.edition_parent_id) return [series.publisher, series.year_start, series.format_label, "1 issue"].filter(Boolean).join(" · ");
+        if (series.edition_parent_id) return [series.publisher, series.format_label,
+          series.store_date ? window._pb.formatCalendarDate(series.store_date) : series.year_start, "1 issue"].filter(Boolean).join(" · ");
         const hints = this.locgHints[series.external_id] || {};
         if (issueMode) {
           if (series.release_revision) {
@@ -490,8 +550,11 @@ function metadataEntityLinks(kind, localId) {
         return [series.year_start || "Year unknown", series.publisher || "Publisher unknown",
           count ? count + (count === 1 ? " issue" : " issues") : this.locgPending ? "Checking issue count..." : "Issue count unknown"].join(" · ");
       }
+      if (issueMode && series.issue_number_text === "[nn]") return this.editionDetails(series) || "Unnumbered edition";
       if (issueMode) return [series.cover_date || "Cover date unknown", series.page_count == null ? "Page count unknown" : series.page_count + " pages"].join(" · ");
-      return [series.year_start || "Year unknown", series.publisher || "Publisher unknown", series.issue_count === null ? "Issue count unknown" : series.issue_count + " issues"].join(" · ");
+      return [series.year_start || "Year unknown", series.publisher || "Publisher unknown", series.format_label,
+        series.store_date && window._pb.formatCalendarDate(series.store_date),
+        series.issue_count == null ? "Issue count unknown" : series.issue_count + (series.issue_count === 1 ? " issue" : " issues")].filter(Boolean).join(" · ");
     },
     openLink: function () {
       if (this.loading || this.linksUnavailable) return;
@@ -526,6 +589,7 @@ function metadataEntityLinks(kind, localId) {
       this.busy = false;
       this.setMatches([]);
       this.candidate = null;
+      this.editionMatch = null;
       this.searched = false;
       this.resultSource = "";
       this.error = "";
@@ -620,6 +684,7 @@ function metadataEntityLinks(kind, localId) {
           throw new Error((selected ? selected.label : "This provider") + " is not configured. " + action);
         }
         if (data.status !== "ok" && data.status !== "empty") throw new Error("This provider could not load the issue list. Check Metadata settings or try again later.");
+        this.editionMatch = data.edition_comparison || null;
         this.setMatches(data.data?.results || [], data.data?.next_page, !!page,
           data.data?.truncated && !data.data.next_page ? "Only part of the issue list was returned." : "");
         this.searched = true;
@@ -711,9 +776,10 @@ function metadataEntityLinks(kind, localId) {
           : await this.request(endpoint + "/confirm", {
           event_id: candidate.review.event_id, fingerprint: candidate.review.fingerprint,
           review_revision: candidate.review.review_revision, source_revision: candidate.source_revision,
+          ...(issueMode && candidate.edition_support ? { confirm_edition: true } : {}),
         });
         if (this.disposed) return;
-        if (this.afterLinked) { this.afterLinked(); return; }
+        if (this.afterLinked) { await this.afterLinked(); return; }
         await this.load();
         this.candidate = null;
         this.setMatches([]);

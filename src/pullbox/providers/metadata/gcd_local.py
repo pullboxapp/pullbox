@@ -271,6 +271,34 @@ class GcdLocalSource:
         """Require explicit one-shot format and one canonical issue in the linked volume."""
         return await self._standalone_issue(series_id, year, require_one_shot=True)
 
+    async def unnumbered_edition(
+        self, series_id: str
+    ) -> tuple[ProviderSeriesRead, ProviderIssueRead] | None:
+        """Comparison only: read the sole base issue without fetching credits or artwork."""
+
+        def read(db: sqlite3.Connection) -> tuple[ProviderSeriesRead, ProviderIssueRead] | None:
+            found = rows(
+                db,
+                series_query()
+                .add_columns(HAS_PAGE_CERTAINTY.label("has_certainty"))
+                .where(SERIES.c.id == series_id),
+            )
+            if not found or found[0]["issue_count"] != 1:
+                return None
+            members = rows(
+                db,
+                with_page_certainty(issue_query(), found[0]["has_certainty"])
+                .where(ISSUE.c.series_id == series_id)
+                .limit(2),
+            )
+            if len(members) != 1 or members[0]["number"] != "[nn]":
+                return None
+            profile = _series(found[0], self.snapshot)
+            profile.publication_choices = local_series_choices(db, found[0])
+            return profile, _issue(members[0], self.snapshot)
+
+        return await self._read(read)
+
     async def unnumbered_issue_id(
         self, series_id: str, year: int, *, store_date: date | None = None
     ) -> str | None:

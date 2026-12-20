@@ -21,8 +21,9 @@ from pullbox.providers.metadata.locg import (
 pytestmark = pytest.mark.e2e
 
 
+@pytest.mark.parametrize("from_issue", [True, False])
 def test_link_standalone_book_and_preview_publication_unlink(
-    authed_page, seeded_server, monkeypatch
+    authed_page, seeded_server, monkeypatch, from_issue
 ):
     from pullbox.database import get_session_factory
     from pullbox.models import Issue, Series
@@ -46,6 +47,7 @@ def test_link_standalone_book_and_preview_publication_unlink(
             return book.id, issue.id
 
     sid, iid = seeded_server.run_on_server(create_book())
+    publication_id = 674 if from_issue else 74
     reader = AsyncMock()
     reader.series.return_value = SeriesPage(
         total=2,
@@ -58,7 +60,13 @@ def test_link_standalone_book_and_preview_publication_unlink(
         series_id=42,
         total=1,
         items=(
-            Publication(id=74, title="Marvel Weddings TPB", year=2005, slug="marvel-weddings-tpb"),
+            Publication(
+                id=publication_id,
+                title="Marvel Weddings TPB",
+                year=2005,
+                slug="marvel-weddings-tpb",
+                store_date=date(2005, 3, 15),
+            ),
         ),
     )
     discovery = LocgDiscovery(reader)
@@ -67,22 +75,30 @@ def test_link_standalone_book_and_preview_publication_unlink(
     page = authed_page
     errors = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
-    page.goto(f"{seeded_server}/issues/{iid}")
-    page.get_by_test_id("issue-metadata-links").get_by_role(
-        "button", name="Link provider", exact=True
-    ).click()
-    page.get_by_role("link", name="Link LOCG edition").click(timeout=5000)
-    expect(page).to_have_url(f"{seeded_server}/series/{sid}")
     card = page.get_by_test_id("series-metadata-links")
-    dialog = page.get_by_role("dialog", name="Link metadata provider", exact=True)
-    trigger = dialog.locator("#series-link-source-trigger")
-    expect(trigger).to_contain_text("LOCG")
-    dialog.get_by_role("button", name="Search provider").click()
+    issue_card = page.get_by_test_id("issue-metadata-links")
+    if from_issue:
+        page.goto(f"{seeded_server}/issues/{iid}")
+        issue_card.get_by_role("button", name="Link provider", exact=True).click()
+        dialog = page.get_by_role("dialog", name="Link issue metadata provider", exact=True)
+        dialog.get_by_role("button", name="Choose LOCG edition").click(timeout=5000)
+        expect(page).to_have_url(f"{seeded_server}/issues/{iid}")
+        expect(dialog.get_by_label("Series title")).to_have_value("Marvel Weddings")
+        expect(
+            dialog.get_by_role("button", name="Show editions for Marvel Weddings", exact=True)
+        ).to_be_visible()
+        dialog.get_by_role("button", name="Back to providers").click()
+        dialog.get_by_role("button", name="Choose LOCG edition").click()
+    else:
+        page.goto(f"{seeded_server}/series/{sid}#link-provider=locg")
+        dialog = page.get_by_role("dialog", name="Link metadata provider", exact=True)
+        expect(dialog.locator("#series-link-source-trigger")).to_contain_text("LOCG")
+        dialog.get_by_role("button", name="Search provider").click()
     dialog.get_by_role("button", name="Show editions for Marvel Weddings", exact=True).click(
         timeout=5000
     )
     link = dialog.get_by_role("link", name="Marvel Weddings TPB", exact=True)
-    url = "https://leagueofcomicgeeks.com/comic/74/marvel-weddings-tpb"
+    url = f"https://leagueofcomicgeeks.com/comic/{publication_id}/marvel-weddings-tpb"
     expect(link).to_have_attribute("href", url)
     expect(link).to_have_attribute("rel", "noopener noreferrer")
     page.context.route(
@@ -95,22 +111,26 @@ def test_link_standalone_book_and_preview_publication_unlink(
     expect(dialog).to_be_visible()
     dialog.get_by_role("button", name="Review Marvel Weddings TPB").click(timeout=5000)
     expect(dialog).to_contain_text("Confirm this is the same edition")
-    dialog.get_by_role("button", name="Link this series").click()
+    expect(dialog).to_contain_text("Trade paperback")
+    expect(dialog).to_contain_text("TPB · 1 issue")
+    expect(dialog).to_contain_text(page.evaluate("window._pb.formatCalendarDate('2005-03-15')"))
+    dialog.get_by_role(
+        "button", name="Link this edition" if from_issue else "Link this series"
+    ).click()
     expect(dialog).not_to_be_visible()
-    page.reload()
-    expect(card.get_by_role("link", name="LOCG 74", exact=True)).to_have_attribute(
-        "href", "https://leagueofcomicgeeks.com/comic/74/marvel-weddings-tpb"
-    )
-    card.get_by_role("button", name="Unlink LOCG 74").click()
+    label = f"LOCG {publication_id}"
+    if from_issue:
+        expect(page).to_have_url(f"{seeded_server}/issues/{iid}")
+        expect(issue_card.get_by_role("link", name=label, exact=True)).to_be_visible()
+    page.goto(f"{seeded_server}/series/{sid}")
+    expect(card.get_by_role("link", name=label, exact=True)).to_have_attribute("href", url)
+    card.get_by_role("button", name=f"Unlink {label}").click()
     unlink = page.get_by_role("dialog", name="Unlink series provider")
     expect(unlink).to_contain_text("No comic file.")
     expect(unlink).not_to_contain_text("Series files")
     unlink.get_by_role("button", name="Cancel").click()
     page.goto(f"{seeded_server}/issues/{iid}")
-    issue_card = page.get_by_test_id("issue-metadata-links")
-    expect(issue_card.get_by_role("link", name="LOCG 74", exact=True)).to_have_attribute(
-        "href", "https://leagueofcomicgeeks.com/comic/74/marvel-weddings-tpb"
-    )
+    expect(issue_card.get_by_role("link", name=label, exact=True)).to_have_attribute("href", url)
     reader.publications.assert_awaited_once_with("", 42)
     reader.catalog.assert_not_awaited()
     assert not errors

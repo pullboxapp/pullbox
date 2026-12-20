@@ -96,6 +96,7 @@ def edition_result(parent: SeriesHit, row: Publication) -> dict[str, object]:
         "year_start": row.year,
         "issue_count": 1,
         "format_label": row.format_label or "Single publication",
+        "store_date": row.store_date.isoformat() if row.store_date else None,
     }
 
 
@@ -214,6 +215,8 @@ class LinkChoice:
                 issue_id=event_local_id,
                 issue_number_text=target.issue.issue_number_text,
                 series_type=target.kind.value,
+                format_label=target.kind.ui_display_name,
+                store_date=target.issue.store_date.isoformat() if target.issue.store_date else None,
             )
             claims = series.identities
         elif self.parent_id:

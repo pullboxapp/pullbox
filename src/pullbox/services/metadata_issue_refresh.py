@@ -116,6 +116,7 @@ async def refresh_issue_from_sources(
                 replace_managed=True,
                 parent_identities=before.series.identities,
                 reviewed_issue_year=before.series.values.year_start,
+                edition_witnesses=member.witnesses,
                 include_issue_contents=True,
                 only_sources=only_sources,
                 excluded_crosslinks=frozenset(unlinked.get(issue_id, ())),

@@ -1,5 +1,6 @@
 """Interactive series linking and the outcome for existing library issues."""
 
+from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -37,7 +38,24 @@ class SeriesLinksRead(BaseModel):
     sources: list[SeriesLinkSource]
 
 
+class EditionFacts(BaseModel):
+    year: int | None
+    format_label: str | None
+    store_date: date | None
+    page_count: int | None
+    file_pages: int | None = None
+
+
+class EditionComparison(BaseModel):
+    library: EditionFacts
+    provider: EditionFacts
+    warning: str | None
+
+
 class SeriesLinkPreview(BaseModel):
+    edition_comparison: EditionComparison | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     additional_links: tuple[ExternalIdentityRef, ...] = ()
     current: SeriesLinkCurrent
     candidate: ProviderSeriesRead

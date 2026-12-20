@@ -749,12 +749,32 @@ async def _standalone_catalog(
             f"{label} Review the series link. This match requires #1 to be the only issue "
             "in the library series and the linked GCD series to have just one base issue."
         )
-    if identity not in state.issues[0].identities:
-        raise SeriesRefreshError(
-            f"{label} Open library issue #1 and choose Link provider to review the GCD match. "
-            "Confirm only if the issue IDs match."
-        )
     member = state.issues[0].values
+    if identity not in state.issues[0].identities:
+        linked = next(
+            (
+                ref.external_id
+                for ref in state.issues[0].identities
+                if ref.namespace is IdentityNamespace.GCD
+            ),
+            None,
+        )
+        if linked:
+            raise SeriesRefreshError(
+                f"{label} Library #1 is linked to GCD issue {linked} instead. "
+                "Review the GCD series link and use Link provider on the correct edition. "
+                "No issue link was replaced."
+            )
+        if member.store_date and row.store_date and member.store_date != row.store_date:
+            raise SeriesRefreshError(
+                f"{label} Store date: {member.store_date} for library #1, {row.store_date} on GCD. "
+                "Check the GCD series link and printing on Series Details before linking #1. "
+                "No GCD issue was linked."
+            )
+        raise SeriesRefreshError(
+            f"{label} Library #1 has no verified GCD issue link. Open #1 and choose "
+            "Link provider to compare the edition and Store date before confirming."
+        )
     try:
         await verify_unnumbered_issue(
             registry,
@@ -762,6 +782,7 @@ async def _standalone_catalog(
             member.issue_number_text,
             state.series.values.year_start,
             store_date=member.store_date,
+            witnesses=state.issues[0].witnesses,
         )
     except ValueError as exc:
         raise SeriesRefreshError(f"{label} {exc}") from exc

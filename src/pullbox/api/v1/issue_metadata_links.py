@@ -27,6 +27,8 @@ from pullbox.schemas.issue_metadata_editor import (
 )
 from pullbox.schemas.issue_metadata_links import (
     IssueCandidatesQuery,
+    IssueLinkCandidates,
+    IssueLinkConfirm,
     IssueLinkPreview,
     IssueLinkQuery,
     IssueLinksRead,
@@ -36,11 +38,8 @@ from pullbox.schemas.issue_unlink import UnlinkApproval, UnlinkPreview, UnlinkRe
 from pullbox.schemas.metadata_sources import (
     Comparison,
     IssueComparisonRequest,
-    IssueSearchResult,
-    MetadataFetch,
-    MetadataPage,
 )
-from pullbox.schemas.series_metadata_links import MetadataLinkReceipt, SeriesLinkConfirm
+from pullbox.schemas.series_metadata_links import MetadataLinkReceipt
 from pullbox.services.archive_metadata_binding import ArchiveMetadataBindingError
 from pullbox.services.archive_metadata_preservation import ArchiveMetadataRenderError
 from pullbox.services.archive_metadata_publication import ArchivePublicationError
@@ -140,7 +139,7 @@ async def links(
 
 @router.post(
     "/{issue_id}/metadata-links/candidates",
-    response_model=MetadataFetch[MetadataPage[IssueSearchResult]],
+    response_model=IssueLinkCandidates,
 )
 async def candidates(
     issue_id: LocalId,
@@ -148,13 +147,10 @@ async def candidates(
     session: DbSession,
     _user: InteractiveOperatorUser,
     settings: Settings,
-) -> MetadataFetch[MetadataPage[IssueSearchResult]]:
+) -> IssueLinkCandidates:
     try:
-        result = await issue_link_candidates(
+        response = await issue_link_candidates(
             session, issue_id, body, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
-        )
-        response = MetadataFetch[MetadataPage[IssueSearchResult]].model_validate(
-            result, from_attributes=True
         )
         if response.data:
             for row in response.data.results:
@@ -185,7 +181,7 @@ async def preview(
 @router.post("/{issue_id}/metadata-links/confirm", response_model=MetadataLinkReceipt)
 async def confirm(
     issue_id: LocalId,
-    body: SeriesLinkConfirm,
+    body: IssueLinkConfirm,
     session: DbSession,
     user: InteractiveOperatorUser,
     settings: Settings,
@@ -195,6 +191,7 @@ async def confirm(
             session,
             issue_id,
             body,
+            confirm_edition=body.confirm_edition,
             user_id=user.id,
             gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
         )

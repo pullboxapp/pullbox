@@ -17,7 +17,11 @@ from pullbox.schemas.metadata_sources import (
     SourceOutcome,
     SourceStatus,
 )
-from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, verify_unnumbered_issue
+from pullbox.services.gcd_unnumbered import (
+    EditionWitness,
+    is_gcd_unnumbered,
+    verify_unnumbered_issue,
+)
 from pullbox.services.metadata_assembly import (
     MetadataAssemblyError,
     MetadataCandidate,
@@ -62,6 +66,7 @@ async def fetch_metadata_snapshot(
     parent_identities: Sequence[ExternalIdentityRef] = (),
     initial_candidates: Sequence[MetadataCandidate] = (),
     reviewed_issue_year: int | None = None,
+    edition_witnesses: tuple[EditionWitness, ...] = (),
     include_issue_contents: bool = False,
     cache_first: bool = False,
     only_sources: frozenset[str] | None = None,
@@ -234,6 +239,7 @@ async def fetch_metadata_snapshot(
                     current.issue_number_text if current else None,
                     reviewed_issue_year,
                     store_date=current.store_date if current else None,
+                    witnesses=edition_witnesses,
                 )
                 # Assemble descriptive fields under the proven library designation.
                 # GCD supplied no number: never attribute the local #1 to the provider.

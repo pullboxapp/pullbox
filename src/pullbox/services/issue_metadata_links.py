@@ -28,6 +28,7 @@ from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.models.series import IssueCatalogState
 from pullbox.schemas.issue_metadata_links import (
     IssueCandidatesQuery,
+    IssueLinkCandidates,
     IssueLinkCurrent,
     IssueLinkPreview,
     IssueLinkQuery,
@@ -36,8 +37,6 @@ from pullbox.schemas.issue_metadata_links import (
 )
 from pullbox.schemas.metadata_identity_review import IdentityReviewRead
 from pullbox.schemas.metadata_sources import (
-    MetadataFetch,
-    MetadataPage,
     ProviderIssueRead,
     SourceCapability,
     SourceStatus,
@@ -48,8 +47,11 @@ from pullbox.schemas.series_metadata_links import (
     SeriesLinkIdentity,
 )
 from pullbox.services.gcd_unnumbered import (
+    EditionWitness,
+    compare_edition,
     is_gcd_unnumbered,
     proof_token,
+    provider_edition,
     recheck_standalone_issue,
     verify_unnumbered_issue,
 )
@@ -82,6 +84,7 @@ class IssueLinkContext:
     store_date: date | None
     parents: tuple[tuple[ExternalIdentityRef, State | None, int], ...]
     other_claims: tuple[tuple[str, str, str, int], ...]
+    witnesses: tuple[EditionWitness, ...] = ()
 
     @property
     def verified_parents(self) -> tuple[ExternalIdentityRef, ...]:
@@ -128,6 +131,7 @@ def _context_from_state(state: SeriesRefreshState, source: MetadataSource) -> Is
         issue.values.store_date,
         state.series.claims,
         claims,
+        issue.witnesses,
     )
 
 
@@ -139,7 +143,12 @@ def _parent(context: IssueLinkContext, source: MetadataSource) -> ExternalIdenti
 
 
 def _revision(
-    context: IssueLinkContext, source: MetadataSource, revision: int, *, proof: str | None = None
+    context: IssueLinkContext,
+    source: MetadataSource,
+    revision: int,
+    *,
+    proof: str | None = None,
+    confirm_edition: bool = False,
 ) -> str:
     # Only a review freshness digest, never authentication or password storage.
     payload = {
@@ -159,6 +168,11 @@ def _revision(
             context.store_date.isoformat() if context.store_date else None,
             proof,
         )
+    if confirm_edition:
+        payload["edition_witnesses"] = [
+            (w.label, w.revision, w.sale.isoformat(), w.gcd_id, w.title, w.binding)
+            for w in context.witnesses
+        ]
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
@@ -280,18 +294,25 @@ async def read_issue_links(
 
 async def issue_link_candidates(
     session: AsyncSession, issue_id: int, query: IssueCandidatesQuery, *, gcd_api_enabled: bool
-) -> MetadataFetch[MetadataPage[ProviderIssueRead]]:
+) -> IssueLinkCandidates:
     context = await _context(session, issue_id, query.source)
     parent = _parent(context, query.source)
     registry = await _registry(session, gcd_api_enabled=gcd_api_enabled)
     revision = registry.runtime[query.source].policy.revision
     await session.rollback()
     result = await registry.issues(query.source, parent.external_id, page=query.page)
+    edition = None
+    if result.data and result.data.total == 1 and len(result.data.results) == 1:
+        row = result.data.results[0]
+        if row.series_external_id == parent.external_id and is_gcd_unnumbered(row):
+            edition = await provider_edition(registry, row)
     current = await _context(session, issue_id, query.source)
     updated = await _registry(session, gcd_api_enabled=gcd_api_enabled)
     if current != context or updated.runtime[query.source].policy.revision != revision:
         raise ValueError("The issue or source settings changed. Load the provider issues again.")
-    return result
+    response = IssueLinkCandidates.model_validate(result, from_attributes=True)
+    response.edition_comparison = await compare_edition(session, context.current.series_id, edition)
+    return response
 
 
 async def preview_issue_link(
@@ -323,13 +344,15 @@ async def preview_issue_link(
             "Choose another match; no links were changed."
         )
     proof = None
+    support = None
     if unnumbered:
-        await verify_unnumbered_issue(
+        support = await verify_unnumbered_issue(
             registry,
             candidate,
             context.current.issue_number_text,
             context.series_year,
             store_date=context.store_date,
+            witnesses=context.witnesses,
         )
         proof = proof_token(registry)
     if any(
@@ -363,6 +386,7 @@ async def preview_issue_link(
         context.other_claims,
         excluded_parents=excluded_parents,
     )
+    edition = await provider_edition(registry, candidate)
     async with metadata_write_scope(session):
         await _lock(session, context, issue_id)
         updated = await _registry(session, gcd_api_enabled=gcd_api_enabled)
@@ -388,7 +412,13 @@ async def preview_issue_link(
                     ExactIdentityEvidence(
                         identity, IdentityEvidenceKind.PROVIDER_RESULT, query.source
                     ),
-                    _revision(context, query.source, revision, proof=proof),
+                    _revision(
+                        context,
+                        query.source,
+                        revision,
+                        proof=proof,
+                        confirm_edition=support is not None,
+                    ),
                     source_identity=identity,
                     parent_identity=parent,
                     additional_links=additions,
@@ -401,6 +431,8 @@ async def preview_issue_link(
             )
         )
     return IssueLinkPreview(
+        edition_support=support.label if support else None,
+        edition_comparison=await compare_edition(session, context.current.series_id, edition),
         current=context.current,
         candidate=candidate,
         source_revision=revision,
@@ -459,6 +491,7 @@ async def _retained_detail(
                 context.current.issue_number_text,
                 context.series_year,
                 store_date=context.store_date,
+                witnesses=context.witnesses,
             )
         return detail
     except ValueError:
@@ -472,6 +505,7 @@ async def confirm_issue_link(
     *,
     user_id: int,
     gcd_api_enabled: bool,
+    confirm_edition: bool = False,
 ) -> MetadataLinkReceipt:
     state = await _state(session, issue_id)
     context = _context_from_state(state, MetadataSource.METRON_API)
@@ -495,13 +529,47 @@ async def confirm_issue_link(
         registry = await _registry(session, gcd_api_enabled=gcd_api_enabled)
         parent = _parent(current, source)
         additions = saved_links(source, evidence)
-        digest_matches = digest == _revision(current, source, body.source_revision)
+        digest_matches = not confirm_edition and digest == _revision(
+            current, source, body.source_revision
+        )
         unnumbered = False
         if not digest_matches and source.identity_namespace is IdentityNamespace.GCD:
             proof = proof_token(registry)
             digest_matches = proof is not None and digest == _revision(
-                current, source, body.source_revision, proof=proof
+                current,
+                source,
+                body.source_revision,
+                proof=proof,
+                confirm_edition=confirm_edition,
             )
+            # Older tabs can display a new preview but only send ordinary link approval.
+            if (
+                not confirm_edition
+                and not digest_matches
+                and proof is not None
+                and detail is not None
+                and current.witnesses
+                and digest
+                == _revision(
+                    current, source, body.source_revision, proof=proof, confirm_edition=True
+                )
+            ):
+                raise ValueError(
+                    "The Store dates differ. Reload the issue page, review the GCD match again, "
+                    "and choose Confirm GCD edition only if the binding and printing match. "
+                    "No link was changed."
+                )
+            if confirm_edition:
+                digest_matches = (
+                    digest_matches
+                    and bool(current.witnesses)
+                    and context.witnesses == current.witnesses
+                    and detail is not None
+                    and is_gcd_unnumbered(detail)
+                    and detail.source is source
+                    and detail.external_id == event.external_id
+                    and detail.series_external_id == parent.external_id
+                )
             if digest_matches:
                 await recheck_standalone_issue(
                     session, registry, current.current.series_id, issue_id
@@ -535,7 +603,8 @@ async def confirm_issue_link(
                 issue_id=issue_id,
                 metron_issue_id=event.external_id,
             )
-        if not receipt.replayed:
+        # A date discrepancy authorizes the identity only, not a metadata change.
+        if not receipt.replayed and not confirm_edition:
             try:
                 if (
                     detail is None

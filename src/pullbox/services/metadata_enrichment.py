@@ -559,6 +559,7 @@ async def _preview_record(
             overrides=record.overrides,
             parent_identities=parent.identities if parent else (),
             reviewed_issue_year=parent.values.year_start if parent and only_issue else None,
+            edition_witnesses=record.witnesses,
         )
         for candidate in fetched.candidates:
             if isinstance(candidate, ProviderIssueRead) and not (

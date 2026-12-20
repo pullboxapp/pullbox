@@ -97,6 +97,273 @@ async def _preview_omnibus(client, issue, source="gcd_local", identifier="261039
     )
 
 
+@pytest.fixture
+async def paperback(authenticated_client, sec_db, tmp_path, omnibus):
+    client = authenticated_client
+    with closing(sqlite3.connect(tmp_path / "gcd.db")) as db, db:
+        db.executescript("""
+            ALTER TABLE gcd_series ADD COLUMN binding TEXT;
+            UPDATE gcd_series SET name='Superman and the Authority', year_began=2022,
+                year_ended=2022, binding='trade paperback' WHERE id=209077;
+            UPDATE gcd_issue SET page_count=148, on_sale_date='2022-11-22'
+                WHERE series_id=209077;
+            INSERT INTO gcd_series VALUES
+                (178475,'Superman and the Authority','Superman',2021,2021,1,1,1,0,0,1,'',1,
+                 'collected edition','hardcover with dustjacket');
+            INSERT INTO gcd_issue VALUES
+                (2281345,178475,'[nn]','',1,0,NULL,'','2021-11-00','2021-11-30',152,0);
+        """)
+    assert (await activate(client, tmp_path / "gcd.db", revision=1)).status_code == 200
+    async with sec_db.begin() as session:
+        issue = await session.get(Issue, omnibus)
+        issue.store_date = date(2021, 11, 30)
+        issue.page_count = 152
+        issue.issue_type = IssueType.TPB
+        series_id = issue.series_id
+        book = await session.get(Series, series_id)
+        book.title = "Superman and the Authority"
+        book.series_type = SeriesType.TPB
+        book.year_start = 2021
+        book.year_end = 2022
+        book.issue_count = 1
+    return series_id, omnibus
+
+
+async def _link_publication(sec_db, issue_id, title="Superman and the Authority TP", day=22):
+    from pullbox.models import User
+    from pullbox.providers.metadata.locg import (
+        CatalogIssue,
+        CatalogSelection,
+        Publication,
+        SeriesHit,
+    )
+    from pullbox.services.locg_series_add import record_edition_identity
+
+    async with sec_db.begin() as session:
+        selection = CatalogSelection(
+            SeriesHit(id=151302, title="Superman and the Authority"),
+            (CatalogIssue(2346682, 1, "1"),),
+            "b" * 64,
+            Publication(id=2346682, title=title, year=2022, store_date=date(2022, 11, day)),
+        )
+        await record_edition_identity(
+            session,
+            await session.get(Issue, issue_id),
+            selection,
+            await session.scalar(select(User.id)),
+        )
+
+
+@pytest.mark.parametrize("source", ["gcd_local", "gcd_api_v2"])
+async def test_corroborated_edition_requires_explicit_link_only_confirmation(
+    authenticated_client, sec_db, sec_app, monkeypatch, paperback, source
+):
+    client = authenticated_client
+    series_id, issue_id = paperback
+    await _link_publication(sec_db, issue_id)
+    if source == "gcd_api_v2":
+        await _stub_api(client, sec_app, monkeypatch, 2610396, 209077, "2022-11-22")
+    async with sec_db() as session:
+        with pytest.raises(SeriesRefreshError, match="Link provider"):
+            await refresh_series_catalog_from_sources(session, series_id)
+    preview = await _preview_omnibus(client, issue_id, source)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["edition_support"] == "LOCG 2346682"
+    assert "Store date" in preview.json()["edition_comparison"]["warning"]
+    body = confirmation(preview.json())
+    url = f"/api/v1/issues/{issue_id}/metadata-links/confirm"
+    implicit = await client.post(url, json=body, headers=csrf(client))
+    assert implicit.status_code == 409, implicit.text
+    assert "Reload the issue page" in implicit.json()["detail"]
+    assert "Confirm GCD edition" in implicit.json()["detail"]
+    async with sec_db() as session:
+        assert (await session.scalars(select(IssueExternalIdentity))).one().external_id == "2346682"
+    explicit = await client.post(url, json={**body, "confirm_edition": True}, headers=csrf(client))
+    assert explicit.status_code == 200, explicit.text
+    assert explicit.json()["filled_fields"] == 0
+    async with sec_db() as session:
+        assert set(await session.scalars(select(IssueExternalIdentity.external_id))) == {
+            "2346682",
+            "2610396",
+        }
+        issue = await session.get(Issue, issue_id)
+        assert (issue.store_date, issue.page_count, issue.issue_number_text) == (
+            date(2021, 11, 30),
+            152,
+            "1",
+        )
+        result = await refresh_series_catalog_from_sources(session, series_id)
+        assert not result.notices and not result.created_issue_ids
+    refreshed = await client.post(
+        f"/api/v1/issues/{issue_id}/refresh-metadata", headers=csrf(client)
+    )
+    assert refreshed.status_code == 200, refreshed.text
+
+
+@pytest.mark.parametrize("change", ["unlink", "stale", "changed"])
+async def test_corroborating_link_must_still_match_on_confirmation(
+    authenticated_client, sec_db, paperback, change
+):
+    import json
+
+    _, issue_id = paperback
+    await _link_publication(sec_db, issue_id)
+    client = authenticated_client
+    preview = await _preview_omnibus(client, issue_id)
+    assert preview.status_code == 200, preview.text
+    async with sec_db.begin() as session:
+        link = await session.scalar(select(IssueExternalIdentity))
+        if change == "unlink":
+            await session.delete(link)
+        elif change == "stale":
+            link.verification_state = "stale"
+        else:
+            locator = json.loads(link.evidence_locator)
+            locator["edition"]["publication"]["store_date"] = "2022-11-23"
+            link.evidence_locator = json.dumps(locator)
+    result = await client.post(
+        f"/api/v1/issues/{issue_id}/metadata-links/confirm",
+        json={**confirmation(preview.json()), "confirm_edition": True},
+        headers=csrf(client),
+    )
+    assert result.status_code == 409, result.text
+    async with sec_db() as session:
+        assert not await session.scalar(
+            select(IssueExternalIdentity).where(IssueExternalIdentity.identity_namespace == "gcd")
+        )
+
+
+@pytest.mark.parametrize(
+    ("title", "day"),
+    [
+        ("Other Book TP", 22),
+        ("Superman and the Authority HC", 22),
+        ("Superman and the Authority TP", 23),
+    ],
+)
+async def test_incomplete_edition_agreement_does_not_unlock_gcd(
+    authenticated_client, sec_db, paperback, title, day
+):
+    _, issue_id = paperback
+    await _link_publication(sec_db, issue_id, title, day)
+    preview = await _preview_omnibus(authenticated_client, issue_id)
+    assert preview.status_code == 409, preview.text
+
+
+@pytest.mark.parametrize("change", [None, "issue", "parent", "stale", "other_gcd", "no_cross_id"])
+async def test_alternate_provider_must_explicitly_identify_the_same_gcd_issue(
+    authenticated_client, sec_db, paperback, change
+):
+    from datetime import UTC, datetime
+
+    from pullbox.core.metadata_identity import (
+        ExternalIdentityRef,
+        IdentityNamespace,
+        MetadataEntityKind,
+    )
+    from pullbox.schemas.metadata_sources import ProviderIssueRead
+    from pullbox.services.editor_observations import issue_bindings, remember
+
+    series_id, issue_id = paperback
+    async with sec_db.begin() as db:
+        db.add(
+            SeriesExternalIdentity(
+                series_id=series_id,
+                identity_namespace="metron",
+                external_id="911",
+                verification_state="verified",
+                evidence_kind="user_selection",
+            )
+        )
+        link = IssueExternalIdentity(
+            issue_id=issue_id,
+            identity_namespace="metron",
+            external_id="922",
+            verification_state="verified",
+            evidence_kind="user_selection",
+        )
+        db.add(link)
+        await db.flush()
+        row = ProviderIssueRead(
+            source="metron_api",
+            identity_namespace="metron",
+            external_id="923" if change == "issue" else "922",
+            series_external_id="912" if change == "parent" else "911",
+            issue_number_text="1",
+            store_date=date(2022, 11, 22),
+            cross_identities=[]
+            if change == "no_cross_id"
+            else [
+                ExternalIdentityRef(
+                    IdentityNamespace.GCD,
+                    MetadataEntityKind.ISSUE,
+                    "2610895" if change == "other_gcd" else "2610396",
+                )
+            ],
+        )
+        await remember(db, await issue_bindings(db, issue_id, series_id), row, datetime.now(UTC))
+        if change == "stale":
+            link.revision += 1
+    preview = await _preview_omnibus(authenticated_client, issue_id)
+    if change is None:
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["edition_support"] == "Metron 922"
+    else:
+        assert preview.status_code == 409, preview.text
+
+
+async def test_gcd_edition_review_and_refresh_explain_different_printing(
+    authenticated_client, sec_db, paperback
+):
+    client = authenticated_client
+    series_id, omnibus = paperback
+    async with sec_db() as session:
+        with pytest.raises(SeriesRefreshError) as error:
+            await refresh_series_catalog_from_sources(session, series_id)
+        message = str(error.value)
+        assert "2022-11-22" in message and "2021-11-30" in message
+        assert "series link" in message and "2610396" in message
+        assert "only if the issue IDs match" not in message
+    candidates = await client.post(
+        f"/api/v1/issues/{omnibus}/metadata-links/candidates",
+        json={"source": "gcd_local"},
+        headers=csrf(client),
+    )
+    assert candidates.status_code == 200, candidates.text
+    assert "Store date" in candidates.json()["edition_comparison"]["warning"]
+    issue_review = await _preview_omnibus(client, omnibus)
+    assert issue_review.status_code == 409
+    assert "2021-11-30" in issue_review.text and "2022-11-22" in issue_review.text
+    async with sec_db.begin() as session:
+        assert await session.scalar(select(IssueExternalIdentity)) is None
+        await session.delete(await session.scalar(select(SeriesExternalIdentity)))
+    preview = await client.post(
+        f"/api/v1/series/{series_id}/metadata-links/preview",
+        json={"source": "gcd_local", "external_id": "209077"},
+        headers=csrf(client),
+    )
+    assert preview.status_code == 200, preview.text
+    comparison = preview.json()["edition_comparison"]
+    assert comparison["library"]["page_count"] == 152
+    assert comparison["library"]["store_date"] == "2021-11-30"
+    assert comparison["provider"]["format_label"] == "trade paperback"
+    assert comparison["provider"]["page_count"] == 148
+    assert comparison["provider"]["store_date"] == "2022-11-22"
+    assert "Store date" in comparison["warning"]
+    hardcover = await client.post(
+        f"/api/v1/series/{series_id}/metadata-links/preview",
+        json={"source": "gcd_local", "external_id": "178475"},
+        headers=csrf(client),
+    )
+    assert hardcover.status_code == 200, hardcover.text
+    comparison = hardcover.json()["edition_comparison"]
+    assert comparison["library"]["store_date"] == comparison["provider"]["store_date"]
+    assert comparison["library"]["page_count"] == comparison["provider"]["page_count"]
+    assert "format" in comparison["warning"]
+    async with sec_db() as session:
+        assert await session.scalar(select(SeriesExternalIdentity)) is None
+
+
 @pytest.mark.parametrize("api", [False, True])
 async def test_series_refresh_preserves_verified_unnumbered_issue(
     authenticated_client, sec_app, sec_db, monkeypatch, civil_war, api
@@ -185,6 +452,10 @@ async def test_unnumbered_omnibus_uses_exact_sale_date_through_refresh(
     base = f"/api/v1/issues/{omnibus}"
     result = await _preview_omnibus(client, omnibus)
     assert result.status_code == 200, result.text
+    comparison = result.json()["edition_comparison"]
+    assert comparison["provider"]["store_date"] == comparison["library"]["store_date"]
+    assert comparison["provider"]["year"] == 2024
+    assert comparison["library"]["year"] == 2023
     receipt = await client.post(
         base + "/metadata-links/confirm", json=confirmation(result.json()), headers=csrf(client)
     )
