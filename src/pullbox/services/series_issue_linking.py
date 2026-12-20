@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
 from pullbox import config
+from pullbox.core.issue_barcodes import barcode_gtin
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import (
     ExternalIdentityRef,
@@ -62,6 +63,7 @@ class LibraryMember:
     issue_type: IssueType
     codes: frozenset[str] = frozenset()
     alternative_number: str | None = None
+    isbns: frozenset[str] = frozenset()
 
 
 async def library_members(
@@ -162,7 +164,16 @@ async def corroborating_members(
         return members
     locg = config.get_settings().metadata_locg_experimental_enabled
     codes = await library_codes(db, series_id, {m.id: m.number for m in members}, include_locg=locg)
-    members = [replace(m, codes=frozenset(codes[m.id])) if m.id in codes else m for m in members]
+    members = [
+        replace(
+            m,
+            codes=frozenset(value for scheme, value in codes[m.id] if scheme == "upc"),
+            isbns=frozenset(value for scheme, value in codes[m.id] if scheme == "isbn"),
+        )
+        if m.id in codes
+        else m
+        for m in members
+    ]
     if not locg:
         return members
     parent = await db.scalar(
@@ -235,6 +246,17 @@ async def standalone_link_problem(
     return await automatic_unnumbered_problem(registry, state, bundle.series, row)
 
 
+def _numbered_singleton(members: list[LibraryMember], bundle: SourceSeriesBundle) -> bool:
+    return (
+        bundle.series.identity_namespace is IdentityNamespace.GCD
+        and bundle.series.issue_count in (None, 1)
+        and not bundle.uses_library_number
+        and len(members) == len(bundle.issues) == bundle.catalog_total == 1
+        and not bundle.excluded_issues
+        and members[0].number == bundle.issues[0].issue_number_text == "1"
+    )
+
+
 def _candidates(
     members: list[LibraryMember], bundle: SourceSeriesBundle
 ) -> dict[int, tuple[ProviderIssueRead, bool]]:
@@ -256,10 +278,27 @@ def _candidates(
             continue
         rows[number] = None if number in rows else item
     eligible = {}
+    singleton = _numbered_singleton(members, bundle)
     for member in members:
         row = rows.get(member.number)
         if row is None or counts[member.number] != 1:
             continue
+        if singleton:
+            if member.sale and row.store_date and member.sale != row.store_date:
+                continue
+            if row.gcd_store_date_unverified or (
+                row.edition_printing and row.edition_printing.base_printing is False
+            ):
+                continue
+            if (
+                member.sale
+                and row.gcd_store_date_partial
+                and not member.sale.isoformat().startswith(row.gcd_store_date_partial)
+            ):
+                continue
+            isbn = barcode_gtin("isbn", row.edition_printing.isbn if row.edition_printing else None)
+            if isbn and member.isbns and member.isbns != {isbn}:
+                continue
         code = issue_code(row)
         match = False
         if code and member.codes:
@@ -267,13 +306,21 @@ def _candidates(
                 # A date or title must not paper over an edition conflict.
                 continue
             match = (
-                member.issue_type is IssueType.ISSUE
+                (member.issue_type is IssueType.ISSUE or singleton)
                 and not bundle.uses_library_number
                 and (
                     row.source is not MetadataSource.GCD_API_V2
                     or bundle.gcd_variant_upcs is not None
                 )
             )
+        # A title and cover month alone cannot identify a special or a collected volume.
+        if (
+            singleton
+            and member.issue_type is not IssueType.ISSUE
+            and not match
+            and not (member.sale and member.sale == row.store_date)
+        ):
+            continue
         # A projected [nn] has independent edition proof, not a fabricated date.
         eligible[member.id] = (row, match or bundle.uses_library_number)
     return eligible
@@ -282,10 +329,11 @@ def _candidates(
 def corroborated_ids(members: list[LibraryMember], bundle: SourceSeriesBundle) -> set[str]:
     """Preflight only. The writer checks ownership, duplicate numbers and all claims again."""
     candidates = _candidates(members, bundle)
+    singleton = _numbered_singleton(members, bundle)
     return {
         row.external_id
         for member in members
-        if (member.issue_type is IssueType.ISSUE or bundle.uses_library_number)
+        if (member.issue_type is IssueType.ISSUE or bundle.uses_library_number or singleton)
         and member.id in candidates
         for row, matched in (candidates[member.id],)
         if _corroborated(member, row, matched)

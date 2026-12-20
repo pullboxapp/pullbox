@@ -114,10 +114,12 @@ async def _locg(
         state.notices.remove(notice)
 
 
-_UNNUMBERED = re.compile(r"^(GCD (?:API|Local) lists issue ID (\d+) as unnumbered \[nn\]\. )")
+_EDITION = re.compile(
+    r"^(GCD (?:API|Local) (?:lists )?issue ID (\d+)(?: as unnumbered \[nn\])?\. )"
+)
 
 
-async def _unnumbered_notices(
+async def _edition_notices(
     db: AsyncSession, sid: int, parent: str, state: SeriesSyncStatus
 ) -> None:
     # Only unlinked-edition guidance is resolved by a link. A catalog or
@@ -125,7 +127,7 @@ async def _unnumbered_notices(
     notices = [
         (notice, match)
         for notice in state.notices
-        if (match := _UNNUMBERED.match(notice)) and "Open #1 and choose Link provider" in notice
+        if (match := _EDITION.match(notice)) and "Open #1 and choose Link provider" in notice
     ]
     if not notices:
         return
@@ -165,7 +167,7 @@ async def _unnumbered_notices(
         if not runtime or not runtime[0].gcd_snapshot:
             continue
         try:
-            edition = await GcdLocalSource(runtime[0].gcd_snapshot).unnumbered_edition(
+            edition = await GcdLocalSource(runtime[0].gcd_snapshot).standalone_edition(
                 parent, review_base=True
             )
         except MetadataSourceError:
@@ -188,7 +190,7 @@ async def reconcile_notices(
     if "locg" in parents:
         await _locg(db, sid, parents["locg"], state, reviews)
     if "gcd" in parents:
-        await _unnumbered_notices(db, sid, parents["gcd"], state)
+        await _edition_notices(db, sid, parents["gcd"], state)
     # Older runs treated a missing local row as a bad link even after the API
     # returned the verified issue. Require a current, exact cached response.
     stale = {

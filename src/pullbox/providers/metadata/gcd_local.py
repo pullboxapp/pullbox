@@ -261,6 +261,28 @@ def _issue(
     return normalize_gcd_issue(result, detail=detail)
 
 
+def _same_day_cover(base: sqlite3.Row, other: sqlite3.Row, sale: date | None) -> bool:
+    """GCD uses variant_of for both cover alternatives and later printings."""
+    row = dict(other)
+    label = row.get("variant_name") or ""
+    return bool(
+        sale
+        and base["on_sale_date"]
+        and sale.isoformat().startswith(base["on_sale_date"])
+        and other["variant_of_id"] == base["id"]
+        and other["number"] == base["number"]
+        and re.search(r"\bcover\b", label, re.I)
+        and not re.search(r"print|edition|facsimile|reissue|\?", label, re.I)
+        and row.get("on_sale_date_uncertain") == 0
+        and other["on_sale_date"] == sale.isoformat()
+        and other["page_count"] == base["page_count"]
+        and base["page_count"]
+        and not row.get("page_count_uncertain")
+        and not row.get("isbn")
+        and not row.get("barcode")
+    )
+
+
 class GcdLocalSource:
     def __init__(self, snapshot: GcdSnapshot | None) -> None:
         if snapshot is None:
@@ -313,8 +335,14 @@ class GcdLocalSource:
         """Require explicit one-shot format and one canonical issue in the linked volume."""
         return await self._standalone_issue(series_id, year, require_one_shot=True)
 
-    async def unnumbered_edition(
-        self, series_id: str, *, require_single_printing: bool = False, review_base: bool = False
+    async def standalone_edition(
+        self,
+        series_id: str,
+        *,
+        require_single_printing: bool = False,
+        review_base: bool = False,
+        cover_sale: date | None = None,
+        numbered: bool = False,
     ) -> tuple[ProviderSeriesRead, ProviderIssueRead] | None:
         """Read edition facts without fetching credits or artwork."""
 
@@ -325,7 +353,7 @@ class GcdLocalSource:
                 .where(SERIES.c.id == series_id)
             )
             strict = require_single_printing or review_base
-            if strict:
+            if strict and not numbered:
                 profile_query = profile_query.where(
                     SERIES.c.is_current == 0, column("is_singleton") == 1
                 )
@@ -352,18 +380,43 @@ class GcdLocalSource:
                     if key in columns:
                         query = query.add_columns(literal_column(f"gcd_issue.{key}"))
             query = with_page_certainty(query, found[0]["has_certainty"])
-            members = rows(db, query.where(ISSUE.c.series_id == series_id).limit(2))
-            if len(members) != 1 or members[0]["number"] != "[nn]":
+            limit = 101 if require_single_printing and cover_sale else 2
+            members = rows(db, query.where(ISSUE.c.series_id == series_id).limit(limit))
+            bases = [m for m in members if m["variant_of_id"] is None]
+            if (
+                len(members) >= limit
+                or len(bases) != 1
+                or bases[0]["number"] != ("1" if numbered else "[nn]")
+            ):
+                return None
+            base = bases[0]
+            if any(not _same_day_cover(base, m, cover_sale) for m in members if m is not base):
                 return None
             if strict:
-                row = dict(members[0])
+                row = dict(base)
                 if row["variant_of_id"] is not None or row.get("variant_name"):
                     return None
                 if row["on_sale_date"] and row.get("on_sale_date_uncertain") is None:
                     return None
             profile = _series(found[0], self.snapshot)
             profile.publication_choices = local_series_choices(db, found[0])
-            return profile, _issue(members[0], self.snapshot, detail=strict)
+            if (
+                require_single_printing
+                and profile.publication_choices.get("binding") == "saddle-stitched"
+            ):
+                if not db.execute(
+                    "SELECT 1 FROM pragma_table_info('gcd_series') WHERE name='publishing_format'"
+                ).fetchone():
+                    return None
+                publication = rows(
+                    db,
+                    select(column("publishing_format"))
+                    .select_from(SERIES)
+                    .where(SERIES.c.id == series_id),
+                )
+                if text_fact(publication[0][0]) not in {"one-shot", "one shot"}:
+                    return None
+            return profile, _issue(base, self.snapshot, detail=strict)
 
         return await self._read(read)
 

@@ -39,9 +39,10 @@ from pullbox.services.cover_resolver import resolve_covers_dir
 from pullbox.services.gcd_unnumbered import (
     edition_date_warning,
     is_gcd_unnumbered,
+    numbered_edition_conflict,
     provider_edition,
     recheck_standalone_issue,
-    verify_unnumbered_issue,
+    verify_standalone_issue,
 )
 from pullbox.services.import_metadata_progress import refresh_existing_catalog_activity
 from pullbox.services.locg_issue_linking import link_refresh_siblings
@@ -761,10 +762,35 @@ async def _standalone_catalog(
 ) -> SourceSeriesBundle:
     """Project a verified match or an independently corroborated singleton for linking."""
     row = next((item for item in bundle.issues if is_gcd_unnumbered(item)), None)
+    if (
+        row is None
+        and len(bundle.issues) == bundle.catalog_total == len(state.issues) == 1
+        and not bundle.excluded_issues
+    ):
+        member_state = state.issues[0]
+        candidate = bundle.issues[0]
+        if member_state.gcd_edition:
+            row = candidate
+        elif numbered_edition_conflict(state, candidate) and not any(
+            ref.namespace is IdentityNamespace.GCD for ref in member_state.identities
+        ):
+            warning = edition_date_warning(
+                state.series.values.year_start,
+                member_state.values.store_date,
+                bundle.series.year_start,
+                candidate,
+            )
+            raise SeriesRefreshError(
+                f"{SOURCE_LABELS[candidate.source]} issue ID {candidate.external_id}. {warning}"
+            )
     if row is None:
         return bundle
     identity = ExternalIdentityRef(IdentityNamespace.GCD, MetadataEntityKind.ISSUE, row.external_id)
-    label = _unnumbered_label(row)
+    label = (
+        _unnumbered_label(row)
+        if is_gcd_unnumbered(row)
+        else f"{SOURCE_LABELS[row.source]} issue ID {row.external_id}."
+    )
     if (
         bundle.catalog_total != 1
         or len(bundle.issues) != 1
@@ -838,7 +864,7 @@ async def _standalone_catalog(
             f"{label} {missing}{reason} Open #1 and choose Link provider to review the edition."
         )
     try:
-        await verify_unnumbered_issue(
+        await verify_standalone_issue(
             registry,
             row,
             member.issue_number_text,
@@ -849,7 +875,7 @@ async def _standalone_catalog(
         )
     except ValueError as exc:
         raise SeriesRefreshError(f"{label} {exc}") from exc
-    return project_standalone(bundle)
+    return project_standalone(bundle) if is_gcd_unnumbered(row) else bundle
 
 
 async def _catalogs(

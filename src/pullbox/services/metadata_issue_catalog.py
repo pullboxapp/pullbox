@@ -183,8 +183,8 @@ async def apply_issue_batch(
         fields = ISSUE_FIELDS
         if preserve_issue_number:
             fields = fields - {"issue_number_text"}
-            if existing and existing.gcd_edition:
-                fields = fields - {"cover_date", "store_date"}
+        if existing and existing.gcd_edition and source.identity_namespace is IdentityNamespace.GCD:
+            fields = fields - {"cover_date", "store_date"}
         snapshot = assemble_metadata(
             MetadataEntityKind.ISSUE,
             tuple(dict.fromkeys((*(existing.identities if existing else ()), identity, *matched))),

@@ -10,7 +10,7 @@ from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.schemas.metadata_sources import ProviderIssueRead, SourceCapability, SourceStatus
 from pullbox.services.character_registry import index_issue_cast
 from pullbox.services.creator_registry import index_credits
-from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, verify_unnumbered_issue
+from pullbox.services.gcd_unnumbered import needs_edition_check, verify_standalone_issue
 from pullbox.services.metadata_cover_listings import save_cover_listings
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_issue_contents import save_issue_contents
@@ -60,8 +60,8 @@ async def matches_issue(
         )
         if not matches_identity(before.series, member, source, profile):
             return False
-        if is_gcd_unnumbered(profile):
-            await verify_unnumbered_issue(
+        if needs_edition_check(profile, member.gcd_edition):
+            await verify_standalone_issue(
                 reader,
                 profile,
                 member.values.issue_number_text,

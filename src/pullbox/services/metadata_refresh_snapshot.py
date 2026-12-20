@@ -7,7 +7,11 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict
 
 from pullbox.core.featured_names import APPEARANCE_GROUP
-from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind, MetadataSource
+from pullbox.core.metadata_identity import (
+    ExternalIdentityRef,
+    MetadataEntityKind,
+    MetadataSource,
+)
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues, field_domain
 from pullbox.schemas.metadata_sources import (
     ProviderIssueRead,
@@ -21,7 +25,8 @@ from pullbox.services.gcd_unnumbered import (
     EditionWitness,
     ReviewedEdition,
     is_gcd_unnumbered,
-    verify_unnumbered_issue,
+    needs_edition_check,
+    verify_standalone_issue,
 )
 from pullbox.services.metadata_assembly import (
     MetadataAssemblyError,
@@ -247,9 +252,9 @@ async def fetch_metadata_snapshot(
             if (
                 reviewed_issue_year is not None
                 and isinstance(candidate, ProviderIssueRead)
-                and is_gcd_unnumbered(candidate)
+                and needs_edition_check(candidate, gcd_edition)
             ):
-                await verify_unnumbered_issue(
+                await verify_standalone_issue(
                     reader,
                     candidate,
                     current.issue_number_text if current else None,
@@ -258,15 +263,15 @@ async def fetch_metadata_snapshot(
                     witnesses=edition_witnesses,
                     approved=gcd_edition,
                 )
-                # Assemble descriptive fields under the proven library designation.
-                # GCD supplied no number: never attribute the local #1 to the provider.
-                requested_fields = requested_fields - {"issue_number_text"}
                 if gcd_edition:
                     requested_fields = requested_fields - {"store_date", "cover_date"}
                     needed.difference_update({"store_date", "cover_date"})
-                needed.discard("issue_number_text")
-                unnumbered[source] = candidate
-                candidate = candidate.model_copy(update={"issue_number_text": "1"})
+                if is_gcd_unnumbered(candidate):
+                    # GCD supplied no number: never attribute the local #1 to the provider.
+                    requested_fields = requested_fields - {"issue_number_text"}
+                    needed.discard("issue_number_text")
+                    unnumbered[source] = candidate
+                    candidate = candidate.model_copy(update={"issue_number_text": "1"})
             candidates.append(await checked(candidate))
             snapshot = assemble(local=True)
     return MetadataRefreshSnapshot(

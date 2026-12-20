@@ -338,6 +338,119 @@ async def _sentient_refresh(sec_db, series_id, api):
         await session.commit()
 
 
+@pytest.mark.parametrize(
+    "publisher,alias",
+    [
+        ("DC", "DC Comics"),
+        ("Vault", "Vault Comics"),
+        ("AfterShock", "Aftershock Comics"),
+        ("Valiant Entertainment", "DMG/Valiant Entertainment"),
+    ],
+)
+def test_only_reviewed_publisher_aliases_match(publisher, alias):
+    from pullbox.services.gcd_unnumbered import _publisher
+
+    assert _publisher(publisher) == _publisher(alias)
+    assert _publisher("Another") != _publisher("Another Comics")
+    assert _publisher("DMG") != _publisher("Valiant Entertainment")
+
+
+def test_numbered_special_requires_complete_unique_evidence():
+    from dataclasses import replace
+
+    from pullbox.providers.metadata.gcd_api_normalization import issue, series
+    from pullbox.services.metadata_series_adoption import SourceSeriesBundle
+    from pullbox.services.series_issue_linking import LibraryMember, corroborated_ids
+    from tests.unit.test_gcd_api_v2 import issue_row
+
+    code = "76194139302500111"
+    base = issue({**issue_row(), "barcode": code})
+    member = LibraryMember(
+        1, "1", None, None, None, date(2026, 4, 29), IssueType.SPECIAL, codes=frozenset({code})
+    )
+    parent = series({"id": 50494, "name": "Example", "issue_count": 1})
+    bundle = SourceSeriesBundle(parent, (base,), 1, 1, gcd_variant_upcs=())
+    assert corroborated_ids([member], bundle) == {base.external_id}
+    assert not corroborated_ids([member], replace(bundle, gcd_variant_upcs=None))
+    assert not corroborated_ids([member], replace(bundle, gcd_variant_upcs=(code,)))
+    assert not corroborated_ids([member], replace(bundle, catalog_total=2))
+    for updates in (
+        {"store_date": date(2026, 4, 28)},
+        {"store_date": date(2026, 4, 30)},
+        {"series_external_id": "1"},
+        {"issue_number_text": "2"},
+        {"gcd_store_date_unverified": True},
+    ):
+        assert not corroborated_ids(
+            [member], replace(bundle, issues=(base.model_copy(update=updates),))
+        )
+
+
+@pytest.mark.parametrize("kind", [IssueType.ANNUAL, IssueType.SPECIAL])
+async def test_numbered_singleton_refresh_matches_exact_sale(
+    authenticated_client, sec_db, sentient, tmp_path, kind
+):
+    sid, iid = sentient
+    path = tmp_path / "gcd.db"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE gcd_issue SET number='1', on_sale_date='2019-11-12' WHERE id=2125699")
+    assert (await activate(authenticated_client, path, revision=1)).status_code == 200
+    async with sec_db.begin() as session:
+        (await session.get(Issue, iid)).issue_type = kind
+        (await session.get(Series, sid)).series_type = SeriesType(kind.value)
+    await _sentient_refresh(sec_db, sid, False)
+    async with sec_db() as session:
+        link = (await session.scalars(select(IssueExternalIdentity))).one()
+        assert (link.issue_id, link.external_id) == (iid, "2125699")
+
+
+@pytest.mark.parametrize(
+    "label,eligible",
+    [
+        ("Ratio 1:10 Incentive Cover - Artist", True),
+        ("Second Printing Cover", False),
+        ("Cover - Reprint", False),
+        ("", False),
+    ],
+)
+async def test_partial_one_shot_requires_same_day_cover_not_reprint(
+    authenticated_client, sec_db, sentient, tmp_path, label, eligible
+):
+    sid, iid = sentient
+    path = tmp_path / "gcd.db"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""
+            ALTER TABLE gcd_issue ADD COLUMN variant_name TEXT;
+            ALTER TABLE gcd_series ADD COLUMN publishing_format TEXT;
+            UPDATE gcd_series SET publishing_format='one-shot',binding='saddle-stitched'
+                WHERE id=161786;
+            UPDATE gcd_publisher SET name='AfterShock' WHERE id=2;
+            UPDATE gcd_issue SET on_sale_date='2019-11', isbn=NULL WHERE id=2125699;
+        """)
+        db.execute(
+            """INSERT INTO gcd_issue
+            (id,series_id,number,deleted,variant_of_id,variant_name,page_count,on_sale_date)
+            VALUES (2125700,161786,'[nn]',0,2125699,?,180,'2019-11-12')""",
+            (label,),
+        )
+    assert (await activate(authenticated_client, path, revision=1)).status_code == 200
+    async with sec_db.begin() as session:
+        book = await session.get(Series, sid)
+        book.series_type = SeriesType.STANDARD
+        book.publisher = Publisher(name="Aftershock Comics")
+        issue = await session.get(Issue, iid)
+        issue.issue_type = IssueType.ISSUE
+        issue.page_count = 180
+    if eligible:
+        await _sentient_refresh(sec_db, sid, False)
+        async with sec_db() as session:
+            link = (await session.scalars(select(IssueExternalIdentity))).one()
+            assert (link.issue_id, link.external_id) == (iid, "2125699")
+    else:
+        with pytest.raises(SeriesRefreshError):
+            await _sentient_refresh(sec_db, sid, False)
+
+
 @pytest.mark.parametrize("api", [False, True])
 async def test_undated_edition_refresh_uses_verified_binding(
     authenticated_client, sec_app, sec_db, monkeypatch, sentient, api
@@ -881,6 +994,61 @@ async def test_manual_edition_review_preserves_dates_through_refresh(
         assert issue.release_date == issue.store_date == date(2021, 11, 30)
 
 
+@pytest.mark.parametrize("numbered", [True, False])
+async def test_conflicting_edition_with_verified_cached_isbn_requires_review(
+    authenticated_client, sec_db, conflicting_edition, tmp_path, monkeypatch, numbered
+):
+    from pullbox.providers.metadata.locg import IssueDetails
+    from pullbox.services import locg_cache
+
+    sid, iid = conflicting_edition
+    path = tmp_path / "gcd.db"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE gcd_publisher SET name='Valiant Entertainment' WHERE id=1")
+        db.execute("UPDATE gcd_issue SET on_sale_date='2021-12-01' WHERE id=2610396")
+        if numbered:
+            db.execute("UPDATE gcd_issue SET number='1' WHERE series_id=209077")
+            db.execute("UPDATE gcd_series SET is_singleton=0,is_current=1 WHERE id=209077")
+    assert (await activate(authenticated_client, path, revision=3)).status_code == 200
+    async with sec_db.begin() as session:
+        book = await session.get(Series, sid)
+        book.publisher = Publisher(name="DMG/Valiant Entertainment")
+    await _link_publication(sec_db, iid)
+    isbn = None
+
+    async def peek(db, parent, requests, now, *, require_binding):
+        assert parent == 151302 and require_binding == {"2346682"}
+        assert requests["2346682"][0] == "1"
+        return {"2346682": (now, IssueDetails(isbn=isbn))}
+
+    monkeypatch.setattr(locg_cache, "peek_details", peek)
+    client = authenticated_client
+    assert (await _preview_omnibus(client, iid)).status_code == 409
+    isbn = "9781534319998"
+    preview = await _preview_omnibus(client, iid)
+    assert preview.status_code == 200, preview.text
+    data = preview.json()
+    assert data["edition_conflict"] and "one day" in data["edition_comparison"]["warning"]
+    url = f"/api/v1/issues/{iid}/metadata-links/confirm"
+    body = confirmation(data)
+    assert (await client.post(url, json=body, headers=csrf(client))).status_code == 409
+    body["confirm_edition"] = True
+    isbn = "9781939346513"
+    assert (await client.post(url, json=body, headers=csrf(client))).status_code == 409
+    isbn = "9781534319998"
+    explicit = await client.post(url, json=body, headers=csrf(client))
+    assert explicit.status_code == 200, explicit.text
+    assert explicit.json()["filled_fields"] == 0
+    async with sec_db() as session:
+        await refresh_series_catalog_from_sources(session, sid, replace_managed=True)
+        await session.commit()
+    refresh = await client.post(f"/api/v1/issues/{iid}/refresh-metadata", headers=csrf(client))
+    assert refresh.status_code == 200, refresh.text
+    async with sec_db() as session:
+        assert (await session.get(Issue, iid)).store_date == date(2021, 11, 30)
+        assert (await session.get(Series, sid)).year_start == 2021
+
+
 @pytest.mark.parametrize("change", ["title", "binding", "publisher", "variant", "changed"])
 async def test_conflicting_edition_needs_exact_current_proof(
     authenticated_client, sec_db, conflicting_edition, change
@@ -939,8 +1107,9 @@ async def test_old_api_catalog_can_explain_year_conflict_only_for_same_edition(
         assert await session.scalar(select(IssueExternalIdentity)) is None
 
 
-async def test_stale_unnumbered_notice_tracks_the_exact_issue(
-    authenticated_client, sec_db, conflicting_edition
+@pytest.mark.parametrize("numbered", [False, True])
+async def test_stale_edition_notice_tracks_the_exact_issue(
+    authenticated_client, sec_db, conflicting_edition, numbered
 ):
     from pullbox.services import series_provider_sync as sync
 
@@ -950,6 +1119,12 @@ async def test_stale_unnumbered_notice_tracks_the_exact_issue(
         "GCD issue link. Open #1 and choose Link provider to compare the edition and Store "
         "date before confirming."
     )
+    if numbered:
+        old = (
+            "GCD Local issue ID 2610396. Store date: 2021-11-30 for library #1, "
+            "2021-12-01 on GCD. Check the series link and printing. Open #1 and choose "
+            "Link provider to review the edition."
+        )
     async with sec_db.begin() as session:
         await sync.enqueue(session, sid, "test", linked=True, before=None)
         await session.flush()
@@ -962,7 +1137,8 @@ async def test_stale_unnumbered_notice_tracks_the_exact_issue(
     async with sec_db.begin() as session:
         status = await sync.status(session, sid)
         assert len(status.notices) == 2
-        assert all(part in status.notices[1] for part in ("2021-11-30", "2022-08", "2610396"))
+        sale = "2021-12-01" if numbered else "2022-08"
+        assert all(part in status.notices[1] for part in ("2021-11-30", sale, "2610396"))
         session.add(
             IssueExternalIdentity(
                 issue_id=iid,

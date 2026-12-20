@@ -51,10 +51,11 @@ from pullbox.services.gcd_unnumbered import (
     ReviewedEdition,
     compare_edition,
     is_gcd_unnumbered,
+    numbered_edition_conflict,
     proof_token,
     provider_edition,
     recheck_standalone_issue,
-    verify_unnumbered_issue,
+    verify_standalone_issue,
 )
 from pullbox.services.metadata_assembly import assemble_metadata
 from pullbox.services.metadata_discovery import MetadataSourceRegistry, describe_source_policies
@@ -146,6 +147,7 @@ def _context_from_state(state: SeriesRefreshState, source: MetadataSource) -> Is
             issue.values.upc,
             issue.values.gtin,
             issue.file_page_counts,
+            issue.linked_codes,
         ),
         issue.witnesses,
     )
@@ -324,7 +326,9 @@ async def issue_link_candidates(
     edition = None
     if result.data and result.data.total == 1 and len(result.data.results) == 1:
         row = result.data.results[0]
-        if row.series_external_id == parent.external_id and is_gcd_unnumbered(row):
+        if row.series_external_id == parent.external_id and (
+            is_gcd_unnumbered(row) or row.issue_number_text == "1"
+        ):
             edition = await provider_edition(registry, row)
     current = await _context(session, issue_id, query.source)
     updated = await _registry(session, gcd_api_enabled=gcd_api_enabled)
@@ -369,8 +373,8 @@ async def preview_issue_link(
         )
     proof = None
     support = None
-    if unnumbered:
-        support = await verify_unnumbered_issue(
+    if unnumbered or numbered_edition_conflict(state, candidate):
+        support = await verify_standalone_issue(
             registry,
             candidate,
             context.current.issue_number_text,
@@ -512,8 +516,10 @@ async def _retained_detail(
             detail = cached[1] if cached else None
         else:
             return None, None
-        if detail is not None and is_gcd_unnumbered(detail):
-            support = await verify_unnumbered_issue(
+        if detail is not None and (
+            is_gcd_unnumbered(detail) or numbered_edition_conflict(state, detail)
+        ):
+            support = await verify_standalone_issue(
                 reader,
                 detail,
                 context.current.issue_number_text,
@@ -603,7 +609,7 @@ async def confirm_issue_link(
                     and context.edition_inputs == current.edition_inputs
                     and context.witnesses == current.witnesses
                     and detail is not None
-                    and is_gcd_unnumbered(detail)
+                    and (is_gcd_unnumbered(detail) or numbered_edition_conflict(state, detail))
                     and detail.source is source
                     and detail.external_id == event.external_id
                     and detail.series_external_id == parent.external_id

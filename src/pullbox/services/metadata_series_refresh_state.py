@@ -36,6 +36,7 @@ from pullbox.services.gcd_unnumbered import (
     reviewed_edition,
 )
 from pullbox.services.issue_reference_pages import issue_pages
+from pullbox.services.issue_upc_matching import EditionCode, linked_codes
 from pullbox.services.metadata_baselines import (
     MetadataBaselineConflictError,
     accepted_series_groups,
@@ -111,6 +112,7 @@ class RefreshEntityState:
     edition: locg_editions.Edition | None = None
     edition_target: int | None = field(default=None, compare=False)
     witnesses: tuple[EditionWitness, ...] = ()
+    linked_codes: tuple[EditionCode, ...] = ()
     gcd_edition: ReviewedEdition | None = None
     file_page_counts: tuple[int | None, ...] = ()
 
@@ -516,6 +518,7 @@ async def read_series_refresh_state(
             ),
         )
         witnesses: tuple[EditionWitness, ...] = ()
+        codes: tuple[EditionCode, ...] = ()
         file_page_counts: tuple[int | None, ...] = ()
         if (
             len(members) == 1
@@ -527,6 +530,14 @@ async def read_series_refresh_state(
                 for ref, _, _ in issue_claims.get(issue.id, ())
             ):
                 file_page_counts = await edition_file_counts(session, issue.id)
+                linked = await linked_codes(
+                    session,
+                    series_id,
+                    {issue.id: "1"},
+                    include_locg=True,
+                    edition=parent.edition or member_edition,
+                )
+                codes = tuple(sorted(linked[issue.id]))
             witnesses = await edition_witnesses(
                 session,
                 series_id,
@@ -552,6 +563,7 @@ async def read_series_refresh_state(
                 issue_type=issue.issue_type,
                 edition=member_edition,
                 witnesses=witnesses,
+                linked_codes=codes,
                 gcd_edition=gcd_edition,
                 file_page_counts=file_page_counts,
             )
