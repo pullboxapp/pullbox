@@ -5,7 +5,7 @@ import json
 from typing import Annotated
 from zipfile import BadZipFile
 
-from fastapi import APIRouter, HTTPException, Path, Query, Request
+from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
 from sqlalchemy import JSON, Text, cast, select, type_coerce
 from sqlalchemy.exc import IntegrityError
 
@@ -68,6 +68,20 @@ from pullbox.utilities.router import _get_manager, _schedule_dispatch
 
 router = APIRouter(prefix="/issues", tags=["issues"])
 LocalId = Annotated[int, Path(gt=0, lt=2**63)]
+
+
+@router.delete("/{issue_id}/metadata-sync/size-exemption/{file_id}", status_code=204)
+async def remove_sync_size_exemption(
+    issue_id: LocalId, file_id: LocalId, session: DbSession, _user: InteractiveOperatorUser
+) -> Response:
+    from pullbox.services.metadata_sync_exemption import revoke
+
+    try:
+        await revoke(session, issue_id, file_id)
+        await session.commit()
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    return Response(status_code=204)
 
 
 async def _unlink(

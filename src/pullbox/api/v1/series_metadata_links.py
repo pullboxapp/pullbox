@@ -84,7 +84,8 @@ async def _queue_propagation(
         if not previous or previous.id != parent or size_item is None:
             raise ValueError(STALE)
         await consume_size_review(session, size_item)
-        name = f"Synchronize series {plan.series_id}: {plan.targets[0].label} (size allowed once)"
+        scope = "size allowed for this file" if plan.remember_size else "size allowed once"
+        name = f"Synchronize series {plan.series_id}: {plan.targets[0].label} ({scope})"
     manager = _get_manager()
     job = await manager.create_job(
         session,
@@ -136,8 +137,21 @@ async def propagation_retry(
 async def propagation_allow_size_once(
     series_id: LocalId, body: SyncSizeRequest, session: DbSession, user: InteractiveOperatorUser
 ) -> dict[str, object]:
+    return await _allow_size(series_id, body, session, user, remember=False)
+
+
+@router.post("/{series_id}/metadata-propagation/allow-size-for-file", status_code=202)
+async def propagation_allow_size_for_file(
+    series_id: LocalId, body: SyncSizeRequest, session: DbSession, user: InteractiveOperatorUser
+) -> dict[str, object]:
+    return await _allow_size(series_id, body, session, user, remember=True)
+
+
+async def _allow_size(
+    series_id: int, body: SyncSizeRequest, session: AsyncSession, user: User, *, remember: bool
+) -> dict[str, object]:
     try:
-        plan, item = await size_retry_plan(session, series_id, body)
+        plan, item = await size_retry_plan(session, series_id, body, remember=remember)
         return await _queue_propagation(session, user, plan, body.job_id, item)
     except (ValueError, ValidationError):
         raise HTTPException(409, STALE) from None

@@ -362,6 +362,12 @@ async def _project(
             job_id=job_id,
             propagation_fields=None if pair else write_fields,
             automatic_pair=pair,
+            series_sync=plan.mode == "sync",
+            remember_size_limit=(
+                plan.size_approval.limit_bytes
+                if plan.remember_size and plan.size_approval
+                else None
+            ),
         )
     except ArchiveMetadataStagingError as exc:
         if plan.mode != "sync" or plan.size_approval or exc.code != "archive_decompressed_size":

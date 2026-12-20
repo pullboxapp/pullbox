@@ -1815,10 +1815,13 @@ async def write_file_metadata(
     editor: IssueMetadataEditorReview | None = None,
     propagation_fields: frozenset[str] | None = None,
     automatic_pair: bool = False,
+    series_sync: bool = False,
+    remember_size_limit: int | None = None,
 ) -> str:
     """Approval is checked again before staging and under the publication lock."""
     from uuid import uuid5
 
+    from pullbox.services.metadata_sync_exemption import checked_sync_limit, require_exemption
     from pullbox.services.native_file_metadata import write_native_file_metadata
 
     async with factory() as reader:
@@ -1879,6 +1882,11 @@ async def write_file_metadata(
     confirmed = editor.confirmed_publisher_id if isinstance(editor, ManagedIssueReview) else None
     if (removal.id if removal else None) != confirmed:
         raise ArchivePublicationError("approval_changed")
+    syncing = (
+        series_sync
+        or automatic_pair
+        or (isinstance(editor, ManagedIssueReview) and editor.sync_file)
+    )
     editor = prepared.effective_editor
     if prepared.preview.unchanged:
         if editor and editor.edits:
@@ -1896,6 +1904,15 @@ async def write_file_metadata(
             REPLACEMENTS[key] for key in prepared.managed_replacements
         )
     identity_only = isinstance(editor, ManagedIssueReview) and editor.correct_provider_id
+    exemption_limit = remember_size_limit
+    if remember_size_limit is not None:
+        if not series_sync or not job_id or limit <= remember_size_limit:
+            raise ArchivePublicationError("approval_changed")
+    elif syncing and file is not None and file.id == target.binding.library_file_id:
+        budget = await checked_sync_limit(file, target, review_key, limit)
+        if budget is not None:
+            exemption_limit, limit = limit, budget
+            await check_control()
     limit = max(limit, prepared.approved_resource_limit or 0)
     try:
         async with stage_cbz_metadata_interruptible(
@@ -1949,12 +1966,19 @@ async def write_file_metadata(
                     }
                 )
             if job_id is not None:
-                plan = plan.model_copy(update={"metadata_job_id": job_id})
+                plan = plan.model_copy(
+                    update={
+                        "metadata_job_id": job_id,
+                        "remember_sync_size_limit": remember_size_limit,
+                    }
+                )
             await check_control()
             async with factory.begin() as session:
                 await lock_file_mutation_admission(session)
                 await ensure_no_active_import_file_mutation(session)
                 await _require_no_import_owner(session, target.binding.library_file_id)
+                if exemption_limit is not None:
+                    await require_exemption(session, plan, exemption_limit)
                 await record_archive_publication(session, plan, operation)
             await check_control()
             async with factory.begin() as session:

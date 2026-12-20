@@ -1,4 +1,4 @@
-"""Size-only exception for one failed automatic synchronization of a managed CBZ."""
+"""Review a failed automatic synchronization of a single managed CBZ."""
 
 import asyncio
 import hashlib
@@ -77,7 +77,7 @@ async def approved_sync_limit(
 
 
 async def size_retry_plan(
-    session: AsyncSession, series_id: int, request: SyncSizeRequest
+    session: AsyncSession, series_id: int, request: SyncSizeRequest, *, remember: bool = False
 ) -> tuple[PropagationPlan, UtilityJobItem]:
     job = await latest_job(session, series_id)
     if (
@@ -146,6 +146,7 @@ async def size_retry_plan(
         update={
             "targets": (retry,),
             "size_approval": review,
+            "remember_size": remember,
             "sync_siblings": tuple(row for row in items if row != selected),
         }
     ), item

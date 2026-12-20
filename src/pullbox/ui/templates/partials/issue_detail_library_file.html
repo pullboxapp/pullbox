@@ -55,6 +55,16 @@
     {{ file_path_panel(issue.library_file.file_path, "Path", "Copy path", "issue-library-file") }}
   {% endif %}
   {% if can_edit_file_metadata %}
+    {% if (issue.library_file.naming_snapshot or {}).get('metadata_sync_size') %}
+      <div class="mt-3 space-y-2" x-data="syncSizeExemption({{ issue.id }}, {{ issue.library_file.id }})">
+        <div class="flex flex-wrap items-center gap-2" x-show="!removed">
+          <span class="text-sm text-pb-text-sec">Size exemption saved for metadata sync only.</span>
+          <button type="button" class="btn-ghost btn-sm" :disabled="busy" @click="revoke()">Remove exemption</button>
+        </div>
+        <p class="text-sm text-pb-text-sec" role="status" x-show="removed" x-cloak>Size exemption removed.</p>
+        <p class="text-sm text-pb-error" role="alert" x-show="error" x-text="error" x-cloak></p>
+      </div>
+    {% endif %}
     {% set preserved = (issue.library_file.naming_snapshot or {}).get('download_metadata_preserved') %}
     {% if preserved and preserved.reason == 'paired_xml_review_required' %}
       <p class="text-sm text-pb-text-sec mt-3" data-testid="download-metadata-preserved"

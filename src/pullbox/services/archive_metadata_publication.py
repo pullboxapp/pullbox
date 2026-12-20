@@ -64,6 +64,9 @@ class ArchivePublicationPlan(BaseModel):
     issue: MetadataSnapshot
     import_owner: ImportArchiveOwner | None = None
     metadata_job_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    remember_sync_size_limit: int | None = Field(
+        default=None, gt=0, strict=True, exclude_if=lambda v: v is None
+    )
     issue_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     issue_roster_updates: frozenset[str] = Field(default=frozenset(), exclude_if=lambda v: not v)
     identity_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
@@ -80,6 +83,10 @@ class ArchivePublicationPlan(BaseModel):
 
     @model_validator(mode="after")
     def validate_projection(self) -> "ArchivePublicationPlan":
+        if self.remember_sync_size_limit is not None and (
+            not self.metadata_job_id or self.import_owner or self.unlink or self.identity_only
+        ):
+            raise ValueError("Invalid metadata sync size approval")
         if self.issue_roster_updates and (
             not self.issue_only
             or self.import_owner
@@ -243,6 +250,11 @@ def _digest(path: Path, expected: FileFingerprint, stop: Event) -> str:
         ):
             raise ArchivePublicationError("file_changed")
     return digest.hexdigest()
+
+
+async def verified_source_digest(target: ArchiveMetadataTarget) -> str:
+    """Verify the actual bytes, not just a catalog hash or a matching timestamp."""
+    return await _file_work(lambda stop: _digest(target.path, target.fingerprint, stop))
 
 
 async def prepare_archive_publication(

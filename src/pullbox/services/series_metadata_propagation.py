@@ -43,7 +43,7 @@ def read_plan(config: dict[str, Any]) -> PropagationPlan:
         or len(set(ids)) != len(ids)
         or (plan.previous_results and plan.mode != "write")
         or (plan.size_approval is not None and (plan.mode != "sync" or len(plan.targets) != 1))
-        or (plan.sync_siblings and plan.size_approval is None)
+        or ((plan.sync_siblings or plan.remember_size) and plan.size_approval is None)
         or (plan.refresh_paths is not None and plan.mode != "sync")
         or ((plan.previous_xml is not None) != (plan.mode == "sync"))
         or any((t.file_id is not None) != (plan.mode == "sync") for t in plan.targets)

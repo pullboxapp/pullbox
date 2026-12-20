@@ -10,7 +10,8 @@ from tests.e2e.accessibility import assert_no_axe_violations
 pytestmark = pytest.mark.e2e
 
 
-def test_size_approval_is_explicit_and_scoped_to_one_comic(authed_page, live_server):
+@pytest.mark.parametrize("remember", [True, False])
+def test_size_approval_is_explicit_and_scoped_to_one_comic(authed_page, live_server, remember):
     page = authed_page
     page.set_viewport_size({"width": 390, "height": 820})
     job_id = "a" * 32
@@ -47,19 +48,22 @@ def test_size_approval_is_explicit_and_scoped_to_one_comic(authed_page, live_ser
         state["counts"] = {"attention": 1, "written": 1}
         route.fulfill(status=202, json={"job_id": "b" * 32})
 
-    page.route(base + "allow-size-once", approve)
+    page.route(base + ("allow-size-for-file" if remember else "allow-size-once"), approve)
     page.goto(live_server + "/series/1")
     page.get_by_role("button", name="Review comic files").click()
     dialog = page.get_by_role("dialog", name="Update series comic metadata")
     button = dialog.get_by_role("button", name="Allow once and sync", exact=True)
     expect(button).to_have_count(1)
+    persistent = dialog.get_by_role("button", name="Allow for this file and sync", exact=True)
+    expect(persistent).to_have_count(1)
     expect(dialog.get_by_text("2,608,770,303 bytes", exact=False)).to_be_visible()
     expect(dialog.get_by_text("2,097,152,000 bytes", exact=False)).to_be_visible()
     assert not requests
-    button.click()
+    (persistent if remember else button).click()
     expect(dialog.get_by_text("Updated", exact=True)).to_be_visible()
     expect(dialog.get_by_text("Review Summary.")).to_be_visible()
     expect(button).to_have_count(0)
+    expect(persistent).to_have_count(0)
     assert requests == [{"job_id": job_id, "issue_id": 1}]
 
 

@@ -166,6 +166,9 @@ async def record_verified_archive_file(
     file = await session.get(LibraryFile, plan.target.binding.library_file_id)
     if file is None:
         raise ArchivePublicationError("publication_changed")
+    from pullbox.services.metadata_sync_exemption import record_exemption
+
+    record_exemption(file, plan)
     file.file_size = plan.stage_fingerprint[2]
     file.page_count = plan.file_page_count
     file.file_modified_at = modified_at

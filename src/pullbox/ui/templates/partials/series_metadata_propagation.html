@@ -50,8 +50,11 @@
                   <template x-if="target.size_review && report?.mode === 'sync' && !active()">
                     <div class="space-y-2">
                       <p class="text-sm text-pb-text" x-text="sizeText(target.size_review)"></p>
-                      <p class="text-sm text-pb-text-sec">Allow this comic to exceed the limit for one sync attempt. All other safety checks still apply. The global limit stays unchanged.</p>
-                      <button type="button" class="btn-primary btn-sm" :disabled="busy || !!loadError" @click="allowSizeOnce(target)">Allow once and sync</button>
+                      <p class="text-sm text-pb-text-sec">Allow one sync, or remember this file for future metadata syncs. Replacing the file or changing it outside Pullbox requires approval again. All other safety checks and the global limit stay in place.</p>
+                      <div class="flex flex-wrap gap-2">
+                        <button type="button" class="btn-primary btn-sm" :disabled="busy || !!loadError" @click="allowSize(target, false)">Allow once and sync</button>
+                        <button type="button" class="btn-ghost btn-sm" :disabled="busy || !!loadError" @click="allowSize(target, true)">Allow for this file and sync</button>
+                      </div>
                     </div>
                   </template>
                   <template x-if="target.protected_titles">

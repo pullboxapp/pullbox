@@ -163,6 +163,137 @@ async def test_file_sync_logs_size_limit_separately_from_identity_conflicts(
             assert "size limit" in json.dumps(report["targets"])
 
 
+@pytest.mark.parametrize(
+    "case", ["repeat", "issue", "replace", "move", "revoke", "limit", "queued", "once"]
+)
+async def test_remembered_sync_size_follows_only_verified_writes(
+    authenticated_client, sec_db, tmp_path, refresh, refresh_issue, queue, monkeypatch, case
+):
+    client = authenticated_client
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        sid = plan.target.binding.metadata.series.local_id
+        iid = plan.target.binding.metadata.issues[0].local_id
+        fid = plan.target.binding.library_file_id
+        endpoint = f"/api/v1/series/{sid}/metadata-propagation"
+        with ZipFile(path, "a") as archive:
+            archive.writestr("extra.jpg", b"x" * 2_097_152)
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+            session.add(SystemConfig(key="archive_size_limit_mb", value="1", value_type="int"))
+            file = await session.get(LibraryFile, fid)
+            file.file_size = path.stat().st_size
+            file.file_modified_at = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+            file.naming_snapshot = {"original": "keep"}
+        report = await refresh(sid)
+        assert report["targets"][0]["size_review"]["limit_bytes"] == 1_048_576
+        body = {"job_id": report["job"]["id"], "issue_id": iid}
+        action = "/allow-size-once" if case == "once" else "/allow-size-for-file"
+        response = await client.post(endpoint + action, headers=csrf(client), json=body)
+        assert response.status_code == 202, response.text
+        assert (
+            await client.post(endpoint + action, headers=csrf(client), json=body)
+        ).status_code == 409
+        async with sec_db() as session:
+            assert (await session.get(LibraryFile, fid)).naming_snapshot == {"original": "keep"}
+        if case == "queued":
+            path.write_bytes(path.read_bytes())
+        await queue.dispatch_next()
+        final = (await client.get(endpoint + "/job")).json()
+        async with sec_db() as session:
+            file = await session.get(LibraryFile, fid)
+            assert file.naming_snapshot["original"] == "keep"
+            grant = file.naming_snapshot.get("metadata_sync_size")
+            assert bool(grant) == (case not in {"queued", "once"})
+            assert (await session.get(SystemConfig, "archive_size_limit_mb")).value == "1"
+        if case == "queued":
+            assert final["counts"] == {"attention": 1}
+            return
+        assert final["counts"] == {"written": 1}, final
+        if case == "issue":
+            claim = dict(
+                identity_namespace="gcd",
+                verification_state="verified",
+                evidence_kind="user_selection",
+            )
+            async with sec_db.begin() as session:
+                session.add_all(
+                    [
+                        SeriesExternalIdentity(series_id=sid, external_id="333", **claim),
+                        IssueExternalIdentity(issue_id=iid, external_id="987", **claim),
+                    ]
+                )
+            assert await refresh_issue(iid) == "queued"
+            await queue.dispatch_next()
+            with ZipFile(path) as archive:
+                for doc in ("ComicInfo.xml", "MetronInfo.xml"):
+                    assert b"https://www.comics.org/issue/987/" in archive.read(doc)
+                assert archive.read("page.jpg") == b"page bytes"
+            assert await refresh_issue(iid) == "current"
+            return
+        if case == "move":
+            path = path.rename(path.with_name("moved.cbz"))
+            async with sec_db.begin() as session:
+                file = await session.get(LibraryFile, fid)
+                file.file_path = str(path)
+                file.file_name = path.name
+        if case == "replace":
+            import os
+
+            original = path.stat()
+            with ZipFile(path) as archive:
+                entries = [(i, archive.read(i)) for i in archive.infolist()]
+            with ZipFile(path, "w") as archive:
+                for entry, data in entries:
+                    with archive.open(
+                        entry, "w", force_zip64=entry.filename.endswith(".jpg")
+                    ) as dest:
+                        dest.write(b"PAGE BYTES" if entry.filename == "page.jpg" else data)
+            assert path.stat().st_size == original.st_size
+            os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
+        if case == "limit":
+            async with sec_db.begin() as session:
+                (await session.get(SystemConfig, "archive_size_limit_mb")).value = "2"
+        if case == "revoke":
+            page = await client.get(f"/issues/{iid}")
+            assert f"syncSizeExemption({iid}, {fid})" in page.text
+            assert "Remove exemption" in page.text
+            unrelated = await client.delete(
+                f"/api/v1/issues/{iid + 1}/metadata-sync/size-exemption/{fid}", headers=csrf(client)
+            )
+            assert unrelated.status_code == 409
+            response = await client.delete(
+                f"/api/v1/issues/{iid}/metadata-sync/size-exemption/{fid}", headers=csrf(client)
+            )
+            assert response.status_code == 204, response.text
+            page = await client.get(f"/issues/{iid}")
+            assert "Remove exemption" not in page.text
+            async with sec_db() as session:
+                assert (await session.get(LibraryFile, fid)).naming_snapshot == {"original": "keep"}
+
+        async def update_title(session, series_id, **kwargs):
+            series = await session.get(Series, series_id)
+            series.title = title
+            await session.flush()
+            return metadata_series_refresh.SeriesCatalogRefresh(series, ())
+
+        monkeypatch.setattr(
+            metadata_series_refresh, "refresh_series_catalog_from_sources", update_title
+        )
+        for title in ("Updated title", "Another title"):
+            before = path.read_bytes()
+            report = await refresh(sid)
+            if case != "repeat":
+                assert report["targets"][0].get("size_review"), report
+                assert path.read_bytes() == before
+                return
+            assert report["counts"] == {"written": 1}, report
+            with ZipFile(path) as archive:
+                assert archive.read("extra.jpg") == b"x" * 2_097_152
+                assert fromstring(archive.read("ComicInfo.xml")).findtext("Series") == title
+            async with sec_db() as session:
+                assert (await session.get(SystemConfig, "archive_size_limit_mb")).value == "1"
+
+
 @pytest.mark.parametrize("case", ["approve", "file", "limit", "queued", "unsafe"])
 async def test_allow_size_once_only_for_the_reviewed_sync_target(
     authenticated_client, sec_db, tmp_path, refresh, queue, case

@@ -104,9 +104,9 @@ function seriesMetadataPropagation(seriesId) {
     preview() { if (this.fields.length) return this.start("preview", {fields:this.fields}); },
     write() { if (this.ready() && this.selected.length) return this.start("write", {job_id:this.report.job.id, issue_ids:this.selected}); },
     retry() { if (this.report && this.report.retryable) return this.start("retry", {job_id:this.report.job.id}); },
-    allowSizeOnce(target) {
+    allowSize(target, remember) {
       if (this.report?.mode !== "sync" || !target.size_review || this.loadError) return;
-      return this.start("allow-size-once", {job_id:this.report.job.id, issue_id:target.issue_id});
+      return this.start(remember ? "allow-size-for-file" : "allow-size-once", {job_id:this.report.job.id, issue_id:target.issue_id});
     },
     sizeText(review) {
       const bytes = value => value.toLocaleString("en-US") + " bytes";
@@ -129,6 +129,31 @@ function seriesMetadataPropagation(seriesId) {
       if (!first) { event.preventDefault(); return; }
       if (event.shiftKey && (document.activeElement === first || document.activeElement === this.$refs.dialog)) { event.preventDefault(); last.focus(); }
       else if (!event.shiftKey && (document.activeElement === last || document.activeElement === this.$refs.dialog)) { event.preventDefault(); first.focus(); }
+    },
+  };
+}
+
+function syncSizeExemption(issueId, fileId) {
+  return {
+    busy: false, removed: false, error: "",
+    async revoke() {
+      if (this.busy || this.removed) return;
+      this.busy = true;
+      this.error = "";
+      try {
+        const response = await fetch("/api/v1/issues/" + issueId + "/metadata-sync/size-exemption/" + fileId, {
+          method: "DELETE", headers: {"X-CSRF-Token": readCsrfTokenFromBody()},
+        });
+        if (response.status !== 204) {
+          this.error = _extractApiErrorMessage(await response.json(), "Could not remove the exemption. Try again.");
+          return;
+        }
+        this.removed = true;
+      } catch {
+        this.error = "Could not remove the exemption. Try again.";
+      } finally {
+        this.busy = false;
+      }
     },
   };
 }
