@@ -70,6 +70,7 @@ class IssueLinkConfirm(SeriesLinkConfirm):
 
 
 class IssueLinkPreview(BaseModel):
+    edition_conflict: bool = Field(default=False, exclude_if=lambda v: not v)
     edition_support: str | None = Field(default=None, exclude_if=lambda v: v is None)
     edition_comparison: EditionComparison | None = Field(
         default=None, exclude_if=lambda v: v is None

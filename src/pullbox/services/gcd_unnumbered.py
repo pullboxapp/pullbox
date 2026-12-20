@@ -1,10 +1,12 @@
 """Exact standalone evidence for GCD's unnumbered designation, never a number alias."""
 
+import json
 import re
 from dataclasses import dataclass
 from datetime import date
 from typing import TYPE_CHECKING
 
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,6 +15,7 @@ from pullbox.core.issue_barcodes import barcode_gtin, exact_cover_code, native_k
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
 from pullbox.models import Issue, Series
 from pullbox.models.library import LibraryFile
+from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.providers.metadata.gcd_local import GcdLocalSource
 from pullbox.schemas.metadata_sources import ProviderIssueRead, ProviderSeriesRead
 from pullbox.schemas.series_metadata_links import EditionComparison, EditionFacts
@@ -32,6 +35,40 @@ class EditionWitness:
     gcd_id: str | None = None
     title: str | None = None
     binding: str | None = None
+
+
+class ReviewedEdition(BaseModel):
+    """Scope a date exception to the reviewed base printing, not to the whole series."""
+
+    model_config = ConfigDict(frozen=True, strict=True)
+    parent: str
+    issue: str
+    year: int
+    sale: str
+    binding: str
+
+
+def reviewed_edition(link: IssueExternalIdentity, parent: str) -> ReviewedEdition | None:
+    if not link.evidence_locator or '"gcd_edition"' not in link.evidence_locator:
+        return None
+    try:
+        data = json.loads(link.evidence_locator)
+        reviewed = ReviewedEdition.model_validate(data["gcd_edition"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if (
+        data.get("action") == "confirm"
+        and data.get("actor") == "user"
+        and data.get("local_id") == link.issue_id
+        and reviewed.parent == parent
+        and reviewed.issue == link.external_id
+        and data.get("identity")
+        == {"namespace": "gcd", "entity_kind": "issue", "external_id": link.external_id}
+        and data.get("parent_identity")
+        == {"namespace": "gcd", "entity_kind": "series", "external_id": parent}
+    ):
+        return reviewed
+    return None
 
 
 async def edition_witnesses(
@@ -183,6 +220,33 @@ async def edition_file_counts(session: AsyncSession, issue_id: int) -> tuple[int
     )
 
 
+def edition_date_warning(
+    library_year: int | None,
+    library_sale: date | None,
+    provider_year: int | None,
+    issue: ProviderIssueRead | EditionFacts,
+) -> str | None:
+    partial_date = (
+        issue.partial_store_date
+        if isinstance(issue, EditionFacts)
+        else issue.gcd_store_date_partial
+    )
+    sale = str(issue.store_date) if issue.store_date else partial_date
+    if not library_sale or not sale or library_sale.isoformat().startswith(sale):
+        return None
+    years = (
+        f"Publication year: {library_year} in your library, {provider_year} on GCD. "
+        if library_year and provider_year and library_year != provider_year
+        else ""
+    )
+    partial = " (partial)" if partial_date else ""
+    return (
+        f"{years}Store date: {library_sale} for library #1, {sale}{partial} on GCD. "
+        "Check the series link and printing. Open #1 and choose Link provider "
+        "to review the edition."
+    )
+
+
 async def automatic_unnumbered_problem(
     registry: MetadataSourceRegistry,
     state: "SeriesRefreshState",
@@ -194,8 +258,10 @@ async def automatic_unnumbered_problem(
     member = state.issues[0]
     year = series.year_start
     sale = member.values.store_date
-    if not year or series.year_start_uncertain or profile.year_start != year:
+    if not year or series.year_start_uncertain or not profile.year_start:
         return "The publication year is missing, uncertain or different."
+    if profile.year_start != year:
+        return f"Publication year: {year} in your library, {profile.year_start} on GCD."
     if any(ref.namespace is IdentityNamespace.GCD for ref, _, _ in member.claims):
         return "An existing GCD issue link needs review."
     if any(w.gcd_id and w.gcd_id != candidate.external_id for w in member.witnesses):
@@ -263,6 +329,20 @@ def _undated_edition_problem(
         source.publication_choices.get("year_start_uncertain") for source in (volume, profile)
     ):
         return "GCD could not confirm the publication year."
+    return _edition_problem(state, profile, candidate, volume, issue)
+
+
+def _edition_problem(
+    state: "SeriesRefreshState",
+    profile: ProviderSeriesRead,
+    candidate: ProviderIssueRead,
+    volume: ProviderSeriesRead,
+    issue: ProviderIssueRead,
+    *,
+    require_binding: bool = False,
+) -> str | None:
+    series = state.series.values
+    member = state.issues[0]
     title = title_key(series.title or "")
     if not title or any(title_key(source.title) != title for source in (volume, profile)):
         return "The series titles do not match."
@@ -289,6 +369,7 @@ def _undated_edition_problem(
         formats.add(_binding(series.binding))
     if (
         not binding
+        or (require_binding and not formats)
         or (api_binding and _binding(api_binding) != binding)
         or (formats and formats != {binding})
     ):
@@ -362,7 +443,18 @@ async def provider_edition(
         if isinstance(candidate, ProviderIssueRead):
             if member.external_id != candidate.external_id:
                 return None
-            member = candidate
+            # Older cached API observations omitted partial dates. Prefer the
+            # actual detail, but don't discard a known month from the same base.
+            if (
+                candidate.store_date
+                or candidate.gcd_store_date_partial
+                or candidate.gcd_store_date_unverified
+            ):
+                member = candidate
+            else:
+                member = member.model_copy(
+                    update={"page_count": candidate.page_count or member.page_count}
+                )
         elif candidate.year_start and profile.year_start != candidate.year_start:
             # Do not attach an older dump's issue details to a conflicting API volume.
             profile, member = candidate, None
@@ -371,6 +463,7 @@ async def provider_edition(
         year=profile.year_start,
         format_label=binding if isinstance(binding, str) else profile.series_type,
         store_date=member.store_date if member else None,
+        partial_store_date=member.gcd_store_date_partial if member else None,
         page_count=member.page_count if member else None,
     )
 
@@ -430,7 +523,13 @@ async def compare_edition(
         file_pages=counts[0] if len(counts) == 1 else None,
     )
     warning = None
-    if library.store_date and provider.store_date and library.store_date != provider.store_date:
+    if library.store_date and (
+        (provider.store_date and library.store_date != provider.store_date)
+        or (
+            provider.partial_store_date
+            and not library.store_date.isoformat().startswith(provider.partial_store_date)
+        )
+    ):
         warning = "The Store dates differ. Check the binding and printing before linking."
     elif library.year and provider.year and library.year != provider.year:
         warning = (
@@ -470,6 +569,43 @@ async def recheck_standalone_issue(
         raise ValueError("Revalidate GCD Local in Metadata settings, then preview again.") from exc
 
 
+async def _review_base(
+    catalog: GcdLocalSource, candidate: ProviderIssueRead
+) -> tuple[ReviewedEdition, ProviderSeriesRead, ProviderIssueRead] | None:
+    local = await catalog.unnumbered_edition(candidate.series_external_id, review_base=True)
+    if not local:
+        return None
+    volume, issue = local
+    sale = str(issue.store_date) if issue.store_date else issue.gcd_store_date_partial
+    other = str(candidate.store_date) if candidate.store_date else candidate.gcd_store_date_partial
+    binding = _binding(volume.publication_choices.get("binding"))
+    year = volume.year_start
+    if (
+        not year
+        or volume.publication_choices.get("year_start_uncertain")
+        or not binding
+        or issue.external_id != candidate.external_id
+        or issue.gcd_store_date_unverified
+        or candidate.gcd_store_date_unverified
+        or not sale
+        or not sale.startswith(str(year))
+        or (other and not (sale.startswith(other) or other.startswith(sale)))
+        or (candidate.edition_printing and candidate.edition_printing.base_printing is False)
+    ):
+        return None
+    return (
+        ReviewedEdition(
+            parent=volume.external_id,
+            issue=issue.external_id,
+            year=year,
+            sale=sale,
+            binding=binding,
+        ),
+        volume,
+        issue,
+    )
+
+
 async def verify_unnumbered_issue(
     registry: MetadataSourceRegistry,
     candidate: ProviderIssueRead,
@@ -478,21 +614,61 @@ async def verify_unnumbered_issue(
     *,
     store_date: date | None,
     witnesses: tuple[EditionWitness, ...] = (),
-) -> EditionWitness | None:
+    review: "SeriesRefreshState | None" = None,
+    approved: ReviewedEdition | None = None,
+) -> EditionWitness | ReviewedEdition | None:
     catalog = _catalog(registry)
     if is_gcd_unnumbered(candidate) and local_number == "1" and series_year is not None:
         try:
+            if approved:
+                current = await _review_base(catalog, candidate)
+                if not current or current[0] != approved:
+                    raise ValueError(
+                        "The reviewed GCD edition changed. Check the printing and issue link."
+                    )
+                return approved
             member_id = await catalog.unnumbered_issue_id(
                 candidate.series_external_id,
                 series_year,
                 store_date=store_date if candidate.store_date in (None, store_date) else None,
             )
-            if member_id == candidate.external_id:
+            sale = (
+                str(candidate.store_date)
+                if candidate.store_date
+                else candidate.gcd_store_date_partial
+            )
+            conflict = store_date and sale and not store_date.isoformat().startswith(sale)
+            if member_id == candidate.external_id and not (review and conflict):
                 return None
             if store_date and candidate.store_date and store_date != candidate.store_date:
                 support = await _supporting_edition(catalog, candidate, series_year, witnesses)
                 if support:
                     return support
+            # Manual only: a second printing can share the ISBN. Require the
+            # sole base issue and matching book details, not an ISBN alone.
+            if (
+                review
+                and store_date
+                and not any(w.gcd_id and w.gcd_id != candidate.external_id for w in witnesses)
+            ):
+                current = await _review_base(catalog, candidate)
+                if current:
+                    edition, volume, issue = current
+                    if (
+                        not store_date.isoformat().startswith(edition.sale)
+                        and not review.series.values.year_start_uncertain
+                        and review.series.values.issue_count in (None, 1)
+                        and not _edition_problem(
+                            review, volume, candidate, volume, issue, require_binding=True
+                        )
+                        and all(
+                            w.sale.isoformat().startswith(edition.sale)
+                            and (not w.binding or w.binding == edition.binding)
+                            and (not w.title or title_key(w.title) == title_key(volume.title))
+                            for w in witnesses
+                        )
+                    ):
+                        return edition
         except MetadataSourceError as exc:
             raise ValueError(
                 "GCD Local could not verify this issue. Check the catalog in Metadata settings."

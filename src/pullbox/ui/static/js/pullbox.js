@@ -20871,9 +20871,9 @@ function seriesDetailPage(config) {
           }, 500);
         })
         .catch(function () {
-          self.dispatchToast(failureMessage, "error");
           self.refreshing = false;
-          if (onCatalog) onCatalog(null, true);
+          const shownInline = onCatalog && onCatalog(null, true, failureMessage);
+          if (!shownInline) self.dispatchToast(failureMessage, "error");
         });
     },
 

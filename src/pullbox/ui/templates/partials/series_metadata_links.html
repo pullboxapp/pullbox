@@ -73,7 +73,7 @@
       </p>
     </template>
     <p class="text-pb-text-sec" x-show="seriesRun?.locg_unreleased" x-text="locgDeferredLabel()"></p>
-    <template x-for="notice in seriesRun?.notices || []" :key="notice"><p class="text-pb-warning" x-text="notice"></p></template>
+    <template x-for="notice in seriesRun?.notices || []" :key="notice"><p class="text-pb-warning" role="status" x-text="notice"></p></template>
   </div>
   {% include "partials/series_metadata_propagation.html" %}
   {% include "partials/series_sidecar.html" %}

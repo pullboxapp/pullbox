@@ -162,11 +162,20 @@ function seriesMetadataLinks(seriesId) {
     startSeriesRefresh(previous = null) {
       this.feedback.clear();
       this.linkWarning = "";
-      this.refreshMetadata((page, failed) => {
+      this.refreshMetadata((page, failed, message) => {
         if (this.disposed) return;
         if (page) void this.nextCatalogStep(page, false);
         else if (failed && previous) void this.nextCatalogStep(previous, false, true);
         else this.saveCatalogStep(null);
+        // A blocked refresh never starts a new run. Replace only the earlier
+        // notice for this issue; don't display both it and a second toast.
+        if (!failed || this.seriesRun?.phase !== "finished") return false;
+        const issue = /^GCD (?:API|Local) lists issue ID (\d+) as unnumbered \[nn\]\./;
+        const id = issue.exec(message)?.[1];
+        const notices = this.seriesRun.notices;
+        if (!id || !notices?.some(text => issue.exec(text)?.[1] === id)) return false;
+        this.seriesRun.notices = [...notices.filter(text => issue.exec(text)?.[1] !== id), message];
+        return true;
       });
     },
   };
@@ -550,10 +559,15 @@ function metadataEntityLinks(kind, localId) {
         if (!this.disposed && version === this.locgVersion) this.locgPending = false;
       }
     },
+    needsEditionConfirmation() {
+      return !!(this.candidate?.edition_support || this.candidate?.edition_conflict);
+    },
     editionDetails(facts) {
       if (!facts) return "";
+      const partial = facts.partial_store_date || facts.gcd_store_date_partial;
       return [facts.format_label, facts.year,
         facts.store_date && "Store date: " + window._pb.formatCalendarDate(facts.store_date),
+        !facts.store_date && partial && "Store date: " + partial + " (partial)",
         facts.page_count && facts.page_count + " catalog pages",
         facts.file_pages && facts.file_pages + " file pages"].filter(Boolean).join(" · ");
     },
@@ -819,7 +833,7 @@ function metadataEntityLinks(kind, localId) {
           : await this.request(endpoint + "/confirm", {
           event_id: candidate.review.event_id, fingerprint: candidate.review.fingerprint,
           review_revision: candidate.review.review_revision, source_revision: candidate.source_revision,
-          ...(issueMode && candidate.edition_support ? { confirm_edition: true } : {}),
+          ...(issueMode && this.needsEditionConfirmation() ? { confirm_edition: true } : {}),
         });
         if (this.disposed) return;
         if (this.afterLinked) { await this.afterLinked(); return; }

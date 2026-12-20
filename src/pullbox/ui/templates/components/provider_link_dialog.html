@@ -56,7 +56,7 @@
         <footer class="modal-footer"{% if edition_picker %} x-show="!choosingEdition"{% endif %}>
           <button type="button" class="btn-ghost btn-sm" @click="closeLink()">Cancel</button>
           <button type="button" class="btn-primary btn-sm" x-show="candidate" :disabled="busy || !candidate || !!conflict()" @click="confirm()"
-                  {% if edition_picker %}x-text="candidate?.edition_support ? 'Confirm GCD edition' : candidate?.candidate?.format_label ? 'Link this edition' : 'Link this issue'"{% endif %}>{{ confirm_label }}</button>
+                  {% if edition_picker %}x-text="needsEditionConfirmation() ? 'Confirm GCD edition' : candidate?.candidate?.format_label ? 'Link this edition' : 'Link this issue'"{% endif %}>{{ confirm_label }}</button>
         </footer>
       {% endcall %}
     </div>

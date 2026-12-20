@@ -81,7 +81,7 @@ def test_gcd_link_shows_the_complete_designation_beside_the_library_number(
     expect(review.get_by_text("#1 (688) · Daredevil", exact=True)).to_have_count(2)
 
 
-@pytest.mark.parametrize("supported", [False, True])
+@pytest.mark.parametrize("supported", [False, True, "conflict"])
 def test_gcd_edition_evidence_before_issue_review(authed_page, seeded_server, supported):
     page = authed_page
     page.set_viewport_size({"width": 390, "height": 840})
@@ -126,6 +126,9 @@ def test_gcd_edition_evidence_before_issue_review(authed_page, seeded_server, su
         },
         "warning": "The Store dates differ. Check the binding and printing before linking.",
     }
+    if supported == "conflict":
+        candidate.update(store_date=None, gcd_store_date_partial="2022-08")
+        comparison["provider"].update(store_date=None, partial_store_date="2022-08")
     page.route(
         base + "/candidates",
         lambda route: route.fulfill(
@@ -151,7 +154,11 @@ def test_gcd_edition_evidence_before_issue_review(authed_page, seeded_server, su
                     "current": current,
                     "candidate": candidate,
                     "edition_comparison": comparison,
-                    "edition_support": "LOCG 2346682",
+                    **(
+                        {"edition_conflict": True}
+                        if supported == "conflict"
+                        else {"edition_support": "LOCG 2346682"}
+                    ),
                     "source_revision": 1,
                     "review": {"event_id": 42, "review_revision": 1, "fingerprint": "a" * 64},
                 }
@@ -174,14 +181,19 @@ def test_gcd_edition_evidence_before_issue_review(authed_page, seeded_server, su
     expect(evidence).to_contain_text("148 catalog pages")
     expect(evidence).to_contain_text("trade paperback")
     expect(evidence).to_contain_text("Store dates differ")
-    for day in ("2021-11-30", "2022-11-22"):
+    for day in ("2021-11-30",) if supported == "conflict" else ("2021-11-30", "2022-11-22"):
         expect(evidence).to_contain_text(
             page.evaluate("day => window._pb.formatCalendarDate(day)", day)
         )
     assert evidence.evaluate("node => node.scrollWidth <= node.clientWidth")
     dialog.get_by_role("button", name="Review issue [nn]").click()
     if supported:
-        expect(dialog).to_contain_text("LOCG 2346682")
+        if supported == "conflict":
+            expect(evidence).to_contain_text("2022-08")
+            expect(dialog).to_contain_text("Check the binding and printing")
+            expect(dialog).not_to_contain_text("agree on the edition")
+        else:
+            expect(dialog).to_contain_text("LOCG 2346682")
         expect(dialog).to_contain_text("No metadata or files will change.")
         expect(evidence).to_contain_text("Store dates differ")
         expect(dialog.get_by_role("button", name="Link this issue")).not_to_be_visible()

@@ -314,7 +314,7 @@ class GcdLocalSource:
         return await self._standalone_issue(series_id, year, require_one_shot=True)
 
     async def unnumbered_edition(
-        self, series_id: str, *, require_single_printing: bool = False
+        self, series_id: str, *, require_single_printing: bool = False, review_base: bool = False
     ) -> tuple[ProviderSeriesRead, ProviderIssueRead] | None:
         """Read edition facts without fetching credits or artwork."""
 
@@ -324,7 +324,8 @@ class GcdLocalSource:
                 .add_columns(HAS_PAGE_CERTAINTY.label("has_certainty"))
                 .where(SERIES.c.id == series_id)
             )
-            if require_single_printing:
+            strict = require_single_printing or review_base
+            if strict:
                 profile_query = profile_query.where(
                     SERIES.c.is_current == 0, column("is_singleton") == 1
                 )
@@ -336,6 +337,7 @@ class GcdLocalSource:
                 # A catalog page omits variants. Without a date, never infer
                 # which printing the user owns from that filtered list.
                 query = select(ISSUE).where(ISSUE_PUBLIC)
+            if strict:
                 columns = {
                     r[0] for r in db.execute("SELECT name FROM pragma_table_info('gcd_issue')")
                 }
@@ -348,12 +350,12 @@ class GcdLocalSource:
                     "variant_name",
                 ):
                     if key in columns:
-                        query = query.add_columns(column(key))
+                        query = query.add_columns(literal_column(f"gcd_issue.{key}"))
             query = with_page_certainty(query, found[0]["has_certainty"])
             members = rows(db, query.where(ISSUE.c.series_id == series_id).limit(2))
             if len(members) != 1 or members[0]["number"] != "[nn]":
                 return None
-            if require_single_printing:
+            if strict:
                 row = dict(members[0])
                 if row["variant_of_id"] is not None or row.get("variant_name"):
                     return None
@@ -361,7 +363,7 @@ class GcdLocalSource:
                     return None
             profile = _series(found[0], self.snapshot)
             profile.publication_choices = local_series_choices(db, found[0])
-            return profile, _issue(members[0], self.snapshot, detail=require_single_printing)
+            return profile, _issue(members[0], self.snapshot, detail=strict)
 
         return await self._read(read)
 

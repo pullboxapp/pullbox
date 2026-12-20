@@ -42,6 +42,7 @@ class EditionFacts(BaseModel):
     year: int | None
     format_label: str | None
     store_date: date | None
+    partial_store_date: str | None = Field(default=None, exclude_if=lambda v: v is None)
     page_count: int | None
     file_pages: int | None = None
 

@@ -15,7 +15,9 @@ from pullbox.models import Issue, Series
 from pullbox.models.metadata_identity import IssueExternalIdentity as Link
 from pullbox.models.metadata_identity import SeriesExternalIdentity as Parent
 from pullbox.models.metadata_source import MetadataSourceConfig
+from pullbox.providers.metadata.gcd_local import GcdLocalSource
 from pullbox.schemas.series_metadata_links import SeriesSyncStatus
+from pullbox.services.gcd_unnumbered import edition_date_warning
 from pullbox.services.locg_cache import peek_dates
 from pullbox.services.locg_catalog_refresh import (
     NEEDS_STANDALONE_ISSUE,
@@ -23,7 +25,9 @@ from pullbox.services.locg_catalog_refresh import (
     review_notice,
     standalone_format,
 )
+from pullbox.services.metadata_discovery import MetadataSourceError
 from pullbox.services.metadata_read_cache import cached_issue_details
+from pullbox.services.metadata_sources import load_source_runtime
 
 _VERIFIED = IdentityVerificationState.VERIFIED
 _API = MetadataSource.GCD_API_V2
@@ -110,6 +114,70 @@ async def _locg(
         state.notices.remove(notice)
 
 
+_UNNUMBERED = re.compile(r"^(GCD (?:API|Local) lists issue ID (\d+) as unnumbered \[nn\]\. )")
+
+
+async def _unnumbered_notices(
+    db: AsyncSession, sid: int, parent: str, state: SeriesSyncStatus
+) -> None:
+    # Only unlinked-edition guidance is resolved by a link. A catalog or
+    # printing error about an already-linked issue still needs attention.
+    notices = [
+        (notice, match)
+        for notice in state.notices
+        if (match := _UNNUMBERED.match(notice)) and "Open #1 and choose Link provider" in notice
+    ]
+    if not notices:
+        return
+    books = (
+        await db.execute(
+            select(Series.year_start, Issue.issue_number_text, Issue.store_date)
+            .join(Issue, Issue.series_id == Series.id)
+            .join(Parent, Parent.series_id == Series.id)
+            .where(
+                Series.id == sid,
+                Parent.identity_namespace == "gcd",
+                Parent.external_id == parent,
+                Parent.verification_state == _VERIFIED,
+            )
+            .limit(2)
+        )
+    ).all()
+    if not books:
+        for notice, _ in notices:
+            state.notices.remove(notice)
+        return
+    if len(books) != 1 or books[0].issue_number_text != "1":
+        return
+    linked = (await db.execute(_links(sid, "gcd", parent))).one_or_none()
+    for notice, match in notices:
+        if linked:
+            if linked.external_id == match[2]:
+                state.notices.remove(notice)
+            continue
+        if not ("no verified GCD issue link" in notice or "publication year is missing" in notice):
+            continue
+        # Older checkpoints predate partial Store dates. Recover the comparison
+        # only from the exact base in the enabled local dump, never an API call.
+        runtime = await load_source_runtime(
+            db, gcd_api_enabled=False, sources=frozenset({MetadataSource.GCD_LOCAL})
+        )
+        if not runtime or not runtime[0].gcd_snapshot:
+            continue
+        try:
+            edition = await GcdLocalSource(runtime[0].gcd_snapshot).unnumbered_edition(
+                parent, review_base=True
+            )
+        except MetadataSourceError:
+            continue
+        if edition and edition[1].external_id == match[2]:
+            warning = edition_date_warning(
+                books[0].year_start, books[0].store_date, edition[0].year_start, edition[1]
+            )
+            if warning:
+                state.notices[state.notices.index(notice)] = match[1] + warning
+
+
 async def reconcile_notices(
     db: AsyncSession,
     sid: int,
@@ -119,6 +187,8 @@ async def reconcile_notices(
 ) -> None:
     if "locg" in parents:
         await _locg(db, sid, parents["locg"], state, reviews)
+    if "gcd" in parents:
+        await _unnumbered_notices(db, sid, parents["gcd"], state)
     # Older runs treated a missing local row as a bad link even after the API
     # returned the verified issue. Require a current, exact cached response.
     stale = {

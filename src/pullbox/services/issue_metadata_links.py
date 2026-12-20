@@ -23,7 +23,7 @@ from pullbox.core.metadata_identity_events import IdentityEventEvidence, Identit
 from pullbox.core.metadata_identity_state import IdentityVerificationAction as Action
 from pullbox.core.metadata_identity_state import IdentityVerificationState as State
 from pullbox.models import Issue, Series
-from pullbox.models.metadata_identity import IssueIdentityEvent
+from pullbox.models.metadata_identity import IssueExternalIdentity, IssueIdentityEvent
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.models.series import IssueCatalogState
 from pullbox.schemas.issue_metadata_links import (
@@ -48,6 +48,7 @@ from pullbox.schemas.series_metadata_links import (
 )
 from pullbox.services.gcd_unnumbered import (
     EditionWitness,
+    ReviewedEdition,
     compare_edition,
     is_gcd_unnumbered,
     proof_token,
@@ -84,6 +85,7 @@ class IssueLinkContext:
     store_date: date | None
     parents: tuple[tuple[ExternalIdentityRef, State | None, int], ...]
     other_claims: tuple[tuple[str, str, str, int], ...]
+    edition_inputs: tuple[object, ...]
     witnesses: tuple[EditionWitness, ...] = ()
 
     @property
@@ -132,6 +134,19 @@ def _context_from_state(state: SeriesRefreshState, source: MetadataSource) -> Is
         issue.values.store_date,
         state.series.claims,
         claims,
+        (
+            state.series.values.publisher,
+            state.series.values.series_type,
+            state.series.values.binding,
+            state.series.values.issue_count,
+            state.series.values.year_start_uncertain,
+            issue.issue_type,
+            issue.values.edition_format,
+            issue.values.isbn,
+            issue.values.upc,
+            issue.values.gtin,
+            issue.file_page_counts,
+        ),
         issue.witnesses,
     )
 
@@ -150,6 +165,7 @@ def _revision(
     *,
     proof: str | None = None,
     confirm_edition: bool = False,
+    reviewed: ReviewedEdition | None = None,
 ) -> str:
     # Only a review freshness digest, never authentication or password storage.
     payload = {
@@ -170,6 +186,9 @@ def _revision(
             proof,
         )
     if confirm_edition:
+        payload["edition_inputs"] = context.edition_inputs
+        if reviewed:
+            payload["reviewed_edition"] = reviewed.model_dump()
         payload["edition_witnesses"] = [
             (w.label, w.revision, w.sale.isoformat(), w.gcd_id, w.title, w.binding)
             for w in context.witnesses
@@ -319,7 +338,8 @@ async def issue_link_candidates(
 async def preview_issue_link(
     session: AsyncSession, issue_id: int, query: IssueLinkQuery, *, gcd_api_enabled: bool
 ) -> IssueLinkPreview:
-    context = await _context(session, issue_id, query.source)
+    state = await _state(session, issue_id)
+    context = _context_from_state(state, query.source)
     parent = _parent(context, query.source)
     registry = await _registry(session, gcd_api_enabled=gcd_api_enabled)
     revision = registry.runtime[query.source].policy.revision
@@ -357,6 +377,7 @@ async def preview_issue_link(
             context.series_year,
             store_date=context.store_date,
             witnesses=context.witnesses,
+            review=state,
         )
         proof = proof_token(registry)
     if any(
@@ -422,6 +443,7 @@ async def preview_issue_link(
                         revision,
                         proof=proof,
                         confirm_edition=support is not None,
+                        reviewed=support if isinstance(support, ReviewedEdition) else None,
                     ),
                     source_identity=identity,
                     parent_identity=parent,
@@ -435,7 +457,8 @@ async def preview_issue_link(
             )
         )
     return IssueLinkPreview(
-        edition_support=support.label if support else None,
+        edition_support=support.label if isinstance(support, EditionWitness) else None,
+        edition_conflict=isinstance(support, ReviewedEdition),
         edition_comparison=await compare_edition(session, context.current.series_id, edition),
         current=context.current,
         candidate=candidate,
@@ -450,9 +473,10 @@ async def _retained_detail(
     issue_id: int,
     body: SeriesLinkConfirm,
     context: IssueLinkContext,
+    state: SeriesRefreshState,
     *,
     gcd_api_enabled: bool,
-) -> ProviderIssueRead | None:
+) -> tuple[ProviderIssueRead | None, EditionWitness | ReviewedEdition | None]:
     """Read an exact local row or the preview's API cache, never call a remote provider."""
     event = await session.get(IssueIdentityEvent, body.event_id)
     if event is None or event.issue_id != issue_id:
@@ -466,16 +490,16 @@ async def _retained_detail(
         or review.owner_local_id not in (None, issue_id)
         or review.current_external_id is not None
     ):
-        return None
+        return None, None
     try:
         source = MetadataSource(json.loads(event.request_json)["origin"]["source_instance"])
     except (KeyError, TypeError, ValueError):
-        return None
+        return None, None
     reader = await _registry(session, gcd_api_enabled=gcd_api_enabled)
     if reader.runtime[source].policy.revision != body.source_revision or reader._unavailable(
         source, capability=SourceCapability.ISSUE_DETAILS
     ):
-        return None
+        return None, None
     await session.rollback()
     try:
         if source in {MetadataSource.COMICVINE_LOCAL, MetadataSource.GCD_LOCAL}:
@@ -487,19 +511,21 @@ async def _retained_detail(
             )
             detail = cached[1] if cached else None
         else:
-            return None
+            return None, None
         if detail is not None and is_gcd_unnumbered(detail):
-            await verify_unnumbered_issue(
+            support = await verify_unnumbered_issue(
                 reader,
                 detail,
                 context.current.issue_number_text,
                 context.series_year,
                 store_date=context.store_date,
                 witnesses=context.witnesses,
+                review=state,
             )
-        return detail
+            return detail, support
+        return detail, None
     except ValueError:
-        return None
+        return None, None
 
 
 async def confirm_issue_link(
@@ -513,9 +539,10 @@ async def confirm_issue_link(
 ) -> MetadataLinkReceipt:
     state = await _state(session, issue_id)
     context = _context_from_state(state, MetadataSource.METRON_API)
-    detail = await _retained_detail(
-        session, issue_id, body, context, gcd_api_enabled=gcd_api_enabled
+    detail, support = await _retained_detail(
+        session, issue_id, body, context, state, gcd_api_enabled=gcd_api_enabled
     )
+    reviewed = support if isinstance(support, ReviewedEdition) else None
     filled = 0
     skipped = False
     async with metadata_write_scope(session):
@@ -545,6 +572,7 @@ async def confirm_issue_link(
                 body.source_revision,
                 proof=proof,
                 confirm_edition=confirm_edition,
+                reviewed=reviewed,
             )
             # Older tabs can display a new preview but only send ordinary link approval.
             if (
@@ -552,10 +580,15 @@ async def confirm_issue_link(
                 and not digest_matches
                 and proof is not None
                 and detail is not None
-                and current.witnesses
+                and support is not None
                 and digest
                 == _revision(
-                    current, source, body.source_revision, proof=proof, confirm_edition=True
+                    current,
+                    source,
+                    body.source_revision,
+                    proof=proof,
+                    confirm_edition=True,
+                    reviewed=reviewed,
                 )
             ):
                 raise ValueError(
@@ -566,7 +599,8 @@ async def confirm_issue_link(
             if confirm_edition:
                 digest_matches = (
                     digest_matches
-                    and bool(current.witnesses)
+                    and support is not None
+                    and context.edition_inputs == current.edition_inputs
                     and context.witnesses == current.witnesses
                     and detail is not None
                     and is_gcd_unnumbered(detail)
@@ -596,6 +630,23 @@ async def confirm_issue_link(
             actor_user_id=user_id,
             replay_only=not digest_matches,
         )
+        if reviewed and confirm_edition and not receipt.replayed:
+            # Keep the accepted exception on this active link only. Unlinking
+            # removes it; the original identity event stays immutable.
+            link = (
+                await session.scalars(
+                    select(IssueExternalIdentity)
+                    .where(
+                        IssueExternalIdentity.issue_id == issue_id,
+                        IssueExternalIdentity.identity_namespace == IdentityNamespace.GCD,
+                        IssueExternalIdentity.external_id == reviewed.issue,
+                    )
+                    .execution_options(populate_existing=True)
+                )
+            ).one()
+            locator = json.loads(link.evidence_locator or "{}")
+            locator["gcd_edition"] = reviewed.model_dump()
+            link.evidence_locator = json.dumps(locator, sort_keys=True)
         if additions and not receipt.replayed:
             await attach_links(
                 session,

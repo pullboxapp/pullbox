@@ -68,23 +68,28 @@
       {{ link_pager("issue") }}
     </div>
     <div x-show="candidate" class="space-y-3" data-testid="issue-link-review">
-      <h3 class="text-sm font-semibold text-pb-text" tabindex="-1" x-ref="reviewHeading" x-text="candidate?.edition_support ? 'Review GCD edition' : candidate?.candidate?.format_label ? 'Confirm this is the same edition' : 'Confirm this is the same issue'"></h3>
-      <template x-if="candidate?.edition_support">
+      <h3 class="text-sm font-semibold text-pb-text" tabindex="-1" x-ref="reviewHeading" x-text="needsEditionConfirmation() ? 'Review GCD edition' : candidate?.candidate?.format_label ? 'Confirm this is the same edition' : 'Confirm this is the same issue'"></h3>
+      <template x-if="needsEditionConfirmation()">
         <div class="space-y-2 text-sm text-pb-text">
           <p class="font-semibold" x-text="candidate.current.series_title + ' #' + candidate.current.issue_number_text"></p>
-          <p><span x-text="candidate.edition_support"></span> and GCD issue <span x-text="candidate.candidate.external_id"></span> agree on the edition and Store date. GCD lists this book as unnumbered [nn].</p>
+          <template x-if="candidate?.edition_support">
+            <p><span x-text="candidate.edition_support"></span> and GCD issue <span x-text="candidate.candidate.external_id"></span> agree on the edition and Store date. GCD lists this book as unnumbered [nn].</p>
+          </template>
+          <template x-if="candidate?.edition_conflict">
+            <p>GCD issue <span x-text="candidate.candidate.external_id"></span> is the unnumbered base issue of the linked series. It may be a different printing. Linking keeps your library dates.</p>
+          </template>
           <p>Confirm only if this is your edition. No metadata or files will change.</p>
         </div>
       </template>
-      <div class="grid gap-3 sm:grid-cols-2" x-show="!candidate?.edition_support">
+      <div class="grid gap-3 sm:grid-cols-2" x-show="!needsEditionConfirmation()">
         <div class="rounded-lg border border-pb-border p-3"><p class="text-xs text-pb-text-sec">Your library</p><p class="text-sm font-semibold text-pb-text" x-text="candidate && '#' + displayIssueNumber(candidate.current) + ' · ' + (candidate.current.title || candidate.current.series_title)"></p><p class="text-sm text-pb-text-sec" x-text="candidate && describe(candidate.current)"></p></div>
         <div class="rounded-lg border border-pb-border p-3"><p class="text-xs text-pb-text-sec" x-text="candidate && label(candidate.candidate.identity_namespace) + ' ' + candidate.candidate.external_id"></p><p class="text-sm font-semibold text-pb-text" x-text="candidate && (candidate.candidate.format_label ? candidate.candidate.title : '#' + displayIssueNumber(candidate.candidate) + ' · ' + (candidate.candidate.title || candidate.current.series_title))"></p><p class="text-sm text-pb-text-sec" x-text="candidate && describe(candidate.candidate)"></p></div>
       </div>
       {% include "partials/metadata_edition_comparison.html" %}
       {% include "partials/metadata_additional_links.html" %}
       <p class="text-sm text-pb-warning" x-show="candidate?.candidate?.format_label">Check the binding and Store date against your copy. Only this edition will be linked. Other printings, library values and files will not change.</p>
-      <p class="text-sm text-pb-text-sec" x-show="!candidate?.edition_support && !candidate?.candidate?.format_label">Check the title, issue designation and publication date before linking. Editions and reprints may share a number.</p>
-      <p class="text-sm text-pb-text-sec" x-show="comparing && source !== 'locg' && !candidate?.edition_support">Linking can fill missing library fields. You will review the comic separately.</p>
+      <p class="text-sm text-pb-text-sec" x-show="!needsEditionConfirmation() && !candidate?.candidate?.format_label">Check the title, issue designation and publication date before linking. Editions and reprints may share a number.</p>
+      <p class="text-sm text-pb-text-sec" x-show="comparing && source !== 'locg' && !needsEditionConfirmation()">Linking can fill missing library fields. You will review the comic separately.</p>
       <p class="text-sm text-pb-warning" x-show="conflict()" x-text="conflict()"></p>
       <button type="button" class="btn-ghost btn-sm" @click="candidate = null; error = ''" :disabled="busy">Back to matches</button>
     </div>

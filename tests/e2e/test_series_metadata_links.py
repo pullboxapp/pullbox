@@ -489,6 +489,32 @@ def test_series_completion_only_appears_for_a_live_retry(authed_page, seeded_ser
     expect(complete).to_be_hidden()
 
 
+def test_series_refresh_replaces_only_the_same_edition_warning(authed_page, seeded_server):
+    page = authed_page
+    label = "GCD API lists issue ID 2655859 as unnumbered [nn]. "
+    old = label + "Library #1 has no verified GCD issue link."
+    new = label + "Store date: 2021-10-27 for library #1, 2022-08 (partial) on GCD."
+    run = {
+        "run_id": "b" * 32,
+        "phase": "finished",
+        "done": 1,
+        "total": 1,
+        "notices": ["Unrelated warning.", old],
+    }
+    page.route("**/api/v1/series/1/metadata-sync", lambda route: route.fulfill(json=run))
+    page.route(
+        "**/api/v1/series/1/refresh",
+        lambda route: route.fulfill(status=409, json={"detail": new}),
+    )
+    SeriesDetailPage(page, seeded_server).goto(1)
+    panel = page.get_by_test_id("series-sync-status")
+    expect(panel).to_contain_text(old)
+    page.get_by_test_id("series-action-refresh").click()
+    expect(panel).to_contain_text(new)
+    expect(panel).not_to_contain_text(old)
+    expect(panel).to_contain_text("Unrelated warning.")
+
+
 def test_fast_series_refresh_shows_a_finished_run_once(authed_page, seeded_server):
     page = authed_page
     run = {"run_id": "b" * 32, "phase": "finished", "done": 2, "total": 2}

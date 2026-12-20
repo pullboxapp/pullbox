@@ -809,6 +809,182 @@ async def paperback(authenticated_client, sec_db, tmp_path, omnibus):
     return series_id, omnibus
 
 
+@pytest.fixture
+async def conflicting_edition(authenticated_client, sec_db, tmp_path, paperback, request):
+    """Same book and binding, another year, with a later printing sharing its ISBN."""
+    series_id, issue_id = paperback
+    sale = getattr(request, "param", "2022-08")
+    with closing(sqlite3.connect(tmp_path / "gcd.db")) as db, db:
+        db.executescript("""
+            ALTER TABLE gcd_issue ADD COLUMN isbn TEXT;
+            UPDATE gcd_issue SET isbn='9781534319998', key_date='2022-08-01'
+                WHERE series_id=209077;
+            UPDATE gcd_issue SET on_sale_date='2023-03' WHERE id=2610895;
+        """)
+        db.execute("UPDATE gcd_issue SET on_sale_date=? WHERE id=2610396", (sale,))
+        publisher = db.execute("SELECT name FROM gcd_publisher WHERE id=1").fetchone()[0]
+    assert (
+        await activate(authenticated_client, tmp_path / "gcd.db", revision=2)
+    ).status_code == 200
+    async with sec_db.begin() as session:
+        book = await session.get(Series, series_id)
+        book.publisher = Publisher(name=publisher)
+        book.year_end = 2021
+        issue = await session.get(Issue, issue_id)
+        issue.release_date = date(2021, 11, 30)
+    return series_id, issue_id
+
+
+@pytest.mark.parametrize("source", ["gcd_local", "gcd_api_v2"])
+@pytest.mark.parametrize("conflicting_edition", ["2022-08", "2022-08-17"], indirect=True)
+async def test_manual_edition_review_preserves_dates_through_refresh(
+    authenticated_client, sec_app, sec_db, monkeypatch, conflicting_edition, source, tmp_path
+):
+    client = authenticated_client
+    sid, iid = conflicting_edition
+    with closing(sqlite3.connect(tmp_path / "gcd.db")) as db:
+        sale = db.execute("SELECT on_sale_date FROM gcd_issue WHERE id=2610396").fetchone()[0]
+    if source == "gcd_api_v2":
+        await _stub_api(client, sec_app, monkeypatch, 2610396, 209077, sale)
+    async with sec_db() as session:
+        with pytest.raises(SeriesRefreshError) as error:
+            await refresh_series_catalog_from_sources(session, sid, defer_unverified=True)
+        assert all(part in str(error.value) for part in ("2021", "2022", "2021-11-30", sale))
+    preview = await _preview_omnibus(client, iid, source)
+    assert preview.status_code == 200, preview.text
+    data = preview.json()
+    assert data["edition_conflict"] and not data.get("edition_support")
+    facts = data["edition_comparison"]
+    assert facts["library"]["year"] == 2021 and facts["provider"]["year"] == 2022
+    assert facts["library"]["store_date"] == "2021-11-30"
+    assert (facts["provider"]["store_date"] or facts["provider"]["partial_store_date"]) == sale
+    url = f"/api/v1/issues/{iid}/metadata-links/confirm"
+    body = confirmation(data)
+    implicit = await client.post(url, json=body, headers=csrf(client))
+    assert implicit.status_code == 409 and "Confirm GCD edition" in implicit.text
+    async with sec_db() as session:
+        assert await session.scalar(select(IssueExternalIdentity)) is None
+    explicit = await client.post(url, json={**body, "confirm_edition": True}, headers=csrf(client))
+    assert explicit.status_code == 200, explicit.text
+    assert explicit.json()["filled_fields"] == 0
+    async with sec_db() as session:
+        assert (await session.scalars(select(IssueExternalIdentity))).one().external_id == "2610396"
+        result = await refresh_series_catalog_from_sources(session, sid, replace_managed=True)
+        assert not result.notices and not result.created_issue_ids
+        await session.commit()
+    refreshed = await client.post(f"/api/v1/issues/{iid}/refresh-metadata", headers=csrf(client))
+    assert refreshed.status_code == 200, refreshed.text
+    async with sec_db() as session:
+        book = await session.get(Series, sid)
+        issue = await session.get(Issue, iid)
+        assert (book.year_start, book.year_end) == (2021, 2021)
+        assert issue.release_date == issue.store_date == date(2021, 11, 30)
+
+
+@pytest.mark.parametrize("change", ["title", "binding", "publisher", "variant", "changed"])
+async def test_conflicting_edition_needs_exact_current_proof(
+    authenticated_client, sec_db, conflicting_edition, change
+):
+    sid, iid = conflicting_edition
+    client = authenticated_client
+    async with sec_db.begin() as session:
+        book = await session.get(Series, sid)
+        if change == "title":
+            book.title = "Another book"
+        if change == "publisher":
+            book.publisher = Publisher(name="Other")
+        if change == "binding":
+            (await session.get(Issue, iid)).issue_type = IssueType.HC
+    preview = await _preview_omnibus(
+        client, iid, identifier="2610895" if change == "variant" else "2610396"
+    )
+    if change == "changed":
+        assert preview.status_code == 200, preview.text
+        async with sec_db.begin() as session:
+            (await session.get(Issue, iid)).issue_type = IssueType.HC
+        preview = await client.post(
+            f"/api/v1/issues/{iid}/metadata-links/confirm",
+            json={**confirmation(preview.json()), "confirm_edition": True},
+            headers=csrf(client),
+        )
+    assert preview.status_code == 409, preview.text
+    async with sec_db() as session:
+        assert await session.scalar(select(IssueExternalIdentity)) is None
+
+
+@pytest.mark.parametrize("api_year", [2022, 2023])
+async def test_old_api_catalog_can_explain_year_conflict_only_for_same_edition(
+    authenticated_client, sec_db, sec_app, monkeypatch, conflicting_edition, api_year
+):
+    sid, _ = conflicting_edition
+    await _stub_api(
+        authenticated_client,
+        sec_app,
+        monkeypatch,
+        2610396,
+        209077,
+        catalog=True,
+        year=api_year,
+    )
+    async with sec_db() as session:
+        registry = MetadataSourceRegistry(
+            await load_source_runtime(session, gcd_api_enabled=True), gcd_api_enabled=True
+        )
+        with pytest.raises(SeriesRefreshError) as error:
+            await refresh_series_catalog_from_sources(
+                session, sid, registry=registry, defer_unverified=True
+            )
+        assert "GCD API" in str(error.value)
+        assert ("2022-08" in str(error.value)) == (api_year == 2022)
+        assert await session.scalar(select(IssueExternalIdentity)) is None
+
+
+async def test_stale_unnumbered_notice_tracks_the_exact_issue(
+    authenticated_client, sec_db, conflicting_edition
+):
+    from pullbox.services import series_provider_sync as sync
+
+    sid, iid = conflicting_edition
+    old = (
+        "GCD API lists issue ID 2610396 as unnumbered [nn]. Library #1 has no verified "
+        "GCD issue link. Open #1 and choose Link provider to compare the edition and Store "
+        "date before confirming."
+    )
+    async with sec_db.begin() as session:
+        await sync.enqueue(session, sid, "test", linked=True, before=None)
+        await session.flush()
+        row = await sync._row(session, sid)
+        work = sync._Work.model_validate(row.payload)
+        work.progress.phase = "finished"
+        work.notice("Unrelated warning.")
+        work.notice(old)
+        sync._save(row, work)
+    async with sec_db.begin() as session:
+        status = await sync.status(session, sid)
+        assert len(status.notices) == 2
+        assert all(part in status.notices[1] for part in ("2021-11-30", "2022-08", "2610396"))
+        session.add(
+            IssueExternalIdentity(
+                issue_id=iid,
+                identity_namespace="gcd",
+                external_id="2610396",
+                verification_state="stale",
+                evidence_kind="user_selection",
+            )
+        )
+    async with sec_db.begin() as session:
+        assert len((await sync.status(session, sid)).notices) == 2
+        link = await session.scalar(select(IssueExternalIdentity))
+        link.verification_state = "verified"
+        link.external_id = "2610895"
+    async with sec_db.begin() as session:
+        assert len((await sync.status(session, sid)).notices) == 2
+        (await session.scalar(select(IssueExternalIdentity))).external_id = "2610396"
+    async with sec_db() as session:
+        assert (await sync.status(session, sid)).notices == ["Unrelated warning."]
+        assert (await sync._row(session, sid)).payload["progress"]["notices"][1] == old
+
+
 async def _link_publication(sec_db, issue_id, title="Superman and the Authority TP", day=22):
     from pullbox.models import User
     from pullbox.providers.metadata.locg import (

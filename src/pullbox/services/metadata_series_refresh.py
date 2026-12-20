@@ -37,7 +37,9 @@ from pullbox.schemas.metadata_sources import (
 from pullbox.services import locg_catalog_refresh
 from pullbox.services.cover_resolver import resolve_covers_dir
 from pullbox.services.gcd_unnumbered import (
+    edition_date_warning,
     is_gcd_unnumbered,
+    provider_edition,
     recheck_standalone_issue,
     verify_unnumbered_issue,
 )
@@ -424,6 +426,15 @@ async def refresh_series_catalog_from_sources(
                 page = await registry.issues(profile.source, profile.external_id)
                 if page.status is SourceStatus.OK and page.data is not None:
                     profiles[profile.source] = with_representative_cover(profile, page.data.results)
+        # An operator accepted a different printing as an identity only.
+        # Do not replace the library years with dates from that GCD edition.
+        if len(before.issues) == 1 and before.issues[0].gcd_edition:
+            profiles = {
+                source: item.model_copy(update={"year_start": None, "year_end": None})
+                if source.identity_namespace is IdentityNamespace.GCD
+                else item
+                for source, item in profiles.items()
+            }
         snapshot = assemble_metadata(
             MetadataEntityKind.SERIES,
             before.series.identities,
@@ -782,12 +793,24 @@ async def _standalone_catalog(
                 "Review the GCD series link and use Link provider on the correct edition. "
                 "No issue link was replaced."
             )
-        if member.store_date and row.store_date and member.store_date != row.store_date:
-            raise SeriesRefreshError(
-                f"{label} Store date: {member.store_date} for library #1, {row.store_date} on GCD. "
-                "Check the GCD series link and printing on Series Details before linking #1. "
-                "No GCD issue was linked."
-            )
+        year = state.series.values.year_start
+        gcd_year = bundle.series.year_start
+        warning = edition_date_warning(year, member.store_date, gcd_year, row)
+        if (
+            year
+            and gcd_year
+            and year != gcd_year
+            and member.store_date
+            and row.source is MetadataSource.GCD_API_V2
+            and not (row.store_date or row.gcd_store_date_partial or row.gcd_store_date_unverified)
+        ):
+            # Old API caches lost partial dates. The local comparison can explain
+            # the discrepancy, but must never authorize automatic linking.
+            facts = await provider_edition(registry, row)
+            if facts and facts.year == gcd_year:
+                warning = edition_date_warning(year, member.store_date, gcd_year, facts)
+        if warning:
+            raise SeriesRefreshError(f"{label} {warning}")
         reason = await standalone_link_problem(registry, state, bundle)
         if members and reason is None:
             projected = project_standalone(bundle)
@@ -822,6 +845,7 @@ async def _standalone_catalog(
             state.series.values.year_start,
             store_date=member.store_date,
             witnesses=state.issues[0].witnesses,
+            approved=state.issues[0].gcd_edition,
         )
     except ValueError as exc:
         raise SeriesRefreshError(f"{label} {exc}") from exc

@@ -28,7 +28,13 @@ from pullbox.schemas.metadata_issue_links import ProviderIssueLink
 from pullbox.schemas.metadata_snapshot import ContentRating, MetadataSnapshot, MetadataValues
 from pullbox.schemas.metadata_sources import CatalogExcludedIssue, SourcePolicyRead
 from pullbox.services import locg_editions
-from pullbox.services.gcd_unnumbered import EditionWitness, edition_file_counts, edition_witnesses
+from pullbox.services.gcd_unnumbered import (
+    EditionWitness,
+    ReviewedEdition,
+    edition_file_counts,
+    edition_witnesses,
+    reviewed_edition,
+)
 from pullbox.services.issue_reference_pages import issue_pages
 from pullbox.services.metadata_baselines import (
     MetadataBaselineConflictError,
@@ -105,6 +111,7 @@ class RefreshEntityState:
     edition: locg_editions.Edition | None = None
     edition_target: int | None = field(default=None, compare=False)
     witnesses: tuple[EditionWitness, ...] = ()
+    gcd_edition: ReviewedEdition | None = None
     file_page_counts: tuple[int | None, ...] = ()
 
     @property
@@ -314,7 +321,19 @@ async def read_series_refresh_state(
         (ref.external_id for ref in parent.identities if ref.namespace is locg_editions.LOCG), None
     )
     member_edition = None
+    gcd_parent = next(
+        (ref.external_id for ref in parent.identities if ref.namespace is IdentityNamespace.GCD),
+        None,
+    )
+    gcd_edition = None
     for claim in issue_identities:
+        if (
+            len(members) == 1
+            and gcd_parent
+            and claim.identity_namespace is IdentityNamespace.GCD
+            and claim.verification_state is IdentityVerificationState.VERIFIED
+        ):
+            gcd_edition = reviewed_edition(claim, gcd_parent)
         if len(members) == 1 and locg_parent and claim.identity_namespace is locg_editions.LOCG:
             member_edition = await locg_editions.reviewed_printing(
                 session, series, claim, locg_parent
@@ -533,6 +552,7 @@ async def read_series_refresh_state(
                 issue_type=issue.issue_type,
                 edition=member_edition,
                 witnesses=witnesses,
+                gcd_edition=gcd_edition,
                 file_page_counts=file_page_counts,
             )
         )

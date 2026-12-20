@@ -67,6 +67,8 @@ async def matches_issue(
                 member.values.issue_number_text,
                 before.series.values.year_start,
                 store_date=member.values.store_date,
+                witnesses=member.witnesses,
+                approved=member.gcd_edition,
             )
             return True
         return (

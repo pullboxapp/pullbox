@@ -180,6 +180,11 @@ async def apply_issue_batch(
                 matched = new_links_from_claims(matched, MetadataEntityKind.ISSUE, existing.claims)
             except ValueError as exc:
                 raise IssueCatalogConflictError(f"Issue #{text}: {exc}") from exc
+        fields = ISSUE_FIELDS
+        if preserve_issue_number:
+            fields = fields - {"issue_number_text"}
+            if existing and existing.gcd_edition:
+                fields = fields - {"cover_date", "store_date"}
         snapshot = assemble_metadata(
             MetadataEntityKind.ISSUE,
             tuple(dict.fromkeys((*(existing.identities if existing else ()), identity, *matched))),
@@ -190,7 +195,7 @@ async def apply_issue_batch(
             previous=existing.baseline if existing else None,
             parent_identities=state.series.identities,
             replace_managed=replace_managed,
-            fields=ISSUE_FIELDS - {"issue_number_text"} if preserve_issue_number else ISSUE_FIELDS,
+            fields=fields,
         )
         if existing is not None:
             snapshot = enrich_issue_snapshot(
