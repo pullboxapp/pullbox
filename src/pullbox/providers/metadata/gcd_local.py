@@ -312,30 +312,55 @@ class GcdLocalSource:
         return await self._standalone_issue(series_id, year, require_one_shot=True)
 
     async def unnumbered_edition(
-        self, series_id: str
+        self, series_id: str, *, require_single_printing: bool = False
     ) -> tuple[ProviderSeriesRead, ProviderIssueRead] | None:
-        """Comparison only: read the sole base issue without fetching credits or artwork."""
+        """Read edition facts without fetching credits or artwork."""
 
         def read(db: sqlite3.Connection) -> tuple[ProviderSeriesRead, ProviderIssueRead] | None:
-            found = rows(
-                db,
+            profile_query = (
                 series_query()
                 .add_columns(HAS_PAGE_CERTAINTY.label("has_certainty"))
-                .where(SERIES.c.id == series_id),
+                .where(SERIES.c.id == series_id)
             )
+            if require_single_printing:
+                profile_query = profile_query.where(
+                    SERIES.c.is_current == 0, column("is_singleton") == 1
+                )
+            found = rows(db, profile_query)
             if not found or found[0]["issue_count"] != 1:
                 return None
-            members = rows(
-                db,
-                with_page_certainty(issue_query(), found[0]["has_certainty"])
-                .where(ISSUE.c.series_id == series_id)
-                .limit(2),
-            )
+            query = with_page_certainty(issue_query(), found[0]["has_certainty"])
+            if require_single_printing:
+                # A catalog page omits variants. Without a date, never infer
+                # which printing the user owns from that filtered list.
+                query = select(ISSUE).where(ISSUE_PUBLIC)
+                columns = {
+                    r[0] for r in db.execute("SELECT name FROM pragma_table_info('gcd_issue')")
+                }
+                for key in (
+                    "on_sale_date_uncertain",
+                    "isbn",
+                    "no_isbn",
+                    "barcode",
+                    "no_barcode",
+                    "variant_name",
+                ):
+                    if key in columns:
+                        query = query.add_columns(column(key))
+            members = rows(db, query.where(ISSUE.c.series_id == series_id).limit(2))
             if len(members) != 1 or members[0]["number"] != "[nn]":
                 return None
+            if require_single_printing:
+                row = dict(members[0])
+                if row["variant_of_id"] is not None or row.get("variant_name"):
+                    return None
+                if row["on_sale_date"] and (
+                    row.get("on_sale_date_uncertain") != 0 or not _date(row["on_sale_date"])
+                ):
+                    return None
             profile = _series(found[0], self.snapshot)
             profile.publication_choices = local_series_choices(db, found[0])
-            return profile, _issue(members[0], self.snapshot)
+            return profile, _issue(members[0], self.snapshot, detail=require_single_printing)
 
         return await self._read(read)
 

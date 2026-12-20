@@ -27,7 +27,7 @@ from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExtern
 from pullbox.models.series import IssueCatalogState, SeriesType
 from pullbox.schemas.metadata_sources import ProviderIssueRead
 from pullbox.schemas.series_metadata_links import IssueLinkSummary
-from pullbox.services.gcd_unnumbered import automatic_unnumbered_match, is_gcd_unnumbered
+from pullbox.services.gcd_unnumbered import automatic_unnumbered_problem, is_gcd_unnumbered
 from pullbox.services.gcd_variants import cached_variant_codes
 from pullbox.services.issue_upc_matching import catalog_codes, issue_code, library_codes
 from pullbox.services.locg_cache import peek_dates
@@ -214,9 +214,9 @@ def project_standalone(bundle: SourceSeriesBundle) -> SourceSeriesBundle:
     )
 
 
-async def can_link_standalone(
+async def standalone_link_problem(
     registry: MetadataSourceRegistry, state: SeriesRefreshState, bundle: SourceSeriesBundle
-) -> bool:
+) -> str | None:
     if (
         len(state.issues) != 1
         or bundle.catalog_total != 1
@@ -224,24 +224,15 @@ async def can_link_standalone(
         or bundle.excluded_issues
         or state.catalog_exclusions
     ):
-        return False
-    member = state.issues[0]
+        return "A standalone match requires one library issue and one complete GCD listing."
     row = bundle.issues[0]
-    year = state.series.values.year_start
-    sale = member.values.store_date
     if (
         not is_gcd_unnumbered(row)
         or row.series_external_id != bundle.series.external_id
-        or member.values.issue_number_text != "1"
-        or not year
-        or state.series.values.year_start_uncertain
-        or bundle.series.year_start != year
-        or not sale
-        or any(ref.namespace is IdentityNamespace.GCD for ref, _, _ in member.claims)
-        or any(w.gcd_id and w.gcd_id != row.external_id for w in member.witnesses)
+        or state.issues[0].values.issue_number_text != "1"
     ):
-        return False
-    return await automatic_unnumbered_match(registry, row, year, sale)
+        return "The issue number or parent series does not match."
+    return await automatic_unnumbered_problem(registry, state, bundle.series, row)
 
 
 def _candidates(
@@ -283,7 +274,8 @@ def _candidates(
                     or bundle.gcd_variant_upcs is not None
                 )
             )
-        eligible[member.id] = (row, match)
+        # A projected [nn] has independent edition proof, not a fabricated date.
+        eligible[member.id] = (row, match or bundle.uses_library_number)
     return eligible
 
 
@@ -300,7 +292,7 @@ def corroborated_ids(members: list[LibraryMember], bundle: SourceSeriesBundle) -
     }
 
 
-def _corroborated(member: LibraryMember, row: ProviderIssueRead, upc_match: bool) -> bool:
+def _corroborated(member: LibraryMember, row: ProviderIssueRead, edition_match: bool) -> bool:
     # Only compare numeric legacy numbers, after the unique primary number and parent.
     saved = (member.alternative_number or "").strip()
     supplied = row.alternative_number_choice or ""
@@ -315,7 +307,7 @@ def _corroborated(member: LibraryMember, row: ProviderIssueRead, upc_match: bool
         return False
     if member.sale and row.store_date:
         return member.sale == row.store_date
-    if upc_match:
+    if edition_match:
         return True
     title = " ".join((member.title or "").casefold().split())
     other_title = " ".join((row.title or "").casefold().split())
@@ -329,7 +321,7 @@ def _matches(
     row: ProviderIssueRead,
     parents: set[IdentityNamespace],
     claims: dict[IdentityNamespace, IssueExternalIdentity],
-    upc_match: bool,
+    edition_match: bool,
 ) -> bool:
     exact = False
     for ref in _identities(row, MetadataEntityKind.ISSUE):
@@ -345,7 +337,7 @@ def _matches(
             ):
                 return False
             exact |= ref.namespace in parents
-    return exact or _corroborated(member, row, upc_match)
+    return exact or _corroborated(member, row, edition_match)
 
 
 async def attach_issue_groups(
@@ -438,7 +430,7 @@ async def link_existing_issues(
             session, gcd_api_enabled=False, sources=frozenset({MetadataSource.GCD_LOCAL})
         )
         state = await read_series_refresh_state(session, series_id)
-        if await can_link_standalone(MetadataSourceRegistry(runtime), state, bundle):
+        if await standalone_link_problem(MetadataSourceRegistry(runtime), state, bundle) is None:
             bundle = project_standalone(bundle)
 
     candidates = _candidates(members, bundle)
@@ -446,9 +438,9 @@ async def link_existing_issues(
     for member in members:
         if member.id not in candidates:
             continue
-        row, upc_match = candidates[member.id]
+        row, edition_match = candidates[member.id]
         known = claims[member.id]
-        if not _matches(member, row, paired, known, upc_match):
+        if not _matches(member, row, paired, known, edition_match):
             continue
         refs = _identities(row, MetadataEntityKind.ISSUE)
         additions = [

@@ -13,6 +13,7 @@ from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueStatus, IssueType
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.models.provider_cache import MetadataProviderCacheEntry
+from pullbox.models.publisher import Publisher
 from pullbox.models.series import SeriesType
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_series_refresh import (
@@ -66,11 +67,11 @@ async def archival_quality(authenticated_client, sec_db, tmp_path, request):
         return series.id, issue.id
 
 
-async def _link_archival_series(client, series_id):
+async def _link_series(client, series_id, external_id):
     base = f"/api/v1/series/{series_id}/metadata-links"
     preview = await client.post(
         base + "/preview",
-        json={"source": "gcd_local", "external_id": "122854"},
+        json={"source": "gcd_local", "external_id": external_id},
         headers=csrf(client),
     )
     assert preview.status_code == 200, preview.text
@@ -85,7 +86,7 @@ async def test_standalone_issue_links_on_series_confirmation(
     authenticated_client, sec_db, archival_quality
 ):
     series_id, issue_id = archival_quality
-    summary = await _link_archival_series(authenticated_client, series_id)
+    summary = await _link_series(authenticated_client, series_id, "122854")
     assert summary["linked"] == 1 and not summary["unmatched"]
     async with sec_db() as session:
         link = (await session.scalars(select(IssueExternalIdentity))).one()
@@ -175,7 +176,7 @@ async def test_standalone_refresh_respects_issue_unlink(
 
     series_id, issue_id = archival_quality
     client = authenticated_client
-    assert (await _link_archival_series(client, series_id))["linked"] == 1
+    assert (await _link_series(client, series_id, "122854"))["linked"] == 1
     params = {"namespace": "gcd", "external_id": "1791723"}
     preview = await unlink(client, issue_id, **params)
     assert preview.status_code == 200, preview.text
@@ -226,13 +227,190 @@ async def test_standalone_series_link_leaves_unproven_issue_for_review(
                     evidence_kind="user_selection",
                 )
             )
-    summary = await _link_archival_series(authenticated_client, series_id)
+    summary = await _link_series(authenticated_client, series_id, "122854")
     assert not summary["linked"]
     async with sec_db() as session:
         assert (await session.scalar(select(SeriesExternalIdentity))).external_id == "122854"
         assert list(await session.scalars(select(IssueExternalIdentity.external_id))) == (
             ["1791724"] if problem == "wrong_id" else []
         )
+
+
+@pytest.fixture
+async def sentient(authenticated_client, sec_db, tmp_path, request):
+    path = gcd_dump(tmp_path / "gcd.db")
+    case = getattr(request, "param", None)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""
+            ALTER TABLE gcd_series ADD COLUMN is_singleton INTEGER;
+            ALTER TABLE gcd_series ADD COLUMN binding TEXT;
+            INSERT INTO gcd_publisher VALUES (2,'TKO Studios',0);
+            INSERT INTO gcd_series VALUES
+                (161786,'Sentient','Sentient',2019,2019,2,1,1,0,0,1,'',1,'Trade Paperback');
+            INSERT INTO gcd_issue VALUES
+                (2125699,161786,'[nn]','',1,0,NULL,'','2019-00-00','',180);
+            ALTER TABLE gcd_issue ADD COLUMN on_sale_date_uncertain INTEGER DEFAULT 0;
+            ALTER TABLE gcd_issue ADD COLUMN isbn TEXT;
+            UPDATE gcd_issue SET isbn='978-1-7327485-4-5' WHERE id=2125699;
+        """)
+        if case == "printing":
+            db.execute("""INSERT INTO gcd_issue (id,series_id,number,deleted,variant_of_id)
+                          VALUES (2125700,161786,'[nn]',0,2125699)""")
+        if case == "not_standalone":
+            db.execute("UPDATE gcd_series SET is_singleton=0 WHERE id=161786")
+        if case in {"different_date", "library_missing"}:
+            db.execute("UPDATE gcd_issue SET on_sale_date='2019-11-13' WHERE id=2125699")
+    assert (await activate(authenticated_client, path)).status_code == 200
+    async with sec_db.begin() as session:
+        series = Series(
+            title="Sentient II" if case == "title" else "Sentient",
+            sort_title="sentient",
+            year_start=2018 if case == "year" else 2019,
+            publisher=Publisher(name="Other" if case == "publisher" else "TKO Studios"),
+            series_type=SeriesType.TPB,
+            issue_count=1,
+        )
+        session.add(series)
+        await session.flush()
+        issue = Issue(
+            series_id=series.id,
+            issue_number=1,
+            issue_number_text="1",
+            issue_type=IssueType.HC if case == "binding" else IssueType.TPB,
+            store_date=None if case in {"library_missing", "both_missing"} else date(2019, 11, 12),
+            release_date=date(2019, 11, 13),
+        )
+        session.add(issue)
+        await session.flush()
+        return series.id, issue.id
+
+
+@pytest.mark.parametrize("sentient", [None, "library_missing", "both_missing"], indirect=True)
+async def test_undated_edition_links_on_confirmation(authenticated_client, sec_db, sentient):
+    series_id, issue_id = sentient
+    summary = await _link_series(authenticated_client, series_id, "161786")
+    assert summary["linked"] == 1 and not summary["unmatched"]
+    async with sec_db() as session:
+        link = (await session.scalars(select(IssueExternalIdentity))).one()
+        assert (link.issue_id, link.external_id, link.verification_state) == (
+            issue_id,
+            "2125699",
+            "verified",
+        )
+
+
+async def _sentient_refresh(sec_db, series_id, api):
+    async with sec_db.begin() as session:
+        session.add(
+            SeriesExternalIdentity(
+                series_id=series_id,
+                identity_namespace="gcd",
+                external_id="161786",
+                verification_state="verified",
+                evidence_kind="user_selection",
+            )
+        )
+    async with sec_db() as session:
+        registry = MetadataSourceRegistry(
+            await load_source_runtime(session, gcd_api_enabled=api), gcd_api_enabled=api
+        )
+        result = await refresh_series_catalog_from_sources(
+            session, series_id, registry=registry, defer_unverified=True
+        )
+        assert not result.created_issue_ids
+        await session.commit()
+
+
+@pytest.mark.parametrize("api", [False, True])
+async def test_undated_edition_refresh_uses_verified_binding(
+    authenticated_client, sec_app, sec_db, monkeypatch, sentient, api
+):
+    series_id, issue_id = sentient
+    if api:
+        await _stub_api(
+            authenticated_client,
+            sec_app,
+            monkeypatch,
+            2125699,
+            161786,
+            catalog=True,
+            year=2019,
+            edition=True,
+        )
+    await _sentient_refresh(sec_db, series_id, api)
+    async with sec_db() as session:
+        issue = (await session.scalars(select(Issue))).one()
+        assert (issue.id, issue.issue_number_text, issue.store_date, issue.page_count) == (
+            issue_id,
+            "1",
+            date(2019, 11, 12),
+            36 if api else 180,
+        )
+        assert (await session.scalar(select(IssueExternalIdentity))).external_id == "2125699"
+
+
+@pytest.mark.parametrize("sentient", ["different_date"], indirect=True)
+async def test_undated_edition_api_does_not_hide_a_local_date_conflict(
+    authenticated_client, sec_app, sec_db, monkeypatch, sentient
+):
+    await _stub_api(
+        authenticated_client,
+        sec_app,
+        monkeypatch,
+        2125699,
+        161786,
+        catalog=True,
+        year=2019,
+        edition=True,
+    )
+    with pytest.raises(
+        SeriesRefreshError, match=r"GCD API supplied no Store date.*GCD Local.*2019-11-13"
+    ):
+        await _sentient_refresh(sec_db, sentient[0], True)
+    async with sec_db() as session:
+        assert await session.scalar(select(IssueExternalIdentity)) is None
+
+
+@pytest.mark.parametrize("isbn,linked", [("9781732748545", 1), ("0-306-40615-2", 0)])
+async def test_undated_edition_respects_saved_isbn(authenticated_client, sentient, isbn, linked):
+    client = authenticated_client
+    series_id, issue_id = sentient
+    url = f"/api/v1/issues/{issue_id}/metadata-editor/library"
+    revision = (await client.get(url)).json()["revision"]
+    edited = await client.patch(
+        url,
+        json={
+            "library_revision": revision,
+            "edits": {"isbn": {"source": "custom", "value": isbn, "protect": True}},
+        },
+        headers=csrf(client),
+    )
+    assert edited.status_code == 200, edited.text
+    assert (await _link_series(client, series_id, "161786"))["linked"] == linked
+
+
+@pytest.mark.parametrize(
+    "sentient,reason",
+    [
+        ("title", "title"),
+        ("publisher", "publisher"),
+        ("binding", "binding"),
+        ("year", "year"),
+        ("printing", "printing"),
+        ("not_standalone", "standalone"),
+        ("different_date", "2019-11-13"),
+    ],
+    indirect=["sentient"],
+)
+async def test_undated_edition_reports_what_prevented_linking(sec_db, sentient, reason):
+    with pytest.raises(SeriesRefreshError) as error:
+        await _sentient_refresh(sec_db, sentient[0], False)
+    message = str(error.value)
+    assert reason in message.lower() and "Store date" in message
+    if reason != "2019-11-13":
+        assert "Link provider" in message
+    async with sec_db() as session:
+        assert await session.scalar(select(IssueExternalIdentity)) is None
 
 
 @pytest.fixture
@@ -887,7 +1065,16 @@ async def test_confirm_rejects_changed_one_shot_evidence(
 
 
 async def _stub_api(
-    client, sec_app, monkeypatch, identifier, parent, sale="", *, catalog=False, year=2006
+    client,
+    sec_app,
+    monkeypatch,
+    identifier,
+    parent,
+    sale="",
+    *,
+    catalog=False,
+    year=2006,
+    edition=False,
 ):
     import httpx
 
@@ -915,8 +1102,16 @@ async def _stub_api(
                 issue_count=1,
                 active_issue_ids=[identifier],
             )
+            if edition:
+                profile.update(
+                    name="Sentient",
+                    publisher={"id": 2, "name": "TKO Studios"},
+                    binding="Trade Paperback",
+                )
             return httpx.Response(200, json=profile)
         row = issue_row(identifier, "[nn]")
+        if edition:
+            row["key_date"] = "2019-00-00"
         row["series"] = {"id": parent}
         row["on_sale_date"] = sale
         if catalog and sale:

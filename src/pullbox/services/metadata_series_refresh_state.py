@@ -499,7 +499,6 @@ async def read_series_refresh_state(
         if (
             len(members) == 1
             and issue.effective_issue_number_text == "1"
-            and issue.store_date
             and any(ref.namespace is IdentityNamespace.GCD for ref in parent.identities)
         ):
             witnesses = await edition_witnesses(

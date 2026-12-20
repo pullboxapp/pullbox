@@ -3,10 +3,13 @@
 import re
 from dataclasses import dataclass
 from datetime import date
+from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from pullbox.core.edition_evidence import text_fact, title_key
+from pullbox.core.issue_barcodes import barcode_gtin, exact_cover_code, native_kind
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
 from pullbox.models import Issue, Series
 from pullbox.models.library import LibraryFile
@@ -15,6 +18,10 @@ from pullbox.schemas.metadata_sources import ProviderIssueRead, ProviderSeriesRe
 from pullbox.schemas.series_metadata_links import EditionComparison, EditionFacts
 from pullbox.services import editor_observations, locg_editions
 from pullbox.services.metadata_discovery import MetadataSourceError, MetadataSourceRegistry
+
+if TYPE_CHECKING:
+    from pullbox.schemas.metadata_snapshot import MetadataValues
+    from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
 
 
 @dataclass(frozen=True)
@@ -163,22 +170,119 @@ def proof_token(registry: MetadataSourceRegistry) -> str | None:
     return f"{local.policy.revision}:{snapshot.sha256}:{snapshot.validated_at.isoformat()}"
 
 
-async def automatic_unnumbered_match(
+async def automatic_unnumbered_problem(
     registry: MetadataSourceRegistry,
+    state: "SeriesRefreshState",
+    profile: ProviderSeriesRead,
     candidate: ProviderIssueRead,
-    year: int,
-    store_date: date,
-) -> bool:
-    """A provider list alone cannot prove that [nn] is the library's #1."""
-    if candidate.store_date != store_date or not proof_token(registry):
-        return False
+) -> str | None:
+    """Return the reason a sole [nn] needs manual review, or None for a proven match."""
+    series = state.series.values
+    member = state.issues[0]
+    year = series.year_start
+    sale = member.values.store_date
+    if not year or series.year_start_uncertain or profile.year_start != year:
+        return "The publication year is missing, uncertain or different."
+    if any(ref.namespace is IdentityNamespace.GCD for ref, _, _ in member.claims):
+        return "An existing GCD issue link needs review."
+    if any(w.gcd_id and w.gcd_id != candidate.external_id for w in member.witnesses):
+        return "Another linked provider identifies a different GCD issue."
+    if not proof_token(registry):
+        return "Enable a validated GCD Local catalog in Metadata settings to verify this edition."
+    catalog = _catalog(registry)
     try:
-        member = await _catalog(registry).unnumbered_issue_id(
-            candidate.series_external_id, year, store_date=store_date, automatic=True
+        if sale and candidate.store_date:
+            if sale != candidate.store_date:
+                return f"Store date: {sale} for library #1, {candidate.store_date} on GCD."
+            identifier = await catalog.unnumbered_issue_id(
+                candidate.series_external_id, year, store_date=sale, automatic=True
+            )
+            if identifier != candidate.external_id:
+                return "GCD Local could not verify the standalone issue and exact Store date."
+            return None
+        local = await catalog.unnumbered_edition(
+            candidate.series_external_id, require_single_printing=True
         )
     except MetadataSourceError:
-        return False
-    return member == candidate.external_id
+        return "GCD Local could not be read. Check the catalog in Metadata settings."
+    if local is None:
+        return "GCD Local could not verify a single standalone printing."
+    return _undated_edition_problem(state, profile, candidate, *local)
+
+
+def _undated_edition_problem(
+    state: "SeriesRefreshState",
+    profile: ProviderSeriesRead,
+    candidate: ProviderIssueRead,
+    volume: ProviderSeriesRead,
+    issue: ProviderIssueRead,
+) -> str | None:
+    series = state.series.values
+    member = state.issues[0]
+    sale = member.values.store_date or candidate.store_date
+    if issue.external_id != candidate.external_id:
+        return "GCD Local and the GCD API identify different issues."
+    if profile.edition_catalog and (
+        profile.edition_catalog.member_count not in (None, 1)
+        or profile.edition_catalog.member_id not in (None, candidate.external_id)
+    ):
+        return "The GCD API does not identify a single matching printing."
+    if issue.store_date and sale and issue.store_date != sale:
+        return f"GCD Local lists a conflicting Store date of {issue.store_date}."
+    if volume.year_start != series.year_start or any(
+        source.publication_choices.get("year_start_uncertain") for source in (volume, profile)
+    ):
+        return "GCD could not confirm the publication year."
+    title = title_key(series.title or "")
+    if not title or any(title_key(source.title) != title for source in (volume, profile)):
+        return "The series titles do not match."
+    publisher = text_fact(series.publisher)
+    if not publisher or any(
+        text_fact(source.publisher) != publisher for source in (volume, profile)
+    ):
+        return "The publisher is missing or different."
+    binding = _binding(volume.publication_choices.get("binding"))
+    api_binding = profile.publication_choices.get("binding")
+    formats = {
+        _binding(label)
+        for label in (
+            series.series_type,
+            member.issue_type.value if member.issue_type else None,
+            member.values.edition_format,
+        )
+    } - {None}
+    if series.binding:
+        formats.add(_binding(series.binding))
+    if not binding or formats != {binding} or (api_binding and _binding(api_binding) != binding):
+        return "The binding is missing or different. Check paperback versus hardcover."
+    if candidate.edition_printing and candidate.edition_printing.base_printing is False:
+        return "GCD identifies a different printing."
+    if _conflicting_codes(member.values, issue, candidate):
+        return "The edition identifiers (ISBN or barcode) disagree."
+    return None
+
+
+def _conflicting_codes(
+    library: "MetadataValues", issue: ProviderIssueRead, candidate: ProviderIssueRead
+) -> bool:
+    # ISBNs and UPCs may coexist on a book. Only compare equivalent schemes,
+    # preserving any five-digit cover supplement as an additional constraint.
+    codes: dict[str, set[str]] = {}
+    values = [
+        (field, getattr(record, field))
+        for record in (library, issue.edition_choices, candidate.edition_choices)
+        if record
+        for field in ("isbn", "gtin", "upc")
+    ]
+    values.append(("upc", candidate.catalog_upc))
+    if candidate.edition_printing:
+        values.append(("isbn", candidate.edition_printing.isbn))
+    for field, value in values:
+        if code := barcode_gtin(field, value):
+            codes.setdefault(native_kind(code) or field, set()).add(code.zfill(14))
+        if field == "upc" and (cover := exact_cover_code(value)):
+            codes.setdefault("cover", set()).add(cover)
+    return any(len(group) > 1 for group in codes.values())
 
 
 async def provider_edition(
@@ -224,8 +328,8 @@ async def provider_edition(
     )
 
 
-def _binding(label: str | None) -> str | None:
-    value = (label or "").strip().casefold()
+def _binding(label: object) -> str | None:
+    value = text_fact(label) or ""
     if value == "hc" or value.startswith(("hardcover", "hard cover")):
         return "hardcover"
     if value in {"tp", "tpb"} or value.startswith(("trade paperback", "softcover", "paperback")):

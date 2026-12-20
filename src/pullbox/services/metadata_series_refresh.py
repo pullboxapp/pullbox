@@ -96,12 +96,12 @@ from pullbox.services.provider_artwork import ProviderArtworkClient, pending_pro
 from pullbox.services.series_issue_linking import (
     LibraryMember,
     SeriesIssueCheck,
-    can_link_standalone,
     corroborated_ids,
     corroborating_members,
     library_members,
     link_existing_issues,
     project_standalone,
+    standalone_link_problem,
     with_catalog_variants,
 )
 from pullbox.services.series_metadata_links import SOURCE_LABELS
@@ -788,13 +788,25 @@ async def _standalone_catalog(
                 "Check the GCD series link and printing on Series Details before linking #1. "
                 "No GCD issue was linked."
             )
-        if members and await can_link_standalone(registry, state, bundle):
+        reason = await standalone_link_problem(registry, state, bundle)
+        if members and reason is None:
             projected = project_standalone(bundle)
             if corroborated_ids(members, projected):
                 return projected
+            reason = "The cover date, alternate number or barcode does not match."
+        source = SOURCE_LABELS[row.source]
+        if not member.store_date and not row.store_date:
+            missing = f"Neither {source} nor your library has a Store date. "
+        elif not row.store_date:
+            missing = f"{source} supplied no Store date. "
+        elif not member.store_date:
+            missing = "Library #1 has no Store date. "
+        else:
+            missing = ""
+        if not reason:
+            reason = "This refresh requires an existing verified GCD issue link."
         raise SeriesRefreshError(
-            f"{label} Library #1 has no verified GCD issue link. Open #1 and choose "
-            "Link provider to compare the edition and Store date before confirming."
+            f"{label} {missing}{reason} Open #1 and choose Link provider to review the edition."
         )
     try:
         await verify_unnumbered_issue(
