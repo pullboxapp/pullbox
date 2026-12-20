@@ -358,9 +358,14 @@ def test_arc_editor_comparison_copies_only_the_selected_field(
     expect(dialog).to_be_hidden()
 
 
-@pytest.mark.parametrize("theme", ["light", "dark"])
-def test_native_arc_modals_match_standard_backdrop(authed_page, seeded_server, review_arc, theme):
+@pytest.mark.parametrize(
+    ("theme", "width"), [("light", 1280), ("dark", 1280), ("light", 390), ("dark", 320)]
+)
+def test_native_arc_modals_match_standard_backdrop(
+    authed_page, seeded_server, review_arc, theme, width
+):
     page = authed_page
+    page.set_viewport_size({"width": width, "height": 844})
     arc_id, release, _ = review_arc
     release.set()
     page.goto(f"{seeded_server}/story-arcs/{arc_id}")
@@ -371,6 +376,7 @@ def test_native_arc_modals_match_standard_backdrop(authed_page, seeded_server, r
     }"""
     reference = page.locator(".modal-backdrop").first.evaluate(style)
     assert reference[0].startswith("rgba(") and reference[1].startswith("blur(")
+    overflow = {}
     for action in (
         "Link provider",
         "Delete Story Arc",
@@ -382,9 +388,13 @@ def test_native_arc_modals_match_standard_backdrop(authed_page, seeded_server, r
         dialog = page.locator("dialog:modal")
         expect(dialog).to_be_visible()
         assert dialog.evaluate(style, "::backdrop") == reference, action
+        client, content = dialog.evaluate("el => [el.clientWidth, el.scrollWidth]")
+        if content > client or client > width:
+            overflow[action] = (client, content)
         page.keyboard.press("Escape")
         expect(dialog).to_have_count(0)
         expect(opener).to_be_focused()
+    assert not overflow
 
 
 @pytest.mark.parametrize("width,height", [(1200, 900), (360, 640)])

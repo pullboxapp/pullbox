@@ -8,7 +8,7 @@
   {% set dialog_id, title, loading, failure = 'arc-provider-review', 'Review provider link', 'Loading provider chapters', 'Close this dialog and check the link again.' %}
 {% endif %}
 <dialog id="{{ dialog_id }}" x-ref="dialog" aria-labelledby="{{ dialog_id }}-title"
-        class="m-auto bg-transparent p-0 text-pb-text" style="width: min(92vw, 48rem)" @cancel.prevent="close()" @click.self="close()">
+        class="m-auto max-w-full bg-transparent p-0 text-pb-text" style="width: min(92vw, 48rem)" @cancel.prevent="close()" @click.self="close()">
   {% call dialog_panel(dialog_id ~ "-title", title, "close()", "phase === 'saving'",
                        title_attrs={"x-ref":"title", "x-text":none if order_review or chapter_review else "unlinking ? 'Unlink metadata provider' : picking ? 'Link metadata provider' : 'Review provider link'"}) %}
     <div x-show="phase === 'loading' || phase === 'failed'" class="modal-body relative p-5">

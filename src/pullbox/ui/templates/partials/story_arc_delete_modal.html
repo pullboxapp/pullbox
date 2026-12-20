@@ -7,7 +7,7 @@
   {% endfor %}
   <p x-show="cleanupReview.arc_paths.length && !cleanupReview.library_paths.length">All library originals stay on disk.</p>
 {% endmacro %}
-<dialog x-ref="deleteDialog" aria-labelledby="arc-delete-title" class="m-auto bg-transparent p-0 text-pb-text"
+<dialog x-ref="deleteDialog" aria-labelledby="arc-delete-title" class="m-auto max-w-full bg-transparent p-0 text-pb-text"
         @cancel.prevent="closeDelete()" @click.self="closeDelete()">
   <div class="modal-panel library-browser-modal library-browser-modal--compact">
     <header class="modal-header">
