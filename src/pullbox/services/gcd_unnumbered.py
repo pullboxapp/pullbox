@@ -170,6 +170,19 @@ def proof_token(registry: MetadataSourceRegistry) -> str | None:
     return f"{local.policy.revision}:{snapshot.sha256}:{snapshot.validated_at.isoformat()}"
 
 
+async def edition_file_counts(session: AsyncSession, issue_id: int) -> tuple[int | None, ...]:
+    """Two distinct counts suffice to rule out a single unambiguous file count."""
+    return tuple(
+        await session.scalars(
+            select(LibraryFile.page_count)
+            .where(LibraryFile.issue_id == issue_id)
+            .distinct()
+            .order_by(LibraryFile.page_count.nulls_last())
+            .limit(2)
+        )
+    )
+
+
 async def automatic_unnumbered_problem(
     registry: MetadataSourceRegistry,
     state: "SeriesRefreshState",
@@ -253,8 +266,21 @@ def _undated_edition_problem(
     } - {None}
     if series.binding:
         formats.add(_binding(series.binding))
-    if not binding or formats != {binding} or (api_binding and _binding(api_binding) != binding):
+    if (
+        not binding
+        or (api_binding and _binding(api_binding) != binding)
+        or (formats and formats != {binding})
+    ):
         return "The binding is missing or different. Check paperback versus hardcover."
+    if not formats:
+        # Graphic novel describes the publication, not how it was bound.
+        # Only substitute exact page evidence when no library binding is known.
+        if series.issue_count not in (None, 1):
+            return "The library series count does not indicate a standalone edition."
+        pages = issue.page_count
+        counts = {n for n in (*member.file_page_counts, member.values.page_count) if n is not None}
+        if pages is None or pages <= 0 or candidate.page_count != pages or counts != {pages}:
+            return "Library binding is unknown. An exact matching page count is required."
     if candidate.edition_printing and candidate.edition_printing.base_printing is False:
         return "GCD identifies a different printing."
     if _conflicting_codes(member.values, issue, candidate):
@@ -360,14 +386,7 @@ async def compare_edition(
     if len(books) != 1:
         return None
     book = books[0]
-    counts = (
-        await session.scalars(
-            select(LibraryFile.page_count)
-            .where(LibraryFile.issue_id == book.id)
-            .distinct()
-            .limit(2)
-        )
-    ).all()
+    counts = await edition_file_counts(session, book.id)
     library = EditionFacts(
         year=book.year_start,
         format_label=book.issue_type.display_name or book.series_type.ui_display_name,

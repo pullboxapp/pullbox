@@ -4,13 +4,14 @@ import os
 import sqlite3
 import sys
 from contextlib import closing
-from datetime import date
+from datetime import UTC, date, datetime
 
 import pytest
 from sqlalchemy import select
 
 from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueStatus, IssueType
+from pullbox.models.library import FileFormat, LibraryFile, LibraryRoot
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.models.provider_cache import MetadataProviderCacheEntry
 from pullbox.models.publisher import Publisher
@@ -260,6 +261,8 @@ async def sentient(authenticated_client, sec_db, tmp_path, request):
             db.execute("UPDATE gcd_series SET is_singleton=0 WHERE id=161786")
         if case in {"different_date", "library_missing"}:
             db.execute("UPDATE gcd_issue SET on_sale_date='2019-11-13' WHERE id=2125699")
+        if case == "uncertain_pages":
+            db.execute("ALTER TABLE gcd_issue ADD COLUMN page_count_uncertain INTEGER DEFAULT 1")
     assert (await activate(authenticated_client, path)).status_code == 200
     async with sec_db.begin() as session:
         series = Series(
@@ -347,6 +350,118 @@ async def test_undated_edition_refresh_uses_verified_binding(
             36 if api else 180,
         )
         assert (await session.scalar(select(IssueExternalIdentity))).external_id == "2125699"
+
+
+async def _graphic_novel(sec_db, sentient, *, files=(), catalog=None, binding=None):
+    series_id, issue_id = sentient
+    async with sec_db.begin() as session:
+        series = await session.get(Series, series_id)
+        series.series_type = SeriesType.GRAPHIC_NOVEL
+        series.binding = binding
+        issue = await session.get(Issue, issue_id)
+        issue.issue_type = IssueType.GN
+        issue.page_count = catalog
+        root = LibraryRoot(name="Library", path="/books")
+        for index, pages in enumerate(files):
+            session.add(
+                LibraryFile(
+                    library_root=root,
+                    issue_id=issue_id,
+                    file_path=f"/books/book-{index}.cbz",
+                    file_name=f"book-{index}.cbz",
+                    file_size=1234,
+                    file_format=FileFormat.CBZ,
+                    file_modified_at=datetime.now(UTC),
+                    page_count=pages,
+                )
+            )
+
+
+@pytest.mark.parametrize("api", [False, True])
+async def test_graphic_novel_refresh_uses_file_pages_when_binding_unknown(
+    authenticated_client, sec_app, sec_db, monkeypatch, sentient, api
+):
+    await _graphic_novel(sec_db, sentient, files=(180,))
+    if api:
+        await _stub_api(
+            authenticated_client,
+            sec_app,
+            monkeypatch,
+            2125699,
+            161786,
+            catalog=True,
+            year=2019,
+            edition=True,
+            edition_pages="180.000",
+        )
+    await _sentient_refresh(sec_db, sentient[0], api)
+    async with sec_db() as session:
+        link = (await session.scalars(select(IssueExternalIdentity))).one()
+        assert (link.issue_id, link.external_id, link.verification_state) == (
+            sentient[1],
+            "2125699",
+            "verified",
+        )
+        issue = (await session.scalars(select(Issue))).one()
+        assert (issue.issue_number_text, issue.store_date) == ("1", date(2019, 11, 12))
+
+
+@pytest.mark.parametrize(
+    "sentient,files,catalog,binding,linked",
+    [
+        (None, (), 180, None, 1),
+        (None, (), None, None, 0),
+        (None, (170,), None, None, 0),
+        (None, (180, 170), None, None, 0),
+        (None, (None, 180, 190), None, None, 0),
+        (None, (180,), 170, None, 0),
+        (None, (170,), 180, None, 0),
+        (None, (180,), None, "Hardcover", 0),
+        ("printing", (180,), None, None, 0),
+        ("uncertain_pages", (180,), None, None, 0),
+    ],
+    indirect=["sentient"],
+)
+async def test_graphic_novel_confirmation_requires_consistent_edition_evidence(
+    authenticated_client, sec_db, sentient, files, catalog, binding, linked
+):
+    await _graphic_novel(sec_db, sentient, files=files, catalog=catalog, binding=binding)
+    assert (await _link_series(authenticated_client, sentient[0], "161786"))["linked"] == linked
+
+
+@pytest.mark.parametrize(
+    "sentient,api_pages",
+    [(None, "170.000"), (None, "180.500"), ("uncertain_pages", "180.000")],
+    indirect=["sentient"],
+)
+async def test_graphic_novel_requires_both_gcd_counts_to_be_exact(
+    authenticated_client, sec_app, sec_db, monkeypatch, sentient, api_pages
+):
+    await _graphic_novel(sec_db, sentient, files=(180,))
+    await _stub_api(
+        authenticated_client,
+        sec_app,
+        monkeypatch,
+        2125699,
+        161786,
+        catalog=True,
+        year=2019,
+        edition=True,
+        edition_pages=api_pages,
+    )
+    with pytest.raises(SeriesRefreshError, match="page count"):
+        await _sentient_refresh(sec_db, sentient[0], True)
+    async with sec_db() as session:
+        assert await session.scalar(select(IssueExternalIdentity)) is None
+
+
+async def test_graphic_novel_pages_do_not_override_multi_issue_series(sec_db, sentient):
+    await _graphic_novel(sec_db, sentient, files=(180,))
+    async with sec_db.begin() as session:
+        series = await session.get(Series, sentient[0])
+        series.issue_count = 2
+    with pytest.raises(SeriesRefreshError, match="standalone"):
+        await _sentient_refresh(sec_db, sentient[0], False)
 
 
 @pytest.mark.parametrize("sentient", ["different_date"], indirect=True)
@@ -1075,6 +1190,7 @@ async def _stub_api(
     catalog=False,
     year=2006,
     edition=False,
+    edition_pages="36.000",
 ):
     import httpx
 
@@ -1112,6 +1228,7 @@ async def _stub_api(
         row = issue_row(identifier, "[nn]")
         if edition:
             row["key_date"] = "2019-00-00"
+            row["page_count"] = edition_pages
         row["series"] = {"id": parent}
         row["on_sale_date"] = sale
         if catalog and sale:

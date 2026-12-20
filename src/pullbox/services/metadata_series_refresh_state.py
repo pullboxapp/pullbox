@@ -28,7 +28,7 @@ from pullbox.schemas.metadata_issue_links import ProviderIssueLink
 from pullbox.schemas.metadata_snapshot import ContentRating, MetadataSnapshot, MetadataValues
 from pullbox.schemas.metadata_sources import CatalogExcludedIssue, SourcePolicyRead
 from pullbox.services import locg_editions
-from pullbox.services.gcd_unnumbered import EditionWitness, edition_witnesses
+from pullbox.services.gcd_unnumbered import EditionWitness, edition_file_counts, edition_witnesses
 from pullbox.services.issue_reference_pages import issue_pages
 from pullbox.services.metadata_baselines import (
     MetadataBaselineConflictError,
@@ -105,6 +105,7 @@ class RefreshEntityState:
     edition: locg_editions.Edition | None = None
     edition_target: int | None = field(default=None, compare=False)
     witnesses: tuple[EditionWitness, ...] = ()
+    file_page_counts: tuple[int | None, ...] = ()
 
     @property
     def identities(self) -> tuple[ExternalIdentityRef, ...]:
@@ -496,11 +497,17 @@ async def read_series_refresh_state(
             ),
         )
         witnesses: tuple[EditionWitness, ...] = ()
+        file_page_counts: tuple[int | None, ...] = ()
         if (
             len(members) == 1
             and issue.effective_issue_number_text == "1"
             and any(ref.namespace is IdentityNamespace.GCD for ref in parent.identities)
         ):
+            if not any(
+                ref.namespace is IdentityNamespace.GCD
+                for ref, _, _ in issue_claims.get(issue.id, ())
+            ):
+                file_page_counts = await edition_file_counts(session, issue.id)
             witnesses = await edition_witnesses(
                 session,
                 series_id,
@@ -526,6 +533,7 @@ async def read_series_refresh_state(
                 issue_type=issue.issue_type,
                 edition=member_edition,
                 witnesses=witnesses,
+                file_page_counts=file_page_counts,
             )
         )
     return SeriesRefreshState(

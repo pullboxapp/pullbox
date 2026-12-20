@@ -329,7 +329,7 @@ class GcdLocalSource:
             found = rows(db, profile_query)
             if not found or found[0]["issue_count"] != 1:
                 return None
-            query = with_page_certainty(issue_query(), found[0]["has_certainty"])
+            query = issue_query()
             if require_single_printing:
                 # A catalog page omits variants. Without a date, never infer
                 # which printing the user owns from that filtered list.
@@ -347,6 +347,7 @@ class GcdLocalSource:
                 ):
                     if key in columns:
                         query = query.add_columns(column(key))
+            query = with_page_certainty(query, found[0]["has_certainty"])
             members = rows(db, query.where(ISSUE.c.series_id == series_id).limit(2))
             if len(members) != 1 or members[0]["number"] != "[nn]":
                 return None
