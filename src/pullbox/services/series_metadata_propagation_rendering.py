@@ -20,6 +20,7 @@ from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.schemas.series_publication_titles import MAX_PUBLICATION_TITLES, SeriesPublicationTitle
 from pullbox.services.archive_metadata_preservation import (
     appearance_sync_states,
+    apply_issue_labels,
     apply_metron_labels,
     apply_universes,
     comicinfo_labels,
@@ -49,10 +50,11 @@ FIELDS = {
     "volume_count": "Total volumes",
     "publication_titles": "Alternate publication titles",
 }
-# Full refresh may fill issue-level gaps. Manual series projections must not.
+# Full refresh may fill gaps or advance proven provider lists. Manual projections must not.
 REFRESH_ISSUE_FIELDS = frozenset({"content_rating", *APPEARANCE_GROUP})
 REFRESH_FIELDS = frozenset(FIELDS).union(REFRESH_ISSUE_FIELDS)
-INTERNAL_FIELDS = frozenset({"issue_count", *REFRESH_ISSUE_FIELDS})
+REPLACEMENTS = {key: f"replace_{key}" for key in APPEARANCE_GROUP}
+INTERNAL_FIELDS = frozenset({"issue_count", *REFRESH_ISSUE_FIELDS, *REPLACEMENTS.values()})
 
 
 class ProtectedPublicationTitlesError(ArchiveMetadataRenderError):
@@ -159,7 +161,7 @@ def render_series_propagation(
     if "content_rating" in fields:
         rating_state = rating_sync_state(ci, mi, issue)
         if rating_state == "conflict":
-            raise ArchiveMetadataRenderError("unreconciled_field", "xml.AgeRating")
+            raise ArchiveMetadataRenderError("library_value_conflict", "xml.AgeRating")
         if rating_state == "fill" and issue.values.content_rating:
             rating = issue.values.content_rating.file_rating
             assert rating
@@ -171,13 +173,18 @@ def render_series_propagation(
         for key, state in appearance_sync_states(ci, mi, issue.values, issue.origins).items():
             if key not in fields:
                 continue
-            if state == "conflict":
-                raise ArchiveMetadataRenderError("unreconciled_field", f"xml.{key.capitalize()}")
+            if state == "conflict" and REPLACEMENTS[key] not in fields:
+                raise ArchiveMetadataRenderError(
+                    "library_value_conflict", f"xml.{key.capitalize()}"
+                )
             if key == "universes":
                 apply_universes(mi, issue.values.universes or ())
                 continue
             names = getattr(issue.values, key)
             ci_path, mi_path = LABEL_XML_PATHS[key]
+            if state == "conflict":
+                apply_issue_labels(ci, mi, ci_path, mi_path, names)
+                continue
             if not (ci.findtext(ci_path) or "").strip():
                 set_text(ci, ci_path, comicinfo_labels(ci_path, names))
             if not mi.findall(mi_path):

@@ -31,7 +31,7 @@ from pullbox.utilities.base_executor import ItemResult, ProcessedItem
 from pullbox.utilities.executors.archive_metadata_staging import ArchiveMetadataStagingError
 
 
-async def _log_sync_failure(
+async def _log_sync_attention(
     result: ProcessedItem,
     plan: PropagationPlan,
     target: PropagationTarget,
@@ -65,7 +65,7 @@ async def _log_sync_failure(
         # Diagnostics must never replace the original failure if the database is unavailable.
         pass
 
-    reason = result.error_message
+    reason = result.warning_message or result.error_message
     fields = result.after_state.get("fields", [])
     if isinstance(
         error,
@@ -101,7 +101,7 @@ async def _log_sync_failure(
     )
     result.log_entries.append(
         (
-            "ERROR",
+            "WARNING" if result.result == ItemResult.SKIPPED else "ERROR",
             message,
             {
                 "series_id": plan.series_id,
@@ -140,7 +140,18 @@ async def process_projection(
             item_data["id"], ItemResult.FAILED, error_message=file_metadata_error(exc)
         )
     if plan.mode == "sync" and result.result == ItemResult.FAILED:
-        await _log_sync_failure(result, plan, target, context, error)
+        # A protected difference is a decision for the user, not a failed file write.
+        if (
+            isinstance(error, ArchiveMetadataRenderError)
+            and error.code in {"unreconciled_field", "library_value_conflict"}
+        ) or (
+            error is None and ("fields" in result.after_state or "changes" in result.after_state)
+        ):
+            result.result = ItemResult.SKIPPED
+            result.warning_message = result.error_message
+            result.error_message = None
+            result.after_state.update(outcome="attention", reason=result.warning_message)
+        await _log_sync_attention(result, plan, target, context, error)
     return result
 
 
@@ -203,7 +214,7 @@ async def _project(
                 raise ArchiveMetadataRenderError("approval_changed")
             inspect_fields = REFRESH_FIELDS if plan.refresh_paths is not None else plan.fields
             verified = False
-            rating_conflict = False
+            rating_conflict: ArchiveMetadataRenderError | None = None
             while True:
                 try:
                     prepared = await prepare_file_metadata(
@@ -217,17 +228,18 @@ async def _project(
                     if rating_conflict and not prepared.comicinfo_corrections.intersection(
                         {"issue.age_rating", "issue.content_rating"}
                     ):
-                        raise ArchiveMetadataRenderError("unreconciled_field", "xml.AgeRating")
+                        raise rating_conflict
                     break
                 except ArchiveMetadataRenderError as exc:
                     # Only a full refresh can check issue-level evidence for a missing rating.
                     if (
                         not pair
                         and plan.refresh_paths is not None
-                        and exc.code == "unreconciled_field"
+                        and exc.code in {"unreconciled_field", "library_value_conflict"}
                         and exc.field == "xml.AgeRating"
                     ):
-                        rating_conflict = pair = True
+                        rating_conflict = exc
+                        pair = True
                         continue
                     if not pair and exc.code == "propagation_pair_required":
                         pair = True

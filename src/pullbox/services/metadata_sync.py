@@ -219,6 +219,10 @@ def proven_count_change(prepared: PreparedFileMetadata, change: FileMetadataChan
 
 
 def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataChange) -> bool:
+    if prepared.managed_replacements and xml_changes_match(
+        set(prepared.managed_replacements), [change]
+    ):
+        return True
     if change.field in prepared.verified_reference_fields:
         return True
     if change.field in {"ComicInfo/AgeRating[1]", "MetronInfo/AgeRating[1]"}:

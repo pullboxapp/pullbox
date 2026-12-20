@@ -18,6 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.archive_metadata import read_archive_metadata
+from pullbox.core.featured_names import APPEARANCE_GROUP
 from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication, PublicationState
 from pullbox.schemas.archive_publication_owner import ImportArchiveOwner
@@ -64,6 +65,7 @@ class ArchivePublicationPlan(BaseModel):
     import_owner: ImportArchiveOwner | None = None
     metadata_job_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     issue_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
+    issue_roster_updates: frozenset[str] = Field(default=frozenset(), exclude_if=lambda v: not v)
     identity_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     unlink: UnlinkIntent | None = Field(default=None, exclude_if=lambda v: v is None)
     propagation_fields: frozenset[str] | None = None
@@ -78,6 +80,15 @@ class ArchivePublicationPlan(BaseModel):
 
     @model_validator(mode="after")
     def validate_projection(self) -> "ArchivePublicationPlan":
+        if self.issue_roster_updates and (
+            not self.issue_only
+            or self.import_owner
+            or self.identity_only
+            or self.unlink
+            or self.propagation_fields is not None
+            or not self.issue_roster_updates.issubset(APPEARANCE_GROUP)
+        ):
+            raise ValueError("Invalid provider roster update")
         if self.unlink is not None:
             prior = self.target.binding.metadata.issues[0].identities
             if (
@@ -132,6 +143,7 @@ class ArchivePublicationPlan(BaseModel):
             from pullbox.services.series_metadata_propagation_rendering import (
                 FIELDS,
                 INTERNAL_FIELDS,
+                REPLACEMENTS,
             )
 
             bound = self.target.binding.metadata
@@ -139,6 +151,10 @@ class ArchivePublicationPlan(BaseModel):
             if (
                 not selected
                 or not selected <= FIELDS.keys()
+                or any(
+                    marker in self.propagation_fields and key not in self.propagation_fields
+                    for key, marker in REPLACEMENTS.items()
+                )
                 or ("issue_count" in self.propagation_fields)
                 != (self.previous_catalog_count is not None)
                 or self.import_owner is not None
@@ -560,6 +576,17 @@ async def publish_archive_publication(
             await require_count_proof(
                 session, plan.target, plan.previous_catalog_count, plan.source_digest
             )
+        updates = plan.issue_roster_updates
+        if plan.propagation_fields:
+            from pullbox.services.series_metadata_propagation_rendering import REPLACEMENTS
+
+            updates = frozenset(
+                key for key, marker in REPLACEMENTS.items() if marker in plan.propagation_fields
+            )
+        if updates:
+            from pullbox.services.managed_appearance_sync import require_replacements
+
+            await require_replacements(session, plan, updates)
         if plan.legacy_artist_projection:
             from pullbox.services.legacy_credit_sync import artist_projection_digest
 

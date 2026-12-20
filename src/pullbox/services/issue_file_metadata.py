@@ -371,13 +371,20 @@ def file_metadata_error(exc: BaseException) -> str:
                 "and MetronInfo.xml. Review the creator names and roles, then preview again. "
                 "The file was left unchanged."
             )
+    if code == "library_value_conflict":
+        field = (getattr(exc, "field", None) or "").removeprefix("xml.")
+        label = "universes" if field == "Universes" else SHARED_FIELD_LABELS.get(field, "metadata")
+        return (
+            f"The comic file and library disagree about {label}. "
+            "Open Edit metadata on the issue to choose what to keep. The file was left unchanged."
+        )
     if code == "unreconciled_field":
         field = (getattr(exc, "field", None) or "metadata").removeprefix("xml.")
         if field in SHARED_FIELD_LABELS:
             return (
                 f"ComicInfo.xml and MetronInfo.xml disagree about {SHARED_FIELD_LABELS[field]}. "
-                "The file was left unchanged. Choose which embedded values to keep "
-                "and update the preview."
+                "Open Edit metadata on the issue to choose what to keep. "
+                "The file was left unchanged."
             )
         label = (
             field.replace("_", " ") if field in {"title", "issue_count", "credits"} else "metadata"
@@ -462,6 +469,7 @@ class PreparedFileMetadata:
     equivalent_alias_changes: frozenset[str] = frozenset()
     verified_id_additions_only: bool = False
     verified_reference_fields: frozenset[str] = frozenset()
+    managed_replacements: frozenset[str] = frozenset()
 
 
 async def prepare_file_metadata(
@@ -602,15 +610,32 @@ async def prepare_file_metadata(
         if propagation_fields is not None:
             from pullbox.services.series_metadata_propagation_preview import prepare_projection
             from pullbox.services.series_metadata_propagation_rendering import (
+                REPLACEMENTS,
                 ProtectedPublicationTitlesError,
             )
 
-            if choices or editor is not None:
+            if (
+                choices
+                or editor is not None
+                or not propagation_fields.isdisjoint(REPLACEMENTS.values())
+            ):
                 raise ArchiveMetadataRenderError("invalid_choice")
             try:
-                prepared = await asyncio.to_thread(
-                    prepare_projection, target, files, propagation_fields
-                )
+                try:
+                    prepared = await asyncio.to_thread(
+                        prepare_projection, target, files, propagation_fields
+                    )
+                except ArchiveMetadataRenderError as exc:
+                    if exc.code != "library_value_conflict" or exc.field == "xml.AgeRating":
+                        raise
+                    from pullbox.services.managed_appearance_sync import verified_replacements
+
+                    proven = await verified_replacements(session, target, files, propagation_fields)
+                    if not proven:
+                        raise
+                    approved = propagation_fields.union(REPLACEMENTS[key] for key in proven)
+                    prepared = await asyncio.to_thread(prepare_projection, target, files, approved)
+                    prepared = replace(prepared, managed_replacements=proven)
                 # Let identity verification and unsafe XML take precedence over count review.
                 if count_review:
                     raise ArchiveMetadataRenderError("catalog_count_review")
@@ -715,6 +740,25 @@ async def prepare_file_metadata(
                     additions = unpaired_credit_additions(binding.metadata, archive, prepared.issue)
                 if additions:
                     repairs = repairs | {"issue.credits"}
+        replacements: frozenset[str] = frozenset()
+        if archive is not None and (automatic_pair or isinstance(editor, RefreshedIssueReview)):
+            candidates = frozenset(
+                key
+                for key, xml_field in EDITOR_XML_FIELDS.items()
+                if key in APPEARANCE_GROUP
+                and xml_field in unresolved
+                and (
+                    automatic_pair
+                    or (isinstance(editor, RefreshedIssueReview) and key in editor.refreshed_fields)
+                )
+                and getattr(prepared.issue.values, key)
+                == getattr(binding.metadata.issues[0].values, key)
+            )
+            if candidates:
+                from pullbox.services.managed_appearance_sync import verified_replacements
+
+                replacements = await verified_replacements(session, target, files, candidates)
+                repairs = repairs.union(f"issue.{key}" for key in replacements)
         # Rebuild a blocked preview once, with the independently checked corrections.
         if archive is not None and (paired_date or repairs or (verified_title and title_conflict)):
             prepared = await asyncio.to_thread(
@@ -730,6 +774,8 @@ async def prepare_file_metadata(
                 repairs=repairs,
             )
             prepared.preview.credit_additions = additions
+            if replacements:
+                prepared = replace(prepared, managed_replacements=replacements)
             if "issue.notes" in repairs:
                 prepared.preview.verified_repair = "summary_note"
             elif "issue.age_rating" in repairs:
@@ -1319,6 +1365,12 @@ def verified_reference_fields(
 
     try:
         ci, mi = preserved_roots(files, allow_price_review=True)
+        previous_primary = {
+            f"MetronInfo/URLs[1]/URL[{index}]/@primary"
+            for index, node in enumerate(mi.findall("URLs/URL"), 1)
+            if node.get("primary") in {"1", "true"}
+            and any(page.matches((node.text or "").strip()) for page in issue.reference_pages)
+        }
         project_issue_pages(ci, mi, issue.reference_pages)
     except ValueError:
         return frozenset()
@@ -1332,6 +1384,16 @@ def verified_reference_fields(
         keys = {key for key in expected.keys() | actual.keys() if key.startswith(path)}
         if all(expected.get(key) == actual.get(key) for key in keys):
             fields.update(keys)
+            # A moved primary attribute is absent from both post-projection key sets.
+            if root is mi and any(
+                node.get("primary") in {"1", "true"}
+                and any(
+                    page.primary and page.matches((node.text or "").strip())
+                    for page in issue.reference_pages
+                )
+                for node in mi.findall("URLs/URL")
+            ):
+                fields.update(previous_primary)
     return frozenset(fields)
 
 
@@ -1473,6 +1535,10 @@ def _prepare(
         origins = saved_issue.baseline.origins if saved_issue.baseline else ()
         for name, status in appearance_sync_states(*roots, saved_issue.values, origins).items():
             if editor and name in editor.edits:
+                continue
+            if f"issue.{name}" in repairs:
+                if getattr(saved_issue.values, name) != getattr(issue.values, name):
+                    raise ArchiveMetadataRenderError("approval_changed")
                 continue
             if status == "conflict":
                 sync_conflicts.add(name)
@@ -1823,6 +1889,12 @@ async def write_file_metadata(
                 return await release_issue_overrides(session, prepared, editor, operation, job_id)
         return "unchanged"
     target, series, issue = prepared.target, prepared.series, prepared.issue
+    if propagation_fields and prepared.managed_replacements:
+        from pullbox.services.series_metadata_propagation_rendering import REPLACEMENTS
+
+        propagation_fields = propagation_fields.union(
+            REPLACEMENTS[key] for key in prepared.managed_replacements
+        )
     identity_only = isinstance(editor, ManagedIssueReview) and editor.correct_provider_id
     limit = max(limit, prepared.approved_resource_limit or 0)
     try:
@@ -1870,7 +1942,12 @@ async def write_file_metadata(
                 isinstance(editor, ManagedIssueReview) and editor.library_revision
             ):
                 # Persist the scope before publishing so restart recovery honors the same decision.
-                plan = plan.model_copy(update={"issue_only": True})
+                plan = plan.model_copy(
+                    update={
+                        "issue_only": True,
+                        "issue_roster_updates": prepared.managed_replacements,
+                    }
+                )
             if job_id is not None:
                 plan = plan.model_copy(update={"metadata_job_id": job_id})
             await check_control()

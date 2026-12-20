@@ -370,7 +370,11 @@ async def job_details(session: AsyncSession, job: UtilityJob, page: int) -> dict
         session,
         plan,
         job.completed_at if job.is_terminal else None,
-        [target for i, target in results if i.error_message and not i.outcome],
+        [
+            target
+            for i, target in results
+            if (i.error_message and not i.outcome) or i.outcome == "attention"
+        ],
     )
     counts: Counter[str] = Counter()
     targets = []
