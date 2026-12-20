@@ -217,7 +217,7 @@ async def search(
             rows.append(_edition_card(group.series, page.items[0]))
             continue
         card = {**series_result(group.series), "page_url": series_page(group.series)}
-        if target.kind not in locg_editions.EDITION_ONLY:
+        if not target.edition_only:
             rows.append(card)
         if editions:
             if group.publications is None and not group.failed:

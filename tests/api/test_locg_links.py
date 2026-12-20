@@ -960,6 +960,141 @@ async def test_standalone_cannot_claim_parent_series(target, authenticated_clien
     reader.series.assert_not_awaited()
 
 
+@pytest.mark.parametrize("case", ["match", "different_day", "duplicate", "tpb", "refresh"])
+async def test_collected_volumes_share_parent_but_keep_book_identity(
+    target, authenticated_client, sec_db, sec_app, case
+):
+    from pullbox.models.series import IssueCatalogState
+    from pullbox.providers.metadata.locg import EditionDetail, IssueDetails
+    from pullbox.schemas.series_metadata_links import SeriesSyncStatus
+    from pullbox.services import (
+        locg_catalog_refresh,
+        locg_enrichment,
+        locg_refresh,
+        series_sync_notices,
+    )
+    from pullbox.services.metadata_series_refresh import refresh_series_catalog_from_sources
+    from pullbox.services.metadata_series_refresh_state import read_series_refresh_state
+
+    reader, series, _ = target
+    client = authenticated_client
+    sid = int(series.split("/")[-2])
+    discovery = sec_app.state.locg_discovery
+    tpb = case == "tpb"
+    kind = IssueType.TPB if tpb else IssueType.GN
+    fmt = "TP" if tpb else "GN TP"
+    first, second = date(2017, 7, 5), date(2020, 3, 18)
+    async with sec_db.begin() as db:
+        await db.execute(
+            update(Series).values(
+                title="Book",
+                issue_count=2,
+                issue_catalog_state=IssueCatalogState.COMPLETE,
+                series_type=SeriesType.TPB if tpb else SeriesType.GRAPHIC_NOVEL,
+            )
+        )
+        await db.execute(
+            update(Issue).values(issue_number_text="1", issue_type=kind, store_date=first)
+        )
+        book = Issue(
+            series_id=sid, issue_number=2, issue_number_text="2", issue_type=kind, store_date=second
+        )
+        db.add(book)
+        await db.flush()
+        iid = book.id
+    rows = (
+        Publication(
+            id=82,
+            title=f"Book Vol. 2 {fmt}",
+            slug="book-2",
+            store_date=date(2020, 3, 19) if case == "different_day" else second,
+        ),
+        Publication(
+            id=83,
+            title=f"Book Vol. 2 {fmt}",
+            slug="other",
+            variant_of=None if case == "duplicate" else 82,
+            store_date=second,
+        ),
+        Publication(id=81, title=f"Book Vol. 1 {fmt}", slug="book-1", store_date=first),
+    )
+    reader.catalog.side_effect = None
+    reader.catalog.return_value = CatalogPage(series_id=42, offset=0, items=rows, lazy=True)
+    if case == "refresh":
+        async with sec_db.begin() as db:
+            db.add(
+                SeriesExternalIdentity(
+                    series_id=sid,
+                    identity_namespace="locg",
+                    external_id="42",
+                    verification_state="verified",
+                    evidence_kind="user_selection",
+                )
+            )
+        async with sec_db(autoflush=False) as db:
+            await refresh_series_catalog_from_sources(db, sid, locg=discovery)
+            await db.commit()
+    else:
+        choice = await search(client, series)
+        result = await post(client, series, action="confirm", **choice)
+        assert result.status_code == 200, result.text
+        assert result.json()["issue_links"]["linked"] == (
+            1 if case in ("different_day", "duplicate") else 2
+        )
+    reader.issue_details.assert_not_awaited()
+    if case in ("different_day", "duplicate"):
+        url = f"/api/v1/issues/{iid}/metadata-links"
+        response = await post(client, url, action="candidates", parent_id="42")
+        assert response.status_code == 200, response.text
+        choices = response.json()["results"]
+        assert {r["external_id"] for r in choices} == (
+            {"82", "83"} if case == "duplicate" else {"82"}
+        )
+        wrong = await post(client, url, action="preview", parent_id="42", external_id="81")
+        assert wrong.status_code == 409
+        preview = await reviewed(client, url, parent_id="42", external_id="82")
+        assert (await post(client, url, action="confirm", **preview)).status_code == 200
+    async with sec_db() as db:
+        state = await read_series_refresh_state(db, sid)
+        assert len(state.issues) == 2
+        progress = SeriesSyncStatus(
+            run_id="0" * 32, phase="finished", notices=[locg_catalog_refresh.NEEDS_STANDALONE_ISSUE]
+        )
+        await series_sync_notices.reconcile_notices(db, sid, {"locg": "42"}, progress, [])
+        assert not progress.notices
+        linked = dict(
+            (
+                await db.execute(
+                    select(Issue.issue_number_text, IssueExternalIdentity.external_id).join(
+                        IssueExternalIdentity, IssueExternalIdentity.issue_id == Issue.id
+                    )
+                )
+            ).all()
+        )
+        assert linked == {"1": "81", "2": "82"}
+        catalog, notice = await locg_catalog_refresh.read_catalog(discovery, state)
+        assert catalog and not notice, notice
+        assert {r.text: r.id for r in catalog.selection.issues} == {"1": 81, "2": 82}
+        subset = await read_series_refresh_state(db, sid, issue_ids=(iid,))
+        editor = await locg_refresh.prepare_issue(db, discovery, subset)
+        assert editor and isinstance(editor.linked, EditionDetail)
+        assert editor.linked.title == rows[0].title and editor.linked.local_number == "2"
+        reader.issue_details.return_value = IssueDetails(description="Second volume")
+        result, notice = await locg_refresh.issue_details(editor)
+        assert result and not notice and result.values["description"] == "Second volume"
+        reader.issue_details.assert_awaited_once_with(42, editor.linked)
+        assert (await db.get(Issue, iid)).store_date == second
+    store = LocgStore(sec_db)
+    await store.save_detail(
+        42, editor.linked, reader.issue_details.return_value, datetime.now(UTC), editor.binding
+    )
+    async with sec_db() as db:
+        values = await locg_enrichment.read_cached(
+            db, state, {m.local_id: frozenset({"description"}) for m in state.issues}
+        )
+        assert set(values) == {iid} and values[iid]["description"][1] == "Second volume"
+
+
 def joker_editions():
     return (
         Publication(

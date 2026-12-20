@@ -18,6 +18,49 @@ from tests.e2e.test_source_series_add import preview
 pytestmark = pytest.mark.e2e
 
 
+def test_locg_collected_volume_preview(authed_page, seeded_server, monkeypatch):
+    from pullbox.providers.metadata.locg import (
+        CatalogPage,
+        LocgDiscovery,
+        Publication,
+        PublicationPage,
+        SeriesHit,
+        SeriesPage,
+    )
+    from pullbox.ui import series_routes
+
+    reader = AsyncMock()
+    title = "Not Drunk Enough"
+    reader.series.return_value = SeriesPage(
+        items=(SeriesHit(id=139016, title=title, year=2017),), total=1
+    )
+    reader.standard_series.return_value = SeriesPage(items=(), total=0)
+    books = tuple(
+        Publication(id=key, title=f"{title} Vol. {n} GN TP", slug=f"not-drunk-enough-vol-{n}-gn-tp")
+        for n, key in [(2, 7814027), (1, 6877596)]
+    )
+    reader.publications.return_value = PublicationPage(series_id=139016, items=books, total=2)
+    reader.catalog.return_value = CatalogPage(series_id=139016, items=books, offset=0, lazy=True)
+    reader.cached_thumbnail = Mock(return_value=None)
+    discovery = LocgDiscovery(reader)
+    monkeypatch.setattr(series_routes, "locg_reader", lambda request, source: discovery)
+    page = authed_page
+    page.goto(f"{seeded_server}/series/add")
+    page.get_by_test_id("add-series-source-select").get_by_role("button").click()
+    page.get_by_role("option", name="LOCG (experimental)", exact=True).click()
+    search = page.get_by_test_id("add-series-search-input")
+    search.fill(title)
+    search.press("Enter")
+    parent = page.locator("#metadata-result-locg-series-139016")
+    parent.get_by_role("button", name="Add", exact=True).click()
+    dialog = page.get_by_test_id("add-series-dialog")
+    expect(dialog).to_contain_text("2 issues")
+    expect(dialog).to_contain_text("Each numbered volume")
+    expect(dialog).not_to_contain_text("collections and variants are excluded")
+    expect(dialog.get_by_role("button", name="Add series", exact=True)).to_be_enabled()
+    reader.issue_details.assert_not_awaited()
+
+
 def test_locg_discovery_reviews_all_pages_before_explicit_add(
     authed_page, seeded_server, monkeypatch
 ):

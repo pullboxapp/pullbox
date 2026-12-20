@@ -338,7 +338,7 @@ async def read_series_refresh_state(
             gcd_edition = reviewed_edition(claim, gcd_parent)
         if len(members) == 1 and locg_parent and claim.identity_namespace is locg_editions.LOCG:
             member_edition = await locg_editions.reviewed_printing(
-                session, series, claim, locg_parent
+                session, series, claim, locg_parent, members[0][0].issue_number_text
             )
         issue_claims.setdefault(claim.issue_id, []).append(
             (

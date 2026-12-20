@@ -31,10 +31,15 @@ from pullbox.core.metadata_identity_state import (
     IdentityVerificationAction,
     IdentityVerificationState,
 )
+from pullbox.core.type_semantics import (
+    TypeFamily,
+    canonical_series_type_for_issue_type,
+    issue_type_family,
+)
 from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueType
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
-from pullbox.models.series import IssueCatalogState
+from pullbox.models.series import IssueCatalogState, SeriesType
 from pullbox.providers.metadata.locg import (
     CatalogPendingError,
     CatalogPreviewError,
@@ -46,6 +51,7 @@ from pullbox.providers.metadata.locg import (
 )
 from pullbox.schemas.series_metadata_links import IssueLinkSummary
 from pullbox.services.locg_addresses import remember_addresses
+from pullbox.services.locg_editions import collected_series, remember_volumes, volume_type
 from pullbox.services.locg_releases import ReleaseIndex, release_index
 from pullbox.services.metadata_identity_review import unlinked_issue_ids
 from pullbox.services.metadata_locg_enrichment import ISSUE_CROSS_IDS
@@ -68,13 +74,21 @@ class _Library:
     parents: Claims
     members: list[LibraryMember]
     claims: dict[int, Claims]
+    collected: bool = False
+
+    def eligible(self, member: LibraryMember) -> bool:
+        if self.collected:
+            return issue_type_family(member.issue_type) == TypeFamily.COLLECTION
+        return member.issue_type is IssueType.ISSUE
 
 
 async def _library(
     db: AsyncSession, series_id: int, parent: SeriesHit, *, lock: bool = False
 ) -> _Library:
-    series = select(Series.issue_catalog_state, Series.comicvine_id).where(Series.id == series_id)
-    status, cv = (await db.execute(series.with_for_update() if lock else series)).one()
+    series = select(Series.issue_catalog_state, Series.comicvine_id, Series.series_type).where(
+        Series.id == series_id
+    )
+    status, cv, kind = (await db.execute(series.with_for_update() if lock else series)).one()
     if status is not IssueCatalogState.COMPLETE:
         raise CatalogPreviewError("The library catalog is incomplete.")
     members = await library_members(db, series_id, lock=lock)
@@ -104,7 +118,7 @@ async def _library(
             if claim.verification_state is IdentityVerificationState.VERIFIED
             else None
         )
-    return _Library(revision, parents, members, claims)
+    return _Library(revision, parents, members, claims, collected_series(kind, len(members)))
 
 
 def _proof(
@@ -112,6 +126,13 @@ def _proof(
 ) -> str | None:
     """A number locates a candidate; only an exact day or paired IDs can verify it."""
     day = row.store_date
+    if library.collected and (
+        not day
+        or member.sale != day
+        or canonical_series_type_for_issue_type(member.issue_type)
+        not in (SeriesType.VOLUME, volume_type(row))
+    ):
+        return None
     exact = False
     release = None
     if member.number in releases.by_number or str(row.id) in releases.by_id:
@@ -212,7 +233,7 @@ async def _apply(
     for member in library.members:
         if (
             member.id in excluded
-            or member.issue_type is not IssueType.ISSUE
+            or not library.eligible(member)
             or counts[member.number] != 1
             or _LOCG in library.claims[member.id]
         ):
@@ -223,6 +244,10 @@ async def _apply(
             routes[member.id] = (member.id, row.id, row.slug)
     linked = await attach_issue_groups(db, groups)
     await remember_addresses(db, (routes[key] for key in linked))
+    if library.collected:
+        await remember_volumes(
+            db, {m.id: catalog[m.number] for m in library.members if m.id in linked}
+        )
     return linked
 
 
@@ -271,13 +296,15 @@ async def check_series_issues(
         # A catalog number cannot corroborate itself. Avoid spending quota if no
         # existing issue even has an independent day or provider identity.
         if any(
-            m.issue_type is IssueType.ISSUE
+            before.eligible(m)
             and _LOCG not in before.claims[m.id]
             and (m.sale or before.claims[m.id])
             for m in pending
         ):
             async with asyncio.timeout(75):
-                catalog = await reader.linking_publications(parent, stepwise=stepwise)
+                catalog = await reader.linking_publications(
+                    parent, stepwise=stepwise, collected=before.collected
+                )
             async with metadata_write_scope(db):
                 if before != await _library(db, series_id, parent, lock=True):
                     raise CatalogPreviewError("The library changed during the check.")

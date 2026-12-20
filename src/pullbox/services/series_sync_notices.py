@@ -4,7 +4,7 @@ import json
 import re
 from datetime import UTC, datetime
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -25,6 +25,7 @@ from pullbox.services.locg_catalog_refresh import (
     review_notice,
     standalone_format,
 )
+from pullbox.services.locg_editions import collected_series
 from pullbox.services.metadata_discovery import MetadataSourceError
 from pullbox.services.metadata_read_cache import cached_issue_details
 from pullbox.services.metadata_sources import load_source_runtime
@@ -82,8 +83,32 @@ async def _locg(
 ) -> None:
     if not parent.isdecimal():
         return
-    if NEEDS_STANDALONE_ISSUE in state.notices and await _standalone_linked(db, sid, parent):
-        state.notices.remove(NEEDS_STANDALONE_ISSUE)
+    if NEEDS_STANDALONE_ISSUE in state.notices:
+        catalog = (
+            await db.execute(
+                select(Series.series_type, func.count(Issue.id))
+                .join(Issue, Issue.series_id == Series.id)
+                .join(Parent, Parent.series_id == Series.id)
+                .where(
+                    Series.id == sid,
+                    Parent.identity_namespace == "locg",
+                    Parent.external_id == parent,
+                    Parent.verification_state == _VERIFIED,
+                )
+                .group_by(Series.series_type)
+            )
+        ).one_or_none()
+        if catalog and collected_series(*catalog):
+            state.notices.remove(NEEDS_STANDALONE_ISSUE)
+            linked_count = await db.scalar(
+                select(func.count()).select_from(_links(sid, "locg", parent).subquery())
+            )
+            if linked_count != catalog[1]:
+                state.notices.append(
+                    "LOCG: Choose Refresh metadata to check the volumes in this collection."
+                )
+        elif await _standalone_linked(db, sid, parent):
+            state.notices.remove(NEEDS_STANDALONE_ISSUE)
     notice = next(
         (n for n in state.notices if n.startswith("LOCG: ") and " unconfirmed (" in n), None
     )

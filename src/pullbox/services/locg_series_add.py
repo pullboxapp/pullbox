@@ -41,6 +41,7 @@ from pullbox.core.metadata_identity_state import (
     IdentityVerificationState,
 )
 from pullbox.core.naming import classify_series_type
+from pullbox.core.type_semantics import canonical_issue_type_for_series_type
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import LibraryRoot
 from pullbox.models.metadata_identity import (
@@ -56,6 +57,7 @@ from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
 from pullbox.services.cover_cache_service import cache_added_series_thumbnail
 from pullbox.services.library_root_management import available_add_series_roots
 from pullbox.services.locg_addresses import remember_addresses
+from pullbox.services.locg_editions import EDITION_TYPES, remember_volumes, volume_type
 from pullbox.services.locg_refresh import supplement
 from pullbox.services.locg_series_editor import remember_selection
 from pullbox.services.metadata_baselines import (
@@ -70,16 +72,6 @@ from pullbox.services.metadata_identity_attachment import (
 from pullbox.services.metadata_service import MetadataService, classify_issue_metadata
 from pullbox.services.series_service import SeriesService, rollback_series_folder_creation
 
-_EDITION_TYPES = {
-    "Annual": SeriesType.ANNUAL,
-    "Trade paperback": SeriesType.TPB,
-    "Hardcover": SeriesType.HARDCOVER,
-    "Omnibus": SeriesType.OMNIBUS,
-    "Compendium": SeriesType.COMPENDIUM,
-    "Deluxe": SeriesType.DELUXE,
-    "Graphic novel": SeriesType.GRAPHIC_NOVEL,
-}
-
 
 @dataclass(frozen=True, slots=True)
 class LocgAddPlan:
@@ -88,6 +80,7 @@ class LocgAddPlan:
     root_label: str
     folder: str
     monitored: bool
+    collected: bool
 
 
 def _series(selection: CatalogSelection) -> Series:
@@ -96,12 +89,14 @@ def _series(selection: CatalogSelection) -> Series:
         label = selection.publication.format_label
         if (
             not label
-            or label not in _EDITION_TYPES
+            or label not in EDITION_TYPES
             or count != 1
             or selection.issues[0].id != selection.publication.id
         ):
             raise CatalogPreviewError("This edition could not be verified. Search again.")
-        kind = _EDITION_TYPES[label]
+        kind = EDITION_TYPES[label]
+    elif selection.volume_format:
+        kind = EDITION_TYPES[selection.volume_format]
     else:
         kind = SeriesType(
             classify_series_type(selection.title, issue_count=count, year_start=selection.year)
@@ -161,7 +156,14 @@ async def plan_locg_add(
     token = hashlib.sha256(
         json.dumps([selection.revision, user_id, root.id, root.path, folder, monitored]).encode()
     ).hexdigest()
-    return LocgAddPlan(token, root.id, f"{root.path} - {root.name}", folder, monitored)
+    return LocgAddPlan(
+        token,
+        root.id,
+        f"{root.path} - {root.name}",
+        folder,
+        monitored,
+        collected=bool(selection.volume_format),
+    )
 
 
 def locg_confirmation(
@@ -275,7 +277,7 @@ async def _associate_editions(
         .where(
             Series.parent_series_id.is_(None),
             Series.issue_count == 1,
-            Series.series_type.in_(_EDITION_TYPES.values()),
+            Series.series_type.in_(EDITION_TYPES.values()),
             Series.metadata_source == "locg",
             IssueExternalIdentity.identity_namespace == IdentityNamespace.LOCG,
             IssueExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
@@ -345,7 +347,9 @@ async def _adopt(
             issue_number=item.number,
             issue_number_text=item.text,
             store_date=item.store_date,
-            issue_type=issue_type,
+            issue_type=canonical_issue_type_for_series_type(volume_type(item.publication))
+            if selection.volume_format and item.publication
+            else issue_type,
             metadata_source="locg",
             status=IssueStatus.WANTED if plan.monitored else IssueStatus.SKIPPED,
         )
@@ -376,7 +380,18 @@ async def _adopt(
             for issue, item in zip(issues, selection.issues, strict=True)
         ),
     )
-    await MetadataService.classify_and_link_series(session, series)
+    if selection.volume_format:
+        await remember_volumes(
+            session,
+            {
+                issue.id: item.publication
+                for issue, item in zip(issues, selection.issues, strict=True)
+                if item.publication
+            },
+        )
+    await MetadataService.classify_and_link_series(
+        session, series, preserve_provider_type=bool(selection.volume_format)
+    )
     await _associate_editions(session, series, selection)
     return series, parent
 

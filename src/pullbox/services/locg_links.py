@@ -16,6 +16,7 @@ from pullbox.core.metadata_identity import (
     MetadataEntityKind,
 )
 from pullbox.core.metadata_identity_state import IdentityVerificationState
+from pullbox.core.type_semantics import TypeFamily, issue_type_family
 from pullbox.models import Issue, Series
 from pullbox.models.metadata_identity import (
     IssueExternalIdentity,
@@ -149,11 +150,16 @@ async def issue_options(
     """Browse and confirm from the same complete, verified parent catalog."""
     number = issue_designation(issue.current)
     current = issue.current.model_dump(mode="json")
-    editions = reader.linked_editions(parent, number)
+    target = await locg_editions.target(session, issue.current.series_id)
+    editions = reader.linked_editions(parent, number, collected=target.collected)
     if editions is not None:
         rows, revision = editions
-        target = await locg_editions.target(session, issue.current.series_id)
-        if not target.issue or target.issue.id != issue_id:
+        book = target.issue
+        if target.collected:
+            book = await session.get(Issue, issue_id)
+            if book and issue_type_family(book.issue_type) != TypeFamily.COLLECTION:
+                raise CatalogPreviewError("Review the collected volume format before linking.")
+        if not book or book.id != issue_id:
             raise CatalogPreviewError(
                 "LOCG lists only collected editions or specials here. "
                 "Check the series link and book format on Series Details."
@@ -163,8 +169,8 @@ async def issue_options(
                 "No LOCG edition matches this issue number. Check the series link and edition."
             )
         current.update(
-            format_label=target.issue.issue_type.display_name or target.kind.ui_display_name,
-            store_date=target.issue.store_date.isoformat() if target.issue.store_date else None,
+            format_label=book.issue_type.display_name or target.kind.ui_display_name,
+            store_date=book.store_date.isoformat() if book.store_date else None,
         )
         return IssueOptions(current, revision, rows, number)
     hit, revision = reader.link_issue(parent, number)

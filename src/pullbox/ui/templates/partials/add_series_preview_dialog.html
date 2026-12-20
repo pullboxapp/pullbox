@@ -125,7 +125,9 @@
           <template x-if="locg && previewReady">
           <div class="space-y-2 text-sm text-pb-text-sec">
             <p x-show="locg?.notice" x-text="locg?.notice"></p>
-            <p x-text="locg.publication_id ? 'This edition will be added separately from the main series.' : 'Only numbered issues will be added. Annuals, collections and variants are excluded.'"></p>
+            <p x-text="locg.publication_id ? 'This edition will be added separately from the main series.'
+              : locg.collected ? 'Each numbered volume will be added as an issue in this series. Variants are excluded.'
+              : 'Only numbered issues will be added. Annuals, collections and variants are excluded.'"></p>
             <p>Issue details are not fetched during Add.</p>
             <p x-text="locg?.monitored ? 'Monitoring is on. Issues will be marked Wanted.' : 'Monitoring is off. Issues will be marked Skipped.'"></p>
           </div>

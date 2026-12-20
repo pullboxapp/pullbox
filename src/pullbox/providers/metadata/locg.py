@@ -121,7 +121,7 @@ class Publication(_Row):
             return "Compendium"
         if re.search(r"\bdeluxe edition(?:\s+(?:hc|hardcover|tpb?))?$", title):
             return "Deluxe"
-        if re.search(r"\b(?:ogn|graphic novel)$", title):
+        if re.search(r"\b(?:ogn|graphic novel|gn)$", title):
             return "Graphic novel"
         if re.search(r"\bomnibus(?:\s+vol\.?\s+\d+)?(?:\s+(?:hc|hardcover|tpb?))?$", title):
             return "Omnibus"
@@ -347,6 +347,8 @@ class CatalogSelection:
     revision: str
     publication: Publication | None = None
     edition_ids: tuple[int, ...] = ()
+    volume_format: str | None = None
+    ambiguous_volumes: tuple[str, ...] = ()
 
     @property
     def title(self) -> str:
@@ -376,6 +378,84 @@ def _edition_designation(row: Publication) -> tuple[float, str]:
         return parse_issue_number_text(match[1] if match else "1")
     except ValueError as exc:
         raise CatalogPreviewError("Unsupported annual number.") from exc
+
+
+_VOLUME = re.compile(
+    r"(?P<stem>.+?)\s+vol(?:ume)?\.?\s*(?P<number>[0-9]{1,5})"
+    r"(?:\s+(?:gn|ogn|graphic novel|omnibus|compendium|deluxe edition|"
+    r"tpb?|trade paperback|hc|hardcover))*$"
+)
+
+
+def _volume_key(row: Publication) -> tuple[str, str] | None:
+    if not row.slug or row.format_label in (None, "Annual"):
+        return None
+    match = _VOLUME.fullmatch(" ".join(row.title.casefold().split()))
+    if not match or not int(match["number"]) or re.search(r"\bvol(?:ume)?\.?\s*\d", match["stem"]):
+        return None
+    return match["stem"], str(int(match["number"]))
+
+
+def volume_number(row: Publication) -> str | None:
+    """Volume designations apply only within a collected run, not to standalone adds."""
+    key = _volume_key(row)
+    return key[1] if key else None
+
+
+def volume_format(row: Publication) -> str | None:
+    if not volume_number(row):
+        return None
+    title = row.title.casefold()
+    for pattern, label in (
+        (r"\b(?:ogn|gn|graphic novel)\b", "Graphic novel"),
+        (r"\bomnibus\b", "Omnibus"),
+        (r"\bcompendium\b", "Compendium"),
+        (r"\bdeluxe edition\b", "Deluxe"),
+    ):
+        if re.search(pattern, title):
+            return label
+    return row.format_label
+
+
+def _volumes(rows: tuple[Publication, ...]) -> dict[str, list[Publication]]:
+    """Only a complete, edition-only run can give Vol. N its issue meaning."""
+    result: dict[str, list[Publication]] = {}
+    stem = None
+    for row in rows:
+        key = _volume_key(row)
+        if not key or (stem is not None and stem != key[0]):
+            return {}
+        stem, number = key
+        result.setdefault(number, []).append(row)
+    return result if len(result) >= 2 else {}
+
+
+def _select_volumes(
+    volumes: dict[str, list[Publication]], linked: dict[str, str] | None
+) -> tuple[list[CatalogIssue], tuple[str, ...]]:
+    issues = []
+    ambiguous = []
+    for number, rows in volumes.items():
+        row = rows[0]
+        if len(rows) > 1:
+            if linked is None:
+                raise CatalogPreviewError(
+                    f"LOCG lists multiple printings of volume {number}. "
+                    "Review the editions separately."
+                )
+            if number not in linked:
+                ambiguous.append(number)
+                continue
+            matches = [r for r in rows if str(r.id) == linked[number]]
+            if len(matches) != 1:
+                raise CatalogPreviewError("LOCG: the confirmed volume printing is missing.")
+            row = matches[0]
+        issues.append(CatalogIssue(row.id, float(number), number, row.slug, row.store_date, row))
+    if not issues:
+        raise CatalogPreviewError(
+            "LOCG lists multiple printings. Use Link provider on each volume to review."
+        )
+    return issues, tuple(ambiguous)
 
 
 @dataclass(slots=True)
@@ -457,6 +537,10 @@ class _Catalog:
             ready = self.total is not None or self.lazy
             if self.total is None:
                 notice = "All available pages loaded. LOCG did not provide a separate series total."
+        if ready and not issues:
+            volumes = _volumes(tuple(bases.values()))
+            if volumes and all(len(group) == 1 for group in volumes.values()):
+                issues = len(volumes)
         return CatalogPreview(
             series=series,
             items=self.pages[number - 1],
@@ -496,6 +580,8 @@ class _Catalog:
         *,
         standalone: bool = False,
         reviewed: Publication | None = None,
+        allow_volumes: bool = False,
+        linked_volumes: dict[str, str] | None = None,
     ) -> CatalogSelection:
         bases = self._primary_rows(series)
         # Only an explicitly reviewed edition may select one printing among siblings.
@@ -516,21 +602,33 @@ class _Catalog:
                 "LOCG: expected one primary publication. Review the series and issue links. "
                 "No LOCG issues were added."
             )
-        issues = []
-        seen: set[str] = set()
-        for row in bases:
-            if row.format_label:
-                if not standalone:
-                    continue
-                number, text = _edition_designation(row)
-            else:
-                number, text = _designation(row)
-            if text in seen:
-                raise CatalogPreviewError(
-                    f"LOCG lists more than one primary issue #{text}. No issues were added."
-                )
-            issues.append(CatalogIssue(row.id, number, text, row.slug, row.store_date, row))
-            seen.add(text)
+        volumes = _volumes(bases) if allow_volumes or linked_volumes is not None else {}
+        if linked_volumes is not None and not volumes:
+            raise CatalogPreviewError(
+                "LOCG could not verify numbered collected volumes. Check the series link."
+            )
+        ambiguous: tuple[str, ...] = ()
+        collected_format = None
+        if volumes:
+            issues, ambiguous = _select_volumes(volumes, linked_volumes)
+            formats = {volume_format(row) for row in bases}
+            collected_format = next(iter(formats)) if len(formats) == 1 else "Volume"
+        else:
+            issues = []
+            seen: set[str] = set()
+            for row in bases:
+                if row.format_label:
+                    if not standalone:
+                        continue
+                    number, text = _edition_designation(row)
+                else:
+                    number, text = _designation(row)
+                if text in seen:
+                    raise CatalogPreviewError(
+                        f"LOCG lists more than one primary issue #{text}. No issues were added."
+                    )
+                issues.append(CatalogIssue(row.id, number, text, row.slug, row.store_date, row))
+                seen.add(text)
         if not 1 <= len(issues) <= 10000:
             raise CatalogPreviewError("Select a series with 1 to 10,000 numbered issues.")
         if not standalone:
@@ -549,7 +647,11 @@ class _Catalog:
             series,
             tuple(issues),
             revision,
-            edition_ids=() if standalone else tuple(row.id for row in bases if row.format_label),
+            edition_ids=()
+            if standalone or volumes
+            else tuple(row.id for row in bases if row.format_label),
+            volume_format=collected_format,
+            ambiguous_volumes=ambiguous,
         )
 
 
@@ -740,7 +842,7 @@ class LocgDiscovery:
                     if publication_id is not None:
                         return entry.edition(series, publication_id)
                     if current and self._clock() < current.expires:
-                        return current.selection(series)
+                        return current.selection(series, allow_volumes=True)
         raise CatalogPreviewError("The LOCG preview expired. Search again and review the issues.")
 
     def reviewed_edition(self, query: str, series_id: int, publication_id: int) -> CatalogSelection:
@@ -990,16 +1092,20 @@ class LocgDiscovery:
         revalidate: bool = True,
         standalone: bool = False,
         reviewed: Publication | None = None,
+        linked_volumes: dict[str, str] | None = None,
     ) -> CatalogSelection:
         """As with Add Series, ambiguous or unsupported primary issues block additions."""
         return (
             await self._complete_catalog(parent, stepwise=stepwise, refresh=revalidate)
-        ).selection(parent, standalone=standalone, reviewed=reviewed)
+        ).selection(parent, standalone=standalone, reviewed=reviewed, linked_volumes=linked_volumes)
 
     async def linking_publications(
-        self, parent: SeriesHit, *, stepwise: bool = False
+        self, parent: SeriesHit, *, stepwise: bool = False, collected: bool = False
     ) -> dict[str, Publication]:
         current = await self._complete_catalog(parent, stepwise=stepwise)
+        if collected:
+            volumes = _volumes(current.edition_rows(parent))
+            return {n: items[0] for n, items in volumes.items() if len(items) == 1}
         # A duplicate designation cannot authorize either printing. Other unique
         # siblings can still be linked, unlike Add Series which needs every row.
         by_number: dict[str, Publication | None] = {}
@@ -1037,17 +1143,19 @@ class LocgDiscovery:
         raise CatalogPreviewError("Search LOCG again before reviewing this series.")
 
     def linked_editions(
-        self, parent: SeriesHit, number: str
+        self, parent: SeriesHit, number: str, *, collected: bool = False
     ) -> tuple[tuple[Publication, ...], str] | None:
         """Offer separate primary printings only for a complete edition-only catalog."""
         current = self._catalogs.get(parent.id)
         if current is None or self._clock() >= current.expires:
             raise CatalogPreviewError("Browse the linked LOCG series again.")
         rows = current.edition_rows(parent)
-        if not rows:
-            return None
         if len(rows) > 10000:
             raise CatalogPreviewError("LOCG returned more than 10,000 primary editions.")
+        if collected:
+            return tuple(_volumes(rows).get(number, ())), current.generation
+        if not rows:
+            return None
         return (
             tuple(
                 row

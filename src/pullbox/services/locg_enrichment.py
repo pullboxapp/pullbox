@@ -10,7 +10,7 @@ from pullbox.core.metadata_identity import IdentityNamespace
 from pullbox.models.series import SeriesType
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.schemas.metadata_sources import SourcePolicyRead
-from pullbox.services import locg_cache, locg_refresh
+from pullbox.services import locg_cache, locg_editions, locg_refresh
 from pullbox.services.editor_observations import issue_bindings_for
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState, SeriesRefreshState
 
@@ -61,7 +61,10 @@ async def read_cached(
             }
         return {}
     external_id = _verified(series)
-    if not external_id or series.values.series_type != SeriesType.STANDARD:
+    if not external_id:
+        return {}
+    collected = series.values.series_type != SeriesType.STANDARD
+    if collected and not (await locg_editions.target(db, series.local_id)).collected:
         return {}
     try:
         parent = int(external_id)
@@ -96,7 +99,9 @@ async def read_cached(
         if binding:
             requests[identifier] = member.values.issue_number_text or "", binding
     dates = {}
-    details = await locg_cache.peek_details(db, parent, requests, now)
+    details = await locg_cache.peek_details(
+        db, parent, requests, now, require_binding=frozenset(requests) if collected else frozenset()
+    )
     for identifier, (number, _) in requests.items():
         pk = members[identifier].local_id
         if identifier in details:
@@ -104,7 +109,7 @@ async def read_cached(
             results[pk] = {
                 key: (checked, value) for key, value in locg_refresh.detail_values(detail).items()
             }
-        if "store_date" in gaps[pk] and "store_date" not in results.get(pk, {}):
+        if not collected and "store_date" in gaps[pk] and "store_date" not in results.get(pk, {}):
             dates[identifier] = number
     for identifier, observation in (await locg_cache.peek_dates(db, parent, dates, now)).items():
         results.setdefault(members[identifier].local_id, {})["store_date"] = observation

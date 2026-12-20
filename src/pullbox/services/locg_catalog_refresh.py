@@ -28,6 +28,7 @@ from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
 from pullbox.schemas.metadata_sources import SourcePolicyRead
 from pullbox.services.locg_addresses import remember_addresses, remember_series_address
 from pullbox.services.locg_budget import MIN_INTERVAL
+from pullbox.services.locg_editions import collected_series
 from pullbox.services.locg_issue_linking import catalog_request
 from pullbox.services.locg_refresh import eligible, supplement
 from pullbox.services.metadata_assembly import assemble_metadata
@@ -71,8 +72,19 @@ def standalone_format(series_type: str | None, sole_issue_type: IssueType | None
 
 
 def _standalone(state: SeriesRefreshState) -> bool:
+    if _collected(state):
+        return False
     sole_issue_type = state.issues[0].issue_type if len(state.issues) == 1 else None
     return standalone_format(state.series.values.series_type, sole_issue_type)
+
+
+def _collected(state: SeriesRefreshState) -> bool:
+    kind = state.series.values.series_type
+    return (
+        kind is not None
+        and kind in SeriesType
+        and collected_series(SeriesType(kind), len(state.issues))
+    )
 
 
 def _exact_standalone(state: SeriesRefreshState, selection: CatalogSelection) -> bool:
@@ -137,6 +149,9 @@ async def read_catalog(
                 revalidate=not held and not cache_first,
                 standalone=standalone,
                 reviewed=reviewed.publication if reviewed else None,
+                linked_volumes={n: k for k, n in linked.items() if n}
+                if _collected(state)
+                else None,
             )
     except (CatalogPreviewError, LocgPausedError) as exc:
         return None, str(exc)
@@ -150,6 +165,13 @@ async def read_catalog(
     offered = {str(row.id): row.text for row in selection.issues}
     if any(offered.get(key) != number for key, number in linked.items()):
         return None, "LOCG: a verified issue is missing or renumbered. Review the issue links."
+    if selection.ambiguous_volumes:
+        sample = ", ".join(f"#{n}" for n in selection.ambiguous_volumes[:5])
+        return (
+            Catalog(selection, None),
+            f"LOCG lists multiple printings for {sample}. "
+            "Use Link provider on each volume to review.",
+        )
     notice = (
         f"{usage.message} Used the cached LOCG catalog without a live check."
         if usage and held
@@ -199,8 +221,10 @@ async def apply_catalog(
     selection = catalog.selection
     if _linked(state.series) != str(selection.series.id) or state.catalog_exclusions:
         raise ValueError("The linked LOCG series changed.")
-    if series.series_type != state.series.values.series_type or (
-        _standalone(state) and not _exact_standalone(state, selection)
+    if (
+        series.series_type != state.series.values.series_type
+        or (_standalone(state) and not _exact_standalone(state, selection))
+        or _collected(state) != bool(selection.volume_format)
     ):
         raise ValueError("The linked LOCG series changed.")
     if catalog.profile:
@@ -220,6 +244,9 @@ async def apply_catalog(
         pending = []
         for item in group:
             existing = by_number.get(item.text)
+            if selection.volume_format and not existing:
+                # A new printing must not create a wanted issue in an existing collection.
+                continue
             if existing:
                 if existing.local_id in excluded:
                     continue

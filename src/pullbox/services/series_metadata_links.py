@@ -170,7 +170,7 @@ async def read_series_links(
                 SeriesLinkSource(
                     source="locg",
                     label="LOCG (experimental)",
-                    edition_only=target.kind in locg_editions.EDITION_ONLY,
+                    edition_only=target.edition_only,
                 )
             ]
             if locg_enabled and target and target.can_link

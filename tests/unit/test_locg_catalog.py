@@ -54,6 +54,62 @@ async def setup_source(clock=lambda: 0):
     return source, reader
 
 
+@pytest.mark.parametrize(
+    "other",
+    [
+        "Unrelated Vol. 2 TP",
+        "Book Vol. 1 HC",
+        "Book Annual #2",
+        "Book 2020 TP",
+        "Book Vol. 2-3 TP",
+        "Book Vol. 2 Vol. 3 TP",
+    ],
+)
+async def test_collection_requires_explicit_distinct_volumes_in_same_run(other):
+    source, reader = await setup_source()
+    reader.catalog.side_effect = [
+        CatalogPage(
+            series_id=42,
+            offset=0,
+            total=2,
+            items=(
+                Publication(id=1, title="Book Vol. 1 TP", slug="one"),
+                Publication(id=2, title=other, slug="other"),
+            ),
+        ),
+    ]
+    await source.catalog("Book annual", 42, 1)
+    with pytest.raises(CatalogPreviewError):
+        source.selection("Book annual", 42)
+    assert not await source.linking_publications(SeriesHit(id=42, title="Book"), collected=True)
+
+
+async def test_mixed_catalog_does_not_mix_collections_into_regular_issues():
+    source, reader = await setup_source()
+    reader.catalog.side_effect = [
+        CatalogPage(
+            series_id=42,
+            offset=0,
+            total=3,
+            more=True,
+            items=(
+                Publication(id=1, title="Book Vol. 1 TP", slug="one"),
+                Publication(id=2, title="Book Vol. 2 TP", slug="two"),
+            ),
+        ),
+        CatalogPage(series_id=42, offset=2, total=3, items=(Publication(id=3, title="Book #1"),)),
+    ]
+    await source.catalog("Book annual", 42, 1)
+    with pytest.raises(CatalogPreviewError):
+        source.selection("Book annual", 42)
+    await source.catalog("Book annual", 42, 2)
+    selected = source.selection("Book annual", 42)
+    assert not selected.volume_format and [r.id for r in selected.issues] == [3]
+    assert not await source.linking_publications(selected.series, collected=True)
+    with pytest.raises(CatalogPreviewError):
+        await source.refresh_catalog(selected.series, linked_volumes={}, revalidate=False)
+
+
 async def test_preview_counts_bases_only_and_offsets_include_variants():
     source, reader = await setup_source()
     first, again = await asyncio.gather(*[source.catalog("Book annual", 42, 1) for _ in range(2)])

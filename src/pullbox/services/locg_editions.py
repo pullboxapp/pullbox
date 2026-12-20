@@ -2,8 +2,10 @@
 
 import hashlib
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
+from itertools import batched
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,6 +13,7 @@ from sqlalchemy.orm import load_only
 
 from pullbox.core.metadata_identity import IdentityNamespace
 from pullbox.core.metadata_identity_state import IdentityVerificationState
+from pullbox.core.type_semantics import TypeFamily, series_type_family
 from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueType
 from pullbox.models.metadata_identity import IssueExternalIdentity as Link
@@ -23,12 +26,24 @@ from pullbox.providers.metadata.locg import (
     Publication,
     PublicationPage,
     SeriesHit,
+    volume_format,
+    volume_number,
 )
 from pullbox.schemas.metadata_issue_links import ProviderIssueLink
 from pullbox.services.editor_observations import Binding
 
 LOCG = IdentityNamespace.LOCG
 VERIFIED = IdentityVerificationState.VERIFIED
+EDITION_TYPES = {
+    "Annual": SeriesType.ANNUAL,
+    "Trade paperback": SeriesType.TPB,
+    "Hardcover": SeriesType.HARDCOVER,
+    "Omnibus": SeriesType.OMNIBUS,
+    "Compendium": SeriesType.COMPENDIUM,
+    "Deluxe": SeriesType.DELUXE,
+    "Graphic novel": SeriesType.GRAPHIC_NOVEL,
+    "Volume": SeriesType.VOLUME,
+}
 EDITION_ONLY = frozenset(
     {
         SeriesType.ANNUAL,
@@ -112,10 +127,23 @@ class Target:
     kind: SeriesType
     issue: Issue | None = None
     edition: Edition | None = None
+    collected: bool = False
+
+    @property
+    def edition_only(self) -> bool:
+        return not self.collected and self.kind in EDITION_ONLY
 
     @property
     def can_link(self) -> bool:
-        return not self.edition and (self.issue is not None or self.kind not in EDITION_ONLY)
+        return not self.edition and (self.issue is not None or not self.edition_only)
+
+
+def collected_series(kind: SeriesType, count: int) -> bool:
+    return count > 1 and series_type_family(kind) == TypeFamily.COLLECTION
+
+
+def volume_type(row: Publication) -> SeriesType:
+    return EDITION_TYPES[volume_format(row) or "Volume"]
 
 
 def edition_locator(request: str, row: Publication, publisher: str | None) -> str:
@@ -156,7 +184,31 @@ async def _legacy_publication(db: AsyncSession, parent: int, key: str) -> Public
     return None
 
 
-async def _verified(db: AsyncSession, link: Link) -> Edition | None:
+async def remember_volumes(db: AsyncSession, rows: Mapping[int, Publication]) -> None:
+    """Keep the verified publication title for detail lookups after catalog expiry."""
+    for group in batched(rows, 200):
+        links = await db.scalars(
+            select(Link).where(
+                Link.issue_id.in_(group),
+                Link.identity_namespace == LOCG,
+                Link.verification_state == VERIFIED,
+            )
+        )
+        for link in links:
+            row = rows[link.issue_id]
+            if (
+                link.external_id != str(row.id)
+                or not link.evidence_locator
+                or not volume_number(row)
+            ):
+                raise ValueError("The confirmed LOCG volume changed.")
+            link.evidence_locator = edition_locator(link.evidence_locator, row, None)
+        # Refresh immediately reloads identities with populate_existing, even
+        # in sessions with autoflush disabled. Keep the write in its transaction.
+        await db.flush()
+
+
+async def _verified(db: AsyncSession, link: Link, *, volume: bool = False) -> Edition | None:
     if link.verification_state != VERIFIED:
         return None
     event = await db.scalar(
@@ -184,8 +236,16 @@ async def _verified(db: AsyncSession, link: Link) -> Edition | None:
         parent_id = parent["external_id"]
         if (
             data != json.loads(event.request_json)
-            or data.get("action") != "confirm"
-            or data.get("evidence_kind") != "user_selection"
+            or not (
+                (data.get("action") == "confirm" and data.get("evidence_kind") == "user_selection")
+                or (
+                    volume
+                    and data.get("action") == "verify"
+                    and data.get("evidence_kind") == "provider_result"
+                    and data.get("origin")
+                    == {"record_kind": "locg_catalog", "record_id": int(parent_id)}
+                )
+            )
             or data.get("local_id") != link.issue_id
             or data.get("identity")
             != {"namespace": "locg", "entity_kind": "issue", "external_id": link.external_id}
@@ -245,7 +305,7 @@ async def target(db: AsyncSession, sid: int, *, kind: SeriesType | None = None) 
         )
     ).all()
     if len(rows) != 1:
-        return Target(kind)
+        return Target(kind, collected=collected_series(kind, len(rows)))
     issue, link = rows[0]
     if kind == SeriesType.STANDARD or (
         kind == SeriesType.VOLUME
@@ -288,12 +348,17 @@ async def linked_edition(db: AsyncSession, sid: int) -> Edition | None:
 
 
 async def reviewed_printing(
-    db: AsyncSession, series: Series, link: Link, parent_id: str
+    db: AsyncSession, series: Series, link: Link, parent_id: str, number: str | None
 ) -> Edition | None:
-    """A linked catalog remains the parent; only the sole issue owns this printing."""
+    """A linked catalog remains the parent; each issue owns its exact printing."""
     if link.verification_state != VERIFIED or '"edition"' not in (link.evidence_locator or ""):
         return None
-    book = (await target(db, series.id, kind=series.series_type)).edition
+    current = await target(db, series.id, kind=series.series_type)
+    book = await _verified(db, link, volume=True) if current.collected else current.edition
     if not book or book.legacy or book.identity_id != link.id or book.parent_id != parent_id:
+        return None
+    if current.collected and (
+        not book.publication or not number or volume_number(book.publication) != number
+    ):
         return None
     return book

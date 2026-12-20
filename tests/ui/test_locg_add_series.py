@@ -48,6 +48,60 @@ async def managed(sec_db, tmp_path):
     return tmp_path
 
 
+@pytest.mark.parametrize(
+    "suffix,kind",
+    [
+        ("GN TP", "graphic_novel"),
+        ("TP", "tpb"),
+        ("HC", "hardcover"),
+        ("Omnibus HC", "omnibus"),
+        ("Compendium TP", "compendium"),
+    ],
+)
+async def test_add_collected_volumes_under_one_parent(
+    authenticated_client, reader, sec_db, managed, suffix, kind
+):
+    from pullbox.providers.metadata.locg import EditionDetail, LocgDiscovery
+    from pullbox.services import locg_refresh
+    from pullbox.services.metadata_series_refresh_state import read_series_refresh_state
+
+    client = authenticated_client
+    await client.get(QUERY)
+    reader.catalog.return_value = CatalogPage(
+        series_id=108391,
+        offset=0,
+        lazy=True,
+        items=(
+            Publication(
+                id=62, title=f"Thor Vol. 2 {suffix}", slug="thor-vol-2", store_date=date(2008, 1, 2)
+            ),
+            Publication(
+                id=61,
+                title=f"Thor Volume 1 {suffix}",
+                slug="thor-vol-1",
+                store_date=date(2007, 1, 2),
+            ),
+            Publication(id=63, title=f"Thor Volume 1 {suffix}", variant_of=61),
+        ),
+    )
+    preview = (await client.get(CATALOG)).json()
+    assert preview["issue_count"] == 2 and preview["edition_count"] == 0, preview
+    body = {"q": "Thor by Straczynski", "series_id": "108391", "token": preview["add"]["token"]}
+    response = await client.post(ADD, json=body, headers=csrf(client))
+    assert response.status_code == 201, response.text
+    async with sec_db() as db:
+        series = await db.scalar(select(Series))
+        assert (series.series_type.value, series.issue_count) == (kind, 2)
+        assert (await db.scalar(select(SeriesExternalIdentity))).external_id == "108391"
+        issues = (await db.scalars(select(Issue).order_by(Issue.issue_number))).all()
+        assert [i.issue_number_text for i in issues] == ["1", "2"]
+        state = await read_series_refresh_state(db, series.id, issue_ids=(issues[1].id,))
+        editor = await locg_refresh.prepare_issue(db, LocgDiscovery(reader), state)
+        assert editor and isinstance(editor.linked, EditionDetail)
+        assert editor.linked.id == 62 and editor.linked.title == f"Thor Vol. 2 {suffix}"
+    reader.issue_details.assert_not_awaited()
+
+
 async def test_locg_add_only_reviewed_primary_issues(authenticated_client, reader, sec_db, managed):
     client = authenticated_client
     await client.get(QUERY)
