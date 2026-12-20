@@ -9,6 +9,7 @@ import pytest
 from playwright.sync_api import expect
 
 from tests.e2e.conftest import _TEST_COVER_PNG
+from tests.e2e.pages.series_detail import background_refresh
 from tests.e2e.test_series_refresh_priority import _linked_catalogs, _priority_controls
 from tests.e2e.whats_new_upgrade import seeded_server as seeded_server
 from tests.e2e.whats_new_upgrade import upgraded_library as upgraded_library
@@ -78,10 +79,7 @@ def test_gcd_series_note_reaches_editor_and_only_managed_sidecars(
     original, unchanged = contents(outputs), contents(files)
     _priority_controls(page, url, catalog)(True)
     page.goto(f"{url}/series/27")
-    with page.expect_navigation(wait_until="domcontentloaded"):
-        with page.expect_response("**/series/27/refresh") as refresh:
-            page.get_by_test_id("series-action-refresh").click()
-        assert refresh.value.ok, refresh.value.text()
+    background_refresh(page, 27)
     page.get_by_role("button", name="Edit metadata", exact=True).click()
     editor = page.get_by_role("dialog", name="Edit series metadata")
     field = editor.get_by_role("group", name="Description", exact=True)

@@ -18,6 +18,7 @@ from pullbox.providers.metadata.comicvine import ComicVineError, ComicVineProvid
 from pullbox.services.import_metadata_progress import track_import_metadata_progress
 from tests.e2e.accessibility import assert_no_axe_violations
 from tests.e2e.conftest import _run_async_blocking
+from tests.e2e.pages.series_detail import background_refresh
 from tests.e2e.test_series_refresh_priority import _linked_catalogs, _priority_controls
 from tests.e2e.whats_new_upgrade import legacy_snapshot
 from tests.e2e.whats_new_upgrade import seeded_server as seeded_server
@@ -96,21 +97,15 @@ def test_import_results_partial_catalog_to_explicit_refresh(
         outage.setattr(ComicVineProvider, "_request", timed_out)
         missing = catalog.rename(tmp_path / "offline.db")
         try:
-            with page.expect_response("**/series/27/refresh") as refused:
-                banner.get_by_role("button", name="Refresh metadata").click()
-            assert refused.value.status == 409
+            background_refresh(page, 27, phase="failed", from_banner=True)
+            expect(banner).to_be_visible()
             assert activity_notice()["revision"] == before["revision"]
             assert legacy_snapshot(db_path, folder) == original
         finally:
             missing.rename(catalog)
     _priority_controls(page, url, catalog)
     page.goto(f"{url}/series/27#issue-catalog")
-    with (
-        page.expect_navigation(wait_until="domcontentloaded"),
-        page.expect_response("**/series/27/refresh") as refresh,
-    ):
-        banner.get_by_role("button", name="Refresh metadata").click()
-        assert refresh.value.ok, refresh.value.text()
+    background_refresh(page, 27, from_banner=True)
     expect(banner).to_have_count(0)
     saved = activity_notice()
     assert saved["state"] == "completed" and not saved["attention_required"]

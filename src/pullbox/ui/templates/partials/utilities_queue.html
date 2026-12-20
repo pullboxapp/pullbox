@@ -4,6 +4,7 @@
   data-testid="utilities-queue-panel"
   x-data="utilitiesQueue({ csrfToken: '{{ csrf_token }}' })"
   @visibilitychange.document="pollQueue()"
+  @series-sync-controlled.window="pollQueue()"
   class="space-y-6"
 >
   <section data-testid="utilities-queue-active-section" class="space-y-3">

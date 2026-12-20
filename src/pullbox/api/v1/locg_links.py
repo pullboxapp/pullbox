@@ -322,11 +322,21 @@ async def confirm(
 ) -> dict[str, object]:
     reader = discovery(request)
     username = user.username
+    queue = getattr(request.app.state, "series_sync", None) if kind == "series" else None
+    background = queue is not None and request.headers.get("X-Pullbox-Series-Sync") == "background"
     try:
+        parents = await sync.verified_parents(session, local_id) if background else None
+        before = await before_sync(session, local_id, include_sidecars=True) if background else None
         parent = await body.choice(kind, local_id, user.id).confirm(
             session, reader, body.fingerprint
         )
+        if background:
+            await sync.enqueue(
+                session, local_id, username, linked=True, before=before, prior_parents=parents
+            )
         await session.commit()
+    except sync.SyncBusyError as exc:
+        raise HTTPException(409, str(exc)) from exc
     except IntegrityError as exc:
         await session.rollback()
         raise HTTPException(
@@ -335,6 +345,9 @@ async def confirm(
     except (CatalogPreviewError, ValidationError) as exc:
         raise HTTPException(409, str(exc)) from exc
     result: dict[str, object] = {"source": "locg", "external_id": body.external_id}
+    if background and queue is not None:
+        queue.changed.set()
+        return {**result, "sync_queued": True, "edition": bool(body.edition_parent_id)}
     if body.edition_parent_id:
         result["edition"] = True
         await _sync_link(request, session, local_id, username, result)
@@ -360,7 +373,9 @@ async def _sync_link(
         return
     try:
         before = await before_sync(db, sid, include_sidecars=True)
-        await sync.enqueue(db, sid, username, linked=True, before=before)
+        parents = await sync.verified_parents(db, sid)
+        parents.pop("locg", None)
+        await sync.enqueue(db, sid, username, linked=True, before=before, prior_parents=parents)
         await db.commit()
         queue.changed.set()
     except sync.SyncBusyError as exc:

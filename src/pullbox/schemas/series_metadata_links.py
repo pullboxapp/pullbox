@@ -87,6 +87,7 @@ class MetadataLinkReceipt(IdentityReviewReceiptRead):
 
 class SeriesLinkReceipt(MetadataLinkReceipt):
     issue_links: IssueLinkSummary | None = None
+    sync_queued: bool = False
 
 
 type LocgAccess = Literal["challenge", "denied", "unverified"]
@@ -121,6 +122,10 @@ class SeriesSyncStatus(BaseModel):
     notices: list[str] = Field(default_factory=list)
     files_queued: bool = False
     covers_queued: int = 0
+    catalog_updated: bool = False
+    sidecar_outcome: Literal["updated", "current", "review", "no-folders"] | None = None
+    sidecar_counts: dict[str, int] | None = None
+    locg_linked_count: int = 0
 
 
 class SeriesSyncAction(BaseModel):

@@ -9,6 +9,7 @@ import pytest
 from playwright.sync_api import expect
 
 from tests.e2e.accessibility import assert_no_axe_violations
+from tests.e2e.pages.series_detail import background_refresh
 
 pytestmark = pytest.mark.e2e
 
@@ -356,15 +357,7 @@ def test_real_local_search_preview_add_refresh_and_existing_owner(
     page.reload()
     expect(control).to_be_checked()
     page.goto(f"{seeded_server}/series/{record['id']}")
-    with (
-        page.expect_navigation(wait_until="domcontentloaded"),
-        page.expect_response(
-            lambda response: response.url.endswith(f"/series/{record['id']}/refresh")
-        ) as refreshed,
-    ):
-        page.get_by_test_id("series-action-refresh").click()
-    assert refreshed.value.status == 200
-    assert json.loads(refreshed.value.headers["x-pullbox-series-json-counts"]) == {
+    assert background_refresh(page, record["id"])["sidecar_counts"] == {
         "updated": 1,
         "current": 0,
         "blocked": 0,
@@ -377,8 +370,7 @@ def test_real_local_search_preview_add_refresh_and_existing_owner(
         ]["title"]
         == "Batman"
     )
-    # The success action navigates away. Verify persisted state without waiting
-    # for a response body attached to the previous document's fetch lifecycle.
+    # Verify the committed state independently of the visible issue panel.
     updated = page.request.get(f"{seeded_server}/api/v1/series/{record['id']}")
     assert updated.ok
     assert updated.json()["issue_catalog_state"] == "complete"

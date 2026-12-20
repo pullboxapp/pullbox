@@ -13540,6 +13540,7 @@ function appShell() {
     usageStatsSaving: false,
     donationsOpen: false,
     activityOperations: [],
+    activitySyncBusy: {},
     activityOpen: false,
     activityActiveCount: 0,
     activitySpinnerCount: 0,
@@ -13766,6 +13767,61 @@ function appShell() {
         });
     },
 
+    isMetadataSync: function (operation) {
+      return operation?.operation_type === "utility" &&
+        operation.detail_snapshot?.job_type === "series_metadata_sync";
+    },
+
+    canControlActivitySync: function (operation) {
+      return this.isMetadataSync(operation) &&
+        /^[0-9a-f]{32}$/.test(operation.operation_key) &&
+        ["queued", "running", "paused"].includes(operation.state);
+    },
+
+    controlActivitySync: async function (operation, action) {
+      const id = operation.operation_key;
+      const toggle = operation.state === "paused" ? "resume" : "pause";
+      if (!this.canControlActivitySync(operation) || this.activitySyncBusy[id] ||
+          (action !== toggle && action !== "cancel")) return;
+      this.activitySyncBusy[id] = true;
+      try {
+        const response = await fetch("/api/v1/utilities/jobs/" + id + "/" + action, {
+          method: "POST",
+          headers: {
+            Accept: "application/json",
+            "X-CSRF-Token": readCsrfTokenFromBody(),
+          },
+        });
+        if (!response.ok) throw new Error("Synchronization control failed");
+      } catch (_) {
+        showToast({
+          message: "Could not " + action + " metadata synchronization. Check the current job status.",
+          level: "error",
+        });
+      } finally {
+        delete this.activitySyncBusy[id];
+        this.refreshActivity();
+        window.dispatchEvent(new CustomEvent("series-sync-controlled", { detail: id }));
+      }
+    },
+
+    activitySyncDeadline: function (operation) {
+      if (!this.isMetadataSync(operation) || !["queued", "running"].includes(operation.state)) return null;
+      const due = window._pb.parseDate(operation.detail_snapshot.resume_at);
+      return due && due.getTime() > Date.now() ? due : null;
+    },
+
+    activitySyncMessage: function (operation) {
+      const due = this.activitySyncDeadline(operation);
+      if (!due) return operation.message;
+      const iso = operation.detail_snapshot.resume_at;
+      const tz = window._pb.config.timezone;
+      const day = new Intl.DateTimeFormat("en-US", tz && tz !== "browser" ? { timeZone: tz } : {});
+      return operation.message + (day.format(due) === day.format(new Date())
+        ? " · Resumes at " + window._pb.formatTime(iso)
+        : "\nResumes " + window._pb.format(iso));
+    },
+
     acknowledgeActivity: function (operationId) {
       var self = this;
       fetch("/api/v1/activity/" + operationId + "/acknowledge", {
@@ -13853,6 +13909,7 @@ function appShell() {
     },
 
     activityStateLabel: function (operation) {
+      if (this.activitySyncDeadline(operation)) return "Waiting";
       if (operation && operation.group_key === "import_metadata") {
         if (operation.state === "completed" && operation.attention_required) return "Needs review";
         if (operation.state === "retrying") return "Waiting to retry";
@@ -13959,6 +14016,10 @@ function appShell() {
     },
 
     activityOverallLabel: function (operation) {
+      if (this.isMetadataSync(operation) && operation.overall?.total > 0) {
+        const { current, total } = operation.overall;
+        return current + " of " + total + (total === 1 ? " issue checked" : " issues checked");
+      }
       return this.activityFormatMeasure(operation && operation.overall);
     },
 
@@ -20835,7 +20896,10 @@ function seriesDetailPage(config) {
         method: "POST",
         headers: {
           "X-CSRF-Token": self.csrfToken(),
-          ...(onCatalog ? { "X-Pullbox-Catalog-Steps": "1" } : {}),
+          ...(onCatalog ? {
+            "X-Pullbox-Catalog-Steps": "1",
+            "X-Pullbox-Series-Sync": "background",
+          } : {}),
         },
       })
         .then(async function (response) {
@@ -20847,6 +20911,11 @@ function seriesDetailPage(config) {
             throw new Error(failureMessage);
           }
           var body = await _readJsonBody(response);
+          if (response.status === 202 && body?.run_id && onCatalog) {
+            self.refreshing = false;
+            onCatalog(null, false, null, body);
+            return;
+          }
           if (response.status === 202 && body?.catalog_progress && onCatalog) {
             self.refreshing = false;
             onCatalog(body.catalog_progress);

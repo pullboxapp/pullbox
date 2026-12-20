@@ -1,6 +1,7 @@
 {% from "components/metadata_sources_card.html" import card_class, metadata_sources_card, provider_row %}
 {% from "components/provider_link_dialog.html" import entity_link_dialog %}
 <section class="{{ card_class }}" data-testid="series-metadata-links" x-data="seriesMetadataLinks({{ series.id }})"
+         @series-sync-controlled.window="if (!document.hidden && seriesRun?.run_id === $event.detail) readSync()"
          @visibilitychange.document="syncVisibilityChanged()" aria-labelledby="series-metadata-heading">
   {% call(slot) metadata_sources_card("series-metadata-heading") %}
     {% if slot == "providers" %}
@@ -41,7 +42,8 @@
     {% endif %}
   {% endcall %}
   {% with entity = "series" %}{% include "partials/provider_unlink.html" %}{% endwith %}
-  <div x-cloak x-show="syncActive() || syncUnavailable || syncNeedsAttention()" data-testid="series-sync-status" class="space-y-2 text-sm text-pb-text">
+  <div x-cloak x-show="syncActive() || syncUnavailable || syncNeedsAttention()" data-testid="series-sync-status"
+       :data-run-id="seriesRun?.run_id" :data-phase="seriesRun?.phase" class="space-y-2 text-sm text-pb-text">
     <div class="flex flex-wrap items-center gap-2">
       <p aria-live="polite" x-text="syncUnavailable ? 'Could not check synchronization progress.' : (syncActive() || seriesRun?.phase === 'failed' ? syncLabel() : '')"></p>
       <button type="button" class="btn-ghost btn-sm" x-show="syncUnavailable" @click="readSync()">Retry status</button>
@@ -74,17 +76,25 @@
       </p>
     </template>
     <p class="text-pb-text-sec" x-show="seriesRun?.locg_unreleased" x-text="locgDeferredLabel()"></p>
-    <template x-for="notice in seriesRun?.notices || []" :key="notice"><p class="text-pb-warning" role="status" x-text="notice"></p></template>
+    <div role="status" class="space-y-1" x-show="seriesRun?.notices?.length">
+      <template x-if="seriesRun?.phase === 'finished' && seriesRun.notices?.length">
+        <p class="font-semibold text-pb-warning">Series partially refreshed.</p>
+      </template>
+      <template x-for="notice in seriesRun?.notices || []" :key="notice"><p class="text-pb-warning" x-text="notice"></p></template>
+      <a class="text-pb-accent underline" href="/settings?tab=metadata">Metadata settings</a>
+    </div>
   </div>
   {% include "partials/series_metadata_propagation.html" %}
   {% include "partials/series_sidecar.html" %}
   {% include "partials/metadata_links_read_error.html" %}
   <p role="status" class="text-sm text-pb-success" x-show="refreshFeedback.text" x-cloak x-text="refreshFeedback.text"></p>
-  <div role="status" class="space-y-1 text-sm text-pb-text" x-show="refreshSourceNotices.length" x-cloak>
-    <p class="font-semibold text-pb-warning">Series partially refreshed.</p>
-    <template x-for="notice in refreshSourceNotices" :key="notice"><p x-text="notice"></p></template>
-    <a class="text-pb-accent underline" href="/settings?tab=metadata">Metadata settings</a>
-  </div>
+  <template x-if="refreshSourceNotices.length">
+    <div role="status" class="space-y-1 text-sm text-pb-text">
+      <p class="font-semibold text-pb-warning">Series partially refreshed.</p>
+      <template x-for="notice in refreshSourceNotices" :key="notice"><p x-text="notice"></p></template>
+      <a class="text-pb-accent underline" href="/settings?tab=metadata">Metadata settings</a>
+    </div>
+  </template>
   <div class="flex flex-wrap items-center gap-2" x-show="sidecarOutcome === 'review'" x-cloak>
     <p class="text-sm text-pb-text" role="status" x-text="sidecarOutcome === 'review' ? sidecarNotice() : ''"></p>
     <button type="button" class="btn-ghost btn-sm" @click="$dispatch('review-series-sidecar')">Review series.json folders</button>

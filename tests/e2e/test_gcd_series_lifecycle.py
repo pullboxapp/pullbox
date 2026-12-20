@@ -2,6 +2,7 @@
 
 import asyncio
 import io
+import json
 from pathlib import Path
 
 import httpx
@@ -16,6 +17,7 @@ from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.providers.metadata import gcd_thumbnail, sources
 from pullbox.providers.metadata.gcd_api_v2 import GcdApiV2Source
 from tests.e2e.conftest import _running_live_server
+from tests.e2e.pages.series_detail import background_refresh
 from tests.e2e.test_gcd_api_settings import TOKEN, save
 from tests.e2e.test_gcd_api_settings import gcd_flag as gcd_flag
 from tests.e2e.test_gcd_api_settings import gcd_page as gcd_page
@@ -161,9 +163,7 @@ def test_settings_to_series_refresh_without_a_local_dump(
     before = seeded_server.run_on_server(identities(record["id"], seeded_server.loop))
     assert [external for _, external in before] == ["765609", "765610"]
     gcd_wire.clear()
-    with page.expect_navigation(), page.expect_response("**/refresh") as refreshed:
-        page.get_by_test_id("series-action-refresh").click()
-    assert refreshed.value.ok
+    run = background_refresh(page, record["id"])
     assert set(gcd_wire) >= {"/api/v2/series/50494/", "/api/v2/issues/"}
     expect(page.get_by_test_id("series-detail-issues-summary")).to_contain_text("2 total")
     assert seeded_server.run_on_server(identities(record["id"], seeded_server.loop)) == before
@@ -172,4 +172,13 @@ def test_settings_to_series_refresh_without_a_local_dump(
         table.get_by_role("link", name=f"#{number}", exact=True).click()
         expect(page).to_have_url(f"{seeded_server}/issues/{issue_id}")
         page.go_back()
-    assert not list(Path(record["path"]).iterdir())
+    folder = Path(record["path"])
+    if request.node.callspec.params["live_server"] == "fresh":
+        assert run["sidecar_counts"] == {"updated": 1, "current": 0, "blocked": 0}
+        assert list(folder.iterdir()) == [folder / "series.json"]
+        metadata = json.loads((folder / "series.json").read_bytes())["pullbox"]["snapshot"]
+        assert metadata["values"]["title"] == "Badrock"
+        assert metadata["values"]["issue_count"] == 2
+    else:
+        assert run["sidecar_outcome"] is None
+        assert not list(folder.iterdir())

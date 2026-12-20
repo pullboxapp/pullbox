@@ -9,6 +9,7 @@ import pytest
 from playwright.sync_api import expect
 
 from pullbox.providers.metadata.comicvine import ComicVineError, ComicVineProvider
+from tests.e2e.pages.series_detail import background_refresh
 from tests.e2e.test_series_refresh_priority import _linked_catalogs, _priority_controls
 from tests.e2e.whats_new_upgrade import legacy_snapshot
 from tests.e2e.whats_new_upgrade import seeded_server as seeded_server
@@ -26,15 +27,9 @@ def test_series_refresh_reports_only_actionable_outages(
     _priority_controls(page, url, catalog)(True)
     page.goto(f"{url}/series/27")
     card = page.get_by_test_id("series-metadata-links")
-    button = page.get_by_test_id("series-action-refresh")
 
     def refresh():
-        with page.expect_navigation(wait_until="domcontentloaded"):
-            with page.expect_response("**/series/27/refresh") as result:
-                button.click()
-            assert result.value.ok, result.value.text()
-            counts = result.value.headers.get("x-pullbox-series-json-counts")
-        return json.loads(counts) if counts else None
+        return background_refresh(page, 27)["sidecar_counts"]
 
     def saved():
         with closing(sqlite3.connect(database)) as db:
@@ -94,10 +89,8 @@ def test_series_refresh_reports_only_actionable_outages(
         raise ComicVineError(504, "private transport detail", timed_out=True)
 
     monkeypatch.setattr(ComicVineProvider, "_request", timeout)
-    with page.expect_response("**/series/27/refresh") as failed:
-        button.click()
-    assert failed.value.status == 409
-    detail = failed.value.json()["detail"]
+    failed = background_refresh(page, 27, phase="failed")
+    (detail,) = failed["notices"]
     assert (
         "complete issue catalog" in detail
         and "ComicVine API: timed out" in detail

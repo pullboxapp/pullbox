@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 from pullbox.api.deps import (  # noqa: TC001 - FastAPI resolves route annotations
@@ -97,6 +97,7 @@ def operation_progress_read(operation: OperationProgress) -> OperationProgressRe
 
 @router.get("", response_model=OperationActivityRead)
 async def get_activity(
+    request: Request,
     _user: AuthenticatedUser,
     session: DbSession,
     limit: int = Query(default=20, ge=1, le=100),
@@ -104,8 +105,22 @@ async def get_activity(
 ) -> OperationActivityRead:
     """Return visible active, recent, and attention-requiring operations."""
     activity = await list_operation_activity(session, limit=limit, offset=offset)
+    operations = [operation_progress_read(item) for item in activity.operations]
+    # Short request-spacing waits are live, not durable job state. Read them
+    # without changing the checkpoint revision underneath an in-flight lookup.
+    queue = getattr(request.app.state, "series_sync", None)
+    if queue is not None:
+        for item in operations:
+            if (
+                item.operation_type is OperationProgressType.UTILITY
+                and item.state is OperationProgressState.RUNNING
+                and item.detail_snapshot.get("job_type") == "series_metadata_sync"
+                and (until := queue.spacing_until(item.operation_key)) is not None
+            ):
+                item.message = "Waiting for LOCG request spacing"
+                item.detail_snapshot["resume_at"] = until.isoformat()
     return OperationActivityRead(
-        operations=[operation_progress_read(item) for item in activity.operations],
+        operations=operations,
         active_count=activity.active_count,
         spinner_count=activity.spinner_count,
         attention_count=activity.attention_count,

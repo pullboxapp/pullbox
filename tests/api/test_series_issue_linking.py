@@ -303,9 +303,14 @@ async def test_confirming_legacy_comicvine_series_checks_existing_issues(
     assert result.json()["issue_links"]["linked"] == 2
 
 
+@pytest.mark.parametrize("background", [False, True])
 async def test_local_gcd_link_uses_full_designations_and_distinguishes_printings(
-    authenticated_client, sec_db, tmp_path
+    authenticated_client, sec_db, tmp_path, sec_app, monkeypatch, background
 ):
+    from unittest.mock import AsyncMock
+
+    from pullbox.services import series_provider_sync as sync
+
     assert (await activate(authenticated_client, gcd_dump(tmp_path / "gcd.db"))).status_code == 200
     async with sec_db.begin() as session:
         series = Series(title="Swamp Thing", sort_title="swamp thing", year_start=1985)
@@ -336,11 +341,20 @@ async def test_local_gcd_link_uses_full_designations_and_distinguishes_printings
         headers=csrf(authenticated_client),
     )
     assert review.status_code == 200, review.text
+    headers = csrf(authenticated_client)
+    if background:
+        queue = sync.SeriesSyncQueue(sec_db, AsyncMock(), AsyncMock(), None)
+        monkeypatch.setattr(sec_app.state, "series_sync", queue, raising=False)
+        headers["X-Pullbox-Series-Sync"] = "background"
     result = await authenticated_client.post(
-        url(pk) + "/confirm", json=confirmation(review.json()), headers=csrf(authenticated_client)
+        url(pk) + "/confirm", json=confirmation(review.json()), headers=headers
     )
     assert result.status_code == 200, result.text
-    assert result.json()["issue_links"]["examples"] == ["50-X"]
+    if background:
+        assert result.json()["sync_queued"]
+        await queue.step(pk)
+    else:
+        assert result.json()["issue_links"]["examples"] == ["50-X"]
     async with sec_db() as session:
         saved = (
             await session.execute(
@@ -349,7 +363,7 @@ async def test_local_gcd_link_uses_full_designations_and_distinguishes_printings
                 .order_by(Issue.id)
             )
         ).all()
-        assert saved == [("13A", "10"), ("13B", "11")]
+        assert saved == [("13A", "10"), ("13B", "11")], await sync.status(session, pk)
 
 
 async def test_series_link_matches_only_existing_corroborated_issues_once(

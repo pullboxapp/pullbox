@@ -10,6 +10,26 @@ if TYPE_CHECKING:
     from playwright.sync_api import Locator, Page
 
 
+def background_refresh(
+    page: Page, sid: int, *, phase: str = "finished", from_banner: bool = False
+) -> dict:
+    """Wait for this specific queued refresh, not an earlier result or a page navigation."""
+    with page.expect_response(f"**/series/{sid}/refresh") as response:
+        page.get_by_test_id(
+            "series-detail-catalog-refresh" if from_banner else "series-action-refresh"
+        ).click()
+    accepted = response.value
+    assert accepted.status == 202, accepted.text()
+    key = accepted.json()["run_id"]
+    page.locator(
+        f'[data-testid="series-sync-status"][data-run-id="{key}"]'
+        ':is([data-phase="finished"],[data-phase="failed"])'
+    ).wait_for(state="attached")
+    run = page.request.get(accepted.url.removesuffix("refresh") + "metadata-sync").json()
+    assert run["run_id"] == key and run["phase"] == phase, run
+    return run
+
+
 class SeriesDetailPage(BasePage):
     """Page object for the /series/{id} detail page."""
 

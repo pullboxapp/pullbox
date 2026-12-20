@@ -56,6 +56,7 @@ from pullbox.services.series_metadata_editor import (
 )
 from pullbox.services.series_metadata_links import (
     confirm_series_and_issues,
+    confirm_series_link,
     preview_series_link,
     read_series_links,
 )
@@ -433,15 +434,30 @@ async def confirm(
     username = user.username
     try:
         before = await before_sync(session, series_id, include_sidecars=True) if queue else None
-        receipt = await confirm_series_and_issues(
-            session,
-            series_id,
-            body,
-            user_id=user.id,
-            gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
-        )
+        parents = await sync.verified_parents(session, series_id) if queue else None
+        if queue and request.headers.get("X-Pullbox-Series-Sync") == "background":
+            link = await confirm_series_link(
+                session,
+                series_id,
+                body,
+                user_id=user.id,
+                gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
+            )
+            receipt = SeriesLinkReceipt(
+                event_id=link.event_id, replayed=link.replayed, sync_queued=True
+            )
+        else:
+            receipt = await confirm_series_and_issues(
+                session,
+                series_id,
+                body,
+                user_id=user.id,
+                gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
+            )
         if queue and not receipt.replayed:
-            await sync.enqueue(session, series_id, username, linked=True, before=before)
+            await sync.enqueue(
+                session, series_id, username, linked=True, before=before, prior_parents=parents
+            )
         # The intervention dialog rechecks this link in a separate request immediately.
         await session.commit()
         if queue and not receipt.replayed:

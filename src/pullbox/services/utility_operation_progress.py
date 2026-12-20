@@ -80,13 +80,22 @@ def build_utility_operation_update(
         visibility = OperationProgressVisibility.QUIET
 
     message = job.error_message or job_state.value.replace("_", " ").title()
+    title = job.display_name
+    source_label = "Utilities"
+    details: dict[str, object] = {}
     detail_url = "/utilities?tab=queue"
     phase = job_state.value.lower()
     unit = "items"
     if job.job_type == JobType.SERIES_METADATA_SYNC:
         config = json.loads(job.config)
+        source_label = "Metadata synchronization"
+        title = job.display_name.partition(": ")[2] or job.display_name
         detail_url = f"/series/{int(config['series_id'])}"
         message = config["status_message"]
+        details["resume_at"] = config.get("resume_at")
+        if provider := config.get("wait_provider"):
+            label = "Comic Vine API" if provider == "ComicVine API" else provider
+            message = f"Waiting for {label}" if label != "Provider" else "Waiting for provider"
         phase = config["phase"]
         unit = "issues"
         if job.warning_count and state is OperationProgressState.COMPLETED:
@@ -107,9 +116,9 @@ def build_utility_operation_update(
         revision=None,
         state=state,
         phase=phase,
-        title=job.display_name,
+        title=title,
         message=message,
-        source_label="Utilities",
+        source_label=source_label,
         detail_url=detail_url,
         visibility=visibility,
         tone=tone,
@@ -122,6 +131,7 @@ def build_utility_operation_update(
         ),
         item=_current_item(current_item),
         detail_snapshot={
+            **details,
             "job_type": str(job.job_type),
             "failed_items": job.failed_items or 0,
             "skipped_items": job.skipped_items or 0,

@@ -16,6 +16,7 @@ from sqlalchemy import Select, false, func, or_, select, update
 
 from pullbox.config import get_settings
 from pullbox.core.exceptions import NotFoundError
+from pullbox.core.metadata_identity import MetadataSource
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.core.metadata_proxy import locg_enabled
 from pullbox.models import Issue, Series
@@ -25,6 +26,7 @@ from pullbox.providers.metadata.locg import CatalogPendingError, LocgPausedError
 from pullbox.schemas.metadata_snapshot import MetadataValues  # noqa: TC001 - runtime Pydantic model
 from pullbox.schemas.series_metadata_links import LookupFailure, SeriesSyncStatus
 from pullbox.services import gcd_variants, series_lookup
+from pullbox.services.import_metadata_progress import refresh_existing_catalog_activity
 from pullbox.services.locg_budget import DetailTiming
 from pullbox.services.locg_catalog_refresh import PendingMatch  # noqa: TC001 - Pydantic checkpoint
 from pullbox.services.metadata_issue_refresh import (
@@ -67,6 +69,8 @@ class _Work(BaseModel):
     created: datetime
     parents: dict[str, str]
     linked: bool
+    # Keep the full identity guard even when the operator only added one provider.
+    scope: tuple[str, ...] | None = None
     started: bool = False
     revision: int = 0
     variants_checked: bool = False
@@ -75,10 +79,14 @@ class _Work(BaseModel):
     last: int = 0
     waits: int = 0
     due: datetime | None = None
+    wait_provider: str | None = None
     waiting_for_locg: bool = False
     targets: list[series_lookup.LookupTarget] = Field(default_factory=list)
     pending: list[series_lookup.LookupTarget] = Field(default_factory=list)
     locg_reviews: list[PendingMatch] = Field(default_factory=list)
+
+    def includes(self, namespace: str) -> bool:
+        return namespace in self.parents and (self.scope is None or namespace in self.scope)
 
     def deadline(self, reader: LocgDiscovery | None) -> datetime | None:
         return None if self.waiting_for_locg and reader is None else self.due
@@ -135,7 +143,15 @@ def _save(row: Entry, work: _Work) -> None:
 async def _checkpoint(db: AsyncSession, row: Entry, work: _Work) -> None:
     _save(row, work)
     db.add(row)
-    await project_sync(db, int(row.cache_key), work.progress, work.owner, started=work.started)
+    await project_sync(
+        db,
+        int(row.cache_key),
+        work.progress,
+        work.owner,
+        started=work.started,
+        resume_at=work.due,
+        wait_provider=work.wait_provider,
+    )
 
 
 async def guard_issue_unlink(
@@ -187,7 +203,7 @@ async def guard_issue_unlink(
         row.payload = work.model_dump(mode="json", exclude_none=True)
 
 
-async def _parents(db: AsyncSession, sid: int) -> dict[str, str]:
+async def verified_parents(db: AsyncSession, sid: int) -> dict[str, str]:
     from pullbox.services.locg_editions import linked_edition
 
     parents = {
@@ -218,8 +234,15 @@ async def _bounds(db: AsyncSession, sid: int, work: _Work) -> None:
 
 
 async def enqueue(
-    db: AsyncSession, sid: int, username: str, *, linked: bool, before: RefreshEntityState | None
-) -> None:
+    db: AsyncSession,
+    sid: int,
+    username: str,
+    *,
+    linked: bool,
+    before: RefreshEntityState | None,
+    include_catalog: bool = False,
+    prior_parents: dict[str, str] | None = None,
+) -> SeriesSyncStatus:
     """Save the follow-up in the link/refresh transaction; never contact a provider here."""
     await db.flush()
     created = await db.scalar(select(Series.created_at).where(Series.id == sid).with_for_update())
@@ -232,16 +255,26 @@ async def enqueue(
         prior = _Work.model_validate(row.payload)
         if prior.progress.phase not in _END and prior.created == created:
             raise SyncBusyError("Metadata synchronization is already running for this series.")
+    parents = await verified_parents(db, sid)
+    scope = None
+    if prior_parents is not None:
+        scope = tuple(sorted(k for k, v in parents.items() if prior_parents.get(k) != v))
+        if not scope:
+            raise SyncBusyError("No new provider link to synchronize. Reload this series.")
     work = _Work(
-        progress=SeriesSyncStatus(run_id=uuid4().hex, phase="catalog" if linked else "issues"),
+        progress=SeriesSyncStatus(
+            run_id=uuid4().hex, phase="catalog" if linked or include_catalog else "issues"
+        ),
         created=created,
-        parents=await _parents(db, sid),
+        parents=parents,
+        scope=scope,
         owner=username,
         linked=linked,
         previous=before.values if before else None,
     )
     await _bounds(db, sid, work)
     await _checkpoint(db, row, work)
+    return work.progress
 
 
 async def status(
@@ -259,7 +292,7 @@ async def status(
         state.phase == "issues"
         and not state.paused
         and queue is not None
-        and queue.spacing(state.run_id)
+        and queue.spacing_until(state.run_id) is not None
     ):
         # Short in-flight waits are not durable pauses. Don't write to the
         # checkpoint here: a concurrent change would discard the worker's result.
@@ -279,7 +312,7 @@ async def _previous_run(db: AsyncSession, sid: int, row: Entry, work: _Work) -> 
         or not state.review
         or "locg" not in work.parents
         or not locg_enabled()
-        or work.parents != await _parents(db, sid)
+        or work.parents != await verified_parents(db, sid)
     ):
         return
     work.targets = await series_lookup.legacy_targets(
@@ -318,7 +351,7 @@ async def control(
         if (
             work.progress.phase != "finished"
             or not work.targets
-            or work.parents != await _parents(db, sid)
+            or work.parents != await verified_parents(db, sid)
         ):
             raise ValueError("No failed lookups to retry for these links. Reload this series.")
         work.pending, work.targets = work.targets, []
@@ -330,6 +363,10 @@ async def control(
         work.progress.total = len(work.pending)
         work.progress.files_queued = False
         work.progress.covers_queued = 0
+        work.progress.catalog_updated = False
+        work.progress.locg_linked_count = 0
+        work.progress.sidecar_outcome = None
+        work.progress.sidecar_counts = None
         work.waits = 0
         work.due = None
         logger.info(
@@ -394,9 +431,9 @@ class SeriesSyncQueue:
         self.task: asyncio.Task[None] | None = None
         self._lookups: dict[str, DetailTiming] = {}
 
-    def spacing(self, run_id: str) -> bool:
+    def spacing_until(self, run_id: str) -> datetime | None:
         timing = self._lookups.get(run_id)
-        return timing is not None and timing.spacing
+        return timing.spacing_until if timing else None
 
     @property
     def _reader(self) -> LocgDiscovery | None:
@@ -468,15 +505,16 @@ class SeriesSyncQueue:
                 work.waits = 0
             work.waiting_for_locg = False
             work.due = None
+            work.wait_provider = None
             progress = work.progress
             progress.wait_reason = None
             phase = progress.phase
             try:
                 if work.created != await db.scalar(
                     select(Series.created_at).where(Series.id == sid)
-                ) or work.parents != await _parents(db, sid):
+                ) or work.parents != await verified_parents(db, sid):
                     raise ValueError("Series changed")
-                if "locg" in work.parents and self._reader is None:
+                if work.includes("locg") and self._reader is None:
                     work.notice(
                         "LOCG is disabled. Its lookups were skipped. Saved links are unchanged."
                     )
@@ -486,7 +524,7 @@ class SeriesSyncQueue:
                     await self._issue(db, sid, work)
                 elif phase == "files":
                     if (
-                        "gcd" in work.parents
+                        work.includes("gcd")
                         and not work.variants_checked
                         and not progress.retrying
                         and get_settings().metadata_gcd_api_v2_enabled
@@ -520,6 +558,9 @@ class SeriesSyncQueue:
                     )
                 else:
                     work.waiting_for_locg = isinstance(wait, LocgPausedError)
+                    work.wait_provider = (
+                        wait.provider if isinstance(wait, ProviderWaitError) else "LOCG"
+                    )
                     work.due = datetime.now(UTC) + timedelta(seconds=max(1, wait.seconds))
             except Exception as exc:
                 await db.rollback()
@@ -543,14 +584,30 @@ class SeriesSyncQueue:
                 return
             await _checkpoint(db, row, work)
             await db.commit()
-        if phase == "catalog" and progress.phase == "issues" and work.previous:
+        if phase == "catalog" and progress.phase == "issues":
             async with self.factory() as db:
-                await sync_refreshed_series_sidecars(db, sid, previous_values=work.previous)
+                await refresh_existing_catalog_activity(db, sid)
+                if work.previous:
+                    result = await sync_refreshed_series_sidecars(
+                        db, sid, previous_values=work.previous
+                    )
+                    if result:
+                        row = await _row(db, sid, lock=True)
+                        if row:
+                            current = _Work.model_validate(row.payload)
+                            if (
+                                current.progress.run_id == progress.run_id
+                                and current.progress.phase not in _END
+                            ):
+                                current.progress.sidecar_outcome = result.outcome
+                                current.progress.sidecar_counts = result.counts
+                                await _checkpoint(db, row, current)
+                                await db.commit()
         if progress.files_queued:
             await self.manager.dispatch_next()
 
     async def _catalog(self, db: AsyncSession, sid: int, work: _Work) -> None:
-        if self._reader is None and work.parents.keys() == {"locg"}:
+        if self._reader is None and set(work.scope or work.parents) == {"locg"}:
             work.progress.phase = "issues"
             return
         try:
@@ -559,12 +616,17 @@ class SeriesSyncQueue:
                 sid,
                 link_metron_ids=True,
                 defer_unverified=True,
-                locg=self._reader,
-                cache_first=True,
+                locg=self._reader if work.includes("locg") else None,
+                cache_first=work.linked,
+                only_providers=frozenset(work.scope) if work.scope is not None else None,
                 stepwise=True,
             )
         except CatalogPendingError as pending:
             work.waiting_for_locg = True
+            checked = pending.progress["checked"]
+            total = pending.progress["total"]
+            count = f"{checked} of {total}" if total else str(checked)
+            work.progress.wait_reason = f"LOCG: {count} catalog entries checked, including variants"
             work.due = datetime.now(UTC) + timedelta(
                 seconds=int(str(pending.progress["wait_seconds"]))
             )
@@ -573,12 +635,17 @@ class SeriesSyncQueue:
             await db.rollback()
             if exc.retry_after_seconds:
                 raise ProviderWaitError(exc.retry_after_seconds) from exc
-            work.notice(str(exc))
+            work.notice(" ".join((str(exc), *exc.notices)))
+            if not work.linked:
+                work.progress.phase = "failed"
+                return
         else:
             for message in result.notices:
                 work.notice(message)
             work.locg_reviews = list(result.locg_reviews)
-            work.parents = await _parents(db, sid)
+            work.progress.catalog_updated = True
+            work.progress.locg_linked_count = result.locg_linked_count
+            work.parents = await verified_parents(db, sid)
         await _bounds(db, sid, work)
         work.progress.phase = "issues"
 
@@ -600,6 +667,12 @@ class SeriesSyncQueue:
             assert item is not None
             iid, number = item.id, str(item.issue_number_text)
         verified = await series_lookup.links(db, iid, work.parents)
+        only_sources = frozenset(target.sources) if target else None
+        if work.scope is not None and not target:
+            verified = {ns: key for ns, key in verified.items() if work.includes(ns)}
+            only_sources = frozenset(
+                source.value for source in MetadataSource if source.identity_namespace in verified
+            ) | ({"locg"} if "locg" in verified else set())
         log = logger.bind(
             series_id=sid, issue_id=iid, run_id=progress.run_id, retry=progress.retrying
         )
@@ -619,6 +692,16 @@ class SeriesSyncQueue:
             review(
                 "changed_link", "The issue or its provider link changed. Review the current links."
             )
+        elif not verified and work.scope == ("locg",):
+            problems.append(
+                LookupFailure(
+                    issue_id=iid,
+                    number=number,
+                    provider="LOCG",
+                    code="no_link",
+                    message="No verified LOCG match. Use Link provider on the issue.",
+                )
+            )
         elif not verified:
             review("no_link", "No verified issue link. Use Link provider on the issue.")
         elif target and "locg" in target.sources and self._reader is None:
@@ -633,10 +716,11 @@ class SeriesSyncQueue:
                         db,
                         iid,
                         gcd_api_enabled=get_settings().metadata_gcd_api_v2_enabled,
-                        locg=self._reader,
+                        locg=self._reader if work.includes("locg") else None,
                         cache_first=work.linked or bool(target),
                         series_sync=True,
-                        only_sources=frozenset(target.sources) if target else None,
+                        only_sources=only_sources,
+                        scoped_link=work.scope is not None and not target,
                         locg_timing=timing,
                     )
                 if result.notices:

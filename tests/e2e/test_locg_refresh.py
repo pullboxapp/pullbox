@@ -1,6 +1,6 @@
 """Both interactive refresh actions work for a verified LOCG-only series."""
 
-from datetime import date
+from datetime import date, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
@@ -18,8 +18,42 @@ from pullbox.providers.metadata.locg import (
     SeriesHit,
     SeriesPage,
 )
+from pullbox.services import series_provider_sync as sync
+from tests.e2e.conftest import _running_live_server
 
 pytestmark = pytest.mark.e2e
+
+
+@pytest.fixture(scope="module")
+def live_server(browser_name):
+    # Each browser confirms the same provider IDs in its own disposable library.
+    with _running_live_server() as url:
+        yield url
+
+
+def catalog_worker(monkeypatch, server, discovery):
+    """Drive the real worker's cooldown clock alongside the fake browser clock."""
+    queues = []
+
+    def reader(queue):
+        if not queues:
+            queues.append(queue)
+        return discovery
+
+    class Clock(datetime):
+        elapsed = timedelta()
+
+        @classmethod
+        def now(cls, tz=None):
+            return super().now(tz) + cls.elapsed
+
+    def advance():
+        Clock.elapsed += timedelta(seconds=31)
+        server.loop.call_soon_threadsafe(queues[0].changed.set)
+
+    monkeypatch.setattr(sync.SeriesSyncQueue, "_reader", property(reader))
+    monkeypatch.setattr(sync, "datetime", Clock)
+    return advance
 
 
 def test_locg_refresh_buttons(authed_page, seeded_server, monkeypatch):
@@ -81,24 +115,26 @@ def test_locg_refresh_buttons(authed_page, seeded_server, monkeypatch):
     reader.issue_details.return_value = IssueDetails(description="Selected issue summary")
     discovery = LocgDiscovery(reader)
     monkeypatch.setattr(locg_links, "get_discovery", lambda request: discovery)
+    advance = catalog_worker(monkeypatch, seeded_server, discovery)
     page = authed_page
-    page.clock.install()
     errors = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     page.goto(f"{seeded_server}/series/{sid}")
     page.get_by_test_id("series-action-refresh").click()
     card = page.get_by_test_id("series-metadata-links")
     expect(card).to_contain_text("1 of 4 catalog entries")
-    page.clock.fast_forward(31_000)
-    expect(card).to_contain_text("2 of 4 catalog entries")
+    advance()
+    expect(card).to_contain_text("2 of 4 catalog entries", timeout=15000)
     reader.series.assert_not_awaited()
-    card.get_by_role("button", name="Pause catalog").click()
-    page.clock.fast_forward(31_000)
+    reader.issue_details.assert_not_awaited()
+    card.get_by_role("button", name="Pause sync").click()
+    expect(card.get_by_role("button", name="Resume sync")).to_be_visible()
+    advance()
     assert reader.catalog.await_count == 2
-    with page.expect_response(f"**/series/{sid}/refresh") as refreshed:
-        card.get_by_role("button", name="Resume catalog").click()
+    with page.expect_response(f"**/series/{sid}/metadata-sync") as refreshed:
+        card.get_by_role("button", name="Resume sync").click()
     assert refreshed.value.ok, refreshed.value.text()
-    expect(page.get_by_text("Test Press", exact=True).first).to_be_visible()
+    expect(page.get_by_text("Test Press", exact=True).first).to_be_visible(timeout=15000)
     expect(card).to_contain_text("LOCG linked 1 existing issue.")
     expect(card.get_by_text("Series partially refreshed.")).not_to_be_visible()
 
@@ -107,7 +143,8 @@ def test_locg_refresh_buttons(authed_page, seeded_server, monkeypatch):
             return (await db.get(Series, sid)).issue_count
 
     assert seeded_server.run_on_server(saved_count()) == 3
-    reader.issue_details.assert_not_awaited()
+    assert [c.args[1].id for c in reader.issue_details.await_args_list] == [51, 52, 54]
+    reader.issue_details.reset_mock()
     page.goto(f"{seeded_server}/issues/{iid}")
     card = page.get_by_test_id("issue-metadata-links")
     with page.expect_response("**/refresh-metadata") as refreshed:

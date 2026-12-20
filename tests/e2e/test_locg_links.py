@@ -11,6 +11,7 @@ from playwright.sync_api import expect
 from pullbox.api.v1 import locg_links
 from pullbox.providers.metadata.locg import (
     CatalogPage,
+    IssueDetails,
     LocgDiscovery,
     Publication,
     PublicationPage,
@@ -18,6 +19,8 @@ from pullbox.providers.metadata.locg import (
     SeriesPage,
 )
 from tests.e2e.pages.provider_link import click_with_spinner
+from tests.e2e.test_locg_refresh import catalog_worker
+from tests.e2e.test_locg_refresh import live_server as live_server
 
 pytestmark = pytest.mark.e2e
 
@@ -324,7 +327,7 @@ def test_link_series_locg_pages_and_saved_release(authed_page, seeded_server, mo
     reader.catalog.assert_not_awaited()
 
 
-def test_series_link_reports_matches_and_opens_unlinked_issue_without_details(
+def test_series_link_reports_matches_and_only_refreshes_the_linked_issue(
     authed_page, seeded_server, monkeypatch
 ):
     from sqlalchemy import update
@@ -343,6 +346,7 @@ def test_series_link_reports_matches_and_opens_unlinked_issue_without_details(
 
     seeded_server.run_on_server(date_first_issue())
     reader = AsyncMock()
+    reader.issue_details.return_value = IssueDetails(description="Issue one")
     parent = SeriesHit(id=43, title="Batman Beyond", year=2015, issue_count=2)
     reader.series.return_value = reader.standard_series.return_value = SeriesPage(
         items=(parent,), total=1
@@ -370,6 +374,7 @@ def test_series_link_reports_matches_and_opens_unlinked_issue_without_details(
         ),
     ]
     discovery = LocgDiscovery(reader)
+    advance = catalog_worker(monkeypatch, seeded_server, discovery)
     monkeypatch.setattr(locg_links, "get_discovery", lambda request: discovery)
     monkeypatch.setattr(series_routes, "locg_reader", lambda request, source: discovery)
     page = authed_page
@@ -388,12 +393,15 @@ def test_series_link_reports_matches_and_opens_unlinked_issue_without_details(
     reader.catalog.assert_not_awaited()
     dialog.get_by_role("button", name="Link this series").click()
     expect(card).to_contain_text("1 of 2 catalog entries")
-    card.get_by_role("button", name="Pause catalog").click()
+    card.get_by_role("button", name="Pause sync").click()
+    expect(card.get_by_role("button", name="Resume sync")).to_be_visible()
     page.reload()
-    expect(card).to_contain_text("Catalog paused")
+    expect(card).to_contain_text("Synchronization paused")
     reader.catalog.assert_awaited_once_with(43, 0)
-    card.get_by_role("button", name="Resume catalog").click()
-    expect(card).to_contain_text("Linked 1 existing issue.")
+    reader.issue_details.assert_not_awaited()
+    advance()
+    card.get_by_role("button", name="Resume sync").click()
+    expect(card).to_contain_text("LOCG linked 1 existing issue.", timeout=15000)
     card.get_by_role("button", name="Review unlinked issues (2)").click()
     expect(card.get_by_role("link", name="Issue #1", exact=True)).to_have_count(0)
     card.get_by_role("link", name="Issue #2", exact=True).click()
@@ -401,12 +409,12 @@ def test_series_link_reports_matches_and_opens_unlinked_issue_without_details(
     expect(picker).to_be_visible()
     expect(picker.locator("#issue-link-source-trigger")).to_contain_text("LOCG")
     assert [c.args for c in reader.catalog.await_args_list] == [(43, 0), (43, 1)]
-    reader.issue_details.assert_not_awaited()
+    reader.issue_details.assert_awaited_once()
+    assert reader.issue_details.await_args.args[1].id == 71
     assert not errors
 
 
 def test_link_locg_series_then_issue(authed_page, seeded_server, monkeypatch):
-    from pullbox.providers.metadata.locg import IssueDetails
     from pullbox.ui import series_routes
 
     reader = AsyncMock()
@@ -446,6 +454,7 @@ def test_link_locg_series_then_issue(authed_page, seeded_server, monkeypatch):
         ),
     ]
     discovery = LocgDiscovery(reader)
+    catalog_worker(monkeypatch, seeded_server, discovery)
     monkeypatch.setattr(locg_links, "get_discovery", lambda request: discovery)
     monkeypatch.setattr(series_routes, "locg_reader", lambda request, source: discovery)
     page = authed_page
@@ -499,7 +508,10 @@ def test_link_locg_series_then_issue(authed_page, seeded_server, monkeypatch):
         expect(dialog).not_to_be_visible()
         expect(card).to_contain_text("LOCG " + kind + " linked")
         if kind == "series":
+            expect(card).to_contain_text("1 of 3 catalog entries")
             reader.catalog.assert_awaited_once_with(42, 0)
+            card.get_by_role("button", name="Cancel sync").click()
+            expect(card.get_by_role("button", name="Cancel sync")).to_be_hidden()
         page.reload()
         expect(card).to_contain_text("LOCG " + external_id)
         if kind == "series":

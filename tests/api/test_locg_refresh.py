@@ -704,6 +704,34 @@ async def mixed(book, authenticated_client, sec_db):
     return book
 
 
+async def test_restored_locg_link_does_not_call_existing_metron_or_report_its_outage(
+    mixed, sec_db, sec_app, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from pullbox.schemas.metadata_sources import MetadataFetch, SourceStatus
+    from pullbox.services import series_provider_sync as sync
+    from pullbox.services.metadata_discovery import MetadataSourceRegistry
+
+    reader, sid, _ = mixed
+    offline = AsyncMock(return_value=MetadataFetch(status=SourceStatus.TIMEOUT))
+    for name in ("series", "issues", "issue"):
+        monkeypatch.setattr(MetadataSourceRegistry, name, offline)
+    async with sec_db.begin() as db:
+        await sync.enqueue(db, sid, "test", linked=True, before=None)
+        entry = await sync._row(db, sid)
+        entry.payload = {**entry.payload, "scope": ["locg"]}
+    queue = sync.SeriesSyncQueue(sec_db, AsyncMock(), AsyncMock(), sec_app.state.locg_discovery)
+    await queue.step(sid)
+    await queue.step(sid)
+    offline.assert_not_awaited()
+    reader.catalog.assert_awaited_once()
+    reader.issue_details.assert_awaited_once()
+    async with sec_db() as db:
+        progress = await sync.status(db, sid)
+        assert progress.phase == "files" and not progress.failures and not progress.notices
+
+
 async def set_locg_priority(client, *, prefer_core=True):
     sources = (await client.get("/api/v1/metadata/sources")).json()
     others = [item["source"] for item in sources]
@@ -1015,6 +1043,36 @@ async def test_disabled_locg_does_not_block_queued_metron_updates(
     assert not reader.mock_calls
 
 
+async def test_background_refresh_commits_before_provider_io_and_rejects_duplicate(
+    book, authenticated_client, sec_app, sec_db, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from pullbox.services import series_provider_sync as sync
+    from pullbox.utilities.models import JobState, UtilityJob
+
+    reader, sid, _ = book
+    queue = sync.SeriesSyncQueue(sec_db, AsyncMock(), AsyncMock(), sec_app.state.locg_discovery)
+    monkeypatch.setattr(sec_app.state, "series_sync", queue, raising=False)
+    client = authenticated_client
+    url = f"/api/v1/series/{sid}/refresh"
+    headers = {**csrf(client), "X-Pullbox-Series-Sync": "background"}
+    reader.reset_mock()
+    response = await client.post(url, headers=headers)
+    assert response.status_code == 202, response.text
+    assert response.headers["X-Pullbox-Series-Sync"] == "queued"
+    run = response.json()
+    assert run["phase"] == "catalog"
+    async with sec_db() as db:
+        assert (await db.get(UtilityJob, run["run_id"])).state == JobState.QUEUED
+    assert (await client.post(url, headers=headers)).status_code == 409
+    assert not reader.mock_calls
+    await queue.step(sid)
+    reader.catalog.assert_awaited_once()
+    async with sec_db() as db:
+        assert (await sync.status(db, sid)).phase == "issues"
+
+
 async def test_interactive_series_refresh_captures_verified_relationships_and_queues_covers(
     book, authenticated_client, sec_app, sec_db, monkeypatch
 ):
@@ -1142,7 +1200,11 @@ async def test_series_sync_queue_and_activity_control_the_same_checkpoint(
         items = (await client.get("/api/v1/activity")).json()["operations"]
         return next(item for item in items if item["operation_key"] == job_id)
 
-    assert (await activity())["detail_url"] == f"/series/{sid}"
+    initial = await activity()
+    assert initial["detail_url"] == f"/series/{sid}"
+    assert initial["source_label"] == "Metadata synchronization"
+    assert initial["title"] == "Absolute Batman"
+    assert initial["detail_snapshot"]["resume_at"] is None
     async with sec_db.begin() as db:
         assert await load_next_dispatch_candidate(db) is None
         await manager.recover_interrupted_jobs(db)
@@ -1165,6 +1227,45 @@ async def test_series_sync_queue_and_activity_control_the_same_checkpoint(
         assert (await db.get(UtilityJob, job_id)).state == "CANCELLED"
     assert (await client.post(endpoint + "/cancel", headers=csrf(client))).is_error
     assert (await client.get(url)).json()["phase"] == "issues"
+
+
+async def test_activity_shows_the_provider_checkpoint_not_a_manual_resume_time(
+    book, sec_db, sec_app, authenticated_client, monkeypatch
+):
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import AsyncMock
+
+    from pullbox.services import series_provider_sync as sync
+    from pullbox.utilities.job_queue import JobQueueManager
+
+    _, sid, _ = book
+    queue = sync.SeriesSyncQueue(
+        sec_db, JobQueueManager(sec_db), AsyncMock(), sec_app.state.locg_discovery
+    )
+    monkeypatch.setattr(sec_app.state, "series_sync", queue, raising=False)
+    client = authenticated_client
+    async with sec_db.begin() as db:
+        run = await sync.enqueue(db, sid, "local", linked=False, before=None)
+
+    async def activity():
+        items = (await client.get("/api/v1/activity")).json()["operations"]
+        return next(item for item in items if item["operation_key"] == run.run_id)
+
+    monkeypatch.setattr(
+        queue, "_issue", AsyncMock(side_effect=sync.ProviderWaitError(600, "ComicVine API"))
+    )
+    before = datetime.now(UTC)
+    await queue.step(sid)
+    wait = await activity()
+    assert wait["state"] == "running"
+    assert wait["message"] == "Waiting for Comic Vine API"
+    resume = wait["detail_snapshot"]["resume_at"]
+    assert before <= datetime.fromisoformat(resume) - timedelta(seconds=600) <= datetime.now(UTC)
+    endpoint = "/api/v1/utilities/jobs/" + run.run_id
+    for action in ("pause", "resume", "cancel"):
+        assert (await client.post(endpoint + "/" + action, headers=csrf(client))).is_success
+        current = await activity()
+        assert current["detail_snapshot"]["resume_at"] == (resume if action == "resume" else None)
 
 
 async def test_series_sync_retry_only_failed_details(
@@ -1255,9 +1356,16 @@ async def test_series_sync_rate_spacing_is_not_request_time(
             await asyncio.sleep(0.01)
         assert state["waiting"] and "spacing" in state["wait_reason"]
         assert not state["failures"]
+        items = (await authenticated_client.get("/api/v1/activity")).json()["operations"]
+        item = next(op for op in items if op["operation_key"] == state["run_id"])
+        assert item["message"] == "Waiting for LOCG request spacing"
+        assert item["detail_snapshot"]["resume_at"]
     finally:
         progress = await task
     assert not progress.waiting and progress.wait_reason is None
+    items = (await authenticated_client.get("/api/v1/activity")).json()["operations"]
+    completed = next(op for op in items if op["operation_key"] == progress.run_id)
+    assert not completed["detail_snapshot"]["resume_at"]
     if timeout:
         assert progress.can_retry and progress.failures[0].code == "timeout"
     else:

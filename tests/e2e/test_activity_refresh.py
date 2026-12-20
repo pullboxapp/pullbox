@@ -193,6 +193,55 @@ def test_activity_accessible_name_includes_visible_count(activity_page):
     expect(button).to_have_accessible_name("Background activity: 2 background operations active")
 
 
+def test_metadata_wait_uses_configured_clock_and_rejects_duplicate_controls(
+    activity_page, tmp_path
+):
+    page = activity_page
+    due = page.evaluate("""() => {
+        const now = new Date();
+        // Select a display zone where a one-minute wait won't cross midnight.
+        const timezone = now.getUTCHours() === 23 ? "Asia/Tokyo" : "UTC";
+        Object.assign(window._pb.config, {timezone, timeFormat: "24h", showSeconds: true, showTimezone: false});
+        return new Date(Date.now() + 60000).toISOString();
+    }""")
+    data = payload()
+    run_id = "a" * 32
+    data["operations"][0].update(
+        operation_type="utility",
+        operation_key=run_id,
+        title="Hellblazer (1988)",
+        source_label="Metadata synchronization",
+        detail_url="/series/1",
+        message="Waiting for Comic Vine API",
+        detail_snapshot={"job_type": "series_metadata_sync", "resume_at": due},
+        overall={"current": 238, "total": 300, "percent": 79.33, "unit": "issues"},
+    )
+    resolve(page, 0, data)
+    page.get_by_test_id("header-activity").locator(":scope > button").click()
+    resolve(page, 1, data)
+    page.clock.run_for(200)
+    entry = page.get_by_test_id("header-activity-operation")
+    expected = page.evaluate("due => window._pb.formatTime(due)", due)
+    expect(entry).to_contain_text(f"Waiting for Comic Vine API · Resumes at {expected}")
+    expect(entry).to_contain_text("238 of 300 issues checked")
+    entry.screenshot(path=tmp_path / "sync-activity.png")
+    pending = []
+    page.route(f"**/api/v1/utilities/jobs/{run_id}/pause", lambda route: pending.append(route))
+    pause = entry.get_by_role("button", name="Pause", exact=True)
+    with page.expect_request(f"**/api/v1/utilities/jobs/{run_id}/pause"):
+        pause.click()
+    expect(pause).to_be_disabled()
+    expect(entry.get_by_role("button", name="Cancel", exact=True)).to_be_disabled()
+    pending[0].fulfill(status=409, json={})
+    expect(
+        page.get_by_text("Could not pause metadata synchronization.", exact=False)
+    ).to_be_visible()
+    page.wait_for_function("activityRequests.length === 3")
+    resolve(page, 2, payload(state="completed", count=0))
+    expect(entry.get_by_role("button", name="Pause", exact=True)).to_have_count(0)
+    expect(entry).not_to_contain_text("Resumes at")
+
+
 def test_shrinking_page_clamps_without_blank_flash_or_losing_focus(activity_page):
     page = activity_page
     resolve(page, 0, payload(count=21, ids=list(range(1, 21))))

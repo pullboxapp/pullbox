@@ -105,18 +105,36 @@ function seriesMetadataLinks(seriesId) {
           action ? {action, run_id: this.seriesRun.run_id} : undefined);
         if (this.disposed || read !== this.syncRead) return;
         const active = this.syncActive() && this.seriesRun.run_id === state?.run_id;
+        const updated = state?.catalog_updated && (!active || !this.seriesRun.catalog_updated);
         // A refresh can finish during the redirect. Consume its one-visit marker once.
         const fresh = this.refreshSyncQueued;
         if (fresh) this.refreshSyncQueued = false;
         this.seriesRun = state;
         this.syncUnavailable = false;
+        if (updated && (active || fresh)) {
+          window.dispatchEvent(new CustomEvent("series-catalog-complete", {detail: seriesId}));
+        }
+        if (state?.sidecar_outcome && (active || fresh)) {
+          this.sidecarOutcome = state.sidecar_outcome;
+          this.sidecarCounts = this.parseSidecarCounts(JSON.stringify(state.sidecar_counts));
+        }
         if (!document.hidden && this.syncActive() && !state.paused) {
           this.syncTimer = setTimeout(() => this.readSync(), state.waiting ? 10000 : 3000);
         } else if (state && !this.syncActive() && !this.syncNeedsAttention() && (active || action || fresh)) {
           this.feedback.show(this.syncLabel());
         }
-        if (active && state?.phase === "finished") {
+        if ((active || fresh) && state?.phase === "finished") {
+          if (state.locg_linked_count) {
+            const count = state.locg_linked_count;
+            this.refreshFeedback.show("LOCG linked " + count + (count === 1 ? " existing issue." : " existing issues."));
+          }
+          this.locgReview = (state.failures || [])
+            .filter(item => item.provider === "LOCG" && item.code === "no_link")
+            .map(item => ({ id: item.issue_id, number: item.number }));
+          this.locgReviewOpen = false;
+          this.locgReviewStart = 0;
           window.dispatchEvent(new CustomEvent("series-link-enriched", {detail: seriesId}));
+          if (!state.retrying) void this.load();
         }
       } catch {
         if (!this.disposed && read === this.syncRead) this.syncUnavailable = true;
@@ -173,8 +191,15 @@ function seriesMetadataLinks(seriesId) {
     startSeriesRefresh(previous = null) {
       this.feedback.clear();
       this.linkWarning = "";
-      this.refreshMetadata((page, failed, message) => {
+      this.refreshMetadata((page, failed, message, queued) => {
         if (this.disposed) return;
+        if (queued) {
+          this.saveCatalogStep(null);
+          this.seriesRun = queued;
+          this.locgReview = [];
+          void this.readSync();
+          return;
+        }
         if (page) void this.nextCatalogStep(page, false);
         else if (failed && previous) void this.nextCatalogStep(previous, false, true);
         else this.saveCatalogStep(null);
@@ -502,6 +527,8 @@ function metadataEntityLinks(kind, localId) {
         method: "POST", headers: {
           "Content-Type": "application/json", "X-CSRF-Token": readCsrfTokenFromBody(),
           ...(url.includes("/locg/") ? { "X-Pullbox-Catalog-Steps": "1" } : {}),
+          ...(!issueMode && this.readSync && url.endsWith("/confirm")
+            ? { "X-Pullbox-Series-Sync": "background" } : {}),
         },
         body: JSON.stringify(body),
       });
@@ -790,7 +817,7 @@ function metadataEntityLinks(kind, localId) {
     },
     showLinkOutcome(result) {
       const needsAttention = result.fill_skipped || result.issue_links?.unavailable ||
-        result.issue_links?.unmatched || (!issueMode && !result.issue_links && !result.edition && !result.catalog_progress);
+        result.issue_links?.unmatched || (!issueMode && !result.sync_queued && !result.issue_links && !result.edition && !result.catalog_progress);
       const text = this.linkOutcome(result);
       this.linkWarning = needsAttention ? text : "";
       this.feedback.show(needsAttention ? "" : text);
@@ -799,6 +826,7 @@ function metadataEntityLinks(kind, localId) {
       const locg = result.source === "locg";
       if (locg && issueMode) return "LOCG issue linked. No metadata or files changed.";
       if (locg && result.edition) return "LOCG edition linked to this book and its only issue.";
+      if (result.sync_queued) return (locg ? "LOCG series" : "Provider") + " linked. Checking existing issues.";
       if (result.catalog_progress) return "LOCG series linked. Checking existing issues.";
       const message = [locg ? "LOCG series linked." : "Provider linked."];
       const issues = result.issue_links;
@@ -848,6 +876,12 @@ function metadataEntityLinks(kind, localId) {
         });
         if (this.disposed) return;
         if (this.afterLinked) { await this.afterLinked(); return; }
+        if (result.sync_queued) {
+          this.refreshSyncQueued = true;
+          this.refreshSourceNotices = [];
+          this.sidecarOutcome = "";
+          this.sidecarCounts = null;
+        }
         await this.load();
         this.candidate = null;
         this.setMatches([]);

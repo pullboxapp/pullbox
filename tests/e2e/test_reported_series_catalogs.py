@@ -11,6 +11,7 @@ from playwright.sync_api import expect
 from pullbox.core.encryption import encrypt_secret
 from pullbox.providers.metadata import sources
 from pullbox.providers.metadata.comicvine import ComicVineProvider
+from tests.e2e.pages.series_detail import background_refresh
 from tests.e2e.test_metron_settings import TOKEN, save_metron
 from tests.e2e.whats_new_upgrade import legacy_snapshot
 from tests.e2e.whats_new_upgrade import seeded_server as seeded_server
@@ -162,9 +163,16 @@ def test_verified_link_extends_five_to_seven_without_replacing_owned_issue(
             "SELECT 37,id,0,1 FROM users WHERE username='admin'"
         )
 
+    calls = []
+
     async def comicvine(self, endpoint, params=None):
+        calls.append(endpoint)
         if endpoint == "/volume/4050-2727/":
             return {"results": series_payload(id=2727, name=title, count_of_issues=5)}
+        if endpoint.startswith("/issue/4000-"):
+            key = int(endpoint.rstrip("/").split("-")[-1])
+            assert 101 <= key <= 105
+            return {"results": issue_payload(key, volume={"id": 2727}, issue_number=str(key - 100))}
         assert endpoint == "/issues/" and params["filter"] == "volume:2727"
         return {
             "number_of_total_results": 5,
@@ -189,14 +197,18 @@ def test_verified_link_extends_five_to_seven_without_replacing_owned_issue(
     dialog.get_by_role("button", name=f"Review {title}").click()
     dialog.get_by_role("button", name="Link this series").click()
     expect(card).to_contain_text("Metron 8")
-    expect(card.get_by_role("status")).to_contain_text("Refresh metadata")
-    assert _rows(db_path, saved) == first_five
+    expect(card.get_by_test_id("series-sync-status")).to_have_attribute(
+        "data-phase", "finished", timeout=30000
+    )
+    assert not calls
+    linked = _rows(db_path, saved)
+    assert len(linked) == 7 and linked[:5] == first_five
 
     previous = None
     for _ in range(2):
-        with page.expect_response("**/series/27/refresh") as refreshed:
-            page.get_by_test_id("series-action-refresh").click()
-        assert refreshed.value.ok, refreshed.value.text()
+        calls.clear()
+        run = background_refresh(page, 27)
+        assert "/issues/" in calls, (calls, run)
         expect(page.get_by_test_id("series-detail-issues-summary")).to_contain_text("7 total")
         table = page.get_by_test_id("series-detail-issues-table")
         for n in (6, 7):

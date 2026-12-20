@@ -703,6 +703,20 @@ async def refresh_series(
     sync_queue = getattr(queue, "series_sync", None) if interactive else None
     username = _user.username
     before = await before_sync(session, series_id, include_sidecars=True) if interactive else None
+    if sync_queue and request.headers.get("X-Pullbox-Series-Sync") == "background":
+        try:
+            run = await series_provider_sync.enqueue(
+                session, series_id, username, linked=False, before=before, include_catalog=True
+            )
+            await session.commit()
+        except series_provider_sync.SyncBusyError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        sync_queue.changed.set()
+        return JSONResponse(
+            run.model_dump(mode="json"),
+            status_code=202,
+            headers={"X-Pullbox-Series-Sync": "queued"},
+        )
     queued = False
     locg = locg_links.get_discovery(request) if interactive and "app" in request.scope else None
     try:

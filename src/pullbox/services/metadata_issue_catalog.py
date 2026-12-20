@@ -57,6 +57,7 @@ async def apply_issue_batch(
     replace_managed: bool = False,
     release_facts: tuple[IssueReleaseFacts, ...] = (),
     deferred_matches: list[ProviderIssueRead] | None = None,
+    linked_siblings: bool = False,
 ) -> tuple[int, ...]:
     """Apply to a locked, revalidated read set; return exactly the created IDs.
 
@@ -157,9 +158,12 @@ async def apply_issue_batch(
                 if (
                     reconcile_crosswalks
                     and deferred_matches is not None
-                    and any(ref.namespace in parent_namespaces for ref in local.identities)
+                    and (
+                        linked_siblings
+                        or any(ref.namespace in parent_namespaces for ref in local.identities)
+                    )
                 ):
-                    # A number collision proves neither a match nor a disagreement.
+                    # A number collision cannot undo independently verified siblings.
                     # Never assemble values, create a duplicate or record an ID from this row.
                     unproven.append(metadata)
                     continue

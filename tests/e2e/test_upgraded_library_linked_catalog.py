@@ -8,6 +8,7 @@ import pytest
 from playwright.sync_api import expect
 
 from tests.api.test_gcd_local import gcd_dump
+from tests.e2e.pages.series_detail import background_refresh
 from tests.e2e.whats_new_upgrade import legacy_snapshot
 from tests.e2e.whats_new_upgrade import seeded_server as seeded_server
 from tests.e2e.whats_new_upgrade import upgraded_library as upgraded_library
@@ -79,13 +80,10 @@ def test_upgrade_link_and_refresh_preserves_owned_file_and_edit(
     expect(card).to_contain_text("GCD 2999")
 
     def refresh():
-        with page.expect_response(lambda r: r.url.endswith("/series/27/refresh")) as result:
-            page.get_by_test_id("series-action-refresh").click()
-        return result.value
+        return background_refresh(page, 27)
 
-    blocked = refresh()
-    assert blocked.status == 409, blocked.text()
-    expect(page.get_by_text(blocked.json()["detail"], exact=True)).to_contain_text("Link provider")
+    blocked = background_refresh(page, 27, phase="failed")
+    expect(page.get_by_text(blocked["notices"][0], exact=True)).to_contain_text("Link provider")
     assert rows("SELECT id,status FROM issues WHERE series_id=27") == [(37, "OWNED")]
     assert legacy_snapshot(db_path, folder) == original
 
@@ -109,9 +107,7 @@ def test_upgrade_link_and_refresh_preserves_owned_file_and_edit(
     page.goto(f"{url}/series/27")
     previous = None
     for _ in range(2):
-        with page.expect_navigation(wait_until="domcontentloaded"):
-            result = refresh()
-            assert result.ok, result.text()
+        refresh()
         table = page.get_by_test_id("series-detail-issues-table")
         for designation in ("13B", "50-X"):
             expect(table).to_contain_text(designation)
@@ -159,10 +155,7 @@ def _check_opted_in_sidecar(page, url, db_path, folder, original, refresh, corre
                 json.loads(sidecar.read_bytes())["pullbox"]["snapshot"]["values"]["description"]
                 == correction
             )
-        with page.expect_navigation(wait_until="domcontentloaded"):
-            result = refresh()
-            assert result.ok, result.text()
-        assert json.loads(result.headers["x-pullbox-series-json-counts"]) == {
+        assert refresh()["sidecar_counts"] == {
             "updated": updated,
             "current": current,
             "blocked": 0,

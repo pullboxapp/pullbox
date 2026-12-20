@@ -53,18 +53,30 @@ def _message(progress: SeriesSyncStatus) -> str:
 
 
 async def project_sync(
-    db: AsyncSession, sid: int, progress: SeriesSyncStatus, owner: str, *, started: bool
+    db: AsyncSession,
+    sid: int,
+    progress: SeriesSyncStatus,
+    owner: str,
+    *,
+    started: bool,
+    resume_at: datetime | None,
+    wait_provider: str | None,
 ) -> None:
     """One job per run, not per issue. Retry runs retain the history of the original."""
     now = datetime.now(UTC).isoformat()
     job = await db.get(UtilityJob, progress.run_id, populate_existing=True)
     if job is None:
-        title = await db.scalar(select(Series.title).where(Series.id == sid))
+        series = (
+            await db.execute(select(Series.title, Series.year_start).where(Series.id == sid))
+        ).one_or_none()
+        title = series.title if series else f"Series #{sid}"
+        if series and series.year_start:
+            title = f"{title} ({series.year_start})"
         label = "Retry metadata" if progress.retrying else "Sync metadata"
         job = UtilityJob(
             id=progress.run_id,
             job_type=JobType.SERIES_METADATA_SYNC,
-            display_name=f"{label}: {title or f'Series #{sid}'}"[:200],
+            display_name=f"{label}: {title}"[:200],
             created_by=owner,
             created_at=now,
         )
@@ -73,8 +85,18 @@ async def project_sync(
         raise ValueError("The metadata job is no longer active.")
 
     message = _message(progress)
-    config = json.dumps({"series_id": sid, "phase": progress.phase, "status_message": message})
     state = _state(progress, started)
+    # A manual pause retains the worker's deadline, but never resumes on its own.
+    scheduled = resume_at if state in (JobState.QUEUED, JobState.RUNNING) else None
+    config = json.dumps(
+        {
+            "series_id": sid,
+            "phase": progress.phase,
+            "status_message": message,
+            "resume_at": scheduled.isoformat() if scheduled else None,
+            "wait_provider": wait_provider if scheduled else None,
+        }
+    )
     changed = job.state != state or job.config != config
     job.config = config
     job.state = state

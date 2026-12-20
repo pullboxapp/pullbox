@@ -548,6 +548,34 @@ async def test_disabled_provider_is_not_offered_for_new_links(target, authentica
     reader.series.assert_not_awaited()
 
 
+async def test_background_locg_confirm_keeps_catalog_io_out_of_the_request(
+    target, authenticated_client, sec_app, sec_db, monkeypatch
+):
+    from unittest.mock import Mock
+
+    from pullbox.services import series_provider_sync as sync
+
+    reader, series, _ = target
+    client = authenticated_client
+    sid = int(series.split("/")[-2])
+    async with sec_db.begin() as db:
+        await db.execute(update(Issue).values(store_date=date(2010, 1, 1)))
+    choice = await search(client, series)
+    queue = Mock()
+    monkeypatch.setattr(sec_app.state, "series_sync", queue, raising=False)
+    result = await client.post(
+        series + "/locg/confirm",
+        json=choice,
+        headers={**csrf(client), "X-Pullbox-Series-Sync": "background"},
+    )
+    assert result.status_code == 200, result.text
+    reader.catalog.assert_not_awaited()
+    assert result.json()["sync_queued"] is True
+    queue.changed.set.assert_called_once()
+    async with sec_db() as db:
+        assert (await sync._row(db, sid)).payload["scope"] == ["locg"]
+
+
 async def test_review_both_links_without_enrichment(target, authenticated_client, sec_db):
     reader, series, issue = target
     client = authenticated_client
@@ -827,7 +855,7 @@ async def test_edition_refresh_editor_enrichment_and_unlink(
         assert (await locg_enrichment.read_cached(db, state, {iid: frozenset(["description"])}))[
             iid
         ]["description"][1] == "The selected book."
-        assert "locg" in await series_provider_sync._parents(db, sid)
+        assert "locg" in await series_provider_sync.verified_parents(db, sid)
         await db.rollback()
         await refresh_series_catalog_from_sources(db, sid, locg=discovery)
         await db.commit()
@@ -1095,9 +1123,11 @@ async def test_collected_volumes_share_parent_but_keep_book_identity(
         assert set(values) == {iid} and values[iid]["description"][1] == "Second volume"
 
 
-@pytest.mark.parametrize("case", ["refresh", "link", "disputed", "duplicate", "typed"])
+@pytest.mark.parametrize(
+    "case", ["refresh", "link", "background", "disputed", "duplicate", "typed"]
+)
 async def test_expand_book_catalog_from_verified_first_book(
-    target, authenticated_client, sec_db, sec_app, case
+    target, authenticated_client, sec_db, sec_app, case, monkeypatch
 ):
     from pullbox.models.series import IssueCatalogState
     from pullbox.providers.metadata.locg import EditionDetail
@@ -1143,7 +1173,7 @@ async def test_expand_book_catalog_from_verified_first_book(
                     status=IssueStatus.SKIPPED,
                 )
             )
-        if case != "link":
+        if case not in {"link", "background"}:
             db.add(
                 SeriesExternalIdentity(
                     series_id=sid,
@@ -1165,6 +1195,26 @@ async def test_expand_book_catalog_from_verified_first_book(
     reader.catalog.return_value = CatalogPage(
         series_id=42, offset=0, items=tuple(reversed(rows)), lazy=True
     )
+    if case == "background":
+        from pullbox.services import series_provider_sync as sync
+
+        queue = sync.SeriesSyncQueue(sec_db, AsyncMock(), AsyncMock(), discovery)
+        monkeypatch.setattr(sec_app.state, "series_sync", queue, raising=False)
+        choice = await search(authenticated_client, series)
+        response = await authenticated_client.post(
+            series + "/locg/confirm",
+            json=choice,
+            headers={**csrf(authenticated_client), "X-Pullbox-Series-Sync": "background"},
+        )
+        assert response.status_code == 200, response.text
+        reader.catalog.assert_not_awaited()
+        await queue.step(sid)
+        async with sec_db() as db:
+            run = await sync.status(db, sid)
+            assert run.phase == "issues" and run.total == 3 and not run.notices, run
+            assert (await db.get(Series, sid)).issue_count == 3
+            assert run.locg_linked_count == 1
+        reader.catalog.assert_awaited_once()
     if case == "link":
         choice = await search(authenticated_client, series)
         response = await post(authenticated_client, series, action="confirm", **choice)

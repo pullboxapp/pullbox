@@ -46,7 +46,7 @@ type Operation = Literal["Search", "Catalog", "Issue details", "Editions", "Issu
 class DetailTiming:
     wait: float = 0
     elapsed: float = 0
-    spacing: bool = False
+    spacing_until: datetime | None = None
     status: int | None = None
     operation: Operation | None = None
     failure: str | None = None
@@ -343,11 +343,11 @@ class LocgLedger(_Ledger[Budget]):
             if (deadline := budget.when()) is not None:
                 budget.reschedule(deadline + delay)
             start = asyncio.get_running_loop().time()
-            timing.spacing = True
+            timing.spacing_until = data.next_send
             try:
                 await asyncio.sleep(delay)
             finally:
-                timing.spacing = False
+                timing.spacing_until = None
                 timing.wait += asyncio.get_running_loop().time() - start
 
     async def finish(

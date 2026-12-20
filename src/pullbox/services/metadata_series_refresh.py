@@ -285,6 +285,7 @@ async def refresh_series_catalog_from_sources(
     locg: LocgDiscovery | None = None,
     stepwise: bool = False,
     cache_first: bool = False,
+    only_providers: frozenset[str] | None = None,
 ) -> SeriesCatalogRefresh:
     """Release only a clean read transaction; leave the atomic write to the caller.
 
@@ -300,8 +301,12 @@ async def refresh_series_catalog_from_sources(
             session, before.series.identities, now=datetime.now(UTC)
         )
         issue_release_facts = await read_issue_release_facts(session, before, release_facts)
+        if only_providers is not None and "locg" not in only_providers:
+            locg = None
         standalone = before.series.edition if locg else None
-        edition_only = standalone is not None and not before.series.identities
+        edition_only = standalone is not None and (
+            not before.series.identities or only_providers == frozenset({"locg"})
+        )
         if not before.series.identities and not standalone:
             raise SeriesRefreshError(
                 "This series needs a verified metadata identity before refresh. Review its match."
@@ -352,6 +357,13 @@ async def refresh_series_catalog_from_sources(
                 before.series.identities,
                 now=now,
                 requested_fields=SERIES_FIELDS,
+                only_sources=(
+                    frozenset(
+                        s.value for s in registry.runtime if s.identity_namespace in only_providers
+                    )
+                    if only_providers is not None
+                    else None
+                ),
                 excluded_crosslinks=excluded,
                 cache_first=cache_first,
                 current=before.series.values,
@@ -369,7 +381,9 @@ async def refresh_series_catalog_from_sources(
                 for item in fetched.outcomes
                 if item.status not in {SourceStatus.OK, SourceStatus.NOT_QUERIED}
             }
-            bundles, unavailable = await _catalogs(registry, before, profiles, failed, members)
+            bundles, unavailable = await _catalogs(
+                registry, before, profiles, failed, members, only_providers=only_providers
+            )
             older_gcd = _older_gcd_fallback(before, bundles, failed)
             if older_gcd:
                 # Do not apply a stale profile, use it to link issues, or advance its checkpoint.
@@ -553,6 +567,7 @@ async def refresh_series_catalog_from_sources(
                     )
                     snapshot = with_verified_links(snapshot, additions)
                     current = await read_series_refresh_state(session, series_id)
+            anchored_links: set[MetadataSource] = set()
             if members:
                 for bundle in bundles:
                     if not corroborated_ids(members, bundle):
@@ -561,6 +576,8 @@ async def refresh_series_catalog_from_sources(
                         session, series_id, SeriesIssueCheck(original, bundle)
                     )
                     if summary.linked:
+                        if only_providers is not None:
+                            anchored_links.add(bundle.series.source)
                         # A verified Comic Vine link also updates Issue.comicvine_id.
                         # The next provider must see our own writes under these locks.
                         original = await library_members(session, series_id)
@@ -603,6 +620,7 @@ async def refresh_series_catalog_from_sources(
                 link_metron_ids=link_metron_ids,
                 supplemental=supplemental,
                 locg_excluded=locg_excluded,
+                anchored_links=frozenset(anchored_links),
             )
             # Another catalog in this same write must not turn a standalone into a run.
             if projected:
@@ -884,6 +902,8 @@ async def _catalogs(
     profiles: dict[MetadataSource, ProviderSeriesRead],
     failed: dict[MetadataSource, SourceOutcome],
     members: list[LibraryMember],
+    *,
+    only_providers: frozenset[str] | None = None,
 ) -> tuple[tuple[SourceSeriesBundle, ...], SeriesRefreshError | None]:
     known = {item.namespace: item.external_id for item in state.series.identities}
     inconsistent_counts = False
@@ -903,6 +923,8 @@ async def _catalogs(
         ),
     )
     for source in sources:
+        if only_providers is not None and source.identity_namespace not in only_providers:
+            continue
         if (
             source in failed
             or source.identity_namespace not in known
@@ -1092,6 +1114,7 @@ async def _apply(
     link_metron_ids: bool = False,
     supplemental: locg_catalog_refresh.Catalog | None = None,
     locg_excluded: frozenset[int] = frozenset(),
+    anchored_links: frozenset[MetadataSource] = frozenset(),
 ) -> SeriesCatalogRefresh:
     series = await session.get(Series, state.series.local_id)
     assert series is not None
@@ -1118,6 +1141,7 @@ async def _apply(
             reconcile_crosswalks=True,
             preserve_issue_number=bundle.uses_library_number,
             deferred_matches=deferred_matches,
+            linked_siblings=bundle.series.source in anchored_links,
             replace_managed=replace_managed,
             release_facts=release_facts,
         )

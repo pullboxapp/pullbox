@@ -131,12 +131,22 @@ async def test_preview_confirm_and_reload_preserve_existing_series(
 
 
 @pytest.mark.parametrize("other_owner", [False, True])
+@pytest.mark.parametrize("background", [False, True])
 async def test_metron_series_confirmation_links_previewed_ids_atomically(
-    authenticated_client, link_target, sec_db, monkeypatch, other_owner
+    authenticated_client, link_target, sec_db, monkeypatch, other_owner, sec_app, background
 ):
+    from unittest.mock import Mock
+
     from pullbox.core.metadata_identity import ExternalIdentityRef as Ref
     from pullbox.core.metadata_identity import IdentityNamespace as Namespace
     from pullbox.core.metadata_identity import MetadataEntityKind as Kind
+    from pullbox.services import series_provider_sync as sync
+
+    headers = csrf(authenticated_client)
+    queue = Mock()
+    if background:
+        monkeypatch.setattr(sec_app.state, "series_sync", queue, raising=False)
+        headers["X-Pullbox-Series-Sync"] = "background"
 
     async def profile(self, source, external_id):
         data = row(source, external_id)
@@ -157,10 +167,11 @@ async def test_metron_series_confirmation_links_previewed_ids_atomically(
         result = await authenticated_client.post(
             url(link_target) + "/confirm",
             json=confirmation(data),
-            headers=csrf(authenticated_client),
+            headers=headers,
         )
         if other_owner:
             assert result.status_code == 409
+            queue.changed.set.assert_not_called()
             async with sec_db() as session:
                 assert await session.scalar(select(SeriesExternalIdentity)) is None
             return
@@ -168,6 +179,10 @@ async def test_metron_series_confirmation_links_previewed_ids_atomically(
         assert result.json()["replayed"] is replay
     async with sec_db() as session:
         links = list(await session.scalars(select(SeriesExternalIdentity)))
+        if background:
+            queue.changed.set.assert_called_once()
+            checkpoint = await sync._row(session, link_target)
+            assert checkpoint.payload["scope"] == ["comicvine", "gcd", "metron"]
         assert {(r.identity_namespace.value, r.external_id) for r in links} == {
             ("metron", "42"),
             ("comicvine", "500"),
@@ -304,6 +319,46 @@ async def test_conflicting_provider_crosswalk_cannot_be_linked(
     assert "different" in response.text
     async with sec_db() as session:
         assert await session.scalar(select(func.count()).select_from(SeriesIdentityEvent)) == 0
+
+
+async def test_background_link_defers_catalog_and_scopes_new_identities(
+    link_target, authenticated_client, sec_app, sec_db, monkeypatch
+):
+    from unittest.mock import AsyncMock, Mock
+
+    from pullbox.services import series_metadata_links
+    from pullbox.services import series_provider_sync as sync
+
+    client = authenticated_client
+    queue = Mock()
+    monkeypatch.setattr(sec_app.state, "series_sync", queue, raising=False)
+    async with sec_db.begin() as db:
+        db.add(
+            SeriesExternalIdentity(
+                series_id=link_target,
+                identity_namespace="comicvine",
+                external_id="888",
+                verification_state="verified",
+                evidence_kind="user_selection",
+            )
+        )
+    proposal = (await preview(client, link_target)).json()
+    check = AsyncMock(return_value=None)
+    monkeypatch.setattr(series_metadata_links, "prepare_issue_check", check)
+    for _ in range(2):
+        result = await client.post(
+            url(link_target) + "/confirm",
+            json=confirmation(proposal),
+            headers={**csrf(client), "X-Pullbox-Series-Sync": "background"},
+        )
+        assert result.status_code == 200, result.text
+        assert result.json()["sync_queued"] is True
+    queue.changed.set.assert_called_once()
+    check.assert_not_awaited()
+    async with sec_db() as db:
+        row = await sync._row(db, link_target)
+        assert row.payload["scope"] == ["metron"]
+        assert row.payload["parents"] == {"comicvine": "888", "metron": "42"}
 
 
 async def test_confirm_queues_one_interactive_sync_and_controls_are_scoped(

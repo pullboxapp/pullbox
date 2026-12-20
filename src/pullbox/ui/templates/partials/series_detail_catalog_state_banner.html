@@ -6,6 +6,7 @@
 <section
   id="issue-catalog"
   data-testid="series-detail-catalog-state-banner"
+  @series-catalog-complete.window="if ($event.detail === {{ series.id }}) $el.remove()"
   class="rounded-xl border px-4 py-3 {{ 'border-pb-error/30 bg-pb-error-dim' if is_failed_catalog else 'border-pb-warning/30 bg-pb-warning-dim' }}"
 >
   <div class="flex items-start gap-3">

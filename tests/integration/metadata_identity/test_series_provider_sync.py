@@ -390,7 +390,7 @@ async def test_pre_upgrade_paused_series_job_is_visible_without_restarting(ident
             progress=progress,
             owner="local",
             created=(await db.get(Series, sid)).created_at,
-            parents=await sync._parents(db, sid),
+            parents=await sync.verified_parents(db, sid),
             linked=False,
         )
         sync._save(row, work)

@@ -72,6 +72,7 @@ async def refresh_issue_from_sources(
     cache_first: bool = False,
     series_sync: bool = False,
     only_sources: frozenset[str] | None = None,
+    scoped_link: bool = False,
     locg_timing: DetailTiming | None = None,
 ) -> IssueRefreshRead:
     """Read/fetch/revalidate/apply in a caller-owned transaction, never an archive writer."""
@@ -137,7 +138,7 @@ async def refresh_issue_from_sources(
                 None,
             )
             additions: tuple[ExternalIdentityRef, ...] = ()
-            if metron and only_sources is None:
+            if metron and (only_sources is None or scoped_link):
                 additions = await issue_links(
                     registry,
                     metron,
@@ -174,7 +175,7 @@ async def refresh_issue_from_sources(
             and item.status is SourceStatus.NOT_FOUND
         )
         and (
-            only_sources is not None
+            (only_sources is not None and not scoped_link)
             or item.status not in {SourceStatus.DISABLED, SourceStatus.FEATURE_DISABLED}
         )
     ]

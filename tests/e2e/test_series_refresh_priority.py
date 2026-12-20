@@ -9,6 +9,7 @@ from playwright.sync_api import expect
 from pullbox.core.encryption import encrypt_secret
 from pullbox.providers.metadata.comicvine import ComicVineProvider
 from tests.api.test_gcd_local import gcd_dump
+from tests.e2e.pages.series_detail import background_refresh
 from tests.e2e.test_upgraded_library_linked_catalog import _save_library_description
 from tests.e2e.whats_new_upgrade import legacy_snapshot
 from tests.e2e.whats_new_upgrade import seeded_server as seeded_server
@@ -112,10 +113,7 @@ def test_series_refresh_uses_saved_core_priority(
 
     def refresh_and_check(value, source):
         page.goto(f"{url}/series/27")
-        with page.expect_navigation(wait_until="domcontentloaded"):
-            with page.expect_response("**/series/27/refresh") as result:
-                page.get_by_test_id("series-action-refresh").click()
-            assert result.value.ok, result.value.text()
+        background_refresh(page, 27)
         page.get_by_role("button", name="Edit metadata", exact=True).click()
         editor = page.get_by_role("dialog", name="Edit series metadata")
         field = editor.get_by_role("group", name="Description", exact=True)
