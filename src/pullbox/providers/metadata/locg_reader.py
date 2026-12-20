@@ -437,7 +437,8 @@ _EDITION_TERM = re.compile(
 )
 _CONTENT_HEADINGS = (
     ".listing-description h1, .review-content h1, .review-body h1, .review-text h1, "
-    "#reviews h1, .user-review h1, .comment-body h1, .comment-content h1, .post-content h1"
+    "#reviews h1, .user-review h1, .comment-body h1, .comment-content h1, .post-content h1, "
+    ".discussion-feed h1, #discussion-feed h1"
 )
 
 
@@ -454,12 +455,12 @@ def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> I
     texts = [" ".join(h.text().split()).casefold() for h in headings]
     # Prose can refer to any issue. It cannot confirm or contradict the title.
     # A variant heading cannot establish the main issue's identity either.
-    variants = {h.mem_id for h in tree.css(".variants h1")}
+    variant_heading_ids = {h.mem_id for h in tree.css(".variants h1")}
     content = {h.mem_id for h in tree.css(_CONTENT_HEADINGS)}
     main = [
         text
         for h, text in zip(headings, texts, strict=True)
-        if h.mem_id not in variants and h.mem_id not in content
+        if h.mem_id not in variant_heading_ids and h.mem_id not in content
     ]
     expected = title
     # Snapshot the evidence before removing variant subtrees for field extraction.
@@ -497,7 +498,7 @@ def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> I
             linked_address=isinstance(row, LinkedPublication),
             response_bytes=len(raw),
             headings=len(headings),
-            variant_headings=len(variants),
+            variant_headings=len(variant_heading_ids),
             content_headings=len(content),
             matching_headings=main.count(expected),
             conflicting_headings=len(competing),
@@ -577,18 +578,6 @@ def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> I
         report("conflicting_heading")
         return None
 
-    pages = None
-    price = None
-    line = tree.css_first(".font-italic")
-    parts = [part.strip() for part in line.text().split("\N{MIDDLE DOT}")] if line else []
-    if parts:
-        for part in parts[1:]:
-            if count := re.fullmatch(r"([1-9][0-9]{0,4})\s+pages?", part, flags=re.I):
-                pages = int(count[1])
-            elif re.fullmatch(r"\$[0-9]{1,5}(?:\.[0-9]{2})?", part):
-                price = part
-    stamp = tree.css_first(".release-date")
-    released = _detail_date(" ".join(stamp.text().split())) if stamp else None
     warned: set[str] = set()
 
     def exceeded(field: str, observed: int, limit: int) -> bool:
@@ -607,9 +596,21 @@ def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> I
         return True
 
     covers = locg_contents.alternate_covers(tree, row.id, row.slug, exceeded)
-    # Exclude alternate editions before reading any of the selected issue's lists.
-    for variants in tree.css(".variants"):
-        variants.decompose()
+    # Keep the cover listings, but never take the main issue's fields from them.
+    for variant_section in reversed(tree.css(".variants")):
+        variant_section.decompose()
+    pages = None
+    price = None
+    line = tree.css_first(".font-italic")
+    parts = [part.strip() for part in line.text().split("\N{MIDDLE DOT}")] if line else []
+    if parts:
+        for part in parts[1:]:
+            if count := re.fullmatch(r"([1-9][0-9]{0,4})\s+pages?", part, flags=re.I):
+                pages = int(count[1])
+            elif re.fullmatch(r"\$[0-9]{1,5}(?:\.[0-9]{2})?", part):
+                price = part
+    stamp = tree.css_first(".release-date")
+    released = _detail_date(" ".join(stamp.text().split())) if stamp else None
     extra = _extra_fields(tree)
     entries = locg_contents.contents(tree, exceeded)
     # Older pages have no typed index. Only then fall back to the overview.

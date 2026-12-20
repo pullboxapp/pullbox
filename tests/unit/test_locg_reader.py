@@ -1157,9 +1157,17 @@ def test_multiple_headings_do_not_override_identity_or_edition_evidence(before, 
 
 
 @pytest.mark.parametrize(
-    "section", ["listing-description", "review-content", "review-body", "comment-body"]
+    "container",
+    [
+        'class="listing-description"',
+        'class="review-content"',
+        'class="review-body"',
+        'class="comment-body"',
+        'class="dashboard-feed user-review-feed discussion-feed"',
+        'class="dashboard-feed user-review-feed" id="discussion-feed"',
+    ],
 )
-def test_content_headings_are_never_identity_evidence(section, monkeypatch):
+def test_content_headings_are_never_identity_evidence(container, monkeypatch):
     pytest.importorskip("selectolax.parser")
     from pullbox.providers.metadata import locg_reader
     from pullbox.providers.metadata.locg import Publication
@@ -1167,7 +1175,7 @@ def test_content_headings_are_never_identity_evidence(section, monkeypatch):
     row = Publication(id=321, title="Book #1", slug="book-1")
     log = Mock()
     monkeypatch.setattr(locg_reader, "logger", log)
-    content = f'<div class="{section}"><h1>private review of Book #2</h1></div>'
+    content = f"<div {container}><div><h1>private review of Book #2</h1></div></div>"
     markup = content + detail_html()
     assert locg_reader._parse_detail(markup.encode(), 42, row) is not None
     assert log.info.call_args.kwargs["content_headings"] == 1
@@ -1179,6 +1187,32 @@ def test_content_headings_are_never_identity_evidence(section, monkeypatch):
         markup + "<h1>Book #1B</h1>",
     ):
         assert locg_reader._parse_detail(bad.encode(), 42, row) is None
+
+
+def test_variant_heading_diagnostics_survive_removing_alternate_editions(monkeypatch):
+    pytest.importorskip("selectolax.parser")
+    from pullbox.providers.metadata import locg_reader
+    from pullbox.providers.metadata.locg import Publication
+
+    row = Publication(id=321, title="Book #1", slug="book-1")
+    log = Mock()
+    monkeypatch.setattr(locg_reader, "logger", log)
+    variants = (
+        '<div class="variants"><h1>private Cover B #2</h1>'
+        '<div class="release-date">Apr 22nd, 2026</div>'
+        '<div class="font-italic">Comic &middot; 64 pages &middot; $9.99</div></div>'
+        '<div class="variants"><h1>Book #1 second printing</h1></div>'
+    )
+    markup = variants + detail_html()
+    detail = locg_reader._parse_detail(markup.encode(), 42, row)
+    assert detail is not None
+    assert (detail.page_count, detail.price, detail.release_date) == (28, "$4.99", "2026-03-11")
+    facts = log.info.call_args.kwargs
+    assert (facts["headings"], facts["variant_headings"], facts["matching_headings"]) == (3, 2, 1)
+    assert facts["conflicting_headings"] == 0
+    assert "private" not in str(log.info.call_args)
+    assert locg_reader._parse_detail((markup + "<h1>Book #2</h1>").encode(), 42, row) is None
+    assert log.warning.call_args.kwargs["reason"] == "conflicting_heading"
 
 
 def test_linked_multi_heading_requires_exact_address_and_verified_title():
