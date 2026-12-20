@@ -374,19 +374,24 @@ async def test_job_control_routes_success_and_validation(
     utilities_router.set_queue_manager(manager)  # type: ignore[arg-type]
     monkeypatch.setattr(utilities_router, "_schedule_dispatch", Mock())
 
-    assert await utilities_router.pause_job("job-1", _user(), db_session) == {
+    request = Mock()
+    assert await utilities_router.pause_job("job-1", request, _user(), db_session) == {
         "status": "pausing",
         "job_id": "job-1",
     }
-    assert await utilities_router.resume_job("job-1", _user(), db_session) == {
+    assert await utilities_router.resume_job("job-1", request, _user(), db_session) == {
         "status": "queued",
         "job_id": "job-1",
     }
-    assert await utilities_router.cancel_job("job-1", _user(), db_session, rollback=False) == {
+    assert await utilities_router.cancel_job(
+        "job-1", request, _user(), db_session, rollback=False
+    ) == {
         "status": "cancelled",
         "job_id": "job-1",
     }
-    assert await utilities_router.cancel_job("job-2", _user(), db_session, rollback=True) == {
+    assert await utilities_router.cancel_job(
+        "job-2", request, _user(), db_session, rollback=True
+    ) == {
         "status": "cancelled",
         "job_id": "job-2",
     }
@@ -395,15 +400,13 @@ async def test_job_control_routes_success_and_validation(
         "job_id": "job-1",
     }
 
-    for route in (
-        utilities_router.pause_job,
-        utilities_router.resume_job,
-        utilities_router.rollback_job,
-    ):
+    for route in (utilities_router.pause_job, utilities_router.resume_job):
         with pytest.raises(ValidationError):
-            await route("bad", _user(), db_session)
+            await route("bad", request, _user(), db_session)
     with pytest.raises(ValidationError):
-        await utilities_router.cancel_job("bad", _user(), db_session, rollback=False)
+        await utilities_router.rollback_job("bad", _user(), db_session)
+    with pytest.raises(ValidationError):
+        await utilities_router.cancel_job("bad", request, _user(), db_session, rollback=False)
 
 
 @pytest.mark.asyncio

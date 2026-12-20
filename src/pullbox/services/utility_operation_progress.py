@@ -81,6 +81,16 @@ def build_utility_operation_update(
 
     message = job.error_message or job_state.value.replace("_", " ").title()
     detail_url = "/utilities?tab=queue"
+    phase = job_state.value.lower()
+    unit = "items"
+    if job.job_type == JobType.SERIES_METADATA_SYNC:
+        config = json.loads(job.config)
+        detail_url = f"/series/{int(config['series_id'])}"
+        message = config["status_message"]
+        phase = config["phase"]
+        unit = "issues"
+        if job.warning_count and state is OperationProgressState.COMPLETED:
+            tone = OperationProgressTone.WARNING
     if job.job_type == JobType.METADATA_ENRICHMENT:
         detail_url = f"/utilities/enrich-metadata/jobs/{job.id}"
     if job.job_type == JobType.SERIES_RESCAN:
@@ -96,7 +106,7 @@ def build_utility_operation_update(
         group_key="utilities",
         revision=None,
         state=state,
-        phase=job_state.value.lower(),
+        phase=phase,
         title=job.display_name,
         message=message,
         source_label="Utilities",
@@ -108,7 +118,7 @@ def build_utility_operation_update(
             current=processed,
             total=total,
             percent=100.0 if state is OperationProgressState.COMPLETED else None,
-            unit="items",
+            unit=unit,
         ),
         item=_current_item(current_item),
         detail_snapshot={

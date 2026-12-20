@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import structlog
 from pydantic import BaseModel, Field
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, false, func, or_, select, update
 
 from pullbox.config import get_settings
 from pullbox.core.exceptions import NotFoundError
@@ -38,7 +38,9 @@ from pullbox.services.metadata_series_refresh import (
 )
 from pullbox.services.metadata_sync import before_sync, queue_series_sync
 from pullbox.services.series_sidecar import sync_refreshed_series_sidecars
+from pullbox.services.series_sync_jobs import project_sync
 from pullbox.services.series_sync_notices import reconcile_notices
+from pullbox.utilities.models import UtilityJob
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -65,6 +67,8 @@ class _Work(BaseModel):
     created: datetime
     parents: dict[str, str]
     linked: bool
+    started: bool = False
+    revision: int = 0
     variants_checked: bool = False
     previous: MetadataValues | None = None
     cursor: int = 0
@@ -105,18 +109,33 @@ def _rows() -> Select[Entry]:
 
 
 async def _row(db: AsyncSession, sid: int, *, lock: bool = False) -> Entry | None:
+    if lock and db.get_bind().dialect.name == "sqlite":
+        # SQLite ignores FOR UPDATE. Reserve the writer before comparing revisions.
+        await db.execute(update(Entry).where(false()).values(cache_key=Entry.cache_key))
     stmt = _rows().where(Entry.cache_key == str(sid)).execution_options(populate_existing=True)
     return await db.scalar(stmt.with_for_update() if lock else stmt)
 
 
 def _save(row: Entry, work: _Work) -> None:
     progress = work.progress
+    work.revision += 1
     progress.waiting = work.due is not None
     progress.can_retry = bool(work.targets) and progress.phase == "finished"
     row.request = {"active": not progress.paused and progress.phase not in _END}
     row.payload = work.model_dump(mode="json", exclude_none=True)
     row.fetched_at = datetime.now(UTC)
-    row.expires_at = row.fetched_at + timedelta(days=30)
+    # A paused job is not an expired provider response. Only completed runs age out.
+    row.expires_at = (
+        row.fetched_at + timedelta(days=30)
+        if progress.phase in _END
+        else datetime(9999, 1, 1, tzinfo=UTC)
+    )
+
+
+async def _checkpoint(db: AsyncSession, row: Entry, work: _Work) -> None:
+    _save(row, work)
+    db.add(row)
+    await project_sync(db, int(row.cache_key), work.progress, work.owner, started=work.started)
 
 
 async def guard_issue_unlink(
@@ -222,8 +241,7 @@ async def enqueue(
         previous=before.values if before else None,
     )
     await _bounds(db, sid, work)
-    _save(row, work)
-    db.add(row)
+    await _checkpoint(db, row, work)
 
 
 async def status(
@@ -305,6 +323,7 @@ async def control(
             raise ValueError("No failed lookups to retry for these links. Reload this series.")
         work.pending, work.targets = work.targets, []
         work.progress.run_id = uuid4().hex
+        work.started = False
         work.progress.retrying = True
         work.progress.phase = "issues"
         work.progress.done = 0
@@ -323,8 +342,40 @@ async def control(
     elif action == "cancel":
         work.progress.phase = "cancelled"
         work.due = None
-    _save(row, work)
+    await _checkpoint(db, row, work)
     return work.progress
+
+
+async def restore_jobs(factory: Factory) -> None:
+    """Adopt unfinished checkpoints from earlier versions without replaying past runs."""
+    async with factory() as db:
+        ids = list(
+            await db.scalars(
+                _rows()
+                .with_only_columns(Entry.cache_key)
+                .where(
+                    Entry.expires_at > datetime.now(UTC),
+                    or_(
+                        Entry.request["active"].as_boolean().is_(True),
+                        Entry.payload["progress"]["paused"].as_boolean().is_(True),
+                    ),
+                )
+            )
+        )
+    for key in ids:
+        async with factory.begin() as db:
+            sid = int(key)
+            row = await _row(db, sid, lock=True)
+            if row is None:
+                continue
+            work = _Work.model_validate(row.payload)
+            if (
+                work.progress.phase in _END
+                or await db.get(UtilityJob, work.progress.run_id) is not None
+            ):
+                continue
+            if work.created == await db.scalar(select(Series.created_at).where(Series.id == sid)):
+                await _checkpoint(db, row, work)
 
 
 class SeriesSyncQueue:
@@ -361,9 +412,13 @@ class SeriesSyncQueue:
             await asyncio.gather(self.task, return_exceptions=True)
 
     async def _run(self) -> None:
+        restored = False
         while True:
             self.changed.clear()
             try:
+                if not restored:
+                    await restore_jobs(self.factory)
+                    restored = True
                 delay = None
                 async with self.factory() as db:
                     now = datetime.now(UTC)
@@ -392,7 +447,7 @@ class SeriesSyncQueue:
 
     async def step(self, sid: int) -> None:
         async with self.factory() as db:
-            row = await _row(db, sid)
+            row = await _row(db, sid, lock=True)
             if not row or not row.request.get("active") or row.expires_at <= datetime.now(UTC):
                 return
             checkpoint = row.payload
@@ -400,6 +455,15 @@ class SeriesSyncQueue:
             due = work.deadline(self._reader)
             if due and due > datetime.now(UTC):
                 return
+            if not work.started:
+                work.started = True
+                await _checkpoint(db, row, work)
+                checkpoint = row.payload
+                await db.commit()
+            else:
+                # Release the checkpoint lock before provider I/O. The final
+                # comparison also detects pause followed by resume mid-request.
+                await db.rollback()
             if work.waiting_for_locg and self._reader is None:
                 work.waits = 0
             work.waiting_for_locg = False
@@ -477,7 +541,7 @@ class SeriesSyncQueue:
             if not row or row.payload != checkpoint:
                 await db.rollback()
                 return
-            _save(row, work)
+            await _checkpoint(db, row, work)
             await db.commit()
         if phase == "catalog" and progress.phase == "issues" and work.previous:
             async with self.factory() as db:

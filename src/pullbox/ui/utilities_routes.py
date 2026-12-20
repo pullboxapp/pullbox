@@ -355,6 +355,7 @@ def _utility_history_timestamp_label(value: str | None) -> str:
 def _utility_job_payload(job: UtilityJob, *, can_rollback: bool = False) -> dict[str, object]:
     status_key = _utility_history_status_key(job)
     return {
+        **job.sync_fields,
         "id": job.id,
         "job_type": job.job_type,
         "display_name": job.display_name,
@@ -446,6 +447,7 @@ async def load_utility_history_context(
                     JobType.FILE_METADATA,
                     JobType.STORY_ARC_CLEANUP,
                     JobType.METADATA_ENRICHMENT,
+                    JobType.SERIES_METADATA_SYNC,
                 }
                 and job.state in (JobState.COMPLETED, JobState.CANCELLED)
                 and job.id not in blocked_rollback_parent_ids

@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import func, select
 
-from pullbox.utilities.models import JobState, UtilityJob
+from pullbox.utilities.models import JobState, JobType, UtilityJob
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -27,7 +27,9 @@ async def queued_jobs_in_order(session: AsyncSession) -> list[UtilityJob]:
     """Load queued jobs in their current dispatch order."""
     result = await session.execute(
         select(UtilityJob)
-        .where(UtilityJob.state == JobState.QUEUED)
+        .where(
+            UtilityJob.state == JobState.QUEUED, UtilityJob.job_type != JobType.SERIES_METADATA_SYNC
+        )
         .order_by(UtilityJob.queue_position, UtilityJob.created_at, UtilityJob.id)
     )
     return list(result.scalars().all())

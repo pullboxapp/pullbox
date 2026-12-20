@@ -52,7 +52,7 @@ function seriesMetadataLinks(seriesId) {
     syncReading: false,
     syncVisibilityChanged() {
       clearTimeout(this.syncTimer);
-      if (!document.hidden && !this.syncReading && this.syncActive() && !this.seriesRun.paused) {
+      if (!document.hidden && !this.syncReading && this.syncActive()) {
         void this.readSync();
       }
     },

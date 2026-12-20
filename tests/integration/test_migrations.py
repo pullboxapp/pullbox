@@ -4037,6 +4037,35 @@ class TestMigrationChain:
         finally:
             engine.dispose()
 
+    def test_series_sync_job_upgrade_preserves_history(self, alembic_cfg):
+        cfg, url = alembic_cfg
+        command.upgrade(cfg, "m2c190fa1234")
+        engine = create_engine(url)
+        insert = text(
+            "INSERT INTO utility_jobs(id,job_type,display_name,state,config) "
+            "VALUES (:id,:kind,'Test','COMPLETED','{}')"
+        )
+        try:
+            with engine.begin() as db:
+                db.execute(insert, {"id": "old", "kind": "metadata_enrichment"})
+                db.execute(text("INSERT INTO utility_job_logs(job_id,message) VALUES ('old','ok')"))
+            command.upgrade(cfg, "head")
+            with engine.begin() as db:
+                db.execute(insert, {"id": "new", "kind": "series_metadata_sync"})
+                assert db.scalar(text("SELECT count(*) FROM utility_jobs")) == 2
+                assert db.scalar(text("SELECT job_id FROM utility_job_logs")) == "old"
+            with pytest.raises(RuntimeError, match="series metadata"):
+                command.downgrade(cfg, "m2c190fa1234")
+            with engine.begin() as db:
+                db.execute(text("DELETE FROM utility_jobs WHERE id='new'"))
+            command.downgrade(cfg, "m2c190fa1234")
+            with engine.begin() as db:
+                assert db.scalar(text("SELECT job_id FROM utility_job_logs")) == "old"
+                with pytest.raises(IntegrityError):
+                    db.execute(insert, {"id": "new", "kind": "series_metadata_sync"})
+        finally:
+            engine.dispose()
+
     def test_enrichment_job_upgrade_preserves_history(self, alembic_cfg):
         cfg, url = alembic_cfg
         command.upgrade(cfg, "a06f789c9012")
@@ -4116,7 +4145,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["m2c190fa1234"]
+        assert script.get_heads() == ["n3d201ab2345"]
+        assert script.get_revision("n3d201ab2345").down_revision == "m2c190fa1234"
         assert script.get_revision("m2c190fa1234").down_revision == "l1b089ef0123"
         assert script.get_revision("l1b089ef0123").down_revision == "k0a978de9012"
         assert script.get_revision("k0a978de9012").down_revision == "j9f867cd8901"

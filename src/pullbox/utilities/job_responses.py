@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 def job_to_response(job: UtilityJob) -> JobResponse:
     """Map a utility job ORM model to the public summary response."""
     return JobResponse(
+        **job.sync_fields,
         id=job.id,
         job_type=job.job_type,
         display_name=job.display_name,
@@ -37,6 +38,7 @@ def job_to_response(job: UtilityJob) -> JobResponse:
 def job_detail_to_response(job: UtilityJob) -> JobDetailResponse:
     """Map a utility job ORM model to the public detail response."""
     return JobDetailResponse(
+        **job.sync_fields,
         id=job.id,
         job_type=job.job_type,
         display_name=job.display_name,

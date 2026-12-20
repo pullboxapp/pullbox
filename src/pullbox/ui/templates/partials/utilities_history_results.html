@@ -53,8 +53,13 @@
               <tr class="table-row">
                 <td class="table-cell table-cell-tight max-w-[300px]">
                   <div class="min-w-0">
-                    <span class="block truncate text-pb-text">{{ job.display_name }}</span>
-                    <span class="mt-0.5 block text-xs text-pb-text-dim">{{ job.job_type }}</span>
+                    {% if job.series_id|default(none) %}
+                      <a href="/series/{{ job.series_id }}" class="block truncate text-pb-interactive hover:underline">{{ job.display_name }}</a>
+                      <span class="mt-0.5 block text-xs text-pb-text-dim">{{ job.status_message }}</span>
+                    {% else %}
+                      <span class="block truncate text-pb-text">{{ job.display_name }}</span>
+                      <span class="mt-0.5 block text-xs text-pb-text-dim">{{ job.job_type }}</span>
+                    {% endif %}
                   </div>
                 </td>
                 <td class="table-cell table-cell-tight">

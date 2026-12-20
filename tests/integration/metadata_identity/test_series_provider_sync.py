@@ -374,6 +374,41 @@ async def test_absolute_superman_refresh_does_not_require_28_detail_proofs(
     assert not any(call[0] == "issue" for call in adapter.calls)
 
 
+async def test_pre_upgrade_paused_series_job_is_visible_without_restarting(identity_probe_db):
+    from pullbox.models.provider_cache import MetadataProviderCacheEntry
+    from pullbox.services import series_provider_sync as sync
+    from pullbox.utilities.models import UtilityJob
+
+    _, factory, _ = identity_probe_db
+    sid, _, _ = await seed(factory)
+    async with factory.begin() as db:
+        row = MetadataProviderCacheEntry(
+            provider_name="library", cache_kind=sync._KIND, cache_key=str(sid)
+        )
+        progress = sync.SeriesSyncStatus(run_id="a" * 32, phase="issues", paused=True, total=1)
+        work = sync._Work(
+            progress=progress,
+            owner="local",
+            created=(await db.get(Series, sid)).created_at,
+            parents=await sync._parents(db, sid),
+            linked=False,
+        )
+        sync._save(row, work)
+        row.payload.pop("started")
+        row.payload.pop("revision")
+        db.add(row)
+    await sync.restore_jobs(factory)
+    await sync.restore_jobs(factory)
+    async with factory.begin() as db:
+        job = (await db.scalars(select(UtilityJob))).one()
+        assert job.id == progress.run_id and job.state == "PAUSED"
+        assert (await sync.status(db, sid)).paused
+        await sync.control(db, sid, job.id, "cancel")
+    await sync.restore_jobs(factory)
+    async with factory() as db:
+        assert (await db.scalars(select(UtilityJob))).one().state == "CANCELLED"
+
+
 @pytest.mark.parametrize("linked", [False, True])
 async def test_user_series_run_resumes_without_repeating_work(
     identity_probe_db, monkeypatch, linked
@@ -529,6 +564,15 @@ async def test_cancel_during_lookup_rolls_back_result_and_quota_wait_preserves_c
     async with factory() as db:
         state = await sync.status(db, sid)
         assert state.waiting and state.done == state.review == 0
+        from pullbox.utilities.job_queue_dispatch_start import load_next_dispatch_candidate
+        from pullbox.utilities.models import UtilityJob
+
+        waiting = await db.get(UtilityJob, state.run_id)
+        assert waiting.state == "RUNNING"
+        assert "rate limit" in waiting.sync_fields["status_message"]
+        db.add(UtilityJob(id="file-job", display_name="File job", job_type="file_convert"))
+        await db.flush()
+        assert (await load_next_dispatch_candidate(db)).id == "file-job"
 
 
 async def test_large_unverified_overlap_keeps_verified_issue_and_defers_unproven_numbers(

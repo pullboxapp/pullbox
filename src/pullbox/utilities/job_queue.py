@@ -143,7 +143,11 @@ class JobQueueManager:
             raise ValueError("Rescans do not support rollback; source files were not changed.")
         if job.job_type == JobType.STORY_ARC_CLEANUP:
             raise ValueError("Story Arc deletion does not support utility rollback.")
-        if job.job_type in {JobType.FILE_METADATA, JobType.METADATA_ENRICHMENT}:
+        if job.job_type in {
+            JobType.FILE_METADATA,
+            JobType.METADATA_ENRICHMENT,
+            JobType.SERIES_METADATA_SYNC,
+        }:
             raise ValueError(
                 "Metadata writes do not support utility rollback. "
                 "Preview the current metadata before writing again."
@@ -421,7 +425,8 @@ class JobQueueManager:
         """
         result = await session.execute(
             select(UtilityJob).where(
-                UtilityJob.state.in_([JobState.RUNNING, JobState.PAUSING, JobState.CANCELLING])
+                UtilityJob.job_type != JobType.SERIES_METADATA_SYNC,
+                UtilityJob.state.in_([JobState.RUNNING, JobState.PAUSING, JobState.CANCELLING]),
             )
         )
         interrupted = list(result.scalars().all())

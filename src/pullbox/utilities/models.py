@@ -11,6 +11,7 @@ in models/download.py for cross-sprint consistency.
 from __future__ import annotations
 
 import enum
+import json
 
 from sqlalchemy import ForeignKey, Index, Integer, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -30,6 +31,7 @@ class JobType(enum.StrEnum):
     SERIES_RESCAN = "series_rescan"
     FILE_METADATA = "file_metadata"
     METADATA_ENRICHMENT = "metadata_enrichment"
+    SERIES_METADATA_SYNC = "series_metadata_sync"
     STORY_ARC_CLEANUP = "story_arc_cleanup"
     EXPORT_LIBRARY = "export_library"
     INTEGRITY_CHECK = "integrity_check"
@@ -156,6 +158,14 @@ class UtilityJob(Base):
     )
 
     # ── Helper properties ───────────────────────────────────
+
+    @property
+    def sync_fields(self) -> dict[str, int | str]:
+        """Expose only navigation and progress, never the private sync checkpoint."""
+        if self.job_type != JobType.SERIES_METADATA_SYNC:
+            return {}
+        info = json.loads(self.config)
+        return {"series_id": int(info["series_id"]), "status_message": str(info["status_message"])}
 
     @property
     def progress_pct(self) -> float:

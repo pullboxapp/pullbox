@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import structlog
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from sqlalchemy import delete, select
 from sqlalchemy import func as sa_func
@@ -193,6 +193,8 @@ async def create_job(
 ) -> JobResponse:
     """Submit a new utility job to the queue."""
     valid_types = {t.value for t in JobType}
+    if body.job_type == JobType.SERIES_METADATA_SYNC:
+        raise ValidationError("Link a provider or refresh metadata from the series page.")
     if body.job_type == JobType.METADATA_ENRICHMENT:
         raise ValidationError("Preview this series in Enrich library metadata before applying.")
     if body.job_type == JobType.STORY_ARC_CLEANUP:
@@ -427,13 +429,44 @@ async def download_job_logs(
 # ── Job Controls ───────────────────────────────────────────────
 
 
+async def _control_series_job(
+    request: Request,
+    session: DbSession,
+    job_id: str,
+    action: Literal["pause", "resume", "cancel"],
+    *,
+    rollback: bool = False,
+) -> dict[str, str] | None:
+    from pullbox.services.series_provider_sync import control
+
+    job = await session.get(UtilityJob, job_id)
+    if not job or job.job_type != JobType.SERIES_METADATA_SYNC:
+        return None
+    if rollback or job.is_terminal:
+        raise ValidationError("Only active metadata jobs can be controlled, without rollback.")
+    queue = getattr(request.app.state, "series_sync", None)
+    if queue is None:
+        raise ValidationError("The series synchronization worker is unavailable.")
+    try:
+        await control(session, int(job.sync_fields["series_id"]), job_id, action)
+        state = job.state.lower()
+        await session.commit()
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from None
+    queue.changed.set()
+    return {"status": state, "job_id": job_id}
+
+
 @router.post("/jobs/{job_id}/pause", status_code=200)
 async def pause_job(
     job_id: str,
+    request: Request,
     _user: InteractiveOperatorUser,
     session: DbSession,
 ) -> dict[str, str]:
     """Pause a running job at the next batch boundary."""
+    if result := await _control_series_job(request, session, job_id, "pause"):
+        return result
     mgr = _get_manager()
     try:
         await mgr.pause_job(session, job_id)
@@ -445,10 +478,13 @@ async def pause_job(
 @router.post("/jobs/{job_id}/resume", status_code=200)
 async def resume_job(
     job_id: str,
+    request: Request,
     _user: InteractiveOperatorUser,
     session: DbSession,
 ) -> dict[str, str]:
     """Resume a paused job."""
+    if result := await _control_series_job(request, session, job_id, "resume"):
+        return result
     mgr = _get_manager()
     try:
         await mgr.resume_job(session, job_id)
@@ -463,11 +499,14 @@ async def resume_job(
 @router.post("/jobs/{job_id}/cancel", status_code=200)
 async def cancel_job(
     job_id: str,
+    request: Request,
     _user: InteractiveOperatorUser,
     session: DbSession,
     rollback: bool = Query(False, description="Queue a rollback job after cancellation"),
 ) -> dict[str, str]:
     """Cancel a job. Optionally queue a rollback."""
+    if result := await _control_series_job(request, session, job_id, "cancel", rollback=rollback):
+        return result
     mgr = _get_manager()
     try:
         await mgr.cancel_job(session, job_id, rollback=rollback)

@@ -1109,6 +1109,64 @@ async def test_parser_diagnostics_identify_sync_without_retaining_html(
     assert "run_id" not in structlog.contextvars.get_contextvars()
 
 
+async def test_series_sync_queue_and_activity_control_the_same_checkpoint(
+    book, sec_db, sec_app, authenticated_client, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from pullbox.services import series_provider_sync as sync
+    from pullbox.utilities.job_queue import JobQueueManager
+    from pullbox.utilities.job_queue_dispatch_start import load_next_dispatch_candidate
+    from pullbox.utilities.models import UtilityJob
+
+    reader, sid, _ = book
+    manager = JobQueueManager(sec_db)
+    queue = sync.SeriesSyncQueue(sec_db, manager, AsyncMock(), sec_app.state.locg_discovery)
+    monkeypatch.setattr(sec_app.state, "series_sync", queue, raising=False)
+    client = authenticated_client
+    url = f"/api/v1/series/{sid}/metadata-sync"
+    async with sec_db.begin() as db:
+        await sync.enqueue(db, sid, "local", linked=True, before=None)
+    state = (await client.get(url)).json()
+    job_id = state["run_id"]
+    endpoint = "/api/v1/utilities/jobs/" + job_id
+    jobs = (await client.get("/api/v1/utilities/jobs")).json()["jobs"]
+    job = next(j for j in jobs if j["id"] == job_id)
+    assert job["job_type"] == "series_metadata_sync"
+    assert job["total_items"] == 1
+    assert job["series_id"] == sid
+    assert "catalog" in job["status_message"].lower()
+    assert (await client.get("/utilities?tab=queue")).text.count(job_id) >= 1
+
+    async def activity():
+        items = (await client.get("/api/v1/activity")).json()["operations"]
+        return next(item for item in items if item["operation_key"] == job_id)
+
+    assert (await activity())["detail_url"] == f"/series/{sid}"
+    async with sec_db.begin() as db:
+        assert await load_next_dispatch_candidate(db) is None
+        await manager.recover_interrupted_jobs(db)
+    assert (await client.post(endpoint + "/pause", headers=csrf(client))).is_success
+    assert (await client.get(url)).json()["paused"]
+    assert (await activity())["state"] == "paused"
+    await queue.step(sid)
+    reader.catalog.assert_not_awaited()
+    queue.changed.clear()
+    assert (await client.post(endpoint + "/resume", headers=csrf(client))).is_success
+    assert queue.changed.is_set()
+    assert not (await client.get(url)).json()["paused"]
+    assert (await client.post(endpoint + "/cancel?rollback=true", headers=csrf(client))).is_error
+    assert (await client.post(endpoint + "/cancel", headers=csrf(client))).is_success
+    assert (await client.get(url)).json()["phase"] == "cancelled"
+    assert (await activity())["state"] == "cancelled"
+    assert job_id in (await client.get("/utilities?tab=history")).text
+    async with sec_db.begin() as db:
+        await sync.enqueue(db, sid, "local", linked=False, before=None)
+        assert (await db.get(UtilityJob, job_id)).state == "CANCELLED"
+    assert (await client.post(endpoint + "/cancel", headers=csrf(client))).is_error
+    assert (await client.get(url)).json()["phase"] == "issues"
+
+
 async def test_series_sync_retry_only_failed_details(
     book, series_run, authenticated_client, sec_app, sec_db, monkeypatch
 ):
@@ -1147,6 +1205,12 @@ async def test_series_sync_retry_only_failed_details(
     result = (await client.get(url)).json()
     assert result["phase"] == "finished" and result["done"] == result["total"] == 1
     assert not result["failures"] and not result["can_retry"] and not result["review"]
+    jobs = (await client.get("/api/v1/utilities/jobs")).json()["jobs"]
+    first = next(j for j in jobs if j["id"] == progress.run_id)
+    second = next(j for j in jobs if j["id"] == result["run_id"])
+    assert first["state"] == second["state"] == "COMPLETED"
+    assert first["warning_count"] and not second["warning_count"]
+    assert second["completed_items"] == 1
     reader.issue_details.assert_awaited_once()
     reader.catalog.assert_not_awaited()
     queue.artwork.queue_added.assert_awaited_once()

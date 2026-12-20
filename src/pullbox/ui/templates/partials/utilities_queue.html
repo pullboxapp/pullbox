@@ -36,8 +36,13 @@
                     ></span>
                   </td>
                   <td class="align-top">
-                    <div class="utilities-queue-job-name text-sm font-medium text-pb-text" x-text="job.display_name"></div>
-                    <div class="utilities-queue-job-type" x-text="job.job_type"></div>
+                    <div class="utilities-queue-job-name text-sm font-medium text-pb-text">
+                      <template x-if="job.series_id">
+                        <a class="text-pb-interactive hover:underline" :href="'/series/' + job.series_id" x-text="job.display_name"></a>
+                      </template>
+                      <span x-show="!job.series_id" x-text="job.display_name"></span>
+                    </div>
+                    <div class="utilities-queue-job-type" x-text="job.status_message || job.job_type"></div>
                     <div class="utilities-queue-job-meta" x-text="stateLabel(job)"></div>
                   </td>
                   <td class="c align-top">
@@ -155,8 +160,13 @@
                     <span class="utilities-queue-led utilities-queue-led-blue"></span>
                   </td>
                   <td class="align-top">
-                    <div class="utilities-queue-job-name text-sm font-medium text-pb-text" x-text="job.display_name"></div>
-                    <div class="utilities-queue-job-type" x-text="job.job_type"></div>
+                    <div class="utilities-queue-job-name text-sm font-medium text-pb-text">
+                      <template x-if="job.series_id">
+                        <a class="text-pb-interactive hover:underline" :href="'/series/' + job.series_id" x-text="job.display_name"></a>
+                      </template>
+                      <span x-show="!job.series_id" x-text="job.display_name"></span>
+                    </div>
+                    <div class="utilities-queue-job-type" x-text="job.status_message || job.job_type"></div>
                     <div class="utilities-queue-job-meta" x-text="job.queue_position != null ? '#' + (job.queue_position + 1) + ' in queue' : 'Waiting in queue'"></div>
                   </td>
                   <td class="c align-top">

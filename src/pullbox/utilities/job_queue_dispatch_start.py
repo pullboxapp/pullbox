@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import select
 
 from pullbox.utilities.job_queue_state import transition_job_state
-from pullbox.utilities.models import JobState, UtilityJob
+from pullbox.utilities.models import JobState, JobType, UtilityJob
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -49,17 +49,19 @@ class DispatchStartResult:
 
 async def load_next_dispatch_candidate(session: AsyncSession) -> UtilityJob | None:
     """Return the next queued job only when no job is already running."""
+    # Provider work has its own checkpoint runner. It must neither be
+    # dispatched twice nor hold the file queue during a provider cooldown.
+    dispatchable = select(UtilityJob).where(UtilityJob.job_type != JobType.SERIES_METADATA_SYNC)
     running = await session.execute(
-        select(UtilityJob)
-        .where(UtilityJob.state.in_([JobState.RUNNING, JobState.PAUSING, JobState.CANCELLING]))
-        .limit(1)
+        dispatchable.where(
+            UtilityJob.state.in_([JobState.RUNNING, JobState.PAUSING, JobState.CANCELLING])
+        ).limit(1)
     )
     if running.scalar_one_or_none() is not None:
         return None
 
     result = await session.execute(
-        select(UtilityJob)
-        .where(UtilityJob.state == JobState.QUEUED)
+        dispatchable.where(UtilityJob.state == JobState.QUEUED)
         .order_by(UtilityJob.queue_position, UtilityJob.created_at, UtilityJob.id)
         .limit(1)
     )
