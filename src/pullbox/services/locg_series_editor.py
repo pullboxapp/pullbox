@@ -24,6 +24,7 @@ from pullbox.providers.metadata.locg import (
 from pullbox.schemas.metadata_sources import LocgComparisonSource, SourceStatus
 from pullbox.services.editor_observations import store_series
 from pullbox.services.locg_addresses import remember_series_address
+from pullbox.services.publication_classification import record_locg_series
 from pullbox.services.series_metadata_editor import _display, _validated
 
 
@@ -95,8 +96,8 @@ async def remember_selection(
 ) -> None:
     """Retain only the selected series facts, not the query, artwork or catalog."""
     link = (
-        await session.execute(
-            select(Link.id, Link.revision).where(
+        await session.scalars(
+            select(Link).where(
                 Link.series_id == series_id,
                 Link.identity_namespace == IdentityNamespace.LOCG,
                 Link.external_id == str(hit.id),
@@ -105,6 +106,7 @@ async def remember_selection(
         )
     ).one()
     facts = SeriesFacts(series_id=series_id, revision=link.revision, hit=hit)
+    await record_locg_series(session, link, hit)
     await remember_series_address(session, series_id, hit)
     await store_series(
         session,

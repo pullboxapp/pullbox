@@ -12,6 +12,7 @@ from pullbox.models.series import (
     SeriesType,
 )
 from pullbox.schemas.metadata_sources import CatalogExcludedIssue
+from pullbox.schemas.publication import PublicationRead
 from pullbox.schemas.whats_new import WhatsNewExistingLink, WhatsNewSeriesSelection
 
 
@@ -100,6 +101,7 @@ class SeriesResponse(BaseModel):
     status: SeriesStatus
     status_override: SeriesStatusOverride | None = None
     series_type: SeriesType = SeriesType.STANDARD
+    classification: PublicationRead | None = None
     parent_series_id: int | None = None
     description: str | None = None
     cover_path: str | None = None

@@ -83,6 +83,7 @@ from pullbox.services.manual_import_metadata_review import (
     preview_manual_source_metadata,
 )
 from pullbox.services.manual_paired_metadata import read_manual_metadata_plan
+from pullbox.services.publication_classification import classification
 from pullbox.services.release_validator import (
     ValidationResult,
 )
@@ -189,7 +190,9 @@ async def _load_issue_response(session: DbSession, issue_id: int) -> IssueRespon
     issue = result.unique().scalar_one_or_none()
     if issue is None:
         raise NotFoundError("Issue", issue_id)
-    return IssueResponse.model_validate(_enrich_issue(issue))
+    data = _enrich_issue(issue)
+    data["classification"] = await classification(session, issue.series, issue.id)
+    return IssueResponse.model_validate(data)
 
 
 _CONFIDENCE_BONUS = {

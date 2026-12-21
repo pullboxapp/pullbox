@@ -67,6 +67,7 @@ from pullbox.services.metadata_service import MetadataService, classify_issue_me
 from pullbox.services.metadata_source_reads import source_id
 from pullbox.services.metadata_sources import read_source_policies
 from pullbox.services.metadata_writer_identity import metadata_write_scope
+from pullbox.services.publication_classification import record_issue, record_series
 
 logger = structlog.get_logger(__name__)
 
@@ -620,6 +621,7 @@ async def _adopt(
         require_current_ownership=True,
     )
     await session.refresh(series, attribute_names=["comicvine_id"])
+    await record_series(session, series.id, [profile])
     if not created:
         logger.info(
             "metadata_series_add_existing", series_id=series.id, source=profile.source.value
@@ -674,6 +676,7 @@ async def _adopt(
             members, issue_snapshots[offset : offset + 200], strict=True
         ):
             await index_issue_cast(session, issue.id, metadata)
+            await record_issue(session, issue.id, metadata)
             for crosswalk in item.observed_identities:
                 await record_identity_observation(
                     session, _request(bundle, metadata, crosswalk, issue.id, observation=True)

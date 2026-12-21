@@ -71,6 +71,7 @@ from pullbox.services.metadata_identity_attachment import (
     confirm_locg_catalog,
 )
 from pullbox.services.metadata_service import MetadataService, classify_issue_metadata
+from pullbox.services.publication_classification import record_locg_issue
 from pullbox.services.series_service import SeriesService, rollback_series_folder_creation
 
 
@@ -242,17 +243,16 @@ async def record_edition_identity(
         verification_state=IdentityVerificationState.VERIFIED,
         evidence_kind=IdentityEvidenceKind.USER_SELECTION,
     )
-    session.add(
-        IssueExternalIdentity(
-            **fields,
-            evidence_locator=edition_locator(payload.request_json, row, selection.series.publisher),
-            resource_url=f"https://leagueofcomicgeeks.com/comic/{row.id}/{row.slug}"
-            if row.slug
-            else None,
-            verified_at=now,
-            last_seen_at=now,
-        )
+    link = IssueExternalIdentity(
+        **fields,
+        evidence_locator=edition_locator(payload.request_json, row, selection.series.publisher),
+        resource_url=f"https://leagueofcomicgeeks.com/comic/{row.id}/{row.slug}"
+        if row.slug
+        else None,
+        verified_at=now,
+        last_seen_at=now,
     )
+    session.add(link)
     session.add(
         IssueIdentityEvent(
             **fields,
@@ -264,6 +264,7 @@ async def record_edition_identity(
     await session.flush()
     from pullbox.services.variant_registry import synchronize
 
+    await record_locg_issue(session, link, row)
     await synchronize(session, [issue.id])
     return ref
 

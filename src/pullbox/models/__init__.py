@@ -131,6 +131,7 @@ from pullbox.models.operation_progress import (
 )
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.models.provider_cache import MetadataProviderCacheEntry
+from pullbox.models.publication import PublicationClassification
 from pullbox.models.publisher import Imprint, Publisher
 from pullbox.models.reader import IssueReaderState, SeriesReaderBookmark, StoryArcReaderBookmark
 from pullbox.models.scheduler_task_stat import ScheduledTaskStat
@@ -298,6 +299,7 @@ __all__ = [
     "OperationProgressVisibility",
     "PendingMatch",
     "PendingMatchStatus",
+    "PublicationClassification",
     "Publisher",
     "ScheduledTaskStat",
     "SearchLog",

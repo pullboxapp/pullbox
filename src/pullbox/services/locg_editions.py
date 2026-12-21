@@ -31,6 +31,7 @@ from pullbox.providers.metadata.locg import (
 )
 from pullbox.schemas.metadata_issue_links import ProviderIssueLink
 from pullbox.services.editor_observations import Binding
+from pullbox.services.publication_classification import record_locg_issue
 
 LOCG = IdentityNamespace.LOCG
 VERIFIED = IdentityVerificationState.VERIFIED
@@ -208,6 +209,7 @@ async def remember_volumes(db: AsyncSession, rows: Mapping[int, Publication]) ->
             ):
                 raise ValueError("The confirmed LOCG volume changed.")
             link.evidence_locator = edition_locator(link.evidence_locator, row, None)
+            await record_locg_issue(db, link, row)
         # Refresh immediately reloads identities with populate_existing, even
         # in sessions with autoflush disabled. Keep the write in its transaction.
         await db.flush()

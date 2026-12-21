@@ -30,6 +30,11 @@ async def test_series_publication_choices_only_on_exact_linked_detail(tmp_path):
           ALTER TABLE gcd_series ADD COLUMN dimensions TEXT;
           ALTER TABLE gcd_series ADD COLUMN paper_stock TEXT;
           ALTER TABLE gcd_series ADD COLUMN binding TEXT;
+          ALTER TABLE gcd_series ADD COLUMN publishing_format TEXT;
+          ALTER TABLE gcd_series ADD COLUMN publication_type_id INTEGER;
+          CREATE TABLE gcd_series_publication_type(id INTEGER PRIMARY KEY,name TEXT);
+          INSERT INTO gcd_series_publication_type VALUES(1,'book');
+          UPDATE gcd_series SET publication_type_id=1,publishing_format='collected edition';
           ALTER TABLE gcd_series ADD COLUMN year_began_uncertain INTEGER;
           ALTER TABLE gcd_series ADD COLUMN year_ended_uncertain INTEGER;
           CREATE TABLE stddata_country(id INTEGER PRIMARY KEY,code TEXT);
@@ -39,7 +44,9 @@ async def test_series_publication_choices_only_on_exact_linked_detail(tmp_path):
             year_ended_uncertain=1,notes='Issue A & B';
         """)
     adapter = GcdLocalSource(await validate_candidate(str(path)))
-    choices = _values((await adapter.series("2999")).data)
+    profile = (await adapter.series("2999")).data
+    assert profile.publication_type == "book" and profile.publishing_format == "collected edition"
+    choices = _values(profile)
     assert {
         "country": "US",
         "year_start_uncertain": "Exact",

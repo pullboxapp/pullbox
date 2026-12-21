@@ -84,6 +84,11 @@ async def test_direct_series_profile_supplies_editor_and_inheritance(
     reader.series.assert_not_awaited()
     reader.series_details.assert_awaited_once_with(178012, "absolute-batman")
     reader.issue_details.assert_not_awaited()
+    series = (await authenticated_client.get(f"/api/v1/series/{sid}")).json()["classification"]
+    child = (await authenticated_client.get(f"/api/v1/issues/{iid}")).json()["classification"]
+    assert series["publishing_format"] == child["publishing_format"] == "limited_series"
+    assert "publishing_format" in child["inherited"]
+    assert series["sources"]["publishing_format"] == "locg"
     async with sec_db() as db:
         state = await read_series_refresh_state(db, sid)
         assert state.series.values.description == "A real synopsis."
@@ -401,6 +406,25 @@ async def test_linked_standalone_refresh_checks_the_single_primary_without_exten
         assert issue.values.store_date == (DAY if case == "exact" else None)
     reader.catalog.assert_awaited_once_with(178012, 0)
     reader.issue_details.assert_not_awaited()
+
+
+async def test_verified_issue_binding_does_not_change_library_edition(
+    book, authenticated_client, sec_db
+):
+    reader, sid, iid = book
+    reader.issue_details.return_value = IssueDetails(
+        edition_format="Trade Paperback", cover_type="Perfect Bound"
+    )
+    response = await refresh_issue(authenticated_client, iid)
+    assert response.is_success, response.text
+    page = (await authenticated_client.get(f"/api/v1/issues/{iid}")).json()
+    assert page["classification"]["binding"] == "trade_paperback"
+    assert page["classification"]["construction"] == "perfect_bound"
+    assert page["classification"]["sources"]["binding"] == "locg"
+    async with sec_db() as session:
+        state = await read_series_refresh_state(session, sid)
+        assert state.issues[0].values.edition_format is None
+    reader.issue_details.assert_awaited_once()
 
 
 @pytest.mark.parametrize("verified_series", [False, True])

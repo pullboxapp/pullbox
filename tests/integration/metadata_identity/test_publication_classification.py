@@ -1,0 +1,225 @@
+"""Classification is distinct from titles, legacy type and series numbering."""
+
+import pytest
+from sqlalchemy import select
+
+from pullbox.api.v1.issues import _load_issue_response
+from pullbox.api.v1.series import _load_series_response
+from pullbox.core.metadata_identity import IdentityEvidenceKind, IdentityNamespace, MetadataSource
+from pullbox.core.metadata_identity_state import IdentityVerificationState
+from pullbox.core.publication import comicvine_label, normalize
+from pullbox.models import Issue
+from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+from pullbox.models.metadata_source import MetadataSourceConfig
+from pullbox.models.publication import PublicationClassification
+from pullbox.providers.metadata.gcd_api_normalization import series as gcd_series
+from pullbox.providers.metadata.locg import IssueDetails, Publication
+from pullbox.providers.metadata.metron_normalization import series as metron_series
+from pullbox.services.metadata_series_adoption import adopt_source_series_bundle
+from pullbox.services.publication_classification import record_locg_issue, record_series
+from tests.integration.metadata_identity.test_series_adoption import (
+    bundle,
+    configured_sources,  # noqa: F401
+)
+
+
+@pytest.mark.parametrize(
+    ("name", "edition", "ordinal"),
+    [
+        ("Dark Nights: Death Metal Omnibus HC", "omnibus", None),
+        ("Persephone GN HC", None, None),
+        ("Star Wars Legends: Legacy Omnibus Vol. 1 HC", "omnibus", 1),
+    ],
+)
+def test_book_suffix_does_not_replace_format(name, edition, ordinal):
+    facts = normalize(title=name, label="Hardcover")
+    assert facts.binding == "hardcover"
+    assert facts.publishing_format == ("collected_edition" if edition else "graphic_novel")
+    assert facts.edition_types == ((edition,) if edition else ())
+    assert facts.volume_number == ordinal
+
+
+def test_gcd_and_metron_keep_publication_evidence_separate_from_legacy_type():
+    profile = gcd_series(
+        {
+            "name": "Death Metal Omnibus",
+            "id": 209077,
+            "binding": "hardcover with dustjacket",
+            "publishing_format": "collected edition",
+            "publication_type": {"name": "book"},
+        }
+    )
+    assert getattr(profile, "publishing_format", None) == "collected edition"
+    assert profile.publication_type == "book"
+    profile = metron_series(
+        {
+            "name": "Absolute Superman",
+            "id": 22,
+            "series_type": {"id": 11, "name": "Ongoing Series"},
+        },
+        detail=True,
+    )
+    assert profile.series_type == "standard"
+    assert profile.publishing_format == "Ongoing Series"
+
+
+async def test_inherited_classification_survives_reload_but_not_unlink(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    data = bundle(numbers=("1", "2"))
+    data.series.series_type = "omnibus"
+    data.series.title = "Death Metal Omnibus"
+    data.series.volume = "12"
+    async with factory.begin() as session:
+        sid = (await adopt_source_series_bundle(session, data)).series.id
+    async with factory.begin() as session:
+        saved = await _load_series_response(session, sid)
+        classification = getattr(saved, "classification", None)
+        assert classification is not None
+        assert classification.edition_types == ("omnibus",)
+        assert classification.sources["publishing_format"] == "metron_api"
+        iid = await session.scalar(select(Issue.id).where(Issue.series_id == sid).limit(1))
+        issue = await _load_issue_response(session, iid)
+        assert issue.classification.publishing_format == "collected_edition"
+        assert "publishing_format" in issue.classification.inherited
+        assert issue.classification.volume_number is None
+        assert issue.title == data.issues[0].title
+        link = await session.scalar(
+            select(SeriesExternalIdentity).where(SeriesExternalIdentity.series_id == sid)
+        )
+        await session.delete(link)
+    async with factory() as session:
+        after = await _load_issue_response(session, iid)
+        assert "metron_api" not in after.classification.sources.values()
+
+
+def test_do_not_invent_a_binding_or_treat_a_story_as_a_book():
+    assert normalize(label="Standard", title="Absolute Superman").binding is None
+    assert not normalize(title="Absolute Superman").edition_types
+    assert normalize(label="Comic").binding is None
+    assert normalize(binding="HC/TPB").binding is None
+    assert normalize(binding="squarebound; trade paperback").construction == "squarebound"
+    assert normalize(title="Legion Omnibus Deluxe Edition HC").edition_types == (
+        "deluxe",
+        "omnibus",
+    )
+    assert normalize(title="Alien Book Two TPB").volume_number == 2
+    assert normalize(label="Annual", binding="Saddle-stitched").issue_designation == "annual"
+    assert comicvine_label("The Last Annual") is None
+    assert comicvine_label("Part One: A Story") is None
+    assert comicvine_label("HC/TPB") is None
+    assert comicvine_label("Vol. 2: Uprising") == "vol. 2"
+    assert normalize(label="OGN").edition_types == ("original_graphic_novel",)
+
+
+async def test_issue_overrides_are_scoped_to_verified_edition_and_revision(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    data = bundle(numbers=("1", "2"))
+    data.series.series_type = "hardcover"
+    async with factory.begin() as db:
+        sid = (await adopt_source_series_bundle(db, data)).series.id
+        first, second = await db.scalars(
+            select(Issue.id).where(Issue.series_id == sid).order_by(Issue.id)
+        )
+        claim = IssueExternalIdentity(
+            issue_id=first,
+            external_id="702",
+            identity_namespace=IdentityNamespace.LOCG,
+            verification_state=IdentityVerificationState.VERIFIED,
+            evidence_kind=IdentityEvidenceKind.USER_SELECTION,
+        )
+        db.add(claim)
+        await db.flush()
+        book = Publication(id=702, title="Example Book One TPB")
+        await record_locg_issue(
+            db,
+            claim,
+            book,
+            IssueDetails(edition_format="Trade Paperback", cover_type="Perfect Bound"),
+        )
+        await record_locg_issue(db, claim, book)
+        await record_locg_issue(db, claim, Publication(id=705, title="Wrong HC"))
+        await record_locg_issue(db, claim, Publication(id=702, variant_of=123, title="Variant HC"))
+        result = (await _load_issue_response(db, first)).classification
+        assert result.binding == "trade_paperback"
+        assert result.construction == "perfect_bound" and result.volume_number == 1
+        assert result.sources["binding"] == "locg" and "binding" not in result.inherited
+        sibling = (await _load_issue_response(db, second)).classification
+        assert sibling.binding == "hardcover" and "binding" in sibling.inherited
+        assert sibling.volume_number is None
+        assert (await _load_series_response(db, sid)).classification.binding == "hardcover"
+        claim.revision += 1
+        await db.flush()
+        assert (await _load_issue_response(db, first)).classification.binding == "hardcover"
+        await db.delete(claim)
+        await db.flush()
+        assert (
+            await db.scalar(
+                select(PublicationClassification.id).where(
+                    PublicationClassification.issue_identity_id.is_not(None)
+                )
+            )
+            is None
+        )
+
+
+async def test_source_priority_is_dynamic_and_conflicts_are_not_silently_combined(
+    identity_probe_db,
+):
+    _, factory, _ = identity_probe_db
+    data = bundle(numbers=("1",))
+    data.series.series_type = "hardcover"
+    async with factory.begin() as db:
+        sid = (await adopt_source_series_bundle(db, data)).series.id
+        db.add(
+            SeriesExternalIdentity(
+                series_id=sid,
+                external_id="999",
+                identity_namespace=IdentityNamespace.GCD,
+                verification_state=IdentityVerificationState.VERIFIED,
+                evidence_kind=IdentityEvidenceKind.USER_SELECTION,
+            )
+        )
+        await db.flush()
+        gcd = gcd_series(
+            {
+                "id": 999,
+                "name": "Example",
+                "binding": "trade paperback",
+                "publishing_format": "graphic novel",
+            }
+        )
+        await record_series(db, sid, [gcd], reviewed_gcd=True)
+        assert not (await _load_series_response(db, sid)).classification.conflicts
+        await record_series(db, sid, [gcd])
+        result = (await _load_series_response(db, sid)).classification
+        assert result.binding == "hardcover" and "binding" in result.conflicts
+        assert result.publishing_format == "graphic_novel"
+        metron = await db.scalar(
+            select(MetadataSourceConfig).where(
+                MetadataSourceConfig.source == MetadataSource.METRON_API.value
+            )
+        )
+        metron.priority = 99
+        await db.flush()
+        result = (await _load_series_response(db, sid)).classification
+        assert result.binding == "trade_paperback" and result.sources["binding"] == "gcd_api_v2"
+
+
+async def test_locked_empty_library_binding_is_not_refilled_by_provider(identity_probe_db):
+    from pullbox.schemas.series_metadata_editor import SeriesMetadataEditorReview
+    from tests.integration.metadata_identity.test_series_editor_contract import save
+
+    _, factory, _ = identity_probe_db
+    data = bundle(numbers=("1",))
+    data.series.series_type = "hardcover"
+    async with factory.begin() as db:
+        sid = (await adopt_source_series_bundle(db, data)).series.id
+    await save(
+        factory,
+        sid,
+        SeriesMetadataEditorReview.model_validate(
+            {"mode": "library_only", "edits": {"binding": {"action": "clear"}}}
+        ),
+    )
+    async with factory() as db:
+        assert (await _load_series_response(db, sid)).classification.binding is None

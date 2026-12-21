@@ -21,6 +21,7 @@ from pullbox.providers.metadata.gcd_numbers import normalize_gcd_issue
 from pullbox.providers.metadata.gcd_publication_details import (
     api_keywords,
     api_publication_details,
+    publication_label,
     series_choices,
     set_store_date,
 )
@@ -101,6 +102,8 @@ def series(value: object, *, detail: bool = True) -> ProviderSeriesRead:
     active = row.get("active_issue_ids")
     return ProviderSeriesRead(
         publication_choices=series_choices(row) if detail else {},
+        publication_type=publication_label(row.get("publication_type")) if detail else None,
+        publishing_format=publication_label(row.get("publishing_format")) if detail else None,
         keyword_choices=api_keywords(row) if detail else None,
         source=SOURCE,
         identity_namespace=SOURCE.identity_namespace,

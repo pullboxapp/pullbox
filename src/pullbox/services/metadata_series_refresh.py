@@ -99,6 +99,7 @@ from pullbox.services.metron_crosslinks import (
     with_verified_links,
 )
 from pullbox.services.provider_artwork import ProviderArtworkClient, pending_provider_cover
+from pullbox.services.publication_classification import record_series
 from pullbox.services.series_issue_linking import (
     LibraryMember,
     SeriesIssueCheck,
@@ -649,6 +650,12 @@ async def refresh_series_catalog_from_sources(
                 supplemental=supplemental,
                 locg_excluded=locg_excluded,
                 anchored_links=frozenset(anchored_links),
+            )
+            await record_series(
+                session,
+                series_id,
+                profiles.values(),
+                reviewed_gcd=bool(len(before.issues) == 1 and before.issues[0].gcd_edition),
             )
             # Another catalog in this same write must not turn a standalone into a run.
             if projected:

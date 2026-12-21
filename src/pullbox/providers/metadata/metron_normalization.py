@@ -175,6 +175,7 @@ def series(value: object, *, detail: bool = False) -> ProviderSeriesRead:
         title = title.removesuffix(suffix)
     if not title.strip():
         raise ValueError("Expected a series title")
+    format_name = _named(row.get("series_type")) if detail else None
     volume = _integer(row.get("volume"))
     status = _text(row.get("status"))
     return ProviderSeriesRead(
@@ -194,6 +195,7 @@ def series(value: object, *, detail: bool = False) -> ProviderSeriesRead:
         sort_title=_text(row.get("sort_name")),
         volume=str(volume) if volume is not None else None,
         series_type=_series_type(row.get("series_type")),
+        publishing_format=format_name if format_name and len(format_name) <= 255 else None,
         status={
             "ongoing": "continuing",
             "completed": "ended",

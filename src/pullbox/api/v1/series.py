@@ -49,6 +49,7 @@ from pullbox.services.metadata_series_adoption import (
 from pullbox.services.metadata_service import MetadataService
 from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.metadata_sources import load_source_runtime
+from pullbox.services.publication_classification import classification
 from pullbox.services.search_targets import load_series_wanted_search_targets
 from pullbox.services.series_metadata_links import SOURCE_LABELS
 from pullbox.services.series_service import SeriesService, want_auto_skipped_issues
@@ -171,13 +172,11 @@ async def _load_series_response(session: DbSession, series_id: int) -> SeriesRes
     if row is None:
         raise NotFoundError("Series", series_id)
     series, owned_count, wanted_count = row
-    return SeriesResponse.model_validate(
-        _enrich_series(
-            series,
-            owned_count=int(owned_count or 0),
-            wanted_count=int(wanted_count or 0),
-        )
+    data = _enrich_series(
+        series, owned_count=int(owned_count or 0), wanted_count=int(wanted_count or 0)
     )
+    data["classification"] = await classification(session, series)
+    return SeriesResponse.model_validate(data)
 
 
 async def _build_metadata_service(session: DbSession) -> MetadataService:

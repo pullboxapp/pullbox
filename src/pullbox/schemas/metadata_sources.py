@@ -317,6 +317,12 @@ class ProviderSeriesRead(BaseModel):
     year_end: int | None = None
     volume: str | None = None
     series_type: str | None = None
+    publication_type: str | None = Field(
+        default=None, max_length=255, exclude_if=lambda v: v is None
+    )
+    publishing_format: str | None = Field(
+        default=None, max_length=255, exclude_if=lambda v: v is None
+    )
     edition_catalog: GcdEditionSeries | None = Field(default=None, exclude=True)
     status: str | None = None
     language: str | None = None

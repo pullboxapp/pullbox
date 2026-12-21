@@ -1,0 +1,286 @@
+"""Verified observations follow their links. Resolve defaults only on detail reads."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from sqlalchemy import String, cast, func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
+from pullbox.core.metadata_identity_state import IdentityVerificationState
+from pullbox.core.publication import comicvine_label, normalize
+from pullbox.models.issue import Issue
+from pullbox.models.issue_edition import IssueEdition
+from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+from pullbox.models.publication import PublicationClassification as Record
+from pullbox.schemas.metadata_sources import (
+    MetadataDomain,
+    PrioritySource,
+    ProviderIssueRead,
+    ProviderSeriesRead,
+)
+from pullbox.schemas.publication import PublicationFacts, PublicationRead
+from pullbox.services.metadata_assembly import FieldPriority
+from pullbox.services.metadata_baselines import load_metadata_baseline
+from pullbox.services.metadata_sources import read_source_policies
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from pullbox.models.series import Series
+    from pullbox.providers.metadata.locg import IssueDetails, Publication, SeriesHit
+
+type Link = SeriesExternalIdentity | IssueExternalIdentity
+
+
+async def _record(
+    session: AsyncSession, link: Link, source: PrioritySource, **labels: str | None
+) -> None:
+    if link.verification_state != IdentityVerificationState.VERIFIED:
+        return
+    owner = (
+        Record.series_identity_id
+        if isinstance(link, SeriesExternalIdentity)
+        else Record.issue_identity_id
+    )
+    values = {k: v for k, v in labels.items() if v and v.isprintable() and len(v) <= 500}
+    if not values:
+        return
+    facts = normalize(**values)
+    if not any(facts.model_dump().values()):
+        return
+    payload = {
+        **facts.model_dump(mode="json"),
+        "external_id": link.external_id,
+        "identity_revision": link.revision,
+        "raw_labels": values,
+    }
+    insert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
+    statement = insert(Record).values({owner.key: link.id, "source": source, **payload})
+    changed = (Record.external_id != link.external_id) | (Record.identity_revision != link.revision)
+    # Listing a volume again must not replace the full detail from the same link.
+    if (
+        source != "locg"
+        or not isinstance(link, IssueExternalIdentity)
+        or labels.get("label")
+        or labels.get("construction")
+    ):
+        changed = changed | (
+            cast(Record.raw_labels, String) != cast(statement.excluded.raw_labels, String)
+        )
+    await session.execute(
+        statement.on_conflict_do_update(
+            index_elements=[owner, Record.source],
+            set_={**payload, "updated_at": func.now()},
+            where=changed,
+        )
+    )
+
+
+async def record_series(
+    session: AsyncSession,
+    series_id: int,
+    profiles: Iterable[ProviderSeriesRead],
+    *,
+    reviewed_gcd: bool = False,
+) -> None:
+    links = {
+        link.identity_namespace: link
+        for link in await session.scalars(
+            select(SeriesExternalIdentity).where(SeriesExternalIdentity.series_id == series_id)
+        )
+    }
+    for profile in profiles:
+        namespace = profile.source.identity_namespace
+        link = links.get(namespace)
+        if (
+            not link
+            or profile.identity_namespace != namespace
+            or link.external_id != profile.external_id
+            or (reviewed_gcd and namespace is IdentityNamespace.GCD)
+        ):
+            continue
+        binding = profile.publication_choices.get("binding")
+        await _record(
+            session,
+            link,
+            profile.source,
+            title=profile.title,
+            label=profile.series_type,
+            publication=profile.publication_type,
+            publishing=profile.publishing_format,
+            binding=binding if isinstance(binding, str) else None,
+        )
+
+
+async def record_issue(session: AsyncSession, issue_id: int, profile: ProviderIssueRead) -> None:
+    # Only Comic Vine uses the issue name itself as an edition/ordinal label.
+    # Do not interpret arbitrary story titles, e.g. "The Last Annual".
+    if (
+        profile.source.identity_namespace != IdentityNamespace.COMICVINE
+        or profile.identity_namespace != IdentityNamespace.COMICVINE
+    ):
+        return
+    title = comicvine_label(profile.title)
+    if not title:
+        return
+    link = await session.scalar(
+        select(IssueExternalIdentity)
+        .join(Issue, Issue.id == IssueExternalIdentity.issue_id)
+        .join(SeriesExternalIdentity, SeriesExternalIdentity.series_id == Issue.series_id)
+        .where(
+            IssueExternalIdentity.issue_id == issue_id,
+            IssueExternalIdentity.identity_namespace == IdentityNamespace.COMICVINE,
+            IssueExternalIdentity.external_id == profile.external_id,
+            SeriesExternalIdentity.identity_namespace == IdentityNamespace.COMICVINE,
+            SeriesExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
+            SeriesExternalIdentity.external_id == profile.series_external_id,
+        )
+    )
+    if link:
+        await _record(session, link, profile.source, title=title)
+
+
+async def record_locg_series(
+    session: AsyncSession, link: SeriesExternalIdentity, hit: SeriesHit
+) -> None:
+    if link.identity_namespace == IdentityNamespace.LOCG and link.external_id == str(hit.id):
+        await _record(
+            session,
+            link,
+            "locg",
+            title=hit.title,
+            publishing=hit.overview.archive_format if hit.overview else None,
+        )
+
+
+async def record_locg_issue(
+    session: AsyncSession,
+    link: IssueExternalIdentity,
+    publication: Publication | None,
+    detail: IssueDetails | None = None,
+) -> None:
+    if link.identity_namespace != IdentityNamespace.LOCG or (
+        publication and (publication.variant_of or link.external_id != str(publication.id))
+    ):
+        return
+    await _record(
+        session,
+        link,
+        "locg",
+        title=publication.title if publication else None,
+        label=detail.edition_format if detail else None,
+        construction=detail.cover_type if detail else None,
+    )
+
+
+async def _observations(session: AsyncSession, local_id: int, *, issue: bool) -> list[Record]:
+    owner = IssueExternalIdentity if issue else SeriesExternalIdentity
+    key = IssueExternalIdentity.issue_id if issue else SeriesExternalIdentity.series_id
+    return list(
+        await session.scalars(
+            select(Record)
+            .join(owner)
+            .where(
+                key == local_id,
+                owner.verification_state == IdentityVerificationState.VERIFIED,
+                owner.external_id == Record.external_id,
+                owner.revision == Record.identity_revision,
+            )
+        )
+    )
+
+
+class _Resolved:
+    def __init__(self, priority: FieldPriority):
+        self.priority = priority
+        self.values: dict[str, object] = {}
+        self.sources: dict[str, str] = {}
+        self.conflicts: set[str] = set()
+        self.inherited: set[str] = set()
+
+    def apply(self, rows: list[Record], *, issue: bool) -> None:
+        def rank(row: Record) -> tuple[int, bool, str]:
+            source: PrioritySource = "locg" if row.source == "locg" else MetadataSource(row.source)
+            return self.priority.rank(source, MetadataDomain.CORE)
+
+        rows.sort(key=rank)
+        for key in PublicationFacts.model_fields:
+            evidence = [(r.source, getattr(r, key)) for r in rows if getattr(r, key)]
+            if not evidence:
+                continue
+            source, value = evidence[0]
+            if key == "edition_types":
+                value = tuple(dict.fromkeys(t for _, types in evidence for t in types))
+            elif any(item != value for _, item in evidence[1:]):
+                self.conflicts.add(key)
+            self.values[key] = value
+            self.sources[key] = source
+            if issue:
+                self.inherited.discard(key)
+
+    async def physical(
+        self, session: AsyncSession, local_id: int, field: str, saved: str | None
+    ) -> None:
+        kind = MetadataEntityKind.SERIES if field == "binding" else MetadataEntityKind.ISSUE
+        baseline = await load_metadata_baseline(session, kind, local_id)
+        origin = (
+            next((o for o in baseline.snapshot.origins if o.field == field), None)
+            if baseline
+            else None
+        )
+        protected = bool(origin and origin.user_override)
+        facts = normalize(binding=saved)
+        for key in ("binding", "construction"):
+            value = getattr(facts, key)
+            if protected or (
+                value
+                and (
+                    key not in self.values
+                    or key in self.inherited
+                    or not origin
+                    or not origin.managed_source
+                )
+            ):
+                self.values[key] = value
+                self.sources[key] = (
+                    str(origin.copied_from or origin.source or "library") if origin else "library"
+                )
+                self.inherited.discard(key)
+
+    def read(self) -> PublicationRead:
+        return PublicationRead.model_validate(
+            {
+                **self.values,
+                "sources": self.sources,
+                "conflicts": sorted(self.conflicts),
+                "inherited": sorted(self.inherited),
+            }
+        )
+
+
+async def classification(
+    session: AsyncSession, series: Series, issue_id: int | None = None
+) -> PublicationRead:
+    result = _Resolved(FieldPriority(await read_source_policies(session)))
+    result.apply(await _observations(session, series.id, issue=False), issue=False)
+    await result.physical(session, series.id, "binding", series.binding)
+    if issue_id is not None:
+        # A run's volume is not the sequence number of an individual book.
+        for key in ("volume_number", "volume_designation"):
+            result.values.pop(key, None)
+            result.sources.pop(key, None)
+            result.conflicts.discard(key)
+        result.inherited.update(result.values)
+        result.apply(await _observations(session, issue_id, issue=True), issue=True)
+        label = await session.scalar(
+            select(IssueEdition.edition_format).where(
+                IssueEdition.issue_id == issue_id, IssueEdition.edition_key == "library"
+            )
+        )
+        await result.physical(session, issue_id, "edition_format", label)
+    return result.read()

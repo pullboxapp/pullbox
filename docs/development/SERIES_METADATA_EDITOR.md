@@ -3,6 +3,30 @@
 This milestone edits one series and its eligible `series.json` outputs. Comic-file
 propagation and bulk editing remain separate. Anna verification is parked.
 
+## Publication classification
+
+The series and issue detail API responses include a read-only `classification`.
+It is not the legacy series or issue type used by matching and naming. For
+example, a hardcover omnibus can be a book, a collected edition, an omnibus
+and a hardcover at the same time. An absent value means unknown. Standard
+does not establish a binding, and a numbered book is not a series volume.
+
+The `publication_classifications` table stores normalized observations and
+original labels per verified provider link and source. Deleting the link
+deletes its observations; stale or superseded revisions are not used.
+GCD supplies publication type, publishing format and physical details.
+Metron supplies its series type. Comic Vine can supply a format or book
+designation in place of an issue title. LOCG can supply edition suffixes
+and physical details separately. These observations describe catalog entries,
+not which printing or file the user owns.
+
+Detail reads resolve fields using core metadata priority at each level. Issue
+facts override inherited defaults without updating the series or siblings.
+The response reports sources, inherited fields and disagreements. Protected
+library bindings and issue edition formats, including protected clears, are
+respected. This projection makes no provider calls, does not fill titles,
+and does not modify XML, sidecars, filenames or legacy types.
+
 ## User Workflow
 
 Open **Edit metadata** from series details and edit fields directly. A field's

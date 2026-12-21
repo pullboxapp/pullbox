@@ -131,7 +131,10 @@ async def save_issue_catalog(
     profiles: Iterable[ProviderIssueRead],
 ) -> None:
     """Save only after the caller rechecks the linked issue inside its write scope."""
+    from pullbox.services.publication_classification import record_issue
+
     for profile in profiles:
+        await record_issue(session, issue_id, profile)
         await index_issue_cast(session, issue_id, profile)
         await index_credits(
             session,

@@ -21,7 +21,7 @@ from pullbox.providers.metadata.gcd_local_database import (
 if TYPE_CHECKING:
     import sqlite3
 
-    from pullbox.schemas.metadata_sources import ProviderIssueRead
+    from pullbox.schemas.metadata_sources import ProviderIssueRead, ProviderSeriesRead
 
 _PUBLISHER = table("gcd_indicia_publisher", column("id"), column("name"), column("deleted"))
 _BRAND = table("gcd_brand", column("id"), column("name"), column("deleted"))
@@ -38,6 +38,7 @@ _ASSIGNMENT = table(
 )
 _TAG = table("taggit_tag", column("id"), column("name"))
 _COUNTRY = table("stddata_country", column("id"), column("code"))
+_PUBLICATION = table("gcd_series_publication_type", column("id"), column("name"))
 _PHYSICAL = ("color", "dimensions", "paper_stock", "binding")
 
 
@@ -127,10 +128,28 @@ def series_choices(row: dict[str, object]) -> dict[str, str | bool]:
     return choices
 
 
-def local_series_choices(db: sqlite3.Connection, row: sqlite3.Row) -> dict[str, str | bool]:
+def publication_label(value: object) -> str | None:
+    return _name(value.get("name") if isinstance(value, dict) else value)
+
+
+def local_series_choices(
+    db: sqlite3.Connection, row: sqlite3.Row, profile: ProviderSeriesRead
+) -> dict[str, str | bool]:
     # Optional dump columns must not change the minimum supported search schema.
     available = {c[0] for c in db.execute("SELECT name FROM pragma_table_info('gcd_series')")}
     query = select(SERIES.c.id).where(SERIES.c.id == row["id"])
+    if "publishing_format" in available:
+        query = query.add_columns(
+            func.substr(column("publishing_format"), 1, 256).label("publishing_format")
+        )
+    if "publication_type_id" in available and optional_profile(db, (_PUBLICATION,)):
+        publication = (
+            select(func.substr(_PUBLICATION.c.name, 1, 256))
+            .where(_PUBLICATION.c.id == column("publication_type_id"))
+            .limit(1)
+            .scalar_subquery()
+        )
+        query = query.add_columns(publication.label("publication_type"))
     for key in (*_PHYSICAL, "year_began_uncertain", "year_ended_uncertain"):
         if key in available:
             query = query.add_columns(
@@ -145,7 +164,12 @@ def local_series_choices(db: sqlite3.Connection, row: sqlite3.Row) -> dict[str, 
         )
         query = query.add_columns(country.label("country"))
     extra = rows(db, query)
-    return series_choices({**dict(row), **dict(extra[0])}) if extra else {}
+    if not extra:
+        return {}
+    facts = {**dict(row), **dict(extra[0])}
+    profile.publishing_format = publication_label(facts.get("publishing_format"))
+    profile.publication_type = publication_label(facts.get("publication_type"))
+    return series_choices(facts)
 
 
 def _distinct_names(names: list[object]) -> tuple[str, ...] | None:

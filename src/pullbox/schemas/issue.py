@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from pullbox.models.issue import IssueStatus
 from pullbox.schemas.issue_file_metadata import FileMetadataApproval, FileMetadataReview
 from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
+from pullbox.schemas.publication import PublicationRead
 
 
 class IssueUpdate(BaseModel):
@@ -26,6 +27,7 @@ class IssueResponse(BaseModel):
     series_id: int
     issue_number: float
     issue_number_text: str
+    classification: PublicationRead | None = None
     title: str | None = None
     description: str | None = None
     release_date: date | None = None

@@ -406,7 +406,7 @@ class GcdLocalSource:
                 if row["on_sale_date"] and row.get("on_sale_date_uncertain") is None:
                     return None
             profile = _series(found[0], self.snapshot)
-            profile.publication_choices = local_series_choices(db, found[0])
+            profile.publication_choices = local_series_choices(db, found[0], profile)
             if (
                 require_single_printing
                 and profile.publication_choices.get("binding") == "saddle-stitched"
@@ -654,7 +654,7 @@ class GcdLocalSource:
             if not found:
                 return None
             profile = _series(found[0], self.snapshot)
-            profile.publication_choices = local_series_choices(db, found[0])
+            profile.publication_choices = local_series_choices(db, found[0], profile)
             profile.keyword_choices = local_keywords(db, found[0]["id"], "series")
             return profile
 

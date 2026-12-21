@@ -47,6 +47,7 @@ from pullbox.services.metadata_editor_origins import choice_proof, locg_links, s
 from pullbox.services.metadata_issue_contents import save_index
 from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
 from pullbox.services.metadata_story_titles import single_story_title
+from pullbox.services.publication_classification import record_locg_issue
 from pullbox.services.variant_facts import record_primary
 
 _DOLLAR_PRICE = re.compile(r"\$[0-9]{1,5}(?:\.[0-9]{2})?")
@@ -378,6 +379,21 @@ class LocgEditor:
             checked,
         )
         if saved:
+            link = await session.get(IssueExternalIdentity, self.binding.id)
+            if (
+                link
+                and link.issue_id == self.local_id
+                and link.external_id == self.external_id
+                and link.revision == self.binding.revision
+            ):
+                await record_locg_issue(
+                    session,
+                    link,
+                    self.located
+                    or self.linked
+                    or (self.edition.publication if self.edition else None),
+                    detail,
+                )
             await index_credits(
                 session,
                 self.local_id,
