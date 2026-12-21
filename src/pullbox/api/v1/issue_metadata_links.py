@@ -15,6 +15,7 @@ from pullbox.core.exceptions import ValidationError
 from pullbox.core.file_safety import FileSafetyError
 from pullbox.models.operation_progress import OperationProgress, OperationProgressType
 from pullbox.schemas.issue_file_metadata import (
+    FileCoverChoice,
     FileMetadataApproval,
     FileMetadataPreview,
     FileMetadataReview,
@@ -40,6 +41,7 @@ from pullbox.schemas.metadata_sources import (
     IssueComparisonRequest,
 )
 from pullbox.schemas.series_metadata_links import MetadataLinkReceipt
+from pullbox.services import file_variants
 from pullbox.services.archive_metadata_binding import ArchiveMetadataBindingError
 from pullbox.services.archive_metadata_preservation import ArchiveMetadataRenderError
 from pullbox.services.archive_metadata_publication import ArchivePublicationError
@@ -68,6 +70,25 @@ from pullbox.utilities.router import _get_manager, _schedule_dispatch
 
 router = APIRouter(prefix="/issues", tags=["issues"])
 LocalId = Annotated[int, Path(gt=0, lt=2**63)]
+
+
+@router.put("/{issue_id}/files/{file_id}/variant")
+async def choose_file_cover(
+    issue_id: LocalId,
+    file_id: LocalId,
+    body: FileCoverChoice,
+    session: DbSession,
+    _user: InteractiveOperatorUser,
+) -> file_variants.Review | None:
+    """Record the digital cover choice only, without changing the comic or issue."""
+    try:
+        result = await file_variants.choose(session, issue_id, file_id, body.revision, body.choice)
+    except file_variants.CoverChangedError:
+        raise HTTPException(
+            409, "The file or cover choices changed. Reload the issue and try again."
+        ) from None
+    await session.commit()
+    return result
 
 
 @router.delete("/{issue_id}/metadata-sync/size-exemption/{file_id}", status_code=204)

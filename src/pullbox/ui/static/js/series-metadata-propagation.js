@@ -133,6 +133,60 @@ function seriesMetadataPropagation(seriesId) {
   };
 }
 
+function fileCoverChoice(issueId, fileId, saved) {
+  return {
+    savedCover: saved,
+    coverChoice: saved.choice,
+    coverCleared: false,
+    coverSaving: false,
+    coverError: "",
+    coverOptions() {
+      return [
+        { value: "automatic", label: this.savedCover.automatic ? "Automatic: " + this.savedCover.automatic : "Identify automatically" },
+        { value: "unidentified", label: "Keep unidentified" },
+        ...this.savedCover.options.map(item => ({
+          value: String(item.id),
+          label: item.name + (item.providers ? " (" + item.providers + ")" : ""),
+        })),
+      ];
+    },
+    coverStatus() {
+      if (this.savedCover.status === "review") return "The previous cover match changed. Choose a cover again or keep it unidentified.";
+      if (this.savedCover.status === "manual") return "Manually selected: " + this.savedCover.name;
+      if (this.savedCover.status === "automatic") return "Identified from the original filename and matching provider UPCs.";
+      if (this.savedCover.choice === "unidentified") return "Unidentified. Automatic matching is off for this file.";
+      return "Unidentified. No unique UPC match in the original filename.";
+    },
+    async saveCover() {
+      if (this.coverSaving) return;
+      this.coverSaving = true;
+      this.coverError = "";
+      try {
+        const response = await fetch("/api/v1/issues/" + issueId + "/files/" + fileId + "/variant", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": readCsrfTokenFromBody() },
+          body: JSON.stringify({ revision: this.savedCover.revision, choice: this.coverChoice }),
+        });
+        if (!response.ok) {
+          this.coverError = _extractApiErrorMessage(response, await response.json(), "Could not save the cover. Reload the issue and try again.");
+          return;
+        }
+        const updated = await response.json();
+        if (updated === null) {
+          this.coverCleared = true;
+          return;
+        }
+        this.savedCover = updated;
+        this.coverChoice = updated.choice;
+      } catch {
+        this.coverError = "Could not confirm the cover choice. Reload the issue and check it.";
+      } finally {
+        this.coverSaving = false;
+      }
+    },
+  };
+}
+
 function syncSizeExemption(issueId, fileId) {
   return {
     busy: false, removed: false, error: "",

@@ -54,6 +54,29 @@
   {% else %}
     {{ file_path_panel(issue.library_file.file_path, "Path", "Copy path", "issue-library-file") }}
   {% endif %}
+  {% if file_cover %}
+    {% from "components/dropdown_select.html" import dropdown_select %}
+    <div data-testid="file-cover" class="mt-3 min-w-0 space-y-2" x-show="!coverCleared"
+         x-data="fileCoverChoice({{ issue.id }}, {{ issue.library_file.id }}, {{ file_cover|tojson|forceescape }})">
+      <label for="file-cover-trigger" class="block text-sm font-medium text-pb-text-sec">Digital cover</label>
+      <div class="flex flex-wrap items-center gap-2">
+        <div class="min-w-0 flex-1">
+          {{ dropdown_select(name="file-cover", trigger_id="file-cover-trigger",
+              trigger_testid="file-cover-trigger", class_name="w-full", local_model="coverChoice",
+              options_expression="coverOptions()", disabled_expression="coverSaving",
+              wrap_options=true, describedby="file-cover-status",
+              search_label="Filter covers" if file_cover.options|length > 10 else "") }}
+        </div>
+        <button type="button" class="btn-primary btn-sm" @click="saveCover()"
+                :disabled="coverSaving || (coverChoice === savedCover.choice && savedCover.status !== 'review')"
+                x-text="coverSaving ? 'Saving...' : 'Save cover'">Save cover</button>
+      </div>
+      <p id="file-cover-status" data-testid="file-cover-status" class="text-sm text-pb-text-sec"
+         :class="savedCover.status === 'review' && 'text-pb-warning'" role="status" x-text="coverStatus()"></p>
+      <p data-testid="file-cover-error" class="text-sm text-pb-error" role="alert"
+         x-cloak x-show="coverError" x-text="coverError"></p>
+    </div>
+  {% endif %}
   {% if can_edit_file_metadata %}
     {% if (issue.library_file.naming_snapshot or {}).get('metadata_sync_size') %}
       <div class="mt-3 space-y-2" x-data="syncSizeExemption({{ issue.id }}, {{ issue.library_file.id }})">

@@ -187,12 +187,14 @@ def test_variant_registry_upgrade_and_downgrade(alembic_cfg):
                 "issue_variant_sources",
                 "issue_variant_credits",
                 "issue_variant_identifiers",
+                "library_file_variants",
             ):
                 assert conn.execute(text(f"SELECT count(*) FROM {name}")).scalar_one() == 0
         command.downgrade(cfg, "n3d201ab2345")
         with engine.connect() as conn:
             assert conn.execute(text("SELECT id FROM issues")).scalar_one() == 1
             assert "issue_variants" not in inspect(conn).get_table_names()
+            assert "library_file_variants" not in inspect(conn).get_table_names()
     finally:
         engine.dispose()
 
@@ -4169,7 +4171,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["p5f423cd4567"]
+        assert script.get_heads() == ["q60534de5678"]
+        assert script.get_revision("q60534de5678").down_revision == "p5f423cd4567"
         assert script.get_revision("p5f423cd4567").down_revision == "o4e312bc3456"
         assert script.get_revision("o4e312bc3456").down_revision == "n3d201ab2345"
         assert script.get_revision("n3d201ab2345").down_revision == "m2c190fa1234"

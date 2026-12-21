@@ -6,6 +6,7 @@ import json
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import suppress
+from dataclasses import asdict
 from typing import Annotated, cast
 from urllib.parse import unquote, urlencode, urlsplit
 
@@ -48,6 +49,7 @@ from pullbox.services import (
     creator_issues,
     creator_presentation,
     creator_profiles,
+    file_variants,
 )
 from pullbox.services.airdcpp_route_tokens import (
     can_override_dc_rejection,
@@ -557,6 +559,11 @@ async def issue_detail(
         )
         paired_import_metadata_enabled = policy.update_embedded_comicinfo_from_match
 
+    cover_review = (
+        await file_variants.review(session, issue_id, issue.library_file.id)
+        if issue.library_file and issue.status == IssueStatus.OWNED
+        else None
+    )
     return _templates().TemplateResponse(
         request,
         "pages/issue_detail.html",
@@ -564,6 +571,7 @@ async def issue_detail(
             request,
             user,
             issue=issue,
+            file_cover=asdict(cover_review) if cover_review else None,
             issue_cover_fallback=await _issue_cover_fallback(session, issue),
             metadata_sync=await sync_settings(session),
             paired_import_metadata_enabled=paired_import_metadata_enabled,

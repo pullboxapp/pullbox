@@ -370,6 +370,20 @@ PostgreSQL where the code already supports it.
 
 ## 4. Schema Conventions
 
+### Variant identification and copy ownership
+
+Provider listings describe editions, not owned copies. Each digital cover
+decision belongs to a library file, not to the issue. Recompute automatic
+matches from the original filename and corroborated identifiers; never infer
+Cover A from issue ownership. A user can override the match or explicitly
+keep the file unidentified. A replacement does not inherit that decision.
+
+The current control requires exactly one registered file. Future multi-file
+support should select a file explicitly and keep its cover separate from the
+reader's preferred file. Physical copies should be separate inventory records,
+each linked to an issue and optionally a variant, never placeholder files.
+Owning a print copy must not satisfy a digital acquisition or enable reading.
+
 ### Metadata Identity Review
 
 Canonical series, issue, and Story Arc provider identities retain append-only

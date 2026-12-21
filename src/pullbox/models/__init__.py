@@ -93,6 +93,7 @@ from pullbox.models.issue_variant import (
     IssueVariantCredit,
     IssueVariantIdentifier,
     IssueVariantSource,
+    LibraryFileVariant,
 )
 from pullbox.models.library import (
     FileFormat,
@@ -278,6 +279,7 @@ __all__ = [
     "LibraryCharacter",
     "LibraryConversion",
     "LibraryFile",
+    "LibraryFileVariant",
     "LibraryRemoval",
     "LibraryRoot",
     "LibraryRootPolicy",

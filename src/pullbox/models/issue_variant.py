@@ -43,6 +43,31 @@ class IssueVariant(Base, IdentityMixin, TimestampMixin):
     treatment: Mapped[str | None] = mapped_column(String(128))
 
 
+class LibraryFileVariant(Base, IdentityMixin, TimestampMixin):
+    """One operator decision per digital file, never a claim about a print copy.
+
+    No decision means automatic. A missing variant with evidence needs review;
+    one without evidence is an explicit request to keep the file unidentified.
+    """
+
+    __tablename__ = "library_file_variants"
+    __table_args__ = (
+        UniqueConstraint("library_file_id", name="uq_file_variant_file"),
+        Index("ix_file_variant_variant", "variant_id"),
+        CheckConstraint(
+            "variant_id IS NULL OR evidence IS NOT NULL", name="ck_file_variant_evidence"
+        ),
+    )
+
+    library_file_id: Mapped[int] = mapped_column(ForeignKey("library_files.id", ondelete="CASCADE"))
+    variant_id: Mapped[int | None] = mapped_column(
+        ForeignKey("issue_variants.id", ondelete="SET NULL")
+    )
+    placement: Mapped[str] = mapped_column(String(64))
+    evidence: Mapped[str | None] = mapped_column(String(64))
+    revision: Mapped[str] = mapped_column(String(32))
+
+
 class IssueVariantSource(Base, IdentityMixin, TimestampMixin):
     """Base issue identities support Cover A; listings already carry their parent ID."""
 
