@@ -95,9 +95,9 @@ from pullbox.services.archive_metadata_rendering import (
 from pullbox.services.archive_series_metadata import file_series_values
 from pullbox.services.issue_file_metadata_review import (
     additive_credits,
+    comicinfo_credit_additions,
     review_credit_losses,
     review_metadata_fields,
-    unpaired_credit_additions,
     verified_comicinfo_corrections,
 )
 from pullbox.services.issue_sync_choices import (
@@ -707,11 +707,6 @@ async def prepare_file_metadata(
         title_selected = (choices and "series.title" in choices) or (
             isinstance(editor, ManagedIssueReview) and "series.title" in editor.series_choices
         )
-        if not title_selected and (
-            title_conflict
-            or any(c.before and c.field in TITLE_PATHS for c in prepared.preview.changes)
-        ):
-            verified_title, from_import = await inspect_title(session, target, files)
         repairs: frozenset[str] = frozenset()
         additions: list[str] = []
         reviewable = (managed or automatic_pair) and not isinstance(editor, RefreshedIssueReview)
@@ -738,7 +733,9 @@ async def prepare_file_metadata(
                     if proposed and await verified_credit_output(session, target, previous):
                         additions = proposed
                 else:
-                    additions = unpaired_credit_additions(binding.metadata, archive, prepared.issue)
+                    additions = await asyncio.to_thread(
+                        comicinfo_credit_additions, binding.metadata, archive, prepared.issue
+                    )
                 if additions:
                     repairs = repairs | {"issue.credits"}
         replacements: frozenset[str] = frozenset()
@@ -760,6 +757,13 @@ async def prepare_file_metadata(
 
                 replacements = await verified_replacements(session, target, files, candidates)
                 repairs = repairs.union(f"issue.{key}" for key in replacements)
+        # A credit conflict can hide a title correction until the preview is rebuilt.
+        if not title_selected and (
+            title_conflict
+            or additions
+            or any(c.before and c.field in TITLE_PATHS for c in prepared.preview.changes)
+        ):
+            verified_title, from_import = await inspect_title(session, target, files)
         # Rebuild a blocked preview once, with the independently checked corrections.
         if archive is not None and (paired_date or repairs or (verified_title and title_conflict)):
             prepared = await asyncio.to_thread(
@@ -1128,7 +1132,11 @@ def review_metadata_pair(
                     role
                     for credit in issue.values.credits or ()
                     for role in credit.role.split(", ")
-                    if role and xml_credit_role(role).title() not in metron_credit_roles()
+                    if role
+                    and any(
+                        label.title() not in metron_credit_roles()
+                        for label in xml_credit_role(role).split(", ")
+                    )
                 ),
                 None,
             )

@@ -107,11 +107,21 @@ _COVER_ART_ROLES = frozenset(
 )
 
 
+# ComicInfo has one Editor field. Only retain these specialized credits
+# there when the file already bills that exact person as an editor.
+RETAINED_EDITOR_ROLES = frozenset({"assistant editor", "associate editor", "group editor"})
+
+_XML_ROLE_ALIASES = {
+    "editor-in-chief": "editor in chief",
+    "editorial assistant": "assistant editor",
+    "senior group editor": "group editor",
+    "design & production": "designer, production",
+}
+
+
 def xml_credit_role(role: str) -> str:
     """Use schema spellings without inferring an interior role from cover art."""
-    if role == "editor-in-chief":
-        return "editor in chief"
-    return "cover" if role in _COVER_ART_ROLES else role
+    return "cover" if role in _COVER_ART_ROLES else _XML_ROLE_ALIASES.get(role, role)
 
 
 def xml_credits(credits: tuple[MetadataCredit, ...]) -> tuple[MetadataCredit, ...]:
@@ -137,14 +147,12 @@ def comicinfo_credits(
     supported = set(COMICINFO_ROLES.values())
     if legacy_artist:
         supported.add("artist")
-    # ComicInfo has no Assistant Editor field. Retain a name already billed under
-    # Editor without adding it to comics that only credit it in MetronInfo.
     billed = {c.name for c in existing or () if "editor" in c.role.split(", ")}
     projected = []
     for credit in xml_credits(credits):
         roles = set(credit.role.split(", "))
         visible = roles & supported
-        if "assistant editor" in roles and credit.name in billed:
+        if roles & RETAINED_EDITOR_ROLES and credit.name in billed:
             visible.add("editor")
         if "artist" in visible:
             visible.remove("artist")

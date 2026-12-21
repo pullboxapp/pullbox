@@ -11,6 +11,7 @@ from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.schemas.issue_file_metadata import FileMetadataChange, FileMetadataPreview
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.services.archive_metadata_binding import ArchiveMetadataTarget
+from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
 from pullbox.services.archive_metadata_rendering import (
     ArchiveMetadataRenderError,
     render_archive_metadata,
@@ -22,7 +23,9 @@ from pullbox.services.issue_file_metadata import (
     equivalent_format_change,
     verified_reference_fields,
 )
+from pullbox.services.issue_file_metadata_review import comicinfo_credit_additions
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState
+from pullbox.services.series_metadata_propagation_rendering import REFRESH_FIELDS
 
 
 def stable_propagation_evidence(value: RefreshEntityState | ArchiveMetadataTarget) -> bytes:
@@ -100,6 +103,16 @@ def prepare_projection(
         old, new = _fields(original), _fields(rendered)
         if name == "ComicInfo.xml":
             aliases = equivalent_comicinfo_alias_changes(old, new)
+        elif (
+            fields >= REFRESH_FIELDS
+            and issue.values.credits
+            and not any(path.startswith("MetronInfo/Credits[") for path in old)
+        ):
+            # A valid pair can still have credits only in ComicInfo. Use the
+            # normal issue review gates, never extend a series-only edit.
+            archive = reconcile_archive_metadata(files, story_baseline=issue)
+            if comicinfo_credit_additions(bound, archive, issue):
+                raise ArchiveMetadataRenderError("propagation_pair_required")
         key = "ComicInfo/Format[1]" if name == "ComicInfo.xml" else "MetronInfo/Series[1]/Format[1]"
         formats[name] = old.get(key)
         changes.extend(

@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from pullbox.core.archive_metadata import ArchiveMetadataFiles, MetadataFile
 from pullbox.core.archive_metadata_fields import (
     COMICINFO_ROLES,
+    RETAINED_EDITOR_ROLES,
     archive_language_code,
     canonical_archive_format,
     comicinfo_credits_match,
@@ -300,7 +301,7 @@ class _ComicInfoReader:
             roles = credit.role.split(", ")
             if role in roles:
                 required.add(credit.name)
-            elif role != "editor" or "assistant editor" not in roles:
+            elif role != "editor" or RETAINED_EDITOR_ROLES.isdisjoint(roles):
                 continue
             names.append((credit.name, [part.strip() for part in credit.name.split(",")]))
         # ComicInfo has no name boundaries. Match complete paired names per role,
@@ -318,7 +319,7 @@ class _ComicInfoReader:
             matched.append(match[0])
             offset += len(match[1])
             remaining.remove(match)
-        # An assistant may be credited only in MetronInfo, never a missing regular editor.
+        # Specialized editors may appear only in MetronInfo, regular editors may not.
         return matched if required.issubset(matched) else parts
 
     def diagnostic(self, code: str, locator: str) -> None:

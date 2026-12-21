@@ -116,29 +116,33 @@ def _credit_labels(pairs: set[tuple[str, str]]) -> list[str]:
     return [f"{name} ({role})" if role else name for name, role in sorted(pairs)]
 
 
-def unpaired_credit_additions(
+def comicinfo_credit_additions(
     metadata: SeriesRefreshState, archive: ArchiveMetadataReconciliation, issue: MetadataSnapshot
 ) -> list[str]:
-    """Only extend an exactly identified ComicInfo from the saved, authoritative roster."""
+    """Only extend a ComicInfo-only roster from the saved, authoritative roster."""
     member = metadata.issues[0]
     ci = archive.comicinfo
+    title = metadata.series.values.title
+    source = _verified_source(member, issue, "credits")
     embedded, saved = ci.issue.credits, issue.values.credits
     if (
         not embedded
         or not saved
-        or archive.files.metroninfo.entry_count
         or archive.identity_conflicts
         or archive.files.legacy_artist_projection
         or not ci.series.title
-        or ci.series.title != metadata.series.values.title
+        or not title
+        or (
+            ci.series.title != title
+            and not series_title_matches(ci.series.title, title, issue, archive)
+        )
         or not ci.issue.issue_number_text
         or ci.issue.issue_number_text != member.values.issue_number_text
         or not member.baseline
         or saved != member.values.credits
         or saved != member.baseline.values.credits
         or not (
-            _verified_source(member, issue, "credits")
-            or any(o.field == "credits" and o.user_override for o in member.baseline.origins)
+            source or any(o.field == "credits" and o.user_override for o in member.baseline.origins)
         )
     ):
         return []
@@ -149,12 +153,26 @@ def unpaired_credit_additions(
         for parent in metadata.series.identities
     ):
         return []
+    if archive.files.metroninfo.entry_count:
+        # A second document needs its own verified issue anchor. Never replace
+        # an existing credit container, even one with no readable names.
+        mi = archive.metroninfo
+        if (
+            not source
+            or mi.issue.credits
+            or mi.issue.issue_number_text != member.values.issue_number_text
+            or not mi.series.title
+            or not series_title_matches(mi.series.title, title, issue, archive)
+            or not any(item.identity in member.identities for item in mi.evidence)
+            or preserved_roots(archive.files)[1].find("Credits") is not None
+        ):
+            return []
     projected = comicinfo_credits(saved, existing=embedded)
     existing, current = _billing(embedded), _billing(xml_credits(saved))
     if (
         not existing
         or not existing <= _billing(projected)
-        or not existing < current
+        or not current - existing
         or len({c.name.casefold() for c in saved}) != len(saved)
         or any(not c.role or "," in c.name for c in (*saved, *embedded))
         or not {role.title() for _, role in current} <= set(metron_credit_roles())
@@ -217,11 +235,15 @@ def review_credit_losses(
     library = member.values.credits
     ci = archive.comicinfo.issue.credits
     mi = archive.metroninfo.issue.credits
-    existing = _billing(library) | _billing(ci) | _billing(mi)
 
     def losses(chosen: tuple[MetadataCredit, ...] | None) -> list[str]:
         visible = comicinfo_credits(
             chosen or (), existing=ci, legacy_artist=archive.files.legacy_artist_projection
+        )
+        # XML projection aliases do not delete a file credit. Keep the library
+        # comparison exact so replacing a specific database role still warns.
+        existing = (
+            _billing(library) | _billing(ci) | (_billing(mi) - _billing(xml_credits(chosen or ())))
         )
         return _credit_labels(existing - _billing(chosen) - _billing(visible))
 

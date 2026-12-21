@@ -9,11 +9,13 @@ import pytest
 from defusedxml.ElementTree import fromstring
 
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
+from pullbox.models import Issue, LibraryFile, Series
 from pullbox.models.config import SystemConfig
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.schemas.issue_metadata_editor import ManagedIssueReview
 from pullbox.schemas.metadata_credits import parse_credits
 from pullbox.schemas.metadata_snapshot import FieldOrigin, field_domain
+from pullbox.services.archive_metadata_preservation import ArchiveMetadataRenderError
 from pullbox.services.archive_metadata_publication import (
     ArchivePublicationError,
     PublicationState,
@@ -32,6 +34,7 @@ from pullbox.services.metadata_baselines import (
 )
 from pullbox.services.metadata_credits import read_issue_credits, write_issue_credits
 from pullbox.services.metadata_sync import inspect_issue_sync, pair_review_reason
+from pullbox.services.series_metadata_propagation_rendering import REFRESH_FIELDS
 from tests.api.test_issue_archive_metadata import sec_db as sec_db
 from tests.integration.metadata_identity.test_archive_metadata_publication import prepared, record
 from tests.integration.metadata_identity.test_issue_metadata_editor import no_control, no_progress
@@ -50,7 +53,7 @@ ADDITIONS = parse_credits(
 )
 
 
-async def seed(factory, plan, case):
+async def seed(factory, plan, case, *, credits=ADDITIONS):
     iid = plan.target.binding.metadata.issues[0].local_id
     saved = await record(factory, plan)
     async with factory.begin() as session:
@@ -59,7 +62,6 @@ async def seed(factory, plan, case):
     async with factory.begin() as session:
         session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
         old = await load_metadata_baseline(session, MetadataEntityKind.ISSUE, iid)
-        credits = ADDITIONS
         if case == "drop":
             credits = parse_credits([credits[0], {"name": "Rob Liefeld", "role": "cover, writer"}])
         if case == "ambiguous":
@@ -95,6 +97,142 @@ async def seed(factory, plan, case):
             )
             session.add(IssueExternalIdentity(issue_id=iid, external_id="12", **verified))
     return iid
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "single",
+        "empty",
+        "extra_id",
+        "missing_id",
+        "missing_parent",
+        "other_title",
+        "different_editor",
+        "existing",
+        "unknown_role",
+    ],
+)
+async def test_identified_credit_projection_preserves_editor_billing(sec_db, tmp_path, case):
+    roster = parse_credits(
+        [
+            {"name": "Ari", "role": "writer, cover"},
+            {"name": "Bea", "role": "senior group editor"},
+            {"name": "Cam", "role": "editorial assistant"},
+            {"name": "Dev", "role": "associate editor"},
+            {
+                "name": "Eli",
+                "role": "design & production" if case != "unknown_role" else "unlisted role",
+            },
+        ]
+    )
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        sid = plan.target.binding.metadata.series.local_id
+        iid = await seed(sec_db, plan, "auto", credits=roster)
+        title = "Other" if case == "other_title" else "Example - Crew"
+        billed = "Other, Bea" if case == "different_editor" else "Dev, Bea"
+        parent = "" if case == "missing_parent" else "[cv_vol_id:300]"
+        comic = (
+            f"<ComicInfo><Series>{title}</Series><Number>50-X</Number>"
+            "<Count>0</Count><Format>Single Issue</Format>"
+            f"<Writer>Ari</Writer><Editor>{billed}</Editor>"
+            f"<Notes>{parent} [cv_issue_id:400]</Notes></ComicInfo>"
+        )
+        cv = "" if case == "extra_id" else '<ID source="Comic Vine">400</ID>'
+        ids = (
+            ""
+            if case == "missing_id"
+            else f'<IDS><ID source="Metron" primary="true">42</ID>{cv}</IDS>'
+        )
+        series_id = "" if case == "missing_id" else ' id="12"'
+        previous = (
+            "<Credits><Credit><Creator>Unlisted</Creator><Roles><Role>Artist</Role></Roles></Credit></Credits>"
+            if case == "existing"
+            else ""
+        )
+        with ZipFile(path, "w") as archive:
+            archive.writestr("page.jpg", b"page bytes")
+            archive.writestr("ComicInfo.xml", comic)
+            if case != "single":
+                archive.writestr(
+                    "MetronInfo.xml",
+                    f"<MetronInfo>{ids}<Series{series_id}><Name>Example: Crew</Name>"
+                    "<SortName>Example</SortName><StartYear>1992</StartYear>"
+                    "<Format>Single Issue</Format></Series>"
+                    f"<Number>50-X</Number>{previous}</MetronInfo>",
+                )
+        async with sec_db.begin() as db:
+            parent_series = await db.get(Series, sid)
+            parent_series.title = "Example: Crew"
+            parent_series.comicvine_id = 300
+            (await db.get(Issue, iid)).comicvine_id = 400
+            attrs = dict(
+                identity_namespace="comicvine",
+                verification_state="verified",
+                evidence_kind="provider_result",
+            )
+            db.add(SeriesExternalIdentity(series_id=sid, external_id="300", **attrs))
+            db.add(IssueExternalIdentity(issue_id=iid, external_id="400", **attrs))
+            file = await db.get(LibraryFile, plan.target.binding.library_file_id)
+            file.file_size = path.stat().st_size
+            file.file_modified_at = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+        before = path.read_bytes()
+        async with sec_db() as db:
+            if case == "empty":
+                narrow = await prepare_file_metadata(
+                    db, iid, propagation_fields=frozenset({"title"})
+                )
+                assert all("Credits" not in row.field for row in narrow.preview.changes)
+                with pytest.raises(ArchiveMetadataRenderError) as exc:
+                    await prepare_file_metadata(
+                        db, iid, propagation_fields=REFRESH_FIELDS, check_catalog_count=True
+                    )
+                assert exc.value.code == "propagation_pair_required"
+            auto = await prepare_file_metadata(db, iid, automatic_pair=True)
+            opened = await inspect_issue_sync(db, iid)
+        assert path.read_bytes() == before
+        if case == "extra_id":
+            assert auto.preview.credit_additions and pair_review_reason(auto)
+            return
+        if case not in {"single", "empty"}:
+            assert pair_review_reason(auto)
+            assert not auto.preview.credit_additions and not opened.preview.credit_additions
+            return
+        assert auto.preview.credit_additions and not auto.preview.credit_removals
+        assert not opened.preview.conflicts
+        assert not pair_review_reason(auto)
+        await write_file_metadata(
+            sec_db,
+            iid,
+            auto.preview.review_key,
+            uuid4(),
+            limit=1000000,
+            automatic_pair=True,
+            check_control=no_control,
+            progress=no_progress,
+        )
+        with ZipFile(path) as archive:
+            assert archive.read("page.jpg") == b"page bytes"
+            ci = fromstring(archive.read("ComicInfo.xml"))
+            assert ci.findtext("Editor") == "Dev, Bea"
+            assert ci.findtext("CoverArtist") == ci.findtext("Writer") == "Ari"
+            assert ci.find("Penciller") is None
+            mi = fromstring(archive.read("MetronInfo.xml"))
+            assert {
+                row.findtext("Creator"): [role.text for role in row.findall("Roles/Role")]
+                for row in mi.findall("Credits/Credit")
+            } == {
+                "Ari": ["Cover", "Writer"],
+                "Bea": ["Group Editor"],
+                "Cam": ["Assistant Editor"],
+                "Dev": ["Associate Editor"],
+                "Eli": ["Designer", "Production"],
+            }
+        async with sec_db() as db:
+            assert (await read_issue_credits(db, [iid]))[iid] == roster
+            after = await inspect_issue_sync(db, iid)
+            assert after.preview.unchanged and not after.preview.conflicts
+            assert not after.preview.credit_removals
 
 
 def change_bytes(path):

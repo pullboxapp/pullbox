@@ -935,10 +935,11 @@ def test_assistant_editor_keeps_existing_comicinfo_billing_and_metron_role(billi
     assert render_archive_metadata(series, issue, incoming) == pair
 
 
-def test_assistant_editor_preserves_structured_name_and_native_ids():
+@pytest.mark.parametrize("role", ["Assistant Editor", "Group Editor", "Associate Editor"])
+def test_specialized_editor_preserves_structured_name_and_native_ids(role):
     series, issue = snapshots(
         credits=(
-            {"name": "Lee, Jr.", "role": "assistant editor"},
+            {"name": "Lee, Jr.", "role": role},
             {"name": "Tom Brevoort", "role": "editor"},
         )
     )
@@ -947,7 +948,7 @@ def test_assistant_editor_preserves_structured_name_and_native_ids():
         mi=metron(
             '<IDS><ID source="Comic Vine" primary="true">7</ID></IDS>'
             '<Credits><Credit><Creator id="23">Lee, Jr.</Creator>'
-            '<Roles><Role id="24">Assistant Editor</Role></Roles></Credit>'
+            f'<Roles><Role id="24">{role}</Role></Roles></Credit>'
             "<Credit><Creator>Tom Brevoort</Creator>"
             "<Roles><Role>Editor</Role></Roles></Credit></Credits>"
         ),
