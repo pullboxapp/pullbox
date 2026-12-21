@@ -59,6 +59,10 @@ def parent_projection(
             )
         )
         if not owned:
+            if origin.publisher_brands and any(
+                r.namespace == IdentityNamespace.COMICVINE for r in removed
+            ):
+                origin = origin.model_copy(update={"publisher_brands": ()})
             origins.append(origin)
         elif (
             field in keep

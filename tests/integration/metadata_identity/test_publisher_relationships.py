@@ -1,4 +1,4 @@
-"""Only two verified catalogs can establish a new series' imprint relationship."""
+"""Only two verified catalogs can establish a publisher, imprint or cover brand."""
 
 import json
 import sqlite3
@@ -23,9 +23,10 @@ from pullbox.providers.metadata.gcd_local_database import validate_candidate
 from pullbox.services import publisher_reconciliation as publisher_names
 from pullbox.services import publisher_relationships as relationships
 from pullbox.services.gcd_local_activation import ACTIVE_KEY
-from pullbox.services.metadata_assembly import assemble_metadata
+from pullbox.services.metadata_assembly import assemble_metadata, supplement
 from pullbox.services.metadata_series_adoption import adopt_source_series_bundle
 from pullbox.services.metadata_series_refresh_state import read_series_refresh_state
+from pullbox.services.series_unlink_library import parent_projection
 from tests.api.test_gcd_local import gcd_dump
 from tests.catalog_fixtures import content_hash
 from tests.integration.metadata_identity.test_series_adoption import (  # noqa: F401
@@ -91,6 +92,154 @@ def paired():
         ExternalIdentityRef(IdentityNamespace.GCD, MetadataEntityKind.SERIES, "2999"),
     ]
     return data
+
+
+@pytest.fixture
+async def brand_catalogs(catalogs):
+    factory, path, activate = catalogs
+    root = relationships.get_catalog_reader().root
+    with closing(sqlite3.connect(root / "bases/20260913T050000Z.db")) as db, db:
+        db.execute("UPDATE publishers SET id=5420,name='Storm King Comics' WHERE id=1971")
+        db.execute("UPDATE series SET publisher_id=5420 WHERE id=10")
+        db.execute(
+            "UPDATE dataset_manifest SET value=? WHERE key='content_sha256'",
+            (json.dumps(content_hash(db)),),
+        )
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""
+            UPDATE gcd_publisher SET id=9116,name='Storm King Productions' WHERE id=2547;
+            UPDATE gcd_series SET publisher_id=9116 WHERE id=2999;
+            UPDATE gcd_brand_group SET id=6328,parent_id=9116,name='Storm King Productions';
+            UPDATE gcd_brand SET id=7497,name='Storm King Comics';
+            UPDATE gcd_brand_emblem_group SET brand_id=7497,brandgroup_id=6328;
+            UPDATE gcd_issue_brand_emblem SET brand_id=7497;
+            INSERT INTO gcd_brand VALUES(11015,'Storm King Comics Ten Year Anniversary',0);
+            INSERT INTO gcd_brand_emblem_group VALUES(11015,6328);
+            UPDATE gcd_issue_brand_emblem SET brand_id=11015 WHERE issue_id=12;
+        """)
+    await activate()
+    data = paired()
+    data.series.publisher = "Storm King Comics"
+    return factory, path, activate, data
+
+
+async def test_verified_cover_brand_on_add_and_refresh_is_not_an_imprint(brand_catalogs):
+    factory, _, _, data = brand_catalogs
+    async with factory.begin() as db:
+        result = await adopt_source_series_bundle(db, data)
+        assert result.snapshot.values.publisher == "Storm King Productions"
+        assert result.snapshot.values.imprint is None
+        assert not await db.scalar(select(Imprint.id))
+        assert (await db.get(Publisher, result.series.publisher_id)).comicvine_id is None
+        sid = result.series.id
+    async with factory() as db:
+        state = await read_series_refresh_state(db, sid)
+        assert not (await relationships.preview(db)).records
+        previous = state.series.baseline
+        origin = next(o for o in previous.origins if o.field == "publisher")
+        assert origin.source == Source.GCD_LOCAL
+        assert origin.publisher_brands == (
+            "Storm King Comics",
+            "Storm King Comics Ten Year Anniversary",
+        )
+        cv = next(i for i in state.series.identities if i.namespace == IdentityNamespace.COMICVINE)
+        gcd = next(i for i in state.series.identities if i.namespace == IdentityNamespace.GCD)
+        without_cv = parent_projection(state.series, (cv,)).snapshot
+        assert without_cv.values.publisher == "Storm King Productions"
+        assert not any(o.publisher_brands for o in without_cv.origins)
+        assert parent_projection(state.series, (gcd,)).snapshot.values.publisher is None
+        for publisher in ("Storm King Comics", "Storm King Productions", "Storm King Comics"):
+            data.series.publisher = publisher
+            data.series.publication_choices = {"imprint": "Storm King Comics"}
+            previous = assemble_metadata(
+                MetadataEntityKind.SERIES,
+                state.series.identities,
+                [data.series],
+                state.policies,
+                now=datetime.now(UTC),
+                previous=previous,
+                replace_managed=True,
+                fields=frozenset({"publisher", "imprint"}),
+            )
+            assert previous.values.publisher == "Storm King Productions"
+            assert previous.values.imprint is None
+        extra = supplement(
+            previous, {"publisher": "Storm King Comics"}, datetime.now(UTC), state.policies
+        )
+        assert extra.values.publisher == "Storm King Productions"
+
+
+async def test_brand_preview_apply_only_changes_series_and_rechecks_emblems(brand_catalogs):
+    factory, path, activate, data = brand_catalogs
+    async with factory.begin() as db:
+        policy = await db.scalar(
+            select(MetadataSourceConfig).where(
+                MetadataSourceConfig.source == Source.COMICVINE_LOCAL
+            )
+        )
+        policy.enabled = False
+        result = await adopt_source_series_bundle(db, data)
+        policy.enabled = True
+        sid = result.series.id
+        assert result.snapshot.values.publisher == "Storm King Comics"
+    async with factory.begin() as db:
+        report = await relationships.preview(db)
+        assert report.ready_ids == (sid,)
+        assert not report.records[0].imprint
+        token = report.confirmation(5)
+    with closing(sqlite3.connect(path)) as catalog, catalog:
+        catalog.execute("UPDATE gcd_issue_brand_emblem SET brand_id=11015")
+    await activate()
+    async with factory.begin() as db:
+        with pytest.raises(ValueError):
+            await relationships.apply(db, 5, token, [sid])
+        report = await relationships.preview(db)
+        assert report.records[0].brands == ("Storm King Comics Ten Year Anniversary",)
+        before = await read_series_refresh_state(db, sid)
+        assert await relationships.apply(db, 5, report.confirmation(5), [sid]) == 1
+        after = await read_series_refresh_state(db, sid)
+        assert after.series.values.publisher == "Storm King Productions"
+        assert after.series.values.imprint is None and after.series_imprint is None
+        assert not await db.scalar(select(Imprint.id))
+        assert before.issues == after.issues
+        assert not (await relationships.preview(db)).records
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "DELETE FROM gcd_issue_brand_emblem WHERE issue_id=12",
+        "UPDATE gcd_brand SET name='Another label' WHERE id=11015",
+        "UPDATE gcd_brand SET id=17 WHERE id=7497",
+        "UPDATE gcd_brand_group SET parent_id=999",
+        "UPDATE gcd_brand_group SET name='Storm King Comics'",
+        "UPDATE gcd_issue SET no_brand=1 WHERE id=11",
+        "UPDATE gcd_series SET year_began=2017 WHERE id=2999",
+    ],
+)
+async def test_unverified_cover_brands_are_held_for_review(brand_catalogs, change):
+    factory, path, activate, data = brand_catalogs
+    with closing(sqlite3.connect(path)) as catalog, catalog:
+        catalog.execute(change)
+    await activate()
+    async with factory.begin() as db:
+        result = await adopt_source_series_bundle(db, data)
+        assert result.snapshot.values.publisher == "Storm King Comics"
+        report = await relationships.preview(db)
+        assert not report.ready_ids and report.records[0].reason
+        with pytest.raises(ValueError):
+            await relationships.apply(db, 5, report.confirmation(5), [result.series.id])
+
+
+async def test_brand_rule_does_not_erase_an_existing_imprint(brand_catalogs):
+    factory, _, _, data = brand_catalogs
+    data.series.publication_choices = {"imprint": "User label"}
+    async with factory.begin() as db:
+        result = await adopt_source_series_bundle(db, data)
+        assert result.snapshot.values.publisher == "Storm King Comics"
+        assert result.snapshot.values.imprint == "User label"
+        report = await relationships.preview(db)
+        assert not report.ready_ids and "different imprint" in report.records[0].reason
 
 
 async def test_only_new_adds_get_the_verified_pair(catalogs):

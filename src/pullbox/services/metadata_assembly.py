@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from typing import Literal
 
 from pydantic import ValidationError
 
@@ -15,7 +16,7 @@ from pullbox.core.metadata_identity import (
 )
 from pullbox.core.metadata_proxy import locg_enabled
 from pullbox.core.publisher_names import PublisherNames
-from pullbox.core.publisher_relationships import is_imprint_label
+from pullbox.core.publisher_relationships import is_brand_label, is_imprint_label
 from pullbox.schemas.metadata_labels import selectable_labels
 from pullbox.schemas.metadata_snapshot import (
     ContentRating,
@@ -125,6 +126,24 @@ def eligible(
     )
 
 
+def _brand_choice(
+    origin: FieldOrigin | None, publisher: str | None, field: str, incoming: object
+) -> Literal["publisher", "brand"] | None:
+    if (
+        field not in {"publisher", "imprint"}
+        or not origin
+        or not origin.publisher_brands
+        or not publisher
+        or not isinstance(incoming, str)
+    ):
+        return None
+    if field == "publisher" and incoming.casefold() == publisher.casefold():
+        return "publisher"
+    if is_brand_label(publisher, origin.publisher_brands, incoming):
+        return "brand"
+    return None
+
+
 def supplement(
     snapshot: MetadataSnapshot,
     fields: dict[str, object],
@@ -137,6 +156,8 @@ def supplement(
     values = snapshot.values.model_dump()
     origins = {o.field: o for o in snapshot.origins}
     for field, value in fields.items():
+        if _brand_choice(origins.get("publisher"), snapshot.values.publisher, field, value):
+            continue
         if missing_metadata_value(value) or not eligible(snapshot, field, policies, source=source):
             continue
         values[field] = value
@@ -358,6 +379,11 @@ def assemble_metadata(
         raise MetadataAssemblyError("Existing artwork requires a supported public provider URL.")
     origins = {item.field: item for item in previous.origins} if previous else {}
     imprint_origin = origins.get("imprint")
+    publisher_origin = (
+        origins.get("publisher")
+        if previous and previous.values.publisher == current.publisher
+        else None
+    )
     normalized_pair = (
         kind is MetadataEntityKind.SERIES
         and previous is not None
@@ -425,6 +451,13 @@ def assemble_metadata(
                 if missing_metadata_value(value):
                     continue
                 if kind is MetadataEntityKind.SERIES:
+                    brand_choice = _brand_choice(publisher_origin, current.publisher, field, value)
+                    # A confirmed publisher wins its priority slot without losing
+                    # its evidence. A cover label is not a publisher candidate.
+                    if brand_choice == "publisher":
+                        break
+                    if brand_choice == "brand":
+                        continue
                     if (
                         field == "publisher"
                         and normalized_pair

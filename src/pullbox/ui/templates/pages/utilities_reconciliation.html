@@ -87,7 +87,7 @@
   {% endif %}
 
   {% call section_card(title="Publisher relationships", eyebrow="Library preview", title_style="plain",
-      description="Apply verified publishers and imprints to selected series only. Explicit issue imprints and protected blanks stay unchanged.") %}
+      description="Apply verified publishers and imprints to selected series only. Cover brands identify the publisher without creating an imprint. Issue metadata and protected blanks stay unchanged.") %}
     {% if relationships.notice %}
       <p class="text-sm text-pb-text-sec">{{ relationships.notice }}</p>
     {% endif %}
@@ -124,13 +124,18 @@
               {% endif %}
             </div>
             <p class="break-words"><span class="text-pb-text-sec">Current publisher:</span> {{ item.current }}
-              {% if item.imprint %}
+              {% if item.imprint or item.brands %}
                 <span class="text-pb-text-sec">&middot; Proposed publisher:</span> {{ item.publisher }}
+              {% endif %}
+              {% if item.brands %}
+                <span class="text-pb-text-sec">&middot; Imprint:</span> None
+                <span class="text-pb-text-sec">&middot; Cover brand{{ 's' if item.brands|length > 1 else '' }}:</span> {{ item.brands|join(", ") }}
+              {% elif item.imprint %}
                 <span class="text-pb-text-sec">&middot; Imprint:</span> {{ item.imprint }}
               {% endif %}
             </p>
             <p class="text-pb-text-sec break-words">Comic Vine: {{ item.comicvine }} &middot; GCD: {{ item.gcd }}</p>
-            <p class="text-pb-text-sec">{{ item.reason or "Both catalogs agree on the title and year. Every GCD base issue confirms this imprint under the proposed publisher." }}</p>
+            <p class="text-pb-text-sec">{{ item.reason or ("GCD lists the cover brand under the publisher itself, not a separate imprint." if item.brands else "Both catalogs agree on the title and year. Every GCD base issue confirms this imprint under the proposed publisher.") }}</p>
           </li>
         {% endfor %}
       </ul>

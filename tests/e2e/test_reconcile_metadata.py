@@ -35,8 +35,18 @@ def test_reconcile_publishers(authed_page, seeded_server, width, theme, monkeypa
                     "Storm King Comics",
                     "Storm King Productions",
                     "Storm King Productions",
-                    "Storm King Comics",
+                    None,
                     "Check this label.",
+                ),
+                relationships.Relationship(
+                    12,
+                    "John Carpenter's Tales of Science Fiction: The Envoy",
+                    "Storm King Comics",
+                    "Storm King Comics",
+                    "Storm King Productions",
+                    "Storm King Productions",
+                    None,
+                    brands=("Storm King Comics Ten Year Anniversary",),
                 ),
             ),
         )
@@ -70,9 +80,15 @@ def test_reconcile_publishers(authed_page, seeded_server, width, theme, monkeypa
     form = panel.locator("form[action$='/relationships']")
     confirm = form.get_by_role("button", name="Apply selected relationships")
     expect(confirm).to_be_disabled()
-    expect(form.get_by_role("checkbox")).to_have_count(1)
+    expect(form.get_by_role("checkbox")).to_have_count(2)
+    brand = form.get_by_role("listitem").filter(has_text="The Envoy")
+    expect(brand).to_contain_text("Cover brand: Storm King Comics Ten Year Anniversary")
+    expect(brand).to_contain_text("Imprint: None")
+    expect(brand).to_contain_text("Proposed publisher: Storm King Productions")
+    expect(brand).not_to_contain_text("confirms this imprint")
     form.get_by_role("button", name="Select verified").click()
     expect(form.get_by_role("checkbox", name="Tim Ginger")).to_be_checked()
+    expect(brand.get_by_role("checkbox")).to_be_checked()
     expect(confirm).to_be_enabled()
     expect(button).to_be_disabled()
     form.get_by_role("button", name="Clear selection").click()
@@ -95,10 +111,10 @@ def test_reconcile_publishers(authed_page, seeded_server, width, theme, monkeypa
     page.reload()
     expect(panel.get_by_text("Grimm Tales of Terror", exact=True)).to_have_count(0)
     assert not applied
-    form.get_by_role("checkbox", name="Tim Ginger").check()
+    brand.get_by_role("checkbox").check()
     confirm.click()
     expect(notice).to_contain_text("Updated 1 publisher relationship.")
-    assert applied == [[10]]
+    assert applied == [[12]]
     expect(panel.get_by_text("Needs review", exact=True)).to_be_visible()
     expect(confirm).to_be_disabled()
     assert panel.evaluate("el=>el.scrollWidth<=el.clientWidth+1")

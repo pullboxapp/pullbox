@@ -2,11 +2,18 @@
 
 import pytest
 
+from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.core.publisher_names import BUILTINS, STANDARD_ALIASES, PublisherNames, key
 from pullbox.core.publisher_relationships import CatalogPublisher, review_reason, reviewed_pair
-from pullbox.schemas.metadata_snapshot import MetadataValues
-from tests.unit.test_metadata_assembly import CV, METRON, assemble, origin
-from tests.unit.test_metadata_discovery import row
+from pullbox.schemas.metadata_snapshot import (
+    FieldOrigin,
+    MetadataSnapshot,
+    MetadataValues,
+    field_domain,
+)
+from pullbox.services.metadata_assembly import assemble_metadata
+from tests.unit.test_metadata_assembly import CV, METRON, NOW, assemble, identity, origin
+from tests.unit.test_metadata_discovery import row, runtime
 
 
 def test_top_shelf_is_not_globally_an_imprint_of_idw():
@@ -25,10 +32,48 @@ def test_top_shelf_is_not_globally_an_imprint_of_idw():
 
 
 def test_storm_king_publisher_brand_is_not_a_verified_imprint():
-    cv = CatalogPublisher("Redhead", 2026, 5420, "Storm King Comics")
+    cv = CatalogPublisher("Redhead", 2020, 5420, "Storm King Comics")
     gcd = CatalogPublisher(cv.title, cv.year, 9116, "Storm King Productions")
     pair = reviewed_pair(cv, gcd, PublisherNames())
-    assert pair and "not a separate imprint" in review_reason(pair, cv, gcd, cv.title, cv.year)
+    assert pair and pair.imprint is None
+    assert not PublisherNames().same(cv.name, gcd.name)
+    assert "brand group" in review_reason(pair, cv, gcd, cv.title, cv.year)
+    group_only = CatalogPublisher(cv.title, cv.year, 9116, gcd.name, (6328, gcd.name))
+    assert "cover brand" in review_reason(pair, cv, group_only, cv.title, cv.year)
+
+
+def test_agreement_with_verified_publisher_stops_the_priority_cascade():
+    sources = (CV, METRON, MetadataSource.GCD_LOCAL)
+    kind = MetadataEntityKind.SERIES
+    previous = MetadataSnapshot(
+        entity_kind=kind,
+        identities=tuple(identity(source) for source in sources),
+        values=MetadataValues(publisher="Storm King Productions"),
+        origins=(
+            FieldOrigin(
+                field="publisher",
+                domain=field_domain(kind, "publisher"),
+                observed_at=NOW,
+                source=MetadataSource.GCD_LOCAL,
+                publisher_brands=("Storm King Comics",),
+            ),
+        ),
+    )
+    primary, secondary = row(CV), row(METRON)
+    primary.publisher = previous.values.publisher
+    secondary.publisher = "Another publisher"
+    result = assemble_metadata(
+        kind,
+        previous.identities,
+        [primary, secondary],
+        [runtime(source, priority=n).policy for n, source in enumerate(sources)],
+        previous=previous,
+        now=NOW,
+        replace_managed=True,
+        fields=frozenset({"publisher"}),
+    )
+    assert result.values.publisher == previous.values.publisher
+    assert origin(result, "publisher").publisher_brands == ("Storm King Comics",)
 
 
 @pytest.mark.parametrize(

@@ -190,9 +190,15 @@ individual story genres are not series facts. Alternate publication titles
 and genres still come from the editor or a reviewed sidecar, not search aliases.
 
 New series with both Comic Vine and GCD identities can use a verified publisher
-and imprint pair when both local catalogs are enabled. The series titles and
-start years must agree, the two publisher IDs and names must match a reviewed
-pair, and every GCD base issue must confirm the same publisher-owned imprint.
+relationship when both local catalogs are enabled. The series titles and start
+years must agree, the two publisher IDs and names must match a reviewed pair,
+and every GCD base issue must confirm the same publisher-owned brand group.
+For imprints, that group must identify the reviewed imprint. For a cover brand,
+the group must identify the publisher itself and every emblem must match a
+reviewed ID and name. For example, both Storm King Comics and its Ten Year
+Anniversary emblem identify Storm King Productions without creating an imprint.
+The series publisher retains the exact cover labels as evidence through refresh.
+The individual issue's cover brands and indicia publisher remain separate.
 Conflicting values or missing evidence leave the original selection intact.
 This is not a global alias: a label can publish independently on other series.
 For existing series, **Utilities > Reconcile library metadata** offers a separate

@@ -436,6 +436,8 @@ class FieldOrigin(BaseModel):
     user_override: bool = False
     provider_managed: bool = Field(default=False, exclude_if=lambda value: not value)
     story_title_fallback: bool = Field(default=False, exclude_if=lambda value: not value)
+    # Evidence for a series publisher choice, never an issue-level cover claim.
+    publisher_brands: tuple[str, ...] = Field(default=(), max_length=32, exclude_if=lambda v: not v)
     # A manual choice describes where the value came from, not who controls refresh.
     copied_from: EditorSource | None = Field(default=None, exclude_if=lambda value: value is None)
     rating_count: RatingCount | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -511,6 +513,19 @@ class MetadataSnapshot(BaseModel):
                 or origin.field in fields
                 or origin.domain is not field_domain(self.entity_kind, origin.field)
                 or (origin.user_override and origin.source is not None)
+                or (
+                    origin.publisher_brands
+                    and (
+                        self.entity_kind is not MetadataEntityKind.SERIES
+                        or origin.field != "publisher"
+                        or origin.source != MetadataSource.GCD_LOCAL
+                        or not self.values.publisher
+                        or any(
+                            not label.strip() or len(label) > 255
+                            for label in origin.publisher_brands
+                        )
+                    )
+                )
                 or (
                     origin.story_title_fallback
                     and (

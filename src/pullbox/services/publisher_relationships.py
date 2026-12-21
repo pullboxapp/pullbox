@@ -65,6 +65,7 @@ class Relationship:
     imprint: str | None
     reason: str = ""
     state_hash: str = ""
+    brands: tuple[str, ...] = ()
 
     @property
     def verified(self) -> bool:
@@ -131,7 +132,10 @@ def _relationship(
         reason = "The library has a different publisher."
     if imprint and (not label or key(names.imprint(parent, imprint)) != key(label)):
         reason = "The library already has a different imprint."
-    return Relationship(sid, title, current, cv.name, gcd.name, parent, label, reason)
+    brands = tuple(name for _, name in gcd.emblems) if pair and pair.emblems and not reason else ()
+    return Relationship(
+        sid, title, current, cv.name, gcd.name, parent, label, reason, brands=brands
+    )
 
 
 async def normalize_new_series(
@@ -166,7 +170,7 @@ async def normalize_new_series(
     match = _relationship(
         names, cvs[c], gcds[g], 0, values.title, values.year_start, values.publisher, values.imprint
     )
-    if not match or not match.verified or not match.imprint:
+    if not match or not match.verified or values.year_start_uncertain:
         return snapshot
     return _normalized(snapshot, match, names, now)
 
@@ -178,14 +182,15 @@ def _normalized(
     origins = {o.field: o for o in snapshot.origins}
     if any(o.user_override for key_, o in origins.items() if key_ in {"publisher", "imprint"}):
         return snapshot
-    if not values.publisher or not names.same(values.publisher, match.publisher):
+    if match.brands or not values.publisher or not names.same(values.publisher, match.publisher):
         origins["publisher"] = FieldOrigin(
             field="publisher",
             domain=field_domain(MetadataEntityKind.SERIES, "publisher"),
             source=_GCD,
+            publisher_brands=match.brands,
             observed_at=now,
         )
-    if not values.imprint:
+    if match.imprint and not values.imprint:
         origins["imprint"] = FieldOrigin(
             field="imprint",
             domain=field_domain(MetadataEntityKind.SERIES, "imprint"),
@@ -374,6 +379,8 @@ async def _compare(
             )
             if not match:
                 continue
+            if match.brands and names.same(row.publisher, match.publisher):
+                continue
             if (
                 match.imprint
                 and row.imprint
@@ -452,10 +459,12 @@ async def apply(session: AsyncSession, user_id: int, token: str, selected: list[
             changed = []
             for write in batch:
                 item = approved[write.local_id]
-                assert item.imprint
                 series = series_by_id[item.id]
                 series.publisher_id = owners[item.publisher]
-                series.imprint_id = imprints[series.publisher_id, item.imprint]
+                if item.imprint:
+                    series.imprint_id = imprints[series.publisher_id, item.imprint]
+                elif not item.brands or series.imprint_id is not None:
+                    raise ValueError("The cover brand or imprint changed.")
                 saved = _normalized(write.snapshot, item, names, now)
                 changed.append(replace(write, snapshot=saved))
             await save_metadata_baselines(session, changed)

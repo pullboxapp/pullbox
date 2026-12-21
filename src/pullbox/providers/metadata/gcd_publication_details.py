@@ -83,7 +83,7 @@ def series_publishers(db: sqlite3.Connection, ids: set[int]) -> dict[int, Catalo
         for r in rows(db, query)
         if r[1] and r[4]
     }
-    parents = {gid for (_, gid), pair in PAIRS.items() if pair.group_id}
+    parents = {gid for _, gid in PAIRS}
     candidates = [sid for sid, fact in found.items() if fact.publisher_id in parents]
     if not candidates or not optional_profile(db, (_EMBLEM, _BRAND, _GROUP_LINK, _GROUP)):
         return found
@@ -96,7 +96,15 @@ def series_publishers(db: sqlite3.Connection, ids: set[int]) -> dict[int, Catalo
     # accidentally verifying only the subset of issues with an emblem.
     groups = rows(
         db,
-        select(i.series_id, literal_column("gcd_issue.no_brand"), g.id, g.name, g.parent_id)
+        select(
+            i.series_id,
+            literal_column("gcd_issue.no_brand"),
+            g.id,
+            g.name,
+            g.parent_id,
+            b.id,
+            b.name,
+        )
         .select_from(
             ISSUE.outerjoin(_EMBLEM, e.issue_id == i.id)
             .outerjoin(_BRAND, (b.id == e.brand_id) & (b.deleted == 0))
@@ -115,14 +123,30 @@ def series_publishers(db: sqlite3.Connection, ids: set[int]) -> dict[int, Catalo
     )
     if len(groups) > 1000:
         return found
-    seen: set[int] = set()
-    for sid, no_brand, group_id, name, parent in groups:
+    # Several distinct emblems can belong to the same group. A single missing
+    # or conflicting group still disqualifies the entire series.
+    verified: dict[int, tuple[int, str]] = {}
+    emblems: dict[int, set[tuple[int, str]]] = {}
+    invalid: set[int] = set()
+    for sid, no_brand, group_id, name, parent, emblem_id, emblem in groups:
         fact = found[sid]
-        group = None
-        if sid not in seen and no_brand == 0 and group_id and name and parent == fact.publisher_id:
-            group = (group_id, name)
-        found[sid] = replace(fact, group=group)
-        seen.add(sid)
+        group = (group_id, name)
+        if (
+            no_brand != 0
+            or not group_id
+            or not name
+            or parent != fact.publisher_id
+            or not emblem_id
+            or not emblem
+            or verified.get(sid, group) != group
+        ):
+            invalid.add(sid)
+            continue
+        verified[sid] = group
+        emblems.setdefault(sid, set()).add((emblem_id, emblem))
+    for sid, group in verified.items():
+        if sid not in invalid:
+            found[sid] = replace(found[sid], group=group, emblems=tuple(sorted(emblems[sid])))
     return found
 
 
