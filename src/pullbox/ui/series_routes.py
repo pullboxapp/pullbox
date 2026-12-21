@@ -1108,7 +1108,12 @@ async def confirm_locg_add(
     try:
         selection = reader.selection(choice.q, choice.series_id, choice.publication_id)
         series_id = await add_locg_series(
-            session, selection, user_id, choice.token, cover=reader.cached_cover(selection)
+            session,
+            selection,
+            user_id,
+            choice.token,
+            cover=reader.cached_cover(selection),
+            reader=reader,
         )
     except CatalogPreviewError as exc:
         return JSONResponse({"detail": str(exc)}, status_code=409, headers=headers)

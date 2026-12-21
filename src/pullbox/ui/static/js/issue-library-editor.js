@@ -519,6 +519,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
           options: (values || []).map(value => ({value, label: valueLabel(field.key, value)})),
           current: field.key === "content_rating" ? this.ratingLabel(current) : current,
           current_source_label: this.savedSourceLabel(field.key),
+          inherited: this.original.inherited_values?.[field.key],
           overridden: this.original.protected_fields.includes(field.key),
         };
       });

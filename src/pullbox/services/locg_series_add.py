@@ -1,9 +1,10 @@
 """Explicit catalog-only adoption for the experimental LOCG reader."""
 
+import asyncio
 import hashlib
 import hmac
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from itertools import batched
 from uuid import uuid4
@@ -52,14 +53,14 @@ from pullbox.models.metadata_identity import (
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import IssueCatalogState, Series, SeriesStatus, SeriesType
 from pullbox.models.user import User
-from pullbox.providers.metadata.locg import CatalogPreviewError, CatalogSelection
+from pullbox.providers.metadata.locg import CatalogPreviewError, CatalogSelection, LocgDiscovery
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
 from pullbox.services.cover_cache_service import cache_added_series_thumbnail
 from pullbox.services.library_root_management import available_add_series_roots
 from pullbox.services.locg_addresses import remember_addresses
 from pullbox.services.locg_editions import EDITION_TYPES, remember_volumes, volume_type
 from pullbox.services.locg_refresh import supplement
-from pullbox.services.locg_series_editor import remember_selection
+from pullbox.services.locg_series_editor import profile_values, remember_selection
 from pullbox.services.metadata_baselines import (
     MetadataBaselineConflictError,
     MetadataBaselineWrite,
@@ -372,6 +373,16 @@ async def _adopt(
         ],
     )
     await _save_date_origins(session, issues, selection, now)
+    if selection.series.overview:
+        values = profile_values(selection.series)
+        snapshot = MetadataSnapshot(
+            entity_kind=MetadataEntityKind.SERIES, identities=(parent,), values=MetadataValues()
+        )
+        baseline = supplement(snapshot, values, now)
+        series.description = baseline.values.description
+        series.year_end = baseline.values.year_end
+        series.language = baseline.values.language
+        await save_metadata_baselines(session, [MetadataBaselineWrite(series.id, baseline)])
     await remember_selection(session, series.id, selection.series)
     await remember_addresses(
         session,
@@ -403,10 +414,39 @@ async def add_locg_series(
     token: str,
     *,
     cover: bytes | None = None,
+    reader: LocgDiscovery | None = None,
 ) -> int:
     """Own the transaction and only clean up empty directories created by this add."""
     folder = None
     try:
+        hit = selection.series
+        # Confirm the reviewed catalog before spending a request. A book listed
+        # under a different parent is not the subject of that parent's profile.
+        if reader and hit.slug and not selection.publication:
+            async with session.begin():
+                preview = await plan_locg_add(session, selection, user_id)
+                if not hmac.compare_digest(preview.token, token):
+                    raise CatalogPreviewError(
+                        "The catalog or destination changed. Retry the preview."
+                    )
+            try:
+                async with asyncio.timeout(55):
+                    result = await reader.editor_series(
+                        hit.title, str(hit.id), remote=True, revalidate=False, slug=hit.slug
+                    )
+            except (RuntimeError, OSError, ValueError) as exc:
+                structlog.get_logger(__name__).info(
+                    "locg_add_profile_skipped", series_id=hit.id, reason=type(exc).__name__
+                )
+            else:
+                if (
+                    result
+                    and result[1].title.casefold() == hit.title.casefold()
+                    and (not hit.year or not result[1].year or hit.year == result[1].year)
+                ):
+                    selection = replace(
+                        selection, series=hit.model_copy(update={"overview": result[1].overview})
+                    )
         async with session.begin():
             plan = await plan_locg_add(session, selection, user_id)
             if not hmac.compare_digest(plan.token, token):

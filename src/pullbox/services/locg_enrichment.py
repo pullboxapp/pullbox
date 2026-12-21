@@ -10,7 +10,7 @@ from pullbox.core.metadata_identity import IdentityNamespace
 from pullbox.models.series import SeriesType
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.schemas.metadata_sources import SourcePolicyRead
-from pullbox.services import locg_cache, locg_editions, locg_refresh
+from pullbox.services import locg_cache, locg_editions, locg_refresh, locg_series_editor
 from pullbox.services.editor_observations import issue_bindings_for
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState, SeriesRefreshState
 
@@ -64,24 +64,27 @@ async def read_cached(
     if not external_id:
         return {}
     collected = series.values.series_type != SeriesType.STANDARD
-    if collected and not (await locg_editions.target(db, series.local_id)).collected:
-        return {}
     try:
         parent = int(external_id)
     except ValueError:
         return {}
     now = datetime.now(UTC)
     results: dict[int, Evidence] = {}
-    if gaps.get(0, frozenset()) & {"publisher", "year_start"}:
-        profile = await locg_cache.peek_series(db, parent, series.values.title or "", now)
+    if gaps.get(0):
+        ctx = await locg_series_editor.profile_context(db, series.local_id, external_id, now)
+        profile = ctx.cached or await locg_cache.peek_series(
+            db, parent, series.values.title or "", now
+        )
         if profile:
             checked, hit = profile
-            fields: Evidence = {}
-            if hit.publisher and len(hit.publisher) <= 255:
-                fields["publisher"] = checked, hit.publisher
-            if hit.year and (not series.values.year_end or hit.year <= series.values.year_end):
-                fields["year_start"] = checked, hit.year
-            results[0] = fields
+            results[0] = {
+                key: (checked, value)
+                for key, value in locg_series_editor.profile_values(hit).items()
+                if key in gaps[0] and key != "title"
+            }
+
+    if collected and not (await locg_editions.target(db, series.local_id)).collected:
+        return results
 
     members = {
         identifier: issue
@@ -131,6 +134,13 @@ def fill(
             and snapshot.values.year_end
             and isinstance(value, int)
             and value > snapshot.values.year_end
+        ):
+            continue
+        if (
+            key == "year_end"
+            and snapshot.values.year_start
+            and isinstance(value, int)
+            and value < snapshot.values.year_start
         ):
             continue
         snapshot = locg_refresh.supplement(snapshot, {key: value}, checked, policies)

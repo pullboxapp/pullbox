@@ -155,6 +155,14 @@ async def compare_series_sources(
             )
         )
     }
+    locg_link = links.get(IdentityNamespace.LOCG)
+    slug = None
+    if locg and locg_link:
+        slug = (
+            await locg_series_editor.profile_context(
+                session, series_id, locg_link[1], datetime.now(UTC)
+            )
+        ).slug
     await session.rollback()
     rows = []
     requests = []
@@ -213,14 +221,20 @@ async def compare_series_sources(
     lookups = asyncio.gather(
         *(reader.series(row.source, external_id) for row, _, external_id in requests)
     )
-    locg_link = links.get(IdentityNamespace.LOCG)
     experimental = None
     if locg and locg_link:
         pk, external_id, revision = locg_link
         results, experimental = await asyncio.gather(
             lookups,
             locg_series_editor.compare(
-                locg, series_id, title, external_id, revision, retained.get(pk), remote=remote
+                locg,
+                series_id,
+                title,
+                external_id,
+                revision,
+                retained.get(pk),
+                remote=remote,
+                slug=slug,
             ),
         )
     else:

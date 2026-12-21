@@ -239,6 +239,7 @@ ISSUE_EDITOR_FIELDS = (
 
 
 class IssueLibraryRead(BaseModel):
+    inherited_values: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
     provider_links: tuple[ProviderIssueLink, ...] = ()
     primary_provider: IdentityNamespace | None = None
     community_rating_count: RatingCount | None = Field(default=None, exclude_if=lambda v: v is None)

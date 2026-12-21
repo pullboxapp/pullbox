@@ -82,6 +82,11 @@ def library_read(state: SeriesRefreshState) -> IssueLibraryRead:
     rating = member.values.content_rating
     score = accepted_rating(member.baseline)
     return IssueLibraryRead(
+        inherited_values={
+            key: display_editor_value(getattr(state.series.values, key))
+            for key in ("genres", "keywords")
+            if not values[key] and key not in locked and getattr(state.series.values, key)
+        },
         provider_links=snapshot.reference_pages,
         primary_provider=snapshot.primary_provider,
         community_rating_count=score.votes if score else None,

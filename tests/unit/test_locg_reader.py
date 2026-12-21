@@ -1502,6 +1502,34 @@ def test_detail_reads_only_explicit_character_cards_for_enrichment():
         assert not detail.characters and not detail.universes and detail.page_count == 28
 
 
+async def test_series_profile_uses_one_paced_verified_page(transport, proxy, monkeypatch):
+    factory, get = transport
+    wait = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", wait)
+    reader = LocgPreviewReader()
+    assert await reader.series_details(42, "../other") is None
+    get.assert_not_awaited()
+    get.side_effect = response(titles())
+    await reader.series("Book")
+
+    async def detail(url, content_callback, **kwargs):
+        assert url == "https://leagueofcomicgeeks.com/comics/series/42/book"
+        content_callback(
+            (
+                f'<link rel="canonical" href="{url}"><div class="page-details">'
+                '<h1>Book</h1><div class="header-intro"><a>Pub</a> &middot; 2026</div></div>'
+            ).encode()
+        )
+        return SimpleNamespace(status_code=200, headers={})
+
+    get.side_effect = detail
+    hit = await reader.series_details(42, "book")
+    assert (hit.title, hit.year) == ("Book", 2026)
+    assert get.await_count == 2
+    assert 29 < wait.await_args.args[0] <= 30
+    factory.assert_called_once()
+
+
 async def test_detail_reuses_catalog_identity_and_pacing(transport, proxy, monkeypatch):
     from selectolax.parser import HTMLParser
 

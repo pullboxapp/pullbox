@@ -87,6 +87,38 @@ async def cached(sec_db, monkeypatch):
     return sid, iid
 
 
+async def test_locg_verified_overview_in_cached_preview(cached, sec_db):
+    from pullbox.providers.metadata.locg import SeriesOverview
+    from pullbox.services.locg_series_editor import remember_selection
+
+    sid, _ = cached
+    async with sec_db.begin() as db:
+        await remember_selection(
+            db,
+            sid,
+            SeriesHit(
+                id=178012,
+                title="Absolute Batman",
+                publisher="DC",
+                year=2024,
+                overview=SeriesOverview(
+                    genres="Crime\nMystery",
+                    keywords="Monsters\nPixel Age",
+                    archive_format="Limited Series",
+                ),
+            ),
+        )
+    async with sec_db() as db:
+        preview = await preview_series_enrichment(db, sid, catalog=CACHED)
+        assert {p.key: p.value for p in preview.records[0].proposals} == {
+            "genres": "Crime; Mystery",
+            "keywords": "Monsters; Pixel Age",
+            "archive_format": "Limited Series",
+            "publisher": "DC",
+            "year_start": "2024",
+        }
+
+
 async def test_locg_preview_and_library_job_are_cache_only(
     cached, sec_db, authenticated_client, manager
 ):

@@ -1,5 +1,7 @@
 """Explicit LOCG choices for a verified series, independent of scheduled refresh."""
 
+import re
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from pydantic import BaseModel, ConfigDict
@@ -9,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pullbox.core.metadata_identity import IdentityNamespace
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models.metadata_identity import SeriesExternalIdentity as Link
+from pullbox.models.metadata_identity import SeriesProviderObservation as Observation
 from pullbox.providers.metadata.locg import (
     CATALOG_TTL,
     CatalogPreviewError,
@@ -31,7 +34,65 @@ class SeriesFacts(BaseModel):
     hit: SeriesHit
 
 
-async def remember_selection(session: AsyncSession, series_id: int, hit: SeriesHit) -> None:
+@dataclass(frozen=True)
+class ProfileContext:
+    slug: str | None = None
+    cached: tuple[datetime, SeriesHit] | None = None
+
+
+def _verified(
+    payload: dict[str, object], series_id: int, external_id: str, revision: int
+) -> SeriesHit | None:
+    try:
+        facts = SeriesFacts.model_validate(payload)
+    except ValueError:
+        return None
+    if (
+        facts.series_id != series_id
+        or facts.revision != revision
+        or str(facts.hit.id) != external_id
+    ):
+        return None
+    return facts.hit
+
+
+async def profile_context(
+    session: AsyncSession, series_id: int, external_id: str, now: datetime
+) -> ProfileContext:
+    row = (
+        await session.execute(
+            select(Link.resource_url, Link.revision, Observation)
+            .outerjoin(Observation, Observation.identity_id == Link.id)
+            .where(
+                Link.series_id == series_id,
+                Link.identity_namespace == IdentityNamespace.LOCG,
+                Link.external_id == external_id,
+                Link.verification_state == IdentityVerificationState.VERIFIED,
+            )
+        )
+    ).one_or_none()
+    if not row:
+        return ProfileContext()
+    url, revision, saved = row
+    match = re.fullmatch(
+        rf"https://leagueofcomicgeeks\.com/comics/series/{re.escape(external_id)}/([A-Za-z0-9][A-Za-z0-9_-]{{0,199}})/?",
+        url or "",
+    )
+    slug = match[1] if match else None
+    if (
+        saved
+        and saved.external_id == external_id
+        and timedelta(0) <= now - saved.checked_at < CATALOG_TTL
+    ):
+        hit = _verified(saved.values_json, series_id, external_id, revision)
+        if hit and hit.overview:
+            return ProfileContext(slug, (saved.checked_at, hit))
+    return ProfileContext(slug)
+
+
+async def remember_selection(
+    session: AsyncSession, series_id: int, hit: SeriesHit, *, checked_at: datetime | None = None
+) -> None:
     """Retain only the selected series facts, not the query, artwork or catalog."""
     link = (
         await session.execute(
@@ -46,23 +107,34 @@ async def remember_selection(session: AsyncSession, series_id: int, hit: SeriesH
     facts = SeriesFacts(series_id=series_id, revision=link.revision, hit=hit)
     await remember_series_address(session, series_id, hit)
     await store_series(
-        session, link.id, str(hit.id), facts.model_dump(mode="json"), datetime.now(UTC)
+        session,
+        link.id,
+        str(hit.id),
+        facts.model_dump(mode="json"),
+        checked_at or datetime.now(UTC),
     )
 
 
-def choices(hit: SeriesHit) -> dict[str, str]:
+def profile_values(hit: SeriesHit) -> dict[str, object]:
+    fields: dict[str, object] = {
+        "title": hit.title,
+        "publisher": hit.publisher,
+        "year_start": hit.year,
+    }
+    if hit.overview:
+        fields.update(hit.overview.model_dump(exclude_none=True))
     values = {}
-    for field, value in (
-        ("title", hit.title),
-        ("publisher", hit.publisher),
-        ("year_start", hit.year),
-    ):
+    for field, value in fields.items():
         if value is not None:
             try:
-                values[field] = _display(_validated(field, value))
+                values[field] = _validated(field, value)
             except ValueError:
                 continue
     return values
+
+
+def choices(hit: SeriesHit) -> dict[str, str]:
+    return {field: _display(value) for field, value in profile_values(hit).items()}
 
 
 async def compare(
@@ -74,27 +146,25 @@ async def compare(
     saved: tuple[str, dict[str, object], datetime] | None,
     *,
     remote: bool,
+    slug: str | None = None,
 ) -> tuple[LocgComparisonSource, SeriesFacts | None]:
     row = LocgComparisonSource(label="LOCG", status=SourceStatus.NOT_QUERIED)
     now = reader.store.now() if reader.store else datetime.now(UTC)
+    old = None
     if saved and saved[0] == external_id and saved[2] <= now:
-        try:
-            old = SeriesFacts.model_validate(saved[1])
-        except ValueError:
-            old = None
-        if (
-            old
-            and old.series_id == series_id
-            and old.revision == revision
-            and str(old.hit.id) == external_id
-        ):
-            title = old.hit.title
-            row.values = choices(old.hit)
+        old = _verified(saved[1], series_id, external_id, revision)
+        if old:
+            title = old.title
+            row.values = choices(old)
             row.status = SourceStatus.OK
             row.checked_at = saved[2]
     if not remote and saved:
         return row, None
-    if row.checked_at and timedelta(0) <= now - row.checked_at < CATALOG_TTL:
+    if (
+        row.checked_at
+        and (not slug or (old and old.overview))
+        and timedelta(0) <= now - row.checked_at < CATALOG_TTL
+    ):
         if reader.store:
             await reader.store.hit()
         row.notice = "Using cached series details."
@@ -104,6 +174,7 @@ async def compare(
             title,
             external_id,
             remote=remote,
+            slug=slug,
             revalidate=saved is not None and row.checked_at is None,
         )
     except LocgPausedError as exc:
@@ -121,7 +192,9 @@ async def compare(
                 return row, None
             row.status = SourceStatus.NOT_FOUND
             row.notice = (
-                "The search did not return the linked LOCG series ID. Check the series link."
+                "LOCG could not verify the linked series page. Check the series link."
+                if slug
+                else "The search did not return the linked LOCG series ID. Check the series link."
             )
         else:
             row.checked_at, hit = match

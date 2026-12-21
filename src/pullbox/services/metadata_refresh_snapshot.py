@@ -55,6 +55,9 @@ class MetadataRefreshSnapshot(BaseModel):
     candidates: tuple[MetadataCandidate, ...] = ()
 
 
+SUPPLEMENTAL_SERIES_FIELDS = frozenset({"genres", "archive_format"})
+
+
 def can_supply_issue_field(source: MetadataSource, field: str) -> bool:
     if field == "content_rating":
         return source in {
@@ -100,7 +103,9 @@ async def fetch_metadata_snapshot(
     not permission to apply metadata after ownership/configuration has changed.
     """
     fields = {
-        MetadataEntityKind.SERIES: ProviderSeriesRead.model_fields.keys() | SERIES_PUBLICATION,
+        MetadataEntityKind.SERIES: ProviderSeriesRead.model_fields.keys()
+        | SERIES_PUBLICATION
+        | SUPPLEMENTAL_SERIES_FIELDS,
         MetadataEntityKind.ISSUE: ProviderIssueRead.model_fields.keys()
         | set(APPEARANCE_GROUP)
         | ISSUE_PUBLICATION,
@@ -144,6 +149,9 @@ async def fetch_metadata_snapshot(
     initial = {origin.field: origin for origin in snapshot.origins}
     needed = set()
     for field in requested_fields:
+        # The separately verified LOCG profile is applied after ordinary providers.
+        if kind is MetadataEntityKind.SERIES and field in SUPPLEMENTAL_SERIES_FIELDS:
+            continue
         value = getattr(snapshot.values, field)
         missing = missing_metadata_value(value)
         origin = initial.get(field)

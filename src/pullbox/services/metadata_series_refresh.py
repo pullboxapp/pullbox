@@ -35,7 +35,7 @@ from pullbox.schemas.metadata_sources import (
     SourceOutcome,
     SourceStatus,
 )
-from pullbox.services import locg_catalog_refresh
+from pullbox.services import locg_catalog_refresh, locg_series_editor
 from pullbox.services.cover_resolver import resolve_covers_dir
 from pullbox.services.gcd_unnumbered import (
     edition_date_warning,
@@ -308,6 +308,14 @@ async def refresh_series_catalog_from_sources(
         if only_providers is not None and "locg" not in only_providers:
             locg = None
         standalone = before.series.edition if locg else None
+        parent_id = locg_catalog_refresh.linked_series(locg, before)
+        locg_profile = (
+            await locg_series_editor.profile_context(
+                session, series_id, parent_id, datetime.now(UTC)
+            )
+            if parent_id
+            else locg_series_editor.ProfileContext()
+        )
         edition_only = standalone is not None and (
             not before.series.identities or only_providers == frozenset({"locg"})
         )
@@ -493,6 +501,7 @@ async def refresh_series_catalog_from_sources(
                         locg,
                         supplemental,
                         snapshot,
+                        context=locg_profile,
                         policies=before.policies if replace_managed else (),
                         cache_first=cache_first,
                         waits=catalog_waits,

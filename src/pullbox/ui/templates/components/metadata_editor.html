@@ -59,6 +59,9 @@
       <legend class="{{ label_type }} px-1" :class="field.input_type === 'titles' && 'sr-only'" x-text="field.label"></legend>
       <p class="{{ helper_type }} flex flex-wrap gap-x-3" :class="field.input_type === 'titles' && 'px-2 pb-2'">
         <span x-text="'Saved source: ' + (field.current_source_label || 'None')"></span>
+        {% if prefix == "issue" and not structured %}
+        <span x-show="field.inherited && !drafts[field.key]?.value && !locked(field)" x-text="field.inherited ? 'Inherited from series: ' + field.inherited.split('\n').join(', ') : ''"></span>
+        {% endif %}
         <span x-show="drafts[field.key]?.selectionLabel" x-text="drafts[field.key]?.selectionLabel ? 'Selected source: ' + drafts[field.key].selectionLabel : ''"></span>
       </p>
       <p class="{{ helper_type }}" x-show="field.input_type !== 'titles' && field.reason" :id="'editor-reason-' + field.key" x-text="field.reason"></p>

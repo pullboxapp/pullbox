@@ -42,6 +42,7 @@ from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_issue_collection import matches_identity
 from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_refresh_snapshot import (
+    SUPPLEMENTAL_SERIES_FIELDS,
     can_supply_issue_field,
     fetch_metadata_snapshot,
 )
@@ -66,6 +67,9 @@ _API = frozenset(
 )
 _SERIES = {
     "sort_title": "Sort title",
+    "genres": "Genres",
+    "keywords": "Keywords",
+    "archive_format": "Publication format",
     "description": "Description",
     "publisher": "Publisher",
     "year_start": "Start year",
@@ -136,7 +140,18 @@ FIELD_GROUPS = {
     "titles": FieldGroup("Titles and summaries", ("sort_title", "description", "title")),
     "publication": FieldGroup(
         "Publication details",
-        ("publisher", "year_start", "year_end", "volume", "language", "cover_date", "store_date"),
+        (
+            "publisher",
+            "year_start",
+            "year_end",
+            "volume",
+            "language",
+            "cover_date",
+            "store_date",
+            "archive_format",
+            "genres",
+            "keywords",
+        ),
     ),
     "pages": FieldGroup("Catalog page count", ("page_count",)),
     "credits": FieldGroup("Creator credits", ("credits",)),
@@ -491,6 +506,10 @@ async def _preview_record(
         _missing_fields(record, _ENRICH_ISSUE if parent else _SERIES, classified=classified)
         & allowed
     )
+    if not parent:
+        missing = missing.difference(
+            (SUPPLEMENTAL_SERIES_FIELDS | {"keywords"}).difference(locg or {})
+        )
     if not missing:
         return RecordPreview(label, notice=NO_ELIGIBLE_GAPS)
     # An optional list alone shouldn't turn an otherwise complete issue into
@@ -1048,6 +1067,8 @@ def _linked_record(
 ) -> RecordPreview | None:
     issue = isinstance(candidate, ProviderIssueRead)
     missing = _missing_fields(record, _ISSUE if issue else _SERIES, classified=classified)
+    if not issue:
+        missing = missing.difference(SUPPLEMENTAL_SERIES_FIELDS, {"keywords"})
     if not missing:
         return None
     try:

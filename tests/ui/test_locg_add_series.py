@@ -102,6 +102,57 @@ async def test_add_collected_volumes_under_one_parent(
     reader.issue_details.assert_not_awaited()
 
 
+async def test_add_verified_profile_once_after_confirmation(
+    authenticated_client, reader, sec_db, managed
+):
+    from pullbox.providers.metadata.locg import SeriesOverview
+    from pullbox.services.metadata_series_refresh_state import read_series_refresh_state
+
+    page = reader.series.return_value
+    hit = page.items[0].model_copy(update={"slug": "thor"})
+    reader.series.return_value = page.model_copy(update={"items": (hit,)})
+    reader.series_details.return_value = hit.model_copy(
+        update={
+            "overview": SeriesOverview(
+                description="New adventures.",
+                language="en",
+                year_end=2009,
+                genres="Fantasy",
+                keywords="Magic\nModern Age",
+            )
+        }
+    )
+    client = authenticated_client
+    await client.get(QUERY)
+    reader.catalog.return_value = CatalogPage(
+        series_id=108391,
+        offset=0,
+        total=2,
+        items=(Publication(id=601, title="Thor #1"), Publication(id=602, title="Thor #2")),
+    )
+    preview = (await client.get(CATALOG)).json()
+    body = {"q": "Thor by Straczynski", "series_id": "108391", "token": preview["add"]["token"]}
+    assert (
+        await client.post(ADD, json={**body, "token": "0" * 64}, headers=csrf(client))
+    ).status_code == 409
+    reader.series_details.assert_not_awaited()
+    response = await client.post(ADD, json=body, headers=csrf(client))
+    assert response.status_code == 201, response.text
+    reader.series_details.assert_awaited_once_with(108391, "thor")
+    reader.issue_details.assert_not_awaited()
+    async with sec_db() as db:
+        state = await read_series_refresh_state(db, response.json()["id"])
+        values = state.series.values
+        assert (values.year_end, values.language, values.description) == (
+            2009,
+            "en",
+            "New adventures.",
+        )
+        assert values.genres == ("Fantasy",)
+        assert values.keywords == ("Magic", "Modern Age")
+        assert not any(issue.values.keywords for issue in state.issues)
+
+
 async def test_locg_add_only_reviewed_primary_issues(authenticated_client, reader, sec_db, managed):
     client = authenticated_client
     await client.get(QUERY)
@@ -776,6 +827,10 @@ async def test_add_annual_keeps_designation_and_never_promotes_a_variant(
 ):
     from pullbox.providers.metadata.locg import PublicationPage
 
+    page = reader.series.return_value
+    reader.series.return_value = page.model_copy(
+        update={"items": (page.items[0].model_copy(update={"slug": "thor"}),)}
+    )
     reader.publications.return_value = PublicationPage(
         series_id=108391,
         total=3,

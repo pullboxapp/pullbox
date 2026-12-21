@@ -55,7 +55,20 @@ class _Row(BaseModel):
     cover_id: _Id | None = Field(default=None, exclude=True)
 
 
+class SeriesOverview(BaseModel):
+    """Unlike search cards, a verified series page can supply these fields."""
+
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+    description: str | None = Field(default=None, max_length=MAX_DESCRIPTION)
+    year_end: int | None = Field(default=None, ge=1000, le=9999)
+    language: str | None = Field(default=None, pattern="^[a-z]{2}$")
+    genres: str | None = Field(default=None, max_length=32767)
+    keywords: str | None = Field(default=None, max_length=32767)
+    archive_format: str | None = Field(default=None, pattern="^Limited Series$")
+
+
 class SeriesHit(_Row):
+    overview: SeriesOverview | None = Field(default=None, exclude_if=lambda value: value is None)
     publisher: _Text | None = None
     issue_count: int | None = Field(default=None, gt=0, le=10000, exclude=True)
     slug: str | None = Field(
@@ -698,6 +711,8 @@ class LocgReader(Protocol):
     async def series(self, query: str, *, offset: int | None = None) -> SeriesPage: ...
 
     async def standard_series(self, query: str) -> SeriesPage: ...
+
+    async def series_details(self, series_id: int, slug: str) -> SeriesHit | None: ...
 
     async def issue_details(self, series_id: int, row: Publication) -> IssueDetails | None: ...
 
@@ -1470,9 +1485,24 @@ class LocgDiscovery:
         return entry
 
     async def editor_series(
-        self, title: str, external_id: str, *, remote: bool, revalidate: bool
+        self,
+        title: str,
+        external_id: str,
+        *,
+        remote: bool,
+        revalidate: bool,
+        slug: str | None = None,
     ) -> tuple[datetime, SeriesHit] | None:
-        """Use the title to find candidates, never to establish the series identity."""
+        """Prefer an exact address. Title search is only a fallback for older links."""
+        if remote and slug:
+            if not re.fullmatch(r"[1-9][0-9]{0,18}", external_id):
+                return None
+            async with self._lane.turn():
+                await self._check_access_hold()
+                hit = await self._reader.series_details(int(external_id), slug)
+            if not hit or str(hit.id) != external_id or not hit.overview:
+                return None
+            return (self.store.now() if self.store else datetime.now(UTC)), hit
         query = " ".join(title.split())[:120].strip()
         if len(query) < 2:
             raise CatalogPreviewError("LOCG needs a series title with at least two characters.")

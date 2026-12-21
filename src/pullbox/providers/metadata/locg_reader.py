@@ -1046,10 +1046,11 @@ async def _download(
     *,
     params: list[tuple[str, str]] | None = None,
     publication: Publication | None = None,
+    series_address: tuple[int, str] | None = None,
     diagnostics: _ResponseDiagnostics | None = None,
 ) -> bytearray:
     buf = bytearray()
-    limit = DETAIL_BYTE_LIMIT if publication is not None else _BYTE_LIMIT
+    limit = DETAIL_BYTE_LIMIT if publication is not None or series_address else _BYTE_LIMIT
 
     def receive(chunk: bytes) -> int:
         if diagnostics is not None:
@@ -1062,9 +1063,14 @@ async def _download(
 
     client = session.client(proxy)
     metrics.requests["locg"] += 1
-    if publication is not None:
+    if publication is not None or series_address is not None:
+        if series_address:
+            url = f"{_ORIGIN}/comics/series/{series_address[0]}/{series_address[1]}"
+        else:
+            assert publication is not None
+            url = f"{_ORIGIN}/comic/{publication.id}/{publication.slug}"
         response = await client.get(
-            f"{_ORIGIN}/comic/{publication.id}/{publication.slug}",
+            url,
             content_callback=receive,
             headers={"Accept": "text/html"},
         )
@@ -1321,6 +1327,32 @@ class LocgPreviewReader:
         page = await self._read("", series_id, offset)
         assert isinstance(page, CatalogPage)
         return page
+
+    async def series_details(self, series_id: int, slug: str) -> SeriesHit | None:
+        from pullbox.providers.metadata.locg_series_profile import parse_series
+
+        if not 0 < series_id < 10**19 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,199}", slug):
+            return None
+        diagnostics = _ResponseDiagnostics()
+        try:
+            async with self._paced("Series details") as proxy:
+                try:
+                    raw = await _download(
+                        proxy,
+                        self._session,
+                        series_address=(series_id, slug),
+                        diagnostics=diagnostics,
+                    )
+                except Exception:
+                    if diagnostics.observed_bytes > DETAIL_BYTE_LIMIT:
+                        raise LocgResponseLimitError(
+                            "LOCG series details exceeded the size limit. "
+                            "Only this lookup was skipped."
+                        ) from None
+                    raise
+        except _MissingIssueError:
+            return None
+        return await asyncio.to_thread(parse_series, bytes(raw), series_id, slug)
 
     async def issue_details(self, series_id: int, row: Publication) -> IssueDetails | None:
         if not row.slug or row.variant_of or row.format_label:

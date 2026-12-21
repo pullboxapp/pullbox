@@ -28,6 +28,7 @@ from pullbox.providers.metadata.locg import (
 )
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
 from pullbox.schemas.metadata_sources import SourcePolicyRead
+from pullbox.services import locg_series_editor
 from pullbox.services.locg_addresses import remember_addresses, remember_series_address
 from pullbox.services.locg_budget import MIN_INTERVAL
 from pullbox.services.locg_editions import collected_series, remember_volumes, volume_type
@@ -109,9 +110,16 @@ class Catalog:
         if not self.profile:
             return snapshot
         checked, hit = self.profile
-        fields: dict[str, object] = {"title": hit.title, "publisher": hit.publisher}
-        if not snapshot.values.year_end or (hit.year and hit.year <= snapshot.values.year_end):
-            fields["year_start"] = hit.year
+        fields = locg_series_editor.profile_values(hit)
+        if snapshot.values.year_end and hit.year and hit.year > snapshot.values.year_end:
+            fields.pop("year_start", None)
+        if (
+            hit.overview
+            and hit.overview.year_end
+            and snapshot.values.year_start
+            and hit.overview.year_end < snapshot.values.year_start
+        ):
+            fields.pop("year_end", None)
         return supplement(snapshot, fields, checked, policies)
 
 
@@ -198,18 +206,27 @@ async def read_profile(
     snapshot: MetadataSnapshot,
     *,
     policies: Sequence[SourcePolicyRead],
+    context: locg_series_editor.ProfileContext | None = None,
     cache_first: bool = False,
     waits: dict[str, ProviderWaitError] | None = None,
 ) -> tuple[Catalog, str | None]:
-    # A title search is not catalog evidence. Only request descriptive values
-    # when there is a field that this provider can supply at its saved priority.
-    if not any(eligible(snapshot, key, policies) for key in ("title", "publisher", "year_start")):
+    # Exact pages also supply editor comparisons when all library fields are locked.
+    context = context or locg_series_editor.ProfileContext()
+    if not context.slug and not any(
+        eligible(snapshot, key, policies) for key in ("title", "publisher", "year_start")
+    ):
         return catalog, None
     parent = catalog.selection.series
+    if cache_first and context.cached and context.cached[1].id == parent.id:
+        return Catalog(catalog.selection, context.cached), None
     try:
         async with asyncio.timeout(MIN_INTERVAL + 20):
             hit = await reader.editor_series(
-                parent.title, str(parent.id), remote=True, revalidate=not cache_first
+                parent.title,
+                str(parent.id),
+                remote=True,
+                revalidate=not cache_first,
+                slug=context.slug,
             )
     except LocgDeniedError as exc:
         return catalog, f"LOCG: {exc} Check LOCG access in Metadata settings."
@@ -268,7 +285,11 @@ async def apply_catalog(
         or (_collected(state) and not selection.volume_format)
     ):
         raise ValueError("The linked LOCG series changed.")
-    if catalog.profile:
+    if catalog.profile and catalog.profile[1].overview:
+        await locg_series_editor.remember_selection(
+            session, series.id, catalog.profile[1], checked_at=catalog.profile[0]
+        )
+    elif catalog.profile:
         await remember_series_address(session, series.id, catalog.profile[1])
     by_number = {i.values.issue_number_text: i for i in state.issues}
     if len(by_number) != len(state.issues):

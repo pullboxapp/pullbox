@@ -17,6 +17,7 @@ from pullbox.providers.metadata.locg import (
     LocgPausedError,
     Publication,
     SeriesHit,
+    SeriesOverview,
     SeriesPage,
 )
 from pullbox.services.metadata_issue_refresh import refresh_issue_from_sources
@@ -50,6 +51,83 @@ async def refresh(client, sid):
 
 async def refresh_issue(client, iid):
     return await client.post(f"/api/v1/issues/{iid}/refresh-metadata", headers=csrf(client))
+
+
+async def test_direct_series_profile_supplies_editor_and_inheritance(
+    book, authenticated_client, sec_db
+):
+    from pullbox.services.locg_enrichment import read_cached
+    from pullbox.services.metadata_issue_labels import read_labels
+
+    reader, sid, iid = book
+    async with sec_db.begin() as db:
+        link = await db.scalar(
+            select(SeriesExternalIdentity).where(SeriesExternalIdentity.series_id == sid)
+        )
+        link.resource_url = "https://leagueofcomicgeeks.com/comics/series/178012/absolute-batman"
+    reader.series_details.return_value = SeriesHit(
+        id=178012,
+        title="Absolute Batman",
+        slug="absolute-batman",
+        publisher="DC",
+        year=2024,
+        overview=SeriesOverview(
+            description="A real synopsis.",
+            genres="Crime\nMystery",
+            keywords="Pixel Age",
+            language="en",
+            archive_format="Limited Series",
+        ),
+    )
+    response = await refresh(authenticated_client, sid)
+    assert response.status_code == 200, response.text
+    reader.series.assert_not_awaited()
+    reader.series_details.assert_awaited_once_with(178012, "absolute-batman")
+    reader.issue_details.assert_not_awaited()
+    async with sec_db() as db:
+        state = await read_series_refresh_state(db, sid)
+        assert state.series.values.description == "A real synopsis."
+        assert state.series.values.genres == ("Crime", "Mystery")
+        assert state.series.values.keywords == ("Pixel Age",)
+        assert state.series.values.archive_format == "Limited Series"
+        assert state.series.values.language == "en"
+        assert not await read_labels(db, [iid], series=False)
+        evidence = await read_cached(
+            db, state, {0: frozenset({"genres", "keywords", "description"}), iid: frozenset()}
+        )
+        assert evidence[0]["keywords"][1] == ("Pixel Age",)
+    url = f"/api/v1/series/{sid}/metadata-editor/sources"
+    for result in (
+        await authenticated_client.get(url),
+        await authenticated_client.post(url, json={}, headers=csrf(authenticated_client)),
+    ):
+        provider = next(row for row in result.json()["sources"] if row["source"] == "locg")
+        assert provider["values"]["genres"] == "Crime\nMystery"
+        assert provider["proofs"]["description"]
+    reader.series_details.assert_awaited_once()
+    url = f"/api/v1/issues/{iid}/metadata-editor/library"
+    issue = (await authenticated_client.get(url)).json()
+    assert not issue["values"]["genres"]
+    assert issue["inherited_values"] == {"genres": "Crime\nMystery", "keywords": "Pixel Age"}
+    for value, locked in (("Horror", False), ("", True)):
+        result = await authenticated_client.patch(
+            url,
+            headers=csrf(authenticated_client),
+            json={
+                "library_revision": issue["revision"],
+                "edits": {
+                    "genres": {
+                        "source": "custom" if value else "clear",
+                        "value": value or None,
+                        "protect": locked,
+                    }
+                },
+            },
+        )
+        assert result.status_code == 200, result.text
+        issue = (await authenticated_client.get(url)).json()
+        assert issue["values"]["genres"] == value
+        assert issue["inherited_values"] == {"keywords": "Pixel Age"}
 
 
 @pytest.mark.parametrize(
@@ -228,6 +306,16 @@ async def test_linked_standalone_refresh_checks_the_single_primary_without_exten
         member = await db.get(Issue, iid)
         member.issue_type = issue_type
         member.issue_number, member.issue_number_text = 1, "1"
+        link = await db.scalar(
+            select(SeriesExternalIdentity).where(SeriesExternalIdentity.series_id == sid)
+        )
+        link.resource_url = "https://leagueofcomicgeeks.com/comics/series/178012/absolute-batman"
+    reader.series_details.return_value = SeriesHit(
+        id=178012,
+        title="Absolute Batman",
+        slug="absolute-batman",
+        overview=SeriesOverview(genres="Mystery", keywords="Pixel Age"),
+    )
     base = 999 if case == "different" else 1511525
     rows = [
         Publication(id=1511526, title="Absolute Batman #1 Cover B", variant_of=base),
@@ -254,6 +342,13 @@ async def test_linked_standalone_refresh_checks_the_single_primary_without_exten
     async with sec_db() as db:
         state = await read_series_refresh_state(db, sid)
         assert state.series.values.series_type == series_type
+        if case == "exact":
+            reader.series_details.assert_awaited_once_with(178012, "absolute-batman")
+            assert state.series.values.genres == ("Mystery",)
+            assert state.series.values.keywords == ("Pixel Age",)
+        else:
+            reader.series_details.assert_not_awaited()
+            assert not state.series.values.genres and not state.series.values.keywords
         assert (await db.get(Issue, iid)).issue_type == issue_type
         assert len(state.issues) == 1
         issue = state.issues[0]

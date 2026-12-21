@@ -41,7 +41,9 @@ if TYPE_CHECKING:
 HOURLY_LIMIT = 100
 ARTWORK_INTERVAL = 5
 _LEDGER = "locg-budget-v1"
-type Operation = Literal["Search", "Catalog", "Issue details", "Editions", "Issue counts"]
+type Operation = Literal[
+    "Search", "Catalog", "Issue details", "Series details", "Editions", "Issue counts"
+]
 
 
 @dataclass
