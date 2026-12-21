@@ -21,7 +21,9 @@ from pullbox.models.library import LibraryFile
 from pullbox.models.series import Series
 from pullbox.services.import_counters import recompute_file_counters, recompute_series_counters
 from pullbox.services.import_edition_review import comicvine_editions, edition_reason, edition_scope
+from pullbox.services.import_editions import edition_observations
 from pullbox.services.import_metron_matching import file_metron_evidence, uses_metron_identity
+from pullbox.services.import_placement_edition import target_facts
 from pullbox.services.import_review_scope import review_scope, verify_review_scope
 from pullbox.services.import_story_arc_resolution import refresh_story_arc_entries_for_import_files
 from pullbox.services.import_xml_identity_conflict import RECHECK_IDENTITY_MESSAGES
@@ -244,6 +246,13 @@ async def apply_review_file_assignment(
             diagnostics.pop(key, None)
     if resolved_edition:
         diagnostics.pop("conflict_type", None)
+        if issue is not None:
+            observations = await edition_observations(session, {issue.id})
+            reviewed_target = target_facts(
+                issue.issue_type.value, issue.title, observations.get(issue.id, [])
+            )
+        else:
+            reviewed_target = target_facts(summary.issue_type, summary.title, [])
     file.diagnostics = {
         **diagnostics,
         "review_selection": not owned,
@@ -258,7 +267,11 @@ async def apply_review_file_assignment(
         },
         "target_state": "already_owned" if owned else "missing",
         "manual_file_assignment": {
-            **({"edition_review": resolved_edition} if resolved_edition else {}),
+            **(
+                {"edition_review": resolved_edition, "publication_target": reviewed_target}
+                if resolved_edition
+                else {}
+            ),
             "source_series_id": old_series_id,
             "target_series_id": target.id,
             "target_series_cv_id": target.cv_id,

@@ -11,7 +11,11 @@ from pullbox.core.archive import inspect_archive_page_count
 from pullbox.core.archive_format import archive_format
 from pullbox.core.exceptions import ConfigurationError
 from pullbox.core.file_ops import register_library_file
-from pullbox.core.library_file_ownership import build_file_identity_signature
+from pullbox.core.import_file_edition import saved_publication
+from pullbox.core.library_file_ownership import (
+    build_file_identity_signature,
+    build_managed_placement_signature,
+)
 from pullbox.models.download import DownloadHistory, DownloadState
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import (
@@ -20,6 +24,11 @@ from pullbox.models.library import (
     LibraryFileStorageMode,
     LibraryRoot,
     MatchConfidence,
+)
+from pullbox.services.import_editions import edition_observations
+from pullbox.services.import_placement_edition import (
+    resolve_publication,
+    target_facts,
 )
 from pullbox.utilities.import_guards import active_import_file_mutation_job_id
 
@@ -49,12 +58,20 @@ async def apply_rescan_match(session: Any, series_id: int, item: dict[str, Any])
             ).all()
         )
         existing_snapshot = [(record.id, record.file_path) for record in existing]
+        proof = None
         for record in existing:
             if record.file_path == str(path):
                 continue
             try:
                 await asyncio.to_thread(Path(record.file_path).stat)
             except FileNotFoundError:
+                if saved_publication(record.naming_snapshot, item["issue_id"]):
+                    try:
+                        proof = await asyncio.to_thread(build_managed_placement_signature, path)
+                    except (OSError, ConfigurationError):
+                        return "review", "Could not verify the relocated edition. Rescan again."
+                    if any(proof[key] != value for key, value in signature.items()):
+                        return "review", "The relocated file changed during inspection."
                 continue
             except OSError:
                 return (
@@ -129,6 +146,32 @@ async def apply_rescan_match(session: Any, series_id: int, item: dict[str, Any])
         )
         if [(f.id, f.file_path) for f in current] != existing_snapshot:
             return "review", "Ownership changed during the rescan. Rescan again."
+        if "registered_id" in item:
+            if (
+                not path_record
+                or path_record.id != item["registered_id"]
+                or path_record.issue_id != issue.id
+                or not (placed := saved_publication(path_record.naming_snapshot, issue.id))
+                or placed.model_dump(mode="json") != item["registered_publication"]
+                or (
+                    path_record.file_hash
+                    or (path_record.source_signature or {}).get("content_digest")
+                )
+                != item["registered_digest"]
+            ):
+                return "review", "The registered edition changed during the rescan. Rescan again."
+            if issue.status == IssueStatus.OWNED and path_record.file_format == file_format:
+                return "unchanged", "Existing edition verified."
+            return "review", "The registered format or ownership changed. Review this edition."
+        publication = None
+        if "edition_target" in item:
+            observed = await edition_observations(session, {issue.id})
+            target = target_facts(issue.issue_type.value, issue.title, observed.get(issue.id, []))
+            if target != item["edition_target"]:
+                return "review", "The target edition changed during inspection. Rescan again."
+            publication = resolve_publication(
+                issue.id, issue.issue_type, target, item["edition_source"], reviewed=False
+            )
         if path_record is not None:
             if path_record.issue_id is None and current:
                 return "review", "This issue already has a registration. Review both file records."
@@ -147,6 +190,18 @@ async def apply_rescan_match(session: Any, series_id: int, item: dict[str, Any])
             return outcome, "Existing file verified."
         if current:
             record = current[0]
+            if saved_publication(record.naming_snapshot, issue.id):
+                expected = record.file_hash or (record.source_signature or {}).get("content_digest")
+                if proof is None or not expected or proof["content_digest"] != expected:
+                    return "review", (
+                        "Could not verify the same edition. Review the file through Import."
+                    )
+                signature = proof
+            elif publication:
+                record.naming_snapshot = {
+                    **(record.naming_snapshot or {}),
+                    "publication": publication.model_dump(mode="json", exclude_defaults=True),
+                }
             record.file_path = str(path)
             record.file_name = path.name
             record.file_size = signature["size"]
@@ -163,7 +218,7 @@ async def apply_rescan_match(session: Any, series_id: int, item: dict[str, Any])
                 "repaired",
                 "Missing file link repaired using a proven local match; source left unchanged.",
             )
-        await register_library_file(
+        added = await register_library_file(
             session,
             path,
             issue,
@@ -176,4 +231,9 @@ async def apply_rescan_match(session: Any, series_id: int, item: dict[str, Any])
             library_root_id=root.id,
             expected_source_signature=item["signature"],
         )
+        if publication:
+            added.naming_snapshot = {
+                **added.naming_snapshot,
+                "publication": publication.model_dump(mode="json", exclude_defaults=True),
+            }
         return "added", "Registered in place. Source file left unchanged."

@@ -19,6 +19,7 @@ from pullbox.models.series import Series
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from pullbox.core.import_file_edition import FilePublication
     from pullbox.core.library_policy import LibraryIngestPolicy
     from pullbox.models.issue import Issue
     from pullbox.models.library import LibraryRoot
@@ -46,6 +47,7 @@ async def resolve_library_target_path(
     replace_existing_path: Path | None = None,
     source_scan_root: Path | None = None,
     strict_import: bool = False,
+    publication: FilePublication | None = None,
 ) -> ResolvedLibraryTarget:
     """Resolve the final library path before materializing the artifact."""
     target_path = await predict_library_target_path(
@@ -56,6 +58,7 @@ async def resolve_library_target_path(
         root,
         ingest_policy,
         rename,
+        publication=publication,
     )
     series_folder = target_path.parent
 
@@ -213,6 +216,8 @@ async def predict_library_target_path(
     root: LibraryRoot,
     ingest_policy: LibraryIngestPolicy,
     rename: bool,
+    *,
+    publication: FilePublication | None = None,
 ) -> Path:
     """Compute the canonical library target path without applying collision suffixes."""
     comics_dir = Path(root.path)
@@ -248,12 +253,15 @@ async def predict_library_target_path(
 
     if rename:
         effective_issue_type = await resolve_naming_issue_type(session, issue)
+        if publication is not None:
+            effective_issue_type = publication.naming_type(effective_issue_type)
         target_name = compute_target_filename(
             issue,
             series,
             source_path,
             ingest_policy,
             issue_type_override=effective_issue_type,
+            publication=publication,
         )
     else:
         target_name = source_path.name

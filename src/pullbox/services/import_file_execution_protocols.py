@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from pullbox.core.file_ops import LibraryFileRegistrationOutcome
+    from pullbox.core.import_file_edition import FilePublication
     from pullbox.core.library_permissions import LibraryPermissionPolicy
     from pullbox.core.library_policy import LibraryIngestPolicy
     from pullbox.models.import_job import ImportedFile, ImportJob, ImportJobAction
@@ -115,6 +116,7 @@ class RegisterLibraryFileFunc(Protocol):
         update_embedded_comicinfo_from_match: bool | None = None,
         comicinfo_payload: dict[str, Any] | None = None,
         loaded_issue: Issue | None = None,
+        publication: FilePublication | None = None,
         ingest_policy: LibraryIngestPolicy | None = None,
         permission_policy: LibraryPermissionPolicy | None = None,
         transfer_progress_callback: Callable[[str, int, int, str], Awaitable[None] | None]

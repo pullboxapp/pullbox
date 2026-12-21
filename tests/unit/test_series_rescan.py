@@ -476,3 +476,30 @@ async def test_rescan_queue_failure_does_not_downgrade_owned_issues(
         select(OperationProgress).where(OperationProgress.operation_key == job.id)
     )
     assert activity.state == OperationProgressState.FAILED
+
+
+@pytest.mark.parametrize("different", [False, True])
+async def test_missing_edition_is_repaired_only_for_the_same_copy(db_session, context, different):
+    from sqlalchemy import select
+
+    from pullbox.core.library_file_ownership import build_managed_placement_signature
+    from pullbox.models.library import LibraryFile
+    from pullbox.utilities.executors.series_rescan import SeriesRescanExecutor
+
+    await seed_catalog(db_session, context)
+    old = comic(Path(context["folder"]), "Swamp Thing 001 (1986).cbz")
+    assert (await apply_rescan_match(db_session, 1, plan_series_rescan(context)[0]))[0] == "added"
+    record = await db_session.scalar(select(LibraryFile))
+    placed = {"issue_id": 10, "issue_type": "hc", "binding": "hardcover", "reviewed": True}
+    record.naming_snapshot = {"publication": placed}
+    record.source_signature = build_managed_placement_signature(old)
+    await db_session.commit()
+    new = old.rename(old.with_name("Swamp Thing 001 (1986) (digital).cbz"))
+    if different:
+        comic(new.parent, new.name, pages=3)
+    ctx = await SeriesRescanExecutor().build_job_context(db_session, {"series_id": 1})
+    (item,) = plan_series_rescan(ctx)
+    outcome, _ = await apply_rescan_match(db_session, 1, item)
+    assert outcome == ("review" if different else "repaired")
+    assert record.file_path == str(old if different else new)
+    assert record.naming_snapshot["publication"] == placed

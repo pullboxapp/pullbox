@@ -13,6 +13,7 @@ from sqlalchemy.orm import joinedload
 
 from pullbox.core.exceptions import ValidationError
 from pullbox.core.filesystem_scan import iter_supported_files
+from pullbox.core.import_file_edition import saved_publication
 from pullbox.core.library_naming import build_series_folder_name, compute_target_filename
 from pullbox.core.library_policy import load_library_naming_policy
 from pullbox.core.library_root_resolution import resolve_path_inside_roots
@@ -571,12 +572,16 @@ async def build_mass_rename_preview(
                 issue.issue_type.value,
                 collection_series_entry_count=series_collection_counts.get(issue.series_id),
             )
+            publication = saved_publication(library_file.naming_snapshot, issue.id)
+            if publication:
+                effective_issue_type = publication.naming_type(effective_issue_type)
             proposed_name = compute_target_filename(
                 issue,
                 series,
                 Path(file_path),
                 naming_config,
                 issue_type_override=effective_issue_type,
+                publication=publication,
             )
             template_key, template_label = _resolve_file_template_key(effective_issue_type)
             target_path = _rename_target_path(file_path, proposed_name, library_roots)

@@ -13,9 +13,12 @@ from pullbox.core.file_safety import (
     get_archive_size_limit_bytes,
     is_dangerous_file_blocking_enabled,
 )
+from pullbox.core.import_file_edition import saved_publication
 from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile, LibraryRoot
 from pullbox.models.series import Series
+from pullbox.services.import_editions import edition_observations
+from pullbox.services.import_placement_edition import target_facts
 from pullbox.services.series_rescan import plan_series_rescan
 from pullbox.services.series_rescan_registration import apply_rescan_match
 from pullbox.utilities.base_executor import (
@@ -63,6 +66,7 @@ class SeriesRescanExecutor(JobExecutor):
         issues = list(
             (await session.scalars(select(Issue).where(Issue.series_id == series.id))).all()
         )
+        observed = await edition_observations(session, {issue.id for issue in issues})
         files = list(
             (
                 await session.scalars(
@@ -92,13 +96,25 @@ class SeriesRescanExecutor(JobExecutor):
                     "text": issue.issue_number_text,
                     "cv_id": issue.comicvine_id,
                     "type": issue.issue_type.value,
+                    "edition": target_facts(
+                        issue.issue_type.value, issue.title, observed.get(issue.id, [])
+                    ),
                     "title": issue.title,
                     "year": issue.release_date.year if issue.release_date else None,
                 }
                 for issue in issues
             ],
             "files": [
-                {"id": record.id, "path": record.file_path, "issue_id": record.issue_id}
+                {
+                    "id": record.id,
+                    "path": record.file_path,
+                    "issue_id": record.issue_id,
+                    "publication": placed.model_dump(mode="json")
+                    if (placed := saved_publication(record.naming_snapshot, record.issue_id))
+                    else None,
+                    "digest": record.file_hash
+                    or (record.source_signature or {}).get("content_digest"),
+                }
                 for record in files
                 if record.issue_id is not None
             ],

@@ -4,7 +4,7 @@ import asyncio
 import os
 import stat
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.archive_metadata_fields import archive_issue_identities
 from pullbox.core.exceptions import NotFoundError
+from pullbox.core.import_file_edition import saved_publication
 from pullbox.core.library_file_ownership import (
     ReferencedFileMutationError,
     require_mutable_library_target,
@@ -60,6 +61,16 @@ class ArchiveMetadataBinding:
     file_size: int
     file_modified_at: datetime
     metadata: SeriesRefreshState
+    publication_format: str | None = None
+
+    @property
+    def file_metadata(self) -> SeriesRefreshState:
+        """Project the copy's format into XML without reclassifying its parent."""
+        if not self.publication_format:
+            return self.metadata
+        series = self.metadata.series
+        values = series.values.model_copy(update={"series_type": self.publication_format})
+        return replace(self.metadata, series=replace(series, values=values))
 
 
 def archive_primary_identity(
@@ -150,6 +161,12 @@ async def read_archive_metadata_binding(
         if isinstance(exc, ArchiveMetadataBindingError):
             raise
         raise ArchiveMetadataBindingError("metadata_requires_review") from None
+    placed = saved_publication(file.naming_snapshot, file.issue_id)
+    protected = (
+        metadata.series.values.archive_format
+        or {"series_type", "archive_format"} & metadata.series.overrides
+        or "edition_format" in metadata.issues[0].overrides
+    )
     return ArchiveMetadataBinding(
         file.id,
         root.id,
@@ -158,6 +175,7 @@ async def read_archive_metadata_binding(
         file.file_size,
         file.file_modified_at,
         metadata,
+        placed.archive_format if placed and not protected else None,
     )
 
 
@@ -367,9 +385,18 @@ def assemble_bound_archive_metadata(
 ) -> tuple[MetadataSnapshot, MetadataSnapshot]:
     """Combine DB values and local evidence without granting embedded IDs ownership."""
     try:
-        return assemble_archive_metadata_state(
-            binding.metadata, archive, now=now, issue_candidates=issue_candidates
+        series, issue = assemble_archive_metadata_state(
+            binding.file_metadata, archive, now=now, issue_candidates=issue_candidates
         )
+        if binding.publication_format:
+            series = series.model_copy(
+                update={
+                    "values": series.values.model_copy(
+                        update={"series_type": binding.publication_format}
+                    )
+                }
+            )
+        return series, issue
     except ArchiveMetadataBindingError:
         raise
     except ValueError:

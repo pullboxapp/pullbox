@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from pullbox.core.file_ops import LibraryFileRegistrationOutcome
+    from pullbox.core.import_file_edition import FilePublication
     from pullbox.core.library_permissions import LibraryPermissionPolicy
     from pullbox.core.library_policy import LibraryIngestPolicy
     from pullbox.models.import_job import ImportedSeries, ImportJob, ImportJobAction
@@ -102,6 +103,7 @@ async def process_series_files_for_import(
         update_embedded_comicinfo_from_match: bool | None = None,
         comicinfo_payload: dict[str, Any] | None = None,
         loaded_issue: Issue | None = None,
+        publication: FilePublication | None = None,
         ingest_policy: LibraryIngestPolicy | None = None,
         permission_policy: LibraryPermissionPolicy | None = None,
         transfer_progress_callback: Callable[[str, int, int, str], Awaitable[None] | None]
@@ -131,6 +133,7 @@ async def process_series_files_for_import(
             update_embedded_comicinfo_from_match=update_embedded_comicinfo_from_match,
             comicinfo_payload=comicinfo_payload,
             loaded_issue=loaded_issue,
+            publication=publication,
             ingest_policy=ingest_policy,
             permission_policy=permission_policy,
             transfer_progress_callback=transfer_progress_callback,

@@ -51,6 +51,20 @@ async def apply_bound_archive_metadata(
     """Apply a proven publication's descriptive values without changing identities/counts."""
     bound = binding.metadata
     series_snapshot = project_archive_series(series_snapshot, bound.series.values)
+    if binding.publication_format and not issue_only:
+        # XML Format is per copy. Do not promote it, or its origin, to this series.
+        fields = {"series_type", "archive_format"}
+        previous = bound.series.baseline
+        retained = tuple(o for o in previous.origins if o.field in fields) if previous else ()
+        series_snapshot = series_snapshot.model_copy(
+            update={
+                "values": series_snapshot.values.model_copy(
+                    update={key: getattr(bound.series.values, key) for key in fields}
+                ),
+                "origins": tuple(o for o in series_snapshot.origins if o.field not in fields)
+                + retained,
+            }
+        )
     if (
         not series_snapshot.values.title
         or not series_snapshot.values.sort_title

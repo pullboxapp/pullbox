@@ -45,6 +45,7 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from pullbox.core.import_file_edition import FilePublication
     from pullbox.core.library_policy import LibraryIngestPolicy
     from pullbox.models.library import LibraryRoot
 
@@ -327,6 +328,7 @@ def compute_target_filename(
     naming_policy: LibraryIngestPolicy | dict[str, str],
     *,
     issue_type_override: str | None = None,
+    publication: FilePublication | None = None,
 ) -> str:
     """Compute target filename using naming templates."""
     extension = source_path.suffix.lstrip(".")
@@ -347,6 +349,12 @@ def compute_target_filename(
     )
     if issue_type_supports_volume(issue_type) and float(issue.issue_number).is_integer():
         volume_number = int(issue.issue_number)
+    if (
+        publication is not None
+        and publication.volume_number
+        and issue_type_supports_volume(issue_type)
+    ):
+        volume_number = publication.volume_number
 
     if issue_type == "annual":
         template = policy_value(
@@ -376,6 +384,7 @@ def compute_target_filename(
         issue=issue.effective_issue_number_text,
         volume=volume_number,
         issue_type=issue_type,
+        binding_label=publication.binding_label if publication else "",
         title=issue.title,
         publisher=publisher_name,
         template=template,

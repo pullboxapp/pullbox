@@ -59,7 +59,7 @@ def prepare_projection(
     files: ArchiveMetadataFiles,
     fields: frozenset[str],
 ) -> PreparedFileMetadata:
-    bound = target.binding.metadata
+    bound = target.binding.file_metadata
     protected = (
         fields
         - {

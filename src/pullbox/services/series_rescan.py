@@ -1,5 +1,6 @@
 """Read-only filesystem reconciliation for one existing catalog series."""
 
+import hashlib
 import os
 import time
 from collections import Counter
@@ -8,12 +9,15 @@ from typing import Any
 
 from pullbox.core.exceptions import ConfigurationError
 from pullbox.core.file_safety import FileSafetyError, run_safety_checks
+from pullbox.core.import_publication import merge_publication_evidence
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.library_file_ownership import build_file_identity_signature
 from pullbox.core.source_metadata import SourceMetadataExtractor
 from pullbox.models.issue import IssueType
 from pullbox.models.library import MatchConfidence
 from pullbox.services.import_content_inspection import inspect_import_content
+from pullbox.services.import_editions import EDITION_MESSAGES
+from pullbox.services.import_placement_edition import disagreement, file_facts, target_facts
 from pullbox.services.import_source_metadata import (
     build_import_metadata_conflict,
     corroborated_import_title_conflict,
@@ -30,7 +34,9 @@ def _root_for(path: Path, context: dict[str, Any]) -> int:
     raise ValueError("This path is outside enabled roots that allow referencing existing files.")
 
 
-def _inspect(path: Path, context: dict[str, Any]) -> dict[str, Any]:
+def _inspect(
+    path: Path, context: dict[str, Any], registered: dict[str, Any] | None = None
+) -> dict[str, Any]:
     item: dict[str, Any] = {"file_path": str(path), "operation": "rescan", "outcome": "review"}
     try:
         if path.is_symlink():
@@ -54,9 +60,34 @@ def _inspect(path: Path, context: dict[str, Any]) -> dict[str, Any]:
                 "Archive has fewer than two pages. Review it through Import before adding it."
             )
         metadata = SourceMetadataExtractor().from_archive_path(path)
+        merge_publication_evidence(metadata.diagnostics, content)
         series = context["series"]
         if metadata.comicvine_series_id not in {None, series["comicvine_id"]}:
             raise ValueError("Embedded or sidecar metadata identifies a different series.")
+        # A placed Book 2 may be catalog issue #1. Never reassign a proven
+        # registration based on a number reconstructed from its generated name.
+        if registered and registered.get("publication") and registered.get("digest"):
+            with path.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            if digest != registered["digest"] or signature != build_file_identity_signature(path):
+                raise ValueError(
+                    "The file changed after import. Review its edition before registering again."
+                )
+            issue = next((i for i in context["issues"] if i["id"] == registered["issue_id"]), None)
+            if not issue or metadata.comicvine_issue_id not in {None, issue["cv_id"]}:
+                raise ValueError("The imported edition no longer agrees with the registered issue.")
+            item.update(
+                outcome="register",
+                issue_id=issue["id"],
+                target_number=issue["text"],
+                target_cv_id=issue["cv_id"],
+                signature=signature,
+                registered_id=registered["id"],
+                registered_digest=digest,
+                registered_publication=registered["publication"],
+                reason="Verified the registered edition.",
+            )
+            return item
         candidates = [
             issue
             for issue in context["issues"]
@@ -73,6 +104,15 @@ def _inspect(path: Path, context: dict[str, Any]) -> dict[str, Any]:
         item["issue_id"] = issue["id"]
         item["target_number"] = issue["text"]
         item["target_cv_id"] = issue["cv_id"]
+        target = issue.get("edition")
+        if target is None:
+            target = target_facts(issue["type"], issue.get("title"), [])
+        offered = file_facts(metadata.diagnostics.get("publication_evidence", {}))
+        if conflict_code := disagreement(target, offered):
+            raise ValueError(EDITION_MESSAGES[conflict_code])
+        if target or offered:
+            item["edition_target"] = target
+            item["edition_source"] = offered
         conflict = build_import_metadata_conflict(
             metadata=metadata,
             target_series_title=series["title"],
@@ -147,7 +187,8 @@ def plan_series_rescan(context: dict[str, Any]) -> list[dict[str, Any]]:
     # Check already-linked files outside this folder, but never enumerate their parents.
     paths.update(Path(record["path"]) for record in context["files"])
     paths.difference_update(Path(path) for path in context.get("copy_paths", []))
-    items = [_inspect(path, context) for path in sorted(paths)]
+    registered = {record["path"]: record for record in context["files"]}
+    items = [_inspect(path, context, registered.get(str(path))) for path in sorted(paths)]
     counts = Counter(item["candidate_issue_id"] for item in items if "candidate_issue_id" in item)
     registered_paths = {record["path"]: record["issue_id"] for record in context["files"]}
     for item in items:

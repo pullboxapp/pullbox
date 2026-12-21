@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, select
 
+from pullbox.core.import_file_edition import saved_publication
 from pullbox.core.import_publication import explicit_standard_issue, publication_hint
 from pullbox.core.issue_numbers import format_issue_number
 from pullbox.core.metadata_identity_state import IdentityVerificationState
@@ -97,6 +98,52 @@ def _generated_title(snapshot: Facts, path: str, issue: Issue) -> bool:
     )
 
 
+async def edition_observations(session: AsyncSession, ids: set[int]) -> dict[int, list[Facts]]:
+    if not ids:
+        return {}
+    observations = await import_publications(session, ids, include_series=False)
+    result = {iid: [rows[k] for k in sorted(rows)] for iid, rows in observations.items()}
+    formats = await session.execute(
+        select(IssueEdition.issue_id, IssueEdition.edition_format).where(
+            IssueEdition.issue_id.in_(ids),
+            IssueEdition.edition_key == "library",
+            IssueEdition.edition_format.is_not(None),
+        )
+    )
+    for iid, label in formats:
+        if label:
+            result.setdefault(iid, []).insert(
+                0,
+                publication_hint(label, label=True).facts.model_dump(
+                    mode="json", exclude_defaults=True
+                ),
+            )
+    return result
+
+
+async def owned_editions(session: AsyncSession, ids: set[int]) -> dict[int, Facts | None]:
+    """An owned file need not have edition evidence (for example, legacy imports)."""
+    rows = await session.execute(
+        select(LibraryFile.issue_id, LibraryFile.naming_snapshot["publication"]).where(
+            LibraryFile.issue_id.in_(ids)
+        )
+    )
+    result: dict[int, Facts | None] = {}
+    for iid, raw in rows:
+        if iid is not None:
+            placed = saved_publication({"publication": raw}, iid)
+            result[iid] = (
+                placed.model_dump(
+                    mode="json",
+                    exclude={"issue_id", "issue_type", "reviewed"},
+                    exclude_defaults=True,
+                )
+                if placed
+                else None
+            )
+    return result
+
+
 async def load_edition_index(
     session: AsyncSession, series: Series | None, issues: Iterable[Issue]
 ) -> EditionIndex:
@@ -105,21 +152,10 @@ async def load_edition_index(
     by_id = {issue.id: issue for issue in issues}
     if not by_id or series is None:
         return result
-    observations = await import_publications(session, set(by_id), include_series=False)
-    for iid, sources in observations.items():
-        result.observations[iid] = list(sources.values())
-    formats = await session.execute(
-        select(IssueEdition.issue_id, IssueEdition.edition_format).where(
-            IssueEdition.issue_id.in_(by_id),
-            IssueEdition.edition_key == "library",
-            IssueEdition.edition_format.is_not(None),
-        )
-    )
-    for iid, label in formats:
-        if label:
-            result.observations.setdefault(iid, []).append(
-                publication_hint(label, label=True).facts.model_dump()
-            )
+    result.observations = await edition_observations(session, set(by_id))
+    for iid, copy in (await owned_editions(session, set(by_id))).items():
+        if copy:
+            result.observations.setdefault(iid, []).append(copy)
 
     books = [
         i

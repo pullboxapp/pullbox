@@ -95,6 +95,7 @@ from pullbox.utilities.settings import move_file_to_utility_trash, restore_file_
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from pullbox.core.import_file_edition import FilePublication
     from pullbox.core.library_permission_engine import PermissionChangeResult
     from pullbox.core.library_permissions import LibraryPermissionPolicy
     from pullbox.models.download import DownloadClientType
@@ -362,6 +363,7 @@ async def register_library_file_with_metadata(
     source_scan_root: Path | None = None,
     strict_import_target: bool = False,
     recover_existing_managed_artifact: bool = False,
+    publication: FilePublication | None = None,
 ) -> LibraryFileRegistrationOutcome:
     """Register a file in the library, optionally moving/renaming it.
 
@@ -692,6 +694,7 @@ async def register_library_file_with_metadata(
                         replace_existing_path=replace_existing_path,
                         source_scan_root=source_scan_root,
                         strict_import=strict_import_target,
+                        publication=publication,
                     )
                     target_path = target.path
                     replacement_stash = await stage_replacement(effective_issue, prepared_source)
@@ -738,6 +741,7 @@ async def register_library_file_with_metadata(
                         replace_existing_path=replace_existing_path,
                         source_scan_root=source_scan_root,
                         strict_import=strict_import_target,
+                        publication=publication,
                     )
                     replacement_stash = await stage_replacement(effective_issue, prepared_source)
                     if _can_materialize_cbz_with_comicinfo(
@@ -846,6 +850,8 @@ async def register_library_file_with_metadata(
                     await embed_result
             await notify_placement_completed(final_path)
             effective_issue_type = await _resolve_naming_issue_type(session, effective_issue)
+            if publication is not None:
+                effective_issue_type = publication.naming_type(effective_issue_type)
             if move_to_library or _path_is_inside_root(final_path, root):
                 _materialize_series_path(
                     series,
@@ -869,6 +875,10 @@ async def register_library_file_with_metadata(
                 update_embedded_comicinfo_from_match=bool(update_embedded_comicinfo_from_match),
                 normalize_to_cbz=bool(normalize_to_cbz),
             )
+            if publication is not None:
+                naming_snapshot["publication"] = publication.model_dump(
+                    mode="json", exclude_defaults=True
+                )
             if existing is not None:
                 if existing.issue_id is not None and existing.issue_id != effective_issue.id:
                     raise ConfigurationError(

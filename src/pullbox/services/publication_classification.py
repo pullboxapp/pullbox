@@ -8,11 +8,13 @@ from sqlalchemy import String, cast, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
+from pullbox.core.import_file_edition import saved_publication
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.core.publication import comicvine_label, normalize
 from pullbox.models.issue import Issue
 from pullbox.models.issue_edition import IssueEdition
+from pullbox.models.library import LibraryFile
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.models.publication import PublicationClassification as Record
 from pullbox.schemas.metadata_sources import (
@@ -318,6 +320,16 @@ async def classification(
             result.conflicts.discard(key)
         result.inherited.update(result.values)
         result.apply(await _observations(session, issue_id, issue=True), issue=True)
+        snapshot = await session.scalar(
+            select(LibraryFile.naming_snapshot).where(LibraryFile.issue_id == issue_id)
+        )
+        if placed := saved_publication(snapshot, issue_id):
+            for key in PublicationFacts.model_fields:
+                value = getattr(placed, key)
+                if value and (key in result.inherited or not result.values.get(key)):
+                    result.values[key] = value
+                    result.sources[key] = "import"
+                    result.inherited.discard(key)
         label = await session.scalar(
             select(IssueEdition.edition_format).where(
                 IssueEdition.issue_id == issue_id, IssueEdition.edition_key == "library"

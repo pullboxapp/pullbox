@@ -1466,12 +1466,12 @@ def _prepare(
     managed_sync = not converts and (automatic_pair or bool(managed and managed.library_revision))
     normalize_format = None
     if "series.series_type" not in choices and (managed_sync or formats[0] == "Series"):
-        normalize_format = equivalent_format_change(binding.metadata, *formats)
+        normalize_format = equivalent_format_change(binding.file_metadata, *formats)
     # Agreed file-only edition labels never reclassify the shared library series.
     keep_format = (
         managed_sync
         and "series.series_type" not in choices
-        and preserve_edition_format(binding.metadata, *formats)
+        and preserve_edition_format(binding.file_metadata, *formats)
     )
     if normalize_format:
         choices = {**choices, "series.series_type": "library"}
@@ -1566,7 +1566,7 @@ def _prepare(
                 repeated[tag] = names
     series, issue, editor_fields, conflicts, shared_choices, rendered, effective = (
         review_metadata_pair(
-            binding.metadata,
+            binding.file_metadata,
             files,
             archive,
             series,

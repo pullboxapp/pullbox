@@ -72,6 +72,7 @@ from pullbox.services.import_metron_matching import (
 from pullbox.services.import_mixed_comicvine import mixed_comicvine_target_conflict
 from pullbox.services.import_mylar_followup import recorded_mylar_series
 from pullbox.services.import_mylar_native_identity import mylar_placement_conflict
+from pullbox.services.import_placement_edition import placement_publication
 from pullbox.services.import_placement_recovery import (
     has_completed_direct_move_placement_record,
 )
@@ -1302,6 +1303,7 @@ async def process_import_series_files(
                 placeholder_progress_live_only = False
                 continue
 
+            publication = await placement_publication(session, imp_file, resolved_issue)
             comicinfo_payload: dict[str, Any] | None = None
             metadata_review: dict[str, object] | None = None
             with session.no_autoflush:
@@ -1427,6 +1429,7 @@ async def process_import_series_files(
                     update_embedded_comicinfo_from_match=effective_embedded_comicinfo,
                     comicinfo_payload=comicinfo_payload,
                     loaded_issue=resolved_issue,
+                    publication=publication,
                     ingest_policy=ingest_policy,
                     permission_policy=permission_policy,
                     transfer_progress_callback=(

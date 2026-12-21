@@ -11,9 +11,8 @@ from pullbox.core.import_publication import publication_hint
 from pullbox.core.publication import comicvine_label
 from pullbox.models.issue import Issue
 from pullbox.models.issue_edition import IssueEdition
-from pullbox.models.library import LibraryFile
 from pullbox.models.series import Series
-from pullbox.services.import_editions import EDITION_MESSAGES
+from pullbox.services.import_editions import EDITION_MESSAGES, owned_editions
 from pullbox.services.publication_classification import import_publications
 
 if TYPE_CHECKING:
@@ -144,14 +143,16 @@ async def library_editions(
             )
         ).all()
     )
-    owned = set(
-        await session.scalars(select(LibraryFile.issue_id).where(LibraryFile.issue_id.in_(ids)))
-    )
+    owned = await owned_editions(session, ids)
     choices = {}
     for issue in issues:
         lines = _catalog("Library", formats.get(issue.id) or issue.issue_type.value, issue.title)
         for source, facts in sorted(observations.get(issue.id, {}).items()):
             row = _line(_PROVIDERS.get(source, "Provider"), facts)
+            if row.description:
+                lines.append(row)
+        if copy := owned.get(issue.id):
+            row = _line("Owned copy", copy)
             if row.description:
                 lines.append(row)
         choices[issue.id] = EditionChoice(lines, issue.id in owned)

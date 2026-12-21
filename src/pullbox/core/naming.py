@@ -583,6 +583,7 @@ def format_comic_file(
     publisher: str | None = None,
     edition: str | None = None,
     *,
+    binding_label: str = "",
     template: str = "{Series} ({Year}) #{Issue:03d}",
     extension: str = "cbz",
     replace_illegal: bool = True,
@@ -613,6 +614,8 @@ def format_comic_file(
     """
     year_str = str(year) if year else "Unknown"
     type_display = _issue_type_display_name(issue_type)
+    if binding_label and binding_label != type_display:
+        type_display = f"{type_display} {binding_label}".strip()
     title_str = (
         sanitize_for_filesystem(
             title,
