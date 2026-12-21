@@ -21,6 +21,7 @@ from pullbox.core.metadata_identity import (
     MetadataEntityKind,
     MetadataSource,
 )
+from pullbox.core.metadata_scheduling import ordered_reads
 from pullbox.models import Issue, Series
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.models.series import IssueCatalogState
@@ -912,8 +913,7 @@ async def _catalogs(
         identity.namespace for issue in state.issues for identity in issue.identities
     }
     bundles: list[SourceSeriesBundle] = []
-    uncorroborated: MetadataSource | None = None
-    loaded_namespaces = set()
+    uncorroborated: set[MetadataSource] = set()
     sources = sorted(
         registry.runtime,
         key=lambda source: (
@@ -923,13 +923,14 @@ async def _catalogs(
             source.value,
         ),
     )
-    for source in sources:
+
+    async def load(source: MetadataSource) -> SourceSeriesBundle | None:
+        nonlocal inconsistent_counts
         if only_providers is not None and source.identity_namespace not in only_providers:
-            continue
+            return None
         if (
             source in failed
             or source.identity_namespace not in known
-            or source.identity_namespace in loaded_namespaces
             or registry._unavailable(source, capability=SourceCapability.ISSUE_LIST)
         ):
             if source in failed:
@@ -939,7 +940,7 @@ async def _catalogs(
                     source=source.value,
                     status=failed[source].status.value,
                 )
-            continue
+            return None
         try:
             profile = profiles.get(source)
             needs_anchor = False
@@ -958,10 +959,10 @@ async def _catalogs(
                 if not any(
                     identity in state.series.identities for identity in profile.cross_identities
                 ):
-                    if not profile.cross_identities and uncorroborated is None:
-                        uncorroborated = source
+                    if not profile.cross_identities:
+                        uncorroborated.add(source)
                     if not members or profile.cross_identities:
-                        continue
+                        return None
                     needs_anchor = True
             bundle = await fetch_source_series_bundle(
                 registry,
@@ -977,9 +978,8 @@ async def _catalogs(
             if members:
                 bundle = await with_catalog_variants(registry, bundle)
             if needs_anchor and not corroborated_ids(members, bundle):
-                continue
-            bundles.append(bundle)
-            loaded_namespaces.add(source.identity_namespace)
+                return None
+            return bundle
         except SeriesCatalogCountError:
             # Changing page totals cannot establish completeness. Another eligible
             # source must still pass every catalog and identity check.
@@ -1003,6 +1003,24 @@ async def _catalogs(
             failed[source] = SourceOutcome(
                 source=source, status=exc.status, retry_after_seconds=exc.retry_after_seconds
             )
+        return None
+
+    # One complete catalog per identity. Never race a local catalog against its
+    # remote fallback, even when another namespace is reading at the same time.
+    async def catalog(namespace: IdentityNamespace) -> SourceSeriesBundle | None:
+        for source in sources:
+            if source.identity_namespace is namespace and (bundle := await load(source)):
+                return bundle
+        return None
+
+    namespaces = list(
+        dict.fromkeys(s.identity_namespace for s in sources if s.identity_namespace in known)
+    )
+    catalogs = await ordered_reads(namespaces, catalog)
+    bundles = sorted(
+        (item for item in catalogs if item is not None),
+        key=lambda item: sources.index(item.series.source),
+    )
     if bundles:
         return tuple(bundles), None
     # Only absence of a complete catalog can fall back to another source.
@@ -1017,8 +1035,8 @@ async def _catalogs(
             outcomes=outcomes,
             previously_used=previously_used,
         )
-    if uncorroborated is not None:
-        label = SOURCE_LABELS[uncorroborated]
+    if uncorroborated:
+        label = SOURCE_LABELS[min(uncorroborated, key=sources.index)]
         return (), SeriesRefreshError(
             f"{label} is linked to this series, but none of its issues has been verified. "
             "Open an issue you recognize in both catalogs. Under Metadata sources, choose "

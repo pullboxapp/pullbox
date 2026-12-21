@@ -12,8 +12,10 @@ from pullbox.core.metadata_identity import (
     MetadataEntityKind,
     MetadataSource,
 )
+from pullbox.core.metadata_scheduling import ordered_reads
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues, field_domain
 from pullbox.schemas.metadata_sources import (
+    MetadataFetch,
     ProviderIssueRead,
     ProviderSeriesRead,
     ProviderStoryArcRead,
@@ -207,7 +209,26 @@ async def fetch_metadata_snapshot(
 
     revisions = {source: runtime.policy.revision for source, runtime in reader.runtime.items()}
     deadline = asyncio.get_running_loop().time() + reader.total_timeout
-    while remaining and needed:
+
+    async def read(
+        source: MetadataSource,
+    ) -> (
+        MetadataFetch[ProviderSeriesRead]
+        | MetadataFetch[ProviderIssueRead]
+        | MetadataFetch[ProviderStoryArcRead]
+    ):
+        identifier = known[source.identity_namespace]
+        try:
+            async with asyncio.timeout_at(deadline):
+                if kind is MetadataEntityKind.SERIES:
+                    return await reader.series(source, identifier)
+                if kind is MetadataEntityKind.ISSUE:
+                    return await reader.issue(source, identifier)
+                return await reader.story_arc(source, identifier)
+        except TimeoutError:
+            return MetadataFetch(status=SourceStatus.TIMEOUT)
+
+    while remaining and needed and asyncio.get_running_loop().time() < deadline:
         offered = assemble(local=False)
         winners = {origin.field: origin.managed_source for origin in offered.origins}
         choices = []
@@ -229,77 +250,70 @@ async def fetch_metadata_snapshot(
                 choices.append((rank(source, field), source))
         if not choices:
             break
-        _, source = min(choices)
-        remaining.remove(source)
-        identifier = known[source.identity_namespace]
-        try:
-            async with asyncio.timeout_at(deadline):
-                result = await (
-                    reader.series(source, identifier)
-                    if kind is MetadataEntityKind.SERIES
-                    else reader.issue(source, identifier)
-                    if kind is MetadataEntityKind.ISSUE
-                    else reader.story_arc(source, identifier)
-                )
-        except TimeoutError:
-            outcomes[source] = SourceOutcome(source=source, status=SourceStatus.TIMEOUT)
-            break
-        outcomes[source] = SourceOutcome(
-            source=source, status=result.status, retry_after_seconds=result.retry_after_seconds
-        )
-        if result.status is SourceStatus.INCOMPATIBLE_RESPONSE:
-            # The read guard also uses this status for wrong native IDs/parents.
-            # Falling back would let provider priority conceal exact disagreement.
-            raise MetadataAssemblyError("Source metadata requires review before refresh.")
-        if result.status is SourceStatus.OK and result.data is not None:
-            candidate = result.data
-            if excluded_crosslinks and isinstance(
-                candidate, (ProviderIssueRead, ProviderSeriesRead)
-            ):
-                candidate = candidate.model_copy(
-                    update={
-                        "cross_identities": [
-                            r for r in candidate.cross_identities if r not in excluded_crosslinks
-                        ]
-                    }
-                )
-            if (
-                reviewed_issue_year is not None
-                and isinstance(candidate, ProviderIssueRead)
-                and needs_edition_check(candidate, gcd_edition)
-            ):
-                await verify_standalone_issue(
-                    reader,
-                    candidate,
-                    current.issue_number_text if current else None,
-                    reviewed_issue_year,
-                    store_date=current.store_date if current else None,
-                    witnesses=edition_witnesses,
-                    approved=gcd_edition,
-                )
-                if gcd_edition:
-                    # A reviewed link can intentionally point at a different printing.
-                    # Keep this record for identity and catalog purposes, but don't
-                    # transfer the other printing's publication facts to the library.
-                    dates = {"store_date", "cover_date", "publication_date"}
-                    requested_fields = requested_fields - dates
-                    needed.difference_update(dates)
+        # Only leaders for still-needed fields can overlap. Fallbacks must wait
+        # until we know what is missing; validation and assembly stay ordered.
+        leaders = list(dict.fromkeys(source for _, source in sorted(choices)))[: reader.concurrency]
+        results = await ordered_reads(leaders, read)
+        for source, result in zip(leaders, results, strict=True):
+            remaining.remove(source)
+            outcomes[source] = SourceOutcome(
+                source=source, status=result.status, retry_after_seconds=result.retry_after_seconds
+            )
+            if result.status is SourceStatus.INCOMPATIBLE_RESPONSE:
+                # The read guard also uses this status for wrong native IDs/parents.
+                # Falling back would let provider priority conceal exact disagreement.
+                raise MetadataAssemblyError("Source metadata requires review before refresh.")
+            if result.status is SourceStatus.OK and result.data is not None:
+                candidate = result.data
+                if excluded_crosslinks and isinstance(
+                    candidate, (ProviderIssueRead, ProviderSeriesRead)
+                ):
                     candidate = candidate.model_copy(
                         update={
-                            "indicia_publisher": None,
-                            "cover_brands": None,
-                            "publication_frequency": None,
-                            "page_count_choice": None,
+                            "cross_identities": [
+                                r
+                                for r in candidate.cross_identities
+                                if r not in excluded_crosslinks
+                            ]
                         }
                     )
-                if is_gcd_unnumbered(candidate):
-                    # GCD supplied no number: never attribute the local #1 to the provider.
-                    requested_fields = requested_fields - {"issue_number_text"}
-                    needed.discard("issue_number_text")
-                    unnumbered[source] = candidate
-                    candidate = candidate.model_copy(update={"issue_number_text": "1"})
-            candidates.append(await checked(candidate))
-            snapshot = assemble(local=True)
+                if (
+                    reviewed_issue_year is not None
+                    and isinstance(candidate, ProviderIssueRead)
+                    and needs_edition_check(candidate, gcd_edition)
+                ):
+                    await verify_standalone_issue(
+                        reader,
+                        candidate,
+                        current.issue_number_text if current else None,
+                        reviewed_issue_year,
+                        store_date=current.store_date if current else None,
+                        witnesses=edition_witnesses,
+                        approved=gcd_edition,
+                    )
+                    if gcd_edition:
+                        # A reviewed link can intentionally point at a different printing.
+                        # Keep this record for identity and catalog purposes, but don't
+                        # transfer the other printing's publication facts to the library.
+                        dates = {"store_date", "cover_date", "publication_date"}
+                        requested_fields = requested_fields - dates
+                        needed.difference_update(dates)
+                        candidate = candidate.model_copy(
+                            update={
+                                "indicia_publisher": None,
+                                "cover_brands": None,
+                                "publication_frequency": None,
+                                "page_count_choice": None,
+                            }
+                        )
+                    if is_gcd_unnumbered(candidate):
+                        # GCD supplied no number: never attribute the local #1 to the provider.
+                        requested_fields = requested_fields - {"issue_number_text"}
+                        needed.discard("issue_number_text")
+                        unnumbered[source] = candidate
+                        candidate = candidate.model_copy(update={"issue_number_text": "1"})
+                candidates.append(await checked(candidate))
+                snapshot = assemble(local=True)
     return MetadataRefreshSnapshot(
         snapshot=snapshot,
         outcomes=tuple(outcomes.values()),

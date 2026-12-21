@@ -606,6 +606,136 @@ async def test_large_unverified_overlap_keeps_verified_issue_and_defers_unproven
     assert not any(call[0] == "issue" for call in adapter.calls)
 
 
+async def test_cooldown_skips_only_blocked_source_for_later_issues(identity_probe_db, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from pullbox.core.metadata_identity import MetadataSource as Source
+    from pullbox.schemas.metadata_sources import MetadataFetch, SourceStatus
+    from pullbox.services import series_provider_sync as sync
+    from pullbox.services.metadata_discovery import MetadataSourceError
+
+    _, factory, _ = identity_probe_db
+    sid, _, data = await seed(factory, count=2)
+    async with factory.begin() as db:
+        attrs = dict(
+            identity_namespace="comicvine",
+            verification_state="verified",
+            evidence_kind="user_selection",
+        )
+        db.add(SeriesExternalIdentity(series_id=sid, external_id="900", **attrs))
+        ids = list(
+            await db.scalars(select(Issue.id).where(Issue.series_id == sid).order_by(Issue.id))
+        )
+        for n, iid in enumerate(ids):
+            db.add(IssueExternalIdentity(issue_id=iid, external_id=str(800 + n), **attrs))
+        await sync.enqueue(db, sid, "operator", linked=False, before=None)
+
+    metron_calls = []
+    healthy_calls = []
+
+    async def details(self, external_id, *, validator=None):
+        if self.source is Source.METRON_API:
+            metron_calls.append(external_id)
+            raise MetadataSourceError(SourceStatus.RATE_LIMITED, 600)
+        healthy_calls.append(external_id)
+        return MetadataFetch(status=SourceStatus.OK, data=self.data)
+
+    async def refresh(db, iid, **kwargs):
+        cv = data.issues[ids.index(iid)].model_copy(
+            update={
+                "source": Source.COMICVINE_API,
+                "identity_namespace": Source.COMICVINE_API.identity_namespace,
+                "external_id": str(800 + ids.index(iid)),
+                "series_external_id": "900",
+                "page_count": 44,
+            }
+        )
+        registry = reader(IssueAdapter(data.issues[ids.index(iid)]), IssueAdapter(cv))
+        return await refresh_issue_from_sources(db, iid, registry=registry, **kwargs)
+
+    monkeypatch.setattr(IssueAdapter, "issue", details)
+    monkeypatch.setattr(sync, "refresh_issue_from_sources", refresh)
+    queue = sync.SeriesSyncQueue(factory, AsyncMock(), AsyncMock(), None)
+    await queue.step(sid)
+    async with factory() as db:
+        assert not (await sync.status(db, sid)).waiting
+    await queue.step(sid)
+    async with factory() as db:
+        state = await sync.status(db, sid)
+        assert state.waiting and not state.done and not state.review
+        assert list(await db.scalars(select(Issue.page_count))) == [44, 44]
+    assert healthy_calls == ["800", "801"]
+    assert len(metron_calls) == 1
+
+    class Later(datetime):
+        offset = 0
+
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(UTC) + timedelta(minutes=cls.offset)
+
+    monkeypatch.setattr(sync, "datetime", Later)
+    for index in range(1, 4):
+        Later.offset = 11 * index
+        await queue.step(sid)
+        await queue.step(sid)
+        assert len(metron_calls) == 1 + index
+        assert healthy_calls == ["800", "801"]
+    async with factory() as db:
+        assert (await sync.status(db, sid)).paused
+
+
+async def test_series_workers_overlap_without_batch_barriers_or_duplicate_steps(
+    identity_probe_db, monkeypatch
+):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from pullbox.services import series_provider_sync as sync
+
+    _, factory, _ = identity_probe_db
+    ids = []
+    async with factory.begin() as db:
+        for n in range(3):
+            series = Series(title=f"Test {n}", sort_title=f"test {n}", issue_count=1)
+            db.add(series)
+            await db.flush()
+            ids.append(series.id)
+            await sync.enqueue(db, series.id, "operator", linked=False, before=None)
+    started = {sid: asyncio.Event() for sid in ids}
+    release = {sid: asyncio.Event() for sid in ids}
+    running = set()
+    seen = []
+    stopped = []
+    queue = sync.SeriesSyncQueue(factory, AsyncMock(), AsyncMock(), None)
+    original = queue.step
+
+    async def stalled(sid):
+        seen.append(sid)
+        running.add(sid)
+        started[sid].set()
+        try:
+            await release[sid].wait()
+            await original(sid)
+        finally:
+            stopped.append(sid)
+            running.remove(sid)
+
+    monkeypatch.setattr(queue, "step", stalled)
+    queue.start()
+    try:
+        await asyncio.wait_for(started[ids[0]].wait(), 3)
+        await asyncio.wait_for(started[ids[1]].wait(), 1)
+        assert seen == ids[:2]
+        release[ids[1]].set()
+        await asyncio.wait_for(started[ids[2]].wait(), 3)
+        assert running == {ids[0], ids[2]}
+        assert seen == ids
+    finally:
+        await queue.close()
+    assert not running and sorted(stopped) == ids
+
+
 async def test_worker_recovers_committed_work_on_start_and_skips_healthy_covers(
     identity_probe_db, monkeypatch
 ):

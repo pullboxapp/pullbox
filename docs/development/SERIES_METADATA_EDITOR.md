@@ -113,6 +113,20 @@ doesn't demote a saved higher-priority value. A locked field stays locked,
 even if blank. See [Issue metadata](ISSUE_METADATA_EDITOR.md) for the
 additional checks on prices and barcodes.
 
+Up to two series can synchronize at once. Each series advances one step at
+a time. Different providers can read independent catalogs or supply different
+fields at the same time. A local catalog and its API fallback are still tried
+in order. Response speed never changes which source wins a field.
+
+Background lookups share one slot per source. An interactive search or edit
+gets the next turn ahead of queued background reads, not ahead of a provider
+cooldown. For an issue lookup with a temporary provider wait, Pullbox saves
+verified results from available sources and continues checking other issues.
+The issue is counted as complete only after its outstanding checks finish.
+The stored retry checks the exact provider link again, including its revision.
+Changing the link requires review. The series' comic-file stage follows the
+issue checks. Pause, resume and cancel still apply to the entire series job.
+
 Series refresh also considers publisher-scoped imprints, country, publication
 frequency and notes, color, dimensions, paper stock, binding, year certainty
 and complete keyword lists when the linked series details supply them.

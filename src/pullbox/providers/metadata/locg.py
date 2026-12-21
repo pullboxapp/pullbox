@@ -1,6 +1,5 @@
 """LOCG discovery and reviewed catalog selections. Search hits alone cannot be added."""
 
-import asyncio
 import hashlib
 import json
 import math
@@ -18,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 from pullbox.core import metadata_cache_metrics as metrics
 from pullbox.core.issue_numbers import parse_issue_number_text
+from pullbox.core.metadata_scheduling import ProviderLane
 from pullbox.providers.metadata.locg_contents import (
     MAX_ALTERNATE_COVERS,
     MAX_CREATOR_EVIDENCE,
@@ -841,7 +841,7 @@ class LocgDiscovery:
         self._clock = clock
         self._cache: OrderedDict[str, _Entry] = OrderedDict()
         self._catalogs: OrderedDict[int, _Catalog] = OrderedDict()
-        self._lock = asyncio.Lock()
+        self._lane = ProviderLane(exclusive=True)
 
     async def aclose(self) -> None:
         await self._reader.aclose()
@@ -954,7 +954,7 @@ class LocgDiscovery:
 
     async def series_counts(self, ticket: str) -> dict[int, int]:
         """One optional, paced title lookup for the entire search, never one per card."""
-        async with self._lock:
+        async with self._lane.turn():
             entry = next((item for item in self._cache.values() if item.generation == ticket), None)
             if not entry or entry.expires <= self._clock():
                 return {}
@@ -1025,7 +1025,7 @@ class LocgDiscovery:
     async def more_series(self, query: str, ticket: str) -> Discovery:
         """Append exactly one provider page, never an offset supplied by the client."""
         key = " ".join(query.split()).casefold()
-        async with self._lock:
+        async with self._lane.turn():
             entry = self._current(key)
             if not entry or not entry.more or entry.cursor != ticket or len(entry.items) >= 10000:
                 raise CatalogPreviewError("The LOCG search changed or expired. Search again.")
@@ -1065,7 +1065,7 @@ class LocgDiscovery:
         self, query: str, series_id: int, page: int, *, stepwise: bool = False
     ) -> CatalogPreview:
         """Read one requested page; only the server may advance the raw offset."""
-        async with self._lock:
+        async with self._lane.turn():
             entry = self._current(" ".join(query.split()).casefold())
             series = (
                 next((row for row in entry.items if row.id == series_id), None) if entry else None
@@ -1078,7 +1078,7 @@ class LocgDiscovery:
         self, parent: SeriesHit, page: int, *, stepwise: bool = False
     ) -> int | None:
         """Check one page, skipping all cached display pages for this verified parent."""
-        async with self._lock:
+        async with self._lane.turn():
             await self._catalog_page(parent, page, stepwise=stepwise)
             current = self._catalogs[parent.id]
             return len(current.pages) + 1 if current.more else None
@@ -1087,7 +1087,7 @@ class LocgDiscovery:
         self, parent: SeriesHit, *, stepwise: bool, refresh: bool = False
     ) -> _Catalog:
         """Finish the selected parent's raw pages, not a keyword or issue-detail search."""
-        async with self._lock:
+        async with self._lane.turn():
             if refresh:
                 previous = self._catalogs.get(parent.id)
                 if not (
@@ -1225,7 +1225,7 @@ class LocgDiscovery:
         self, parent: SeriesHit, number: str, expected_id: str
     ) -> IssueDetails | None:
         """Only a unique match in the complete cached parent can spend a detail request."""
-        async with self._lock:
+        async with self._lane.turn():
             hit, _ = self.link_issue(parent, number)
             if hit is None or str(hit.id) != expected_id:
                 raise CatalogPreviewError("Browse LOCG again to review the exact numbered issue.")
@@ -1272,7 +1272,7 @@ class LocgDiscovery:
 
     async def recover_edition(self, parent: int, external_id: str) -> Publication:
         """Resolve a pre-address link from its exact parent only on an explicit read."""
-        async with self._lock:
+        async with self._lane.turn():
             cached = await self.store.editions(parent) if self.store else None
             if cached:
                 page = cached[0]
@@ -1302,7 +1302,7 @@ class LocgDiscovery:
         linked: Publication | None = None,
     ) -> CheckedIssue | CatalogProgress | None:
         """An explicit fetch may read one missing catalog page and one exact issue."""
-        async with self._lock:
+        async with self._lane.turn():
             if isinstance(linked, EditionDetail):
                 if (
                     linked.parent_id != parent.id
@@ -1478,7 +1478,7 @@ class LocgDiscovery:
             raise CatalogPreviewError("LOCG needs a series title with at least two characters.")
         entry: _Entry | None
         if remote:
-            async with self._lock:
+            async with self._lane.turn():
                 entry = await self._series_entry(query, revalidate=revalidate)
         else:
             # Opening an editor never waits on the network lock or records a request.
@@ -1514,7 +1514,7 @@ class LocgDiscovery:
             metrics.hits["locg"] += 1
             return self._result(entry, allow_counts=series_only)
 
-        async with self._lock:
+        async with self._lane.turn():
             entry = self._current(key)
             if selected is not None and (
                 entry is None or not any(row.id == selected for row in entry.items)

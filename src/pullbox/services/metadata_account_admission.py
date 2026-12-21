@@ -18,6 +18,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from pullbox.core.metadata_identity import MetadataSource
+from pullbox.core.metadata_scheduling import provider_lane
 from pullbox.models.metadata_source_account import MetadataSourceAccount as Account
 from pullbox.schemas.metadata_sources import SourceOutcome, SourceStatus
 
@@ -74,9 +75,12 @@ async def account_request(
     deadline: float,
     retry_authentication: bool = False,
 ) -> AsyncIterator[AccountAttempt]:
-    async with asyncio.timeout_at(deadline):
-        await slots.acquire()
-    try:
+    async with (
+        asyncio.timeout_at(deadline) as admission,
+        provider_lane(runtime.policy.source).turn(),
+        slots,
+    ):
+        admission.reschedule(None)
         gate = runtime.account_admission
         if gate is None or runtime.policy.source not in _REMOTE or runtime.credential is None:
             yield AccountAttempt()
@@ -88,8 +92,6 @@ async def account_request(
         finally:
             if attempt.blocked is None:
                 await gate.finish(runtime, attempt)
-    finally:
-        slots.release()
 
 
 class MetadataAccountAdmission:

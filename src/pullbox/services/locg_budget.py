@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -17,6 +17,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
 
 from pullbox.core import metadata_cache_metrics as metrics
+from pullbox.core.metadata_scheduling import queue_wait
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
 from pullbox.providers.metadata.locg import (
     MIN_INTERVAL as MIN_INTERVAL,
@@ -30,7 +31,7 @@ from pullbox.providers.metadata.locg import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
+    from collections.abc import AsyncIterator, Callable, Iterator
 
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -63,12 +64,30 @@ _detail: ContextVar[tuple[asyncio.Timeout, DetailTiming] | None] = ContextVar(
 async def detail_timeout(seconds: float, timing: DetailTiming) -> AsyncIterator[None]:
     start = asyncio.get_running_loop().time()
     async with asyncio.timeout(seconds) as budget:
+
+        @contextmanager
+        def waiting() -> Iterator[None]:
+            # Another series may be in its own 30-second spacing wait. Only
+            # suspend this lookup's timer until it takes the discovery lock.
+            deadline = budget.when()
+            queued = asyncio.get_running_loop().time()
+            budget.reschedule(None)
+            try:
+                yield
+            finally:
+                elapsed = asyncio.get_running_loop().time() - queued
+                timing.wait += elapsed
+                if deadline is not None:
+                    budget.reschedule(deadline + elapsed)
+
+        lane = queue_wait.set(waiting)
         token = _detail.set((budget, timing))
         try:
             yield
         finally:
             timing.elapsed = asyncio.get_running_loop().time() - start
             _detail.reset(token)
+            queue_wait.reset(lane)
 
 
 def access_kind(status: int | None, confirmed: bool | None) -> LocgAccess:

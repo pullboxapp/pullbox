@@ -14,7 +14,7 @@ from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind, MetadataSource
 from pullbox.models import Issue, Series
 from pullbox.models.metadata_source import MetadataSourceConfig
-from pullbox.providers.metadata.locg import LocgDeniedError, LocgDiscovery
+from pullbox.providers.metadata.locg import LocgDeniedError, LocgDiscovery, LocgPausedError
 from pullbox.schemas.issue_metadata_links import IssueRefreshRead
 from pullbox.schemas.metadata_sources import ProviderIssueRead, SourceStatus
 from pullbox.services import gcd_variants, locg_refresh
@@ -76,6 +76,7 @@ async def refresh_issue_from_sources(
     only_sources: frozenset[str] | None = None,
     scoped_link: bool = False,
     locg_timing: DetailTiming | None = None,
+    defer: dict[str, tuple[float, str]] | None = None,
 ) -> IssueRefreshRead:
     """Read/fetch/revalidate/apply in a caller-owned transaction, never an archive writer."""
     if session.new or session.dirty or session.deleted:
@@ -185,8 +186,21 @@ async def refresh_issue_from_sources(
         )
     ]
     if series_sync:
-        for failure in failures:
-            if failure.status is SourceStatus.RATE_LIMITED:
+        for failure in failures.copy():
+            limited = failure.status is SourceStatus.RATE_LIMITED
+            if defer is not None and (
+                limited
+                or (
+                    failure.retry_after_seconds
+                    and failure.status in {SourceStatus.TIMEOUT, SourceStatus.UNAVAILABLE}
+                )
+            ):
+                defer[failure.source.value] = (
+                    failure.retry_after_seconds or 60,
+                    "rate limit" if limited else "temporary outage",
+                )
+                failures.remove(failure)
+            elif limited:
                 raise ProviderWaitError(
                     failure.retry_after_seconds or 60, SOURCE_LABELS[failure.source]
                 )
@@ -243,6 +257,14 @@ async def refresh_issue_from_sources(
                     defer_waits=series_sync,
                     timing=locg_timing,
                 )
+        except LocgPausedError as exc:
+            if defer is None:
+                raise
+            defer["locg"] = (
+                exc.seconds,
+                "rate limit (HTTP 429)" if exc.status == 429 else "request cooldown",
+            )
+            notice = None
         except LocgDeniedError as exc:
             result.locg_deferral = access_kind(exc.status, exc.challenge_confirmed)
             notice = None
@@ -258,7 +280,7 @@ async def refresh_issue_from_sources(
         and not failures
     ):
         detail = await locg_refresh.refresh_values(experimental, before, *experimental.last)
-    if series_sync and not fetched.candidates and detail is None and result.notices:
+    if series_sync and not fetched.candidates and detail is None and (result.notices or defer):
         # Keep the individual outcomes even if no source succeeded. Do not write
         # a new baseline for a failed lookup.
         return result

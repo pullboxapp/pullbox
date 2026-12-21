@@ -87,6 +87,27 @@ async def test_uses_only_exact_native_identity_and_stops_when_domains_satisfied(
     assert len(adapters[CV].calls) == 1
 
 
+async def test_independent_domain_leaders_overlap_but_completion_order_does_not_win():
+    registry, adapters = setup()
+    registry.runtime[METRON] = runtime(METRON, revision=2, domain_priorities={Domain.ARTWORK: 0})
+    adapters[METRON].result.data.image_url = "https://metron.cloud/media/cover.jpg"
+    adapters[CV].wait = asyncio.Event()
+    adapters[METRON].wait = asyncio.Event()
+    task = asyncio.create_task(fetch(registry, fields=frozenset({"title", "image_url"})))
+    try:
+        async with asyncio.timeout(1):
+            await asyncio.gather(*(adapter.started.wait() for adapter in adapters.values()))
+        adapters[METRON].wait.set()
+        await asyncio.sleep(0)
+    finally:
+        adapters[METRON].wait.set()
+        adapters[CV].wait.set()
+        result = await task
+    assert result.snapshot.values.title == "Primary"
+    assert result.snapshot.values.image_url == adapters[METRON].result.data.image_url
+    assert all(len(a.calls) == 1 for a in adapters.values())
+
+
 async def test_separate_domain_priority_and_gap_fill_without_repeat_fetch():
     registry, adapters = setup()
     registry.runtime[METRON] = runtime(METRON, revision=2, domain_priorities={Domain.ARTWORK: 0})

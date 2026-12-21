@@ -749,9 +749,14 @@ async def test_artwork_failure_does_not_report_committed_metadata_as_failed(
     assert "private storage diagnostic" not in str(logs)
 
 
-async def test_core_and_catalog_use_independent_configured_priorities(identity_probe_db):
+async def test_core_and_catalog_use_independent_configured_priorities(
+    identity_probe_db, monkeypatch
+):
+    import asyncio
+
     from pullbox.core.metadata_identity import ExternalIdentityRef
     from pullbox.schemas.metadata_sources import MetadataDomain, SourceCapability
+    from pullbox.services import metadata_series_refresh
     from pullbox.services.metadata_discovery import MetadataSourceRegistry
     from pullbox.services.metadata_identity_attachment import attach_verified_identities
     from pullbox.services.metadata_series_adoption import _request
@@ -805,6 +810,18 @@ async def test_core_and_catalog_use_independent_configured_priorities(identity_p
         Source.COMICVINE_API: RefreshAdapter(cv_data),
     }
     adapters[Source.COMICVINE_API].source = Source.COMICVINE_API
+    original = metadata_series_refresh.fetch_source_series_bundle
+    started = set()
+    both = asyncio.Event()
+
+    async def overlapping(registry, source, *args, **kwargs):
+        started.add(source)
+        if len(started) == 2:
+            both.set()
+        await asyncio.wait_for(both.wait(), 1)
+        return await original(registry, source, *args, **kwargs)
+
+    monkeypatch.setattr(metadata_series_refresh, "fetch_source_series_bundle", overlapping)
     instance = MetadataSourceRegistry(
         [SourceRuntime(policy) for policy in policies if policy.source in adapters],
         factories={

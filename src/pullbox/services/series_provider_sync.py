@@ -16,9 +16,11 @@ from sqlalchemy import Select, false, func, or_, select, update
 
 from pullbox.config import get_settings
 from pullbox.core.exceptions import NotFoundError
+from pullbox.core.issue_numbers import format_issue_number
 from pullbox.core.metadata_identity import MetadataSource
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.core.metadata_proxy import locg_enabled
+from pullbox.core.metadata_scheduling import background_sync
 from pullbox.models import Issue, Series
 from pullbox.models.metadata_identity import SeriesExternalIdentity
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
@@ -56,6 +58,7 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger(__name__)
 _KIND = "series-provider-sync-v1"
+_SERIES_SLOTS = 2
 _END = {"finished", "cancelled", "failed"}
 
 
@@ -83,6 +86,7 @@ class _Work(BaseModel):
     waiting_for_locg: bool = False
     targets: list[series_lookup.LookupTarget] = Field(default_factory=list)
     pending: list[series_lookup.LookupTarget] = Field(default_factory=list)
+    deferred: list[series_lookup.DeferredRead] = Field(default_factory=list)
     locg_reviews: list[PendingMatch] = Field(default_factory=list)
 
     def includes(self, namespace: str) -> bool:
@@ -95,18 +99,63 @@ class _Work(BaseModel):
         if message not in self.progress.notices:
             self.progress.notices.append(message)
 
+    def finish_scan(self) -> None:
+        if not self.deferred:
+            self.progress.phase = "files"
+            return
+        first = min(self.deferred, key=lambda item: item.due)
+        if first.due <= datetime.now(UTC):
+            return
+        self.due = first.due
+        self.wait_provider = first.label
+        self.waiting_for_locg = first.source == "locg"
+        self.progress.wait_reason = f"{first.label} {first.reason}"
+
+    def postpone(
+        self,
+        iid: int,
+        number: str,
+        source: str,
+        key: series_lookup.LinkKey,
+        due: datetime,
+        reason: str,
+        attempts: int,
+    ) -> None:
+        if attempts > 3:
+            self.progress.paused = True
+            self.notice("Provider still unavailable. Check Metadata settings before resuming.")
+            attempts = 0
+        # Only one probe at expiry. A renewed hold also applies to siblings.
+        for pending in self.deferred:
+            if pending.source == source and pending.due < due:
+                pending.due = due
+                pending.reason = reason
+                pending.attempts = attempts
+        self.deferred.append(
+            series_lookup.DeferredRead(
+                issue_id=iid,
+                number=number,
+                source=source,
+                link=key,
+                due=due,
+                reason=reason,
+                attempts=attempts,
+            )
+        )
+
     def record(self, iid: int, problems: list[LookupFailure]) -> None:
         state = self.progress
         if state.retrying:
             state.failures = [
                 item for item in state.failures if item.issue_id != iid or not item.retryable
             ]
+        already_counted = bool(problems) and any(item.issue_id == iid for item in state.failures)
         state.failures.extend(problems)
         if state.retrying:
             by_issue = {item.issue_id: item.number for item in state.failures}
             state.review = len(by_issue)
             state.examples = list(by_issue.values())[:5]
-        elif problems:
+        elif problems and not already_counted:
             state.review += 1
             if len(state.examples) < 5:
                 state.examples.append(problems[0].number)
@@ -376,8 +425,13 @@ async def control(
             prior_run_id=run_id,
             issues=len(work.pending),
         )
+    elif action == "resume" and work.due and work.due <= datetime.now(UTC):
+        work.due = None
+        work.wait_provider = None
+        work.progress.wait_reason = None
     elif action == "cancel":
         work.progress.phase = "cancelled"
+        work.deferred.clear()
         work.due = None
     await _checkpoint(db, row, work)
     return work.progress
@@ -449,9 +503,28 @@ class SeriesSyncQueue:
             await asyncio.gather(self.task, return_exceptions=True)
 
     async def _run(self) -> None:
+        async with asyncio.TaskGroup() as group:
+            await self._schedule(group)
+
+    async def _worker(self, sid: int) -> None:
+        try:
+            with background_sync():
+                await self.step(sid)
+        except Exception as exc:
+            logger.warning("series_sync_interrupted", series_id=sid, error=type(exc).__name__)
+            await asyncio.sleep(10)
+        finally:
+            self.changed.set()
+
+    async def _schedule(self, group: asyncio.TaskGroup) -> None:
+        running: dict[int, asyncio.Task[None]] = {}
         restored = False
         while True:
             self.changed.clear()
+            running = {sid: task for sid, task in running.items() if not task.done()}
+            if len(running) == _SERIES_SLOTS:
+                await self.changed.wait()
+                continue
             try:
                 if not restored:
                     await restore_jobs(self.factory)
@@ -459,7 +532,7 @@ class SeriesSyncQueue:
                 delay = None
                 async with self.factory() as db:
                     now = datetime.now(UTC)
-                    sid = None
+                    ready: list[int] = []
                     rows = await db.scalars(
                         _rows()
                         .where(
@@ -468,14 +541,19 @@ class SeriesSyncQueue:
                         .order_by(Entry.fetched_at)
                     )
                     for row in rows:
+                        sid = int(row.cache_key)
+                        if sid in running:
+                            continue
                         due = _Work.model_validate(row.payload).deadline(self._reader)
                         if not due or due <= now:
-                            sid = int(row.cache_key)
-                            break
+                            ready.append(sid)
+                            if len(ready) + len(running) == _SERIES_SLOTS:
+                                break
+                            continue
                         delay = min(delay or float("inf"), (due - now).total_seconds())
-                if sid is not None:
-                    await self.step(sid)
-                    continue
+                # Never share a session between workers or wait for a whole batch.
+                for sid in ready:
+                    running[sid] = group.create_task(self._worker(sid), name=f"series-sync-{sid}")
                 with suppress(TimeoutError):
                     await asyncio.wait_for(self.changed.wait(), timeout=delay)
             except Exception as exc:
@@ -652,27 +730,50 @@ class SeriesSyncQueue:
     async def _issue(self, db: AsyncSession, sid: int, work: _Work) -> None:
         progress = work.progress
         target = work.pending[progress.done] if progress.retrying else None
-        stmt = select(Issue.id, Issue.issue_number_text).where(Issue.series_id == sid)
+        delayed = None
+        if work.deferred and work.cursor == work.last:
+            delayed = min(work.deferred, key=lambda item: item.due)
+            work.deferred.remove(delayed)
+            target = delayed.target()
+        stmt = select(Issue.id, Issue.issue_number_text, Issue.issue_number).where(
+            Issue.series_id == sid
+        )
         if target:
             stmt = stmt.where(Issue.id == target.issue_id)
         else:
             stmt = stmt.where(Issue.id > work.cursor, Issue.id <= work.last).order_by(Issue.id)
         item = (await db.execute(stmt.limit(1))).first()
         if item is None and target is None:
-            work.progress.phase = "files"
+            work.cursor = work.last
+            work.finish_scan()
             return
+        # Pre-text designations have only the numeric column. Compare the same
+        # effective number as the editor, not the string "None".
+        current_number = (
+            item.issue_number_text or format_issue_number(item.issue_number) if item else None
+        )
         if target:
             iid, number = target.issue_id, target.number
         else:
-            assert item is not None
-            iid, number = item.id, str(item.issue_number_text)
+            assert item is not None and current_number is not None
+            iid, number = item.id, current_number
         verified = await series_lookup.links(db, iid, work.parents)
         only_sources = frozenset(target.sources) if target else None
-        if work.scope is not None and not target:
+        held = {}
+        if not target and (work.scope is not None or work.deferred):
             verified = {ns: key for ns, key in verified.items() if work.includes(ns)}
-            only_sources = frozenset(
+            now = datetime.now(UTC)
+            held = {
+                entry.source: entry
+                for entry in work.deferred
+                if entry.due > now
+                and series_lookup.namespace(entry.source) in verified
+                and (entry.source != "locg" or self._reader is not None)
+            }
+            allowed = frozenset(
                 source.value for source in MetadataSource if source.identity_namespace in verified
-            ) | ({"locg"} if "locg" in verified else set())
+            ) | ({"locg"} if "locg" in verified and self._reader is not None else set())
+            only_sources = allowed.difference(held)
         log = logger.bind(
             series_id=sid, issue_id=iid, run_id=progress.run_id, retry=progress.retrying
         )
@@ -680,6 +781,7 @@ class SeriesSyncQueue:
         timing = DetailTiming()
         access_deferred = False
         problems: list[LookupFailure] = []
+        waits: dict[str, tuple[float, str]] = {}
 
         def review(code: str, message: str) -> None:
             problems.append(
@@ -688,7 +790,7 @@ class SeriesSyncQueue:
                 )
             )
 
-        if target and (item is None or not target.matches(str(item.issue_number_text), verified)):
+        if target and (current_number is None or not target.matches(current_number, verified)):
             review(
                 "changed_link", "The issue or its provider link changed. Review the current links."
             )
@@ -705,7 +807,10 @@ class SeriesSyncQueue:
         elif not verified:
             review("no_link", "No verified issue link. Use Link provider on the issue.")
         elif target and "locg" in target.sources and self._reader is None:
-            review("disabled", "LOCG is disabled. Check Metadata settings.")
+            if not delayed:
+                review("disabled", "LOCG is disabled. Check Metadata settings.")
+        elif held and not only_sources:
+            pass  # No eligible source until the shared cooldown expires.
         elif set(verified) != {"locg"} or self._reader is not None:
             self._lookups[progress.run_id] = timing
             try:
@@ -717,11 +822,28 @@ class SeriesSyncQueue:
                         iid,
                         gcd_api_enabled=get_settings().metadata_gcd_api_v2_enabled,
                         locg=self._reader if work.includes("locg") else None,
-                        cache_first=work.linked or bool(target),
+                        cache_first=work.linked or progress.retrying,
                         series_sync=True,
                         only_sources=only_sources,
-                        scoped_link=work.scope is not None and not target,
+                        scoped_link=not progress.retrying and only_sources is not None,
                         locg_timing=timing,
+                        defer=None if progress.retrying else waits,
+                    )
+                for source, (seconds, reason) in waits.items():
+                    key = verified.get(series_lookup.namespace(source))
+                    if not key:
+                        review(
+                            "changed_link", "The provider link changed. Review the current links."
+                        )
+                        continue
+                    retry_at = datetime.now(UTC) + timedelta(seconds=max(1, seconds))
+                    attempts = delayed.attempts + 1 if delayed else 1
+                    work.postpone(iid, number, source, key, retry_at, reason, attempts)
+                    log.info(
+                        "series_lookup_deferred",
+                        provider=source,
+                        reason=reason,
+                        retry_at=retry_at.isoformat(),
                     )
                 if result.notices:
                     problems, retry = series_lookup.failures(result, number, timing, verified)
@@ -749,6 +871,7 @@ class SeriesSyncQueue:
                 raise
             except (ValueError, NotFoundError) as exc:
                 await db.rollback()
+                held.clear()
                 log = log.bind(error=type(exc).__name__)
                 if isinstance(exc, IssueRefreshConflictError):
                     review(exc.code, str(exc))
@@ -763,6 +886,16 @@ class SeriesSyncQueue:
                     )
             finally:
                 self._lookups.pop(progress.run_id, None)
+        for source, hold in held.items():
+            work.postpone(
+                iid,
+                number,
+                source,
+                verified[series_lookup.namespace(source)],
+                hold.due,
+                hold.reason,
+                hold.attempts,
+            )
         work.record(iid, problems)
         elapsed = monotonic() - started
         log = log.bind(
@@ -779,16 +912,18 @@ class SeriesSyncQueue:
                 retryable=problem.retryable,
                 http_status=timing.status if problem.provider == "LOCG" else None,
             )
-        if not problems and not access_deferred and (target or timing.operation):
+        if not problems and not waits and not access_deferred and (target or timing.operation):
             log.info("series_lookup_complete", http_status=timing.status)
-        work.cursor = iid
-        progress.done += 1
-        if target:
+        if not delayed:
+            work.cursor = iid
+        if not any(item.issue_id == iid for item in work.deferred):
+            progress.done += 1
+        if progress.retrying:
             if progress.done == progress.total:
                 progress.phase = "finished"
                 work.pending.clear()
         elif work.cursor == work.last:
-            progress.phase = "files"
+            work.finish_scan()
 
     async def _files(self, db: AsyncSession, sid: int, work: _Work) -> None:
         await db.rollback()

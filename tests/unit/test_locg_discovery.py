@@ -24,6 +24,73 @@ def reader_with_editions():
     return reader
 
 
+async def test_interactive_search_goes_next_without_overlapping_discovery_reads():
+    from pullbox.core.metadata_scheduling import background_sync
+
+    reader = reader_with_editions()
+    discovery = LocgDiscovery(reader)
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def stalled(query):
+        calls.append(query)
+        started.set()
+        await release.wait()
+        return SeriesPage(items=(), total=0)
+
+    reader.series.side_effect = stalled
+    with background_sync():
+        first = asyncio.create_task(discovery.search("First"))
+        await asyncio.wait_for(started.wait(), 1)
+        queued = asyncio.create_task(discovery.search("Second"))
+    await asyncio.sleep(0)
+    foreground = asyncio.create_task(discovery.search("Search"))
+    await asyncio.sleep(0)
+    try:
+        assert calls == ["First"]
+    finally:
+        release.set()
+        await asyncio.gather(first, queued, foreground)
+    assert calls == ["First", "Search", "Second"]
+
+
+async def test_background_detail_budget_excludes_discovery_queue_not_provider_io():
+    from pullbox.core.metadata_scheduling import background_sync
+    from pullbox.services.locg_budget import DetailTiming, detail_timeout
+
+    reader = reader_with_editions()
+    discovery = LocgDiscovery(reader)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow(query):
+        started.set()
+        await release.wait()
+        return SeriesPage(items=(), total=0)
+
+    reader.series.side_effect = slow
+    timing = DetailTiming()
+
+    async def queued():
+        with background_sync():
+            async with detail_timeout(0.1, timing):
+                await discovery.search("Second", series_only=True)
+
+    first = asyncio.create_task(discovery.search("First", series_only=True))
+    await asyncio.wait_for(started.wait(), 1)
+    second = asyncio.create_task(queued())
+    try:
+        await asyncio.sleep(0.16)
+    finally:
+        release.set()
+        await asyncio.gather(first, second)
+    assert timing.wait >= 0.1
+    release.clear()
+    with background_sync(), pytest.raises(TimeoutError):
+        async with detail_timeout(0.1, DetailTiming()):
+            await discovery.search("Third", series_only=True)
+
+
 async def test_counts_drop_issue_filter_and_match_standard_series_by_id_not_position():
     reader = reader_with_editions()
     now = 0

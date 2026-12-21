@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 import structlog
 
 from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind, MetadataSource
+from pullbox.core.metadata_scheduling import in_background_sync
 from pullbox.schemas.metadata_sources import (
     MetadataFetch,
     MetadataPage,
@@ -207,10 +208,18 @@ async def _read[T](
             result = await _read_admitted(
                 registry, source, capability, operation, validate, validator, deadline, attempt
             )
-            attempt.outcome = SourceOutcome(
+            outcome = SourceOutcome(
                 source=source, status=result.status, retry_after_seconds=result.retry_after_seconds
             )
-            return result
+            attempt.outcome = outcome
+        # Admission publishes the effective cooldown only after the account update commits.
+        if (
+            in_background_sync()
+            and capability is SourceCapability.ISSUE_DETAILS
+            and outcome.retry_after_seconds is not None
+        ):
+            result = result.model_copy(update={"retry_after_seconds": outcome.retry_after_seconds})
+        return result
     except TimeoutError:
         return MetadataFetch(status=SourceStatus.TIMEOUT)
 

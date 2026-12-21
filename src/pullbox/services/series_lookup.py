@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime  # noqa: TC003 - runtime Pydantic checkpoint
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
@@ -19,8 +20,6 @@ from pullbox.services.locg_addresses import linked_address
 from pullbox.services.series_metadata_links import SOURCE_LABELS
 
 if TYPE_CHECKING:
-    from datetime import datetime
-
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from pullbox.schemas.issue_metadata_links import IssueRefreshRead
@@ -40,6 +39,27 @@ class LookupTarget(BaseModel):
         return self.number == number and all(
             verified.get(namespace(source)) == key for source, key in self.sources.items()
         )
+
+
+class DeferredRead(BaseModel):
+    """One provider's unfinished part of an issue, tied to the exact verified link."""
+
+    issue_id: int
+    number: str
+    source: str
+    link: LinkKey
+    due: datetime
+    reason: str
+    attempts: int = 0
+
+    def target(self) -> LookupTarget:
+        return LookupTarget(
+            issue_id=self.issue_id, number=self.number, sources={self.source: self.link}
+        )
+
+    @property
+    def label(self) -> str:
+        return "LOCG" if self.source == "locg" else SOURCE_LABELS[MetadataSource(self.source)]
 
 
 def namespace(source: str) -> str:

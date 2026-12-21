@@ -111,9 +111,15 @@ def test_series_refresh_reports_only_actionable_outages(
     missing.rename(catalog)
     _priority_controls(page, url, catalog)
     page.goto(f"{url}/series/27")
-    refresh()
-    expect(warning).to_contain_text("ComicVine API: request timed out; try again in")
-    expect(warning).not_to_contain_text("GCD Local:")
+    with page.expect_response("**/series/27/refresh") as response:
+        page.get_by_test_id("series-action-refresh").click()
+    assert response.value.status == 202
+    run_id = response.value.json()["run_id"]
+    panel = page.get_by_test_id("series-sync-status")
+    expect(panel).to_have_attribute("data-run-id", run_id)
+    expect(panel).to_contain_text("Pullbox will resume automatically.")
+    expect(panel).to_contain_text("ComicVine API: request timed out; try again in")
+    expect(panel).not_to_contain_text("GCD Local:")
     assert not attempts
     assert saved()[0] == baseline[0]
     assert (
@@ -126,7 +132,20 @@ def test_series_refresh_reports_only_actionable_outages(
         def now(cls, tz=None):
             return super().now(tz) + timedelta(minutes=6)
 
+    # Pause while advancing the two clocks, then wake the same durable run.
+    panel.get_by_role("button", name="Pause sync").click()
+    resume = panel.get_by_role("button", name="Resume sync")
+    expect(resume).to_be_visible()
+    assert not attempts
     monkeypatch.setattr("pullbox.services.metadata_account_admission.datetime", AfterCooldown)
+    monkeypatch.setattr("pullbox.services.series_provider_sync.datetime", AfterCooldown)
+    resume.click()
+    expect(panel).to_have_attribute("data-phase", "finished")
+    expect(panel).to_have_attribute("data-run-id", run_id)
+    assert attempts == ["/issue/4000-272701/"]
+    expect(warning).to_contain_text("ComicVine API: request timed out; try again in")
+    expect(warning).not_to_contain_text("GCD Local:")
+    attempts.clear()
     counts = refresh()
     assert attempts and counts["blocked"] == 0
     expect(card.get_by_role("status").filter(has_text="Library metadata saved.")).to_be_hidden()

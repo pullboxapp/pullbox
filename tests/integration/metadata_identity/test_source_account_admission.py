@@ -68,6 +68,22 @@ async def test_failure_holds_other_series_after_registry_and_engine_restart(acco
         assert 0 < result.retry_after_seconds <= 720
 
 
+async def test_exact_read_advertises_the_committed_cooldown_to_waiting_workers(accounts):
+    from pullbox.core.metadata_scheduling import background_sync
+
+    _, factory = accounts
+    remote = ReadAdapter(error=MetadataSourceError(SourceStatus.TIMEOUT))
+    remote.issue = remote.series
+    registry = await reader(factory, remote)
+    with background_sync():
+        first = await registry.issue(remote.source, "42")
+    blocked = await registry.issue(remote.source, "43")
+    assert first.status is blocked.status is SourceStatus.TIMEOUT
+    assert first.retry_after_seconds is not None
+    assert 0 < blocked.retry_after_seconds <= first.retry_after_seconds <= 300
+    assert len(remote.calls) == 1
+
+
 async def test_search_failure_is_shared_with_exact_reads_but_local_source_still_works(accounts):
     _, factory = accounts
     remote = ReadAdapter(error=MetadataSourceError(SourceStatus.RATE_LIMITED, 720))

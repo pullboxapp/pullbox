@@ -1093,6 +1093,86 @@ async def test_unlocked_editor_selection_survives_lower_priority_refresh(
         assert not saved["values"].get("characters")
 
 
+@pytest.mark.parametrize("blocked", ["metron", "locg", "timeout", "changed_link", "renumbered"])
+async def test_series_checkpoints_only_waiting_sources_and_revalidates_on_restart(
+    mixed, sec_app, sec_db, monkeypatch, blocked
+):
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import AsyncMock
+
+    from pullbox.schemas.metadata_sources import MetadataFetch, SourceStatus
+    from pullbox.services import series_provider_sync as sync
+    from pullbox.services.metadata_discovery import MetadataSourceRegistry
+    from tests.unit.test_metadata_source_reads import issue_row
+
+    reader, sid, iid = mixed
+    page = issue_row(issue_number_text="18", issue_number_key="18", page_count=36)
+    metron = AsyncMock(return_value=MetadataFetch(status=SourceStatus.OK, data=page))
+    monkeypatch.setattr(MetadataSourceRegistry, "issue", metron)
+    reader.issue_details.return_value = IssueDetails(page_count=28, description="Available")
+    if blocked == "locg":
+        reader.issue_details.side_effect = LocgPausedError(600)
+    else:
+        status = SourceStatus.TIMEOUT if blocked == "timeout" else SourceStatus.RATE_LIMITED
+        metron.side_effect = [
+            MetadataFetch(status=status, retry_after_seconds=600),
+            metron.return_value,
+        ]
+    artwork = AsyncMock()
+    artwork.queue_added.return_value = 0
+
+    def worker():
+        return sync.SeriesSyncQueue(sec_db, AsyncMock(), artwork, sec_app.state.locg_discovery)
+
+    async with sec_db.begin() as db:
+        if blocked == "renumbered":
+            await db.execute(update(Issue).where(Issue.id == iid).values(issue_number_text=None))
+        await sync.enqueue(db, sid, "operator", linked=False, before=None)
+    await worker().step(sid)
+    async with sec_db.begin() as db:
+        saved = (await db.get(Issue, iid)).page_count
+        assert saved == (36 if blocked == "locg" else 28)
+        progress = await sync.status(db, sid)
+        assert progress.waiting and progress.done == 0 and not progress.review
+        if blocked == "renumbered":
+            await db.execute(update(Issue).where(Issue.id == iid).values(issue_number=19))
+        if blocked == "changed_link":
+            await db.execute(
+                update(IssueExternalIdentity)
+                .where(
+                    IssueExternalIdentity.issue_id == iid,
+                    IssueExternalIdentity.identity_namespace == "metron",
+                )
+                .values(revision=IssueExternalIdentity.revision + 1)
+            )
+    restarted = worker()
+    await restarted.step(sid)
+    artwork.queue_added.assert_not_awaited()
+    metron.assert_awaited_once()
+    reader.issue_details.assert_awaited_once()
+    reader.issue_details.side_effect = None
+
+    class Later(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(UTC) + timedelta(minutes=11)
+
+    monkeypatch.setattr(sync, "datetime", Later)
+    await restarted.step(sid)
+    async with sec_db() as db:
+        progress = await sync.status(db, sid)
+        assert progress.phase == "files" and progress.done == 1 and not progress.waiting
+        if blocked in {"changed_link", "renumbered"}:
+            assert progress.failures[0].code == "changed_link"
+            assert progress.failures[0].number == "18"
+            metron.assert_awaited_once()
+            return
+        assert (await db.get(Issue, iid)).page_count == 36
+        assert not progress.failures
+    assert metron.await_count == (1 if blocked == "locg" else 2)
+    assert reader.issue_details.await_count == (2 if blocked == "locg" else 1)
+
+
 async def test_series_sync_keeps_metron_and_caches_locg_alternatives(
     mixed, authenticated_client, sec_app, sec_db, monkeypatch
 ):

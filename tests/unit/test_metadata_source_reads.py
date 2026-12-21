@@ -60,6 +60,38 @@ def registry(adapter, **kwargs):
     )
 
 
+async def test_foreground_reads_pass_queued_background_work_across_registries():
+    from pullbox.core.metadata_scheduling import background_sync
+
+    first, second, foreground, other = [ReadAdapter(wait=asyncio.Event()) for _ in range(4)]
+    other.source = Source.COMICVINE_LOCAL
+    tasks = []
+
+    def start(adapter):
+        tasks.append(asyncio.create_task(registry(adapter).series(adapter.source, "42")))
+
+    try:
+        with background_sync():
+            start(first)
+            await asyncio.wait_for(first.started.wait(), 1)
+            start(second)
+            start(other)
+            await asyncio.wait_for(other.started.wait(), 1)
+        assert not second.started.is_set()
+        start(foreground)
+        await asyncio.sleep(0)
+        first.wait.set()
+        await asyncio.wait_for(foreground.started.wait(), 1)
+        assert not second.started.is_set()
+        foreground.wait.set()
+        await asyncio.wait_for(second.started.wait(), 1)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    assert (await registry(first).series(first.source, "42")).status is SourceStatus.OK
+
+
 async def test_series_read_preserves_source_and_exact_identity_and_closes_adapter():
     adapter = ReadAdapter()
     result = await registry(adapter).series(adapter.source, "00042")
