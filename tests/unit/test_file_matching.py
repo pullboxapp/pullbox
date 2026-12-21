@@ -3342,7 +3342,9 @@ class TestDuplicateAlreadyOwnedClassification:
         assert job.total_files_already_owned == 1
 
     @pytest.mark.asyncio
-    async def test_duplicate_single_owned_gn_shortcut(self, db_session: AsyncSession) -> None:
+    async def test_single_owned_gn_needs_review_without_edition_evidence(
+        self, db_session: AsyncSession
+    ) -> None:
         series, issues = await _setup_series_with_issues(
             db_session,
             title="About Betty's Boob",
@@ -3411,13 +3413,17 @@ class TestDuplicateAlreadyOwnedClassification:
 
         await db_session.refresh(imp_file)
         await db_session.refresh(imp_series)
-        assert imp_file.status == ImportedFileStatus.ALREADY_OWNED
+        await db_session.refresh(job)
+        assert imp_file.status == ImportedFileStatus.NO_MATCH
         assert imp_file.include_in_import is False
-        assert imp_file.match_method == "single_owned_shortcut"
-        assert imp_file.matched_issue_id == issues[0].id
-        assert imp_file.diagnostics.get("resolution_reason") == (
-            "single_owned_non_standard_ended_series"
-        )
+        assert imp_file.match_method is None
+        assert imp_file.matched_issue_id is None
+        assert imp_file.matched_issue_cv_id is None
+        assert imp_file.diagnostics["conflict_type"] == "edition_unverified"
+        assert imp_file.diagnostics["preserve_series_match"] is True
+        assert job.total_files_no_match == 1
+        assert job.total_files_already_owned == 0
+        assert imp_series.series_id == series.id
         assert imp_series.diagnostics.get("actionable_duplicate_merge") is False
         assert imp_series.diagnostics.get("fully_owned_series") is True
 

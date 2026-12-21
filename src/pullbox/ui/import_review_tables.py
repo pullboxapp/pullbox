@@ -14,6 +14,7 @@ from pullbox.models.import_job import (
     ImportSeriesStatus,
 )
 from pullbox.models.issue import Issue
+from pullbox.services.import_editions import EDITION_MESSAGES
 from pullbox.services.import_xml_identity_conflict import RECHECK_IDENTITY_MESSAGES
 
 if TYPE_CHECKING:
@@ -379,8 +380,11 @@ def _build_import_review_file_detail_row(
         if diagnostics.get("conflict_type") in RECHECK_IDENTITY_MESSAGES
         else None,
         "catalog_issue_notice": diagnostics.get("rejection_reason")
-        if diagnostics.get("kind") == "provider_issue_target_missing"
-        and diagnostics.get("reason") in {"local_issue_id_missing", "local_issue_wrong_series"}
+        if diagnostics.get("conflict_type") in EDITION_MESSAGES
+        or (
+            diagnostics.get("kind") == "provider_issue_target_missing"
+            and diagnostics.get("reason") in {"local_issue_id_missing", "local_issue_wrong_series"}
+        )
         else None,
         "archive_format": diagnostics.get("archive_format", source.get("archive_format", {})),
         "page_count": diagnostics.get(

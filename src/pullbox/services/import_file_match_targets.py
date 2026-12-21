@@ -23,6 +23,7 @@ from pullbox.models.series import Series
 from pullbox.providers.base import IssueSummary
 from pullbox.services.catalog.contract import CatalogError
 from pullbox.services.catalog.lookup import CatalogLookupService
+from pullbox.services.import_editions import EditionIndex, load_edition_index
 from pullbox.services.import_embedded_title_match import embedded_issue_number_title_match
 from pullbox.services.import_file_issue_signals import (
     candidate_issue_number,
@@ -70,6 +71,7 @@ class FileMatchTargetIndex:
     mylar_native_owners: dict[tuple[str, str, str], NativeIdentityOwner] = field(
         default_factory=dict
     )
+    editions: EditionIndex = field(default_factory=EditionIndex)
 
     @property
     def has_targets(self) -> bool:
@@ -124,6 +126,11 @@ async def load_file_match_target_index(
                 ambiguous_issue_numbers.add(issue.issue_number)
                 continue
             target_index.number_map[issue.issue_number] = entry
+        target_index.editions = await load_edition_index(
+            session,
+            target_index.existing_series,
+            (issue for issue, _ in target_index.issue_entries),
+        )
         return target_index
 
     parent_proof = (imp_series.diagnostics or {}).get("embedded_issue_parent")
@@ -204,9 +211,16 @@ async def load_file_match_target_index(
             entry = (None, provider_id, False, None, summary.title)
             if provider_id is not None:
                 target_index.cv_id_map[provider_id] = entry
+                if summary.issue_type in {IssueType.HC, IssueType.TPB}:
+                    target_index.editions.catalog_formats[provider_id] = summary.issue_type
             exact_text = normalize_issue_number_text(
                 summary.issue_number_text or summary.issue_number
             )
+            previous = target_index.exact_number_map.get(exact_text)
+            if previous is not None and previous[1] != provider_id:
+                choices = target_index.editions.catalog.setdefault(exact_text, {})
+                choices[previous[1]] = previous[4]
+                choices[provider_id] = summary.title
             target_index.exact_number_map[exact_text] = entry
             if exact_text == format_issue_number(summary.issue_number):
                 target_index.number_map[summary.issue_number] = entry

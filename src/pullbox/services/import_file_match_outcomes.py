@@ -7,8 +7,10 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from pullbox.core.publication import comicvine_label, normalize
 from pullbox.core.release_parser import parse_release_title
+from pullbox.core.type_semantics import TypeFamily, issue_type_family
 from pullbox.models.import_job import ImportedFileStatus
 from pullbox.models.issue import IssueType
+from pullbox.services.import_editions import EDITION_MESSAGES, edition_conflict
 from pullbox.services.import_file_issue_signals import candidate_issue_number_text
 from pullbox.services.import_file_match_targets import (
     PROVIDER_MISSING_ISSUE_PLACEHOLDER_KIND,
@@ -354,13 +356,33 @@ def apply_unmatched_file_outcome(
     imp_file.include_in_import = False
     existing_diagnostics = dict(imp_file.diagnostics or {})
 
+    shortcut_issue = (
+        duplicate_merge_profile.single_owned_shortcut_issue
+        if duplicate_series and duplicate_merge_profile
+        else None
+    )
+    # An unrelated file is not proof of owning the same printing.
+    book_shortcut = shortcut_issue is not None and (
+        issue_type_family(shortcut_issue.issue_type or IssueType.ISSUE) == TypeFamily.COLLECTION
+        or issue_type_family(
+            _coerce_issue_type(existing_diagnostics.get("source_issue_type")) or IssueType.ISSUE
+        )
+        == TypeFamily.COLLECTION
+    )
+    if book_shortcut and metadata_conflict is None:
+        metadata_conflict = edition_conflict("edition_unverified")
+    edition_review = (metadata_conflict or {}).get("conflict_type") in EDITION_MESSAGES
+    if edition_review:
+        imp_file.matched_issue_id = imp_file.matched_issue_cv_id = None
+        imp_file.match_method = imp_file.match_confidence = None
+        existing_diagnostics = _source_evidence_diagnostics(imp_file)
+
     if (
-        duplicate_series
-        and duplicate_merge_profile is not None
-        and duplicate_merge_profile.single_owned_shortcut_issue is not None
+        shortcut_issue is not None
+        and not book_shortcut
+        and not edition_review
         and (metadata_conflict or {}).get("conflict_type") not in RECHECK_IDENTITY_MESSAGES
     ):
-        shortcut_issue = duplicate_merge_profile.single_owned_shortcut_issue
         imp_file.matched_issue_id = shortcut_issue.id
         imp_file.matched_issue_cv_id = shortcut_issue.comicvine_id
         imp_file.match_confidence = "medium"
@@ -414,7 +436,7 @@ def apply_unmatched_file_outcome(
             str(next_diagnostics.get("kind") or "duplicate_series_issue_target_not_found"),
         )
         imp_file.diagnostics = {**existing_diagnostics, **next_diagnostics}
-        informational_only = (
+        informational_only = not edition_review and (
             duplicate_merge_profile is not None and not duplicate_merge_profile.actionable
         )
         return FileMatchLogEvent(

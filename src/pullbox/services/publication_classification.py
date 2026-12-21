@@ -203,7 +203,7 @@ async def _observations(session: AsyncSession, local_id: int, *, issue: bool) ->
 
 
 async def import_publications(
-    session: AsyncSession, issue_ids: set[int]
+    session: AsyncSession, issue_ids: set[int], *, include_series: bool = True
 ) -> dict[int, dict[str, dict[str, object]]]:
     """Read current verified observations for a review page, never a per-file request."""
     result: dict[int, dict[str, dict[str, object]]] = {}
@@ -213,6 +213,8 @@ async def import_publications(
         ("series", SeriesExternalIdentity, SeriesExternalIdentity.series_id == Issue.series_id),
         ("issue", IssueExternalIdentity, IssueExternalIdentity.issue_id == Issue.id),
     ):
+        if scope == "series" and not include_series:
+            continue
         rows = await session.execute(
             select(Issue.id, Record)
             .select_from(Issue)

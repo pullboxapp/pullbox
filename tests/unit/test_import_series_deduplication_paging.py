@@ -18,7 +18,7 @@ from pullbox.models.import_job import (
     ImportSourceType,
 )
 from pullbox.models.issue import Issue, IssueStatus, IssueType
-from pullbox.models.series import Series
+from pullbox.models.series import Series, SeriesType
 from pullbox.services import import_series_deduplication as deduplication
 from pullbox.services.import_progress_runtime import (
     ScanReviewFileMatchProfile,
@@ -62,6 +62,38 @@ async def _create_job(session: AsyncSession) -> ImportJob:
     session.add(job)
     await session.flush()
     return job
+
+
+@pytest.mark.parametrize("source", [IssueType.HC, IssueType.TPB])
+async def test_same_year_separate_bindings_do_not_dedupe_to_first_result(db_session, source):
+    job = await _create_job(db_session)
+    kinds = [SeriesType.TPB, SeriesType.HARDCOVER]
+    if source == IssueType.TPB:
+        kinds.reverse()
+    books = [
+        Series(title="Harbor", sort_title="harbor", year_start=2020, series_type=k) for k in kinds
+    ]
+    item = ImportedSeries(
+        import_job_id=job.id,
+        raw_series_name="Harbor",
+        raw_year=2020,
+        status=ImportSeriesStatus.PENDING,
+        diagnostics={"source_issue_type": source.value},
+    )
+    db_session.add_all([*books, item])
+    await db_session.flush()
+    await deduplication.deduplicate_import_series(
+        db_session,
+        job,
+        raise_if_cancelled=_noop_log_event,
+        log_event=_noop_log_event,
+        emit_progress=_emit_progress,
+        phase_progress=lambda *_: 0,
+        estimate_remaining_seconds=lambda *_: None,
+        job_stats=_job_stats,
+        candidate_page_size=1,
+    )
+    assert item.series_id == books[1].id
 
 
 async def test_deduplication_keyset_pages_generated_scale_without_result_drift(

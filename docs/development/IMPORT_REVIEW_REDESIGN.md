@@ -14,8 +14,16 @@ individual copy's binding.
 
 `diagnostics.target_publication_evidence` holds candidate catalog facts or,
 for a library issue, observations from current verified provider links read
-in batches for the review page. These facts do not assign ownership, change
-match thresholds, or rename or rewrite files.
+in batches. The importer checks editions after matching identities. Conflicting
+binding, book number or edition evidence requires review, even for an exact ID.
+Hardcover and paperback are independently ownable. The importer never assumes
+an unmatched book is already owned simply because the series has one issue.
+
+A confirmed issue can match without a known binding. An ambiguous number alone
+cannot choose between editions, and regular numbered comics need no binding.
+For exact matches on managed files, a saved naming snapshot distinguishes
+generated number slots and combined HC/TPB titles from actual edition evidence.
+This check never rewrites files, assigns a binding or contacts a provider.
 
 ## Approved V2 Contract
 

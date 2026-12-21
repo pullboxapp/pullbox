@@ -41,8 +41,17 @@ from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.models.series import IssueCatalogState, Series
 from pullbox.schemas.import_job import ImportProgressEvent
 from pullbox.services.import_duplicates import DuplicateMergeProfile
+from pullbox.services.import_editions import (
+    check_edition,
+    edition_conflict,
+    load_edition_index,
+    select_catalog_edition,
+)
 from pullbox.services.import_file_conflicts import detect_cross_series_conflicts
-from pullbox.services.import_file_issue_signals import candidate_issue_number
+from pullbox.services.import_file_issue_signals import (
+    candidate_issue_number,
+    candidate_issue_number_text,
+)
 from pullbox.services.import_file_match_candidates import (
     build_file_match_target_context,
     reset_file_match_state,
@@ -1134,6 +1143,9 @@ async def _load_existing_series_page_target_index(
         target_index.number_map[issue.issue_number] = entry
     if imp_series.cv_match_method in {"metron_id", "gcd_id", "library_review"}:
         await load_metron_issue_targets(session, target_index, files)
+    target_index.editions = await load_edition_index(
+        session, target_index.existing_series, (issue for issue, _ in target_rows)
+    )
     return target_index
 
 
@@ -2184,13 +2196,25 @@ def _evaluate_file_match_candidate(
         imp_series.cv_match_method in {"metron_id", "gcd_id"}
         or (imp_series.diagnostics or {}).get("metron_import") is not None
     ):
-        return metron_file_candidate(imp_file, target_index)
+        native, conflict = metron_file_candidate(imp_file, target_index)
+        if native is None:
+            return None, conflict
+        return check_edition(native, file_metadata, target_series, target_index.editions)
     match_candidate = select_file_match_candidate(
         imp_file,
         target_index,
         series_high_confidence=series_high_confidence,
         imp_series=imp_series,
     )
+    if match_candidate is not None and target_index.editions.catalog:
+        match_candidate = select_catalog_edition(
+            match_candidate,
+            file_metadata,
+            target_index.editions,
+            candidate_issue_number_text(imp_file),
+        )
+        if match_candidate is None:
+            return None, edition_conflict("edition_ambiguous")
     metadata_conflict: dict[str, Any] | None = None
 
     if conflict := mixed_comicvine_target_conflict(
@@ -2250,7 +2274,9 @@ def _evaluate_file_match_candidate(
             imp_file,
             match_candidate.matched_issue_cv_id,
         ):
-            return match_candidate, None
+            return check_edition(
+                match_candidate, file_metadata, target_series, target_index.editions
+            )
         target_context = build_file_match_target_context(
             imp_series,
             imp_file,
@@ -2289,7 +2315,9 @@ def _evaluate_file_match_candidate(
             if metadata_conflict is not None:
                 match_candidate = None
 
-    return match_candidate, metadata_conflict
+    if match_candidate is not None:
+        return check_edition(match_candidate, file_metadata, target_series, target_index.editions)
+    return None, metadata_conflict
 
 
 def _is_cross_series_conflict(imp_file: ImportedFile) -> bool:

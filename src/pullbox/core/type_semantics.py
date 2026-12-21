@@ -146,7 +146,9 @@ def canonical_issue_type_for_series_type(series_type: SeriesType) -> IssueType:
 
 
 def series_types_compatible(candidate: SeriesType, existing: SeriesType) -> bool:
-    """Return True when two series types should be treated as the same family."""
+    """Name-based imports must not collapse independently owned book bindings."""
+    if {candidate, existing} == {SeriesType.TPB, SeriesType.HARDCOVER}:
+        return False
     if candidate == existing:
         return True
     return series_type_family(candidate) == series_type_family(existing)
