@@ -150,5 +150,44 @@
       <p class="text-sm text-pb-text-sec">No publisher differences found among the compared series.</p>
     {% endif %}
   {% endcall %}
+
+  <section id="imprint-preview" aria-label="Imprint preview">
+    {% call section_card(title="Imprints", eyebrow="Read-only preview", title_style="plain",
+        description="Each pair shows publisher / imprint. Only saved values are compared, not inherited or blank fields.") %}
+      <p class="text-sm text-pb-text-sec">{{ imprints.compared }} saved imprint{{ '' if imprints.compared == 1 else 's' }} compared &middot; {{ imprints.records|length }} difference{{ '' if imprints.records|length == 1 else 's' }}</p>
+      {% if imprints.records %}
+        <ul class="divide-y divide-pb-border text-sm">
+          {% for item in imprints.records %}
+            {% set issue = item.kind == "issue" %}
+            <li class="space-y-2 py-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <p class="min-w-0 break-words">
+                  <span class="text-pb-text-sec">{{ "Issue" if issue else "Series" }}:</span>
+                  <a class="text-pb-accent hover:underline" href="/{{ 'issues' if issue else 'series' }}/{{ item.id }}">{{ item.title }}</a>
+                </p>
+                {% if item.reason %}
+                  <span class="text-pb-warning">Needs review</span>
+                {% elif item.requires_relationship %}
+                  <span class="text-pb-warning">Publisher change first</span>
+                {% else %}
+                  <span class="text-pb-success">{{ "Spelling only" if item.publisher == item.proposed_publisher else "Publisher and imprint" }}</span>
+                {% endif %}
+              </div>
+              <p class="break-words"><span class="text-pb-text-sec">Current:</span> {{ item.publisher }} / {{ item.imprint }}
+                {% if not item.reason %}
+                  <span class="text-pb-text-sec">&middot; Proposed:</span> {{ item.proposed_publisher }} / {{ item.proposed }}
+                {% endif %}
+              </p>
+              {% if item.reason %}
+                <p class="text-pb-text-sec">{{ item.reason }}</p>
+              {% elif item.requires_relationship %}
+                <p class="text-pb-text-sec">Review the series under Publisher relationships above. {% if issue %}Changing the series publisher will not update this issue's saved imprint.{% else %}That relationship includes the series imprint.{% endif %}</p>
+              {% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+      {% endif %}
+    {% endcall %}
+  </section>
 </div>
 {% endblock %}

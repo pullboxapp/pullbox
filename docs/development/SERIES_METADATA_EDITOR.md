@@ -212,6 +212,13 @@ indicia publishers, cover brands, provider links or files.
 The separate publisher name preview can still correct capitalization in place
 when there is only one matching publisher and the publisher ID stays the same.
 
+The read-only **Imprints** preview compares explicit series and issue imprints
+against the spelling rules for their publisher. It excludes inherited values
+and blank fields. When a verified series relationship is still pending, the
+preview identifies it as a prerequisite, not as an approved issue change.
+Locked or unverified differences are held for review. Neither publisher form
+selects or applies the changes in this preview.
+
 Story Arc refresh also considers sort title, language, first publication year
 and its certainty, disambiguation and catalog notes. This does not change
 which provider supplies the chapters or how the reading order is approved.

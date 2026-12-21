@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 
 from pullbox.core.metadata_identity import MetadataEntityKind as Kind
-from pullbox.models import Series, StoryArc
+from pullbox.models import Issue, Series, StoryArc
 from pullbox.schemas.metadata_snapshot import (
     FieldOrigin,
     MetadataSnapshot,
@@ -37,3 +37,23 @@ async def entry(db, owner, title, *, arc=False, locked=False, value=None):
     )
     await save_metadata_baselines(db, [MetadataBaselineWrite(entity.id, snapshot)])
     return entity
+
+
+async def imprint_snapshot(db, record, value, *, locked=False):
+    kind = Kind.ISSUE if isinstance(record, Issue) else Kind.SERIES
+    snapshot = MetadataSnapshot(
+        entity_kind=kind,
+        identities=(),
+        values=MetadataValues(imprint=value),
+        origins=(
+            FieldOrigin(
+                field="imprint",
+                domain=field_domain(kind, "imprint"),
+                copied_from="ComicInfo.xml" if kind == Kind.ISSUE and value else None,
+                provider_managed=kind == Kind.ISSUE and not locked,
+                user_override=locked,
+                observed_at=datetime.now(UTC),
+            ),
+        ),
+    )
+    await save_metadata_baselines(db, [MetadataBaselineWrite(record.id, snapshot)])

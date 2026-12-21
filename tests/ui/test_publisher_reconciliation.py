@@ -4,7 +4,7 @@ import re
 import sys
 from pathlib import Path
 
-from pullbox.models import Publisher, Series
+from pullbox.models import Imprint, Issue, Publisher, Series
 from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
 from tests.fixtures.publisher_reconciliation import entry
 
@@ -12,6 +12,32 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 pytest_plugins = ["conftest_security"]
 
 URL = "/utilities/reconcile-metadata"
+
+
+async def test_imprint_preview_is_read_only_and_links_to_explicit_records(
+    authenticated_client, sec_db
+):
+    async with sec_db.begin() as db:
+        owner = Publisher(name="DC Comics")
+        db.add(owner)
+        await db.flush()
+        label = Imprint(publisher_id=owner.id, name="Vertigo Comics")
+        db.add(label)
+        await db.flush()
+        series = await entry(db, owner, "Bleeding <Hearts>")
+        series.imprint_id = label.id
+        issue = Issue(series_id=series.id, issue_number=1, imprint_id=label.id)
+        db.add(issue)
+        await db.flush()
+        sid, iid = series.id, issue.id
+    page = await authenticated_client.get(URL)
+    assert page.status_code == 200
+    assert 'id="imprint-preview"' in page.text
+    panel = page.text.split('id="imprint-preview"', 1)[1].split("</section>", 1)[0]
+    assert "Read-only" in panel and "Vertigo Comics" in panel
+    assert "Bleeding &lt;Hearts&gt; #1" in panel
+    assert f'href="/issues/{iid}"' in panel and f'href="/series/{sid}"' in panel
+    assert "<form" not in panel and "<button" not in panel and "<input" not in panel
 
 
 async def test_relationship_preview_is_outside_the_publisher_form(

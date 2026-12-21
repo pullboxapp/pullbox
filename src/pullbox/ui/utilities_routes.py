@@ -27,6 +27,7 @@ from pullbox.services import (
     character_matches,
     creator_matches,
     enrichment_jobs,
+    imprint_reconciliation,
     metadata_cache_admin,
     publisher_reconciliation,
     publisher_relationships,
@@ -966,6 +967,7 @@ async def _reconciliation_page(
             user,
             plan=plan,
             relationships=relationships,
+            imprints=await imprint_reconciliation.preview(session, relationships),
             relationship_token=relationships.confirmation(user.id)
             if relationships.ready_ids
             else "",
