@@ -2,6 +2,7 @@
 
 import pytest
 
+from pullbox.core.publisher_names import BUILTINS, STANDARD_ALIASES, PublisherNames, key
 from pullbox.schemas.metadata_snapshot import MetadataValues
 from tests.unit.test_metadata_assembly import CV, METRON, assemble, origin
 from tests.unit.test_metadata_discovery import row
@@ -12,6 +13,13 @@ from tests.unit.test_metadata_discovery import row
     [
         ("Marvel", "Marvel Comics", None),
         ("Image", "Image Comics", None),
+        ("  ARCHIE  ", "Archie Comics", None),
+        ("Titan", "Titan Comics", None),
+        ("Action Lab", "Action Lab Comics", None),
+        ("DMG/Valiant Entertainment", "Valiant Entertainment", None),
+        ("Gle\u0301nat", "Éditions Glénat", None),
+        ("講談社 [Kōdansha]", "Kodansha", None),
+        ("ahoy comics", "AHOY Comics", None),
         ("DC Comics - Vertigo", "DC Comics", "Vertigo"),
         ("Marvel Comics - MAX", "Marvel Comics", "MAX"),
         ("BOOM! - Archaia", "BOOM! Studios", "Archaia"),
@@ -27,6 +35,41 @@ def test_provider_labels_are_resolved_without_rewriting_evidence(label, publishe
     assert source.publisher == label
     if imprint:
         assert origin(saved, "imprint").source == CV
+
+
+def test_each_standard_name_has_exactly_one_destination():
+    names = PublisherNames()
+    canonical = set(BUILTINS.values())
+    assert len(BUILTINS) == len(STANDARD_ALIASES) + len(canonical)
+    for full in canonical:
+        assert names.split(full) == (full, None)
+    for alias, full in STANDARD_ALIASES.items():
+        assert names.split(alias) == (full, None)
+        assert names.same(alias, full)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("Marvel UK", "Marvel UK/Panini UK"),
+        ("Panini UK", "Panini Comics"),
+        ("Archaia", "Archaia Studios Press"),
+        ("Dynamite", "Dynamite Entertainment"),
+        ("Kodansha", "Kodansha USA"),
+        ("Valiant Comics", "Valiant Entertainment"),
+        ("IDW; Yoe Books", "IDW Publishing"),
+        ("Marvel; DC", "Marvel Comics"),
+        ("Glenat", "Glénat"),
+    ],
+)
+def test_similar_or_joint_labels_do_not_imply_a_shared_publisher(first, second):
+    assert not PublisherNames().same(first, second)
+
+
+def test_previously_saved_alias_wins_over_a_new_standard_spelling():
+    names = PublisherNames({key("Titan"): "Independent Press"})
+    assert names.split("Titan") == ("Independent Press", None)
+    assert not names.same("Titan", "Titan Comics")
 
 
 @pytest.mark.parametrize(("incoming", "expected"), [("DC Comics", "Vertigo"), ("Other", "")])

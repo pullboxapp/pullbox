@@ -26,6 +26,17 @@ async def test_registry_shared_across_ingress_paths(identity_probe_db):
         assert await publisher_id(db, "Archaia") != await publisher_id(db, "BOOM! - Archaia")
 
 
+async def test_catalog_aliases_reuse_the_same_row_but_never_override_ids(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        owner = await resolve_publisher(db, "Titan Comics", comicvine_id=4212, create=True)
+        assert await MetadataService._ensure_publisher(db, "Titan") == owner.id
+        assert await publisher_id(db, "TITAN") == owner.id
+        with pytest.raises(ValueError, match="Conflicting publisher IDs"):
+            await resolve_publisher(db, "Titan", comicvine_id=99, create=True)
+        assert (await db.scalars(select(Publisher.name))).all() == ["Titan Comics"]
+
+
 async def test_existing_rows_are_not_reassigned_or_renamed_by_a_lookup(identity_probe_db):
     _, factory, _ = identity_probe_db
     async with factory.begin() as db:
