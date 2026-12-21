@@ -507,7 +507,32 @@ async def peek_dates(
     db: AsyncSession, parent: int, numbers: dict[str, str], now: datetime
 ) -> dict[str, tuple[datetime, date]]:
     """A verified ID can supply its own date without assuming the catalog is complete."""
-    if not numbers:
+    rows = await _peek_publications(db, parent, set(numbers), now, fresh_only=True)
+    return {
+        key: (checked, item.store_date)
+        for key, (checked, item) in rows.items()
+        if item.store_date and item.matches_issue(numbers[key])
+    }
+
+
+async def missing_primary_covers(
+    db: AsyncSession, parent: int, identifiers: set[str], now: datetime
+) -> set[str]:
+    """Retain placeholder evidence until the next catalog or address-cache expiry."""
+    rows = await _peek_publications(db, parent, identifiers, now, fresh_only=False)
+    return {
+        key
+        for key, (_, item) in rows.items()
+        if item.variant_of is None
+        and "cover_id" in item.model_fields_set
+        and item.cover_id != item.id
+    }
+
+
+async def _peek_publications(
+    db: AsyncSession, parent: int, identifiers: set[str], now: datetime, *, fresh_only: bool
+) -> dict[str, tuple[datetime, Publication]]:
+    if not identifiers:
         return {}
     first = f"{parent}:0"
     query = select(Entry).where(
@@ -515,18 +540,19 @@ async def peek_dates(
         Entry.cache_kind == _PAGE,
         Entry.cache_key.startswith(f"{parent}:"),
         Entry.expires_at > now,
-        Entry.fetched_at > now - CATALOG_TTL,
         Entry.fetched_at <= now,
     )
+    if fresh_only:
+        query = query.where(Entry.fetched_at > now - CATALOG_TTL)
     # Jobs inspect one issue at a time. Only decode its possible pages and the
     # first page that anchors the active generation, not every page per issue.
-    if len(numbers) == 1:
+    if len(identifiers) == 1:
         query = query.where(
-            (Entry.cache_key == first) | cast(Entry.payload, Text).contains(next(iter(numbers)))
+            (Entry.cache_key == first) | cast(Entry.payload, Text).contains(next(iter(identifiers)))
         )
     rows = await db.scalars(query.order_by(Entry.cache_key))
     generation = None
-    results: dict[str, tuple[datetime, date]] = {}
+    results: dict[str, tuple[datetime, Publication]] = {}
     seen: set[str] = set()
     for row in rows:
         try:
@@ -543,11 +569,11 @@ async def peek_dates(
             return {}
         for item in page.items:
             identifier = str(item.id)
-            if identifier not in numbers:
+            if identifier not in identifiers:
                 continue
             if identifier in seen:
                 results.pop(identifier, None)
-            elif item.store_date and item.matches_issue(numbers[identifier]):
-                results[identifier] = row.fetched_at, item.store_date
+            else:
+                results[identifier] = row.fetched_at, item
             seen.add(identifier)
     return results

@@ -515,6 +515,8 @@ class CoverQueue:
                             gate = ArtworkDeferredError("cooldown", usage.paused_until)
                     except CatalogPreviewError:
                         gate = ArtworkDeferredError("history")
+                    if gate is None or gate.reason in {"access", "cooldown"}:
+                        await self._sync_parked_jobs(gate)
                 wait = await self.drain(gate)
                 delay = None
                 if wait is not None:
@@ -529,6 +531,32 @@ class CoverQueue:
             except Exception as exc:
                 logger.warning("artwork_queue_interrupted", error=type(exc).__name__)
                 delay = 30.0
+
+    async def _sync_parked_jobs(self, gate: ArtworkDeferredError | None) -> None:
+        """A confirmed hold can become a timed wait without dispatching a single cover."""
+        reason = gate.reason if gate else None
+        retry_at = gate.until.isoformat() if gate and gate.until else None
+        async with self._changes, self.factory.begin() as db:
+            rows = await db.scalars(
+                select(Entry)
+                .where(
+                    Entry.provider_name == "artwork",
+                    Entry.cache_kind == _KIND,
+                    Entry.request["active"].as_boolean().is_(True),
+                    Entry.request["waiting_only"].as_boolean().is_(True),
+                    Entry.payload["wait_reason"].as_string().in_(("access", "cooldown")),
+                )
+                .with_for_update()
+            )
+            for work in rows:
+                data = work.payload
+                if data.get("wait_reason") == reason and data.get("retry_at") == retry_at:
+                    continue
+                if not gate:
+                    work.request = {"active": True}
+                    data = {**data, "waiting": [], "started": False}
+                work.payload = {**data, "wait_reason": reason, "retry_at": retry_at}
+                await project_artwork(db, work)
 
     async def _next(self, *, paused: bool) -> tuple[int, int, str, str] | None:
         async with self._changes, self.factory.begin() as db:

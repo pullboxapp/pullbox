@@ -9,7 +9,7 @@ import pytest
 
 from pullbox.core import metadata_proxy
 from pullbox.models import Series
-from pullbox.providers.metadata.locg import CatalogPreviewError
+from pullbox.providers.metadata.locg import CatalogPage, CatalogPreviewError, Publication
 from pullbox.providers.metadata.locg_reader import LocgPreviewReader
 from pullbox.services.library_artwork import CoverQueue
 from pullbox.services.locg_budget import ArtworkDeferredError, ArtworkLedger
@@ -117,7 +117,7 @@ async def test_search_cache_hits_and_denial_are_shared_with_covers_not_metadata(
     assert await reader.thumbnail(11)
     assert await reader.thumbnail(11)
     await reader.aclose()
-    clock[0] += timedelta(seconds=4)
+    clock[0] += timedelta(seconds=5)
     reader, worker = restart()
     assert await reader.thumbnail(11)
     assert not await reader.thumbnail(12)
@@ -198,6 +198,45 @@ async def test_existing_access_hold_is_adopted_once_without_a_request(artwork):
     await reader.aclose()
 
 
+async def test_confirming_access_during_cooldown_updates_parked_jobs(artwork):
+    from sqlalchemy import select
+
+    from pullbox.utilities.models import UtilityJob
+
+    store, sid, _, _, restart, _, requests, replies = artwork
+    replies[:] = [403]
+    reader, worker = restart()
+    await worker.queue_added(sid)
+    await worker.drain()
+    state = await store.artwork.diagnostics()
+    assert (await worker.status(sid))["wait_reason"] == "access"
+    assert state.hold and await store.artwork.resume(state.hold)
+    drained = asyncio.Event()
+    drain = worker.drain
+
+    async def observe(wait):
+        result = await drain(wait)
+        drained.set()
+        return result
+
+    worker.drain = observe
+    worker.start()
+    try:
+        await asyncio.wait_for(drained.wait(), 5)
+        current = await worker.status(sid)
+        assert current["wait_reason"] == "cooldown"
+        assert datetime.fromisoformat(current["retry_at"]) == state.paused_until
+        assert current["waiting"] == current["pending"] == 2
+        async with store.factory() as db:
+            job = (await db.scalars(select(UtilityJob))).one()
+            assert "cooldown" in job.sync_fields["status_message"]
+            assert "Resume artwork" not in job.sync_fields["status_message"]
+        assert len(requests) == 1
+    finally:
+        await worker.close()
+        await reader.aclose()
+
+
 async def test_absent_cover_is_not_a_rate_limit(artwork):
     _, sid, _, _, restart, _, requests, replies = artwork
     replies[:] = [404]
@@ -207,6 +246,77 @@ async def test_absent_cover_is_not_a_rate_limit(artwork):
     state = await worker.status(sid)
     assert (state["pending"], state["skipped"]) == (0, 1)
     assert len(requests) == 1
+    await reader.aclose()
+
+
+async def test_missing_primary_skips_queued_and_visible_covers_until_refresh(artwork):
+    store, sid, iid, folder, restart, _, requests, replies = artwork
+    reader, worker = restart()
+    replies[:] = [200]
+    assert await worker.queue_added(sid) == 2
+    issue = Publication(id=7938850, title="Absolute Superman #1")
+    variant = Publication(id=500, title="Cover B", variant_of=issue.id, cover_id=500)
+    page = CatalogPage(series_id=178013, offset=0, items=(issue, variant))
+    await store.save_page(page, "first")
+    assert not (await worker.preview(sid)).repairs
+    await worker.drain()
+    assert (await worker.status(sid))["skipped"] == 2
+    assert not await worker.ensure(sid, iid)
+    assert not await worker.queue_series_cover(sid)
+    assert not requests
+    assert (folder / "series.jpg").read_bytes() == jpeg((156, 240))
+    assert not (await store.artwork.diagnostics()).hold
+
+    available = issue.model_copy(update={"cover_id": issue.id})
+    await store.save_page(page.model_copy(update={"items": (available,)}), "next")
+    assert await worker.queue_added(sid) == 2
+    await worker.drain()
+    assert (await worker.status(sid))["saved"] == 2
+    assert requests == ["large-7938850.jpg"]
+    await reader.aclose()
+
+
+async def test_missing_artwork_is_scoped_to_exact_parent_and_source(artwork, monkeypatch):
+    store, sid, _, _, restart, _, requests, _ = artwork
+    reader, worker = restart()
+    issue = Publication(id=7938850, title="Absolute Superman #1")
+    other = CatalogPage(series_id=999, offset=0, items=(issue,))
+    await store.save_page(other, "other")
+    assert len((await worker.preview(sid)).repairs) == 2
+    async with store.factory.begin() as db:
+        (await db.get(Series, sid)).cover_url = "https://comicvine.gamespot.com/a.jpg"
+    await store.save_page(other.model_copy(update={"series_id": 178013}), "first")
+    source = AsyncMock(return_value=jpeg())
+    monkeypatch.setattr("pullbox.services.cover_sources.ProviderArtworkClient.fetch_cover", source)
+    assert await worker.queue_added(sid) == 1
+    await worker.drain()
+    assert (await worker.status(sid))["saved"] == 1
+    source.assert_awaited_once()
+    assert not requests
+    await reader.aclose()
+
+
+@pytest.mark.parametrize("status", [401, 403, 429, 503])
+async def test_artwork_cooldown_is_five_minutes_without_shortening_access_hold(
+    artwork, monkeypatch, status
+):
+    store, _, _, _, restart, clock, _, _ = artwork
+    reader, _ = restart()
+    monkeypatch.setattr(
+        httpx,
+        "AsyncHTTPTransport",
+        lambda **kw: httpx.MockTransport(
+            lambda request: httpx.Response(status, headers={"Retry-After": "12"})
+        ),
+    )
+    with pytest.raises(ArtworkDeferredError):
+        await reader.library_cover(7938850)
+    usage = await store.artwork.diagnostics()
+    assert usage.paused_until == clock[0] + timedelta(minutes=5)
+    clock[0] += timedelta(minutes=5)
+    usage = await store.artwork.diagnostics()
+    assert not usage.paused_until
+    assert bool(usage.hold) == (status in (401, 403))
     await reader.aclose()
 
 
@@ -409,7 +519,7 @@ async def test_active_slot_and_response_spacing_survive_restart(artwork):
         await store.artwork.reserve(full=False, check_route=Mock())
     assert caught.value.until > clock[0]
     await ledger.finish(started, 200, pause=0, valid=True)
-    clock[0] += timedelta(seconds=1)
+    clock[0] += timedelta(seconds=4)
     with pytest.raises(ArtworkDeferredError):
         await store.artwork.reserve(full=False, check_route=Mock())
     clock[0] += timedelta(seconds=1)

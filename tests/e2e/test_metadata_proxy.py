@@ -205,7 +205,7 @@ def test_locg_only_route_and_metadata_status(authed_page, seeded_server, monkeyp
     expect(diagnostics).to_contain_text("Live lookups off")
     expect(diagnostics).to_contain_text("24 hours")
     expect(diagnostics).to_contain_text("30 seconds")
-    expect(diagnostics).to_contain_text("2 seconds apart")
+    expect(diagnostics).to_contain_text("5 seconds apart")
     expect(diagnostics).to_contain_text("30 days")
     access = diagnostics.get_by_role("switch", name="Enable LOCG")
     save_access = diagnostics.get_by_role("button", name="Save settings")

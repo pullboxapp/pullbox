@@ -180,7 +180,11 @@ thumbnail attempts, full-size attempts and search thumbnail cache hits.
 New responses record the image type and ID, route label, HTTP status, outcome
 and available library IDs, never proxy credentials, URLs or response bodies.
 Library covers served from disk do not count as provider requests.
-After HTTP 429 or a server error, keep repairs pending for at least 15
+Space LOCG artwork requests at least five seconds apart. If the saved
+catalog shows no matching primary cover, skip that source for the issue
+and representative series image until the catalog changes. Do not use a
+variant in its place or fetch details just to check for artwork.
+After HTTP 429 or a server error, keep repairs pending for at least five
 minutes and respect longer Retry-After delays. HTTP 401 and ambiguous or
 denied 403 responses require artwork access confirmation in Settings >
 Metadata. A 404 or an explicit S3 NoSuchKey for the exact requested image

@@ -39,7 +39,7 @@ if TYPE_CHECKING:
     from pullbox.schemas.series_metadata_links import LocgAccess
 
 HOURLY_LIMIT = 100
-ARTWORK_INTERVAL = 2
+ARTWORK_INTERVAL = 5
 _LEDGER = "locg-budget-v1"
 type Operation = Literal["Search", "Catalog", "Issue details", "Editions", "Issue counts"]
 

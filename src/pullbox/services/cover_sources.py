@@ -24,6 +24,7 @@ from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
 from pullbox.providers.metadata.gcd_thumbnail import fetch_thumbnail
 from pullbox.schemas.metadata_sources import MetadataDomain, SourcePolicyRead
 from pullbox.services.cover_files import clean_jpeg
+from pullbox.services.locg_cache import missing_primary_covers
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_source_reads import read_gcd_cover
 from pullbox.services.metadata_sources import load_source_runtime, read_source_policies
@@ -181,6 +182,15 @@ async def choices(
         if locg and "locg" not in links[0] and any("locg" in group for group in links.values())
         else None
     )
+    locg_parent = links[0].get("locg") or (edition.parent_id if edition else "")
+    missing = set()
+    if locg and locg_parent.isascii() and locg_parent.isdecimal() and len(locg_parent) <= 18:
+        missing = await missing_primary_covers(
+            db,
+            int(locg_parent),
+            {group["locg"] for key, group in links.items() if key and "locg" in group},
+            datetime.now(UTC),
+        )
     cached = await _cached_urls(
         db,
         policies,
@@ -240,7 +250,7 @@ async def choices(
                 continue
             if namespace == "gcd" and get_settings().metadata_gcd_api_v2_enabled:
                 options.append(Choice("gcd_api_v2", identifier, parent))
-            if namespace == "locg" and iid and locg:
+            if namespace == "locg" and iid and locg and identifier not in missing:
                 options.append(Choice("locg", identifier, parent))
         if not iid and issues:
             # A representative cover must come from this series, not the series ID as an issue ID.

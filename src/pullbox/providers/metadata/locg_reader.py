@@ -68,6 +68,7 @@ logger = structlog.get_logger(__name__)
 _ORIGIN = "https://leagueofcomicgeeks.com"
 _BYTE_LIMIT = 2 * 1024 * 1024
 _THROTTLE_SECONDS = 15 * 60
+_ARTWORK_COOLDOWN_SECONDS = 5 * 60
 _OUTAGE_SECONDS = 5 * 60
 _COVER_ROOT = "https://s3.amazonaws.com/comicgeeks/comics/covers/medium-"
 
@@ -1241,9 +1242,9 @@ class LocgPreviewReader:
                 )
                 if not missing and (status in (401, 403, 429) or status >= 500):
                     pause = max(
-                        _THROTTLE_SECONDS,
+                        _ARTWORK_COOLDOWN_SECONDS,
                         retry_after_seconds(
-                            response.headers.get("Retry-After"), default=_THROTTLE_SECONDS
+                            response.headers.get("Retry-After"), default=_ARTWORK_COOLDOWN_SECONDS
                         ),
                     )
                 elif not missing:
@@ -1251,7 +1252,7 @@ class LocgPreviewReader:
         except LocgProxyError:
             raise
         except (httpx.HTTPError, OSError, RuntimeError, ImportError, ValueError):
-            pause = _THROTTLE_SECONDS
+            pause = _ARTWORK_COOLDOWN_SECONDS
         finally:
             denied = status in (401, 403) and not missing
             sid, iid = locg_artwork.artwork_target.get()

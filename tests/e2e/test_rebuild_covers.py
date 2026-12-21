@@ -113,7 +113,7 @@ def test_paused_cover_job_and_separate_usage(
         store = LocgStore(get_session_factory(), now=lambda: now)
         await store.artwork.hit()
         started = await store.artwork.reserve(full=True, check_route=metadata_proxy.locg_proxy)
-        await store.artwork.finish(started, 403, pause=900, valid=False)
+        await store.artwork.finish(started, 403, pause=300, valid=False)
         return store
 
     store = seeded_server.run_on_server(prepare())
@@ -149,8 +149,10 @@ def test_paused_cover_job_and_separate_usage(
     expect(card).to_contain_text("1 full-size")
     expect(card).to_contain_text("1 thumbnail cache hit")
     expect(card).to_contain_text("HTTP 403")
-    expect(card).to_contain_text("Next artwork request no earlier than")
-    expect(card).to_contain_text("Artwork paused")
+    expect(card).to_contain_text("at least 5 seconds apart")
+    expect(card).to_contain_text("Artwork access needs confirmation after HTTP 403")
+    expect(card).to_contain_text("Earliest retry after confirmation:")
+    expect(card.get_by_test_id("locg-artwork")).not_to_contain_text("Artwork cooldown ends")
     expect(card.get_by_role("button", name="Resume LOCG", exact=True)).to_have_count(0)
     resume = card.get_by_role("button", name="Resume artwork")
     expect(resume).to_be_disabled()
@@ -158,7 +160,12 @@ def test_paused_cover_job_and_separate_usage(
     assert_no_axe_violations(
         page, name="locg-artwork", include=["[data-testid='locg-diagnostics']"]
     )
-    now += timedelta(minutes=20)
+    now += timedelta(minutes=5)
+    page.reload()
+    expect(card).to_contain_text("Artwork access needs confirmation after HTTP 403")
+    expect(card).not_to_contain_text("Earliest retry after confirmation:")
+    expect(resume).to_be_disabled()
+    card.get_by_role("checkbox", name="I confirmed artwork access is restored").check()
     fetch.side_effect = None
     resume.click()
     expect(card.get_by_text("Artwork access confirmed", exact=False)).to_be_visible()

@@ -125,8 +125,10 @@
               {% endif %}
               {% if locg_artwork.last_success %}<p>Last success: {{ timestamp(locg_artwork.last_success) }}</p>{% endif %}
             {% endif %}
-            {% if locg_artwork.paused_until %}
-              <p class="text-pb-warning">Next artwork request no earlier than {{ timestamp(locg_artwork.paused_until) }}.</p>
+            {% if locg_artwork.paused_until and not locg_artwork.hold %}
+              <p class="text-pb-warning">Artwork cooldown ends {{ timestamp(locg_artwork.paused_until) }}.
+                <span x-show="route" x-cloak>Queued covers retry automatically when access is available.</span>
+              </p>
             {% endif %}
             <p x-show="!route" x-cloak>Live artwork off. Saved images are still available.</p>
             {% if locg_usage.hold %}
@@ -142,13 +144,20 @@
       {% if locg_artwork and locg_artwork.hold %}
         <div class="space-y-3 p-5" x-show="!artworkResumed">
           {% call inline_alert(tone="warning") %}
-            Artwork paused after HTTP {{ locg_artwork.last_status }}. This is an access hold, not a timed wait.
+            Artwork access needs confirmation after HTTP {{ locg_artwork.last_status }}.
             <span x-show="route">Verify artwork access, then choose Resume artwork. <a class="underline" href="/utilities?tab=queue">View waiting jobs</a>.</span>
             <span x-show="!route">Enable LOCG and check its connection before resuming.</span>
+            {% if locg_artwork.paused_until %}
+              <p>Earliest retry after confirmation: {{ timestamp(locg_artwork.paused_until) }}.</p>
+            {% endif %}
           {% endcall %}
           <template x-if="route">{{ resume_control('artwork', locg_artwork.hold) }}</template>
         </div>
-        <p class="p-5 text-sm text-pb-success" x-cloak x-show="artworkResumed" role="status">Artwork access confirmed. Existing pauses and request limits still apply.</p>
+        <p class="p-5 text-sm text-pb-success" x-cloak x-show="artworkResumed" role="status">
+          Artwork access confirmed.
+          {% if locg_artwork.paused_until %}Artwork cooldown ends {{ timestamp(locg_artwork.paused_until) }}.{% endif %}
+          Queued covers retry automatically when access is available.
+        </p>
       {% endif %}
     {% endif %}
     </div>
