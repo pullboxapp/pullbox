@@ -92,15 +92,21 @@ class _Evidence:
     letter: str | None
     special: frozenset[str]
     plain_print: bool
+    blank: bool
+
+    @property
+    def blank_letter(self) -> str | None:
+        return self.letter if self.blank and "sketch" not in self.special else None
 
 
 def _evidence(row: Listing) -> _Evidence:
     name = unicodedata.normalize("NFKC", row.name).casefold()
     if row.source == "locg":
         name = re.sub(r"^.*#\S+\s+", "", name)
-    letter = re.match(r"cover\s+([a-z]{1,2})\b", name)
-    if letter:
-        name = name[letter.end() :].strip()
+    prefix = re.match(r"cover\s+([a-z]{1,2})\b", name)
+    letter = (row.designation or (prefix[1] if prefix else "")).upper() or None
+    if prefix:
+        name = name[prefix.end() :].strip()
     ratio = re.search(r"\b1:\d{1,5}\b", name)
     if ratio:
         name = name.replace(ratio[0], "")
@@ -117,10 +123,46 @@ def _evidence(row: Listing) -> _Evidence:
         printing,
         row.ratio or (ratio[0] if ratio else None),
         row.sku,
-        (row.designation or (letter[1] if letter else "")).upper() or None,
+        letter,
         special,
         bool(printing and not words),
+        words in (["blank"], ["blank", "sketch"]),
     )
+
+
+def _omitted_treatment(rows: list[Listing], facts: list[_Evidence]) -> bool:
+    """A matching UPC alone cannot resolve two independently described covers."""
+    # Local and API observations of a single GCD record are one witness.
+    paired = list(zip(rows, facts, strict=True))
+    coded = {r.provider for r, f in paired if f.upc}
+    if len(coded) < 2:
+        return False
+    styles = {f.special for f in facts}
+    if len(styles) != 2:
+        return False
+    plain, detailed = sorted(styles, key=len)
+    extra = detailed - plain
+    detailed_sources = {r.provider for r, f in paired if f.special == detailed}
+    plain_sources = {r.provider for r, f in paired if f.special == plain}
+    if detailed_sources & plain_sources:
+        return False
+    if plain == {"blank"} and detailed == {"blank", "sketch"}:
+        return all(f.blank and f.letter for f in facts)
+    if (
+        not plain < detailed
+        or len(extra) != 1
+        or not extra <= {"virgin", "foil", "wraparound"}
+        or any(not f.caption for f in facts)
+    ):
+        return False
+    captions = {
+        tuple(word for word in f.caption.split() if word not in extra) for f in facts if f.caption
+    }
+    if len(captions) != 1:
+        return False
+    letters = {r.provider for r, f in paired if f.letter}
+    ratios = {r.provider for r, f in paired if f.ratio}
+    return len(letters) >= 2 or len(ratios) >= 2 or len(detailed_sources) >= 2
 
 
 def consolidate(rows: Iterable[Listing]) -> list[Group]:
@@ -130,10 +172,13 @@ def consolidate(rows: Iterable[Listing]) -> list[Group]:
         native[row.key].append(row)
     groups = [sorted(items, key=lambda x: x.id) for items in native.values()]
     evidence = {row.id: _evidence(row) for items in groups for row in items}
-    for field in ("upc", "sku", "caption", "printing"):
+    # Revisit full codes only after strict captions have attached corroborating
+    # listings. This also keeps a conflict in an attached listing disqualifying.
+    for field in ("upc", "sku", "caption", "printing", "blank_letter", "corroborated_upc"):
+        key = "upc" if field == "corroborated_upc" else field
         by_value: dict[str, list[int]] = defaultdict(list)
         for i, items in enumerate(groups):
-            values = {getattr(evidence[r.id], field) for r in items} - {None}
+            values = {getattr(evidence[r.id], key) for r in items} - {None}
             # Conflicting captions within an already corroborated group cannot
             # decide which of two different covers from a third source belongs.
             if len(values) == 1:
@@ -150,7 +195,16 @@ def consolidate(rows: Iterable[Listing]) -> list[Group]:
                 for k in ("upc", "sku", "printing", "ratio", "letter")
             ):
                 continue
-            if len({(f.special, f.printing) for f in facts}) > 1:
+            if len({f.printing for f in facts}) > 1:
+                continue
+            if field == "corroborated_upc":
+                if not _omitted_treatment(joined, facts):
+                    continue
+            elif len({f.special for f in facts}) > 1:
+                continue
+            if field == "blank_letter" and (
+                not all(f.blank_letter for f in facts) or not any(f.upc for f in facts)
+            ):
                 continue
             if field == "printing":
                 # A bare ordinal is useful only with a unique edition-specific UPC,

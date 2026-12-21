@@ -8,11 +8,135 @@ UPC = "75960620427400141"
 
 
 def row(n, source, name, **facts):
-    return Listing(n, source, str(n), "101", "202", 1, 1, name, **facts)
+    return Listing(n, source, facts.pop("external_id", str(n)), "101", "202", 1, 1, name, **facts)
 
 
 def groups(*rows):
     return sorted(sorted(r.id for r in g.rows) for g in consolidate(rows))
+
+
+def test_unique_numbered_blank_and_corroborated_treatment_preserve_all_red_roots_sources():
+    blank = "70985304599100151"
+    incentive = "70985304599100181"
+    covers = [
+        row(1, "locg", "Red Roots #1 Cover E Blank Variant", designation="E"),
+        row(2, "metron_api", "Cover E Blank Variant", barcode=blank),
+        row(3, "gcd_local", "Cover E - Blank", barcode=blank),
+        row(4, "gcd_api_v2", "Cover E - Blank", barcode=blank, external_id="3"),
+        row(5, "locg", "Red Roots #1 Cover H 1:25 Lorenzo De Felici Black & White Virgin Variant"),
+        row(
+            6,
+            "metron_api",
+            "Cover H 1:25 Lorenzo De Felici Black & White Virgin Variant",
+            barcode=incentive,
+        ),
+        row(7, "gcd_local", "Cover H - Lorenzo De Felici Black & White", barcode=incentive),
+        row(
+            8,
+            "gcd_api_v2",
+            "Cover H - Lorenzo De Felici Black & White",
+            barcode=incentive,
+            external_id="7",
+        ),
+    ]
+    for ordered in (covers, list(reversed(covers))):
+        assert groups(*ordered) == [[1, 2, 3, 4], [5, 6, 7, 8]]
+
+
+def test_missing_treatment_needs_exact_upc_caption_and_independent_evidence():
+    a = row(1, "gcd_api_v2", "Javier Rodriguez Cover", barcode=UPC)
+    b = row(2, "metron_api", "Cover F 1:25 Javier Rodriguez Virgin Variant", barcode=UPC)
+    c = row(3, "locg", "Book #4 Cover F 1:25 Javier Rodriguez Virgin Variant")
+    assert groups(a, b) == [[1], [2]]
+    assert groups(a, b, c) == [[1, 2, 3]]
+    local = row(4, "gcd_local", "Javier Rodriguez Cover", barcode=UPC, external_id="1")
+    assert groups(a, local, b) == [[1, 4], [2]]
+    assert groups(a, local, b, c) == [[1, 2, 3, 4]]
+
+
+@pytest.mark.parametrize(
+    "name,barcode",
+    [
+        ("Cover I - Mike Mignola", "70985304599100191"),
+        ("Cover I - Mike Mignola", "709853045991"),
+        ("Cover I - Mike Mignola", None),
+        ("Cover I - Lorenzo De Felici", UPC),
+        ("Cover I - Mike Mignola Foil", UPC),
+        ("Cover I - Mike Mignola Trade", UPC),
+        ("Cover I - Mike Mignola 2nd Printing", UPC),
+        ("Cover I 1:25 Mike Mignola", UPC),
+        ("Cover J - Mike Mignola", UPC),
+    ],
+)
+def test_treatment_reconciliation_rejects_conflicts_and_weak_codes(name, barcode):
+    a = row(1, "metron_api", "Cover I 1:50 Mike Mignola Virgin Variant", barcode=UPC)
+    b = row(2, "gcd_api_v2", name, barcode=barcode)
+    assert groups(a, b) == [[1], [2]]
+
+
+def test_shared_letter_and_caption_support_missing_virgin_but_not_duplicate_code():
+    a = row(1, "metron_api", "Cover I 1:50 Mike Mignola Virgin Variant", barcode=UPC)
+    b = row(2, "gcd_api_v2", "Cover I - Mike Mignola", barcode=UPC)
+    assert groups(a, b) == [[1, 2]]
+    assert groups(a, b, row(3, "gcd_local", "Cover I - Mike Mignola", barcode=UPC)) == [
+        [1],
+        [2],
+        [3],
+    ]
+    assert groups(
+        a,
+        row(2, "gcd_api_v2", "Cover I - Mike Mignola", barcode=UPC, sku="B"),
+        row(3, "locg", "Book #1 Cover I 1:50 Mike Mignola Virgin Variant", sku="A"),
+    ) == [[1, 3], [2]]
+
+
+def test_blank_needs_a_unique_letter_and_corroboration():
+    a = row(1, "locg", "Book #1 Cover E Blank Variant")
+    b = row(2, "gcd_local", "Cover E - Blank", barcode=UPC)
+    assert groups(a, b) == [[1, 2]]
+    assert groups(a, b, row(3, "locg", "Book #1 Cover E Blank Variant")) == [[1], [2], [3]]
+    assert groups(a, row(2, "gcd_local", "Cover E")) == [[1], [2]]
+    assert groups(a, row(2, "gcd_local", "Cover E - Blank")) == [[1], [2]]
+    assert groups(a, row(2, "gcd_local", "Cover E - Blank Foil", barcode=UPC)) == [[1], [2]]
+    assert groups(a, row(2, "gcd_local", "Cover F - Blank", barcode=UPC)) == [[1], [2]]
+
+
+def test_omega_retailer_frame_and_surname_without_upc_are_not_verified():
+    a = row(1, "gcd_local", "Logan Lubera", barcode="75960620427400151")
+    b = row(2, "locg", "Omega #1 Logan Lubera Variant")
+    c = row(3, "metron_api", "Lubera Variant", sku="MAR220908")
+    d = row(4, "gcd_local", "Ultimate Comics - Bill Sienkiewicz", barcode="75960620427400171")
+    e = row(5, "locg", "Omega #1 Ultimate Comics Bill Sienkiewicz Frame Variant")
+    assert groups(a, b, c, d, e) == [[1, 2], [3], [4], [5]]
+
+
+def test_three_providers_can_corroborate_an_omission_without_a_letter_or_ratio():
+    a = row(1, "metron_api", "Alex Ross Timeless Virgin Variant", barcode=UPC)
+    b = row(2, "gcd_api_v2", "Alex Ross Timeless Cover", barcode=UPC)
+    c = row(3, "locg", "Book #7 Alex Ross Timeless Virgin Variant")
+    assert groups(a, b) == [[1], [2]]
+    assert groups(a, b, c) == [[1, 2, 3]]
+    assert groups(a, b, row(4, "locg", "Book #7 Alex Ross Timeless Variant")) == [[1], [2, 4]]
+    assert groups(a, b, c, row(5, "locg", "Book #7 Alex Ross Timeless Virgin Variant")) == [
+        [1],
+        [2],
+        [3],
+        [5],
+    ]
+
+
+def test_blank_sketch_requires_both_blank_designation_and_full_upc():
+    a = row(1, "metron_api", "Cover H Blank Variant", barcode=UPC)
+    b = row(2, "gcd_local", "Cover H - Blank Sketch", barcode=UPC)
+    c = row(3, "locg", "Book #1 Cover H Blank Variant")
+    assert groups(a, b, c) == [[1, 2, 3]]
+    assert groups(a, row(4, "gcd_local", "Cover H - Sketch", barcode=UPC)) == [[1], [4]]
+    assert groups(a, row(4, "gcd_local", "Cover H - Blank Sketch")) == [[1], [4]]
+    assert groups(a, row(4, "gcd_local", "Blank Sketch", barcode=UPC)) == [[1], [4]]
+    assert groups(a, row(4, "gcd_local", "Cover H - Artist Blank Sketch", barcode=UPC)) == [
+        [1],
+        [4],
+    ]
 
 
 def test_omega_matches_supplement_then_unique_full_artist_and_keeps_provenance():
