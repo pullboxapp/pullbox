@@ -23,20 +23,13 @@ def imprint_records(seeded_server):
             db.add(vertigo)
             await db.flush()
             series = Series(title="Persephone", sort_title="Persephone", publisher_id=archaia.id)
-            hearts = Series(
-                title="Bleeding Hearts",
-                sort_title="Bleeding Hearts",
-                publisher_id=dc.id,
-                imprint_id=vertigo.id,
-            )
-            db.add_all([series, hearts])
+            db.add(series)
             await db.flush()
             issue = Issue(series_id=series.id, issue_number=1)
             db.add(issue)
             await db.flush()
-            await imprint_snapshot(db, hearts, vertigo.name)
             await imprint_snapshot(db, issue, "BOOM! - Archaia")
-            return series.id, issue.id
+            return series.id, issue.id, dc.id, vertigo.id
 
     return seeded_server.run_on_server(seed())
 
@@ -47,7 +40,7 @@ def test_reconcile_publishers(
 ):
     from pullbox.services import publisher_relationships as relationships
 
-    sid, iid = imprint_records
+    sid, iid, publisher_id, imprint_id = imprint_records
 
     async def compare(session):
         return relationships.Report(
@@ -63,7 +56,7 @@ def test_reconcile_publishers(
                     "Archaia",
                 ),
                 relationships.Relationship(
-                    10,
+                    10010,
                     "Tim Ginger",
                     "Top Shelf",
                     "Top Shelf",
@@ -72,7 +65,7 @@ def test_reconcile_publishers(
                     "Top Shelf Productions",
                 ),
                 relationships.Relationship(
-                    11,
+                    10011,
                     "John Carpenter's Tales of Science Fiction: Vortex 2.0",
                     "Storm King Comics",
                     "Storm King Comics",
@@ -82,7 +75,7 @@ def test_reconcile_publishers(
                     "Check this label.",
                 ),
                 relationships.Relationship(
-                    12,
+                    10012,
                     "John Carpenter's Tales of Science Fiction: The Envoy",
                     "Storm King Comics",
                     "Storm King Comics",
@@ -106,8 +99,15 @@ def test_reconcile_publishers(
     async def seed():
         async with get_session_factory().begin() as db:
             source = Publisher(name="Zenescope")
-            db.add(source)
+            hearts = Series(
+                title="Bleeding Hearts",
+                sort_title="Bleeding Hearts",
+                publisher_id=publisher_id,
+                imprint_id=imprint_id,
+            )
+            db.add_all([source, hearts])
             await db.flush()
+            await imprint_snapshot(db, hearts, "Vertigo Comics")
             await entry(db, source, "Grimm Tales of Terror")
 
     seeded_server.run_on_server(seed())
@@ -117,7 +117,7 @@ def test_reconcile_publishers(
     page.get_by_test_id("utilities-overview-card-reconcile-metadata").click()
     page.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
     panel = page.locator("#reconcile-metadata")
-    expect(panel.get_by_role("link", name="Tim Ginger")).to_have_attribute("href", "/series/10")
+    expect(panel.get_by_role("link", name="Tim Ginger")).to_have_attribute("href", "/series/10010")
     expect(panel.get_by_text("Needs review", exact=True)).to_be_visible()
     button = panel.get_by_role("button", name="Apply selected", exact=True)
     form = panel.locator("form[action$='/relationships']")
@@ -131,7 +131,16 @@ def test_reconcile_publishers(
     expect(imprints).to_contain_text("Publisher change first")
     expect(imprints).to_contain_text("BOOM! Studios / Archaia")
     expect(imprints).to_contain_text("Spelling only")
-    expect(imprints.locator("input, button, form")).to_have_count(0)
+    imprint_button = imprints.get_by_role("button", name="Apply selected imprints")
+    expect(imprint_button).to_be_disabled()
+    expect(imprints.get_by_role("checkbox")).to_have_count(1)
+    expect(imprints.get_by_role("checkbox", name="Series: Bleeding Hearts")).to_be_visible()
+    imprints.get_by_role("button", name="Select ready imprints").click()
+    expect(imprint_button).to_be_enabled()
+    expect(button).to_be_disabled()
+    expect(confirm).to_be_disabled()
+    imprints.get_by_role("button", name="Clear selection").click()
+    expect(imprint_button).to_be_disabled()
     brand = form.get_by_role("listitem").filter(has_text="The Envoy")
     expect(brand).to_contain_text("Cover brand: Storm King Comics Ten Year Anniversary")
     expect(brand).to_contain_text("Imprint: None")
@@ -165,7 +174,14 @@ def test_reconcile_publishers(
     brand.get_by_role("checkbox").check()
     confirm.click()
     expect(notice).to_contain_text("Updated 1 publisher relationship.")
-    assert applied == [[12]]
+    assert applied == [[10012]]
     expect(panel.get_by_text("Needs review", exact=True)).to_be_visible()
     expect(confirm).to_be_disabled()
     assert panel.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+    imprints.get_by_role("checkbox", name="Series: Bleeding Hearts").check()
+    imprint_button.click()
+    expect(notice).to_contain_text("Updated 1 imprint. No files were changed.")
+    expect(imprints).not_to_contain_text("Bleeding Hearts")
+    expect(imprints).to_contain_text("Publisher change first")
+    expect(imprints.locator("input, button, form")).to_have_count(0)
+    assert applied == [[10012]]

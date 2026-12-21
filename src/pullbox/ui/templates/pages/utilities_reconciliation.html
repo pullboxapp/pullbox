@@ -18,6 +18,8 @@
       "Preview first", "db-check", accent="LIBRARY METADATA") }}
   {% if error %}
     {% call inline_alert(attrs='role="alert"') %}{{ error }}{% endcall %}
+  {% elif applied_imprints %}
+    <p class="text-sm text-pb-success" role="status">Updated {{ applied_imprints }} imprint{{ '' if applied_imprints == 1 else 's' }}. No files were changed.</p>
   {% elif applied_relationships %}
     <p class="text-sm text-pb-success" role="status">Updated {{ applied_relationships }} publisher relationship{{ '' if applied_relationships == 1 else 's' }}. No files were changed.</p>
   {% elif applied %}
@@ -152,19 +154,36 @@
   {% endcall %}
 
   <section id="imprint-preview" aria-label="Imprint preview">
-    {% call section_card(title="Imprints", eyebrow="Read-only preview", title_style="plain",
-        description="Each pair shows publisher / imprint. Only saved values are compared, not inherited or blank fields.") %}
-      <p class="text-sm text-pb-text-sec">{{ imprints.compared }} saved imprint{{ '' if imprints.compared == 1 else 's' }} compared &middot; {{ imprints.records|length }} difference{{ '' if imprints.records|length == 1 else 's' }}</p>
+    {% call section_card(title="Imprints", eyebrow="Library preview", title_style="plain",
+        description="Each pair shows publisher / imprint. Only selected records will change. Inherited values and blank fields are not copied or overwritten.") %}
+      <p class="text-sm text-pb-text-sec">{{ imprints.compared }} saved imprint{{ '' if imprints.compared == 1 else 's' }} compared &middot; {{ imprints.ready_codes|length }} ready to update &middot; {{ imprints.records|length - imprints.ready_codes|length }} held for review</p>
       {% if imprints.records %}
+        {% if imprint_token %}
+        <form method="post" action="{{ url }}/imprints" hx-post="{{ url }}/imprints"
+              hx-target="#reconcile-metadata" hx-select="#reconcile-metadata" hx-swap="outerHTML show:top"
+              hx-sync="this:drop" hx-disabled-elt="find button[type='submit']"
+              x-data='{ selected: [], codes: {{ imprints.ready_codes|tojson }} }'>
+          <input type="hidden" name="preview_token" value="{{ imprint_token }}">
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" class="btn-ghost btn-sm" @click="selected = [...codes]" :disabled="selected.length === codes.length">Select ready imprints</button>
+            <button type="button" class="btn-ghost btn-sm" @click="selected = []" :disabled="!selected.length">Clear selection</button>
+          </div>
+        {% endif %}
         <ul class="divide-y divide-pb-border text-sm">
           {% for item in imprints.records %}
             {% set issue = item.kind == "issue" %}
             <li class="space-y-2 py-3">
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <p class="min-w-0 break-words">
-                  <span class="text-pb-text-sec">{{ "Issue" if issue else "Series" }}:</span>
-                  <a class="text-pb-accent hover:underline" href="/{{ 'issues' if issue else 'series' }}/{{ item.id }}">{{ item.title }}</a>
-                </p>
+                <div class="flex min-w-0 items-center gap-3">
+                  {% if item.ready and imprint_token %}
+                    <input type="checkbox" class="checkbox-pb" name="selected" value="{{ item.code }}"
+                           aria-labelledby="imprint-{{ item.kind }}-{{ item.id }}" x-model="selected">
+                  {% endif %}
+                  <p class="min-w-0 break-words" id="imprint-{{ item.kind }}-{{ item.id }}">
+                    <span class="text-pb-text-sec">{{ "Issue" if issue else "Series" }}:</span>
+                    <a class="text-pb-accent hover:underline" href="/{{ 'issues' if issue else 'series' }}/{{ item.id }}">{{ item.title }}</a>
+                  </p>
+                </div>
                 {% if item.reason %}
                   <span class="text-pb-warning">Needs review</span>
                 {% elif item.requires_relationship %}
@@ -186,6 +205,15 @@
             </li>
           {% endfor %}
         </ul>
+        {% if imprint_token %}
+          <div class="flex flex-wrap items-center justify-end gap-3 pt-3">
+            <span class="text-sm text-pb-text-sec" x-text="selected.length + ' of ' + codes.length + ' ready imprints selected'"></span>
+            <button type="submit" class="btn-primary" disabled :disabled="!selected.length">Apply selected imprints</button>
+          </div>
+        </form>
+        {% endif %}
+      {% else %}
+        <p class="text-sm text-pb-text-sec">No imprint differences found.</p>
       {% endif %}
     {% endcall %}
   </section>

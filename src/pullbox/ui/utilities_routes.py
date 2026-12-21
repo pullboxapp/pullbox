@@ -955,10 +955,12 @@ async def _reconciliation_page(
     *,
     applied: int | None = None,
     applied_relationships: int | None = None,
+    applied_imprints: int | None = None,
     error: str = "",
 ) -> Response:
     plan = await publisher_reconciliation.preview(session)
     relationships = await publisher_relationships.preview(session)
+    imprints = await imprint_reconciliation.preview(session, relationships)
     return _templates().TemplateResponse(
         request,
         "pages/utilities_reconciliation.html",
@@ -967,7 +969,9 @@ async def _reconciliation_page(
             user,
             plan=plan,
             relationships=relationships,
-            imprints=await imprint_reconciliation.preview(session, relationships),
+            imprints=imprints,
+            imprint_token=imprints.confirmation(user.id) if imprints.ready_codes else "",
+            applied_imprints=applied_imprints,
             relationship_token=relationships.confirmation(user.id)
             if relationships.ready_ids
             else "",
@@ -1041,6 +1045,35 @@ async def apply_publisher_relationships(
             ),
         )
     return await _reconciliation_page(request, user, session, applied_relationships=count)
+
+
+@page_router.post(
+    _RECONCILE_URL + "/imprints", response_class=HTMLResponse, include_in_schema=False
+)
+async def apply_imprints(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    preview_token: Annotated[str, Form(min_length=1, max_length=512)],
+    selected: Annotated[list[str], Form()],
+) -> Response:
+    if user in session:
+        session.expunge(user)
+    try:
+        count = await imprint_reconciliation.apply(session, user.id, preview_token, selected)
+        await session.commit()
+    except (ValueError, IntegrityError):
+        await session.rollback()
+        return await _reconciliation_page(
+            request,
+            user,
+            session,
+            error=(
+                "Nothing was changed. The imprint preview expired or the selected records "
+                "could not be verified. Review the new preview before applying."
+            ),
+        )
+    return await _reconciliation_page(request, user, session, applied_imprints=count)
 
 
 _CACHE_URL = "/utilities/metadata-cache"

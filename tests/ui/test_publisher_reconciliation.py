@@ -6,7 +6,7 @@ from pathlib import Path
 
 from pullbox.models import Imprint, Issue, Publisher, Series
 from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
-from tests.fixtures.publisher_reconciliation import entry
+from tests.fixtures.publisher_reconciliation import entry, imprint_snapshot
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 pytest_plugins = ["conftest_security"]
@@ -14,7 +14,7 @@ pytest_plugins = ["conftest_security"]
 URL = "/utilities/reconcile-metadata"
 
 
-async def test_imprint_preview_is_read_only_and_links_to_explicit_records(
+async def test_held_imprints_are_read_only_and_link_to_explicit_records(
     authenticated_client, sec_db
 ):
     async with sec_db.begin() as db:
@@ -34,10 +34,49 @@ async def test_imprint_preview_is_read_only_and_links_to_explicit_records(
     assert page.status_code == 200
     assert 'id="imprint-preview"' in page.text
     panel = page.text.split('id="imprint-preview"', 1)[1].split("</section>", 1)[0]
-    assert "Read-only" in panel and "Vertigo Comics" in panel
+    assert "Needs review" in panel and "Vertigo Comics" in panel
     assert "Bleeding &lt;Hearts&gt; #1" in panel
     assert f'href="/issues/{iid}"' in panel and f'href="/series/{sid}"' in panel
     assert "<form" not in panel and "<button" not in panel and "<input" not in panel
+
+
+async def test_imprint_action_requires_its_own_preview_and_csrf(authenticated_client, sec_db):
+    async with sec_db.begin() as db:
+        owner = Publisher(name="DC Comics")
+        db.add(owner)
+        await db.flush()
+        label = Imprint(publisher_id=owner.id, name="Vertigo Comics")
+        db.add(label)
+        await db.flush()
+        series = Series(
+            title="Hearts", sort_title="Hearts", publisher_id=owner.id, imprint_id=label.id
+        )
+        db.add(series)
+        await db.flush()
+        await imprint_snapshot(db, series, label.name)
+        sid, original = series.id, label.id
+    page = await authenticated_client.get(URL)
+    action = URL + "/imprints"
+    form = re.search(rf'<form method="post" action="{action}".*?</form>', page.text, re.S)
+    assert form and "Apply selected imprints" in form.group()
+    proof = re.search(r'name="preview_token" value="([^"]+)"', form.group()).group(1)
+    headers = {"HX-Request": "true", "Origin": "http://testserver"}
+    data = {"preview_token": proof, "selected": f"series:{sid}"}
+    assert (await authenticated_client.post(action, data=data, headers=headers)).status_code == 403
+    token = authenticated_client.cookies.get(SESSION_COOKIE_NAME)
+    headers["X-CSRF-Token"] = AuthService.get_csrf_token_from_session(token)
+    invalid = dict(data, preview_token=proof + "x")
+    assert (
+        "Nothing was changed"
+        in (await authenticated_client.post(action, data=invalid, headers=headers)).text
+    )
+    async with sec_db() as db:
+        assert (await db.get(Series, sid)).imprint_id == original
+    response = await authenticated_client.post(action, data=data, headers=headers)
+    assert "Updated 1 imprint." in response.text and "No files were changed." in response.text
+    assert "Apply selected imprints" not in response.text
+    retry = await authenticated_client.post(action, data=data, headers=headers)
+    assert "Nothing was changed" in retry.text
 
 
 async def test_relationship_preview_is_outside_the_publisher_form(

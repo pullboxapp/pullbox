@@ -104,7 +104,7 @@ async def write_imprints(session: AsyncSession, changes: dict[int, str | None]) 
 
 
 async def ensure_imprints(
-    session: AsyncSession, requested: set[tuple[int, str]]
+    session: AsyncSession, requested: set[tuple[int, str]], *, canonical_only: bool = False
 ) -> dict[tuple[int, str], int]:
     if not requested:
         return {}
@@ -123,11 +123,13 @@ async def ensure_imprints(
         .all()
     )
     existing: dict[tuple[int, str], list[str]] = {}
-    for parent, name in await session.execute(
-        select(Imprint.publisher_id, Imprint.name).where(Imprint.publisher_id.in_(owners))
-    ):
-        canonical = names.imprint(parents[parent], name)
-        existing.setdefault((parent, key(canonical)), []).append(name)
+    # Reconciliation must not reuse a legacy spelling or rename it for unselected records.
+    if not canonical_only:
+        for parent, name in await session.execute(
+            select(Imprint.publisher_id, Imprint.name).where(Imprint.publisher_id.in_(owners))
+        ):
+            canonical = names.imprint(parents[parent], name)
+            existing.setdefault((parent, key(canonical)), []).append(name)
     mapped: dict[tuple[int, str], tuple[int, str]] = {}
     for owner, original in sorted(requested):
         target = names.imprint(parents[owner], original)
