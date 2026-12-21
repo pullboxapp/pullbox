@@ -28,6 +28,7 @@ from pullbox.services import (
     creator_matches,
     enrichment_jobs,
     metadata_cache_admin,
+    publisher_reconciliation,
 )
 from pullbox.services.library_artwork import CoverQueue
 from pullbox.services.metadata_enrichment import (
@@ -44,7 +45,7 @@ from pullbox.utilities.models import JobState, JobType, UtilityJob
 page_router = APIRouter()
 htmx_router = APIRouter()
 
-_UTILITY_TOOL_COUNT = 9
+_UTILITY_TOOL_COUNT = 11
 _UTILITY_HISTORY_PER_PAGE = 25
 _UTILITY_HISTORY_TERMINAL_STATES = (
     JobState.COMPLETED,
@@ -940,6 +941,67 @@ async def utilities_enrichment(
 
 
 _ARTWORK = "/utilities/rebuild-cover-cache"
+
+
+_RECONCILE_URL = "/utilities/reconcile-metadata"
+
+
+async def _reconciliation_page(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    *,
+    applied: int | None = None,
+    error: str = "",
+) -> Response:
+    plan = await publisher_reconciliation.preview(session)
+    return _templates().TemplateResponse(
+        request,
+        "pages/utilities_reconciliation.html",
+        _ctx(
+            request,
+            user,
+            plan=plan,
+            preview_token=plan.confirmation(user.id) if plan.ready else "",
+            applied=applied,
+            error=error,
+        ),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@page_router.get(_RECONCILE_URL, response_class=HTMLResponse, include_in_schema=False)
+async def reconcile_metadata(
+    request: Request, user: InteractiveOperatorUser, session: DbSession
+) -> Response:
+    return await _reconciliation_page(request, user, session)
+
+
+@page_router.post(_RECONCILE_URL, response_class=HTMLResponse, include_in_schema=False)
+async def apply_publisher_reconciliation(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    preview_token: Annotated[str, Form(min_length=1, max_length=512)],
+    selected: Annotated[list[str], Form()],
+) -> Response:
+    if user in session:
+        session.expunge(user)
+    try:
+        applied = await publisher_reconciliation.apply(session, user.id, preview_token, selected)
+        await session.commit()
+    except (ValueError, IntegrityError):
+        await session.rollback()
+        return await _reconciliation_page(
+            request,
+            user,
+            session,
+            error=(
+                "Nothing was changed. The preview expired or the library changed. "
+                "Review the new preview before applying."
+            ),
+        )
+    return await _reconciliation_page(request, user, session, applied=applied)
 
 
 _CACHE_URL = "/utilities/metadata-cache"

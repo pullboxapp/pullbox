@@ -256,26 +256,17 @@ async def _write_issue_labels(
         await session.execute(insert(model), labels)
 
 
-async def _save_group(
-    session: AsyncSession, kind: MetadataEntityKind, group: list[tuple[MetadataBaselineWrite, str]]
-) -> list[SavedMetadataBaseline]:
-    _, model, claim_model = _MODELS[kind]
-    table = Base.metadata.tables[model.__tablename__]
-    claims = Base.metadata.tables[claim_model.__tablename__]
+async def verified_baseline_identities(
+    session: AsyncSession, kind: MetadataEntityKind, ids: Sequence[int], *, lock: bool = False
+) -> dict[int, set[ExternalIdentityRef]]:
+    """Use the same identity boundary in a read-only preview and again at publication."""
+    claims = Base.metadata.tables[_MODELS[kind][2].__tablename__]
     key = f"{kind.value}_id"
-    ids = [item.local_id for item, _ in group]
-    saved = {
-        row[key]: row
-        for row in (
-            await session.execute(select(table).where(table.c[key].in_(ids)).with_for_update())
-        ).mappings()
-    }
+    query = select(claims).where(claims.c[key].in_(ids))
+    if lock:
+        query = query.with_for_update(read=True)
     verified: dict[int, set[ExternalIdentityRef]] = {local_id: set() for local_id in ids}
-    for claim in (
-        await session.execute(
-            select(claims).where(claims.c[key].in_(ids)).with_for_update(read=True)
-        )
-    ).mappings():
+    for claim in (await session.execute(query)).mappings():
         namespace = (
             claim.source if kind is MetadataEntityKind.STORY_ARC else claim.identity_namespace
         )
@@ -287,6 +278,23 @@ async def _save_group(
             verified[claim[key]].add(
                 ExternalIdentityRef(IdentityNamespace(namespace), kind, claim.external_id)
             )
+    return verified
+
+
+async def _save_group(
+    session: AsyncSession, kind: MetadataEntityKind, group: list[tuple[MetadataBaselineWrite, str]]
+) -> list[SavedMetadataBaseline]:
+    _, model, _ = _MODELS[kind]
+    table = Base.metadata.tables[model.__tablename__]
+    key = f"{kind.value}_id"
+    ids = [item.local_id for item, _ in group]
+    saved = {
+        row[key]: row
+        for row in (
+            await session.execute(select(table).where(table.c[key].in_(ids)).with_for_update())
+        ).mappings()
+    }
+    verified = await verified_baseline_identities(session, kind, ids, lock=True)
     additions = []
     results = []
     edition_changes = {}

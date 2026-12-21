@@ -1,0 +1,49 @@
+"""Preview and apply require an interactive user and a current selection."""
+
+import re
+import sys
+from pathlib import Path
+
+from pullbox.models import Publisher, Series
+from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
+from tests.fixtures.publisher_reconciliation import entry
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+pytest_plugins = ["conftest_security"]
+
+URL = "/utilities/reconcile-metadata"
+
+
+async def test_preview_apply_and_stale_selection(authenticated_client, sec_db):
+    async with sec_db.begin() as db:
+        source, target = Publisher(name="Marvel"), Publisher(name="Marvel Comics")
+        db.add_all([source, target])
+        await db.flush()
+        series = await entry(db, source, "Ready Series")
+        await entry(db, source, "Locked Arc", arc=True, locked=True)
+        sid, old, new = series.id, source.id, target.id
+    page = await authenticated_client.get(URL)
+    assert page.status_code == 200
+    assert "Ready Series" in page.text and "Locked Arc" in page.text
+    assert "Publisher is locked" in page.text
+    assert "no-store" in page.headers["Cache-Control"]
+    overview = (await authenticated_client.get("/utilities")).text
+    assert URL in overview
+    cards = overview.count('class="utility-launch-card group"')
+    assert f"{cards} available" in overview
+    proof = re.search(r'name="preview_token" value="([^"]+)"', page.text).group(1)
+    headers = {"HX-Request": "true", "Origin": "http://testserver"}
+    data = {"preview_token": proof, "selected": f"series:{old}"}
+    assert (await authenticated_client.post(URL, data=data, headers=headers)).status_code == 403
+    token = authenticated_client.cookies.get(SESSION_COOKIE_NAME)
+    headers["X-CSRF-Token"] = AuthService.get_csrf_token_from_session(token)
+    async with sec_db() as db:
+        assert (await db.get(Series, sid)).publisher_id == old
+    response = await authenticated_client.post(URL, data=data, headers=headers)
+    assert response.status_code == 200
+    assert "Updated 1 record." in response.text
+    retry = await authenticated_client.post(URL, data=data, headers=headers)
+    assert "Nothing was changed" in retry.text
+    async with sec_db() as db:
+        assert (await db.get(Series, sid)).publisher_id == new
+        assert (await db.get(Publisher, old)).name == "Marvel"

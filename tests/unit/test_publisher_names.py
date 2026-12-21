@@ -16,6 +16,8 @@ from tests.unit.test_metadata_discovery import row
         ("  ARCHIE  ", "Archie Comics", None),
         ("Titan", "Titan Comics", None),
         ("Action Lab", "Action Lab Comics", None),
+        ("TKO", "TKO Studios", None),
+        ("Zenescope", "Zenescope Entertainment", None),
         ("DMG/Valiant Entertainment", "Valiant Entertainment", None),
         ("Gle\u0301nat", "Éditions Glénat", None),
         ("講談社 [Kōdansha]", "Kodansha", None),

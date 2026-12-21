@@ -412,6 +412,13 @@ def test_ui_router_manifest_remains_stable_during_decomposition() -> None:
         ("/utilities/permissions", ("GET",), "utilities_permissions", "utilities_permissions"),
         ("/utilities/export", ("GET",), "utilities_export", "utilities_export"),
         ("/utilities/enrich-metadata", ("GET",), "utilities_enrichment", "utilities_enrichment"),
+        ("/utilities/reconcile-metadata", ("GET",), "reconcile_metadata", "reconcile_metadata"),
+        (
+            "/utilities/reconcile-metadata",
+            ("POST",),
+            "apply_publisher_reconciliation",
+            "apply_publisher_reconciliation",
+        ),
         ("/utilities/metadata-cache", ("GET",), "manage_metadata_cache", "manage_metadata_cache"),
         ("/utilities/metadata-cache", ("POST",), "clear_metadata_cache", "clear_metadata_cache"),
         ("/utilities/rebuild-cover-cache", ("GET",), "rebuild_covers", "rebuild_covers"),
@@ -1012,6 +1019,12 @@ def test_ui_router_manifest_remains_stable_during_decomposition() -> None:
             "htmx_utility_history_job_detail",
         ),
         ("/htmx/settings/{tab}", ("GET",), "htmx_settings_tab", "htmx_settings_tab"),
+        (
+            "/htmx/settings/metadata/publisher-aliases",
+            ("POST",),
+            "update_publisher_alias",
+            "update_publisher_alias",
+        ),
         ("/htmx/system/{tab}", ("GET",), "htmx_system_tab", "htmx_system_tab"),
         ("/htmx/security/{tab}", ("GET",), "htmx_security_tab", "htmx_security_tab"),
         (

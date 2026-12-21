@@ -135,6 +135,7 @@ _PUBLISHERS = {
     "Superior Publishers Limited": ("Superior",),
     "The Comix Company": ("Comix Company",),
     "Titan Comics": ("Titan",),
+    "TKO Studios": ("TKO",),
     "Topps Comics": ("Topps",),
     "Trident Comics": ("Trident",),
     "UDON Comics": ("UDON",),
@@ -150,6 +151,7 @@ _PUBLISHERS = {
     "WaRP Graphics": (),
     "Western Publishing": ("Western",),
     "Zauberstern Comics": ("Zauberstern",),
+    "Zenescope Entertainment": ("Zenescope",),
 }
 STANDARD_ALIASES = {alias: full for full, aliases in _PUBLISHERS.items() for alias in aliases}
 BUILTINS = {

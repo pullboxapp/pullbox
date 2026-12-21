@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% from "components/utility_workflow.html" import utility_workflow_header %}
+{% from "components/settings_shell.html" import section_card, inline_alert %}
+{% block title %}Reconcile library metadata | {{ instance_name() }}{% endblock %}
+{% block page_title %}Utilities{% endblock %}
+{% block content_container_classes %}px-4 sm:px-6 pt-4 sm:pt-5{% endblock %}
+
+{% macro record_link(record) -%}
+  <a class="text-pb-accent hover:underline break-words"
+     href="/{{ 'series' if record.kind == 'series' else 'story-arcs' }}/{{ record.id }}">{{ record.title }}</a>
+{%- endmacro %}
+
+{% block content %}
+{% set url = "/utilities/reconcile-metadata" %}
+<div id="reconcile-metadata" class="space-y-4" hx-boost="false">
+  {{ utility_workflow_header("reconcile-header", "reconcile-back", "RECONCILE",
+      "Bring existing library records up to date without fetching new provider data or changing files.",
+      "Preview first", "db-check", accent="LIBRARY METADATA") }}
+  {% if error %}
+    {% call inline_alert(attrs='role="alert"') %}{{ error }}{% endcall %}
+  {% elif applied %}
+    <p class="text-sm text-pb-success" role="status">Updated {{ applied }} record{{ '' if applied == 1 else 's' }}. No files were changed.</p>
+  {% endif %}
+
+  {% call section_card(title="Publisher names", eyebrow="Library preview", title_style="plain",
+      description="Only selected series and Story Arcs will change. Imprints and indicia publishers stay as they are.") %}
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <p class="text-sm text-pb-text-sec">{{ plan.ready }} ready to update &middot; {{ plan.held|length }} held for review</p>
+      <a class="btn-ghost btn-sm" href="{{ url }}">Refresh preview</a>
+    </div>
+    {% if plan.changes %}
+      <form method="post" action="{{ url }}" hx-post="{{ url }}" hx-target="#reconcile-metadata"
+            hx-select="#reconcile-metadata" hx-swap="outerHTML show:top" hx-sync="this:drop"
+            hx-disabled-elt="find button[type='submit']"
+            x-data='{ selected: [], codes: {{ plan.changes|map(attribute="code")|list|tojson }} }'>
+        <input type="hidden" name="preview_token" value="{{ preview_token }}">
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" class="btn-ghost btn-sm" @click="selected = [...codes]" :disabled="selected.length === codes.length">Select all</button>
+          <button type="button" class="btn-ghost btn-sm" @click="selected = []" :disabled="!selected.length">Clear selection</button>
+        </div>
+        <fieldset class="divide-y divide-pb-border text-sm">
+          <legend class="sr-only">Choose publisher changes</legend>
+          {% for change in plan.changes %}
+            <div class="flex flex-wrap items-start justify-between gap-3 py-3">
+              <label class="flex min-w-0 items-center gap-3">
+                <input type="checkbox" name="selected" class="checkbox-pb" value="{{ change.code }}" x-model="selected">
+                <span class="break-words">{{ change.source }} <span class="text-pb-text-sec">to</span> <strong>{{ change.name }}</strong></span>
+              </label>
+              {% if change.records|length == 1 %}
+                {% set record = change.records[0] %}
+                <span class="min-w-0 text-pb-text-sec">{{ 'Series' if record.kind == 'series' else 'Story Arc' }}: {{ record_link(record) }}</span>
+              {% else %}
+                <details class="min-w-0">
+                  <summary class="cursor-pointer text-pb-text-sec">View {{ change.records|length }} records</summary>
+                  <ul class="mt-2 space-y-2">
+                    {% for record in change.records %}
+                      <li>{{ 'Series' if record.kind == 'series' else 'Story Arc' }}: {{ record_link(record) }}</li>
+                    {% endfor %}
+                  </ul>
+                </details>
+              {% endif %}
+            </div>
+          {% endfor %}
+        </fieldset>
+        <div class="flex flex-wrap items-center justify-end gap-3 pt-3">
+          <span class="text-sm text-pb-text-sec" x-text="selected.length + ' of ' + codes.length + ' changes selected'"></span>
+          <button type="submit" class="btn-primary" disabled :disabled="!selected.length">Apply selected</button>
+        </div>
+      </form>
+    {% else %}
+      <p class="text-sm text-pb-text-sec">No publisher changes are ready to apply.</p>
+    {% endif %}
+  {% endcall %}
+  {% if plan.held %}
+    {% call section_card(title="Held for review", title_style="plain", description="These records will not change when you apply the preview.") %}
+      <ul class="divide-y divide-pb-border text-sm">
+        {% for record in plan.held %}
+          <li class="space-y-1 py-3">
+            <p>{{ record_link(record) }} &middot; {{ record.publisher }}</p>
+            <p class="text-pb-text-sec">{{ record.reason }}</p>
+          </li>
+        {% endfor %}
+      </ul>
+    {% endcall %}
+  {% endif %}
+</div>
+{% endblock %}
