@@ -28,6 +28,7 @@ from pullbox.services.metadata_assembly import supplement as supplement
 from pullbox.services.metadata_edition_refresh import EditionOffer
 from pullbox.services.metadata_editions import EDITION_FIELDS
 from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
+from pullbox.services.series_sync_waits import ProviderWaitError
 
 _LOCG = IdentityNamespace.LOCG
 DETAIL_TIMEOUT = 35
@@ -134,7 +135,9 @@ async def issue_details(
     except TimeoutError:
         timing.failure = "timeout"
         return None, "LOCG issue details timed out. Try again later."
-    except (OSError, RuntimeError, ValueError):
+    except (OSError, RuntimeError, ValueError) as exc:
+        if defer_waits and isinstance(exc, OSError):
+            raise ProviderWaitError(60, "LOCG", reason="temporary outage", outage=True) from exc
         timing.failure = "unavailable"
         return None, "LOCG issue details are unavailable. Try again later."
     if isinstance(result, CatalogProgress):

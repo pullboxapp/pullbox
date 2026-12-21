@@ -33,7 +33,6 @@ from pullbox.services.locg_budget import DetailTiming
 from pullbox.services.locg_catalog_refresh import PendingMatch  # noqa: TC001 - Pydantic checkpoint
 from pullbox.services.metadata_issue_refresh import (
     IssueRefreshConflictError,
-    ProviderWaitError,
     refresh_issue_from_sources,
 )
 from pullbox.services.metadata_series_refresh import (
@@ -44,6 +43,7 @@ from pullbox.services.metadata_sync import before_sync, queue_series_sync
 from pullbox.services.series_sidecar import sync_refreshed_series_sidecars
 from pullbox.services.series_sync_jobs import project_sync
 from pullbox.services.series_sync_notices import reconcile_notices
+from pullbox.services.series_sync_waits import ProviderWaitError
 from pullbox.utilities.models import UtilityJob
 
 if TYPE_CHECKING:
@@ -60,6 +60,8 @@ logger = structlog.get_logger(__name__)
 _KIND = "series-provider-sync-v1"
 _SERIES_SLOTS = 2
 _END = {"finished", "cancelled", "failed"}
+_LEGACY_PAUSE = "Provider still unavailable. Check Metadata settings before resuming."
+_MAX_RETRIES = 3
 
 
 class SyncBusyError(ValueError):
@@ -74,6 +76,7 @@ class _Work(BaseModel):
     linked: bool
     # Keep the full identity guard even when the operator only added one provider.
     scope: tuple[str, ...] | None = None
+    catalog_scope: tuple[str, ...] | None = None
     started: bool = False
     revision: int = 0
     variants_checked: bool = False
@@ -88,6 +91,30 @@ class _Work(BaseModel):
     pending: list[series_lookup.LookupTarget] = Field(default_factory=list)
     deferred: list[series_lookup.DeferredRead] = Field(default_factory=list)
     locg_reviews: list[PendingMatch] = Field(default_factory=list)
+
+    def model_post_init(self, context: object) -> None:
+        # Old runs persisted a generic retry warning even after a successful resume.
+        # Remove that warning, but never change an operator's pause on load.
+        if _LEGACY_PAUSE in self.progress.notices:
+            self.progress.notices.remove(_LEGACY_PAUSE)
+
+    def pause_outage(self, provider: str, reason: str) -> None:
+        self.progress.paused = True
+        self.progress.pause_error = (
+            f"{provider}: {reason} after {_MAX_RETRIES} retries. "
+            "Check provider status, then resume in Background Activity."
+        )
+
+    def schedule(self, wait: ProviderWaitError) -> None:
+        self.progress.wait_reason = f"{wait.provider} {wait.reason}"
+        self.waiting_for_locg = wait.provider == "LOCG"
+        self.wait_provider = wait.provider
+        self.due = datetime.now(UTC) + timedelta(seconds=wait.delay(self.waits))
+        if wait.outage:
+            self.waits += 1
+            if self.waits > _MAX_RETRIES:
+                self.pause_outage(wait.provider, wait.reason)
+                self.waits = 0
 
     def includes(self, namespace: str) -> bool:
         return namespace in self.parents and (self.scope is None or namespace in self.scope)
@@ -121,16 +148,11 @@ class _Work(BaseModel):
         reason: str,
         attempts: int,
     ) -> None:
-        if attempts > 3:
-            self.progress.paused = True
-            self.notice("Provider still unavailable. Check Metadata settings before resuming.")
-            attempts = 0
-        # Only one probe at expiry. A renewed hold also applies to siblings.
+        # Share the deadline, not the failure count. Siblings haven't made a request.
         for pending in self.deferred:
             if pending.source == source and pending.due < due:
                 pending.due = due
                 pending.reason = reason
-                pending.attempts = attempts
         self.deferred.append(
             series_lookup.DeferredRead(
                 issue_id=iid,
@@ -395,6 +417,8 @@ async def control(
     ):
         raise ValueError("Synchronization changed. Reload this series.")
     work.progress.paused = action == "pause"
+    if action != "pause":
+        work.progress.pause_error = None
     if action == "retry":
         await _previous_run(db, sid, row, work)
         if (
@@ -425,10 +449,11 @@ async def control(
             prior_run_id=run_id,
             issues=len(work.pending),
         )
-    elif action == "resume" and work.due and work.due <= datetime.now(UTC):
-        work.due = None
-        work.wait_provider = None
-        work.progress.wait_reason = None
+    elif action == "resume":
+        if not work.due or work.due <= datetime.now(UTC):
+            work.due = None
+            work.wait_provider = None
+            work.progress.wait_reason = None
     elif action == "cancel":
         work.progress.phase = "cancelled"
         work.deferred.clear()
@@ -618,28 +643,14 @@ class SeriesSyncQueue:
                         await self._files(db, sid, work)
                 if not work.due:
                     work.waits = 0
-            except (LocgPausedError, ProviderWaitError) as wait:
+            except (LocgPausedError, ProviderWaitError) as exc_wait:
                 await db.rollback()
-                work.waits += 1
-                if isinstance(wait, ProviderWaitError):
-                    progress.wait_reason = f"{wait.provider} rate limit"
-                elif wait.status == 429:
-                    progress.wait_reason = "LOCG rate limit (HTTP 429)"
-                elif wait.status:
-                    progress.wait_reason = f"LOCG provider pause (HTTP {wait.status})"
-                else:
-                    progress.wait_reason = "LOCG request cooldown"
-                if work.waits > 3:
-                    progress.paused = True
-                    work.notice(
-                        "Provider still unavailable. Check Metadata settings before resuming."
-                    )
-                else:
-                    work.waiting_for_locg = isinstance(wait, LocgPausedError)
-                    work.wait_provider = (
-                        wait.provider if isinstance(wait, ProviderWaitError) else "LOCG"
-                    )
-                    work.due = datetime.now(UTC) + timedelta(seconds=max(1, wait.seconds))
+                wait = (
+                    ProviderWaitError.from_locg(exc_wait)
+                    if isinstance(exc_wait, LocgPausedError)
+                    else exc_wait
+                )
+                work.schedule(wait)
             except Exception as exc:
                 await db.rollback()
                 logger.warning(
@@ -685,9 +696,12 @@ class SeriesSyncQueue:
             await self.manager.dispatch_next()
 
     async def _catalog(self, db: AsyncSession, sid: int, work: _Work) -> None:
-        if self._reader is None and set(work.scope or work.parents) == {"locg"}:
+        scope = work.catalog_scope or work.scope
+        if self._reader is None and set(scope or work.parents) == {"locg"}:
+            await _bounds(db, sid, work)
             work.progress.phase = "issues"
             return
+        waits: dict[str, ProviderWaitError] = {}
         try:
             result = await refresh_series_catalog_from_sources(
                 db,
@@ -696,8 +710,9 @@ class SeriesSyncQueue:
                 defer_unverified=True,
                 locg=self._reader if work.includes("locg") else None,
                 cache_first=work.linked,
-                only_providers=frozenset(work.scope) if work.scope is not None else None,
+                only_providers=frozenset(scope) if scope is not None else None,
                 stepwise=True,
+                catalog_waits=waits,
             )
         except CatalogPendingError as pending:
             work.waiting_for_locg = True
@@ -712,7 +727,9 @@ class SeriesSyncQueue:
         except SeriesRefreshError as exc:
             await db.rollback()
             if exc.retry_after_seconds:
-                raise ProviderWaitError(exc.retry_after_seconds) from exc
+                raise ProviderWaitError(
+                    exc.retry_after_seconds, "Series catalog", reason="request timeout", outage=True
+                ) from exc
             work.notice(" ".join((str(exc), *exc.notices)))
             if not work.linked:
                 work.progress.phase = "failed"
@@ -720,10 +737,17 @@ class SeriesSyncQueue:
         else:
             for message in result.notices:
                 work.notice(message)
-            work.locg_reviews = list(result.locg_reviews)
+            if scope is None or "locg" in scope:
+                work.locg_reviews = list(result.locg_reviews)
             work.progress.catalog_updated = True
-            work.progress.locg_linked_count = result.locg_linked_count
+            work.progress.locg_linked_count += result.locg_linked_count
             work.parents = await verified_parents(db, sid)
+            if waits:
+                # Keep successful catalogs committed. Retry only the missing providers,
+                # then use the original issue scope when all catalogs are ready.
+                work.catalog_scope = tuple(sorted({series_lookup.namespace(s) for s in waits}))
+                work.schedule(max(waits.values(), key=lambda wait: wait.seconds))
+                return
         await _bounds(db, sid, work)
         work.progress.phase = "issues"
 
@@ -732,7 +756,8 @@ class SeriesSyncQueue:
         target = work.pending[progress.done] if progress.retrying else None
         delayed = None
         if work.deferred and work.cursor == work.last:
-            delayed = min(work.deferred, key=lambda item: item.due)
+            # Probe a failed lookup before untouched siblings sharing its deadline.
+            delayed = min(work.deferred, key=lambda item: (item.due, -item.attempts))
             work.deferred.remove(delayed)
             target = delayed.target()
         stmt = select(Issue.id, Issue.issue_number_text, Issue.issue_number).where(
@@ -781,7 +806,7 @@ class SeriesSyncQueue:
         timing = DetailTiming()
         access_deferred = False
         problems: list[LookupFailure] = []
-        waits: dict[str, tuple[float, str]] = {}
+        waits: dict[str, ProviderWaitError] = {}
 
         def review(code: str, message: str) -> None:
             problems.append(
@@ -829,20 +854,26 @@ class SeriesSyncQueue:
                         locg_timing=timing,
                         defer=None if progress.retrying else waits,
                     )
-                for source, (seconds, reason) in waits.items():
+                for source, blocked in waits.items():
                     key = verified.get(series_lookup.namespace(source))
                     if not key:
                         review(
                             "changed_link", "The provider link changed. Review the current links."
                         )
                         continue
-                    retry_at = datetime.now(UTC) + timedelta(seconds=max(1, seconds))
-                    attempts = delayed.attempts + 1 if delayed else 1
-                    work.postpone(iid, number, source, key, retry_at, reason, attempts)
+                    attempts = delayed.attempts if delayed else 0
+                    retry_at = datetime.now(UTC) + timedelta(seconds=blocked.delay(attempts))
+                    if blocked.outage:
+                        attempts += 1
+                        if attempts > _MAX_RETRIES:
+                            work.pause_outage(blocked.provider, blocked.reason)
+                            attempts = 0
+                    work.postpone(iid, number, source, key, retry_at, blocked.reason, attempts)
                     log.info(
                         "series_lookup_deferred",
                         provider=source,
-                        reason=reason,
+                        reason=blocked.reason,
+                        failed_attempts=attempts,
                         retry_at=retry_at.isoformat(),
                     )
                 if result.notices:
@@ -894,7 +925,7 @@ class SeriesSyncQueue:
                 verified[series_lookup.namespace(source)],
                 hold.due,
                 hold.reason,
-                hold.attempts,
+                0,
             )
         work.record(iid, problems)
         elapsed = monotonic() - started

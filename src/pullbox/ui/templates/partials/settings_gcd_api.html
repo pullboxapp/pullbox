@@ -1,6 +1,6 @@
 {% set gcd_api = metadata_source_seed|default([])|selectattr('source', 'equalto', 'gcd_api_v2')|first %}
 {% if gcd_api and gcd_api.availability != 'feature_disabled' %}
-<div class="mt-6" data-testid="gcd-api-access" x-data="gcdApiEditor()"
+<div class="mt-6" id="gcd-api-access" data-testid="gcd-api-access" x-data="gcdApiEditor()"
      @metadata-priorities-updated.window="prioritiesUpdated($event.detail)">
 {% call section_card(title="GCD API access", eyebrow="API credentials", title_style="plain", body_class="p-0") %}
   <form @submit.prevent="save()">

@@ -61,12 +61,34 @@ function seriesMetadataLinks(seriesId) {
     },
     syncNeedsAttention() {
       const run = this.seriesRun;
-      if (this.syncActive()) return !!(run.paused && run.notices?.length);
+      if (this.syncActive()) return !!(run.paused && (run.pause_error || run.locg_access));
       return !!run && (run.phase === "failed" || run.can_retry || run.failures?.length ||
         run.review || run.locg_access || run.locg_unreleased || run.notices?.length);
     },
     syncFailureLabel(item) {
       return "#" + item.number + " · " + item.provider + ": " + item.message;
+    },
+    syncSettingsLinks() {
+      const run = this.seriesRun;
+      if (!run) return [];
+      const anchors = {
+        "ComicVine Local": "comicvine-catalog", "ComicVine API": "comicvine-access",
+        Metron: "metron-access", "GCD Local": "gcd-local-access",
+        "GCD API": "gcd-api-access", LOCG: "locg-diagnostics"
+      };
+      const access = ["authentication_failed", "invalid_configuration", "unconfigured",
+        "unavailable", "disabled", "configuration", "paused"];
+      const messages = this.syncActive() ? [run.pause_error || ""] : (run.notices || []);
+      const failures = this.syncActive() ? [] : (run.failures || []);
+      return Object.entries(anchors).filter(([name]) =>
+        !(name === "LOCG" && run.locg_access) &&
+        (messages.some(text => text.startsWith(name + ":") &&
+          (run.pause_error || /settings/i.test(text))) ||
+          failures.some(item => item.provider === name && access.includes(item.code)))
+      ).map(([name, anchor]) => ({
+        label: name.replace("ComicVine", "Comic Vine") + " settings",
+        href: "/settings?tab=metadata#" + anchor
+      }));
     },
     locgDeferredLabel() {
       const run = this.seriesRun;

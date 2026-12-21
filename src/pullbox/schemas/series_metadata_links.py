@@ -108,6 +108,7 @@ class SeriesSyncStatus(BaseModel):
     paused: bool = False
     waiting: bool = False
     wait_reason: str | None = None
+    pause_error: str | None = None
     failures: list[LookupFailure] = Field(default_factory=list)
     retrying: bool = False
     can_retry: bool = False

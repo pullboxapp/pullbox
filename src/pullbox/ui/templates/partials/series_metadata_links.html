@@ -71,13 +71,17 @@
       </p>
     </template>
     <p class="text-pb-text-sec" x-show="seriesRun?.locg_unreleased" x-text="locgDeferredLabel()"></p>
-    <div role="status" class="space-y-1" x-show="seriesRun?.notices?.length">
+    <p role="status" class="text-pb-warning" x-show="seriesRun?.paused && seriesRun?.pause_error"
+       x-text="seriesRun?.pause_error"></p>
+    <div role="status" class="space-y-1" x-show="!syncActive() && seriesRun?.notices?.length">
       <template x-if="seriesRun?.phase === 'finished' && seriesRun.notices?.length">
         <p class="font-semibold text-pb-warning">Series partially refreshed.</p>
       </template>
       <template x-for="notice in seriesRun?.notices || []" :key="notice"><p class="text-pb-warning" x-text="notice"></p></template>
-      <a class="text-pb-accent underline" href="/settings?tab=metadata">Metadata settings</a>
     </div>
+    <template x-for="link in syncSettingsLinks()" :key="link.href">
+      <a class="mr-3 text-pb-accent underline" :href="link.href" x-text="link.label"></a>
+    </template>
   </div>
   {% include "partials/series_metadata_propagation.html" %}
   {% include "partials/series_sidecar.html" %}

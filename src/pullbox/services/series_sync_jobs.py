@@ -42,6 +42,8 @@ def _message(progress: SeriesSyncStatus) -> str:
             return "Completed with notices. Open the series for details."
         return "Issue checks complete." + (" File checks queued." if progress.files_queued else "")
     if progress.paused:
+        if progress.pause_error:
+            return progress.pause_error
         return f"Paused: {progress.wait_reason}" if progress.wait_reason else "Paused"
     if progress.waiting:
         return progress.wait_reason or "Waiting for the next catalog page"
@@ -103,7 +105,12 @@ async def project_sync(
     job.total_items = progress.total
     job.completed_items = progress.done
     job.failed_items = job.skipped_items = 0
-    job.warning_count = progress.review + len(progress.notices) + int(bool(progress.locg_access))
+    job.warning_count = (
+        progress.review
+        + len(progress.notices)
+        + int(bool(progress.locg_access))
+        + int(bool(progress.pause_error))
+    )
     if started and not job.started_at:
         job.started_at = now
     job.paused_at = (job.paused_at or now) if progress.paused else None

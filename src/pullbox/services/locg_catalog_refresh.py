@@ -21,6 +21,7 @@ from pullbox.models.series import SeriesType
 from pullbox.providers.metadata.locg import (
     CatalogPreviewError,
     CatalogSelection,
+    LocgDeniedError,
     LocgDiscovery,
     LocgPausedError,
     SeriesHit,
@@ -36,6 +37,7 @@ from pullbox.services.metadata_assembly import assemble_metadata
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_identity_attachment import attach_verified_identities
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState, SeriesRefreshState
+from pullbox.services.series_sync_waits import ProviderWaitError
 
 _LOCG = IdentityNamespace.LOCG
 _ISSUE = MetadataEntityKind.ISSUE
@@ -119,6 +121,7 @@ async def read_catalog(
     *,
     stepwise: bool = False,
     cache_first: bool = False,
+    waits: dict[str, ProviderWaitError] | None = None,
 ) -> tuple[Catalog | None, str | None]:
     parent_id = linked_series(reader, state)
     if not reader or not parent_id:
@@ -154,9 +157,17 @@ async def read_catalog(
                 linked_volumes={n: k for k, n in linked.items() if n} if not standalone else None,
                 allow_volumes=not standalone and not _collected(state),
             )
+    except LocgDeniedError as exc:
+        return None, f"LOCG: {exc} Check LOCG access in Metadata settings."
     except (CatalogPreviewError, LocgPausedError) as exc:
+        if waits is not None and isinstance(exc, LocgPausedError) and exc.status not in (401, 403):
+            waits["locg"] = ProviderWaitError.from_locg(exc)
+            return None, None
         return None, str(exc)
-    except (OSError, RuntimeError, ValueError):
+    except (OSError, RuntimeError, ValueError) as exc:
+        if waits is not None and isinstance(exc, OSError):
+            waits["locg"] = ProviderWaitError(60, "LOCG", reason="temporary outage", outage=True)
+            return None, None
         return None, "LOCG could not finish the issue catalog. Try again later."
     if standalone and not _exact_standalone(state, selection):
         return None, (
@@ -188,6 +199,7 @@ async def read_profile(
     *,
     policies: Sequence[SourcePolicyRead],
     cache_first: bool = False,
+    waits: dict[str, ProviderWaitError] | None = None,
 ) -> tuple[Catalog, str | None]:
     # A title search is not catalog evidence. Only request descriptive values
     # when there is a field that this provider can supply at its saved priority.
@@ -199,9 +211,17 @@ async def read_profile(
             hit = await reader.editor_series(
                 parent.title, str(parent.id), remote=True, revalidate=not cache_first
             )
+    except LocgDeniedError as exc:
+        return catalog, f"LOCG: {exc} Check LOCG access in Metadata settings."
     except (CatalogPreviewError, LocgPausedError) as exc:
+        if waits is not None and isinstance(exc, LocgPausedError) and exc.status not in (401, 403):
+            waits["locg"] = ProviderWaitError.from_locg(exc)
+            return catalog, None
         return catalog, str(exc)
-    except (OSError, RuntimeError, ValueError):
+    except (OSError, RuntimeError, ValueError) as exc:
+        if waits is not None and isinstance(exc, OSError):
+            waits["locg"] = ProviderWaitError(60, "LOCG", reason="temporary outage", outage=True)
+            return catalog, None
         hit = None
     if not hit or len(hit[1].title) > 500 or len(hit[1].publisher or "") > 255:
         return (

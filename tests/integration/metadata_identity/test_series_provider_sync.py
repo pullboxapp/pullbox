@@ -606,6 +606,37 @@ async def test_large_unverified_overlap_keeps_verified_issue_and_defers_unproven
     assert not any(call[0] == "issue" for call in adapter.calls)
 
 
+async def test_catalog_rate_limit_is_scheduled_without_a_persistent_warning(
+    identity_probe_db, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from pullbox.schemas.metadata_sources import SourceStatus
+    from pullbox.services import series_provider_sync as sync
+
+    _, factory, _ = identity_probe_db
+    sid, _, data = await seed(factory)
+    adapter = RefreshAdapter(data)
+    adapter.profile_failure = SourceStatus.RATE_LIMITED
+
+    async def catalog(db, series_id, **kwargs):
+        return await refresh_series_catalog_from_sources(
+            db, series_id, registry=refresh_registry(adapter), **kwargs
+        )
+
+    monkeypatch.setattr(sync, "refresh_series_catalog_from_sources", catalog)
+    queue = sync.SeriesSyncQueue(factory, AsyncMock(), AsyncMock(), None)
+    async with factory.begin() as db:
+        await sync.enqueue(db, sid, "test", linked=False, before=None, include_catalog=True)
+    await queue.step(sid)
+    async with factory() as db:
+        state = await sync.status(db, sid)
+        assert state.phase == "catalog" and state.waiting and not state.paused
+        assert state.wait_reason == "Metron rate limit" and not state.notices
+    await queue.step(sid)
+    assert adapter.calls == [("series", "42")]
+
+
 async def test_cooldown_skips_only_blocked_source_for_later_issues(identity_probe_db, monkeypatch):
     from unittest.mock import AsyncMock
 
@@ -675,14 +706,86 @@ async def test_cooldown_skips_only_blocked_source_for_later_issues(identity_prob
             return datetime.now(UTC) + timedelta(minutes=cls.offset)
 
     monkeypatch.setattr(sync, "datetime", Later)
-    for index in range(1, 4):
+    for index in range(1, 6):
         Later.offset = 11 * index
         await queue.step(sid)
         await queue.step(sid)
         assert len(metron_calls) == 1 + index
         assert healthy_calls == ["800", "801"]
+        async with factory() as db:
+            state = await sync.status(db, sid)
+            assert state.waiting and not state.paused and not state.notices
+            assert state.wait_reason == "Metron rate limit"
+
+
+async def test_repeated_outage_backs_off_per_issue_and_clears_on_resume(
+    identity_probe_db, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from pullbox.schemas.metadata_sources import MetadataFetch, SourceStatus
+    from pullbox.services import series_provider_sync as sync
+    from pullbox.services.metadata_discovery import MetadataSourceError
+    from pullbox.utilities.models import UtilityJob
+
+    _, factory, _ = identity_probe_db
+    sid, _, data = await seed(factory, count=2)
+    async with factory.begin() as db:
+        ids = list(
+            await db.scalars(select(Issue.id).where(Issue.series_id == sid).order_by(Issue.id))
+        )
+        run = await sync.enqueue(db, sid, "operator", linked=False, before=None)
+
+    class Later(datetime):
+        now_at = datetime.now(UTC)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.now_at
+
+    async def refresh(db, iid, **kwargs):
+        adapter = IssueAdapter(data.issues[ids.index(iid)])
+        return await refresh_issue_from_sources(db, iid, registry=reader(adapter), **kwargs)
+
+    def install(status):
+        async def details(self, external_id, *, validator=None):
+            if status:
+                raise MetadataSourceError(status, 70)
+            return MetadataFetch(status=SourceStatus.OK, data=self.data)
+
+        monkeypatch.setattr(IssueAdapter, "issue", details)
+
+    install(SourceStatus.UNAVAILABLE)
+    monkeypatch.setattr(sync, "datetime", Later)
+    monkeypatch.setattr(sync, "refresh_issue_from_sources", refresh)
+    queue = sync.SeriesSyncQueue(factory, AsyncMock(), AsyncMock(), None)
+    await queue.step(sid)
+    await queue.step(sid)
+    for attempt in range(1, 5):
+        async with factory() as db:
+            work = sync._Work.model_validate((await sync._row(db, sid)).payload)
+            assert work.due, (attempt, work.progress, work.deferred)
+            assert work.due >= Later.now_at + timedelta(seconds=max(70, 60 * 2 ** (attempt - 1)))
+            assert work.progress.paused == (attempt == 4)
+            assert not work.progress.notices
+            assert sorted(entry.attempts for entry in work.deferred)[0] == 0
+            if attempt == 4:
+                assert "Metron" in work.progress.pause_error
+                assert (await db.get(UtilityJob, run.run_id)).warning_count == 1
+                break
+            Later.now_at = work.due
+        await queue.step(sid)
+    install(None)
+    async with factory.begin() as db:
+        resumed = await sync.control(db, sid, run.run_id, "resume")
+        assert not resumed.pause_error and resumed.waiting
+    Later.now_at = work.due
+    await queue.step(sid)
+    await queue.step(sid)
     async with factory() as db:
-        assert (await sync.status(db, sid)).paused
+        state = await sync.status(db, sid)
+        assert state.done == 2 and state.phase == "files" and not state.paused
+        assert (await db.get(UtilityJob, run.run_id)).warning_count == 0
 
 
 async def test_series_workers_overlap_without_batch_barriers_or_duplicate_steps(

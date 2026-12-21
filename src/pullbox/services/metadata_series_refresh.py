@@ -110,6 +110,7 @@ from pullbox.services.series_issue_linking import (
     with_catalog_variants,
 )
 from pullbox.services.series_metadata_links import SOURCE_LABELS
+from pullbox.services.series_sync_waits import ProviderWaitError
 
 logger = structlog.get_logger(__name__)
 
@@ -288,6 +289,7 @@ async def refresh_series_catalog_from_sources(
     stepwise: bool = False,
     cache_first: bool = False,
     only_providers: frozenset[str] | None = None,
+    catalog_waits: dict[str, ProviderWaitError] | None = None,
 ) -> SeriesCatalogRefresh:
     """Release only a clean read transaction; leave the atomic write to the caller.
 
@@ -339,7 +341,7 @@ async def refresh_series_catalog_from_sources(
         # continuation re-reads the library and only the final step can write.
         prepared = (
             await locg_catalog_refresh.read_catalog(
-                locg, before, stepwise=True, cache_first=cache_first
+                locg, before, stepwise=True, cache_first=cache_first, waits=catalog_waits
             )
             if stepwise and locg
             else None
@@ -414,12 +416,25 @@ async def refresh_series_catalog_from_sources(
                     )
                     for bundle in bundles
                 )
-            if (
-                unavailable
-                and not edition_only
-                and not locg_catalog_refresh.linked_series(locg, before)
-            ):
-                raise unavailable
+            if catalog_waits is not None:
+                complete = {bundle.series.identity_namespace for bundle in bundles}
+                for source, outcome in tuple(failed.items()):
+                    wait = ProviderWaitError.from_source(outcome)
+                    if not wait:
+                        continue
+                    # A successful local/API fallback already verified this catalog.
+                    if source.identity_namespace not in complete:
+                        catalog_waits[source.value] = wait
+                    del failed[source]
+            if unavailable and not edition_only and not (prepared and prepared[0]):
+                if (
+                    catalog_waits
+                    and not (prepared and prepared[1])
+                    and not _series_refresh_notices(tuple(failed.values()))
+                ):
+                    raise max(catalog_waits.values(), key=lambda wait: wait.seconds)
+                if not locg_catalog_refresh.linked_series(locg, before):
+                    raise unavailable
             independent = frozenset(
                 identifier
                 for bundle in bundles
@@ -480,6 +495,7 @@ async def refresh_series_catalog_from_sources(
                         snapshot,
                         policies=before.policies if replace_managed else (),
                         cache_first=cache_first,
+                        waits=catalog_waits,
                     )
         except TimeoutError:
             notice = "LOCG metadata check timed out. Try again later."

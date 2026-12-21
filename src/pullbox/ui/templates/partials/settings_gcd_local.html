@@ -1,4 +1,4 @@
-<div class="mt-6" data-testid="gcd-local-access" x-data="gcdLocalEditor()"
+<div class="mt-6" id="gcd-local-access" data-testid="gcd-local-access" x-data="gcdLocalEditor()"
      @metadata-priorities-updated.window="prioritiesUpdated($event.detail)">
 {% call section_card(title="GCD local database", title_style="plain", body_class="p-0") %}
   <form @submit.prevent="saveGcd(true)">

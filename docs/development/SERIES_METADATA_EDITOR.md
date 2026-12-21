@@ -132,6 +132,14 @@ waits and controls, whether you started a refresh or linked a provider.
 **Metadata Sources** shows exceptions such as failed lookups, unconfirmed
 matches and files that need review, not routine job updates.
 
+Request spacing and rate limits resume automatically without using up retries.
+For a temporary outage, Pullbox retries up to three times, waiting at least
+one, two and four minutes, or longer if the provider asks. If those retries
+fail, **Metadata Sources** identifies the provider and links to its settings.
+After checking access, choose **Resume** in **Background Activity** or
+**Utilities > Queue**. This continues the same job and respects any remaining
+cooldown. Jobs already paused before the update also need **Resume** once.
+
 Series refresh also considers publisher-scoped imprints, country, publication
 frequency and notes, color, dimensions, paper stock, binding, year certainty
 and complete keyword lists when the linked series details supply them.

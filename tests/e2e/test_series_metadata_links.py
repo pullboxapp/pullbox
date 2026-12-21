@@ -559,23 +559,66 @@ def test_series_sync_leaves_spacing_and_controls_to_activity(authed_page, seeded
         expect(card.get_by_role("button", name=label)).to_have_count(0)
 
 
+def test_series_sync_manual_pause_does_not_restore_cooldown_warning(authed_page, seeded_server):
+    page = authed_page
+    state = {
+        "phase": "issues",
+        "paused": True,
+        "waiting": True,
+        "wait_reason": "LOCG request cooldown",
+        "notices": ["Provider still unavailable. Check Metadata settings before resuming."],
+    }
+    page.route("**/api/v1/series/1/metadata-sync", lambda route: route.fulfill(json=state))
+    SeriesDetailPage(page, seeded_server).goto(1)
+    panel = page.get_by_test_id("series-sync-status")
+    expect(panel).to_have_attribute("data-phase", "issues")
+    expect(panel).to_be_hidden()
+
+
 def test_series_sync_keeps_provider_action_when_paused(authed_page, seeded_server):
     page = authed_page
-    message = "Provider still unavailable. Check Metadata settings before resuming."
+    message = "Metron: temporary outage after 3 retries. Check provider status, then resume in Background Activity."
     state = {
         "phase": "issues",
         "paused": True,
         "total": 3,
         "done": 1,
-        "notices": [message],
+        "pause_error": message,
     }
     page.route("**/api/v1/series/1/metadata-sync", lambda route: route.fulfill(json=state))
     SeriesDetailPage(page, seeded_server).goto(1)
     panel = page.get_by_test_id("series-sync-status")
     expect(panel.get_by_text(message)).to_be_visible()
-    expect(panel.get_by_role("link", name="Metadata settings")).to_be_visible()
+    expect(panel.get_by_role("link", name="Metron settings")).to_have_attribute(
+        "href", "/settings?tab=metadata#metron-access"
+    )
     expect(panel).not_to_contain_text("issues checked")
     expect(panel.get_by_role("button")).to_have_count(0)
+
+
+def test_sync_credential_failures_link_to_the_affected_providers(authed_page, seeded_server):
+    page = authed_page
+    state = {
+        "phase": "finished",
+        "failures": [
+            {
+                "number": "12",
+                "provider": provider,
+                "code": "authentication_failed",
+                "message": "credentials were rejected; check Metadata settings.",
+            }
+            for provider in ("ComicVine API", "GCD API", "ComicVine API")
+        ],
+    }
+    page.route("**/api/v1/series/1/metadata-sync", lambda route: route.fulfill(json=state))
+    SeriesDetailPage(page, seeded_server).goto(1)
+    panel = page.get_by_test_id("series-sync-status")
+    expect(panel.get_by_role("link", name="Comic Vine API settings")).to_have_attribute(
+        "href", "/settings?tab=metadata#comicvine-access"
+    )
+    expect(panel.get_by_role("link", name="GCD API settings")).to_have_attribute(
+        "href", "/settings?tab=metadata#gcd-api-access"
+    )
 
 
 @pytest.mark.parametrize(

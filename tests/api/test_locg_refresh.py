@@ -1723,6 +1723,173 @@ async def test_activity_shows_the_provider_checkpoint_not_a_manual_resume_time(
         assert current["detail_snapshot"]["resume_at"] == (resume if action == "resume" else None)
 
 
+async def test_catalog_cooldown_retries_only_waiting_provider(mixed, sec_db, sec_app, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import AsyncMock
+
+    from pullbox.schemas.metadata_sources import MetadataFetch, MetadataPage, SourceStatus
+    from pullbox.services import series_provider_sync as sync
+    from pullbox.services.metadata_discovery import MetadataSourceRegistry
+    from tests.unit.test_metadata_discovery import row
+    from tests.unit.test_metadata_source_reads import issue_row
+
+    reader, sid, iid = mixed
+    data = issue_row(issue_number_text="18", issue_number_key="18")
+
+    async def profile(self, source, external_id):
+        return MetadataFetch(
+            status=SourceStatus.OK, data=row(source).model_copy(update={"issue_count": 1})
+        )
+
+    catalog = AsyncMock(
+        return_value=MetadataFetch(
+            status=SourceStatus.OK, data=MetadataPage(results=[data], total=1)
+        )
+    )
+    monkeypatch.setattr(MetadataSourceRegistry, "series", profile)
+    monkeypatch.setattr(MetadataSourceRegistry, "issues", catalog)
+    reader.catalog.side_effect = [
+        LocgPausedError(120),
+        CatalogPage(
+            series_id=178012,
+            offset=0,
+            total=1,
+            items=(Publication(id=1511525, title="Absolute Batman #18", store_date=DAY),),
+        ),
+    ]
+    queue = sync.SeriesSyncQueue(sec_db, AsyncMock(), AsyncMock(), sec_app.state.locg_discovery)
+    async with sec_db.begin() as db:
+        await sync.enqueue(db, sid, "test", linked=False, before=None, include_catalog=True)
+    await queue.step(sid)
+    async with sec_db() as db:
+        state = await sync.status(db, sid)
+        assert state.catalog_updated and state.waiting and not state.notices
+    catalog.assert_awaited_once()
+
+    class Later(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(UTC) + timedelta(minutes=3)
+
+    monkeypatch.setattr(sync, "datetime", Later)
+    await queue.step(sid)
+    async with sec_db() as db:
+        state = await sync.status(db, sid)
+        assert state.phase == "issues" and not state.notices
+        assert (await db.get(Issue, iid)).store_date == DAY
+    catalog.assert_awaited_once()
+    assert reader.catalog.await_count == 2
+
+
+async def test_locg_catalog_cooldown_is_not_a_failed_refresh(book, sec_db, sec_app):
+    from unittest.mock import AsyncMock
+
+    from pullbox.services import series_provider_sync as sync
+
+    reader, sid, _ = book
+    queue = sync.SeriesSyncQueue(sec_db, AsyncMock(), AsyncMock(), sec_app.state.locg_discovery)
+    reader.catalog.side_effect = LocgPausedError(120, hourly=True)
+    async with sec_db.begin() as db:
+        await sync.enqueue(db, sid, "test", linked=False, before=None, include_catalog=True)
+    await queue.step(sid)
+    async with sec_db() as db:
+        state = await sync.status(db, sid)
+        assert state.phase == "catalog" and state.waiting and not state.paused
+        assert state.wait_reason == "LOCG request cooldown" and not state.notices
+    await queue.step(sid)
+    reader.catalog.assert_awaited_once()
+
+
+@pytest.mark.parametrize("wait_type", ["spacing", "hourly", "429", "provider"])
+async def test_repeated_cooldown_never_pauses_or_warns(
+    book, sec_db, sec_app, monkeypatch, wait_type
+):
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import AsyncMock
+
+    from pullbox.services import series_provider_sync as sync
+    from pullbox.utilities.models import UtilityJob
+
+    class Later(datetime):
+        now_at = datetime.now(UTC)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.now_at
+
+    monkeypatch.setattr(sync, "datetime", Later)
+    reader, sid, _ = book
+    queue = sync.SeriesSyncQueue(sec_db, AsyncMock(), AsyncMock(), sec_app.state.locg_discovery)
+    async with sec_db.begin() as db:
+        run = await sync.enqueue(db, sid, "local", linked=False, before=None)
+    if wait_type == "provider":
+        monkeypatch.setattr(
+            queue, "_issue", AsyncMock(side_effect=sync.ProviderWaitError(30, "GCD API"))
+        )
+    else:
+        reader.issue_details.side_effect = LocgPausedError(
+            30, hourly=wait_type == "hourly", status=429 if wait_type == "429" else None
+        )
+    for _ in range(5):
+        await queue.step(sid)
+        async with sec_db() as db:
+            work = sync._Work.model_validate((await sync._row(db, sid)).payload)
+            assert not work.progress.paused and not work.progress.notices
+            assert work.progress.waiting and work.due == Later.now_at + timedelta(seconds=30)
+            assert not work.waits and all(not item.attempts for item in work.deferred)
+            assert (await db.get(UtilityJob, run.run_id)).warning_count == 0
+        Later.now_at += timedelta(seconds=31)
+    if wait_type != "provider":
+        reader.issue_details.side_effect = None
+        reader.issue_details.return_value = IssueDetails(page_count=28)
+        await queue.step(sid)
+        async with sec_db() as db:
+            state = await sync.status(db, sid)
+            assert state.done == 1 and not state.waiting and not state.review
+
+
+async def test_series_defers_temporary_locg_unavailability(book, sec_db, sec_app):
+    from unittest.mock import AsyncMock
+
+    from pullbox.services import series_provider_sync as sync
+
+    reader, sid, _ = book
+    reader.issue_details.side_effect = OSError("temporary provider outage")
+    queue = sync.SeriesSyncQueue(sec_db, AsyncMock(), AsyncMock(), sec_app.state.locg_discovery)
+    async with sec_db.begin() as db:
+        await sync.enqueue(db, sid, "local", linked=False, before=None)
+    await queue.step(sid)
+    async with sec_db() as db:
+        state = await sync.status(db, sid)
+        assert state.waiting and state.wait_reason == "LOCG temporary outage"
+        assert not state.failures and not state.notices
+
+
+async def test_legacy_cooldown_warning_is_removed_without_auto_resuming(book, sec_db):
+    from pullbox.services import series_provider_sync as sync
+
+    _, sid, _ = book
+    async with sec_db.begin() as db:
+        run = await sync.enqueue(db, sid, "local", linked=False, before=None)
+        await sync.control(db, sid, run.run_id, "pause")
+        row = await sync._row(db, sid)
+        notice = "Provider still unavailable. Check Metadata settings before resuming."
+        row.payload = {
+            **row.payload,
+            "progress": {
+                **row.payload["progress"],
+                "wait_reason": "LOCG request cooldown",
+                "notices": [notice, "Review an unverified match."],
+            },
+        }
+    async with sec_db.begin() as db:
+        status = await sync.status(db, sid)
+        assert status.paused and status.notices == ["Review an unverified match."]
+        result = await sync.control(db, sid, run.run_id, "resume")
+        assert not result.paused and not result.wait_reason
+        assert result.notices == ["Review an unverified match."]
+
+
 async def test_series_sync_retry_only_failed_details(
     book, series_run, authenticated_client, sec_app, sec_db, monkeypatch
 ):
