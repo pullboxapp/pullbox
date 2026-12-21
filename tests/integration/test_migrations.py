@@ -173,6 +173,25 @@ def _get_indexes(sync_url: str, table: str) -> dict[str, list[str]]:
         engine.dispose()
 
 
+def test_variant_registry_upgrade_and_downgrade(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "n3d201ab2345")
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as conn:
+            _insert_download_history_issue(conn)
+        command.upgrade(cfg, "head")
+        with engine.connect() as conn:
+            for name in ("issue_variants", "issue_variant_sources"):
+                assert conn.execute(text(f"SELECT count(*) FROM {name}")).scalar_one() == 0
+        command.downgrade(cfg, "n3d201ab2345")
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT id FROM issues")).scalar_one() == 1
+            assert "issue_variants" not in inspect(conn).get_table_names()
+    finally:
+        engine.dispose()
+
+
 def _insert_download_history_issue(conn) -> None:
     """Seed the minimum valid parent rows for download-history fixtures."""
     conn.execute(
@@ -4145,7 +4164,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["n3d201ab2345"]
+        assert script.get_heads() == ["o4e312bc3456"]
+        assert script.get_revision("o4e312bc3456").down_revision == "n3d201ab2345"
         assert script.get_revision("n3d201ab2345").down_revision == "m2c190fa1234"
         assert script.get_revision("m2c190fa1234").down_revision == "l1b089ef0123"
         assert script.get_revision("l1b089ef0123").down_revision == "k0a978de9012"

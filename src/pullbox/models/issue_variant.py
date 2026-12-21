@@ -1,0 +1,72 @@
+"""Library issue cover catalog, independent of the edition or files owned."""
+
+from sqlalchemy import CheckConstraint, ForeignKey, Index, String, UniqueConstraint, event, insert
+from sqlalchemy.orm import Mapped, Session, mapped_column
+
+from pullbox.models.base import Base, IdentityMixin, TimestampMixin
+from pullbox.models.issue import Issue
+
+
+def primary_cover(issue_id: int) -> dict[str, object]:
+    return {
+        "issue_id": issue_id,
+        "variant_key": "primary",
+        "name": "Cover A",
+        "designation": "A",
+        "category": "primary",
+        "is_reprint": False,
+    }
+
+
+class IssueVariant(Base, IdentityMixin, TimestampMixin):
+    __tablename__ = "issue_variants"
+    __table_args__ = (
+        UniqueConstraint("issue_id", "variant_key", name="uq_issue_variant_key"),
+        CheckConstraint("printing IS NULL OR printing > 0", name="ck_issue_variant_printing"),
+        CheckConstraint(
+            "variant_key <> 'primary' OR (NOT is_reprint AND category = 'primary')",
+            name="ck_issue_variant_primary",
+        ),
+    )
+
+    issue_id: Mapped[int] = mapped_column(ForeignKey("issues.id", ondelete="CASCADE"))
+    variant_key: Mapped[str] = mapped_column(String(32))
+    name: Mapped[str] = mapped_column(String(1024))
+    category: Mapped[str] = mapped_column(String(32))
+    designation: Mapped[str | None] = mapped_column(String(255))
+    is_reprint: Mapped[bool]
+    printing: Mapped[int | None]
+    ratio: Mapped[str | None] = mapped_column(String(255))
+    finish: Mapped[str | None] = mapped_column(String(64))
+    treatment: Mapped[str | None] = mapped_column(String(128))
+
+
+class IssueVariantSource(Base, IdentityMixin, TimestampMixin):
+    """Base issue identities support Cover A; listings already carry their parent ID."""
+
+    __tablename__ = "issue_variant_sources"
+    __table_args__ = (
+        Index("ix_issue_variant_sources_variant", "variant_id"),
+        UniqueConstraint("identity_id", name="uq_issue_variant_base"),
+        UniqueConstraint("listing_id", name="uq_issue_variant_listing"),
+        CheckConstraint(
+            "(identity_id IS NULL) <> (listing_id IS NULL)", name="ck_issue_variant_evidence"
+        ),
+    )
+
+    variant_id: Mapped[int] = mapped_column(ForeignKey("issue_variants.id", ondelete="CASCADE"))
+    identity_id: Mapped[int | None] = mapped_column(
+        ForeignKey("issue_external_identities.id", ondelete="CASCADE")
+    )
+    listing_id: Mapped[int | None] = mapped_column(
+        ForeignKey("issue_cover_listings.id", ondelete="CASCADE")
+    )
+
+
+@event.listens_for(Session, "after_flush")
+def _seed_primary_covers(session: Session, _context: object) -> None:
+    # A provisional import may never attach a provider. Batch the new IDs in
+    # the issue transaction, without issuing a second flush or claiming a file.
+    rows = [primary_cover(issue.id) for issue in session.new if isinstance(issue, Issue)]
+    if rows:
+        session.connection().execute(insert(IssueVariant), rows)

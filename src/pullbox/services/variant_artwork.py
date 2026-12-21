@@ -48,6 +48,7 @@ class VariantView:
     name: str
     sources: list[SourceRef]
     cover_url: str
+    variant_id: int | None
 
 
 async def variants(db: AsyncSession, iid: int) -> list[VariantView]:
@@ -55,12 +56,25 @@ async def variants(db: AsyncSession, iid: int) -> list[VariantView]:
     if sid is None:
         return []
     groups = await catalog(db, sid, iid=iid)
+    from pullbox.models import IssueVariant, IssueVariantSource
+
+    # A stale projection must never authorize an image or identify a partial group.
+    members: dict[int, set[int]] = {}
+    for vid, lid in await db.execute(
+        select(IssueVariant.id, IssueVariantSource.listing_id)
+        .join(IssueVariantSource, IssueVariantSource.variant_id == IssueVariant.id)
+        .where(IssueVariant.issue_id == iid, IssueVariantSource.listing_id.is_not(None))
+    ):
+        if lid is not None:
+            members.setdefault(vid, set()).add(lid)
+    registry = {frozenset(lids): vid for vid, lids in members.items()}
     return [
         VariantView(
             g.anchor.key,
             g.anchor.name,
             [SourceRef(r.source, r.external_id, r.name, r.sku, r.barcode) for r in g.rows],
             f"/api/v1/issues/{iid}/variants/{g.anchor.key}/cover",
+            registry.get(frozenset(r.id for r in g.rows)),
         )
         for g in groups.get(iid, [])
     ]

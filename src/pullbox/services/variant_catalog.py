@@ -17,9 +17,11 @@ from pullbox.models import Issue, IssueCoverListing
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Sequence
 
     from sqlalchemy.ext.asyncio import AsyncSession
+
+    from pullbox.services.locg_editions import Edition
 
 _NAMESPACES = {"gcd_local": "gcd", "gcd_api_v2": "gcd", "metron_api": "metron", "locg": "locg"}
 _ORDINALS = ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth")
@@ -60,6 +62,7 @@ class Listing:
     printing: str | None = None
     parent_identity: int = 0
     parent_revision: int = 0
+    category: str = "other"
 
     @property
     def provider(self) -> str:
@@ -223,31 +226,46 @@ def consolidate(rows: Iterable[Listing]) -> list[Group]:
     return sorted((Group(tuple(items)) for items in groups), key=lambda g: g.anchor.id)
 
 
-async def catalog(db: AsyncSession, sid: int, *, iid: int | None = None) -> dict[int, list[Group]]:
+async def catalog(
+    db: AsyncSession,
+    sid: int | None,
+    *,
+    iid: int | None = None,
+    issue_ids: Sequence[int] | None = None,
+) -> dict[int, list[Group]]:
+    if sid is None and issue_ids is None:
+        raise ValueError("Catalog requires a series or issue scope")
     issue = IssueExternalIdentity
     parent = SeriesExternalIdentity
     cover = IssueCoverListing
     stmt = (
-        select(Issue.id, issue, parent, cover)
+        select(Issue.id, Issue.series_id, issue, parent, cover)
         .select_from(Issue)
         .join(issue, issue.issue_id == Issue.id)
-        .join(
+        .outerjoin(
             parent,
             (parent.series_id == Issue.series_id)
             & (parent.identity_namespace == issue.identity_namespace),
         )
         .join(cover, cover.identity_id == issue.id)
         .where(
-            Issue.series_id == sid,
-            parent.verification_state == IdentityVerificationState.VERIFIED,
+            (parent.verification_state == IdentityVerificationState.VERIFIED)
+            | (parent.id.is_(None) & (cover.source == "locg")),
             issue.verification_state == IdentityVerificationState.VERIFIED,
             cover.source.in_(_NAMESPACES.keys()),
         )
     )
+    if sid is not None:
+        stmt = stmt.where(Issue.series_id == sid)
+    if issue_ids is not None:
+        stmt = stmt.where(Issue.id.in_(issue_ids))
     if iid is not None:
         stmt = stmt.where(Issue.id == iid)
     members: dict[int, list[Listing]] = defaultdict(list)
-    for key, link, series, row in await db.execute(stmt):
+    editions: dict[int, Edition | None] = {}
+    for key, owner, link, series, row in await db.execute(
+        stmt.execution_options(populate_existing=True)
+    ):
         if _NAMESPACES[row.source] != link.identity_namespace:
             continue
         if row.source != "metron_api" and (
@@ -256,12 +274,25 @@ async def catalog(db: AsyncSession, sid: int, *, iid: int | None = None) -> dict
             or row.external_id == link.external_id
         ):
             continue
+        if series is None:
+            # A confirmed standalone publication owns no LOCG series link.
+            # Require its current confirmation, not merely a missing parent.
+            from pullbox.services.locg_editions import linked_edition
+
+            if owner not in editions:
+                editions[owner] = await linked_edition(db, owner)
+            edition = editions[owner]
+            if not edition or edition.identity_id != link.id or edition.issue_id != key:
+                continue
+            external, parent_id, revision = edition.parent_id, 0, edition.event_id
+        else:
+            external, parent_id, revision = series.external_id, series.id, series.revision
         members[key].append(
             Listing(
                 row.id,
                 row.source,
                 row.external_id,
-                series.external_id,
+                external,
                 link.external_id,
                 link.id,
                 link.revision,
@@ -272,8 +303,9 @@ async def catalog(db: AsyncSession, sid: int, *, iid: int | None = None) -> dict
                 row.ratio,
                 row.designation,
                 row.printing,
-                series.id,
-                series.revision,
+                parent_id,
+                revision,
+                row.category,
             )
         )
     return {key: consolidate(rows) for key, rows in members.items()}

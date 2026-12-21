@@ -88,6 +88,7 @@ from pullbox.models.issue_edition import (
     IssueEditionIdentifier,
     IssueEditionPrice,
 )
+from pullbox.models.issue_variant import IssueVariant, IssueVariantSource
 from pullbox.models.library import (
     FileFormat,
     LibraryFile,
@@ -262,6 +263,8 @@ __all__ = [
     "IssueTitleEntry",
     "IssueType",
     "IssueUniverse",
+    "IssueVariant",
+    "IssueVariantSource",
     "ItemState",
     "JobState",
     "JobType",

@@ -756,7 +756,7 @@ async def test_standalone_links_one_publication_not_parent(
 async def test_edition_refresh_editor_enrichment_and_unlink(
     target, authenticated_client, sec_db, sec_app
 ):
-    from pullbox.models import CreatorCredit
+    from pullbox.models import CreatorCredit, IssueVariant
     from pullbox.providers.metadata.locg import IssueDetails
     from pullbox.services import (
         character_registry,
@@ -767,6 +767,7 @@ async def test_edition_refresh_editor_enrichment_and_unlink(
     )
     from pullbox.services.metadata_series_refresh import refresh_series_catalog_from_sources
     from pullbox.services.metadata_series_refresh_state import read_series_refresh_state
+    from pullbox.services.variant_artwork import variants
     from tests.api.test_issue_unlink import unlink
 
     reader, series, issue = target
@@ -784,6 +785,9 @@ async def test_edition_refresh_editor_enrichment_and_unlink(
         {
             "description": "The selected book.",
             "page_count": 320,
+            "alternate_covers": [
+                {"external_id": "76", "name": "Book 2nd Printing", "category": "reprint"}
+            ],
             "contents": [
                 dict(
                     external_id=str(i),
@@ -831,6 +835,11 @@ async def test_edition_refresh_editor_enrichment_and_unlink(
         await editor.remember(db)
         await db.commit()
         assert [p.name for p in await character_registry.cast(db, iid)] == ["Hero"]
+        (alternate,) = await variants(db, iid)
+        assert alternate.variant_id == await db.scalar(
+            select(IssueVariant.id).where(IssueVariant.issue_id == iid, IssueVariant.is_reprint)
+        )
+        assert alternate.variant_id is not None
         credits = creator_profiles.verified_credits().where(
             Issue.id == iid, CreatorCredit.scope == "story"
         )
@@ -849,6 +858,7 @@ async def test_edition_refresh_editor_enrichment_and_unlink(
         async with db.begin_nested() as change:
             db.add(Issue(series_id=sid, issue_number=2, issue_number_text="2"))
             await db.flush()
+            assert not await variants(db, iid)
             assert not await character_registry.cast(db, iid)
             assert not await db.scalar(credits)
             await change.rollback()
@@ -871,6 +881,7 @@ async def test_edition_refresh_editor_enrichment_and_unlink(
     async with sec_db() as db:
         assert not await character_registry.cast(db, iid)
         assert not await db.scalar(credits)
+        assert not await db.scalar(select(IssueVariant.id).where(IssueVariant.is_reprint))
     assert await available(client, series)
     assert (await post(client, series, action="confirm", **choice)).status_code == 409
     again = await reviewed(client, series, **args)

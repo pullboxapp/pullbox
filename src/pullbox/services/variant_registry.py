@@ -1,0 +1,202 @@
+"""Materialize the verified cover catalog without fetching artwork or inferring ownership."""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from itertools import batched
+from typing import TYPE_CHECKING
+from uuid import uuid4
+
+from sqlalchemy import delete, insert, select
+
+from pullbox.core.metadata_identity import MetadataEntityKind
+from pullbox.core.metadata_identity_state import IdentityVerificationState
+from pullbox.models import Issue, IssueVariant, IssueVariantSource
+from pullbox.models.issue_variant import primary_cover
+from pullbox.models.metadata_identity import IssueExternalIdentity
+from pullbox.services.variant_catalog import Group, _evidence, catalog
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
+
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+_BATCH = 200
+
+
+def _unique(values: Iterable[str | None]) -> str | None:
+    known = {v for v in values if v}
+    return known.pop() if len(known) == 1 else None
+
+
+def _details(group: Group) -> dict[str, object]:
+    facts = [_evidence(row) for row in group.rows]
+    number = _unique(f.printing for f in facts)
+    printing = int(number or 0) or None
+    styles = set().union(*(f.special for f in facts))
+    category = _unique(r.category for r in group.rows if r.category != "other") or "other"
+    return {
+        "name": group.anchor.name,
+        "designation": _unique(f.letter for f in facts),
+        "category": category,
+        "is_reprint": category == "reprint" or (printing or 0) > 1,
+        "printing": printing,
+        "ratio": _unique(f.ratio for f in facts),
+        "finish": _unique(styles & {"foil", "metal", "lenticular"}),
+        "treatment": ", ".join(
+            sorted(
+                styles
+                & {"blank", "virgin", "sketch", "wraparound", "connecting", "frame", "facsimile"}
+            )
+        )
+        or None,
+    }
+
+
+def _assign(groups: list[Group], owners: dict[int, int]) -> dict[int, int]:
+    """Prefer the strongest overlap, then the oldest ID. A split cannot reuse an ID twice."""
+    candidates: list[tuple[int, int, int]] = []
+    for i, group in enumerate(groups):
+        counts = Counter(owners[r.id] for r in group.rows if r.id in owners)
+        candidates.extend((-count, old, i) for old, count in counts.items())
+    assigned: dict[int, int] = {}
+    taken: set[int] = set()
+    for _, old, i in sorted(candidates):
+        if i not in assigned and old not in taken:
+            assigned[i] = old
+            taken.add(old)
+    return assigned
+
+
+async def _sync_batch(db: AsyncSession, ids: Sequence[int]) -> None:
+    # Lock in issue order before reading either the registry or current evidence.
+    scope = list(
+        await db.scalars(
+            select(Issue.id).where(Issue.id.in_(ids)).order_by(Issue.id).with_for_update()
+        )
+    )
+    if not scope:
+        return
+    link = IssueExternalIdentity
+    bases: dict[int, list[int]] = defaultdict(list)
+    for iid, lid in await db.execute(
+        select(link.issue_id, link.id).where(
+            link.issue_id.in_(scope), link.verification_state == IdentityVerificationState.VERIFIED
+        )
+    ):
+        bases[iid].append(lid)
+    grouped = await catalog(db, None, issue_ids=scope)
+    old: dict[int, IssueVariant] = {}
+    primaries: dict[int, IssueVariant] = {}
+    owners: dict[int, int] = {}
+    sources: dict[tuple[int, int | None, int | None], int] = {}
+    for variant, source in await db.execute(
+        select(IssueVariant, IssueVariantSource)
+        .outerjoin(IssueVariantSource, IssueVariantSource.variant_id == IssueVariant.id)
+        .where(IssueVariant.issue_id.in_(scope))
+        .execution_options(populate_existing=True)
+    ):
+        old[variant.id] = variant
+        if variant.variant_key == "primary":
+            primaries[variant.issue_id] = variant
+        if source:
+            sources[variant.id, source.identity_id, source.listing_id] = source.id
+            if source.listing_id is not None:
+                owners[source.listing_id] = variant.id
+
+    obsolete = set(old)
+    desired: list[tuple[tuple[int, str], int | None, int | None]] = []
+    new: list[dict[str, object]] = []
+    keys = {(v.issue_id, v.variant_key): v.id for v in old.values()}
+    for iid in scope:
+        primary = primaries.get(iid)
+        if primary is None:
+            new.append(primary_cover(iid))
+        else:
+            obsolete.discard(primary.id)
+        desired.extend(((iid, "primary"), lid, None) for lid in bases[iid])
+        groups = grouped.get(iid, [])
+        assigned = _assign(groups, owners)
+        for i, group in enumerate(groups):
+            details = _details(group)
+            if i in assigned:
+                current = old[assigned[i]]
+                key = current.variant_key
+                obsolete.discard(current.id)
+                for field, value in details.items():
+                    if getattr(current, field) != value:
+                        setattr(current, field, value)
+            else:
+                key = uuid4().hex
+                new.append({"issue_id": iid, "variant_key": key, **details})
+            desired.extend(((iid, key), None, row.id) for row in group.rows)
+
+    await db.flush()
+    if new:
+        inserted = await db.execute(
+            insert(IssueVariant).returning(
+                IssueVariant.id, IssueVariant.issue_id, IssueVariant.variant_key
+            ),
+            new,
+            execution_options={"render_nulls": True},
+        )
+        for vid, iid, key in inserted:
+            keys[iid, key] = vid
+    additions = [
+        {"variant_id": keys[k], "identity_id": lid, "listing_id": rid}
+        for k, lid, rid in desired
+        if sources.pop((keys[k], lid, rid), None) is None
+    ]
+    for stale in batched(sources.values(), _BATCH):
+        await db.execute(delete(IssueVariantSource).where(IssueVariantSource.id.in_(stale)))
+    for removed in batched(sorted(obsolete), _BATCH):
+        await db.execute(delete(IssueVariant).where(IssueVariant.id.in_(removed)))
+    if additions:
+        await db.execute(
+            insert(IssueVariantSource), additions, execution_options={"render_nulls": True}
+        )
+
+
+async def synchronize(db: AsyncSession, issue_ids: Iterable[int]) -> None:
+    """Reconcile only touched issues inside the caller's transaction."""
+    await db.flush()
+    for batch in batched(sorted(set(issue_ids)), _BATCH):
+        await _sync_batch(db, batch)
+
+
+async def links_changed(db: AsyncSession, kind: MetadataEntityKind, ids: Iterable[int]) -> None:
+    if kind == MetadataEntityKind.ISSUE:
+        await synchronize(db, ids)
+    elif kind == MetadataEntityKind.SERIES:
+        # A change to a series link can invalidate the parent behind an existing listing.
+        from pullbox.models import IssueCoverListing
+
+        for batch in batched(ids, _BATCH):
+            touched = await db.scalars(
+                select(Issue.id)
+                .join(IssueExternalIdentity, IssueExternalIdentity.issue_id == Issue.id)
+                .join(IssueCoverListing, IssueCoverListing.identity_id == IssueExternalIdentity.id)
+                .where(Issue.series_id.in_(batch))
+                .distinct()
+            )
+            await synchronize(db, touched)
+
+
+async def backfill(factory: async_sessionmaker[AsyncSession]) -> int:
+    """Each committed primary marks one fully reconciled issue, safe to resume on restart."""
+    done = 0
+    missing = (
+        ~select(IssueVariant.id)
+        .where(IssueVariant.issue_id == Issue.id, IssueVariant.variant_key == "primary")
+        .exists()
+    )
+    query = select(Issue.id).where(missing).order_by(Issue.id).limit(_BATCH)
+    last: int | None = None
+    while True:
+        async with factory.begin() as db:
+            ids = list(await db.scalars(query if last is None else query.where(Issue.id > last)))
+            if not ids:
+                return done
+            await synchronize(db, ids)
+            last = ids[-1]
+            done += len(ids)

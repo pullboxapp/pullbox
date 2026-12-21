@@ -742,6 +742,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
 
         restore_recovery_task.add_done_callback(_cleanup_restore_recovery_task)
     else:
+        from pullbox.services.variant_registry import backfill as backfill_variants
         from pullbox.tasks.cover_backfill_task import backfill_series_covers
 
         startup_cover_task = asyncio.create_task(backfill_series_covers(limit=24))
@@ -755,6 +756,9 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
                     logger.warning("startup_cover_backfill_failed", exc_info=exc)
 
         startup_cover_task.add_done_callback(_cleanup_startup_task)
+        variant_task = asyncio.create_task(backfill_variants(get_session_factory()))
+        _startup_background_tasks.add(variant_task)
+        variant_task.add_done_callback(_cleanup_startup_task)
 
     from pullbox.services.whats_new_refresh_queue import refresh_whats_new_cache_if_needed
 

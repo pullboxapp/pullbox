@@ -10,6 +10,7 @@ from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models import IssueCoverListing
 from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.schemas.metadata_sources import CatalogCover
+from pullbox.services.variant_registry import synchronize
 
 
 def _key(cover: CatalogCover) -> str:
@@ -58,13 +59,19 @@ async def save_cover_listings(
         key = _key(cover)
         if incoming.setdefault(key, cover) != cover:
             return
+    changed = False
     for key, cover in incoming.items():
         if saved := prior.get(key):
             for field, value in cover.model_dump(exclude_none=True).items():
-                setattr(saved, field, value)
+                if getattr(saved, field) != value:
+                    setattr(saved, field, value)
+                    changed = True
         else:
+            changed = True
             session.add(
                 IssueCoverListing(
                     identity_id=link, source=source, listing_key=key, **cover.model_dump()
                 )
             )
+    if changed and source != "comicvine_api":
+        await synchronize(session, [issue_id])

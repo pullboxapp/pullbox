@@ -262,6 +262,9 @@ async def record_edition_identity(
         )
     )
     await session.flush()
+    from pullbox.services.variant_registry import synchronize
+
+    await synchronize(session, [issue.id])
     return ref
 
 

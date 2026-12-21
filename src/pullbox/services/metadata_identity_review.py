@@ -45,6 +45,7 @@ from pullbox.services.metadata_identity_attachment import (
     _validate_issue_parents,
     _validate_legacy_owners,
 )
+from pullbox.services.variant_registry import links_changed
 
 if TYPE_CHECKING:
     from sqlalchemy import RowMapping, Table
@@ -209,6 +210,11 @@ async def record_identity_observation(
             else:
                 values["verification_state"] = State.CONFLICTED
             await session.execute(update(active).where(active.c.id == owner.id).values(**values))
+            if (
+                values.get("verification_state", owner.verification_state)
+                != owner.verification_state
+            ):
+                await links_changed(session, kind, [request.local_id])
         return await _append(session, request, state)
 
 
@@ -628,6 +634,7 @@ async def _confirm(session: AsyncSession, request: IdentityEventRequest) -> None
             else {"identity_namespace": namespace}
         )
         await session.execute(insert(active).values(**values))
+    await links_changed(session, kind, [request.local_id])
     if namespace is IdentityNamespace.COMICVINE:
         target = Base.metadata.tables[
             {
@@ -805,6 +812,7 @@ async def _reject(session: AsyncSession, request: IdentityEventRequest) -> None:
             links = select(IssueExternalIdentity.id).where(IssueExternalIdentity.id == owner.id)
             async with removing_links(session, links):
                 await session.execute(delete(active).where(active.c.id == owner.id))
+            await links_changed(session, kind, [request.local_id])
         else:
             await session.execute(delete(active).where(active.c.id == owner.id))
     if same_legacy:
