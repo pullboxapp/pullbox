@@ -21,6 +21,7 @@ from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
 from pullbox.providers.metadata.locg import CatalogPreviewError
 from pullbox.providers.metadata.locg_artwork import artwork_target
 from pullbox.services import (
+    artwork_repair,
     character_artwork,
     cover_files,
     cover_resolver,
@@ -60,6 +61,7 @@ class Item:
     sources: tuple[Choice, ...]
     identity: tuple[object, ...]
     variant_issue_id: int | None = field(default=None, repr=False)
+    bindings: frozenset[str] = field(default_factory=frozenset, repr=False)
 
     @property
     def issue_id(self) -> int:
@@ -76,12 +78,21 @@ class Item:
             bool(self.sources) or self.reason == "Reconnect"
         )
 
+    @property
+    def locg_only(self) -> bool:
+        return (
+            self.reason != "Reconnect"
+            and bool(self.sources)
+            and all(s.provider == "locg" for s in self.sources)
+        )
+
 
 @dataclass(frozen=True)
 class Plan:
     sid: int
     title: str
     items: tuple[Item, ...]
+    locg: bool = False
 
     @property
     def repairs(self) -> list[Item]:
@@ -89,7 +100,8 @@ class Plan:
 
     @property
     def token(self) -> str:
-        return hashlib.sha256("".join(i.token for i in self.repairs).encode()).hexdigest()
+        approval = [(i.token, sorted(i.bindings)) for i in self.repairs]
+        return hashlib.sha256(repr(approval).encode()).hexdigest()
 
     @property
     def unavailable(self) -> int:
@@ -103,7 +115,7 @@ def _inspect(
     base: Path,
     series: Series,
     issues: Sequence[Issue],
-    sources: dict[int, tuple[Choice, ...]],
+    sources: dict[int, cover_sources.CoverOptions],
     requested: int | None,
 ) -> Plan:
     folder = base / str(series.id)
@@ -145,7 +157,7 @@ def _inspect(
                 stem,
                 reason,
                 stamp,
-                sources[iid],
+                sources[iid].sources,
                 (
                     series.id,
                     series.created_at,
@@ -154,6 +166,7 @@ def _inspect(
                     row.cover_path,
                     row.cover_url,
                 ),
+                bindings=sources[iid].bindings,
             )
         )
     return Plan(series.id, series.title, tuple(result))
@@ -238,14 +251,14 @@ async def _plan(
     if share_representative and issues and iid is not None:
         # Only share an exact, single source. Never try a second provider or a
         # different edition on behalf of a cover the reader did not open.
-        representative = sources[issues[0].id]
-        if len(representative) == 1 and representative == sources[0]:
+        representative = sources[issues[0].id].sources
+        if len(representative) == 1 and representative == sources[0].sources:
             pair = await asyncio.to_thread(_inspect, base, series, issues, sources, None)
             if len(pair.repairs) == 2:
                 return pair
             return Plan(sid, series.title, tuple(i for i in pair.items if i.iid == iid))
     primary = await asyncio.to_thread(_inspect, base, series, issues, sources, iid)
-    return replace(primary, items=(*primary.items, *extras)) if extras else primary
+    return replace(primary, items=(*primary.items, *extras), locg=locg)
 
 
 def _work(sid: int) -> Select[Entry]:
@@ -283,31 +296,51 @@ class CoverQueue:
                 portraits=self.portrait_fetch is not None,
             )
 
-    async def enqueue(self, plan: Plan) -> None:
+    async def enqueue(self, plan: Plan, *, automatic: bool = False) -> None:
         if not plan.repairs:
             return
         now = datetime.now(UTC)
-        locg_only = [
-            i.iid
+        locg_only = [i.iid for i in plan.repairs if i.locg_only]
+        # Capture the original scope, not a setting toggled after the preview.
+        guards = {
+            str(i.iid): artwork_repair.guard(
+                i,
+                automatic=automatic,
+                locg=plan.locg or any(s.provider == "locg" for s in i.sources),
+            )
             for i in plan.repairs
-            if i.reason != "Reconnect"
-            and i.sources
-            and all(s.provider == "locg" for s in i.sources)
-        ]
+        }
         async with self._changes, self.factory.begin() as db:
             work = await db.scalar(_work(plan.sid).with_for_update())
             if work and work.payload.get("pending") and work.expires_at > now:
                 # A visible cover can be requested before the SeriesAdded subscriber runs.
                 pending = work.payload["pending"]
-                seen = {row[0] for row in pending} | set(work.payload.get("failures", []))
+                queued = dict(pending)
+                seen = set(queued) | set(work.payload.get("failures", []))
                 extra = [[i.iid, i.token] for i in plan.repairs if i.iid not in seen]
-                if extra:
+                # Revisit just the parked targets with a usable alternative. The
+                # worker still revalidates the plan and honors the provider hold.
+                waiting = set(work.payload.get("waiting", []))
+                wake = set()
+                for item in plan.repairs:
+                    if item.iid not in waiting or item.token == queued[item.iid]:
+                        continue
+                    scope = work.payload.get("guards", {}).get(str(item.iid))
+                    changed = artwork_repair.evaluate(item, queued[item.iid], scope)
+                    if changed.action == "replan" and changed.item and not changed.item.locg_only:
+                        wake.add(item.iid)
+                if extra or wake:
                     work.request = {"active": not work.payload.get("paused")}
                     work.payload = {
                         **work.payload,
                         "pending": [*pending, *extra],
+                        "waiting": sorted(waiting - wake),
+                        "guards": {
+                            **work.payload.get("guards", {}),
+                            **{str(iid): guards[str(iid)] for iid, _ in extra},
+                        },
                         "locg_only": [
-                            *work.payload.get("locg_only", []),
+                            *(iid for iid in work.payload.get("locg_only", []) if iid not in wake),
                             *(iid for iid in locg_only if iid not in seen),
                         ],
                         "total": work.payload["total"] + len(extra),
@@ -325,6 +358,7 @@ class CoverQueue:
             work.request = {"active": True}
             work.payload = {
                 "pending": [[item.iid, item.token] for item in plan.repairs],
+                "guards": guards,
                 "locg_only": locg_only,
                 "total": len(plan.repairs),
                 "saved": 0,
@@ -341,7 +375,7 @@ class CoverQueue:
     async def queue_added(self, sid: int) -> int:
         async with self.factory() as db:
             plan = await _plan(db, sid, self.locg is not None and locg_enabled())
-        await self.enqueue(plan)
+        await self.enqueue(plan, automatic=True)
         return len(plan.repairs)
 
     async def queue_series_cover(self, sid: int) -> bool:
@@ -350,7 +384,7 @@ class CoverQueue:
             plan = await _plan(db, sid, self.locg is not None and locg_enabled(), iid=0)
         if not plan.repairs:
             return False
-        await self.enqueue(plan)
+        await self.enqueue(plan, automatic=True)
         return True
 
     async def ensure(self, sid: int, iid: int) -> bool:
@@ -558,7 +592,9 @@ class CoverQueue:
                 work.payload = {**data, "wait_reason": reason, "retry_at": retry_at}
                 await project_artwork(db, work)
 
-    async def _next(self, *, paused: bool) -> tuple[int, int, str, str] | None:
+    async def _next(
+        self, *, paused: bool
+    ) -> tuple[int, int, str, str, artwork_repair.Guard | None] | None:
         async with self._changes, self.factory.begin() as db:
             stmt = select(Entry).where(
                 Entry.provider_name == "artwork",
@@ -588,7 +624,8 @@ class CoverQueue:
                 job.payload = {**job.payload, "started": True}
                 job.request = {"active": True}
                 await project_artwork(db, job)
-            return sid, int(pair[0]), str(pair[1]), str(job.payload["job_id"])
+            scope = job.payload.get("guards", {}).get(str(pair[0]))
+            return sid, int(pair[0]), str(pair[1]), str(job.payload["job_id"]), scope
 
     async def drain(self, wait: ArtworkDeferredError | None = None) -> ArtworkDeferredError | None:
         previous: tuple[int, Choice, bytes] | None = None
@@ -596,26 +633,25 @@ class CoverQueue:
         while work := await self._next(
             paused=wait is not None or (self.locg is None and self.portrait_fetch is None)
         ):
-            sid, iid, token, run = work
+            sid, iid, token, run, scope = work
             success = False
             deferred = False
             target = None
+            locg = self.locg is not None and (scope is None or scope["locg"])
             try:
                 async with self.factory() as db:
                     current = await _plan(
                         db,
                         sid,
-                        self.locg is not None,
+                        locg,
                         iid=iid,
                         portraits=self.portrait_fetch is not None,
                     )
                 item = next((i for i in current.items if i.iid == iid), None)
-                if item and item.token != token:
-                    # A repair queued while LOCG was off must not gain a new fallback.
-                    item = replace(
-                        item, sources=tuple(s for s in item.sources if s.provider != "locg")
-                    )
-                if item and item.token == token and item.eligible:
+                decision = artwork_repair.evaluate(item, token, scope)
+                if decision.action == "fetch":
+                    item = decision.item
+                    assert item
                     target = artwork_target.set((sid, item.issue_id or None))
                     if item.reason == "Reconnect":
                         success = await self._save(sid, item, None, run)
@@ -664,18 +700,36 @@ class CoverQueue:
                                     blocked = wait = ArtworkDeferredError(exc.reason, exc.until)
                                     continue
                             if data is not None:
-                                previous = (sid, choice, data)
                                 success = await self._save(sid, item, data, run)
+                                if success:
+                                    previous = (sid, choice, data)
                                 break
                         else:
                             if blocked:
                                 raise blocked
+                    decision = (
+                        artwork_repair.Decision("saved", "")
+                        if success
+                        else artwork_repair.Decision(
+                            "skipped", "No source supplied usable artwork."
+                        )
+                    )
+            except artwork_repair.ChangedDuringFetchError as changed:
+                previous = None
+                decision = changed.decision
             except ArtworkDeferredError as exc:
                 wait = ArtworkDeferredError(exc.reason, exc.until)
                 deferred = True
             except Exception as exc:
+                decision = artwork_repair.Decision(
+                    "skipped", "Could not verify or save the artwork. Preview again."
+                )
                 logger.warning(
-                    "artwork_item_skipped", series_id=sid, issue_id=iid, error=type(exc).__name__
+                    "artwork_item_skipped",
+                    series_id=sid,
+                    issue_id=iid,
+                    job_id=run,
+                    error=type(exc).__name__,
                 )
             finally:
                 if target is not None:
@@ -685,11 +739,12 @@ class CoverQueue:
                 if (
                     not job
                     or job.payload.get("job_id") != run
+                    or job.expires_at <= datetime.now(UTC)
                     or [iid, token] not in job.payload["pending"]
                 ):
                     continue
-                waiting = set(job.payload.get("waiting", []))
                 if deferred and wait:
+                    waiting = set(job.payload.get("waiting", []))
                     # A shared pause applies to the rest of this provider's covers.
                     # Keep mixed-source rows runnable to try their other choices.
                     waiting.update(job.payload.get("locg_only", []))
@@ -707,21 +762,7 @@ class CoverQueue:
                     }
                     await project_artwork(db, job)
                     continue
-                pending = [v for v in job.payload["pending"] if v != [iid, token]]
-                waiting.discard(iid)
-                field = "saved" if success else "skipped"
-                failed = job.payload.get("failures", [])
-                job.payload = {
-                    **job.payload,
-                    "pending": pending,
-                    "waiting": sorted(waiting),
-                    field: job.payload[field] + 1,
-                    "failures": failed if success else [*failed, iid],
-                }
-                job.request = {
-                    "active": bool(pending) and not job.payload.get("paused"),
-                    "waiting_only": len(waiting) == len(pending),
-                }
+                artwork_repair.checkpoint(db, job, iid, decision)
                 await project_artwork(db, job)
             await asyncio.sleep(0.2)
         return wait
@@ -732,19 +773,28 @@ class CoverQueue:
             if (
                 not job
                 or job.payload.get("job_id") != run
+                or job.expires_at <= datetime.now(UTC)
                 or [item.iid, item.token] not in job.payload["pending"]
             ):
                 return False
+            scope = job.payload.get("guards", {}).get(str(item.iid))
             current = await _plan(
                 db,
                 sid,
-                any(s.provider == "locg" for s in item.sources),
+                self.locg is not None
+                and (scope["locg"] if scope else any(s.provider == "locg" for s in item.sources)),
                 iid=item.iid,
                 writing=True,
                 portraits=self.portrait_fetch is not None,
             )
-            if item not in current.items:
-                return False
+            latest = next((i for i in current.items if i.iid == item.iid), None)
+            decision = artwork_repair.evaluate(latest, item.token, scope)
+            if decision.action != "fetch":
+                raise artwork_repair.ChangedDuringFetchError(decision)
+            if not decision.item or not decision.item.bindings.issuperset(item.bindings):
+                raise artwork_repair.ChangedDuringFetchError(
+                    artwork_repair.Decision("skipped", "A provider link changed. Preview again.")
+                )
             if data is not None:
                 await asyncio.to_thread(
                     cover_files.install,

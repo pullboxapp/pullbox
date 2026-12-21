@@ -61,7 +61,7 @@
       </form>
       {% endif %}
     {% endif %}
-    {% if status and status.skipped %}<p class="text-sm text-pb-text-sec">Some covers changed or could not be retrieved. Check provider access before retrying.</p>{% endif %}
+    {% if status and status.skipped %}<p class="text-sm text-pb-text-sec">Some covers were skipped. Check the reasons below or in job history before retrying.</p>{% endif %}
     <div class="table-shell">
       <div class="table-scroll" tabindex="0" role="region" aria-label="Cover preview">
         <table class="table-base" aria-label="Cover cache">
@@ -72,7 +72,10 @@
             {% for item in plan.items %}
             <tr class="table-row">
               <th scope="row" class="table-cell text-left"><a class="link" href="{{ '/issues/' ~ item.issue_id if item.issue_id else '/series/' ~ series_id }}">{{ item.label }}</a></th>
-              <td class="table-cell">{{ item.reason }}{% if status and item.iid in status.failures|default([]) %} (skipped){% endif %}</td>
+              <td class="table-cell">{{ item.reason }}{% if status and item.iid in status.failures|default([]) %} (skipped)
+                {% set reason = (status.skip_reasons|default({})).get(item.iid|string) %}
+                {% if reason %}<p class="text-sm text-pb-text-sec">{{ reason }}</p>{% endif %}
+              {% endif %}</td>
               <td class="table-cell">{{ 'Local file' if item.reason == 'Reconnect' else item.sources[0].label if item.eligible else 'No matching source' if item.reason in ['Thumbnail only','Damaged','Missing'] else 'Keep current' }}</td>
             </tr>
             {% endfor %}

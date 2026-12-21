@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -151,14 +152,28 @@ async def _cached_urls(
     return out
 
 
+@dataclass(frozen=True)
+class CoverOptions:
+    sources: tuple[Choice, ...]
+    bindings: frozenset[str]
+
+
+def _binding(link: IssueExternalIdentity | SeriesExternalIdentity) -> str:
+    # Cache revisions may change without changing ownership. A replacement
+    # link, including one under a different parent, needs a fresh evaluation.
+    owner = (type(link).__name__, link.id, link.identity_namespace.value, link.external_id)
+    return hashlib.sha256(repr(owner).encode()).hexdigest()
+
+
 async def choices(
     db: AsyncSession, series: Series, issues: list[Issue], locg: bool, *, iid: int | None = None
-) -> dict[int, tuple[Choice, ...]]:
+) -> dict[int, CoverOptions]:
     policies = await read_source_policies(db)
     target_filter = Issue.series_id == series.id
     if iid is not None:
         target_filter = Issue.id.in_([issue.id for issue in issues])
     links: dict[int, dict[str, str]] = defaultdict(dict)
+    bindings: dict[int, set[str]] = defaultdict(set)
     for series_link in await db.scalars(
         select(SeriesExternalIdentity).where(
             SeriesExternalIdentity.series_id == series.id,
@@ -166,6 +181,7 @@ async def choices(
         )
     ):
         links[0][series_link.identity_namespace.value] = series_link.external_id
+        bindings[0].add(_binding(series_link))
     for link in await db.scalars(
         select(IssueExternalIdentity)
         .join(Issue, Issue.id == IssueExternalIdentity.issue_id)
@@ -175,6 +191,7 @@ async def choices(
         )
     ):
         links[link.issue_id][link.identity_namespace.value] = link.external_id
+        bindings[link.issue_id].add(_binding(link))
     from pullbox.services.locg_editions import linked_edition
 
     edition = (
@@ -212,7 +229,7 @@ async def choices(
         .tuples()
         .all()
     )
-    result: dict[int, tuple[Choice, ...]] = {}
+    result: dict[int, CoverOptions] = {}
     targets: list[Issue | Series] = [*issues, series]
     for target in targets:
         iid = target.id if isinstance(target, Issue) else 0
@@ -252,16 +269,14 @@ async def choices(
                 options.append(Choice("gcd_api_v2", identifier, parent))
             if namespace == "locg" and iid and locg and identifier not in missing:
                 options.append(Choice("locg", identifier, parent))
+        owners = bindings[0] | bindings[iid]
         if not iid and issues:
             # A representative cover must come from this series, not the series ID as an issue ID.
-            for issue in issues[:1]:
-                representative = next(
-                    (opt for opt in result.get(issue.id, ()) if opt.provider == "locg"), None
-                )
-                if representative:
-                    options.append(representative)
-                    break
-        result[iid] = ordered(options, policies)
+            first = issues[0]
+            if locg and "locg" in links[first.id]:
+                owners.update(bindings[first.id])
+                options.extend(opt for opt in result[first.id].sources if opt.provider == "locg")
+        result[iid] = CoverOptions(ordered(options, policies), frozenset(owners))
     return result
 
 

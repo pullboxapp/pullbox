@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+import structlog
 from sqlalchemy import select
 
 from pullbox.models.series import Series
@@ -19,13 +20,43 @@ if TYPE_CHECKING:
     from pullbox.models.provider_cache import MetadataProviderCacheEntry
 
 
+logger = structlog.get_logger(__name__)
+
+
+def record_repair(
+    db: AsyncSession, run: str, sid: int, iid: int, action: str, reason: str, attempts: int
+) -> None:
+    # Never log untrusted labels, URLs, paths, or exception messages.
+    target = f"Issue ID {iid}" if iid > 0 else f"Artwork ID {iid}" if iid else "Series cover"
+    warning = action == "skipped"
+    db.add(
+        UtilityJobLog(
+            job_id=run,
+            timestamp=datetime.now(UTC).isoformat(),
+            level="WARNING" if warning else "INFO",
+            message=f"{target} {action}: {reason}",
+        )
+    )
+    log = logger.warning if warning else logger.info
+    log(
+        "artwork_repair_decision",
+        job_id=run,
+        series_id=sid,
+        artwork_id=iid,
+        action=action,
+        replans=attempts,
+        reason=reason,
+    )
+
+
 def _status(data: dict[str, Any], waiting: str | None) -> tuple[JobState, str]:
     if data["cancelled"]:
         if data.get("expired"):
             return JobState.CANCELLED, "Artwork plan expired. Saved images were kept."
         return JobState.CANCELLED, "Cancelled. Saved images were kept."
     if not data["pending"]:
-        return JobState.COMPLETED, f"{data['saved']} saved, {data['skipped']} skipped."
+        current = f"{data['satisfied']} already current, " if data.get("satisfied") else ""
+        return JobState.COMPLETED, f"{data['saved']} saved, {current}{data['skipped']} skipped."
     if data.get("paused"):
         return JobState.PAUSED, "Artwork paused. Resume to continue."
     if waiting:
@@ -53,6 +84,7 @@ async def stop_artwork(
     work.payload = {
         **work.payload,
         "pending": [],
+        "guards": {},
         "waiting": [],
         "paused": False,
         "cancelled": True,
@@ -106,7 +138,7 @@ async def project_artwork(db: AsyncSession, work: MetadataProviderCacheEntry) ->
     job.state = state
     job.config = config
     job.total_items = data["total"]
-    job.completed_items = data["saved"]
+    job.completed_items = data["saved"] + data.get("satisfied", 0)
     job.skipped_items = job.warning_count = data["skipped"]
     job.failed_items = 0
     if not job.started_at and (data.get("started") or waiting):

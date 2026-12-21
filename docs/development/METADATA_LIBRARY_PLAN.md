@@ -168,6 +168,14 @@ an available source. Recheck the file and source before publishing. Jobs
 resume after restart; cancellation leaves completed repairs in place.
 No comic files, provider links or metadata preferences are changed.
 
+If artwork sources or priorities change, recompute the affected repair
+in the same job, up to three replans per cover across waits and restarts.
+Automatic repairs can use newly verified links. Manual rebuilds can only
+use sources from their preview. Do not expand older checkpoints that
+lack this proof. Stop on changed identities, destinations or files, and
+count a healthy managed cover as already current without fetching it.
+Report replans and specific skip reasons in job history without URLs or paths.
+
 Each series has one active artwork job in Background Activity and Utilities >
 Queue. View opens its cover repair progress. Pause stops between images;
 Resume continues that plan without releasing any provider access hold.
