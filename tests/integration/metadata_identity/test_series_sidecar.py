@@ -244,9 +244,8 @@ async def test_same_verified_provider_identities_and_no_archive_mutation(managed
     assert (comic.read_bytes(), comic.stat()) == before
 
 
-async def test_passive_release_provenance_reuses_existing_sidecar_without_archive_mutation(
-    managed_series,
-):
+@pytest.fixture
+async def passive_release_volume(managed_series):
     from pullbox.core.metadata_identity import ExternalIdentityRef, IdentityNamespace
     from pullbox.core.metadata_identity import MetadataEntityKind as Kind
     from pullbox.schemas.metadata_snapshot import (
@@ -257,9 +256,9 @@ async def test_passive_release_provenance_reuses_existing_sidecar_without_archiv
     )
     from pullbox.schemas.metadata_sources import MetadataDomain
     from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
+    from pullbox.services.metadata_entity_values import apply_series_metadata_values
 
-    factory, series_id, _, folder, comic = managed_series
-    before = comic.read_bytes(), comic.stat()
+    factory, series_id, *_ = managed_series
     origin = PassiveReleaseOrigin(
         locg_series_id="77", release_ids=("1001", "1002"), fetched_at=datetime.now(UTC)
     )
@@ -292,7 +291,17 @@ async def test_passive_release_provenance_reuses_existing_sidecar_without_archiv
                 ),
             ),
         )
+        await apply_series_metadata_values(session, series, snapshot.values)
         await save_metadata_baselines(session, [MetadataBaselineWrite(series_id, snapshot, 0)])
+    return origin
+
+
+async def test_passive_release_provenance_reuses_existing_sidecar_without_archive_mutation(
+    managed_series,
+    passive_release_volume,
+):
+    factory, series_id, _, folder, comic = managed_series
+    before = comic.read_bytes(), comic.stat()
     plan = await prepare(factory, series_id)
     result = await write(factory, series_id, plan.preview.review_key)
     assert result.written == 1
@@ -300,7 +309,31 @@ async def test_passive_release_provenance_reuses_existing_sidecar_without_archiv
     saved = data["pullbox"]["snapshot"]
     assert saved["values"]["volume"] == "2"
     provenance = next(item for item in saved["origins"] if item["field"] == "volume")
-    assert provenance["passive_release"] == origin.model_dump(mode="json")
+    assert provenance["passive_release"] == passive_release_volume.model_dump(mode="json")
+    assert provenance["source"] is None
+    assert provenance["user_override"] is False
+    assert (comic.read_bytes(), comic.stat()) == before
+
+
+@pytest.mark.usefixtures("passive_release_volume")
+async def test_sidecar_preserves_intentional_volume_clear_over_passive_release(managed_series):
+    factory, series_id, _, folder, comic = managed_series
+    before = comic.read_bytes(), comic.stat()
+    async with factory.begin() as session:
+        series = await session.get(Series, series_id)
+        assert series.volume == "2"
+        # Leave the prior snapshot intact: it must not resurrect a cleared library value.
+        series.volume = None
+
+    plan = await prepare(factory, series_id)
+    assert plan.preview.snapshot.values.volume is None
+    result = await write(factory, series_id, plan.preview.review_key)
+    assert result.written == 1
+    saved = json.loads((folder / "series.json").read_bytes())["pullbox"]["snapshot"]
+    assert saved["values"]["volume"] is None
+    provenance = next(item for item in saved["origins"] if item["field"] == "volume")
+    assert provenance["user_override"] is True
+    assert provenance["passive_release"] is None
     assert provenance["source"] is None
     assert (comic.read_bytes(), comic.stat()) == before
 
