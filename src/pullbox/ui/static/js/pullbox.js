@@ -9736,7 +9736,20 @@ function utilitiesQueue(config) {
       return " · ~" + hrs + "h " + mins + "m remaining";
     },
 
+    seriesJobUrl: function (job) {
+      return job.sync_scope === "artwork"
+        ? "/utilities/rebuild-cover-cache?series_id=" + job.series_id
+        : "/series/" + job.series_id;
+    },
+
     stateLabel: function (job) {
+      if (job.sync_scope === "artwork") {
+        const saved = job.completed_items || 0;
+        const skipped = job.skipped_items || 0;
+        const resume = job.resume_at && Date.parse(job.resume_at) > Date.now()
+          ? " · Resumes " + window._pb.formatFull(job.resume_at) : "";
+        return saved + " saved · " + skipped + " skipped" + resume;
+      }
       if (job.state === "RUNNING" && job.total_items > 0) {
         var eta = this._formatEta(job);
         return (job.completed_items || 0) + " / " + job.total_items + " items" + eta;
@@ -13795,7 +13808,8 @@ function appShell() {
         if (!response.ok) throw new Error("Synchronization control failed");
       } catch (_) {
         showToast({
-          message: "Could not " + action + " metadata synchronization. Check the current job status.",
+          message: "Could not " + action + (operation.phase === "artwork" ? " artwork" : " metadata") +
+            " synchronization. Check the current job status.",
           level: "error",
         });
       } finally {
@@ -13909,7 +13923,8 @@ function appShell() {
     },
 
     activityStateLabel: function (operation) {
-      if (this.activitySyncDeadline(operation)) return "Waiting";
+      if (this.activitySyncDeadline(operation) ||
+          (operation?.phase === "artwork" && operation.detail_snapshot?.wait_reason)) return "Waiting";
       if (operation && operation.group_key === "import_metadata") {
         if (operation.state === "completed" && operation.attention_required) return "Needs review";
         if (operation.state === "retrying") return "Waiting to retry";
@@ -14018,6 +14033,9 @@ function appShell() {
     activityOverallLabel: function (operation) {
       if (this.isMetadataSync(operation) && operation.overall?.total > 0) {
         const { current, total } = operation.overall;
+        if (operation.overall.unit === "images") {
+          return current + " of " + total + (total === 1 ? " image processed" : " images processed");
+        }
         return current + " of " + total + (total === 1 ? " issue checked" : " issues checked");
       }
       return this.activityFormatMeasure(operation && operation.overall);

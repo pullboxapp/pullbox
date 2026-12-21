@@ -168,12 +168,24 @@ an available source. Recheck the file and source before publishing. Jobs
 resume after restart; cancellation leaves completed repairs in place.
 No comic files, provider links or metadata preferences are changed.
 
+Each series has one active artwork job in Background Activity and Utilities >
+Queue. View opens its cover repair progress. Pause stops between images;
+Resume continues that plan without releasing any provider access hold.
+Cancel and the 30-day plan expiry preserve completed images and close the
+job in History. Search thumbnails remain on demand rather than creating a
+job for each result.
+
 LOCG artwork has a separate persistent request history. Settings shows
 thumbnail attempts, full-size attempts and search thumbnail cache hits.
+New responses record the image type and ID, route label, HTTP status, outcome
+and available library IDs, never proxy credentials, URLs or response bodies.
 Library covers served from disk do not count as provider requests.
 After HTTP 429 or a server error, keep repairs pending for at least 15
-minutes and respect longer Retry-After delays. HTTP 401 or 403 also requires
-explicit artwork access confirmation in Settings > Metadata. Neither
+minutes and respect longer Retry-After delays. HTTP 401 and ambiguous or
+denied 403 responses require artwork access confirmation in Settings >
+Metadata. A 404 or an explicit S3 NoSuchKey for the exact requested image
+is a missing image, not a global denial. Try the next verified source in
+artwork priority order even when LOCG is unavailable. Neither
 confirmation clears the other request type's hold or shortens a cooldown.
 Other providers can continue while LOCG waits.
 

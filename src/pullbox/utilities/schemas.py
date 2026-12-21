@@ -32,6 +32,8 @@ class JobResponse(BaseModel):
     display_name: str
     series_id: int | None = None
     status_message: str | None = None
+    sync_scope: str | None = None
+    resume_at: str | None = None
     state: str
     total_items: int | None = None
     completed_items: int | None = None

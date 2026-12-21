@@ -98,6 +98,15 @@ def build_utility_operation_update(
             message = f"Waiting for {label}" if label != "Provider" else "Waiting for provider"
         phase = config["phase"]
         unit = "issues"
+        if phase == "artwork":
+            source_label = "Artwork synchronization"
+            detail_url = f"/utilities/rebuild-cover-cache?series_id={int(config['series_id'])}"
+            unit = "images"
+            if config.get("wait_reason"):
+                details["wait_reason"] = config["wait_reason"]
+                visibility = OperationProgressVisibility.PASSIVE
+                if not config.get("resume_at"):
+                    tone = OperationProgressTone.WARNING
         if job.warning_count and state is OperationProgressState.COMPLETED:
             tone = OperationProgressTone.WARNING
     if job.job_type == JobType.METADATA_ENRICHMENT:

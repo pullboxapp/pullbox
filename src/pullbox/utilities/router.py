@@ -444,6 +444,18 @@ async def _control_series_job(
         return None
     if rollback or job.is_terminal:
         raise ValidationError("Only active metadata jobs can be controlled, without rollback.")
+    if job.is_artwork_sync:
+        artwork = getattr(request.app.state, "cover_queue", None)
+        if artwork is None:
+            raise ValidationError("The artwork worker is unavailable.")
+        sid = int(job.sync_fields["series_id"])
+        # The cover worker serializes changes in its own short transaction.
+        await session.rollback()
+        try:
+            status = await artwork.control(sid, job_id, action)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from None
+        return {"status": status, "job_id": job_id}
     queue = getattr(request.app.state, "series_sync", None)
     if queue is None:
         raise ValidationError("The series synchronization worker is unavailable.")

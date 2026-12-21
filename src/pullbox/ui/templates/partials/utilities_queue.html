@@ -39,7 +39,7 @@
                   <td class="align-top">
                     <div class="utilities-queue-job-name text-sm font-medium text-pb-text">
                       <template x-if="job.series_id">
-                        <a class="text-pb-interactive hover:underline" :href="'/series/' + job.series_id" x-text="job.display_name"></a>
+                        <a class="text-pb-interactive hover:underline" :href="seriesJobUrl(job)" x-text="job.display_name"></a>
                       </template>
                       <span x-show="!job.series_id" x-text="job.display_name"></span>
                     </div>
@@ -47,7 +47,7 @@
                     <div class="utilities-queue-job-meta" x-text="stateLabel(job)"></div>
                   </td>
                   <td class="c align-top">
-                    <span class="utilities-queue-items" x-text="(job.completed_items || 0) + '/' + (job.total_items || 0)"></span>
+                    <span class="utilities-queue-items" x-text="((job.completed_items || 0) + (job.sync_scope === 'artwork' ? (job.skipped_items || 0) : 0)) + '/' + (job.total_items || 0)"></span>
                   </td>
                   <td class="align-top utilities-queue-progress-cell">
                     <div class="series-mission-control-bar">
@@ -163,7 +163,7 @@
                   <td class="align-top">
                     <div class="utilities-queue-job-name text-sm font-medium text-pb-text">
                       <template x-if="job.series_id">
-                        <a class="text-pb-interactive hover:underline" :href="'/series/' + job.series_id" x-text="job.display_name"></a>
+                        <a class="text-pb-interactive hover:underline" :href="seriesJobUrl(job)" x-text="job.display_name"></a>
                       </template>
                       <span x-show="!job.series_id" x-text="job.display_name"></span>
                     </div>
@@ -186,6 +186,13 @@
                   </td>
                   <td class="r align-top">
                     <div class="utilities-queue-actions">
+                      <button x-show="job.sync_scope === 'artwork'" x-cloak type="button"
+                              @click="controlJob(job.id, 'pause')" class="utilities-queue-act-btn"
+                              data-tip="Pause job" data-tip-pos="left" aria-label="Pause job">
+                        <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                          <path stroke-linecap="round" d="M9 6v12M15 6v12"/>
+                        </svg>
+                      </button>
                       <button
                         type="button"
                         @click="controlJob(job.id, 'cancel')"

@@ -148,6 +148,56 @@ async def test_cancel_while_waiting_never_restarts_or_overwrites(artwork):
     await reader.aclose()
 
 
+async def test_existing_access_hold_is_adopted_once_without_a_request(artwork):
+    from sqlalchemy import select
+
+    from pullbox.services.library_artwork import _work
+    from pullbox.services.operation_activity import list_operation_activity
+    from pullbox.utilities.models import JobState, UtilityJob
+
+    store, sid, _, _, restart, _, requests, _ = artwork
+    started = await store.artwork.reserve(full=True, check_route=Mock())
+    await store.artwork.finish(started, 403, pause=900, valid=False)
+    reader, worker = restart()
+    async with store.factory.begin() as db:
+        from pullbox.models.provider_cache import MetadataProviderCacheEntry
+
+        now = datetime.now(UTC)
+        db.add(
+            MetadataProviderCacheEntry(
+                provider_name="artwork",
+                cache_kind="library-artwork-v1",
+                cache_key=str(sid),
+                fetched_at=now,
+                expires_at=now + timedelta(days=1),
+                request={"active": True, "waiting_only": True},
+                payload={
+                    "waiting": [0],
+                    "pending": [[0, "legacy"]],
+                    "total": 1,
+                    "locg_only": [0],
+                    "saved": 0,
+                    "skipped": 0,
+                    "cancelled": False,
+                    "wait_reason": "access",
+                },
+            )
+        )
+    await worker.restore_jobs()
+    await worker.restore_jobs()
+    async with store.factory() as db:
+        job = (await db.scalars(select(UtilityJob))).one()
+        assert job.state == JobState.RUNNING
+        assert "Resume artwork" in job.sync_fields["status_message"]
+        assert job.id == (await db.scalar(_work(sid))).payload["job_id"]
+        activity = await list_operation_activity(db)
+        assert activity.active_count == 1 and activity.spinner_count == 0
+    await worker.control(sid, job.id, "pause")
+    await worker.control(sid, job.id, "resume")
+    assert (await store.artwork.diagnostics()).hold and not requests
+    await reader.aclose()
+
+
 async def test_absent_cover_is_not_a_rate_limit(artwork):
     _, sid, _, _, restart, _, requests, replies = artwork
     replies[:] = [404]
@@ -157,6 +207,79 @@ async def test_absent_cover_is_not_a_rate_limit(artwork):
     state = await worker.status(sid)
     assert (state["pending"], state["skipped"]) == (0, 1)
     assert len(requests) == 1
+    await reader.aclose()
+
+
+@pytest.mark.parametrize(
+    "body, missing",
+    [
+        (b"<Error><Code>NoSuchKey</Code><Key>comics/covers/large-7938850.jpg</Key></Error>", True),
+        (b"<Error><Code>AccessDenied</Code><Message>private-response</Message></Error>", False),
+        (b"<Error><Code>NoSuchKey</Code><Key>different.jpg</Key></Error>", False),
+        (b"<html>NoSuchKey</html>", False),
+        (b"x" * 9000, False),
+    ],
+)
+async def test_artwork_denial_requires_exact_missing_key(artwork, monkeypatch, body, missing):
+    from structlog.testing import capture_logs
+
+    store, sid, _, _, restart, _, _, _ = artwork
+    reader, worker = restart()
+    monkeypatch.setattr(
+        httpx,
+        "AsyncHTTPTransport",
+        lambda **kw: httpx.MockTransport(
+            lambda request: httpx.Response(
+                403, headers={"Content-Type": "application/xml"}, stream=httpx.ByteStream(body)
+            )
+        ),
+    )
+    await worker.queue_series_cover(sid)
+    with capture_logs() as logs:
+        await worker.drain()
+    usage = await store.artwork.diagnostics()
+    assert usage.last_status == 403 and usage.total == 1
+    assert bool(usage.hold) == (not missing)
+    assert bool(usage.paused_until) == (not missing)
+    assert (await worker.status(sid))["skipped"] == int(missing)
+    assert usage.last_request.image_id == 7938850
+    assert usage.last_request.route == "Metadata proxy"
+    assert usage.last_request.kind == "Cover"
+    assert usage.last_request.series_id == sid and usage.last_request.issue_id is None
+    assert usage.last_request.result == ("Missing image" if missing else "Access denied")
+    [event] = [item for item in logs if item["event"] == "locg_artwork_response"]
+    assert event["http_status"] == 403 and event["image_id"] == 7938850
+    assert event["series_id"] == sid and event["route"] == "Metadata proxy"
+    for private in ("private-response", "proxy.test", "test-password", "https://"):
+        assert private not in str(event) and private not in usage.model_dump_json()
+    await reader.aclose()
+
+
+async def test_held_artwork_uses_next_verified_provider(artwork, monkeypatch):
+    from pullbox.services import cover_sources
+
+    store, sid, _, folder, restart, _, requests, replies = artwork
+    replies[:] = [403]
+    reader, worker = restart()
+    async with store.factory.begin() as db:
+        (await db.get(Series, sid)).cover_url = "https://comicvine.gamespot.com/a.jpg"
+    ordered = cover_sources.ordered
+    monkeypatch.setattr(
+        cover_sources,
+        "ordered",
+        lambda items, policies: tuple(
+            sorted(ordered(items, policies), key=lambda c: c.provider != "locg")
+        ),
+    )
+    source = AsyncMock(return_value=jpeg())
+    monkeypatch.setattr(cover_sources.ProviderArtworkClient, "fetch_cover", source)
+    await worker.queue_added(sid)
+    await worker.drain()
+    state = await worker.status(sid)
+    assert state["saved"] == state["waiting"] == 1
+    assert not state["skipped"] and (folder / "series.jpg").read_bytes() == jpeg()
+    source.assert_awaited_once()
+    assert (await store.artwork.diagnostics()).hold and len(requests) == 1
     await reader.aclose()
 
 

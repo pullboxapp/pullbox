@@ -29,6 +29,7 @@ from pullbox.providers.metadata.locg import (
     denial_detail,
     denial_message,
 )
+from pullbox.providers.metadata.locg_artwork import ArtworkRequest  # noqa: TC001 - Pydantic model
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Iterator
@@ -188,6 +189,7 @@ class ArtworkDeferredError(Exception):
 
 class ArtworkUsage(_Usage):
     thumbnails: int = Field(default=0, ge=0)
+    last_request: ArtworkRequest | None = None
 
 
 class _Ledger[T: (Budget, ArtworkUsage)]:
@@ -283,26 +285,37 @@ class ArtworkLedger(_Ledger[ArtworkUsage]):
                 data.thumbnails += 1
             data.last_attempt = now
             data.last_status = None
+            data.last_request = None
             # Survive a killed worker without letting the next reader overlap its timeout.
             data.active_until = now + timedelta(seconds=15)
             return now
 
     async def finish(
-        self, started: datetime, status: int | None, *, pause: float, valid: bool
+        self,
+        started: datetime,
+        status: int | None,
+        *,
+        pause: float,
+        valid: bool,
+        request: ArtworkRequest | None = None,
     ) -> None:
         async with self._locked() as data:
             now = self.now()
             if data.last_attempt == started:
                 data.active_until = None
                 data.last_status = status
+                data.last_request = request
             data.next_send = now + timedelta(seconds=ARTWORK_INTERVAL)
             if valid:
                 data.last_success = now
             if pause:
                 data.paused_until = max(data.paused_until or now, now + timedelta(seconds=pause))
-            if status in (401, 403):
+            if status == 401 or (
+                status == 403 and not (request and request.result == "Missing image")
+            ):
                 data.hold = uuid4().hex
                 data.last_status = status
+                data.last_request = request
 
 
 class LocgLedger(_Ledger[Budget]):

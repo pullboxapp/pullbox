@@ -8,7 +8,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import structlog
 from sqlalchemy import Select, select
@@ -18,6 +18,8 @@ from pullbox.core.metadata_proxy import locg_enabled
 from pullbox.models import Issue, IssueCoverListing, Series
 from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
+from pullbox.providers.metadata.locg import CatalogPreviewError
+from pullbox.providers.metadata.locg_artwork import artwork_target
 from pullbox.services import (
     character_artwork,
     cover_files,
@@ -26,8 +28,9 @@ from pullbox.services import (
     portrait_cache,
     variant_artwork,
 )
+from pullbox.services.artwork_jobs import project_artwork, stop_artwork
 from pullbox.services.character_artwork import PORTRAIT_BASE
-from pullbox.services.locg_budget import ArtworkDeferredError
+from pullbox.services.locg_budget import ArtworkDeferredError, ArtworkLedger
 from pullbox.services.provider_artwork import issue_cover_stem
 
 if TYPE_CHECKING:
@@ -268,6 +271,7 @@ class CoverQueue:
         self._changes = asyncio.Lock()
         self._wake = asyncio.Event()
         self._priority: tuple[int, int] | None = None
+        self._next_expiry: datetime | None = None
 
     async def preview(self, series_id: int) -> Plan:
         async with self.factory() as db:
@@ -298,7 +302,7 @@ class CoverQueue:
                 seen = {row[0] for row in pending} | set(work.payload.get("failures", []))
                 extra = [[i.iid, i.token] for i in plan.repairs if i.iid not in seen]
                 if extra:
-                    work.request = {"active": True}
+                    work.request = {"active": not work.payload.get("paused")}
                     work.payload = {
                         **work.payload,
                         "pending": [*pending, *extra],
@@ -308,8 +312,11 @@ class CoverQueue:
                         ],
                         "total": work.payload["total"] + len(extra),
                     }
+                    await project_artwork(db, work)
                     self._wake.set()
                 return
+            if work and work.payload.get("pending"):
+                await stop_artwork(db, work, expired=True)
             if not work:
                 work = Entry(
                     provider_name="artwork", cache_kind=_KIND, cache_key=str(plan.sid), request={}
@@ -325,7 +332,10 @@ class CoverQueue:
                 "cancelled": False,
             }
             work.expires_at = now + timedelta(days=30)
+            if not self._next_expiry or work.expires_at < self._next_expiry:
+                self._next_expiry = work.expires_at
             work.fetched_at = now
+            await project_artwork(db, work)
         self._wake.set()
 
     async def queue_added(self, sid: int) -> int:
@@ -346,20 +356,20 @@ class CoverQueue:
     async def ensure(self, sid: int, iid: int) -> bool:
         """Share an existing fill or request just the visible missing row."""
         plan = None
-        async with self.factory() as db:
-            last = await db.scalar(_work(sid))
-            now = datetime.now(UTC)
-            if (
-                last
-                and last.fetched_at > now - timedelta(minutes=15)
-                and (last.payload.get("cancelled") or iid in last.payload.get("failures", []))
-            ):
-                return False
-            if (
-                not last
-                or last.expires_at <= now
-                or not any(row[0] == iid for row in last.payload["pending"])
-            ):
+        last = await self._checkpoint(sid)
+        now = datetime.now(UTC)
+        if (
+            last
+            and last.fetched_at > now - timedelta(minutes=15)
+            and (last.payload.get("cancelled") or iid in last.payload.get("failures", []))
+        ):
+            return False
+        if (
+            not last
+            or last.expires_at <= now
+            or not any(row[0] == iid for row in last.payload["pending"])
+        ):
+            async with self.factory() as db:
                 plan = await _plan(
                     db,
                     sid,
@@ -375,37 +385,94 @@ class CoverQueue:
         try:
             async with asyncio.timeout(12):
                 while True:
-                    async with self.factory() as db:
-                        last = await db.scalar(_work(sid))
-                        if last and iid in last.payload.get("waiting", []):
-                            return False
-                        if not last or not any(r[0] == iid for r in last.payload["pending"]):
-                            return bool(
-                                last
-                                and not last.payload["cancelled"]
-                                and iid not in last.payload.get("failures", [])
-                            )
+                    last = await self._checkpoint(sid)
+                    if last and (
+                        last.payload.get("paused") or iid in last.payload.get("waiting", [])
+                    ):
+                        return False
+                    if not last or not any(r[0] == iid for r in last.payload["pending"]):
+                        return bool(
+                            last
+                            and not last.payload["cancelled"]
+                            and iid not in last.payload.get("failures", [])
+                        )
                     await asyncio.sleep(0.35)
         except TimeoutError:
             return False
 
     async def cancel(self, sid: int) -> None:
+        await self.control(sid, None, "cancel")
+
+    async def control(
+        self, sid: int, job_id: str | None, action: Literal["pause", "resume", "cancel"]
+    ) -> str:
         async with self._changes, self.factory.begin() as db:
             work = await db.scalar(_work(sid).with_for_update())
-            if work and work.payload.get("pending"):
-                work.request = {"active": False}
-                work.payload = {**work.payload, "pending": [], "waiting": [], "cancelled": True}
+            if (
+                not work
+                or not work.payload.get("pending")
+                or (job_id is not None and work.payload.get("job_id") != job_id)
+            ):
+                if job_id is None and action == "cancel":
+                    return "cancelled"
+                raise ValueError("Artwork job changed. Reload the queue.")
+            expired = work.expires_at <= datetime.now(UTC)
+            if action == "cancel" or expired:
+                await stop_artwork(db, work, expired=expired)
+                status = "cancelled"
+            else:
+                paused = action == "pause"
+                work.request = {**work.request, "active": not paused}
+                work.payload = {**work.payload, "paused": paused}
+                status = (
+                    "paused"
+                    if paused
+                    else "running"
+                    if work.payload.get("started") or work.request.get("waiting_only")
+                    else "queued"
+                )
+                await project_artwork(db, work)
+        self.wake()
+        return status
+
+    async def restore_jobs(self) -> None:
+        """Adopt pending pre-upgrade checkpoints without replaying completed runs."""
+        async with self._changes, self.factory.begin() as db:
+            self._next_expiry = None
+            now = datetime.now(UTC)
+            rows = await db.scalars(
+                select(Entry)
+                .where(
+                    Entry.provider_name == "artwork",
+                    Entry.cache_kind == _KIND,
+                    Entry.request["active"].as_boolean().is_(True)
+                    | Entry.payload["paused"].as_boolean().is_(True),
+                )
+                .with_for_update()
+            )
+            for work in rows:
+                if work.payload.get("pending"):
+                    if work.expires_at <= now:
+                        await stop_artwork(db, work, expired=True)
+                        continue
+                    if not self._next_expiry or work.expires_at < self._next_expiry:
+                        self._next_expiry = work.expires_at
+                    await project_artwork(db, work)
+
+    async def _checkpoint(self, sid: int) -> Entry | None:
+        # Do not expose a flushed cover update before its job projection commits.
+        async with self._changes, self.factory() as db:
+            return await db.scalar(_work(sid))
 
     async def status(self, sid: int) -> dict[str, Any] | None:
-        async with self.factory() as db:
-            work = await db.scalar(_work(sid))
-            if not work:
-                return None
-            return {
-                **work.payload,
-                "pending": len(work.payload["pending"]),
-                "waiting": len(work.payload.get("waiting", [])),
-            }
+        work = await self._checkpoint(sid)
+        if not work:
+            return None
+        return {
+            **work.payload,
+            "pending": len(work.payload["pending"]),
+            "waiting": len(work.payload.get("waiting", [])),
+        }
 
     def wake(self) -> None:
         self._wake.set()
@@ -427,12 +494,28 @@ class CoverQueue:
 
     async def _run(self) -> None:
         delay = None
+        restored = False
         while True:
             with suppress(TimeoutError):
                 await asyncio.wait_for(self._wake.wait(), timeout=delay)
             self._wake.clear()
             try:
-                wait = await self.drain()
+                if not restored or (self._next_expiry and self._next_expiry <= datetime.now(UTC)):
+                    await self.restore_jobs()
+                    restored = True
+                # Already parked items have tried their alternatives. A restart or
+                # another series being added must not replay them during an access hold.
+                gate = None
+                if self.locg:
+                    try:
+                        usage = await ArtworkLedger(self.factory).diagnostics()
+                        if usage.hold:
+                            gate = ArtworkDeferredError("access")
+                        elif usage.paused_until:
+                            gate = ArtworkDeferredError("cooldown", usage.paused_until)
+                    except CatalogPreviewError:
+                        gate = ArtworkDeferredError("history")
+                wait = await self.drain(gate)
                 delay = None
                 if wait is not None:
                     if wait.until:
@@ -440,12 +523,15 @@ class CoverQueue:
                     elif wait.reason in {"proxy", "history"}:
                         # Recheck local configuration, not the network.
                         delay = 60.0
+                if self._next_expiry:
+                    expiry = max(0.25, (self._next_expiry - datetime.now(UTC)).total_seconds())
+                    delay = min(expiry, delay) if delay is not None else expiry
             except Exception as exc:
                 logger.warning("artwork_queue_interrupted", error=type(exc).__name__)
                 delay = 30.0
 
-    async def _next(self, *, paused: bool) -> tuple[int, int, str] | None:
-        async with self.factory() as db:
+    async def _next(self, *, paused: bool) -> tuple[int, int, str, str] | None:
+        async with self._changes, self.factory.begin() as db:
             stmt = select(Entry).where(
                 Entry.provider_name == "artwork",
                 Entry.cache_kind == _KIND,
@@ -470,18 +556,22 @@ class CoverQueue:
             if self._priority and self._priority[0] == sid:
                 pair = next((entry for entry in items if entry[0] == self._priority[1]), pair)
                 self._priority = None
-            return sid, int(pair[0]), str(pair[1])
+            if not job.payload.get("started") or job.request.get("waiting_only"):
+                job.payload = {**job.payload, "started": True}
+                job.request = {"active": True}
+                await project_artwork(db, job)
+            return sid, int(pair[0]), str(pair[1]), str(job.payload["job_id"])
 
-    async def drain(self) -> ArtworkDeferredError | None:
+    async def drain(self, wait: ArtworkDeferredError | None = None) -> ArtworkDeferredError | None:
         previous: tuple[int, Choice, bytes] | None = None
-        wait = None
         data: bytes | None
         while work := await self._next(
             paused=wait is not None or (self.locg is None and self.portrait_fetch is None)
         ):
-            sid, iid, token = work
+            sid, iid, token, run = work
             success = False
             deferred = False
+            target = None
             try:
                 async with self.factory() as db:
                     current = await _plan(
@@ -498,8 +588,9 @@ class CoverQueue:
                         item, sources=tuple(s for s in item.sources if s.provider != "locg")
                     )
                 if item and item.token == token and item.eligible:
+                    target = artwork_target.set((sid, item.issue_id or None))
                     if item.reason == "Reconnect":
-                        success = await self._save(sid, item, None)
+                        success = await self._save(sid, item, None, run)
                     elif iid < PORTRAIT_BASE:
                         choice = item.sources[0]
                         if wait is not None and choice.provider == "locg":
@@ -518,32 +609,39 @@ class CoverQueue:
                             if item in latest.repairs:
                                 data = await portrait_cache.download(self.portrait_fetch, choice)
                                 if data:
-                                    success = await self._save(sid, item, data)
+                                    success = await self._save(sid, item, data, run)
                     elif iid < 0:
                         async with self.factory() as db:
                             data = await variant_artwork.download(
                                 db, self.locg if wait is None else None, item.sources
                             )
                         if data:
-                            success = await self._save(sid, item, data)
+                            success = await self._save(sid, item, data, run)
                         elif wait is not None and any(s.provider == "locg" for s in item.sources):
                             raise ArtworkDeferredError(wait.reason, wait.until)
                     else:
+                        blocked = None
                         for choice in item.sources:
-                            if choice.provider == "locg" and not locg_enabled():
-                                raise ArtworkDeferredError("disabled")
-                            if wait is not None and choice.provider == "locg":
-                                raise ArtworkDeferredError(wait.reason, wait.until)
+                            if choice.provider == "locg" and (wait or not locg_enabled()):
+                                blocked = wait or ArtworkDeferredError("disabled")
+                                continue
                             if previous and previous[:2] == (sid, choice):
                                 data = previous[2]
                             else:
-                                data = await cover_sources.fetch(
-                                    self.factory, self.locg, choice, iid
-                                )
+                                try:
+                                    data = await cover_sources.fetch(
+                                        self.factory, self.locg, choice, iid
+                                    )
+                                except ArtworkDeferredError as exc:
+                                    blocked = wait = ArtworkDeferredError(exc.reason, exc.until)
+                                    continue
                             if data is not None:
                                 previous = (sid, choice, data)
-                                success = await self._save(sid, item, data)
+                                success = await self._save(sid, item, data, run)
                                 break
+                        else:
+                            if blocked:
+                                raise blocked
             except ArtworkDeferredError as exc:
                 wait = ArtworkDeferredError(exc.reason, exc.until)
                 deferred = True
@@ -551,9 +649,16 @@ class CoverQueue:
                 logger.warning(
                     "artwork_item_skipped", series_id=sid, issue_id=iid, error=type(exc).__name__
                 )
+            finally:
+                if target is not None:
+                    artwork_target.reset(target)
             async with self._changes, self.factory.begin() as db:
                 job = await db.scalar(_work(sid).with_for_update())
-                if not job or [iid, token] not in job.payload["pending"]:
+                if (
+                    not job
+                    or job.payload.get("job_id") != run
+                    or [iid, token] not in job.payload["pending"]
+                ):
                     continue
                 waiting = set(job.payload.get("waiting", []))
                 if deferred and wait:
@@ -569,9 +674,10 @@ class CoverQueue:
                         "retry_at": wait.until.isoformat() if wait.until else None,
                     }
                     job.request = {
-                        "active": True,
+                        "active": not job.payload.get("paused"),
                         "waiting_only": len(held) == len(job.payload["pending"]),
                     }
+                    await project_artwork(db, job)
                     continue
                 pending = [v for v in job.payload["pending"] if v != [iid, token]]
                 waiting.discard(iid)
@@ -585,16 +691,21 @@ class CoverQueue:
                     "failures": failed if success else [*failed, iid],
                 }
                 job.request = {
-                    "active": bool(pending),
+                    "active": bool(pending) and not job.payload.get("paused"),
                     "waiting_only": len(waiting) == len(pending),
                 }
+                await project_artwork(db, job)
             await asyncio.sleep(0.2)
         return wait
 
-    async def _save(self, sid: int, item: Item, data: bytes | None) -> bool:
+    async def _save(self, sid: int, item: Item, data: bytes | None, run: str) -> bool:
         async with self._changes, self.factory.begin() as db:
             job = await db.scalar(_work(sid).with_for_update())
-            if not job or [item.iid, item.token] not in job.payload["pending"]:
+            if (
+                not job
+                or job.payload.get("job_id") != run
+                or [item.iid, item.token] not in job.payload["pending"]
+            ):
                 return False
             current = await _plan(
                 db,

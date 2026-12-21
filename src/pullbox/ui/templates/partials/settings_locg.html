@@ -113,6 +113,16 @@
             <p>{{ locg_artwork.cache_hits }} thumbnail cache hit{{ '' if locg_artwork.cache_hits == 1 else 's' }} since tracking began.</p>
             {% if locg_artwork.last_attempt %}
               <p>Last request: {{ timestamp(locg_artwork.last_attempt) }}{% if locg_artwork.last_status %} (HTTP {{ locg_artwork.last_status }}){% elif locg_artwork.active_until %} (in progress){% else %} (no response){% endif %}</p>
+              {% if locg_artwork.last_request %}
+                {% set attempt = locg_artwork.last_request %}
+                <p>{{ attempt.kind }} ID {{ attempt.image_id }} &middot; {{ attempt.route }} &middot; {{ attempt.result }}</p>
+                {% if attempt.series_id %}
+                  <p><a class="text-pb-accent underline" href="/series/{{ attempt.series_id }}">Series ID {{ attempt.series_id }}</a>
+                  {% if attempt.issue_id %} &middot; <a class="text-pb-accent underline" href="/issues/{{ attempt.issue_id }}">Issue ID {{ attempt.issue_id }}</a>{% endif %}</p>
+                {% endif %}
+              {% elif locg_artwork.hold %}
+                <p>Image and route were not recorded for this request.</p>
+              {% endif %}
               {% if locg_artwork.last_success %}<p>Last success: {{ timestamp(locg_artwork.last_success) }}</p>{% endif %}
             {% endif %}
             {% if locg_artwork.paused_until %}
@@ -132,8 +142,8 @@
       {% if locg_artwork and locg_artwork.hold %}
         <div class="space-y-3 p-5" x-show="!artworkResumed">
           {% call inline_alert(tone="warning") %}
-            Artwork paused after HTTP {{ locg_artwork.last_status }}. Verify artwork access before resuming.
-            <span x-show="route">Queued covers will continue when limits allow.</span>
+            Artwork paused after HTTP {{ locg_artwork.last_status }}. This is an access hold, not a timed wait.
+            <span x-show="route">Verify artwork access, then choose Resume artwork. <a class="underline" href="/utilities?tab=queue">View waiting jobs</a>.</span>
             <span x-show="!route">Enable LOCG and check its connection before resuming.</span>
           {% endcall %}
           <template x-if="route">{{ resume_control('artwork', locg_artwork.hold) }}</template>

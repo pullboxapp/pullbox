@@ -87,7 +87,7 @@ def test_disabled_locg_parks_without_polling(
     expect(page.get_by_role("button", name="Cancel rebuild")).to_be_visible()
     fetch.assert_not_awaited()
     page.get_by_role("button", name="Cancel rebuild").click()
-    expect(page.get_by_text("Cancelled", exact=True)).to_be_visible()
+    expect(page.locator("#cover-rebuild").get_by_text("Cancelled", exact=True)).to_be_visible()
 
 
 @pytest.mark.parametrize("first", ["paused"])
@@ -126,6 +126,23 @@ def test_paused_cover_job_and_separate_usage(
     page.get_by_role("button", name="Rebuild 2 covers").click()
     expect(page.get_by_text("2 waiting for LOCG", exact=True)).to_be_visible()
     expect(page.get_by_role("button", name="Cancel rebuild")).to_be_visible()
+    page.get_by_test_id("header-activity").locator(":scope > button").click()
+    entry = page.get_by_test_id("header-activity-operation").filter(has_text="Legacy paused")
+    expect(entry).to_contain_text("Artwork synchronization")
+    expect(entry).to_contain_text("0 of 2 images processed")
+    expect(entry).to_contain_text("Resume artwork")
+    expect(entry.get_by_role("link", name="View")).to_have_attribute(
+        "href", f"/utilities/rebuild-cover-cache?series_id={sid}"
+    )
+    entry.get_by_role("button", name="Pause", exact=True).click()
+    expect(entry.get_by_role("button", name="Resume", exact=True)).to_be_visible()
+    page.goto(f"{seeded_server}/utilities?tab=queue")
+    job = page.get_by_test_id("utilities-queue-active-job").filter(has_text="Legacy paused")
+    job.get_by_role("button", name="Resume job").click()
+    expect(job.get_by_role("button", name="Pause job")).to_be_visible()
+    expect(job).to_contain_text("Resume artwork")
+    assert seeded_server.run_on_server(store.artwork.diagnostics()).hold
+    page.goto(f"{seeded_server}/utilities/rebuild-cover-cache?series_id={sid}")
     page.get_by_role("link", name="LOCG settings").click()
     card = page.get_by_test_id("locg-diagnostics")
     expect(card).to_contain_text("0 of 100")
@@ -148,6 +165,13 @@ def test_paused_cover_job_and_separate_usage(
     assert not seeded_server.run_on_server(store.artwork.diagnostics()).hold
     page.goto(f"{seeded_server}/utilities/rebuild-cover-cache?series_id={sid}")
     expect(page.get_by_text("2 saved", exact=True)).to_be_visible(timeout=10000)
+    page.goto(f"{seeded_server}/utilities?tab=history")
+    history = page.get_by_test_id("utilities-history-table")
+    row = history.get_by_role("row").filter(has_text="Sync artwork: Legacy paused")
+    expect(row).to_contain_text("2 saved, 0 skipped")
+    expect(row.get_by_role("link", name="Sync artwork: Legacy paused")).to_have_attribute(
+        "href", f"/utilities/rebuild-cover-cache?series_id={sid}"
+    )
     assert not reader.mock_calls
 
 

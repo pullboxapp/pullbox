@@ -160,12 +160,27 @@ class UtilityJob(Base):
     # ── Helper properties ───────────────────────────────────
 
     @property
+    def is_artwork_sync(self) -> bool:
+        return (
+            self.job_type == JobType.SERIES_METADATA_SYNC
+            and json.loads(self.config).get("phase") == "artwork"
+        )
+
+    @property
     def sync_fields(self) -> dict[str, int | str]:
         """Expose only navigation and progress, never the private sync checkpoint."""
         if self.job_type != JobType.SERIES_METADATA_SYNC:
             return {}
         info = json.loads(self.config)
-        return {"series_id": int(info["series_id"]), "status_message": str(info["status_message"])}
+        fields: dict[str, int | str] = {
+            "series_id": int(info["series_id"]),
+            "status_message": str(info["status_message"]),
+        }
+        if info.get("phase") == "artwork":
+            fields["sync_scope"] = "artwork"
+            if info.get("resume_at"):
+                fields["resume_at"] = str(info["resume_at"])
+        return fields
 
     @property
     def progress_pct(self) -> float:

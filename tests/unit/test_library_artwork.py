@@ -103,6 +103,129 @@ async def test_series_backfill_and_new_add_share_work(library, monkeypatch):
     source.assert_awaited_once_with(7938850)
 
 
+async def test_artwork_jobs_share_controls_and_preserve_history(library):
+    from sqlalchemy import select
+
+    from pullbox.services.library_artwork import CoverQueue
+    from pullbox.services.utility_operation_progress import build_utility_operation_update
+    from pullbox.utilities.models import JobState, UtilityJob
+
+    factory, sid, _, _ = library
+    fetch = AsyncMock(return_value=jpeg())
+    first = CoverQueue(factory, fetch)
+    await first.queue_series_cover(sid)
+    run = (await first.status(sid))["job_id"]
+    await first.control(sid, run, "pause")
+    await first.queue_added(sid)
+    worker = CoverQueue(factory, fetch)
+    await worker.drain()
+    fetch.assert_not_awaited()
+    async with factory() as db:
+        job = (await db.scalars(select(UtilityJob))).one()
+        assert job.id == run and job.state == JobState.PAUSED and job.total_items == 2
+        activity = build_utility_operation_update(job)
+        assert activity.source_label == "Artwork synchronization"
+        assert activity.detail_url == f"/utilities/rebuild-cover-cache?series_id={sid}"
+        assert activity.overall.unit == "images"
+    await worker.control(sid, run, "resume")
+    await worker.drain()
+    assert (await worker.status(sid))["saved"] == 2
+    async with factory() as db:
+        job = await db.get(UtilityJob, run)
+        assert job.state == JobState.COMPLETED and job.completed_items == 2
+    fetch.assert_awaited_once()
+
+
+async def test_status_waits_for_both_artwork_and_activity_to_commit(library, monkeypatch):
+    import asyncio
+
+    from pullbox.services import artwork_jobs, library_artwork
+    from pullbox.utilities.models import JobState, UtilityJob
+
+    factory, sid, _, _ = library
+    worker = library_artwork.CoverQueue(factory, AsyncMock(return_value=jpeg()))
+    await worker.queue_series_cover(sid)
+    checked = asyncio.Event()
+    release = asyncio.Event()
+    publish = artwork_jobs.project_utility_operation_progress
+
+    async def finish(db, job):
+        if job.state == JobState.COMPLETED:
+            checked.set()
+            await release.wait()
+        await publish(db, job)
+
+    monkeypatch.setattr(artwork_jobs, "project_utility_operation_progress", finish)
+    drain = asyncio.create_task(worker.drain())
+    try:
+        await asyncio.wait_for(checked.wait(), 3)
+        read = asyncio.create_task(worker.status(sid))
+        done, _ = await asyncio.wait({read}, timeout=0.1)
+        assert not done, "status must not return a checkpoint before its activity commit"
+    finally:
+        release.set()
+        await drain
+    status = await read
+    assert status["pending"] == 0 and status["saved"] == 1
+    async with factory() as db:
+        assert (await db.get(UtilityJob, status["job_id"])).state == JobState.COMPLETED
+
+
+@pytest.mark.parametrize("restart", [True, False])
+async def test_expired_artwork_plan_closes_only_the_old_job(library, restart):
+    from datetime import UTC, datetime, timedelta
+
+    from pullbox.services.library_artwork import CoverQueue, _work
+    from pullbox.utilities.models import JobState, UtilityJob
+
+    factory, sid, _, _ = library
+    fetch = AsyncMock()
+    worker = CoverQueue(factory, fetch)
+    await worker.queue_series_cover(sid)
+    run = (await worker.status(sid))["job_id"]
+    await worker.control(sid, run, "pause")
+    async with factory.begin() as db:
+        entry = await db.scalar(_work(sid))
+        entry.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    if restart:
+        await worker.restore_jobs()
+        assert not (await worker.status(sid))["pending"]
+    await worker.queue_series_cover(sid)
+    current = await worker.status(sid)
+    assert current["job_id"] != run and current["pending"] == 1
+    async with factory() as db:
+        job = await db.get(UtilityJob, run)
+        assert job.state == JobState.CANCELLED and "expired" in job.sync_fields["status_message"]
+        assert (await db.get(UtilityJob, current["job_id"])).state == JobState.QUEUED
+    fetch.assert_not_awaited()
+
+
+async def test_artwork_cancel_during_fetch_does_not_affect_replacement(library):
+    from pullbox.services.library_artwork import CoverQueue
+    from pullbox.utilities.models import JobState, UtilityJob
+
+    factory, sid, _, folder = library
+
+    async def cancel(_):
+        await worker.control(sid, run, "cancel")
+        await worker.queue_series_cover(sid)
+        new_run = (await worker.status(sid))["job_id"]
+        await worker.control(sid, new_run, "pause")
+        return jpeg()
+
+    worker = CoverQueue(factory, cancel)
+    await worker.queue_series_cover(sid)
+    run = (await worker.status(sid))["job_id"]
+    await worker.drain()
+    with pytest.raises(ValueError):
+        await worker.control(sid, run, "cancel")
+    state = await worker.status(sid)
+    assert state["job_id"] != run and state["paused"] and state["pending"] == 1
+    assert (folder / "series.jpg").read_bytes() == jpeg((156, 240))
+    async with factory() as db:
+        assert (await db.get(UtilityJob, run)).state == JobState.CANCELLED
+
+
 async def test_enlarging_second_issue_only_fills_that_issue(library):
     from pullbox.services.library_artwork import CoverQueue
 

@@ -31,7 +31,7 @@ from pullbox.core.metadata_proxy import (
     trawl_upstream,
 )
 from pullbox.core.provider_cooldown import retry_after_seconds
-from pullbox.providers.metadata import locg_contents
+from pullbox.providers.metadata import locg_artwork, locg_contents
 from pullbox.providers.metadata.locg import (
     CATALOG_ROW_LIMIT,
     DETAIL_BYTE_LIMIT,
@@ -1124,7 +1124,9 @@ class LocgPreviewReader:
         self._cover_lock = asyncio.Lock()
         self._covers_paused_until = 0.0
         self._covers_denied = False
-        self._pending_cover_result: tuple[datetime, int | None, float, bool] | None = None
+        self._pending_cover_result: (
+            tuple[datetime, int | None, float, bool, locg_artwork.ArtworkRequest] | None
+        ) = None
 
     async def aclose(self) -> None:
         async with self._lock:
@@ -1164,8 +1166,10 @@ class LocgPreviewReader:
     async def _record_cover_result(self) -> None:
         # If the ledger was busy, persist the previous response before any new CDN request.
         if self._store and self._pending_cover_result:
-            started, status, pause, valid = self._pending_cover_result
-            await self._store.artwork.finish(started, status, pause=pause, valid=valid)
+            started, status, pause, valid, request = self._pending_cover_result
+            await self._store.artwork.finish(
+                started, status, pause=pause, valid=valid, request=request
+            )
             self._pending_cover_result = None
 
     async def _artwork(
@@ -1213,8 +1217,12 @@ class LocgPreviewReader:
         status = None
         pause = 0.0
         pixels = None
+        missing = False
+        route_name: locg_artwork.RouteLabel = "Unavailable"
         try:
-            route, verify = _artwork_route(_require_proxy())
+            selected = _require_proxy()
+            route_name = locg_artwork.route_label(selected)
+            route, verify = _artwork_route(selected)
             transport = httpx.AsyncHTTPTransport(proxy=route, verify=verify, trust_env=False)
             async with (
                 asyncio.timeout(10),
@@ -1228,28 +1236,65 @@ class LocgPreviewReader:
                 ) as response,
             ):
                 status = response.status_code
-                if status in (401, 403, 429) or status >= 500:
+                missing = status == 404 or (
+                    status == 403 and await locg_artwork.missing_key(response)
+                )
+                if not missing and (status in (401, 403, 429) or status >= 500):
                     pause = max(
                         _THROTTLE_SECONDS,
                         retry_after_seconds(
                             response.headers.get("Retry-After"), default=_THROTTLE_SECONDS
                         ),
                     )
-                else:
+                elif not missing:
                     pixels = await read_thumbnail(response, allow_jpg=True, full=full)
         except LocgProxyError:
             raise
         except (httpx.HTTPError, OSError, RuntimeError, ImportError, ValueError):
             pause = _THROTTLE_SECONDS
         finally:
+            denied = status in (401, 403) and not missing
+            sid, iid = locg_artwork.artwork_target.get()
+            request = locg_artwork.ArtworkRequest(
+                series_id=sid,
+                issue_id=iid,
+                image_id=cover_id,
+                route=route_name,
+                kind=(
+                    "Character portrait"
+                    if portrait == "character"
+                    else "Creator portrait"
+                    if portrait == "creator"
+                    else "Cover"
+                    if full
+                    else "Thumbnail"
+                ),
+                result=(
+                    "Missing image"
+                    if missing
+                    else "Access denied"
+                    if denied
+                    else "Rate limited"
+                    if status == 429
+                    else "Service unavailable"
+                    if status and status >= 500
+                    else "Request failed"
+                    if pause or not status
+                    else "Saved response"
+                    if pixels
+                    else "Invalid image"
+                ),
+            )
+            log = logger.warning if denied or pause else logger.info
+            log("locg_artwork_response", http_status=status, **request.model_dump())
             if ledger and started:
-                self._pending_cover_result = started, status, pause, pixels is not None
+                self._pending_cover_result = started, status, pause, pixels is not None, request
                 await self._record_cover_result()
             else:
-                self._covers_denied = status in (401, 403)
+                self._covers_denied = denied
                 self._covers_paused_until = self._clock() + pause
             self._cover_next = self._clock() + ARTWORK_INTERVAL
-        if status in (401, 403):
+        if denied:
             raise ArtworkDeferredError("access")
         if pause:
             now = ledger.now() if ledger else datetime.now(UTC)
