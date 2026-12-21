@@ -5,23 +5,25 @@ import os
 import re
 from collections.abc import Callable, Mapping, Sequence
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Form, Query, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 from starlette.responses import Response
 
-from pullbox.api.deps import AuthenticatedUser, DbSession
+from pullbox.api.deps import AuthenticatedUser, DbSession, InteractiveOperatorUser
 from pullbox.config import get_settings
 from pullbox.core.backup_storage import sqlite_backup_path
 from pullbox.core.naming import (
     resolve_collection_non_standard_file_template,
     resolve_single_non_standard_file_template,
 )
+from pullbox.core.publisher_names import STANDARD_ALIASES
 from pullbox.models.client import DownloadClientConfig
 from pullbox.models.config import SystemConfig
 from pullbox.models.indexer import IndexerConfig
+from pullbox.services import publisher_registry
 
 page_router = APIRouter()
 htmx_router = APIRouter()
@@ -310,6 +312,7 @@ async def load_settings_tab(request: Request, session: DbSession, tab: str) -> d
         from pullbox.services.metadata_cache_admin import report
         from pullbox.services.metadata_source_status import source_status
 
+        ctx.update(await _alias_context(session))
         ctx["metadata_cache"] = await report(
             session, locg=discovery is not None or get_settings().metadata_locg_experimental_enabled
         )
@@ -578,4 +581,53 @@ async def htmx_settings_tab(
         request,
         "partials/settings_content_bundle.html",
         await _load_settings_response_context(request, user, session, tab),
+    )
+
+
+async def _alias_context(session: DbSession) -> dict[str, object]:
+    return {
+        "publisher_choices": [
+            ("", "Choose a publisher"),
+            *await publisher_registry.publisher_choices(session),
+        ],
+        "publisher_aliases": await publisher_registry.custom_aliases(session),
+        "standard_aliases": STANDARD_ALIASES,
+    }
+
+
+@htmx_router.post(
+    "/htmx/settings/metadata/publisher-aliases",
+    response_class=HTMLResponse,
+    include_in_schema=False,
+)
+async def update_publisher_alias(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    action: str = Form(...),
+    alias: str = Form(..., max_length=255),
+    target: str = Form("", max_length=255),
+) -> Response:
+    error = None
+    try:
+        if action not in {"add", "remove"}:
+            raise ValueError("Choose Add alias or Remove.")
+        await publisher_registry.edit_alias(session, alias, target if action == "add" else None)
+    except ValueError as exc:
+        error = str(exc)
+    context = await _alias_context(session)
+    if not error:
+        await session.commit()
+    return _templates().TemplateResponse(
+        request,
+        "partials/settings_publisher_aliases.html",
+        {
+            **context,
+            "alias_error": error,
+            "alias_input": alias if error else "",
+            "alias_target": target if error else "",
+            "alias_notice": "Publisher alias added."
+            if action == "add"
+            else "Publisher alias removed.",
+        },
     )

@@ -61,6 +61,7 @@ from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_identity_attachment import attach_verified_identities
 from pullbox.services.metadata_identity_review import record_identity_observation
+from pullbox.services.metadata_imprints import ensure_imprints, series_labels
 from pullbox.services.metadata_provider_pages import remember_metron_series_page
 from pullbox.services.metadata_series_artwork import with_representative_cover
 from pullbox.services.metadata_service import MetadataService, classify_issue_metadata
@@ -567,11 +568,20 @@ async def _adopt(
         except ValueError as exc:
             raise SeriesAdoptionError("The source metadata cannot be assembled safely.") from exc
         values = snapshot.values
-        publisher_id = (
-            await MetadataService._ensure_publisher(session, values.publisher)
-            if values.publisher
-            else None
-        )
+        publisher_id = None
+        if values.publisher:
+            owner, imprint = await series_labels(
+                session,
+                values.publisher,
+                values.imprint,
+                create=True,
+                comicvine_id=profile.publisher_comicvine_id
+                if profile.source is MetadataSource.COMICVINE_API
+                else None,
+            )
+            publisher_id = owner.id
+            values = values.model_copy(update={"publisher": owner.name, "imprint": imprint})
+            snapshot = snapshot.model_copy(update={"values": values})
         series = Series(
             title=values.title,
             sort_title=values.sort_title or values.title,
@@ -613,6 +623,9 @@ async def _adopt(
             if profile.identity_namespace is IdentityNamespace.COMICVINE
             else None,
         )
+        if publisher_id and values.imprint:
+            pair = (publisher_id, values.imprint)
+            series.imprint_id = (await ensure_imprints(session, {pair}))[pair]
         session.add(series)
         await session.flush()
     await attach_verified_identities(

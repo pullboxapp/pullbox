@@ -315,6 +315,7 @@ def _series_metadata_from_item(
     fallback_provider_id: str,
 ) -> SeriesMetadata:
     publisher_data = item.get("publisher")
+    publisher_id = publisher_data.get("id") if isinstance(publisher_data, dict) else None
     publisher_name = publisher_data.get("name") if isinstance(publisher_data, dict) else None
     image_data = item.get("image")
     cover_url = image_data.get("medium_url") if isinstance(image_data, dict) else None
@@ -327,6 +328,9 @@ def _series_metadata_from_item(
         year_end=None,
         status=None,
         publisher=publisher_name,
+        publisher_comicvine_id=publisher_id
+        if type(publisher_id) is int and 0 < publisher_id <= 2147483647
+        else None,
         description=_strip_html(item.get("description") or item.get("deck")),
         cover_url=cover_url,
         issue_count=_safe_int(item.get("count_of_issues")),

@@ -14,6 +14,7 @@ from pullbox.core.metadata_identity import (
     MetadataSource,
 )
 from pullbox.core.metadata_proxy import locg_enabled
+from pullbox.core.publisher_names import PublisherNames
 from pullbox.schemas.metadata_labels import selectable_labels
 from pullbox.schemas.metadata_snapshot import (
     ContentRating,
@@ -202,6 +203,7 @@ def _candidate_values(
     candidate: MetadataCandidate,
     diagnostics: set[str],
     fields: frozenset[str] | None,
+    publishers: PublisherNames,
 ) -> MetadataValues:
     expected = {
         MetadataEntityKind.SERIES: ProviderSeriesRead,
@@ -219,6 +221,15 @@ def _candidate_values(
         values["content_rating"] = ContentRating(label=candidate.content_rating)
     if fields and isinstance(candidate, (ProviderSeriesRead, ProviderIssueRead)):
         values.update(publication_values(candidate, fields))
+    if isinstance(candidate, (ProviderSeriesRead, ProviderStoryArcRead)) and candidate.publisher:
+        parent, implied = publishers.split(candidate.publisher)
+        values["publisher"] = parent
+        if isinstance(candidate, ProviderSeriesRead) and (fields is None or "imprint" in fields):
+            if fields is None:
+                values.update(publication_values(candidate, frozenset({"imprint"})))
+            imprint = values.get("imprint") or implied
+            if isinstance(imprint, str):
+                values["imprint"] = publishers.imprint(parent, imprint)
     # List choices are opt-in. Ordinary refresh, add and link must not pick a cast.
     if isinstance(candidate, ProviderIssueRead) and fields:
         for key in APPEARANCE_FIELDS:
@@ -262,6 +273,7 @@ def assemble_metadata(
     parent_identities: Sequence[ExternalIdentityRef] = (),
     fields: frozenset[str] | None = None,
     archive: ArchiveMetadataReconciliation | None = None,
+    publisher_names: PublisherNames | None = None,
 ) -> MetadataSnapshot:
     """Apply authority only after identity agreement; never attach observed crosswalks.
 
@@ -272,6 +284,7 @@ def assemble_metadata(
     Archive input supplies local values, never proof of those bindings or write
     permission. Writers must still preserve unsupported XML and validate output.
     """
+    publisher_names = publisher_names or PublisherNames()
     if now.tzinfo is None or now.utcoffset() is None:
         raise MetadataAssemblyError("Assembly requires an aware observation timestamp.")
     now = now.astimezone(UTC)
@@ -333,7 +346,10 @@ def assemble_metadata(
             except ValueError as exc:
                 raise MetadataAssemblyError("Unsupported issue designation.") from exc
             designations.add(designation.casefold())
-        normalized[source] = (candidate, _candidate_values(kind, candidate, diagnostics, fields))
+        normalized[source] = (
+            candidate,
+            _candidate_values(kind, candidate, diagnostics, fields, publisher_names),
+        )
     if len(designations) > 1:
         raise MetadataAssemblyError("Issue designations disagree. Review the issue match.")
 
@@ -403,7 +419,10 @@ def assemble_metadata(
                             continue
                     if field == "imprint" and (
                         not values["publisher"]
-                        or (incoming.publisher and incoming.publisher != values["publisher"])
+                        or (
+                            incoming.publisher
+                            and not publisher_names.same(incoming.publisher, values["publisher"])
+                        )
                     ):
                         continue
                 # A matching provider summary is weaker evidence than the catalog itself.

@@ -1,0 +1,54 @@
+{% from "components/dropdown_select.html" import dropdown_select %}
+{% from "components/settings_shell.html" import inline_alert, section_card, settings_footer, settings_row %}
+{% set alias_url = "/htmx/settings/metadata/publisher-aliases" %}
+<div id="publisher-aliases">
+  {% call section_card(
+    title="Publisher aliases", eyebrow="Library naming", title_style="plain", body_class="p-0",
+    description="Match alternate spellings on future metadata updates. Existing publishers, folders and files stay unchanged."
+  ) %}
+    <div class="settings-rows">
+      {% call settings_row(label="Built-in aliases", title_tag="h3") %}
+        <details class="text-sm text-pb-text-sec">
+          <summary class="cursor-pointer text-pb-text">View standard names</summary>
+          <dl class="mt-2 space-y-2">
+            {% for alias, publisher in standard_aliases|dictsort %}
+              <div class="flex flex-wrap justify-between gap-2"><dt>{{ alias }}</dt><dd>{{ publisher }}</dd></div>
+            {% endfor %}
+          </dl>
+        </details>
+      {% endcall %}
+      {% for alias, publisher in publisher_aliases|dictsort %}
+        {% call settings_row(label=alias, title_tag="h3") %}
+          <form hx-post="{{ alias_url }}" hx-target="#publisher-aliases" hx-swap="outerHTML"
+                class="flex flex-wrap items-center justify-between gap-2">
+            <input type="hidden" name="action" value="remove">
+            <input type="hidden" name="alias" value="{{ alias }}">
+            <span class="break-words text-sm text-pb-text">{{ publisher }}</span>
+            <button type="submit" class="btn-ghost" aria-label="Remove alias {{ alias }}">Remove</button>
+          </form>
+        {% endcall %}
+      {% endfor %}
+    </div>
+    <form hx-post="{{ alias_url }}" hx-target="#publisher-aliases" hx-swap="outerHTML">
+      <input type="hidden" name="action" value="add">
+      <div class="settings-rows">
+        {% call settings_row(label="Alternate name", label_for="publisher-alias-name") %}
+          <input type="text" class="input-pb w-full" id="publisher-alias-name" name="alias"
+                 maxlength="255" value="{{ alias_input|default('') }}" required>
+        {% endcall %}
+        {% call settings_row(label="Publisher", label_for="publisher-alias-target") %}
+          {{ dropdown_select(name="target", value=alias_target|default(""), options=publisher_choices,
+              trigger_id="publisher-alias-target", class_name="w-full", search_label="Search publishers") }}
+        {% endcall %}
+      </div>
+      {% call settings_footer(align="end") %}
+        {% if alias_error %}
+          {% call inline_alert(attrs='role="alert"') %}{{ alias_error }}{% endcall %}
+        {% elif alias_notice %}
+          <span role="status" class="text-sm text-pb-text-sec">{{ alias_notice }}</span>
+        {% endif %}
+        <button class="btn-primary" type="submit">Add alias</button>
+      {% endcall %}
+    </form>
+  {% endcall %}
+</div>

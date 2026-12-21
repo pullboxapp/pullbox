@@ -67,6 +67,7 @@ class SeriesMetadata:
     cover_url: str | None
     issue_count: int | None
     comicvine_url: str | None
+    publisher_comicvine_id: int | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)

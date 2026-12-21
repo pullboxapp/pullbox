@@ -78,7 +78,9 @@ async def apply_bound_archive_metadata(
             entities.insert(0, (bound.series, series_snapshot))
             series = await session.get(Series, bound.series.local_id)
             assert series is not None
-            await apply_series_metadata_values(session, series, series_snapshot.values)
+            await apply_series_metadata_values(
+                session, series, series_snapshot.values, before=bound.series.values
+            )
         issue = await session.get(Issue, bound.issues[0].local_id)
         assert issue is not None
         apply_issue_metadata_values(issue, issue_snapshot.values)

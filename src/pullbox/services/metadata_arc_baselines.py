@@ -179,10 +179,18 @@ async def persist_arc_metadata(
     arc.normalized_name = normalize_story_arc_name(title)
     arc.description = snapshot.values.description
     arc.cover_url = snapshot.values.image_url
-    # Reuse the catalog's publisher creation and caller-owned transaction.
-    from pullbox.services.story_arc_catalog_persistence import publisher_id
+    from pullbox.services.publisher_registry import resolve_publisher
 
-    arc.publisher_id = await publisher_id(session, snapshot.values.publisher)
+    if snapshot.values.publisher:
+        owner = await resolve_publisher(
+            session, snapshot.values.publisher, current_id=arc.publisher_id, create=True
+        )
+        arc.publisher_id = owner.id
+        snapshot = snapshot.model_copy(
+            update={"values": snapshot.values.model_copy(update={"publisher": owner.name})}
+        )
+    else:
+        arc.publisher_id = None
     await save_metadata_baselines(
         session, [MetadataBaselineWrite(arc.id, snapshot, saved.revision if saved else 0)]
     )

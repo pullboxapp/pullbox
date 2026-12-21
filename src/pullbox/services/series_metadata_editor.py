@@ -53,6 +53,7 @@ from pullbox.services.metadata_editor_origins import (
     verified_selection,
 )
 from pullbox.services.metadata_entity_values import apply_series_metadata_values
+from pullbox.services.metadata_imprints import series_labels
 from pullbox.services.metadata_issue_labels import SERIES_LABEL_FIELDS
 from pullbox.services.metadata_series_refresh_state import (
     SeriesRefreshState,
@@ -544,6 +545,46 @@ async def prepare_series_editor(
                 ],
             )
         )
+    if values["publisher"] and edited_fields & {"publisher", "imprint"}:
+        # Selection proofs bind the original provider spelling, not our display label.
+        publisher_edit = review.edits.get("publisher")
+        imprint_edit = review.edits.get("imprint")
+        change_parent = publisher_edit is not None and publisher_edit.action not in {
+            "library",
+            "reset",
+        }
+        change_imprint = imprint_edit is not None and imprint_edit.action not in {
+            "library",
+            "reset",
+        }
+        split = (
+            change_parent
+            and not imprint_edit
+            and "imprint" not in state.series.overrides
+            and not ("imprint" in origins and origins["imprint"].user_override)
+            and not values["imprint"]
+        )
+        owner, imprint = await series_labels(
+            session,
+            values["publisher"],
+            values["imprint"],
+            current_id=series.publisher_id,
+            allow_split=split,
+        )
+        if change_parent:
+            values["publisher"] = owner.name
+        if split and imprint:
+            edited_fields = edited_fields | {"imprint"}
+            origins["imprint"] = origins["publisher"].model_copy(
+                update={"field": "imprint", "domain": field_domain(snapshot.entity_kind, "imprint")}
+            )
+        if change_imprint or (split and imprint):
+            values["imprint"] = imprint
+        for item in fields:
+            key = item.key.removeprefix("series.")
+            if key in {"publisher", "imprint"} and key in edited_fields:
+                item.proposed = _display(values[key])
+                item.changed = True
     proposed = MetadataValues.model_validate(values)
     if proposed.imprint and not proposed.publisher:
         raise ValueError("Set the series publisher or clear Imprint before saving.")
@@ -682,7 +723,9 @@ async def save_series_editor(
         if {"status", "year_end"} & prepared.edited_fields:
             # The legacy pin owns both fields. Assembly retained the unselected pin as provenance.
             series.status_override = None
-        await apply_series_metadata_values(session, series, snapshot.values)
+        await apply_series_metadata_values(
+            session, series, snapshot.values, before=prepared.state.series.values
+        )
         series.updated_at = now
         await save_metadata_baselines(
             session,

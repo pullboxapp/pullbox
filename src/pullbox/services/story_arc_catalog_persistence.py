@@ -38,6 +38,8 @@ from pullbox.services.metadata_identity_attachment import (
     IdentityAttachmentConflictError,
     attach_verified_identities,
 )
+from pullbox.services.metadata_imprints import ensure_imprints
+from pullbox.services.publisher_registry import ensure_publisher, resolve_publisher
 from pullbox.services.story_arc_catalog_identity import catalog_owners
 from pullbox.services.story_arc_catalog_types import (
     StoryArcCatalogError,
@@ -75,12 +77,7 @@ async def canonical_root(session: AsyncSession, root_id: int) -> LibraryRoot:
 async def publisher_id(session: AsyncSession, name: str | None) -> int | None:
     if not name:
         return None
-    publisher = await session.scalar(select(Publisher).where(Publisher.name == name))
-    if publisher is None:
-        publisher = Publisher(name=name)
-        session.add(publisher)
-        await session.flush()
-    return publisher.id
+    return await ensure_publisher(session, name)
 
 
 async def seed_members(
@@ -340,8 +337,13 @@ async def _new_series(
         )
         if profile.series_type is not None and profile.series_type in SeriesType:
             series.series_type = SeriesType(profile.series_type)
-    identifier = await publisher_id(session, metadata.publisher)
-    series.publisher = await session.get(Publisher, identifier) if identifier is not None else None
+    if metadata.publisher:
+        owner = await resolve_publisher(session, metadata.publisher, create=True)
+        if owner.id:
+            series.publisher = await session.get(Publisher, owner.id)
+            if owner.imprint:
+                pair = (owner.id, owner.imprint)
+                series.imprint_id = (await ensure_imprints(session, {pair}))[pair]
     session.add(series)
     policy = await load_effective_library_ingest_policy(session, root)
     path = Path(root.path) / build_series_relative_path(series, policy)

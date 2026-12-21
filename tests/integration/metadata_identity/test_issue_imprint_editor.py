@@ -14,6 +14,46 @@ from tests.integration.metadata_identity.test_issue_metadata_editor import edit
 from tests.integration.metadata_identity.test_issue_tag_editor import preview, source
 
 
+@pytest.mark.parametrize("legacy", [True, False])
+async def test_issue_imprint_alias_retains_selected_value_and_legacy_record(
+    identity_probe_db, tmp_path, legacy
+):
+    from sqlalchemy import select
+
+    from pullbox.models import Imprint
+    from pullbox.services.issue_library_editor import save_issue_library
+    from pullbox.services.metadata_series_refresh_state import read_series_refresh_state
+
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path) as (_, _, plan):
+        binding = plan.target.binding.metadata
+        issue_id = binding.issues[0].local_id
+        series_id = binding.series.local_id
+        async with factory.begin() as db:
+            publisher = Publisher(name="DC Comics")
+            db.add(publisher)
+            await db.flush()
+            (await db.get(Series, series_id)).publisher_id = publisher.id
+            if legacy:
+                db.add(Imprint(publisher_id=publisher.id, name="Vertigo Comics"))
+        current = await read(factory, issue_id)
+        async with factory.begin() as db:
+            await save_issue_library(
+                db,
+                issue_id,
+                review(
+                    current, imprint=dict(source="custom", value="Vertigo Comics", protect=False)
+                ),
+            )
+        async with factory() as db:
+            state = await read_series_refresh_state(db, series_id)
+            member = state.issues[0]
+            assert member.values.imprint == member.baseline.values.imprint == "Vertigo"
+            assert (await db.scalars(select(Imprint.name))).all() == [
+                "Vertigo Comics" if legacy else "Vertigo"
+            ]
+
+
 async def test_imprint_frequency_library_save_clear_and_file_safety(identity_probe_db, tmp_path):
     from sqlalchemy import text
 

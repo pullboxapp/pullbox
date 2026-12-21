@@ -70,8 +70,10 @@ from pullbox.services.metadata_identity_attachment import (
     IdentityAttachmentConflictError,
     confirm_locg_catalog,
 )
+from pullbox.services.metadata_imprints import ensure_imprints
 from pullbox.services.metadata_service import MetadataService, classify_issue_metadata
 from pullbox.services.publication_classification import record_locg_issue
+from pullbox.services.publisher_registry import resolve_publisher
 from pullbox.services.series_service import SeriesService, rollback_series_folder_creation
 
 
@@ -152,7 +154,7 @@ async def plan_locg_add(
     policy = await load_effective_library_ingest_policy(session, root)
     series = _series(selection)
     if row.publisher:
-        series.publisher = Publisher(name=row.publisher)
+        series.publisher = Publisher(name=(await resolve_publisher(session, row.publisher)).name)
     folder = build_series_relative_path(series, policy).as_posix()
     monitored = await load_search_on_add_default(session)
     token = hashlib.sha256(
@@ -339,10 +341,13 @@ async def _adopt(
 ) -> tuple[Series, ExternalIdentityRef]:
     series = _series(selection)
     series.monitored = plan.monitored
+    owner = None
     if selection.series.publisher:
-        series.publisher_id = await MetadataService._ensure_publisher(
-            session, selection.series.publisher
-        )
+        owner = await resolve_publisher(session, selection.series.publisher, create=True)
+        series.publisher_id = owner.id
+        if owner.id and owner.imprint:
+            pair = (owner.id, owner.imprint)
+            series.imprint_id = (await ensure_imprints(session, {pair}))[pair]
     now = datetime.now(UTC)
     series.metadata_last_refreshed = now
     series.issue_catalog_state = IssueCatalogState.COMPLETE
@@ -384,6 +389,10 @@ async def _adopt(
     await _save_date_origins(session, issues, selection, now)
     if selection.series.overview:
         values = profile_values(selection.series)
+        if owner:
+            values["publisher"] = owner.name
+            if owner.imprint:
+                values["imprint"] = owner.imprint
         snapshot = MetadataSnapshot(
             entity_kind=MetadataEntityKind.SERIES, identities=(parent,), values=MetadataValues()
         )

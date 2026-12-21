@@ -60,6 +60,7 @@ from pullbox.services.metadata_catalog_review import apply_catalog_exclusions
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_entity_values import apply_series_metadata_values
 from pullbox.services.metadata_identity_review import unlinked_series_ids
+from pullbox.services.metadata_imprints import series_labels
 from pullbox.services.metadata_issue_catalog import (
     IssueCatalogConflictError,
     SourceIssueBatch,
@@ -490,6 +491,7 @@ async def refresh_series_catalog_from_sources(
             overrides=before.series.overrides,
             replace_managed=replace_managed,
             fields=SERIES_FIELDS | SERIES_PUBLICATION,
+            publisher_names=before.publisher_names,
         )
         # Optional lookups may spend only the remaining interactive fetch budget.
         # A timeout here must not discard a complete primary catalog.
@@ -596,6 +598,28 @@ async def refresh_series_catalog_from_sources(
                 await locg_edition_parents.remember_profile(session, standalone, parent_profile)
                 snapshot = locg_edition_parents.supplement_series(
                     snapshot, parent_profile, current.policies if replace_managed else ()
+                )
+            if snapshot.values.publisher and (
+                snapshot.values.publisher != current.series.values.publisher
+                or snapshot.values.imprint != current.series.values.imprint
+            ):
+                owner, imprint = await series_labels(
+                    session,
+                    snapshot.values.publisher,
+                    snapshot.values.imprint,
+                    current_id=await session.scalar(
+                        select(Series.publisher_id).where(Series.id == series_id)
+                    ),
+                    allow_split=False,
+                )
+                if snapshot.values.imprint == current.series.values.imprint:
+                    imprint = snapshot.values.imprint
+                snapshot = snapshot.model_copy(
+                    update={
+                        "values": snapshot.values.model_copy(
+                            update={"publisher": owner.name, "imprint": imprint}
+                        )
+                    }
                 )
             if profile:
                 await remember_metron_series_page(session, series_id, profile)
@@ -1192,7 +1216,7 @@ async def _apply(
 ) -> SeriesCatalogRefresh:
     series = await session.get(Series, state.series.local_id)
     assert series is not None
-    await apply_series_metadata_values(session, series, snapshot.values)
+    await apply_series_metadata_values(session, series, snapshot.values, before=state.series.values)
     created: tuple[int, ...] = ()
     current = state
     for index, bundle in enumerate(bundles):

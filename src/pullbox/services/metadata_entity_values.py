@@ -8,11 +8,15 @@ from pullbox.models import Issue, Series
 from pullbox.models.series import SeriesStatus, SeriesType
 from pullbox.schemas.metadata_snapshot import MetadataValues
 from pullbox.services.metadata_imprints import ensure_imprints
-from pullbox.services.metadata_service import MetadataService
+from pullbox.services.publisher_registry import ensure_publisher
 
 
 async def apply_series_metadata_values(
-    session: AsyncSession, series: Series, values: MetadataValues
+    session: AsyncSession,
+    series: Series,
+    values: MetadataValues,
+    *,
+    before: MetadataValues | None = None,
 ) -> None:
     series.title = values.title or series.title
     series.sort_title = values.sort_title or series.sort_title
@@ -22,18 +26,22 @@ async def apply_series_metadata_values(
         values.year_end,
     )
     series.cover_url = values.image_url
-    series.publisher_id = (
-        await MetadataService._ensure_publisher(session, values.publisher)
-        if values.publisher
-        else None
-    )
-    if values.imprint:
-        if series.publisher_id is None:
-            raise ValueError("Set the series publisher before assigning an imprint.")
-        key = (series.publisher_id, values.imprint)
-        series.imprint_id = (await ensure_imprints(session, {key}))[key]
-    else:
-        series.imprint_id = None
+    # A different descriptive edit must not migrate a legacy publisher or imprint.
+    parent_changed = before is None or before.publisher != values.publisher
+    if parent_changed:
+        series.publisher_id = (
+            await ensure_publisher(session, values.publisher, current_id=series.publisher_id)
+            if values.publisher
+            else None
+        )
+    if parent_changed or before is None or before.imprint != values.imprint:
+        if values.imprint:
+            if series.publisher_id is None:
+                raise ValueError("Set the series publisher before assigning an imprint.")
+            key = (series.publisher_id, values.imprint)
+            series.imprint_id = (await ensure_imprints(session, {key}))[key]
+        else:
+            series.imprint_id = None
     series.year_start_uncertain = values.year_start_uncertain
     series.year_end_uncertain = values.year_end_uncertain
     series.volume = values.volume

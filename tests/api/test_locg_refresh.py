@@ -538,7 +538,7 @@ async def test_refresh_complete_catalog_is_idempotent_without_issue_requests(
         assert result.json()["issue_count"] == 2
     async with sec_db() as db:
         state = await read_series_refresh_state(db, sid)
-        assert state.series.values.publisher == "DC"
+        assert state.series.values.publisher == "DC Comics"
         assert state.series.values.year_start == 2024
         original = await db.get(Issue, iid)
         assert original.store_date == DAY and original.status == IssueStatus.OWNED
@@ -1588,7 +1588,7 @@ async def test_linked_series_refresh_uses_priority_and_keeps_working_when_locg_p
     assert reader.issue_details.await_count == int(prefer_locg)
     async with sec_db() as db:
         state = await read_series_refresh_state(db, sid, issue_ids=(iid,))
-        assert state.series.values.publisher == ("DC" if prefer_locg else "Metron publisher")
+        assert state.series.values.publisher == ("DC Comics" if prefer_locg else "Metron publisher")
         assert state.issues[0].values.page_count == (28 if prefer_locg else 36)
         assert (state.issues[0].values.store_date == DAY) == (not paused)
 
@@ -1634,7 +1634,7 @@ async def test_locg_catalog_store_date_follows_core_priority_even_without_detail
         assert result.is_success, result.text
         async with sec_db() as db:
             state = await read_series_refresh_state(db, sid, issue_ids=(iid,))
-        assert state.series.values.publisher == ("DC" if prefer_locg else "Metron publisher")
+        assert state.series.values.publisher == ("DC Comics" if prefer_locg else "Metron publisher")
         assert state.series.values.description == "Metron summary"
         issue = state.issues[0]
         assert issue.values.description == "Metron issue" and issue.values.page_count == 36

@@ -601,8 +601,13 @@ def apply_library_field(
             values[key] = plain_description(member.baseline, member.values.description)
     else:
         raise IssueMetadataEditError("Only local corrections can be saved to the library.")
-    if key == "imprint" and values[key] and not state.series.values.publisher:
-        raise IssueMetadataEditError("Set the series publisher before assigning an imprint.")
+    if key == "imprint" and values[key]:
+        if not state.series.values.publisher:
+            raise IssueMetadataEditError("Set the series publisher before assigning an imprint.")
+        if edit.source == "custom":
+            values[key] = state.publisher_names.imprint(
+                state.series.values.publisher, str(values[key])
+            )
     origins[key] = FieldOrigin(
         field=key,
         domain=field_domain(MetadataEntityKind.ISSUE, key),
@@ -954,6 +959,15 @@ def prepare_issue_editor(
                 rating_count=_selected_votes(field, edit, previous, file_votes),
                 resource_ids=_selected_ids(edit, previous),
             )
+            if (
+                field == "imprint"
+                and edit.source not in {"reset", "library"}
+                and series.values.publisher
+                and values[field]
+            ):
+                values[field] = metadata.publisher_names.imprint(
+                    series.values.publisher, values[field]
+                )
         if field == "gtin":
             generic = barcode_gtin(
                 "gtin",

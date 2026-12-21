@@ -93,7 +93,7 @@ async def test_locg_series_choices_round_trip(
     await approve(client, sid, edits(row))
     await metadata_queue.dispatch_next()
     saved = json.loads((folder / "series.json").read_bytes())
-    assert (saved["name"], saved["publisher"], saved["year"]) == (HIT.title, "DC", 2026)
+    assert (saved["name"], saved["publisher"], saved["year"]) == (HIT.title, "DC Comics", 2026)
     assert saved["total_issues"] == 3
     sources = {o["field"]: o.get("copied_from") for o in saved["pullbox"]["snapshot"]["origins"]}
     assert all(sources[k] == "locg" for k in row["values"])

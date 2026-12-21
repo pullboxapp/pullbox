@@ -49,6 +49,9 @@ def series(source: MetadataSource, row: SeriesMetadata, identifier: str) -> Prov
         year_start=row.year_start,
         year_end=row.year_end,
         publisher=_text(row.publisher),
+        publisher_comicvine_id=row.publisher_comicvine_id
+        if source is MetadataSource.COMICVINE_API
+        else None,
         issue_count=row.issue_count,
         description=_text(row.description, 20000),
         image_url=_image_url(row.cover_url),

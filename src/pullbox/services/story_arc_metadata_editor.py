@@ -36,7 +36,7 @@ from pullbox.services.metadata_editor_origins import (
     verified_selection,
 )
 from pullbox.services.metadata_sources import read_source_policies
-from pullbox.services.story_arc_catalog_persistence import publisher_id
+from pullbox.services.publisher_registry import resolve_publisher
 from pullbox.services.story_arc_service import (
     StoryArcConflictError,
     StoryArcNotFoundError,
@@ -156,8 +156,6 @@ async def arc_metadata_editor(
                 )
             arc.name = changed["title"]
             arc.normalized_name = normalize_story_arc_name(arc.name)
-        if "publisher" in changed:
-            arc.publisher_id = await publisher_id(session, changed["publisher"])
         if "description" in changed:
             arc.description = changed["description"]
         current.update(changed)
@@ -185,6 +183,15 @@ async def arc_metadata_editor(
                 provider_managed=not protect,
                 copied_from=copied_from,
             )
+        if "publisher" in changed:
+            if changed["publisher"]:
+                owner = await resolve_publisher(
+                    session, changed["publisher"], current_id=arc.publisher_id, create=True
+                )
+                arc.publisher_id = owner.id
+                current["publisher"] = owner.name
+            else:
+                arc.publisher_id = None
         snapshot = MetadataSnapshot(
             **(
                 previous.model_dump(exclude={"identities", "values", "origins"})

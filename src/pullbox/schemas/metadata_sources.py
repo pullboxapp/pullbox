@@ -306,6 +306,9 @@ class ProviderSeriesRead(BaseModel):
     title: str
     year_start: int | None = None
     publisher: str | None = None
+    publisher_comicvine_id: int | None = Field(
+        default=None, strict=True, gt=0, le=2147483647, exclude_if=lambda v: v is None
+    )
     issue_count: int | None = None
     description: str | None = None
     resource_url: str | None = None

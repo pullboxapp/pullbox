@@ -306,6 +306,61 @@ async def test_series_labels_reject_invalid_lists(managed_series, key, value):
     assert not (folder / "series.json").exists()
 
 
+@pytest.mark.parametrize("locked", [False, True])
+async def test_known_compound_respects_a_protected_blank_imprint(managed_series, locked):
+    factory, sid, _, _, _ = managed_series
+    if locked:
+        await save(
+            factory,
+            sid,
+            SeriesMetadataEditorReview.model_validate(
+                {"mode": "library_only", "edits": {"imprint": {"action": "clear"}}}
+            ),
+        )
+    await save(
+        factory,
+        sid,
+        SeriesMetadataEditorReview.model_validate(
+            {
+                "mode": "library_only",
+                "edits": {"publisher": {"action": "set", "value": "DC Comics - Vertigo"}},
+            }
+        ),
+    )
+    async with factory() as session:
+        state = await read_series_refresh_state(session, sid, include_issues=False)
+        assert state.series.values.publisher == "DC Comics"
+        assert state.series.values.imprint == (None if locked else "Vertigo")
+        assert state.series.baseline.values.imprint == state.series.values.imprint
+
+
+async def test_unrelated_edit_preserves_compound_legacy_owner(managed_series):
+    from pullbox.models import Publisher
+
+    factory, sid, _, _, _ = managed_series
+    async with factory.begin() as db:
+        series = await db.get(Series, sid)
+        publisher = Publisher(name="BOOM! - Archaia")
+        db.add(publisher)
+        await db.flush()
+        series.publisher_id = publisher.id
+        original_id = publisher.id
+    await save(
+        factory,
+        sid,
+        SeriesMetadataEditorReview.model_validate(
+            {
+                "mode": "library_only",
+                "edits": {"description": {"action": "set", "value": "My description"}},
+            }
+        ),
+    )
+    async with factory() as db:
+        saved = await db.get(Series, sid)
+        assert saved.publisher_id == original_id
+        assert saved.imprint_id is None
+
+
 async def test_series_publication_facts_round_trip_without_changing_issues(managed_series):
     from sqlalchemy import select
 

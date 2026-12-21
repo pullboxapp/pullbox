@@ -106,3 +106,42 @@ async def test_metadata_settings_ignores_invalid_arc_check_context(authenticated
     assert response.status_code == 200
     assert "Return to update check" not in response.text
     assert "Return to Story Arc preview" not in response.text
+
+
+async def test_publisher_aliases_settings_add_and_remove_without_merging(
+    authenticated_client, sec_db
+):
+    from sqlalchemy import select
+
+    from pullbox.models import Publisher
+    from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
+
+    async with sec_db.begin() as session:
+        session.add_all([Publisher(name="Tree House Press"), Publisher(name="Standalone")])
+    url = "/htmx/settings/metadata/publisher-aliases"
+    page = await authenticated_client.get("/htmx/settings/metadata")
+    assert 'id="publisher-aliases"' in page.text
+    assert "Tree House Press" in page.text
+    assert "Marvel Comics" in page.text
+    headers = {"HX-Request": "true", "Origin": "http://testserver"}
+    body = {"action": "add", "alias": "Trees & Co", "target": "Tree House Press"}
+    assert (await authenticated_client.post(url, data=body, headers=headers)).status_code == 403
+    token = authenticated_client.cookies.get(SESSION_COOKIE_NAME) or ""
+    headers["X-CSRF-Token"] = AuthService.get_csrf_token_from_session(token) or ""
+    saved = await authenticated_client.post(url, data=body, headers=headers)
+    assert saved.status_code == 200, saved.text[:150]
+    assert "Trees &amp; Co" in saved.text
+    conflict = await authenticated_client.post(
+        url, data={**body, "alias": "Standalone"}, headers=headers
+    )
+    assert "No records were merged" in conflict.text
+    assert "Trees &amp; Co" in (await authenticated_client.get("/settings?tab=metadata")).text
+    removed = await authenticated_client.post(
+        url, data={"action": "remove", "alias": "Trees & Co"}, headers=headers
+    )
+    assert removed.status_code == 200 and "Trees &amp; Co" not in removed.text
+    async with sec_db() as session:
+        assert set(await session.scalars(select(Publisher.name))) == {
+            "Standalone",
+            "Tree House Press",
+        }

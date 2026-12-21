@@ -21,6 +21,9 @@
   {% if locg_available|default(false) %}
     {% include "partials/settings_locg_trawl.html" %}
   {% endif %}
+  {% if publisher_choices is defined %}
+    {% include "partials/settings_publisher_aliases.html" %}
+  {% endif %}
   {% if metadata_cache is defined %}
     {% call section_card(title="Metadata cache", eyebrow="Provider activity", title_style="plain") %}
       {% include "partials/metadata_cache_usage.html" %}

@@ -12,6 +12,28 @@ pytestmark = pytest.mark.e2e
 
 
 @pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 320)])
+def test_publisher_alias_settings(authed_page, seeded_server, theme, width):
+    page = authed_page
+    page.set_viewport_size({"width": width, "height": 950})
+    SettingsPage(page, seeded_server).goto("metadata")
+    page.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
+    card = page.locator("#publisher-aliases")
+    card.get_by_text("View standard names").click()
+    expect(card.get_by_text("Marvel Comics", exact=True)).to_be_visible()
+    card.get_by_label("Alternate name").fill("House of Ideas")
+    card.locator("#publisher-alias-target").click()
+    page.get_by_role("option", name="Marvel Comics", exact=True).click()
+    card.get_by_role("button", name="Add alias").click()
+    expect(card.get_by_role("status")).to_have_text("Publisher alias added.")
+    assert card.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    assert_no_axe_violations(
+        page, name=f"publisher-aliases-{theme}", include=["#publisher-aliases"]
+    )
+    card.get_by_role("button", name="Remove alias House of Ideas").click()
+    expect(card.get_by_role("status")).to_have_text("Publisher alias removed.")
+
+
+@pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 320)])
 def test_metron_quotas_show_reported_limits_and_reset_times(
     authed_page, seeded_server, theme, width
 ):

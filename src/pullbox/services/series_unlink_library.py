@@ -217,7 +217,7 @@ async def apply_parent(
             for ref in removed
         )
     ]
-    await apply_series_metadata_values(db, series, after.values)
+    await apply_series_metadata_values(db, series, after.values, before=state.series.values)
     await save_metadata_baselines(
         db, [MetadataBaselineWrite(sid, after, state.series.baseline_revision)]
     )

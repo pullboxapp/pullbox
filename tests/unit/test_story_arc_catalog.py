@@ -556,7 +556,7 @@ async def test_canonical_root_naming_and_arc_placement_root_remain_independent(
         placement_policy=StoryArcPlacementPolicyInput("copy", placement_root.id, str(placement)),
     )
     series = await db_session.scalar(select(Series).where(Series.comicvine_id == 21))
-    assert series.path == str(canonical / "DC" / "Series 21 (2020)")
+    assert series.path == str(canonical / "DC Comics" / "Series 21 (2020)")
     assert series.library_root_id == root.id and arc.target_library_root_id == placement_root.id
     assert not list(canonical.iterdir()) and not list(placement.iterdir())
 
@@ -568,7 +568,7 @@ async def test_canonical_parent_symlink_escape_fails_without_partial_rows(db_ses
     canonical.mkdir()
     outside = tmp_path / "outside"
     outside.mkdir()
-    (canonical / "DC").symlink_to(outside, target_is_directory=True)
+    (canonical / "DC Comics").symlink_to(outside, target_is_directory=True)
     root = await _root(db_session, canonical)
     db_session.add(_root_policy(root.id, "{Publisher}/{Series}"))
     await db_session.flush()

@@ -27,7 +27,6 @@ from pullbox.core.naming import (
 from pullbox.core.type_semantics import TypeFamily, issue_type_family
 from pullbox.models.creator import Creator, IssueCreator
 from pullbox.models.issue import Issue, IssueType
-from pullbox.models.publisher import Publisher
 from pullbox.models.series import (
     IssueCatalogState,
     Series,
@@ -39,6 +38,7 @@ from pullbox.providers.base import SeriesMetadata
 from pullbox.providers.metadata.comicvine import ComicVineError
 from pullbox.services.catalog.reader import CatalogIssueSummary, CatalogSeriesMetadata
 from pullbox.services.cover_cache_service import purge_series_cover_cache
+from pullbox.services.metadata_imprints import ensure_imprints
 from pullbox.services.metadata_writer_identity import (
     attach_issue_metadata_identity,
     attach_issue_summary_identities,
@@ -46,6 +46,7 @@ from pullbox.services.metadata_writer_identity import (
     comicvine_identity,
     metadata_write_scope,
 )
+from pullbox.services.publisher_registry import ensure_publisher, resolve_publisher
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -253,10 +254,6 @@ class MetadataService:
             meta.source_cutoff_at if isinstance(meta, CatalogSeriesMetadata) else datetime.now(UTC)
         )
 
-        publisher_id = None
-        if meta.publisher:
-            publisher_id = await self._ensure_publisher(session, meta.publisher)
-
         existing = (
             await session.execute(
                 select(Series).where(Series.comicvine_id == comicvine_id).with_for_update()
@@ -271,6 +268,18 @@ class MetadataService:
             # Basic catalog hydration must never replace a completed full refresh.
             await attach_series_metadata_identity(session, existing, meta, identity_origin)
             return existing
+        owner = (
+            await resolve_publisher(
+                session,
+                meta.publisher,
+                current_id=existing.publisher_id if existing else None,
+                comicvine_id=meta.publisher_comicvine_id,
+                create=True,
+            )
+            if meta.publisher
+            else None
+        )
+        publisher_id = owner.id if owner else None
         if existing:
             existing.title = meta.title
             existing.sort_title = meta.sort_title or meta.title
@@ -321,6 +330,9 @@ class MetadataService:
             series.cover_path = None
             log.debug("metadata_series_created", series_id=series.id)
 
+        if not existing and owner and owner.imprint and publisher_id:
+            pair = (publisher_id, owner.imprint)
+            series.imprint_id = (await ensure_imprints(session, {pair}))[pair]
         if existing:
             await attach_series_metadata_identity(session, series, meta, identity_origin)
         await self.classify_and_link_series(session, series)
@@ -1183,18 +1195,7 @@ class MetadataService:
 
     @staticmethod
     async def _ensure_publisher(session: AsyncSession, name: str) -> int:
-        """Find or create a publisher by name, returning the ID."""
-        existing = (
-            await session.execute(select(Publisher).where(Publisher.name == name))
-        ).scalar_one_or_none()
-
-        if existing:
-            return existing.id
-
-        publisher = Publisher(name=name)
-        session.add(publisher)
-        await session.flush()
-        return publisher.id
+        return await ensure_publisher(session, name)
 
 
 def _parse_date(value: str | None) -> date | None:

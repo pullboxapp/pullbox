@@ -13,7 +13,9 @@ from pullbox.core.metadata_identity import (
     MetadataEntityKind,
 )
 from pullbox.core.metadata_identity_state import IdentityVerificationState
+from pullbox.core.publisher_names import PublisherNames
 from pullbox.models import Issue, Series
+from pullbox.models.config import SystemConfig
 from pullbox.models.issue import IssueCoverBrand, IssueSeriesGroup, IssueType
 from pullbox.models.metadata_baseline import IssueMetadataBaseline, SeriesMetadataBaseline
 from pullbox.models.metadata_identity import (
@@ -64,6 +66,7 @@ from pullbox.services.metadata_issue_ratings import accepted_rating, read_rating
 from pullbox.services.metadata_issue_references import accepted_references, read_references
 from pullbox.services.metadata_issue_universes import accepted_universes, read_universes
 from pullbox.services.metadata_sources import read_source_policies
+from pullbox.services.publisher_registry import ALIAS_KEY, alias_rules
 
 SERIES_FIELDS = frozenset(
     {
@@ -130,6 +133,7 @@ class SeriesRefreshState:
     policies: tuple[SourcePolicyRead, ...]
     checkpoints: tuple[CatalogCheckpoint, ...] = ()
     catalog_exclusions: tuple[CatalogExcludedIssue, ...] = ()
+    publisher_names: PublisherNames = field(default_factory=PublisherNames)
 
 
 async def _read_issue_labels(
@@ -196,6 +200,7 @@ async def read_series_refresh_state(
                 Imprint.name,
                 SeriesMetadataBaseline.revision,
                 SeriesMetadataBaseline.snapshot_json,
+                select(SystemConfig.value).where(SystemConfig.key == ALIAS_KEY).scalar_subquery(),
             )
             .outerjoin(Publisher, Publisher.id == Series.publisher_id)
             .outerjoin(Imprint, Imprint.id == Series.imprint_id)
@@ -206,7 +211,8 @@ async def read_series_refresh_state(
     ).one_or_none()
     if row is None:
         raise NotFoundError("Series", series_id)
-    series, publisher, series_imprint, revision, payload = row
+    series, publisher, series_imprint, revision, payload, alias_config = row
+    publishing = alias_rules(alias_config)
     if series.issue_catalog_state is IssueCatalogState.HYDRATING and not allow_partial_catalog:
         raise ValueError("Initial metadata sync is already in progress.")
     baseline = _baseline(payload, MetadataEntityKind.SERIES)
@@ -288,6 +294,7 @@ async def read_series_refresh_state(
                 )
                 for item in await read_source_policies(session)
             ),
+            publisher_names=publishing,
         )
     members = (
         await session.execute(
@@ -419,6 +426,18 @@ async def read_series_refresh_state(
     for issue, issue_revision, issue_payload, imprint in members:
         previous = _baseline(issue_payload, MetadataEntityKind.ISSUE)
         issue_values = previous.values.model_dump() if previous else {}
+        # Reusing a legacy label must not turn the normalized selection into
+        # an apparent manual edit on the next provider refresh.
+        saved_imprint = previous.values.imprint if previous else None
+        if (
+            publisher
+            and imprint
+            and saved_imprint
+            and saved_imprint != imprint
+            and publishing.imprint(publisher, saved_imprint).casefold()
+            == publishing.imprint(publisher, imprint).casefold()
+        ):
+            imprint = saved_imprint
         links = tuple(references.get(issue.id, ()))
         if links != accepted_references(previous):
             raise ValueError("Reference links changed. Review the issue before saving.")
@@ -574,4 +593,5 @@ async def read_series_refresh_state(
         policies,
         await read_catalog_checkpoints(session, series_id),
         tuple(CatalogExcludedIssue.model_validate(item) for item in series.catalog_exclusions),
+        publisher_names=publishing,
     )

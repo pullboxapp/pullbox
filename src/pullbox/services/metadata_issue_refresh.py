@@ -384,6 +384,17 @@ async def refresh_issue_from_sources(
             from pullbox.services.issue_reference_pages import remember_metron_pages
 
             await remember_metron_pages(session, [(issue_id, metron)])
+        if (
+            current.series.values.publisher
+            and snapshot.values.imprint
+            and snapshot.values.imprint != member.values.imprint
+        ):
+            imprint = current.publisher_names.imprint(
+                current.series.values.publisher, snapshot.values.imprint
+            )
+            snapshot = snapshot.model_copy(
+                update={"values": snapshot.values.model_copy(update={"imprint": imprint})}
+            )
         apply_issue_metadata_values(issue, snapshot.values)
         await write_issue_credits(session, {issue_id: snapshot.values.credits})
         await save_metadata_baselines(

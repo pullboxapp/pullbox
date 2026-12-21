@@ -23,6 +23,7 @@ from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_series_adoption import fetch_source_series_bundle
 from pullbox.services.metadata_series_artwork import with_representative_cover
 from pullbox.services.metadata_source_reads import source_id
+from pullbox.services.publisher_registry import resolve_publisher
 
 
 async def preview_series_folder(
@@ -33,7 +34,19 @@ async def preview_series_folder(
     series = Series(
         title=profile.title,
         year_start=profile.year_start,
-        publisher=Publisher(name=profile.publisher) if profile.publisher else None,
+        publisher=Publisher(
+            name=(
+                await resolve_publisher(
+                    session,
+                    profile.publisher,
+                    comicvine_id=profile.publisher_comicvine_id
+                    if profile.source is MetadataSource.COMICVINE_API
+                    else None,
+                )
+            ).name
+        )
+        if profile.publisher
+        else None,
         comicvine_id=int(profile.external_id)
         if profile.identity_namespace is IdentityNamespace.COMICVINE
         else None,

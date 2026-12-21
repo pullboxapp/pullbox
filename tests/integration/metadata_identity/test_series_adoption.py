@@ -421,12 +421,17 @@ async def test_comicvine_native_add_preserves_compatibility_ids(identity_probe_d
     _, factory, _ = identity_probe_db
     data = bundle(numbers=("50-x",))
     data.series.source = source
+    data.series.publisher = "Marvel"
+    data.series.publisher_comicvine_id = 31
     data.series.identity_namespace = Namespace.COMICVINE
     data.issues[0].source = source
     data.issues[0].identity_namespace = Namespace.COMICVINE
     async with factory.begin() as session:
         result = await adopt_source_series_bundle(session, data)
         assert result.series.comicvine_id == 42
+        publisher = await session.get(Publisher, result.series.publisher_id)
+        assert publisher.name == "Marvel Comics"
+        assert publisher.comicvine_id == (31 if source is Source.COMICVINE_API else None)
         expected_source = "comicvine" if source is Source.COMICVINE_API else "pullbox_catalog"
         assert result.series.metadata_source == expected_source
     async with factory() as session:
