@@ -56,6 +56,7 @@ class IssueResult:
     checked: datetime
     values: dict[str, object]
     edition: EditionOffer | None = None
+    story_title: str | None = None
 
 
 async def refresh_values(
@@ -65,6 +66,7 @@ async def refresh_values(
     detail: IssueDetails,
 ) -> IssueResult:
     choices = locg_issue_editor.locg_choices(detail)
+    story_title = choices.get("title")
     release = await editor.verified_release(state, detail.price)
     if release:
         choices.update({k: v for k, v in release[1].items() if k not in choices})
@@ -74,7 +76,10 @@ async def refresh_values(
             fields[key] = custom_issue_value(key, choices[key])
     edition = {k: custom_issue_value(k, choices[k]) for k in EDITION_FIELDS & choices.keys()}
     return IssueResult(
-        checked, fields, EditionOffer("locg", edition, checked, detail.alternate_covers)
+        checked,
+        fields,
+        EditionOffer("locg", edition, checked, detail.alternate_covers),
+        story_title=story_title,
     )
 
 

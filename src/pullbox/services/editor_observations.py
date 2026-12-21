@@ -24,6 +24,7 @@ from pullbox.models.metadata_identity import (
 )
 from pullbox.models.story_arc import StoryArcExternalIdentity as ArcLink
 from pullbox.schemas.metadata_sources import ProviderIssueRead, ProviderStoryArcRead, SourceStatus
+from pullbox.services.metadata_story_titles import single_story_title
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -194,6 +195,12 @@ async def remember(
             "also_from",
         },
     )
+    if (
+        isinstance(detail, ProviderIssueRead)
+        and not (detail.title or "").strip()
+        and (title := single_story_title(detail.indexed_contents))
+    ):
+        values["story_title_choice"] = title
     await store(session, table, link, detail.source.value, values, started)
 
 

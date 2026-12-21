@@ -36,6 +36,7 @@ from pullbox.services.metadata_issue_collection import (
 from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.metadata_sources import load_source_runtime
+from pullbox.services.metadata_story_titles import single_story_title
 from pullbox.services.series_metadata_links import SOURCE_LABELS
 
 if TYPE_CHECKING:
@@ -112,11 +113,17 @@ def _values(profile: ProviderIssueRead) -> dict[str, str]:
             values[key] = display_editor_value(custom_issue_value(key, "\n".join(names)))
         except ValueError:
             continue
+    if "title" not in values and (
+        title := single_story_title(profile.indexed_contents) or profile.story_title_choice
+    ):
+        values["title"] = title
     return values
 
 
 def _apply_choices(row: ComparisonSource, profile: ProviderIssueRead, issue_id: int) -> None:
     row.values = _values(profile)
+    if "title" in row.values and not (profile.title or "").strip():
+        row.field_labels["title"] = f"{row.label} (story title)"
     row.resource_ids = {
         key: ids
         for key, ids in profile.resource_ids.items()
@@ -184,6 +191,7 @@ async def compare_issue_sources(
         gcd_api_enabled=gcd_api_enabled,
         read_cache=source_read_cache(session),
         revalidate_reads=remote,
+        include_issue_contents=True,
     )
     await session.rollback()
     capability = SourceCapability.ISSUE_DETAILS

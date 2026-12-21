@@ -683,6 +683,17 @@ even if there is no comic file. Enter one item per line. Commas belong to
 the text. Each list has its own source and refresh lock. Clearing a reprint
 label does not remove a comic, and adding a title does not create an issue.
 
+Refresh uses explicit issue titles first. If **Title** is still blank and
+unlocked, a verified provider index with exactly one main story can supply
+that story's explicit title. Previews and supplementary entries do not count.
+Two main stories are ambiguous even if one is untitled or both have the same
+name. Inferred titles are not used. Core metadata priority breaks ties between
+eligible providers. A later explicit issue title supersedes an automatic
+fallback unless the field is protected.
+
+The **Title** menu marks these provider choices with **(story title)**.
+Editing the separate **Story titles** list does not trigger this fallback.
+
 An unreviewed Metron file with a single short story still offers that story as
 an issue title, including the usual review if the titles disagree. Multiple
 stories, or a native story title longer than Pullbox's issue title limit, are

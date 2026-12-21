@@ -33,6 +33,7 @@ from pullbox.schemas.metadata_sources import (
 )
 from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReconciliation
 from pullbox.services.metadata_publication_refresh import publication_values
+from pullbox.services.metadata_story_titles import single_story_title
 from pullbox.services.provider_artwork import allowed_artwork_url
 
 type MetadataCandidate = ProviderSeriesRead | ProviderIssueRead | ProviderStoryArcRead
@@ -82,6 +83,9 @@ class FieldPriority:
     ) -> bool:
         if not prior or prior.user_override or prior.embedded_documents:
             return False
+        # An explicit issue title always supersedes a title inferred from the story index.
+        if prior.story_title_fallback:
+            return True
         saved: PrioritySource | None = prior.managed_source
         if prior.provider_managed and prior.copied_from == "locg":
             if not locg_linked or not locg_enabled():
@@ -126,6 +130,7 @@ def supplement(
     policies: Sequence[SourcePolicyRead] = (),
     *,
     source: PrioritySource = "locg",
+    story_title_fallback: bool = False,
 ) -> MetadataSnapshot:
     values = snapshot.values.model_dump()
     origins = {o.field: o for o in snapshot.origins}
@@ -139,9 +144,43 @@ def supplement(
             observed_at=checked,
             provider_managed=True,
             copied_from=source,
+            story_title_fallback=story_title_fallback,
         )
     return MetadataSnapshot.model_validate(
         {**snapshot.model_dump(), "values": values, "origins": tuple(origins.values())}
+    )
+
+
+def fill_issue_title(
+    snapshot: MetadataSnapshot,
+    profiles: Sequence[ProviderIssueRead],
+    policies: Sequence[SourcePolicyRead],
+    *,
+    locg_title: str | None = None,
+    locg_checked: datetime | None = None,
+) -> MetadataSnapshot:
+    """Only fill a gap after all explicit issue title candidates have been considered."""
+    if not eligible(snapshot, "title"):
+        return snapshot
+    choices: dict[PrioritySource, str] = {
+        profile.source: title
+        for profile in profiles
+        if (title := single_story_title(profile.indexed_contents))
+    }
+    if locg_title:
+        choices["locg"] = locg_title
+    if not choices:
+        return snapshot
+    priority = FieldPriority(policies)
+    domain = field_domain(snapshot.entity_kind, "title")
+    source = min(choices, key=lambda s: priority.rank(s, domain))
+    checked = locg_checked if source == "locg" else None
+    return supplement(
+        snapshot,
+        {"title": choices[source]},
+        checked or datetime.now(UTC),
+        source=source,
+        story_title_fallback=True,
     )
 
 

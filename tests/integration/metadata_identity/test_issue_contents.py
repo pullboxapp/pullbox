@@ -2,6 +2,7 @@
 
 import sqlite3
 from contextlib import closing
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import select
@@ -107,6 +108,68 @@ def api_story():
 
 
 @pytest.mark.parametrize(
+    "entries",
+    [
+        [{**api_story(), "title_inferred": True}],
+        [{**api_story(), "title": ""}],
+        [{**api_story(), "type": {"id": 6, "name": "cover"}}],
+        [{**api_story(), "type": {"id": 9, "name": "preview"}}],
+        [api_story(), {**api_story(), "id": 102, "sequence_number": 2}],
+        [api_story(), {**api_story(), "id": 102, "sequence_number": 2, "title": ""}],
+    ],
+)
+def test_ambiguous_or_inferred_story_is_not_an_issue_title(entries):
+    from pullbox.services.issue_editor_sources import _values
+
+    profile = api_profile(entries)
+    assert profile.indexed_contents
+    assert "title" not in _values(profile)
+
+
+@pytest.mark.parametrize("source", list(Source))
+def test_classified_story_title_choice_is_provider_independent(source):
+    from pullbox.core.metadata_identity import MetadataEntityKind
+    from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
+    from pullbox.services.issue_editor_sources import _values
+    from pullbox.services.metadata_assembly import fill_issue_title
+
+    profile = api_profile([api_story()]).model_copy(
+        update={"source": source, "identity_namespace": source.identity_namespace}
+    )
+    assert _values(profile)["title"] == "An interlude"
+    blank = MetadataSnapshot(
+        entity_kind=MetadataEntityKind.ISSUE, identities=(), values=MetadataValues()
+    )
+    filled = fill_issue_title(blank, [profile], [runtime(source, revision=1).policy])
+    assert filled.values.title == "An interlude"
+    assert filled.origins[0].copied_from == source and filled.origins[0].story_title_fallback
+    profile.title = "Issue title"
+    assert _values(profile)["title"] == "Issue title"
+
+
+@pytest.mark.parametrize("priority,expected", [(1, "LOCG story"), (3, "An interlude")])
+def test_core_priority_breaks_ties_between_qualifying_stories(priority, expected):
+    from pullbox.core.metadata_identity import MetadataEntityKind
+    from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
+    from pullbox.schemas.metadata_sources import LocgPriority, MetadataDomain
+    from pullbox.services.metadata_assembly import fill_issue_title
+
+    policy = runtime(Source.GCD_API_V2, revision=1).policy
+    policy.priority = 2
+    policy.domain_priorities = {}
+    policy.locg_priority = LocgPriority(
+        priority=4, domain_priorities={MetadataDomain.CORE: priority}
+    )
+    blank = MetadataSnapshot(
+        entity_kind=MetadataEntityKind.ISSUE, identities=(), values=MetadataValues()
+    )
+    filled = fill_issue_title(
+        blank, [api_profile([api_story()])], [policy], locg_title="LOCG story"
+    )
+    assert filled.values.title == expected
+
+
+@pytest.mark.parametrize(
     "bad",
     [
         {"id": 101},
@@ -206,8 +269,9 @@ async def test_gcd_api_stories_survive_cache_and_coexist_with_the_local_index(
         )
 
 
+@pytest.mark.parametrize("has_issue_title", [True, False])
 async def test_explicit_fetch_indexes_both_gcd_sources_but_opening_does_not(
-    identity_probe_db, tmp_path, monkeypatch
+    identity_probe_db, tmp_path, monkeypatch, has_issue_title
 ):
     from pydantic import SecretStr
 
@@ -222,6 +286,9 @@ async def test_explicit_fetch_indexes_both_gcd_sources_but_opening_does_not(
     path = catalog(tmp_path / "gcd.db")
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("UPDATE gcd_issue SET variant_of_id=9000 WHERE id=13")
+        if not has_issue_title:
+            db.execute("UPDATE gcd_issue SET title='' WHERE id=9000")
+            db.execute("UPDATE gcd_story SET title_inferred=0 WHERE id=101")
     local, api = Source.GCD_LOCAL, Source.GCD_API_V2
     adapter = IssueAdapter(api_profile([api_story()]))
     cache = MetadataReadCache(factory)
@@ -255,11 +322,18 @@ async def test_explicit_fetch_indexes_both_gcd_sources_but_opening_does_not(
             await db.commit()
             return result
 
-    await compare(False)
+    local_row = next(row for row in (await compare(False)).sources if row.source == local)
+    if has_issue_title:
+        assert local_row.values["title"] == "First" and "title" not in local_row.field_labels
+    else:
+        assert local_row.values["title"] == "Interlude"
+        assert local_row.field_labels["title"] == "GCD Local (story title)"
     assert not await records(factory) and not adapter.calls
     for _ in range(2):
         result = await compare(True)
         assert [row.source for row in result.sources] == [api]
+        assert result.sources[0].values["title"] == "An interlude"
+        assert result.sources[0].field_labels["title"].endswith("(story title)")
         assert "Inside the story" not in result.model_dump_json()
         assert sorted((r.source, r.external_id) for r in await records(factory)) == [
             (api.value, "101"),
@@ -270,6 +344,9 @@ async def test_explicit_fetch_indexes_both_gcd_sources_but_opening_does_not(
         async with factory() as db:
             assert (await db.scalars(select(IssueCoverListing.external_id))).all() == ["13"]
             assert not await db.scalar(select(IssueEdition.id))
+    monkeypatch.setattr(cache, "peek_issue", AsyncMock(return_value=None))
+    retained = next(row for row in (await compare(False)).sources if row.source == api)
+    assert retained.values["title"] == "An interlude"
     assert adapter.calls == [("issue", "9000")]
 
 
@@ -296,8 +373,11 @@ async def test_refresh_collects_verified_cache_without_requesting_lower_priority
     )
     client.read_cache = MetadataReadCache(factory)
     assert (await client.issue(source, "9000")).data
-    # Only fields the API can't supply remain. Its index is not a field winner.
+    # Leave only appearance gaps the API can't supply. Its index is not a field winner.
+    async with factory.begin() as db:
+        (await db.get(Issue, issue_id)).content_rating = "Teen"
     monkeypatch.setattr(metadata_issue_refresh, "ISSUE_FIELDS", frozenset())
+    monkeypatch.setattr(metadata_issue_refresh, "ISSUE_PUBLICATION", frozenset())
     async with factory() as db:
         await refresh_issue_from_sources(db, issue_id, registry=client, gcd_api_enabled=True)
         await db.commit()

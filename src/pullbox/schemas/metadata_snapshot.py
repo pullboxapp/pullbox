@@ -435,6 +435,7 @@ class FieldOrigin(BaseModel):
     observed_at: AwareDatetime
     user_override: bool = False
     provider_managed: bool = Field(default=False, exclude_if=lambda value: not value)
+    story_title_fallback: bool = Field(default=False, exclude_if=lambda value: not value)
     # A manual choice describes where the value came from, not who controls refresh.
     copied_from: EditorSource | None = Field(default=None, exclude_if=lambda value: value is None)
     rating_count: RatingCount | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -510,6 +511,15 @@ class MetadataSnapshot(BaseModel):
                 or origin.field in fields
                 or origin.domain is not field_domain(self.entity_kind, origin.field)
                 or (origin.user_override and origin.source is not None)
+                or (
+                    origin.story_title_fallback
+                    and (
+                        self.entity_kind is not MetadataEntityKind.ISSUE
+                        or origin.field != "title"
+                        or not origin.provider_managed
+                        or origin.copied_from is None
+                    )
+                )
                 or (
                     origin.copied_from is not None
                     and not (origin.user_override or origin.provider_managed)

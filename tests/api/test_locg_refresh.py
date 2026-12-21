@@ -52,6 +52,82 @@ async def refresh_issue(client, iid):
     return await client.post(f"/api/v1/issues/{iid}/refresh-metadata", headers=csrf(client))
 
 
+@pytest.mark.parametrize(
+    "story_title,series_sync",
+    [("The Black Angel Statue", True), ("The Back Seat Killer", False), ("Unhappy Endings", True)],
+)
+async def test_single_story_title_fills_blank_and_is_a_cached_editor_choice(
+    book, sec_db, sec_app, authenticated_client, story_title, series_sync
+):
+    from tests.unit.test_locg_contents import story
+    from tests.unit.test_locg_issue_editor import detail
+
+    reader, sid, iid = book
+    async with sec_db.begin() as db:
+        (await db.get(Issue, iid)).title = None
+    reader.issue_details.return_value = detail(
+        '<section id="stories">'
+        + story(1, "Story", "Keres").replace("Part 1", story_title)
+        + story(2, "Story Excerpt", "Other")
+        + story(3, "Back Matter", "Credits")
+        + "</section>"
+    )
+    async with sec_db() as db:
+        await refresh_issue_from_sources(
+            db,
+            iid,
+            gcd_api_enabled=False,
+            series_sync=series_sync,
+            locg=sec_app.state.locg_discovery,
+        )
+        await db.commit()
+    async with sec_db() as db:
+        saved = (await read_series_refresh_state(db, sid)).issues[0]
+        assert saved.values.title == story_title
+        assert saved.values.story_titles == (story_title,)
+    editor = f"/api/v1/issues/{iid}/metadata-editor"
+    row = (await authenticated_client.get(editor + "/sources")).json()["sources"][0]
+    assert row["values"]["title"] == story_title
+    assert row["field_labels"]["title"] == "LOCG (story title)"
+    assert row["proofs"]["title"]
+    saved = (await authenticated_client.get(editor + "/library")).json()
+    assert saved["source_labels"]["title"] == "LOCG"
+    reader.issue_details.assert_awaited_once()
+
+
+async def test_story_title_never_outranks_explicit_title_even_on_later_refresh(
+    mixed, sec_db, sec_app, authenticated_client, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from pullbox.schemas.metadata_sources import MetadataFetch, SourceStatus
+    from pullbox.services.metadata_discovery import MetadataSourceRegistry
+    from tests.unit.test_locg_contents import story
+    from tests.unit.test_locg_issue_editor import detail
+    from tests.unit.test_metadata_source_reads import issue_row
+
+    reader, _, iid = mixed
+    await set_locg_priority(authenticated_client)
+    async with sec_db.begin() as db:
+        (await db.get(Issue, iid)).title = None
+    reader.issue_details.return_value = detail(
+        '<section id="stories">' + story(1, "Story", "Keres") + "</section>"
+    )
+    metron = AsyncMock()
+    monkeypatch.setattr(MetadataSourceRegistry, "issue", metron)
+    for title in (None, "Published title", "Published title"):
+        metron.return_value = MetadataFetch(
+            status=SourceStatus.OK,
+            data=issue_row(issue_number_text="18", issue_number_key="18", title=title),
+        )
+        async with sec_db() as db:
+            await refresh_issue_from_sources(
+                db, iid, gcd_api_enabled=False, locg=sec_app.state.locg_discovery
+            )
+            await db.commit()
+            assert (await db.get(Issue, iid)).title == (title or "Part 1")
+
+
 async def test_verified_index_survives_repeat_refresh_without_changing_ownership(
     book, authenticated_client, sec_db
 ):
@@ -88,6 +164,7 @@ async def test_verified_index_survives_repeat_refresh_without_changing_ownership
         saved = (await read_series_refresh_state(db, sid)).issues
         assert len(saved) == 1 and saved[0].values.characters == ("Brainiac 419,732",)
         assert saved[0].values.story_titles == ("Part 1",)
+        assert saved[0].values.title == "Keep me"
     url = "/api/v1/issues/by-character?source=locg&character_id="
     assert (await client.get(url + "1")).json() == [iid]
     assert (await client.get(url + "2")).json() == []
@@ -634,6 +711,9 @@ async def test_refresh_separates_confirmed_conflicts_and_explicitly_unlinked_iss
 async def test_preserve_locked_blanks_and_do_not_refresh_edition_choices(
     book, authenticated_client, sec_db
 ):
+    from tests.unit.test_locg_contents import story
+    from tests.unit.test_locg_issue_editor import detail
+
     reader, sid, iid = book
     client = authenticated_client
     url = f"/api/v1/issues/{iid}/metadata-editor/library"
@@ -644,6 +724,7 @@ async def test_preserve_locked_blanks_and_do_not_refresh_edition_choices(
             "library_revision": original["revision"],
             "edits": {
                 "page_count": {"source": "custom", "value": "32", "protect": True},
+                "title": {"source": "clear", "protect": True},
                 "store_date": {"source": "clear", "protect": True},
             },
         },
@@ -651,6 +732,9 @@ async def test_preserve_locked_blanks_and_do_not_refresh_edition_choices(
     )
     assert edited.status_code == 200, edited.text
     reader.issue_details.return_value = IssueDetails(
+        contents=detail(
+            '<section id="stories">' + story(1, "Story", "Keres") + "</section>"
+        ).contents,
         description="Summary",
         page_count=48,
         release_date="2026-03-11",
@@ -664,6 +748,7 @@ async def test_preserve_locked_blanks_and_do_not_refresh_edition_choices(
     async with sec_db() as db:
         item = (await read_series_refresh_state(db, sid, issue_ids=(iid,))).issues[0]
         assert item.values.page_count == 32 and item.values.store_date is None
+        assert item.values.title is None
         assert item.values.description == "Summary" and item.values.edition_format is None
         assert not item.values.prices
 

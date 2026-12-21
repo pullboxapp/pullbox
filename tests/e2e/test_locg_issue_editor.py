@@ -18,6 +18,9 @@ from pullbox.services.locg_cache import LocgStore
 
 @pytest.mark.e2e
 def test_explicit_locg_choice_and_saved_source(authed_page, seeded_server, monkeypatch):
+    from tests.unit.test_locg_contents import story
+    from tests.unit.test_locg_issue_editor import detail
+
     async def links():
         async with get_session_factory().begin() as db:
             attrs = dict(
@@ -50,7 +53,12 @@ def test_explicit_locg_choice_and_saved_source(authed_page, seeded_server, monke
         )
     ]
     reader.issue_details.return_value = IssueDetails(
-        page_count=28, price="$4.99", description="Another summary"
+        page_count=28,
+        price="$4.99",
+        description="Another summary",
+        contents=detail(
+            '<section id="stories">' + story(1, "Story", "Batman") + "</section>"
+        ).contents,
     )
     discovery = LocgDiscovery(reader)
     monkeypatch.setattr(locg_links, "get_discovery", lambda request: discovery)
@@ -95,11 +103,16 @@ def test_explicit_locg_choice_and_saved_source(authed_page, seeded_server, monke
     field = dialog.get_by_label("New Catalog page count", exact=True)
     expect(field).to_have_value("28")
     expect(dialog.get_by_text("2 unsaved changes", exact=True)).to_be_visible()
+    dialog.get_by_role("button", name="Compare Title sources", exact=True).click(timeout=5000)
+    dialog.get_by_role("menuitem", name="LOCG (story title): Part 1").click(timeout=5000)
+    expect(dialog.get_by_label("New Title", exact=True)).to_have_value("Part 1")
+    expect(dialog.get_by_text("3 unsaved changes", exact=True)).to_be_visible()
     dialog.get_by_role("button", name="Save changes").click()
     expect(dialog).to_be_hidden()
     page.reload()
     edit.click()
-    expect(dialog.get_by_text("Saved source: LOCG", exact=True)).to_have_count(2)
+    expect(dialog.get_by_text("Saved source: LOCG", exact=True)).to_have_count(3)
+    expect(dialog.get_by_label("New Title", exact=True)).to_have_value("Part 1")
     expect(prices).to_have_value("US 4.99 USD")
     expect(field).to_have_value("28")
     assert [call.args[1] for call in reader.catalog.await_args_list] == list(range(8))

@@ -551,6 +551,8 @@ class ProviderIssueRead(BaseModel):
     indexed_contents: tuple[IndexedContent, ...] | None = Field(
         default=None, exclude=True, max_length=MAX_INDEXED_CONTENTS
     )
+    # Last verified editor comparison only, never a replacement for a fresh story index.
+    story_title_choice: str | None = Field(default=None, exclude=True, max_length=255)
     resource_ids: dict[str, AppearanceIds] = Field(default_factory=dict, exclude_if=lambda v: not v)
     list_choices: dict[str, tuple[str, ...]] = Field(
         default_factory=dict, exclude_if=lambda v: not v

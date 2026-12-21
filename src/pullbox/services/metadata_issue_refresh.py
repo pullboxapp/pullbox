@@ -20,6 +20,7 @@ from pullbox.schemas.metadata_sources import ProviderIssueRead, SourceStatus
 from pullbox.services import gcd_variants, locg_refresh
 from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, recheck_standalone_issue
 from pullbox.services.locg_budget import DetailTiming, access_kind
+from pullbox.services.metadata_assembly import fill_issue_title
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
@@ -295,7 +296,8 @@ async def refresh_issue_from_sources(
         raise ValueError(
             f"No linked provider could refresh this issue. No metadata was changed. {guidance}"
         )
-    catalogs = [item for item in fetched.candidates if isinstance(item, ProviderIssueRead)]
+    profiles = [item for item in fetched.candidates if isinstance(item, ProviderIssueRead)]
+    catalogs = profiles.copy()
     catalogs.extend(
         await catalog_only(
             registry,
@@ -351,7 +353,7 @@ async def refresh_issue_from_sources(
         issue = await session.get(Issue, issue_id)
         assert issue is not None
         offers = provider_offers(
-            [row for row in fetched.candidates if isinstance(row, ProviderIssueRead)],
+            profiles,
             datetime.now(UTC),
             reviewed_gcd=member.gcd_edition is not None,
         )
@@ -371,6 +373,13 @@ async def refresh_issue_from_sources(
             if detail.edition:
                 offers.append(detail.edition)
             await experimental.remember(session)
+        snapshot = fill_issue_title(
+            snapshot,
+            profiles,
+            current.policies,
+            locg_title=detail.story_title if detail else None,
+            locg_checked=detail.checked if detail else None,
+        )
         snapshot = apply_verified_editions(snapshot, offers, current.policies)
         if metron and additions:
             await attach_links(

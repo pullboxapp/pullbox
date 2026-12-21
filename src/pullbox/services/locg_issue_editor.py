@@ -46,6 +46,7 @@ from pullbox.services.metadata_cover_listings import save_cover_listings
 from pullbox.services.metadata_editor_origins import choice_proof, locg_links, sign_comparison
 from pullbox.services.metadata_issue_contents import save_index
 from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
+from pullbox.services.metadata_story_titles import single_story_title
 
 _DOLLAR_PRICE = re.compile(r"\$[0-9]{1,5}(?:\.[0-9]{2})?")
 
@@ -68,6 +69,7 @@ def locg_choices(detail: IssueDetails) -> dict[str, str]:
     if detail.universes:
         values["universes"] = display_editor_value(detail.universes)
     for field, value in {
+        "title": single_story_title(detail.contents),
         "description": detail.description,
         "store_date": detail.release_date,
         "page_count": detail.page_count,
@@ -314,6 +316,8 @@ class LocgEditor:
         if last:
             row.checked_at, detail = last
             row.values = locg_choices(detail)
+            if "title" in row.values:
+                row.field_labels["title"] = "LOCG (story title)"
             if worlds := structured_rows(detail.universes):
                 row.structured["universes"] = worlds
                 row.field_labels["universes"] = "LOCG (character cards)"
