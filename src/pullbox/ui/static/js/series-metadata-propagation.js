@@ -142,8 +142,7 @@ function fileCoverChoice(issueId, fileId, saved) {
     coverError: "",
     coverOptions() {
       return [
-        { value: "automatic", label: this.savedCover.automatic ? "Automatic: " + this.savedCover.automatic : "Identify automatically" },
-        { value: "unidentified", label: "Keep unidentified" },
+        { value: "unidentified", label: "Unidentified" },
         ...this.savedCover.options.map(item => ({
           value: String(item.id),
           label: item.name + (item.providers ? " (" + item.providers + ")" : ""),
@@ -153,9 +152,7 @@ function fileCoverChoice(issueId, fileId, saved) {
     coverStatus() {
       if (this.savedCover.status === "review") return "The previous cover match changed. Choose a cover again or keep it unidentified.";
       if (this.savedCover.status === "manual") return "Manually selected: " + this.savedCover.name;
-      if (this.savedCover.status === "automatic") return "Identified from the original filename and matching provider UPCs.";
-      if (this.savedCover.choice === "unidentified") return "Unidentified. Automatic matching is off for this file.";
-      return "Unidentified. No unique UPC match in the original filename.";
+      return "Unidentified";
     },
     async saveCover() {
       if (this.coverSaving) return;

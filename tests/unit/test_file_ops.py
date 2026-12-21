@@ -174,6 +174,60 @@ def source_file(tmp_path: Path) -> Path:
 class TestMoveToLibrary:
     """File is moved to comics directory under correct series folder."""
 
+    async def test_preserve_source_xml_before_embedding_and_recovery(
+        self, session: AsyncSession, issue: Issue, source_file: Path, comics_dir_config: Path
+    ) -> None:
+        from base64 import b64decode
+
+        from pullbox.core.file_ops import register_library_file
+
+        ci = b"<ComicInfo><GTIN>759606204274</GTIN><Notes>Cover B</Notes></ComicInfo>"
+        mi = b"<MetronInfo><GTIN><UPC>75960620427400141</UPC></GTIN></MetronInfo>"
+        with zipfile.ZipFile(source_file, "w") as archive:
+            archive.writestr("1.jpg", b"page")
+            archive.writestr("ComicInfo.xml", ci)
+            archive.writestr("MetronInfo.xml", mi)
+
+        def overwrite(path, payload):
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("1.jpg", b"page")
+                archive.writestr("ComicInfo.xml", b"<ComicInfo/>")
+
+        saved = await register_library_file(
+            session,
+            source_file,
+            issue,
+            MatchConfidence.MANUAL,
+            move_to_library=True,
+            transfer_method="move",
+            normalize_to_cbz=False,
+            update_embedded_comicinfo_from_match=True,
+            comicinfo_payload={"Series": "Batman"},
+            comicinfo_embedder=overwrite,
+        )
+        assert getattr(saved, "original_metadata", None)
+        path = Path(saved.file_path)
+        with zipfile.ZipFile(path) as archive:
+            assert archive.read("ComicInfo.xml") != ci
+        again = await register_library_file(
+            session,
+            path,
+            issue,
+            MatchConfidence.MANUAL,
+            move_to_library=False,
+            storage_mode=LibraryFileStorageMode.MANAGED,
+            recover_existing_managed_artifact=True,
+            rename=False,
+            normalize_to_cbz=False,
+            update_embedded_comicinfo_from_match=False,
+        )
+        assert again.id == saved.id
+        await session.refresh(again, ["original_metadata"])
+        assert {k: b64decode(v) for k, v in again.original_metadata.items()} == {
+            "ComicInfo.xml": ci,
+            "MetronInfo.xml": mi,
+        }
+
     async def test_managed_copy_and_reregistration_keep_detected_format(
         self, session: AsyncSession, issue: Issue, source_file: Path, comics_dir_config: Path
     ) -> None:
@@ -1643,6 +1697,7 @@ class TestReplacementRegistration:
 
         replacement_size = source_file.stat().st_size
         existing.page_count = 100
+        existing.original_metadata = {"ComicInfo.xml": "b2xk"}
         lf = await register_library_file(
             session,
             source_file,
@@ -1661,6 +1716,7 @@ class TestReplacementRegistration:
         assert lf.file_size == replacement_size
         assert lf.file_size != old_size
         assert lf.page_count is None
+        assert lf.original_metadata is None
         assert lf.match_confidence == MatchConfidence.MANUAL
 
     @pytest.mark.asyncio

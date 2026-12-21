@@ -34,7 +34,7 @@ type FileMetadataChoices = dict[FileMetadataField, FileMetadataSource]
 class FileCoverChoice(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")
-    choice: str = Field(pattern=r"^(automatic|unidentified|[1-9][0-9]{0,18})$")
+    choice: str = Field(pattern=r"^(unidentified|[1-9][0-9]{0,18})$")
 
 
 class FileMetadataReview(BaseModel):

@@ -200,6 +200,7 @@ async def _download_covers_for_series(event: SeriesAdded) -> None:
         return
 
     # Resolve the .covers/ directory (under comics_directory or legacy fallback)
+    from pullbox.services.cover_files import publish_provider_cover
     from pullbox.services.cover_resolver import resolve_covers_dir
 
     try:
@@ -227,7 +228,9 @@ async def _download_covers_for_series(event: SeriesAdded) -> None:
                                 and not series_obj.cover_path
                                 and series_obj.cover_url == series_cover_url
                             ):
-                                pending.replace(series_cover_dest)
+                                await asyncio.to_thread(
+                                    publish_provider_cover, pending, series_cover_dest
+                                )
                                 series_obj.cover_path = f"/api/v1/series/{series_id}/cover"
                                 await session.commit()
                                 log.info("subscriber_series_cover_downloaded")
@@ -252,7 +255,7 @@ async def _download_covers_for_series(event: SeriesAdded) -> None:
                                 )
                                 == stem
                             ):
-                                pending.replace(cover_dest)
+                                await asyncio.to_thread(publish_provider_cover, pending, cover_dest)
                                 issue_obj.cover_path = f"/api/v1/issues/{issue_id}/cover"
                                 await session.commit()
                                 downloaded += 1

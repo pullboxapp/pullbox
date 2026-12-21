@@ -676,11 +676,13 @@ class CoverQueue:
                                     success = await self._save(sid, item, data, run)
                     elif iid < 0:
                         async with self.factory() as db:
-                            data = await variant_artwork.download(
+                            variant = await variant_artwork.download(
                                 db, self.locg if wait is None else None, item.sources
                             )
-                        if data:
-                            success = await self._save(sid, item, data, run)
+                        if variant:
+                            success = await self._save(
+                                sid, item, variant[0], run, source=variant[1]
+                            )
                         elif wait is not None and any(s.provider == "locg" for s in item.sources):
                             raise ArtworkDeferredError(wait.reason, wait.until)
                     else:
@@ -700,7 +702,9 @@ class CoverQueue:
                                     blocked = wait = ArtworkDeferredError(exc.reason, exc.until)
                                     continue
                             if data is not None:
-                                success = await self._save(sid, item, data, run)
+                                success = await self._save(
+                                    sid, item, data, run, source=choice.provider
+                                )
                                 if success:
                                     previous = (sid, choice, data)
                                 break
@@ -767,7 +771,9 @@ class CoverQueue:
             await asyncio.sleep(0.2)
         return wait
 
-    async def _save(self, sid: int, item: Item, data: bytes | None, run: str) -> bool:
+    async def _save(
+        self, sid: int, item: Item, data: bytes | None, run: str, *, source: str | None = None
+    ) -> bool:
         async with self._changes, self.factory.begin() as db:
             job = await db.scalar(_work(sid).with_for_update())
             if (
@@ -802,6 +808,7 @@ class CoverQueue:
                     data,
                     item.stamp,
                     portrait=item.iid < PORTRAIT_BASE,
+                    source=source,
                 )
             if item.iid < 0:
                 return True

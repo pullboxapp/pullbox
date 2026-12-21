@@ -36,6 +36,7 @@ from pullbox.schemas.metadata_sources import (
     SourceStatus,
 )
 from pullbox.services import locg_catalog_refresh, locg_series_editor
+from pullbox.services.cover_files import publish_provider_cover
 from pullbox.services.cover_resolver import resolve_covers_dir
 from pullbox.services.gcd_unnumbered import (
     edition_date_warning,
@@ -259,7 +260,7 @@ async def _refresh_artwork(session: AsyncSession, series_id: int, url: str, cove
                 .execution_options(populate_existing=True)
             )
             if current is not None and current.cover_url == url:
-                pending.replace(destination)
+                await asyncio.to_thread(publish_provider_cover, pending, destination)
                 current.cover_path = f"/api/v1/series/{series_id}/cover"
 
 

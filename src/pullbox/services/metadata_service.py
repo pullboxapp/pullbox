@@ -1174,8 +1174,11 @@ class MetadataService:
             log.error("metadata_cover_download_failed", error=str(exc))
             return
 
+        from pullbox.services.cover_files import record_source
+
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(image_bytes)
+        await asyncio.to_thread(destination.write_bytes, image_bytes)
+        await asyncio.to_thread(record_source, destination, image_bytes, "provider")
         log.debug("metadata_cover_saved", size_bytes=len(image_bytes))
 
     @staticmethod

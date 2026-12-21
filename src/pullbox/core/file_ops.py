@@ -22,7 +22,9 @@ from sqlalchemy.orm import joinedload
 
 from pullbox.core.archive import inspect_archive_page_count
 from pullbox.core.archive_format import archive_format
+from pullbox.core.archive_metadata import MAX_METADATA_BYTES, original_documents
 from pullbox.core.exceptions import ConfigurationError
+from pullbox.core.file_safety import get_archive_size_limit_bytes
 from pullbox.core.library_comicinfo import (
     apply_comicinfo_to_imported_artifact as _apply_comicinfo_to_imported_artifact,
 )
@@ -643,6 +645,18 @@ async def register_library_file_with_metadata(
                     "Archive normalization requires the transfer method to be Move or Copy."
                 )
 
+            # Materialization itself can rewrite XML. A recovered destination
+            # has already passed this boundary and is not an original source.
+            originals = None
+            if not recover_existing_managed_artifact:
+                scan_limit = (
+                    await get_archive_size_limit_bytes(session)
+                    if source_path.suffix.lower() in {".cbr", ".rar", ".cb7", ".7z"}
+                    else MAX_METADATA_BYTES
+                )
+                originals = await asyncio.to_thread(
+                    original_documents, source_path, max_solid_scan_bytes=scan_limit
+                )
             if move_to_library and (normalize_to_cbz or update_embedded_comicinfo_from_match):
                 prepared_source, cleanup_paths = await _prepare_source_artifact(
                     source_path,
@@ -852,6 +866,8 @@ async def register_library_file_with_metadata(
                         "Existing library-file ownership cannot be changed during registration."
                     )
                 # Update match info on existing record
+                if replacement_stash is not None:
+                    existing.original_metadata = originals
                 await _update_existing_library_file_from_path(
                     existing,
                     final_path,
@@ -921,6 +937,7 @@ async def register_library_file_with_metadata(
             # Keep the canonical row identity so every dependent FK survives a
             # path-changing replacement, including clean-library adoption.
             lf = replacement_stash.library_file
+            lf.original_metadata = originals
             await _update_existing_library_file_from_path(
                 lf,
                 final_path,
@@ -947,6 +964,7 @@ async def register_library_file_with_metadata(
                 issue_id=issue.id,
                 library_root_id=root.id,
                 naming_snapshot=naming_snapshot,
+                original_metadata=originals,
                 storage_mode=effective_storage_mode,
                 source_signature=registered_signature,
             )

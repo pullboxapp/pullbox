@@ -70,11 +70,43 @@ async def test_preview_queue_restart_and_cache_hits(library):
     source.assert_awaited_once_with(7938850)
     for name in ["series.jpg", "issue_001.jpg"]:
         assert (folder / name).read_bytes() == jpeg()
+        assert art.cover_files.provenance(folder / name) == "locg"
         with Image.open(folder / "thumbnails" / name) as thumb:
             assert thumb.width <= 320 and thumb.height <= 480
     async with factory() as db:
         assert (await db.get(Issue, iid)).cover_path == f"/api/v1/issues/{iid}/cover"
         assert build_series_cover_url(await db.get(Series, sid)) != original
+
+
+def test_cover_provenance_follows_only_the_recorded_cache_file(tmp_path):
+    from pullbox.services import cover_files
+
+    path = tmp_path / "issue_001.jpg"
+    path.write_bytes(jpeg())
+    assert cover_files.provenance(path) is None
+    cover_files.install(path, jpeg(), cover_files.fingerprint(path), source="comic")
+    assert cover_files.provenance(path) == "comic"
+    path.write_bytes(jpeg((620, 950)))
+    assert cover_files.provenance(path) is None
+    cover_files.install(path, jpeg(), cover_files.fingerprint(path), source="gcd_api_v2")
+    assert cover_files.provenance(path) == "gcd_api_v2"
+    path.unlink()
+    assert cover_files.provenance(path) is None
+
+
+def test_cover_source_receipt_never_follows_links_or_writes_request_keys(tmp_path):
+    from pullbox.services import cover_files
+
+    path = tmp_path / "issue_001.jpg"
+    path.write_bytes(jpeg())
+    cover_files.record_source(path, jpeg(), "https://example.invalid/secret")
+    assert list(tmp_path.iterdir()) == [path]
+    unrelated = tmp_path / "other"
+    unrelated.write_bytes(b"other")
+    (tmp_path / ".issue_001.jpg.source").symlink_to(unrelated)
+    cover_files.install(path, jpeg(), cover_files.fingerprint(path), source="comic")
+    assert unrelated.read_bytes() == b"other"
+    assert cover_files.provenance(path) is None
 
 
 async def test_series_backfill_and_new_add_share_work(library, monkeypatch):

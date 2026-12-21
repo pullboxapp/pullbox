@@ -13,6 +13,74 @@ from PIL import Image
 from pullbox.services.provider_artwork import MAX_ARTWORK_BYTES, MAX_ARTWORK_PIXELS
 
 EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp")
+_SOURCES = {
+    "comic",
+    "provider",
+    "comicvine_api",
+    "comicvine_local",
+    "metron_api",
+    "gcd_api_v2",
+    "locg",
+}
+_MARKER = b"pullbox-cover-v1 "
+
+
+def _receipt(path: Path) -> Path:
+    return path.with_name(f".{path.name}.source")
+
+
+def record_source(path: Path, data: bytes, source: str) -> None:
+    # No provider URLs, request keys or library paths in the artwork cache.
+    if source not in _SOURCES:
+        return
+    receipt = _receipt(path)
+    try:
+        if not safe_dir(path.parent):
+            return
+        state = fingerprint(receipt)
+        if state != "missing" and (
+            state == "protected"
+            or not receipt.is_file()
+            or receipt.stat().st_size > 128
+            or not receipt.read_bytes().startswith(_MARKER)
+        ):
+            return
+        digest = hashlib.sha256(data).hexdigest()
+        _atomic(receipt, _MARKER + f"{source} {digest}".encode("ascii"), state)
+    except (OSError, ValueError):
+        # Provenance is optional. A missing or stale marker means unknown.
+        return
+
+
+def provenance(path: Path) -> str | None:
+    """Return the source only for the recorded full-size image, never by filename."""
+    receipt = _receipt(path)
+    try:
+        if (
+            not safe_dir(path.parent)
+            or fingerprint(receipt) in {"protected", "missing"}
+            or not receipt.is_file()
+            or receipt.stat().st_size > 128
+            or not path.is_file()
+            or fingerprint(path) == "protected"
+        ):
+            return None
+        data = receipt.read_bytes()
+        if not data.startswith(_MARKER):
+            return None
+        source, digest = data[len(_MARKER) :].decode("ascii").split(" ")
+        if source in _SOURCES and hashlib.sha256(read(path)).hexdigest() == digest:
+            return source
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def publish_provider_cover(pending: Path, destination: Path) -> None:
+    """Legacy provider downloads are staged until the database check succeeds."""
+    data = read(pending)
+    pending.replace(destination)
+    record_source(destination, data, "provider")
 
 
 def fingerprint(path: Path) -> str:
@@ -165,11 +233,15 @@ def audit(
         return "Protected", "protected"
 
 
-def install(path: Path, data: bytes, expected: str, *, portrait: bool = False) -> None:
+def install(
+    path: Path, data: bytes, expected: str, *, portrait: bool = False, source: str | None = None
+) -> None:
     w, h = _size(data)
     if min(w, h) < 32 if portrait else w <= 160 and h <= 240:
         raise ValueError("Only a thumbnail was available")
     _atomic(path, data, expected)
+    if source and not portrait:
+        record_source(path, data, source)
     grid_file(path, path.parent, path.stem, portrait=portrait)
 
 

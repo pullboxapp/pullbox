@@ -185,7 +185,7 @@ async def repairs(
 
 async def download(
     db: AsyncSession, locg: LocgFetch | None, choices: tuple[Choice, ...]
-) -> bytes | None:
+) -> tuple[bytes, str] | None:
     """Only fall back inside this verified group. No provider search or owned-file fallback."""
     deferred = None
     for choice in choices:
@@ -202,7 +202,7 @@ async def download(
             data = await gcd.download(db, choice)
             await db.rollback()
         if data and (jpeg := await asyncio.to_thread(cover_files.clean_jpeg, data)):
-            return jpeg
+            return jpeg, choice.provider
     if deferred:
         raise deferred
     return None
@@ -245,12 +245,15 @@ async def artwork(
         try:
             if target.reason == "Missing":
                 await db.rollback()
-                data = await download(db, locg, target.sources)
-                if not data or target != await _target(
+                result = await download(db, locg, target.sources)
+                if not result or target != await _target(
                     db, sid, iid, key, locg is not None and locg_enabled()
                 ):
                     return None
-                await asyncio.to_thread(cover_files.install, path, data, target.stamp)
+                data, source = result
+                await asyncio.to_thread(
+                    cover_files.install, path, data, target.stamp, source=source
+                )
                 if not thumbnail:
                     return data
             if thumbnail:

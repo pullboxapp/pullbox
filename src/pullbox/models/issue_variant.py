@@ -46,8 +46,7 @@ class IssueVariant(Base, IdentityMixin, TimestampMixin):
 class LibraryFileVariant(Base, IdentityMixin, TimestampMixin):
     """One operator decision per digital file, never a claim about a print copy.
 
-    No decision means automatic. A missing variant with evidence needs review;
-    one without evidence is an explicit request to keep the file unidentified.
+    No decision means unidentified. A missing variant with evidence needs review.
     """
 
     __tablename__ = "library_file_variants"

@@ -21,6 +21,7 @@ from pullbox.core.exceptions import ConfigurationError
 from pullbox.core.file_publication import rename_path_without_overwrite
 from pullbox.core.library_file_ownership import build_managed_placement_signature
 from pullbox.core.metadata_proxy import MetadataTransport
+from pullbox.services.cover_files import record_source
 from pullbox.services.cover_resolver import resolve_covers_dir
 
 if TYPE_CHECKING:
@@ -290,6 +291,7 @@ def _install_thumbnail(base: Path, series_id: int, pixels: bytes) -> None:
     base.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=base, prefix=".thumbnail-") as tmp:
         (Path(tmp) / "series.jpg").write_bytes(pixels)
+        record_source(Path(tmp) / "series.jpg", pixels, "provider")
         rename_path_without_overwrite(Path(tmp), base / str(series_id))
 
 
@@ -352,7 +354,8 @@ async def cache_series_cover(session: AsyncSession, series: Series) -> Path | No
         suffix = suffix_for_cover(response.headers.get("content-type"), series.cover_url)
         cover_dest = covers_dir / f"series{suffix}"
         covers_dir.mkdir(parents=True, exist_ok=True)
-        cover_dest.write_bytes(response.content)
+        await asyncio.to_thread(cover_dest.write_bytes, response.content)
+        await asyncio.to_thread(record_source, cover_dest, response.content, "provider")
         series.cover_path = f"/api/v1/series/{series.id}/cover"
         return cover_dest
 

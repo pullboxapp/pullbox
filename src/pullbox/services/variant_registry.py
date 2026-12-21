@@ -11,7 +11,7 @@ from sqlalchemy import delete, insert, select, update
 
 from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.core.metadata_identity_state import IdentityVerificationState
-from pullbox.models import Issue, IssueVariant, IssueVariantSource
+from pullbox.models import Issue, IssueVariant, IssueVariantSource, LibraryFileVariant
 from pullbox.models.issue_variant import primary_cover
 from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.services.variant_catalog import Group, _evidence, catalog
@@ -105,6 +105,7 @@ async def _sync_batch(db: AsyncSession, ids: Sequence[int]) -> None:
                 owners[source.listing_id] = variant.id
 
     obsolete = set(old)
+    split: set[int] = set()
     desired: list[tuple[tuple[int, str], int | None, int | None]] = []
     new: list[dict[str, object]] = []
     keys = {(v.issue_id, v.variant_key): v.id for v in old.values()}
@@ -116,6 +117,12 @@ async def _sync_batch(db: AsyncSession, ids: Sequence[int]) -> None:
             obsolete.discard(primary.id)
         desired.extend(((iid, "primary"), lid, None) for lid in bases[iid])
         groups = grouped.get(iid, [])
+        # A registry ID can survive a split, but the file decision cannot
+        # pick a side. Losing or gaining corroboration alone is not a split.
+        reused = Counter(
+            vid for group in groups for vid in {owners[r.id] for r in group.rows if r.id in owners}
+        )
+        split.update(vid for vid, count in reused.items() if count > 1)
         assigned = _assign(groups, owners)
         for i, group in enumerate(groups):
             details = _details(group)
@@ -132,6 +139,12 @@ async def _sync_batch(db: AsyncSession, ids: Sequence[int]) -> None:
             desired.extend(((iid, key), None, row.id) for row in group.rows)
 
     await db.flush()
+    for divided in batched(sorted(split), _BATCH):
+        await db.execute(
+            update(LibraryFileVariant)
+            .where(LibraryFileVariant.variant_id.in_(divided))
+            .values(variant_id=None, revision=uuid4().hex)
+        )
     if new:
         inserted = await db.execute(
             insert(IssueVariant).returning(

@@ -373,10 +373,22 @@ PostgreSQL where the code already supports it.
 ### Variant identification and copy ownership
 
 Provider listings describe editions, not owned copies. Each digital cover
-decision belongs to a library file, not to the issue. Recompute automatic
-matches from the original filename and corroborated identifiers; never infer
-Cover A from issue ownership. A user can override the match or explicitly
-keep the file unidentified. A replacement does not inherit that decision.
+decision belongs to a library file, not to the issue. Files start unidentified.
+Only an explicit manual choice identifies a digital cover. Provider barcodes
+can consolidate listings but cannot identify a user's copy. A replacement
+does not inherit the choice. A split listing requires review, while extra
+corroboration alone does not change a choice.
+
+On registration, retain unique, bounded source ComicInfo.xml and MetronInfo.xml
+members before conversion or writing. LibraryFile.original_metadata is deferred,
+private JSON mapping each document name to its exact base64-encoded bytes.
+Treat it as untrusted input, not editable values, a provider link or a cover
+decision. Never backfill it from an existing destination, log it or expose it
+in diagnostics. Replacement files receive their own snapshot.
+
+New managed issue and variant artwork records its actual source alongside the
+cached image, not the first provider attempted. Receipts contain only a source
+label and a content digest. Missing or stale receipts mean unknown provenance.
 
 The current control requires exactly one registered file. Future multi-file
 support should select a file explicitly and keep its cover separate from the

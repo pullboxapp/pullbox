@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
@@ -12,12 +11,10 @@ from uuid import uuid4
 
 from sqlalchemy import select
 
-from pullbox.core.issue_barcodes import exact_cover_code
 from pullbox.models import Issue, IssueVariant, IssueVariantSource, LibraryFile, LibraryFileVariant
 from pullbox.models.issue import IssueStatus
 from pullbox.services.library_mutation_coordination import lock_file_mutation_admission
 from pullbox.services.variant_catalog import catalog
-from pullbox.services.variant_confidence import Confidence, identifier_confidence
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,9 +36,8 @@ class Review:
     revision: str
     options: list[Option]
     choice: str
-    status: Literal["manual", "automatic", "unidentified", "review"]
+    status: Literal["manual", "unidentified", "review"]
     name: str | None
-    automatic: str | None
     variant_id: int | None
 
 
@@ -55,17 +51,6 @@ class _State:
 
 def _digest(data: object) -> str:
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
-
-
-def _original_upc(file: LibraryFile) -> str | None:
-    # A renamed destination or XML written from issue metadata can echo Cover A.
-    # Only the original basename is independent of the library's edition values.
-    source = (file.naming_snapshot or {}).get("source_path")
-    if not isinstance(source, str):
-        return None
-    name = source.replace("\\", "/").rsplit("/", 1)[-1]
-    codes = set(re.findall(r"(?<![a-zA-Z0-9])[0-9]{12}[ +\-]?[0-9]{5}(?![a-zA-Z0-9])", name))
-    return exact_cover_code(codes.pop()) if len(codes) == 1 else None
 
 
 def _placement(file: LibraryFile) -> str:
@@ -123,6 +108,7 @@ async def _state(db: AsyncSession, iid: int, fid: int, *, lock: bool = False) ->
     live = {frozenset(r.id for r in g.rows): g for g in groups}
     options: list[Option] = []
     evidence: dict[int, str] = {}
+    listings: dict[int, str] = {}
     for vid, variant in variants.items():
         if variant.variant_key == "primary":
             if not groups:
@@ -139,55 +125,37 @@ async def _state(db: AsyncSession, iid: int, fid: int, *, lock: bool = False) ->
                 for name in sorted({row.provider for row in group.rows})
             )
         options.append(Option(vid, variant.name, providers))
-        evidence[vid] = _digest((variant.variant_key, keys))
+        # Membership guards stale forms. The stable registry identity, not the
+        # changing list of corroborating providers, binds a saved selection.
+        listings[vid] = _digest((variant.variant_key, keys))
+        evidence[vid] = _digest(variant.variant_key)
     options.sort(key=lambda o: (variants[o.id].variant_key != "primary", o.name.casefold(), o.id))
     if not options and not active:
         return None
 
-    automatic_id = None
-    upc = _original_upc(file)
-    if upc and len(live) == len(members) and len(options) == len(live) + 1:
-        codes = await identifier_confidence(db, iid)
-        matches = [
-            vid
-            for vid, records in codes.items()
-            for record in records
-            if record.scheme == "upc"
-            and record.confidence == Confidence.CORROBORATED
-            and record.normalized + (record.supplement or "") == upc
-        ]
-        if len(matches) == 1 and matches[0] in evidence:
-            automatic_id = matches[0]
-
-    automatic = variants[automatic_id].name if automatic_id is not None else None
     revision = _digest(
         (
             placement,
-            evidence,
-            [(o.id, o.name) for o in options],
-            upc,
-            automatic_id,
+            listings,
+            [(o.id, o.name, o.providers) for o in options],
             decision.revision if decision else None,
         )
     )
-    identified = automatic_id
-    choice, name = "automatic", automatic
-    status: Literal["manual", "automatic", "unidentified", "review"] = (
-        "automatic" if automatic else "unidentified"
-    )
-    if active:
-        identified = None
-        choice, name = "unidentified", None
-        if active.evidence is None:
-            status = "unidentified"
-        elif active.variant_id is not None and evidence.get(active.variant_id) == active.evidence:
+    identified = None
+    choice, name = "unidentified", None
+    status: Literal["manual", "unidentified", "review"] = "unidentified"
+    if active and active.evidence:
+        if active.variant_id is not None and active.evidence in (
+            evidence.get(active.variant_id),
+            listings.get(active.variant_id),
+        ):
             identified = active.variant_id
             choice, name = str(active.variant_id), variants[active.variant_id].name
             status = "manual"
         else:
             status = "review"
     return _State(
-        Review(revision, options, choice, status, name, automatic, identified),
+        Review(revision, options, choice, status, name, identified),
         placement,
         evidence,
         decision,
@@ -205,12 +173,12 @@ async def choose(db: AsyncSession, iid: int, fid: int, revision: str, choice: st
     if not state or state.view.revision != revision:
         raise CoverChangedError
     decision = state.decision
-    if choice == "automatic":
+    if choice == "unidentified":
         if decision:
             await db.delete(decision)
     else:
         vid = next((key for key in state.evidence if str(key) == choice), None)
-        if vid is None and choice != "unidentified":
+        if vid is None:
             raise CoverChangedError
         if not decision:
             decision = LibraryFileVariant(library_file_id=fid)
@@ -218,10 +186,10 @@ async def choose(db: AsyncSession, iid: int, fid: int, revision: str, choice: st
         decision.placement = state.placement
         decision.revision = uuid4().hex
         decision.variant_id = vid
-        decision.evidence = state.evidence[vid] if vid is not None else None
+        decision.evidence = state.evidence[vid]
     await db.flush()
     result = await review(db, iid, fid)
     # Removing the last decision after a provider unlink leaves no cover UI.
-    if not result and (choice != "automatic" or state.view.options):
+    if not result and (choice != "unidentified" or state.view.options):
         raise CoverChangedError
     return result

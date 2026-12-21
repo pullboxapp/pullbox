@@ -118,6 +118,7 @@ async def test_one_file_priority_fallback_and_rebuild_only_requested(linked, mon
         assert remote.await_count == locg.await_count == 1
     files = list((folder / "variants").glob("*.jpg"))
     assert len(files) == 1
+    assert art.cover_files.provenance(files[0]) == "metron_api"
     files[0].unlink()
     plan = await worker.preview(sid)
     repairs = [item for item in plan.repairs if item.iid < 0]
@@ -128,6 +129,7 @@ async def test_one_file_priority_fallback_and_rebuild_only_requested(linked, mon
     await worker.enqueue(library.Plan(sid, plan.title, tuple(repairs)))
     await worker.drain()
     assert files[0].is_file() and remote.await_count == 2
+    assert art.cover_files.provenance(files[0]) == "metron_api"
     assert not list(folder.glob("*.jpg"))
     async with factory() as db:
         assert (await db.get(Issue, iid)).cover_path is None

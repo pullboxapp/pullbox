@@ -6,6 +6,7 @@ import io
 import random
 import tarfile
 import zipfile
+from base64 import b64encode
 from dataclasses import asdict
 from pathlib import Path
 from stat import S_IFLNK
@@ -16,7 +17,11 @@ import py7zr
 import pytest
 
 from pullbox.core.archive import ArchiveError, ArchiveReader, ArchiveResourceLimitError
-from pullbox.core.archive_metadata import MAX_METADATA_BYTES, MetadataReadDiagnostic
+from pullbox.core.archive_metadata import (
+    MAX_METADATA_BYTES,
+    MetadataReadDiagnostic,
+    original_documents,
+)
 from pullbox.core.comicinfo import parse_comicinfo
 from pullbox.core.metroninfo import parse_metroninfo
 
@@ -40,6 +45,34 @@ def _archive(path: Path, entries: list[tuple[str, bytes]]) -> Path:
             for name, payload in entries:
                 archive.writestr(payload, name)
     return path
+
+
+def test_original_receipt_never_selects_duplicate_or_unsafe_members(tmp_path: Path) -> None:
+    for i, members in enumerate(
+        [
+            [("ComicInfo.xml", COMICINFO), ("nested/ComicInfo.xml", COMICINFO)],
+            [("../ComicInfo.xml", COMICINFO)],
+            [("ComicInfo.xml", b"X" * (MAX_METADATA_BYTES + 1))],
+        ]
+    ):
+        path = _archive(tmp_path / f"{i}.cbz", [*members, ("MetronInfo.xml", METRONINFO)])
+        assert original_documents(path) == {"MetronInfo.xml": b64encode(METRONINFO).decode()}
+
+
+def test_original_solid_receipt_respects_scan_budget_not_single_document_limit(
+    tmp_path: Path,
+) -> None:
+    path = _archive(
+        tmp_path / "solid.cb7",
+        [
+            ("1.jpg", b"x" * MAX_METADATA_BYTES),
+            ("ComicInfo.xml", COMICINFO),
+        ],
+    )
+    assert original_documents(path) is None
+    assert original_documents(path, max_solid_scan_bytes=MAX_METADATA_BYTES * 2) == {
+        "ComicInfo.xml": b64encode(COMICINFO).decode()
+    }
 
 
 @pytest.mark.parametrize("suffix", [".cbz", ".cbr", ".cbt", ".cb7"])

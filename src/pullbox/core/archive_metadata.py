@@ -7,6 +7,7 @@ import io
 import tarfile
 import threading
 import zipfile
+from base64 import b64encode
 from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath
 from stat import S_IFMT, S_ISREG
@@ -20,6 +21,7 @@ from pullbox.core.archive import (
     ArchiveResourceLimitError,
     comicinfo_member_sort_key,
 )
+from pullbox.core.archive_format import archive_format
 from pullbox.core.file_safety import has_archive_member_path_traversal
 from pullbox.core.rar_backend import RarBackendUnavailableError
 
@@ -55,6 +57,39 @@ class ArchiveMetadataFiles:
     # Set only by managed-file verification, never from the XML itself.
     legacy_artist_projection: bool = field(default=False, kw_only=True)
     verified_series_title: str | None = field(default=None, kw_only=True)
+
+
+def original_documents(
+    path: Path, *, max_solid_scan_bytes: int = MAX_METADATA_BYTES
+) -> dict[str, str] | None:
+    """Snapshot unique, bounded source members, not trusted metadata or ownership.
+
+    Keep exact bytes (including encoding and whitespace) in portable JSON. A bad
+    or ambiguous member must not shadow its sibling or change import policy.
+    """
+    try:
+        if max_solid_scan_bytes <= 0 or path.is_symlink() or not path.is_file():
+            return None
+        before = path.stat()
+        kind = archive_format(path)
+        if kind not in {"cbz", "cbr", "cb7", "cbt"}:
+            return None
+        files = read_archive_metadata(path, kind, max_solid_scan_bytes=max_solid_scan_bytes)
+        after = path.stat()
+    except (ArchiveError, OSError):
+        return None
+    if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
+        after.st_dev,
+        after.st_ino,
+        after.st_size,
+        after.st_mtime_ns,
+    ):
+        return None
+    return {
+        member.name: b64encode(member.payload).decode("ascii")
+        for member in (files.comicinfo, files.metroninfo)
+        if member.payload is not None and not member.diagnostics
+    } or None
 
 
 def read_archive_metadata(

@@ -94,6 +94,10 @@ class LibraryFile(Base, IdentityMixin, TimestampMixin):
     naming_snapshot: Mapped[dict] = mapped_column(  # type: ignore[type-arg]
         JSON, default=dict, server_default="{}", nullable=False
     )
+    # Opaque pre-write documents, never loaded by ordinary library queries.
+    original_metadata: Mapped[dict[str, str] | None] = mapped_column(
+        JSON(none_as_null=True), deferred=True, deferred_raiseload=True
+    )
     storage_mode: Mapped[LibraryFileStorageMode] = mapped_column(
         SQLAlchemyEnum(
             LibraryFileStorageMode,
