@@ -427,6 +427,74 @@ async def test_file_sync_logs_review_fields_without_embedded_values(sec_db, tmp_
             assert json.loads(log.extra)["fields"] == ["issue.description"]
 
 
+@pytest.mark.parametrize(
+    ("changed_punctuation", "credit_conflict", "review"),
+    [
+        (False, False, []),
+        (True, False, ["issue.description"]),
+        (False, True, ["issue.credits"]),
+        (True, True, ["issue.description", "issue.credits"]),
+    ],
+)
+async def test_series_refresh_reconciles_existing_summary_differences_before_validation(
+    sec_db, tmp_path, refresh, changed_punctuation, credit_conflict, review
+):
+    from pullbox.schemas.metadata_credits import MetadataCredit
+    from pullbox.services.metadata_credits import write_issue_credits
+
+    async with prepared(sec_db, tmp_path) as (path, staged, plan):
+        sid = plan.target.binding.metadata.series.local_id
+        iid = plan.target.binding.metadata.issues[0].local_id
+        ci = "Who's here?\n\nMeet the crew."
+        mi = "Who\u2019s here" + ("." if changed_punctuation else "?") + "\n\nMeet the crew."
+        with ZipFile(staged.path) as original, ZipFile(path, "w") as archive:
+            archive.writestr("page.jpg", original.read("page.jpg"))
+            for name, text in (("ComicInfo.xml", ci), ("MetronInfo.xml", mi)):
+                writer = (
+                    "<Writer>File writer</Writer>"
+                    if credit_conflict and name == "ComicInfo.xml"
+                    else ""
+                )
+                end = f"</{name[:-4]}>".encode()
+                archive.writestr(
+                    name,
+                    original.read(name).replace(
+                        end, f"{writer}<Summary>{text}</Summary>".encode() + end
+                    ),
+                )
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+            if credit_conflict:
+                credits = (MetadataCredit(name="Library writer", role="writer"),)
+                await write_issue_credits(session, {iid: credits})
+            file = await session.get(LibraryFile, plan.target.binding.library_file_id)
+            file.file_size = path.stat().st_size
+            file.file_modified_at = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        report = await refresh(sid)
+        if review:
+            assert report["counts"] == {"attention": 1}, report["targets"]
+            assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+            async with sec_db() as session:
+                assert (await session.get(Issue, iid)).description is None
+                log = (
+                    await session.scalars(
+                        select(UtilityJobLog).where(UtilityJobLog.item_id.is_not(None))
+                    )
+                ).one()
+                assert log.level == "WARNING" and "Meet the crew" not in log.message + log.extra
+                assert sorted(json.loads(log.extra)["fields"]) == sorted(review)
+            return
+        assert report["counts"] == {"written": 1}, report["targets"]
+        with ZipFile(path) as archive:
+            assert archive.read("page.jpg") == b"page bytes"
+            for name in ("ComicInfo.xml", "MetronInfo.xml"):
+                assert fromstring(archive.read(name)).findtext("Summary") == mi
+        async with sec_db() as session:
+            assert (await session.get(Issue, iid)).description == mi
+        assert (await refresh(sid))["counts"] == {"current": 1}
+
+
 @pytest.mark.parametrize("existing", ["", "CoverArtist", "Colorist"])
 async def test_refresh_projects_cover_colors_without_changing_library_or_interior(
     sec_db, tmp_path, refresh, existing

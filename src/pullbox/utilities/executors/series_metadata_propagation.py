@@ -241,7 +241,16 @@ async def _project(
                         rating_conflict = exc
                         pair = True
                         continue
-                    if not pair and exc.code == "propagation_pair_required":
+                    # Only a full refresh may reconcile issue summaries. A
+                    # series-only edit must stay within its approved fields.
+                    if not pair and (
+                        exc.code == "propagation_pair_required"
+                        or (
+                            plan.refresh_paths is not None
+                            and exc.code == "unreconciled_field"
+                            and exc.field == "issue.description"
+                        )
+                    ):
                         pair = True
                         continue
                     if (

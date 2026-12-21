@@ -380,9 +380,10 @@ def file_metadata_error(exc: BaseException) -> str:
         )
     if code == "unreconciled_field":
         field = (getattr(exc, "field", None) or "metadata").removeprefix("xml.")
-        if field in SHARED_FIELD_LABELS:
+        if field == "issue.description" or field in SHARED_FIELD_LABELS:
+            label = "Summary" if field == "issue.description" else SHARED_FIELD_LABELS[field]
             return (
-                f"ComicInfo.xml and MetronInfo.xml disagree about {SHARED_FIELD_LABELS[field]}. "
+                f"ComicInfo.xml and MetronInfo.xml disagree about {label}. "
                 "Open Edit metadata on the issue to choose what to keep. "
                 "The file was left unchanged."
             )

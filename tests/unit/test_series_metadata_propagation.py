@@ -37,6 +37,21 @@ def test_selected_series_title_does_not_refresh_unselected_issue_values():
     assert ci.findtext("Title") == "Original issue"
 
 
+def test_series_only_change_requests_summary_review_without_reconciling_issue_values():
+    from pullbox.services.issue_file_metadata import file_metadata_error
+
+    series, issue, original = source_pair()
+    source = files(
+        original.comicinfo.payload.decode().replace("Keep this summary", "Tom's story"),
+        original.metroninfo.payload.decode().replace("Keep this summary", "Tom&#8217;s story"),
+    )
+    with pytest.raises(ArchiveMetadataRenderError) as caught:
+        render_series_propagation(series, issue, source, frozenset({"title"}))
+    assert (caught.value.code, caught.value.field) == ("unreconciled_field", "issue.description")
+    message = file_metadata_error(caught.value)
+    assert "Summary" in message and "Edit metadata" in message and "Tom" not in message
+
+
 @pytest.mark.parametrize(
     "field", ["description", "issue_count", "status", "year_end", "issue_number_text"]
 )
@@ -103,10 +118,13 @@ def test_all_selected_series_fields_leave_issue_data_intact(format_value):
     assert mi.findtext("Publisher/Name") == "Corrected publisher"
 
 
-def test_selected_publisher_never_discards_resource_identity():
+@pytest.mark.parametrize("summary_conflict", [False, True])
+def test_selected_publisher_never_discards_resource_identity(summary_conflict):
     series, issue, source = source_pair()
     mi = ET.fromstring(source.metroninfo.payload)
     mi.find("Publisher").set("id", "123")
+    if summary_conflict:
+        mi.find("Summary").text = "A different summary"
     series = series.model_copy(
         update={"values": series.values.model_copy(update={"publisher": "Different publisher"})}
     )

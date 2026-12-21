@@ -287,6 +287,10 @@ def render_series_propagation(
                 raise ArchiveMetadataRenderError("unsupported_content", "Publisher")
             mi.remove(publisher)
         set_text(ci, "Publisher", value)
+    # Check the original summaries only after the series-field safeguards.
+    # New discrepancies in the generated pair must still fail validation.
+    if any(d.entity == "issue" and d.field == "description" for d in archive.differences):
+        raise ArchiveMetadataRenderError("unreconciled_field", "issue.description")
     return _validated_pair(
         ci,
         mi,
