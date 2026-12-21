@@ -20,6 +20,7 @@ from pullbox.providers.metadata.locg import (
 )
 from pullbox.services import series_provider_sync as sync
 from tests.e2e.conftest import _running_live_server
+from tests.e2e.pages.series_detail import open_sync_activity
 
 pytestmark = pytest.mark.e2e
 
@@ -122,20 +123,24 @@ def test_locg_refresh_buttons(authed_page, seeded_server, monkeypatch):
     page.goto(f"{seeded_server}/series/{sid}")
     page.get_by_test_id("series-action-refresh").click()
     card = page.get_by_test_id("series-metadata-links")
-    expect(card).to_contain_text("1 of 4 catalog entries")
+    activity = open_sync_activity(page, sid)
+    expect(activity).to_contain_text("1 of 4 catalog entries")
+    expect(card.get_by_test_id("series-sync-status")).to_be_hidden()
     advance()
-    expect(card).to_contain_text("2 of 4 catalog entries", timeout=15000)
+    expect(activity).to_contain_text("2 of 4 catalog entries", timeout=15000)
     reader.series.assert_not_awaited()
     reader.issue_details.assert_not_awaited()
-    card.get_by_role("button", name="Pause sync").click()
-    expect(card.get_by_role("button", name="Resume sync")).to_be_visible()
+    activity.get_by_role("button", name="Pause", exact=True).click()
+    expect(activity.get_by_role("button", name="Resume", exact=True)).to_be_visible()
     advance()
     assert reader.catalog.await_count == 2
-    with page.expect_response(f"**/series/{sid}/metadata-sync") as refreshed:
-        card.get_by_role("button", name="Resume sync").click()
+    with page.expect_response("**/utilities/jobs/*/resume") as refreshed:
+        activity.get_by_role("button", name="Resume", exact=True).click()
     assert refreshed.value.ok, refreshed.value.text()
+    page.get_by_test_id("header-activity").locator(":scope > button").click()
     expect(page.get_by_text("Test Press", exact=True).first).to_be_visible(timeout=15000)
-    expect(card).to_contain_text("LOCG linked 1 existing issue.")
+    expect(card.get_by_test_id("series-sync-status")).to_have_attribute("data-phase", "finished")
+    expect(card.get_by_text("LOCG linked 1 existing issue.")).to_be_hidden()
     expect(card.get_by_text("Series partially refreshed.")).not_to_be_visible()
 
     async def saved_count():

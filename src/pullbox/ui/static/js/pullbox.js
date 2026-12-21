@@ -20520,7 +20520,7 @@ function seriesDetailPage(config) {
           this.refreshSourceNotices = report.notices;
           this.refreshSyncQueued = !!report.syncQueued;
           var linked = report.locgLinked;
-          if (Number.isSafeInteger(linked) && linked > 0) {
+          if (!report.syncQueued && Number.isSafeInteger(linked) && linked > 0) {
             this.refreshFeedback.show("LOCG linked " + linked + (linked === 1 ? " existing issue." : " existing issues."));
           } else if (!report.notices.length && !report.syncQueued) {
             this.refreshFeedback.show("Metadata refreshed.");

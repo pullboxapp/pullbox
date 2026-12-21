@@ -440,13 +440,14 @@ def test_series_sync_retry_failed_lookups(authed_page, seeded_server):
     expect(panel).not_to_contain_text("Check issue links")
     retry = panel.get_by_role("button", name="Retry failed lookups")
     retry.click()
-    expect(panel).to_contain_text("LOCG request cooldown")
-    expect(panel).to_contain_text("0 of 2 issues checked")
+    expect(panel).to_have_attribute("data-phase", "issues")
+    expect(panel).to_be_hidden()
+    expect(page.get_by_test_id("series-action-refresh")).to_be_disabled()
     expect(retry).not_to_be_visible()
     assert posts == [{"run_id": "a" * 32, "action": "retry"}]
 
 
-def test_series_completion_only_appears_for_a_live_retry(authed_page, seeded_server):
+def test_series_retry_clears_old_failures_without_inline_progress(authed_page, seeded_server):
     page = authed_page
     page.clock.install()
     run = {
@@ -471,18 +472,16 @@ def test_series_completion_only_appears_for_a_live_retry(authed_page, seeded_ser
     page.clock.fast_forward(6000)
     expect(card.get_by_text("#700 · LOCG: Check the link.")).to_be_visible()
     retry.click()
-    progress = card.get_by_text("Retrying failed lookups:", exact=False)
-    expect(progress).to_be_visible()
-    page.clock.fast_forward(6000)
-    expect(progress).to_be_visible()
+    panel = card.get_by_test_id("series-sync-status")
+    expect(panel).to_have_attribute("data-phase", "issues")
+    expect(panel).to_be_hidden()
+    expect(card.get_by_test_id("series-action-refresh")).to_be_disabled()
     run.update(phase="finished", done=1, failures=[])
     page.clock.fast_forward(3100)
+    expect(panel).to_have_attribute("data-phase", "finished")
+    expect(card.get_by_test_id("series-action-refresh")).to_be_enabled()
     complete = card.get_by_text("Lookup retry complete.", exact=False)
-    expect(complete).to_be_visible()
-    page.clock.fast_forward(4000)
-    expect(complete).to_be_visible()
-    page.clock.fast_forward(1100)
-    expect(complete).to_be_hidden(timeout=1000)
+    expect(complete).to_be_hidden()
     with page.expect_response("**/api/v1/series/1/metadata-sync"):
         page.reload()
     expect(card.get_by_test_id("series-sync-status")).to_be_hidden()
@@ -515,56 +514,68 @@ def test_series_refresh_replaces_only_the_same_edition_warning(authed_page, seed
     expect(panel).to_contain_text("Unrelated warning.")
 
 
-def test_fast_series_refresh_shows_a_finished_run_once(authed_page, seeded_server):
+def test_fast_series_refresh_consumes_marker_without_inline_completion(authed_page, seeded_server):
     page = authed_page
     run = {"run_id": "b" * 32, "phase": "finished", "done": 2, "total": 2}
     page.route("**/api/v1/series/1/metadata-sync", lambda route: route.fulfill(json=run))
     page.route(
         "**/api/v1/series/1/refresh",
-        lambda route: route.fulfill(json={}, headers={"X-Pullbox-Series-Sync": "queued"}),
+        lambda route: route.fulfill(
+            json={"locg_linked_count": 2}, headers={"X-Pullbox-Series-Sync": "queued"}
+        ),
     )
     SeriesDetailPage(page, seeded_server).goto(1)
     complete = page.get_by_text("Metadata check complete. 2 of 2 issues checked.", exact=True)
     expect(complete).to_be_hidden()
     with page.expect_navigation():
         page.get_by_test_id("series-action-refresh").click()
-    expect(complete).to_be_visible()
+    expect(page.get_by_test_id("series-sync-status")).to_have_attribute("data-phase", "finished")
+    expect(complete).to_be_hidden()
+    expect(page.get_by_text("LOCG linked 2 existing issues.")).to_be_hidden()
     with page.expect_response("**/api/v1/series/1/metadata-sync"):
         page.reload()
     expect(complete).to_be_hidden()
     assert not page.evaluate("window.history.state?.pullboxSeriesRefresh")
 
 
-def test_series_sync_can_pause_resume_and_cancel(authed_page, seeded_server):
+def test_series_sync_leaves_spacing_and_controls_to_activity(authed_page, seeded_server):
     page = authed_page
-    status = {"run_id": "1" * 32, "phase": "issues", "total": 28, "done": 2, "notices": []}
-    actions = []
-
-    def sync(route):
-        if route.request.method == "POST":
-            body = route.request.post_data_json
-            assert body["run_id"] == status["run_id"]
-            action = body["action"]
-            actions.append(action)
-            status["paused"] = action == "pause"
-            if action == "cancel":
-                status["phase"] = "cancelled"
-        route.fulfill(json=status)
-
-    page.route("**/api/v1/series/1/metadata-sync", sync)
+    status = {
+        "run_id": "1" * 32,
+        "phase": "issues",
+        "total": 3,
+        "done": 0,
+        "waiting": True,
+        "wait_reason": "Waiting for LOCG request spacing",
+    }
+    page.route("**/api/v1/series/1/metadata-sync", lambda route: route.fulfill(json=status))
     SeriesDetailPage(page, seeded_server).goto(1)
     card = page.get_by_test_id("series-metadata-links")
-    expect(card).to_contain_text("2 of 28 issues checked")
-    refresh = card.get_by_test_id("series-action-refresh")
-    expect(refresh).to_be_disabled()
-    card.get_by_role("button", name="Pause sync").click()
-    expect(card).to_contain_text("Synchronization paused.")
-    card.get_by_role("button", name="Resume sync").click()
-    expect(card.get_by_role("button", name="Pause sync")).to_be_enabled()
-    card.get_by_role("button", name="Cancel sync").click()
-    expect(card).to_contain_text("Completed changes were kept.")
-    expect(refresh).to_be_enabled()
-    assert actions == ["pause", "resume", "cancel"]
+    expect(card.get_by_test_id("series-sync-status")).to_have_attribute("data-phase", "issues")
+    expect(card.get_by_test_id("series-action-refresh")).to_be_disabled()
+    expect(card.get_by_test_id("series-sync-status")).to_be_hidden()
+    expect(card.get_by_text("Waiting for LOCG request spacing", exact=False)).to_be_hidden()
+    for label in ("Pause sync", "Resume sync", "Cancel sync"):
+        expect(card.get_by_role("button", name=label)).to_have_count(0)
+
+
+def test_series_sync_keeps_provider_action_when_paused(authed_page, seeded_server):
+    page = authed_page
+    message = "Provider still unavailable. Check Metadata settings before resuming."
+    state = {
+        "phase": "issues",
+        "paused": True,
+        "total": 3,
+        "done": 1,
+        "notices": [message],
+    }
+    page.route("**/api/v1/series/1/metadata-sync", lambda route: route.fulfill(json=state))
+    SeriesDetailPage(page, seeded_server).goto(1)
+    panel = page.get_by_test_id("series-sync-status")
+    expect(panel.get_by_text(message)).to_be_visible()
+    expect(panel.get_by_role("link", name="Metadata settings")).to_be_visible()
+    expect(panel).not_to_contain_text("issues checked")
+    expect(panel.get_by_role("button")).to_have_count(0)
 
 
 @pytest.mark.parametrize(

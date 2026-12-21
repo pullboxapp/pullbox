@@ -61,25 +61,9 @@ function seriesMetadataLinks(seriesId) {
     },
     syncNeedsAttention() {
       const run = this.seriesRun;
+      if (this.syncActive()) return !!(run.paused && run.notices?.length);
       return !!run && (run.phase === "failed" || run.can_retry || run.failures?.length ||
         run.review || run.locg_access || run.locg_unreleased || run.notices?.length);
-    },
-    syncLabel() {
-      const run = this.seriesRun;
-      if (!run) return "";
-      const count = run.done + " of " + run.total + (run.total === 1 ? " issue checked" : " issues checked");
-      if (run.paused) return "Synchronization paused. " + (run.wait_reason ? run.wait_reason + ". " : "") + count + ".";
-      if (run.waiting) return (run.wait_reason || "Waiting for the provider") + ". " + count + ". Pullbox will resume automatically.";
-      if (run.retrying && run.phase === "issues") return "Retrying failed lookups: " + count + ".";
-      if (run.retrying && run.phase === "finished") return "Lookup retry complete. " + count + ".";
-      if (run.phase === "catalog") return "Checking linked catalogs and matching issues...";
-      if (run.phase === "issues") return "Updating metadata: " + count + ".";
-      if (run.phase === "files") return "Checking covers and file synchronization settings...";
-      if (run.phase === "failed") return "Synchronization stopped. " + count + ".";
-      if (run.phase === "cancelled") return "Synchronization cancelled. Completed changes were kept.";
-      return "Metadata check complete. " + count + "." +
-        (run.covers_queued ? " Covers queued for repair: " + run.covers_queued + "." : "") +
-        (run.files_queued ? " Comic file checks queued." : "");
     },
     syncFailureLabel(item) {
       return "#" + item.number + " · " + item.provider + ": " + item.message;
@@ -120,14 +104,8 @@ function seriesMetadataLinks(seriesId) {
         }
         if (!document.hidden && this.syncActive() && !state.paused) {
           this.syncTimer = setTimeout(() => this.readSync(), state.waiting ? 10000 : 3000);
-        } else if (state && !this.syncActive() && !this.syncNeedsAttention() && (active || action || fresh)) {
-          this.feedback.show(this.syncLabel());
         }
         if ((active || fresh) && state?.phase === "finished") {
-          if (state.locg_linked_count) {
-            const count = state.locg_linked_count;
-            this.refreshFeedback.show("LOCG linked " + count + (count === 1 ? " existing issue." : " existing issues."));
-          }
           this.locgReview = (state.failures || [])
             .filter(item => item.provider === "LOCG" && item.code === "no_link")
             .map(item => ({ id: item.issue_id, number: item.number }));
@@ -826,7 +804,7 @@ function metadataEntityLinks(kind, localId) {
       const locg = result.source === "locg";
       if (locg && issueMode) return "LOCG issue linked. No metadata or files changed.";
       if (locg && result.edition) return "LOCG edition linked to this book and its only issue.";
-      if (result.sync_queued) return (locg ? "LOCG series" : "Provider") + " linked. Checking existing issues.";
+      if (result.sync_queued) return locg ? "LOCG series linked." : "Provider linked.";
       if (result.catalog_progress) return "LOCG series linked. Checking existing issues.";
       const message = [locg ? "LOCG series linked." : "Provider linked."];
       const issues = result.issue_links;

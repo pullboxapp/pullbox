@@ -1,5 +1,5 @@
 <div x-data="seriesMetadataPropagation({{ series.id }})" data-testid="series-metadata-propagation" @series-metadata-editor-saved.window="page = 1; load()">
-  <div class="flex flex-wrap items-center gap-2" x-cloak x-show="loadError || active() || needsReview()">
+  <div class="flex flex-wrap items-center gap-2" x-cloak x-show="loadError || needsReview() || (active() && report.mode !== 'sync')">
     <p class="text-sm text-pb-text-sec" role="status" x-text="notice()"></p>
     <button type="button" class="btn-ghost btn-sm" x-show="loadError" @click="load()">Retry status check</button>
     <button type="button" class="btn-ghost btn-sm" x-show="!loadError && needsReview()" aria-haspopup="dialog" @click="show()">Review comic files</button>

@@ -9,7 +9,7 @@ import pytest
 from playwright.sync_api import expect
 
 from pullbox.providers.metadata.comicvine import ComicVineError, ComicVineProvider
-from tests.e2e.pages.series_detail import background_refresh
+from tests.e2e.pages.series_detail import background_refresh, open_sync_activity
 from tests.e2e.test_series_refresh_priority import _linked_catalogs, _priority_controls
 from tests.e2e.whats_new_upgrade import legacy_snapshot
 from tests.e2e.whats_new_upgrade import seeded_server as seeded_server
@@ -117,9 +117,9 @@ def test_series_refresh_reports_only_actionable_outages(
     run_id = response.value.json()["run_id"]
     panel = page.get_by_test_id("series-sync-status")
     expect(panel).to_have_attribute("data-run-id", run_id)
-    expect(panel).to_contain_text("Pullbox will resume automatically.")
-    expect(panel).to_contain_text("ComicVine API: request timed out; try again in")
-    expect(panel).not_to_contain_text("GCD Local:")
+    activity = open_sync_activity(page, 27)
+    expect(activity).to_contain_text("Waiting for Comic Vine API")
+    expect(panel).to_be_hidden()
     assert not attempts
     assert saved()[0] == baseline[0]
     assert (
@@ -133,13 +133,14 @@ def test_series_refresh_reports_only_actionable_outages(
             return super().now(tz) + timedelta(minutes=6)
 
     # Pause while advancing the two clocks, then wake the same durable run.
-    panel.get_by_role("button", name="Pause sync").click()
-    resume = panel.get_by_role("button", name="Resume sync")
+    activity.get_by_role("button", name="Pause", exact=True).click()
+    resume = activity.get_by_role("button", name="Resume", exact=True)
     expect(resume).to_be_visible()
     assert not attempts
     monkeypatch.setattr("pullbox.services.metadata_account_admission.datetime", AfterCooldown)
     monkeypatch.setattr("pullbox.services.series_provider_sync.datetime", AfterCooldown)
     resume.click()
+    page.get_by_test_id("header-activity").locator(":scope > button").click()
     expect(panel).to_have_attribute("data-phase", "finished")
     expect(panel).to_have_attribute("data-run-id", run_id)
     assert attempts == ["/issue/4000-272701/"]

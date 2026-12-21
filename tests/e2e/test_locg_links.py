@@ -19,6 +19,7 @@ from pullbox.providers.metadata.locg import (
     SeriesPage,
 )
 from tests.e2e.pages.provider_link import click_with_spinner
+from tests.e2e.pages.series_detail import open_sync_activity
 from tests.e2e.test_locg_refresh import catalog_worker
 from tests.e2e.test_locg_refresh import live_server as live_server
 
@@ -392,16 +393,25 @@ def test_series_link_reports_matches_and_only_refreshes_the_linked_issue(
     dialog.get_by_role("button", name="Review Batman Beyond").click()
     reader.catalog.assert_not_awaited()
     dialog.get_by_role("button", name="Link this series").click()
-    expect(card).to_contain_text("1 of 2 catalog entries")
-    card.get_by_role("button", name="Pause sync").click()
-    expect(card.get_by_role("button", name="Resume sync")).to_be_visible()
+    activity = open_sync_activity(page, 2)
+    expect(activity).to_contain_text("1 of 2 catalog entries")
+    expect(card.get_by_test_id("series-sync-status")).to_be_hidden()
+    expect(card.get_by_text("Checking existing issues.", exact=False)).to_be_hidden()
+    activity.get_by_role("button", name="Pause", exact=True).click()
+    expect(activity.get_by_role("button", name="Resume", exact=True)).to_be_visible()
     page.reload()
-    expect(card).to_contain_text("Synchronization paused")
+    activity = open_sync_activity(page, 2)
+    expect(activity).to_contain_text("Paused")
+    expect(card.get_by_test_id("series-sync-status")).to_be_hidden()
     reader.catalog.assert_awaited_once_with(43, 0)
     reader.issue_details.assert_not_awaited()
     advance()
-    card.get_by_role("button", name="Resume sync").click()
-    expect(card).to_contain_text("LOCG linked 1 existing issue.", timeout=15000)
+    activity.get_by_role("button", name="Resume", exact=True).click()
+    page.get_by_test_id("header-activity").locator(":scope > button").click()
+    expect(card.get_by_test_id("series-sync-status")).to_have_attribute(
+        "data-phase", "finished", timeout=15000
+    )
+    expect(card.get_by_text("LOCG linked 1 existing issue.")).to_be_hidden()
     card.get_by_role("button", name="Review unlinked issues (2)").click()
     expect(card.get_by_role("link", name="Issue #1", exact=True)).to_have_count(0)
     card.get_by_role("link", name="Issue #2", exact=True).click()
@@ -508,10 +518,14 @@ def test_link_locg_series_then_issue(authed_page, seeded_server, monkeypatch):
         expect(dialog).not_to_be_visible()
         expect(card).to_contain_text("LOCG " + kind + " linked")
         if kind == "series":
-            expect(card).to_contain_text("1 of 3 catalog entries")
+            activity = open_sync_activity(page, 1)
+            expect(activity).to_contain_text("1 of 3 catalog entries")
+            expect(card.get_by_test_id("series-sync-status")).to_be_hidden()
             reader.catalog.assert_awaited_once_with(42, 0)
-            card.get_by_role("button", name="Cancel sync").click()
-            expect(card.get_by_role("button", name="Cancel sync")).to_be_hidden()
+            activity.get_by_role("button", name="Cancel", exact=True).click()
+            expect(card.get_by_test_id("series-sync-status")).to_have_attribute(
+                "data-phase", "cancelled"
+            )
         page.reload()
         expect(card).to_contain_text("LOCG " + external_id)
         if kind == "series":

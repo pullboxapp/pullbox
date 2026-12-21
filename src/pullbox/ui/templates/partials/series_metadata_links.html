@@ -42,29 +42,24 @@
     {% endif %}
   {% endcall %}
   {% with entity = "series" %}{% include "partials/provider_unlink.html" %}{% endwith %}
-  <div x-cloak x-show="syncActive() || syncUnavailable || syncNeedsAttention()" data-testid="series-sync-status"
+  <div x-cloak x-show="syncUnavailable || syncNeedsAttention()" data-testid="series-sync-status"
        :data-run-id="seriesRun?.run_id" :data-phase="seriesRun?.phase" class="space-y-2 text-sm text-pb-text">
-    <div class="flex flex-wrap items-center gap-2">
-      <p aria-live="polite" x-text="syncUnavailable ? 'Could not check synchronization progress.' : (syncActive() || seriesRun?.phase === 'failed' ? syncLabel() : '')"></p>
-      <button type="button" class="btn-ghost btn-sm" x-show="syncUnavailable" @click="readSync()">Retry status</button>
-      <template x-if="seriesRun?.phase === 'finished' && seriesRun.can_retry && !syncUnavailable">
-        <button type="button" class="btn-ghost btn-sm" :disabled="syncBusy" @click="readSync('retry')">Retry failed lookups</button>
-      </template>
-      <template x-if="syncActive() && !syncUnavailable">
-        <div class="flex items-center gap-2">
-          <button type="button" class="btn-ghost btn-sm" :disabled="syncBusy" @click="readSync(seriesRun.paused ? 'resume' : 'pause')" x-text="seriesRun.paused ? 'Resume sync' : 'Pause sync'"></button>
-          <button type="button" class="btn-ghost btn-sm" :disabled="syncBusy" @click="readSync('cancel')">Cancel sync</button>
-        </div>
-      </template>
+    <div class="flex flex-wrap items-center gap-2" x-show="syncUnavailable">
+      <p role="status">Could not check synchronization progress.</p>
+      <button type="button" class="btn-ghost btn-sm" @click="readSync()">Retry status</button>
     </div>
-    <template x-if="seriesRun?.failures?.length">
+    <p role="status" class="text-pb-warning" x-show="seriesRun?.phase === 'failed' && !seriesRun.notices?.length">Synchronization stopped. Review the series and its provider links.</p>
+    <template x-if="seriesRun?.phase === 'finished' && seriesRun.can_retry && !syncUnavailable">
+      <button type="button" class="btn-ghost btn-sm" :disabled="syncBusy" @click="readSync('retry')">Retry failed lookups</button>
+    </template>
+    <template x-if="!syncActive() && seriesRun?.failures?.length">
       <ul class="max-h-48 space-y-1 overflow-y-auto text-pb-warning" aria-label="Issue lookup details">
         <template x-for="(failure, index) in seriesRun.failures" :key="index">
           <li x-text="syncFailureLabel(failure)"></li>
         </template>
       </ul>
     </template>
-    <template x-if="seriesRun?.review && !seriesRun.failures?.length">
+    <template x-if="!syncActive() && seriesRun?.review && !seriesRun.failures?.length">
       <p class="text-pb-warning" x-text="'Earlier refresh did not record the reason for ' + seriesRun.review + ' issues: #' + seriesRun.examples.join(', #') + (seriesRun.review > seriesRun.examples.length ? ' and more.' : '.')"></p>
     </template>
     <template x-if="seriesRun?.locg_access">

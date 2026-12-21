@@ -241,7 +241,7 @@ def test_protected_title_opens_series_editor_without_writing_or_reusing_preview(
 def test_series_refresh_surfaces_only_unresolved_comic_work(authed_page, seeded_server):
     page = authed_page
     state = {
-        "job": {"id": "a" * 32, "state": "COMPLETED", "percent": 100},
+        "job": {"id": "a" * 32, "state": "RUNNING", "percent": 50},
         "mode": "sync",
         "fields": ["title"],
         "counts": {"current": 1},
@@ -254,14 +254,17 @@ def test_series_refresh_surfaces_only_unresolved_comic_work(authed_page, seeded_
         "**/api/v1/series/1/refresh",
         lambda route: route.fulfill(json={"id": 1}, headers={"X-Pullbox-Series-Json": "current"}),
     )
-    page.goto(f"{seeded_server}/series/1")
+    with page.expect_response("**/api/v1/series/1/metadata-propagation/job*"):
+        page.goto(f"{seeded_server}/series/1")
     card = page.get_by_test_id("series-metadata-links")
+    expect(card.get_by_text("Checking and synchronizing comic files...")).to_be_hidden()
     review = card.get_by_role("button", name="Review comic files", exact=True)
     expect(card.locator("summary").filter(has_text="File synchronization")).to_have_count(0)
     expect(review).to_be_hidden()
     expect(card.get_by_role("button", name="Review series.json", exact=True)).to_have_count(0)
     state.update(
         {
+            "job": {"id": "a" * 32, "state": "COMPLETED", "percent": 100},
             "counts": {"attention": 1},
             "targets": [
                 {

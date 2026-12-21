@@ -10,6 +10,16 @@ if TYPE_CHECKING:
     from playwright.sync_api import Locator, Page
 
 
+def open_sync_activity(page: Page, sid: int) -> Locator:
+    """Select the active job, not a previous completion for the same series."""
+    page.get_by_test_id("header-activity").locator(":scope > button").click()
+    return (
+        page.get_by_test_id("header-activity-operation")
+        .filter(has_text="Metadata synchronization", has=page.locator(f'a[href="/series/{sid}"]'))
+        .filter(has=page.get_by_role("button", name="Cancel", exact=True))
+    )
+
+
 def background_refresh(
     page: Page, sid: int, *, phase: str = "finished", from_banner: bool = False
 ) -> dict:

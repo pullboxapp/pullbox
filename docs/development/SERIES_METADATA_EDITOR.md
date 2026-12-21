@@ -127,6 +127,11 @@ The stored retry checks the exact provider link again, including its revision.
 Changing the link requires review. The series' comic-file stage follows the
 issue checks. Pause, resume and cancel still apply to the entire series job.
 
+Use **Background Activity** or **Utilities > Queue** for progress, provider
+waits and controls, whether you started a refresh or linked a provider.
+**Metadata Sources** shows exceptions such as failed lookups, unconfirmed
+matches and files that need review, not routine job updates.
+
 Series refresh also considers publisher-scoped imprints, country, publication
 frequency and notes, color, dimensions, paper stock, binding, year certainty
 and complete keyword lists when the linked series details supply them.

@@ -1,4 +1,4 @@
-"""The same metadata run is controllable from the series and the utility queue."""
+"""Activity and Utilities control the run; Series Details only shows exceptions."""
 
 from datetime import UTC, datetime, timedelta
 
@@ -13,7 +13,7 @@ from tests.e2e.pages.utilities import UtilitiesPage
 pytestmark = pytest.mark.e2e
 
 
-def test_refresh_queues_without_reloading_and_keeps_progress_visible(authed_page, seeded_server):
+def test_refresh_queues_silently_without_hiding_file_review(authed_page, seeded_server):
     page = authed_page
     run = {"run_id": "f" * 32, "phase": "catalog", "total": 2, "done": 0}
     scheduled = []
@@ -34,21 +34,24 @@ def test_refresh_queues_without_reloading_and_keeps_progress_visible(authed_page
         SeriesDetailPage(page, seeded_server).goto(1)
     navigations = []
     page.on("framenavigated", lambda frame: navigations.append(frame.url))
-    with page.expect_response("**/api/v1/series/1/refresh"):
+    with page.expect_response("**/api/v1/series/1/metadata-sync"):
         page.get_by_test_id("series-action-refresh").click()
     assert scheduled == ["background"]
+    card = page.get_by_test_id("series-metadata-links")
     panel = page.get_by_test_id("series-sync-status")
-    expect(panel).to_contain_text("Checking linked catalogs")
-    expect(panel.get_by_role("button", name="Pause sync")).to_be_visible()
+    expect(panel).to_have_attribute("data-phase", "catalog")
+    expect(panel).to_be_hidden()
+    expect(card.get_by_test_id("series-action-refresh")).to_be_disabled()
+    expect(card.get_by_role("button", name="Link provider", exact=True)).to_be_disabled()
     run.update(
         phase="finished",
         done=2,
         sidecar_outcome="review",
         sidecar_counts={"updated": 1, "current": 0, "blocked": 1},
     )
-    expect(
-        page.get_by_text("Metadata check complete. 2 of 2 issues checked.", exact=True)
-    ).to_be_visible()
+    expect(panel).to_have_attribute("data-phase", "finished")
+    expect(card.get_by_test_id("series-action-refresh")).to_be_enabled()
+    expect(card.get_by_text("Metadata check complete.", exact=False)).to_be_hidden()
     expect(page.get_by_text("1 not written", exact=False)).to_be_visible()
     assert not navigations
 
@@ -94,12 +97,15 @@ def test_metadata_activity_controls_follow_the_same_run(authed_page, seeded_serv
     entry.get_by_role("link", name="View").click()
     expect(page).to_have_url(f"{seeded_server}/series/1")
     panel = page.get_by_test_id("series-sync-status")
-    expect(panel.get_by_role("button", name="Resume sync")).to_be_visible()
+    refresh = page.get_by_test_id("series-action-refresh")
+    expect(refresh).to_be_disabled()
+    expect(panel).to_be_hidden()
     page.set_viewport_size({"width": 360, "height": 740})
     toggle.click()
     entry.get_by_role("button", name="Resume", exact=True).click()
     expect(entry).to_contain_text(f"Waiting for Metron Resumes {expected}")
-    expect(panel.get_by_role("button", name="Pause sync")).to_be_visible()
+    expect(panel).to_be_hidden()
+    expect(refresh).to_be_disabled()
     assert entry.evaluate("el => el.scrollWidth <= el.clientWidth")
     entry.screenshot(path=tmp_path / "sync-activity-mobile.png")
     entry.get_by_role("button", name="Cancel", exact=True).click()
@@ -109,7 +115,9 @@ def test_metadata_activity_controls_follow_the_same_run(authed_page, seeded_serv
             "button", name="Cancel", exact=True
         )
     ).to_have_count(0)
-    expect(panel.get_by_role("button", name="Pause sync")).to_be_hidden()
+    expect(refresh).to_be_enabled()
+    expect(panel).to_be_hidden()
+    expect(page.get_by_text("Synchronization cancelled.", exact=False)).to_be_hidden()
 
 
 def test_metadata_queue_controls_and_series_history_link(authed_page, seeded_server):
@@ -125,9 +133,11 @@ def test_metadata_queue_controls_and_series_history_link(authed_page, seeded_ser
     row.get_by_role("button", name="Pause job").click()
     expect(row.get_by_role("button", name="Resume job")).to_be_visible()
     row.get_by_role("link").click()
-    page.get_by_role("button", name="Resume sync").click()
-    expect(page.get_by_test_id("series-sync-status")).to_contain_text("Metron rate limit")
+    expect(page.get_by_test_id("series-action-refresh")).to_be_disabled()
+    expect(page.get_by_test_id("series-sync-status")).to_be_hidden()
     utilities.goto("queue")
+    row.get_by_role("button", name="Resume job").click()
+    expect(row).to_contain_text("Metron rate limit")
     row.get_by_role("button", name="Cancel job").click()
     expect(row).to_have_count(0)
     utilities.goto("history")
