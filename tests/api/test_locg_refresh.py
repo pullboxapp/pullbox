@@ -222,6 +222,51 @@ async def test_comic_title_survives_accompanying_text_story(
     reader.issue_details.assert_awaited_once()
 
 
+@pytest.mark.parametrize("series_sync", [False, True])
+async def test_unclassified_entries_prevent_a_reprint_naming_the_issue(
+    book, sec_db, sec_app, authenticated_client, series_sync
+):
+    from pullbox.models import IssueContent
+    from tests.unit.test_locg_contents import story
+    from tests.unit.test_locg_issue_editor import detail
+
+    reader, sid, iid = book
+    panels = "".join(
+        story(i, "Unknown", "Other").replace(f"Part {i}", "Untitled") for i in range(1, 5)
+    )
+    panels += (
+        story(5, "Story", "Elektra")
+        .replace("Part 5", "Elektra")
+        .replace("</summary>", '<a href="/comic/2668624/elektra">Reprint</a></summary>')
+    )
+    reader.issue_details.return_value = detail(f'<section id="stories">{panels}</section>')
+    async with sec_db.begin() as db:
+        (await db.get(Issue, iid)).title = None
+    async with sec_db() as db:
+        await refresh_issue_from_sources(
+            db,
+            iid,
+            gcd_api_enabled=False,
+            series_sync=series_sync,
+            locg=sec_app.state.locg_discovery,
+        )
+        await db.commit()
+        saved = (await read_series_refresh_state(db, sid)).issues[0]
+        assert saved.values.title is None
+        rows = await db.scalars(
+            select(IssueContent)
+            .where(IssueContent.issue_id == iid)
+            .order_by(IssueContent.sequence_number)
+        )
+        assert [(r.content_kind, r.title) for r in rows] == [("unclassified", "Untitled")] * 4 + [
+            ("story", "Elektra")
+        ]
+    data = (await authenticated_client.get(f"/api/v1/issues/{iid}/metadata-editor/sources")).json()
+    locg = next(row for row in data["sources"] if row["source"] == "locg")
+    assert "title" not in locg["values"] and "title" not in locg["proofs"]
+    reader.issue_details.assert_awaited_once()
+
+
 async def test_story_title_never_outranks_explicit_title_even_on_later_refresh(
     mixed, sec_db, sec_app, authenticated_client, monkeypatch
 ):

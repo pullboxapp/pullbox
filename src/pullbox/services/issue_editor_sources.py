@@ -36,7 +36,7 @@ from pullbox.services.metadata_issue_collection import (
 from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.metadata_sources import load_source_runtime
-from pullbox.services.metadata_story_titles import single_story_title
+from pullbox.services.metadata_story_titles import eligible_story_title, single_story_title
 from pullbox.services.series_metadata_links import SOURCE_LABELS
 
 if TYPE_CHECKING:
@@ -113,10 +113,14 @@ def _values(profile: ProviderIssueRead) -> dict[str, str]:
             values[key] = display_editor_value(custom_issue_value(key, "\n".join(names)))
         except ValueError:
             continue
-    if "title" not in values and (
-        title := single_story_title(profile.indexed_contents) or profile.story_title_choice
-    ):
-        values["title"] = title
+    if "title" not in values:
+        title = (
+            single_story_title(profile.indexed_contents)
+            if profile.indexed_contents is not None
+            else eligible_story_title(profile.story_title_choice)
+        )
+        if title:
+            values["title"] = title
     return values
 
 

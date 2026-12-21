@@ -691,9 +691,16 @@ or **story** qualify. A **Text Story** is supplementary even when it's the only
 entry. Each entry keeps its original type, sequence, credits and appearances
 in the index. Only qualifying stories contribute to the main cast, interior
 credits and LOCG's **Story titles** suggestion. Pullbox does not guess from
-page count or position.
+page count or position. An LOCG entry without a type is unclassified, not
+confirmed supplementary material. Its credits and appearances stay attached
+to the entry. An unclassified entry prevents a title fallback from that index:
+Pullbox cannot tell whether it contains another story.
+
 Two main stories are ambiguous even if one is untitled or both have the same
-name. Inferred titles are not used. Core metadata priority breaks ties between
+name. A story can be named **Untitled** or have no title. Neither names the
+issue automatically. Inferred titles, standalone format or book labels and
+linked issue references such as **Capes #1** are not fallback titles. An
+explicit issue title is unaffected. Core metadata priority breaks ties between
 eligible providers. A later explicit issue title supersedes an automatic
 fallback unless the field is protected.
 

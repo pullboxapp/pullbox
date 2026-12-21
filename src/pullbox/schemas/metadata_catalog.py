@@ -1,9 +1,10 @@
 """Provider-supplied references, never proof of ownership or library selections."""
 
-from typing import Annotated, Literal
+from typing import Annotated
 
 from pydantic import ConfigDict, Field
 
+from pullbox.core.content_classification import LocgKind
 from pullbox.schemas.metadata_sources import (
     MAX_CONTENT_VALUES,
     ContentAttribution,
@@ -31,7 +32,7 @@ class LocgContent(IndexedContent):
     notes: str | None = Field(default=None, max_length=20000)
     page_count_thousandths: int | None = Field(default=None, ge=0, le=9999999999)
     external_id: str = Field(pattern=r"^(?:[1-9][0-9]{0,18}|local:[0-9a-f]{32}:[0-9]+)$")
-    content_kind: Literal["story", "preview", "supplement"]
+    content_kind: LocgKind
     related_issue_external_id: ContentId | None = None
     cast_incomplete: bool = Field(default=False, exclude_if=lambda v: not v)
     credits_incomplete: bool = Field(default=False, exclude_if=lambda v: not v)

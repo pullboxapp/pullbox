@@ -4,10 +4,14 @@ import re
 from typing import Literal
 
 type ContentKind = Literal["story", "preview", "supplement"]
+type LocgKind = ContentKind | Literal["unclassified"]
 
 
-def locg_kind(label: str) -> ContentKind:
-    if label.strip().casefold() in {"story", "story (recolor / remaster)"}:
+def locg_kind(label: str) -> LocgKind:
+    kind = label.strip().casefold()
+    if kind in {"", "unknown", "unclassified"}:
+        return "unclassified"
+    if kind in {"story", "story (recolor / remaster)"}:
         return "story"
     return "preview" if re.search(r"\b(excerpt|preview|sampler)\b", label, re.I) else "supplement"
 

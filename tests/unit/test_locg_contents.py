@@ -170,6 +170,30 @@ def test_only_supplemental_material_cannot_define_issue_cast_or_titles():
     assert data.contents[0].appearances
 
 
+@pytest.mark.parametrize("title", ["", "Untitled", "A Devil in the Henhouse", "[Cover Gallery]"])
+def test_unclassified_entries_keep_their_own_evidence_on_parse_and_cache_reload(title):
+    from pullbox.services.creator_registry import locg_stories
+    from pullbox.services.locg_issue_editor import locg_choices
+
+    panel = (
+        story(1, "", "Spider-Woman")
+        .replace("Part 1", title)
+        .replace('<div class="copy-really-small"> &middot; 2 pages</div>', "")
+    )
+    parsed = detail(f'<section id="stories">{panel}</section>')
+    old = parsed.model_dump(mode="json", exclude_none=True)
+    old["contents"][0]["content_kind"] = "supplement"
+    for entry in (parsed, IssueDetails.model_validate(old)):
+        (only,) = entry.contents
+        assert only.content_type == "Unknown" and only.content_kind == "unclassified"
+        assert only.title == (title or None)
+        assert only.credits[0].literal_text == "Writer 1"
+        assert any(a.name == "Spider-Woman" for a in only.appearances)
+        assert locg_stories(entry.contents)[0].scope == "supplement"
+        assert not entry.characters and not entry.credits and not entry.story_titles
+        assert "title" not in locg_choices(entry)
+
+
 def test_remastered_story_is_searchable_without_including_previews_or_other_supplements():
     data = detail(
         '<section id="stories">'
@@ -183,7 +207,7 @@ def test_remastered_story_is_searchable_without_including_previews_or_other_supp
         "story",
         "preview",
         "supplement",
-        "supplement",
+        "unclassified",
     ]
     assert data.characters == ("Hero",)
     assert data.story_titles == ("Part 11",)

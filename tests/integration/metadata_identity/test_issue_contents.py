@@ -112,6 +112,8 @@ def api_story():
     [
         [{**api_story(), "title_inferred": True}],
         [{**api_story(), "title": ""}],
+        [{**api_story(), "title": "Untitled"}],
+        [{**api_story(), "title": "[Untitled]"}],
         [{**api_story(), "type": {"id": 6, "name": "cover"}}],
         [{**api_story(), "type": {"id": 9, "name": "preview"}}],
         [api_story(), {**api_story(), "id": 102, "sequence_number": 2}],
@@ -124,6 +126,24 @@ def test_ambiguous_or_inferred_story_is_not_an_issue_title(entries):
     profile = api_profile(entries)
     assert profile.indexed_contents
     assert "title" not in _values(profile)
+
+
+def test_retained_title_never_overrules_an_index_or_revives_a_placeholder():
+    from pullbox.services.issue_editor_sources import _values
+
+    entries = [
+        {**api_story(), "title": ""},
+        {**api_story(), "id": 102, "sequence_number": 2, "title": "New Costume, Who Dis?"},
+    ]
+    profile = api_profile(entries)
+    profile.story_title_choice = "New Costume, Who Dis?"
+    assert "title" not in _values(profile)
+    profile.indexed_contents = None
+    assert _values(profile)["title"] == "New Costume, Who Dis?"
+    profile.story_title_choice = "Untitled"
+    assert "title" not in _values(profile)
+    profile.title = "Untitled"
+    assert _values(profile)["title"] == "Untitled"
 
 
 def test_gcd_comic_title_with_text_story_requires_an_explicit_comic_title():

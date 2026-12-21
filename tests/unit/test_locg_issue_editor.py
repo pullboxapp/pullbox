@@ -50,6 +50,40 @@ def test_only_one_clear_comic_title_can_disambiguate_a_mixed_index(entries, expe
     assert locg_choices(parsed).get("title") == expected
 
 
+@pytest.mark.parametrize(
+    "title,origin,expected",
+    [
+        ("Untitled", False, None),
+        ("[Untitled]", False, None),
+        ("TPB", False, None),
+        ("Volume 1", False, None),
+        ("Book One: A New Day", False, "Book One: A New Day"),
+        ("Capes #1", True, None),
+        ("Capes #2", True, None),
+        ("Capes #3", True, None),
+        ("Episode Nineteen: File #0", False, "Episode Nineteen: File #0"),
+        ("Untitled, Part Two", False, "Untitled, Part Two"),
+        ("The Long Way Home", True, "The Long Way Home"),
+    ],
+)
+def test_remaster_retains_original_title_but_not_placeholder_as_issue_title(
+    title, origin, expected
+):
+    from pullbox.services.locg_issue_editor import locg_choices
+    from tests.unit.test_locg_contents import story
+
+    panel = story(1, "Story (Recolor / Remaster)", "Hero").replace("Part 1", title)
+    if origin:
+        panel = panel.replace(
+            "</summary>", '<a href="/comic/2501052/source">Original</a></summary>'
+        )
+    parsed = detail(f'<section id="stories">{panel}</section>')
+    assert parsed.contents[0].title == title
+    assert parsed.contents[0].content_kind == "story"
+    assert parsed.characters == ("Hero",)
+    assert locg_choices(parsed).get("title") == expected
+
+
 def test_exact_detail_candidates():
     from pullbox.services.locg_issue_editor import locg_choices
 

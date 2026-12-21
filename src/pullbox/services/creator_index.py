@@ -30,7 +30,12 @@ if TYPE_CHECKING:
 
 _BATCH = 25
 _MAX = 4096
-_KINDS: dict[str, Scope] = {"story": "story", "preview": "preview", "supplement": "supplement"}
+_KINDS: dict[str, Scope] = {
+    "story": "story",
+    "preview": "preview",
+    "supplement": "supplement",
+    "unclassified": "supplement",
+}
 
 
 @dataclass(frozen=True)

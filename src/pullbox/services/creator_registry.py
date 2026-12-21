@@ -34,6 +34,7 @@ LEGACY_CV = "comicvine_legacy"
 def locg_stories(entries: tuple[IndexedContent, ...]) -> tuple[CreatorEvidence, ...]:
     result: list[CreatorEvidence] = []
     for entry in entries:
+        kind = locg_kind(entry.content_type)
         for c in entry.credits:
             if c.credit_scope == "story" and c.linked_person_id:
                 result.extend(
@@ -41,7 +42,8 @@ def locg_stories(entries: tuple[IndexedContent, ...]) -> tuple[CreatorEvidence, 
                         c.linked_person_id,
                         c.literal_text,
                         c.role,
-                        scope=locg_kind(entry.content_type),
+                        # Keep unclassified credits on their entry, never in the main credits.
+                        scope="supplement" if kind == "unclassified" else kind,
                         content=entry.external_id,
                         url=c.person_url,
                         image=c.portrait_url,
