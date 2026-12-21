@@ -80,6 +80,11 @@ class IssueDetails(BaseModel):
     """Optional publisher information for display, not evidence of a match."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
+    parent_slug: str | None = Field(
+        default=None,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$",
+        exclude_if=lambda value: value is None,
+    )
     creator_credits: tuple[CreatorEvidence, ...] = Field(
         default=(), max_length=MAX_CREATOR_EVIDENCE, exclude_if=lambda v: not v
     )

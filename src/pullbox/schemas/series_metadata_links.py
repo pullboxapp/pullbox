@@ -20,6 +20,8 @@ class SeriesLinkCurrent(BaseModel):
 
 class SeriesLinkIdentity(BaseModel):
     edition_issue_id: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    edition_external_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    edition_page_url: str | None = Field(default=None, exclude_if=lambda value: value is None)
     namespace: IdentityNamespace
     external_id: str
     state: IdentityVerificationState

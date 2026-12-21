@@ -105,6 +105,7 @@ from pullbox.models.library import (
 )
 from pullbox.models.library_conversion import LibraryConversion
 from pullbox.models.library_removal import LibraryRemoval
+from pullbox.models.locg_edition_parent import LocgEditionParent
 from pullbox.models.matching_suggestion import MatchingSuggestion, SuggestionStatus
 from pullbox.models.metadata_baseline import (
     IssueMetadataBaseline,
@@ -285,6 +286,7 @@ __all__ = [
     "LibraryRoot",
     "LibraryRootPolicy",
     "LibraryRootPolicySource",
+    "LocgEditionParent",
     "LogLevel",
     "MatchConfidence",
     "MatchingSuggestion",

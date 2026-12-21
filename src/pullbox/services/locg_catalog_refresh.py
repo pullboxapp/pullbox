@@ -217,35 +217,52 @@ async def read_profile(
     ):
         return catalog, None
     parent = catalog.selection.series
-    if cache_first and context.cached and context.cached[1].id == parent.id:
-        return Catalog(catalog.selection, context.cached), None
+    hit, notice = await fetch_profile(
+        reader, str(parent.id), parent.title, context, cache_first=cache_first, waits=waits
+    )
+    return (Catalog(catalog.selection, hit) if hit else catalog), notice
+
+
+async def fetch_profile(
+    reader: LocgDiscovery,
+    parent_id: str,
+    title: str,
+    context: locg_series_editor.ProfileContext,
+    *,
+    cache_first: bool,
+    waits: dict[str, ProviderWaitError] | None = None,
+) -> tuple[tuple[datetime, SeriesHit] | None, str | None]:
+    if cache_first and context.cached and str(context.cached[1].id) == parent_id:
+        return context.cached, None
     try:
         async with asyncio.timeout(MIN_INTERVAL + 20):
             hit = await reader.editor_series(
-                parent.title,
-                str(parent.id),
+                title,
+                parent_id,
                 remote=True,
                 revalidate=not cache_first,
                 slug=context.slug,
             )
     except LocgDeniedError as exc:
-        return catalog, f"LOCG: {exc} Check LOCG access in Metadata settings."
+        return None, f"LOCG: {exc} Check LOCG access in Metadata settings."
     except (CatalogPreviewError, LocgPausedError) as exc:
         if waits is not None and isinstance(exc, LocgPausedError) and exc.status not in (401, 403):
             waits["locg"] = ProviderWaitError.from_locg(exc)
-            return catalog, None
-        return catalog, str(exc)
+            return None, None
+        return None, str(exc)
     except (OSError, RuntimeError, ValueError) as exc:
         if waits is not None and isinstance(exc, OSError):
             waits["locg"] = ProviderWaitError(60, "LOCG", reason="temporary outage", outage=True)
-            return catalog, None
+            return None, None
         hit = None
-    if not hit or len(hit[1].title) > 500 or len(hit[1].publisher or "") > 255:
-        return (
-            catalog,
-            "LOCG series details were unavailable. The catalog was verified separately.",
-        )
-    return Catalog(catalog.selection, hit), None
+    if (
+        not hit
+        or str(hit[1].id) != parent_id
+        or len(hit[1].title) > 500
+        or len(hit[1].publisher or "") > 255
+    ):
+        return None, "LOCG series details were unavailable. The catalog was verified separately."
+    return hit, None
 
 
 def _offer_date(

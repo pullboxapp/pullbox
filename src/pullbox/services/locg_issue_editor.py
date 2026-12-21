@@ -365,6 +365,10 @@ class LocgEditor:
                 session, [(self.local_id, int(self.external_id), self.checked_slug)]
             )
         checked, detail = self.fresh
+        if self.edition and detail.parent_slug:
+            from pullbox.services.locg_edition_parents import remember_address
+
+            await remember_address(session, self.edition, detail.parent_slug)
         facts = _Facts(
             issue_id=self.external_id, parent_id=self.parent_id, number=self.number, detail=detail
         )

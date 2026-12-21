@@ -145,7 +145,7 @@ def test_link_standalone_book_and_preview_publication_unlink(
     reader.series.return_value = SeriesPage(
         total=2,
         items=(
-            SeriesHit(id=42, title="Marvel Weddings", year=1988),
+            SeriesHit(id=42, title="Marvel Weddings", year=1988, slug="marvel-weddings"),
             SeriesHit(id=43, title="Marvel Weddings Special", year=1989),
         ),
     )
@@ -219,8 +219,13 @@ def test_link_standalone_book_and_preview_publication_unlink(
         expect(page).to_have_url(f"{seeded_server}/issues/{iid}")
         expect(issue_card.get_by_role("link", name=label, exact=True)).to_be_visible()
     page.goto(f"{seeded_server}/series/{sid}")
-    expect(card.get_by_role("link", name=label, exact=True)).to_have_attribute("href", url)
-    card.get_by_role("button", name=f"Unlink {label}").click()
+    expect(card.get_by_role("link", name="LOCG 42", exact=True)).to_have_attribute(
+        "href", "https://leagueofcomicgeeks.com/comics/series/42/marvel-weddings"
+    )
+    expect(
+        card.get_by_role("link", name=f"Edition {publication_id}", exact=True)
+    ).to_have_attribute("href", url)
+    card.get_by_role("button", name="Unlink LOCG 42").click()
     unlink = page.get_by_role("dialog", name="Unlink series provider")
     expect(unlink).to_contain_text("No comic file.")
     expect(unlink).not_to_contain_text("Series files")

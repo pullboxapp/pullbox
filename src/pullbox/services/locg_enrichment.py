@@ -31,6 +31,18 @@ async def read_cached(
     """Key 0 is the series; issue keys are library IDs, not issue numbers."""
     series = state.series
     if edition := series.edition:
+        from pullbox.services import locg_edition_parents
+
+        evidence: dict[int, Evidence] = {}
+        if gaps.get(0):
+            parent_context = await locg_edition_parents.context(db, edition)
+            if parent_context.cached:
+                checked, hit = parent_context.cached
+                evidence[0] = {
+                    key: (checked, value)
+                    for key, value in locg_edition_parents.values(hit).items()
+                    if key in gaps[0]
+                }
         member = next(
             (
                 m
@@ -44,7 +56,7 @@ async def read_cached(
             or not member.values.issue_number_text
             or not gaps.get(member.local_id, frozenset()) & locg_refresh.AUTOMATIC_DETAIL_FIELDS
         ):
-            return {}
+            return evidence
         details = await locg_cache.peek_details(
             db,
             int(edition.parent_id),
@@ -54,12 +66,10 @@ async def read_cached(
         )
         if cached := details.get(edition.external_id):
             checked, detail = cached
-            return {
-                member.local_id: {
-                    k: (checked, v) for k, v in locg_refresh.detail_values(detail).items()
-                }
+            evidence[member.local_id] = {
+                k: (checked, v) for k, v in locg_refresh.detail_values(detail).items()
             }
-        return {}
+        return evidence
     external_id = _verified(series)
     if not external_id:
         return {}

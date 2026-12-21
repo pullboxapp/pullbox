@@ -741,8 +741,14 @@ async def test_standalone_links_one_publication_not_parent(
     assert not await available(client, series)
     for url in (issue, series):
         data = (await client.get(url)).json()
-        assert data["identities"][0]["external_id"] == "74"
-        assert data["identities"][0]["page_url"].endswith("/comic/74/book-omnibus-hc")
+        identity = data["identities"][0]
+        if url == series:
+            assert identity["external_id"] == "42"
+            assert identity["edition_external_id"] == "74"
+            assert "page_url" not in identity
+        else:
+            assert identity["external_id"] == "74"
+            assert identity["page_url"].endswith("/comic/74/book-omnibus-hc")
         if url == issue:
             assert data["can_refresh"]
             assert not data.get("can_link_locg_edition")
@@ -784,6 +790,7 @@ async def test_edition_refresh_editor_enrichment_and_unlink(
     reader.issue_details.return_value = IssueDetails.model_validate(
         {
             "description": "The selected book.",
+            "parent_slug": "book-parent",
             "page_count": 320,
             "alternate_covers": [
                 {"external_id": "76", "name": "Book 2nd Printing", "category": "reprint"}
@@ -867,9 +874,52 @@ async def test_edition_refresh_editor_enrichment_and_unlink(
         ]["description"][1] == "The selected book."
         assert "locg" in await series_provider_sync.verified_parents(db, sid)
         await db.rollback()
+        from pullbox.providers.metadata.locg import SeriesOverview
+
+        reader.series_details.return_value = SeriesHit(
+            id=42,
+            title="Original ongoing series",
+            publisher="Other publisher",
+            slug="book-parent",
+            year=1980,
+            issue_count=90,
+            overview=SeriesOverview(
+                description="Series synopsis.",
+                year_end=1990,
+                genres="Mystery",
+                keywords="Pixel Age",
+                language="en",
+                archive_format="Limited Series",
+            ),
+        )
         await refresh_series_catalog_from_sources(db, sid, locg=discovery)
         await db.commit()
-        assert len((await read_series_refresh_state(db, sid)).issues) == 1
+        refreshed = await read_series_refresh_state(db, sid)
+        assert len(refreshed.issues) == 1
+        assert refreshed.series.values.title == "Existing"
+        assert refreshed.series.values.year_start == 2010
+        assert refreshed.series.values.year_end is None
+        assert refreshed.series.values.genres == ("Mystery",)
+        assert refreshed.series.values.keywords == ("Pixel Age",)
+        assert refreshed.series.values.language == "en"
+        assert refreshed.series.values.archive_format != "Limited Series"
+        assert not await db.scalar(select(SeriesExternalIdentity))
+        cached = await locg_enrichment.read_cached(
+            db, refreshed, {0: frozenset({"genres", "year_end"})}
+        )
+        assert set(cached[0]) == {"genres"}
+    identity = (await client.get(series)).json()["identities"][0]
+    assert identity["page_url"].endswith("/comics/series/42/book-parent")
+    url = f"/api/v1/series/{sid}/metadata-editor/sources"
+    for result in (await client.get(url), await client.post(url, json={}, headers=csrf(client))):
+        provider = next(row for row in result.json()["sources"] if row["source"] == "locg")
+        assert provider["values"]["title"] == "Book Omnibus HC"
+        assert provider["values"]["description"] == "Series synopsis."
+        assert provider["values"]["genres"] == "Mystery"
+        assert provider["proofs"]["genres"]
+        assert "year_end" not in provider["values"]
+        assert "archive_format" not in provider["values"]
+    reader.series_details.assert_awaited_once_with(42, "book-parent")
     reader.catalog.assert_not_awaited()
     reader.issue_details.assert_awaited_once()
     preview = await unlink(client, iid, namespace="locg", external_id="74")
@@ -879,6 +929,9 @@ async def test_edition_refresh_editor_enrichment_and_unlink(
     )
     assert confirmed.status_code == 200, confirmed.text
     async with sec_db() as db:
+        from pullbox.models import LocgEditionParent
+
+        assert not await db.scalar(select(LocgEditionParent))
         assert not await character_registry.cast(db, iid)
         assert not await db.scalar(credits)
         assert not await db.scalar(select(IssueVariant.id).where(IssueVariant.is_reprint))
@@ -954,7 +1007,7 @@ async def test_old_edition_after_expired_search_recovers_only_exact_publication(
             Publication(id=74, title="Book Omnibus HC", slug="book-omnibus-hc"),
         ),
     )
-    reader.issue_details.return_value = IssueDetails(page_count=300)
+    reader.issue_details.return_value = IssueDetails(page_count=300, parent_slug="book")
     await post(client, series, action="search", query="Book")
     choice = await reviewed(client, series, query="Book", external_id="74", edition_parent_id="42")
     assert (await post(client, series, action="confirm", **choice)).status_code == 200
@@ -982,7 +1035,11 @@ async def test_old_edition_after_expired_search_recovers_only_exact_publication(
         await db.execute(delete(Entry).where(Entry.cache_kind == "locg-search-v1"))
         await db.commit()
     links = (await client.get(series)).json()
-    assert links["identities"][0]["page_url"].endswith("/comic/74/book-omnibus-hc")
+    identity = links["identities"][0]
+    assert identity["external_id"] == "42"
+    assert identity["page_url"].endswith("/comics/series/42/book")
+    assert identity["edition_external_id"] == "74"
+    assert identity["edition_page_url"].endswith("/comic/74/book-omnibus-hc")
     reader.catalog.assert_not_awaited()
 
 

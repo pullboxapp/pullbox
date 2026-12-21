@@ -1343,6 +1343,7 @@ def test_detail_requires_corroborated_issue_among_multiple_headings(monkeypatch,
     )
     detail = locg_reader._parse_detail(markup.encode(), 42, row)
     assert detail is not None and (detail.page_count, detail.price) == (28, "$4.99")
+    assert detail.parent_slug == "book"
     log.warning.assert_not_called()
     log.info.assert_called_once()
     assert log.info.call_args.args == ("locg_issue_detail_verified",)

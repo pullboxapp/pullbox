@@ -29,7 +29,12 @@ from pullbox.schemas.metadata_sources import (
     SourceOutcome,
     SourceStatus,
 )
-from pullbox.services import locg_editions, locg_series_editor
+from pullbox.services import (
+    locg_catalog_refresh,
+    locg_edition_parents,
+    locg_editions,
+    locg_series_editor,
+)
 from pullbox.services.editor_observations import store_series
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_editor_origins import sign_comparison
@@ -156,6 +161,9 @@ async def compare_series_sources(
         )
     }
     locg_link = links.get(IdentityNamespace.LOCG)
+    parent = await locg_edition_parents.context(session, edition) if edition else None
+    parent_profile = parent.cached if parent else None
+    parent_notice = None
     slug = None
     if locg and locg_link:
         slug = (
@@ -237,6 +245,13 @@ async def compare_series_sources(
                 slug=slug,
             ),
         )
+    elif locg and edition and parent and parent.slug and remote:
+        results, (parent_profile, parent_notice) = await asyncio.gather(
+            lookups,
+            locg_catalog_refresh.fetch_profile(
+                locg, edition.parent_id, title, parent, cache_first=True
+            ),
+        )
     else:
         results = await lookups
     if await _links(session, series_id) != links:
@@ -282,14 +297,27 @@ async def compare_series_sources(
             series_links=series_links,
         )
     comparison = Comparison(sources=rows, can_fetch=can_fetch)
-    if edition and (edition_hit := edition.profile):
+    if edition:
         if await locg_editions.linked_edition(session, series_id) != edition:
             raise ValueError("The LOCG edition changed. Reopen the editor.")
+        edition_values = locg_series_editor.choices(edition.profile) if edition.profile else {}
+        if parent_profile:
+            edition_values.update(
+                {
+                    key: _display(value)
+                    for key, value in locg_edition_parents.values(parent_profile[1]).items()
+                }
+            )
+            if remote:
+                await locg_edition_parents.remember_profile(session, edition, parent_profile)
+        if parent and parent.slug:
+            comparison.can_fetch = True
         publication = LocgComparisonSource(
             label="LOCG",
-            status=SourceStatus.OK,
-            checked_at=edition.checked,
-            values=locg_series_editor.choices(edition_hit),
+            status=SourceStatus.OK if edition_values else SourceStatus.NOT_QUERIED,
+            checked_at=parent_profile[0] if parent_profile else edition.checked,
+            values=edition_values,
+            notice=parent_notice,
         )
         sign_comparison(
             publication,

@@ -659,7 +659,18 @@ def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> I
         credits = _credits(grids, exceeded)
         characters, universes = _appearances(scope, exceeded)
     entries = entries or ()
+    # Only the parent links checked above may supply a direct series address.
+    parent_slugs = {
+        match[1]
+        for url in series
+        if (
+            match := re.search(
+                rf"/comics/series/{parent_id}/([A-Za-z0-9][A-Za-z0-9_-]{{0,199}})/?$", url
+            )
+        )
+    }
     detail = IssueDetails(
+        parent_slug=parent_slugs.pop() if len(parent_slugs) == 1 else None,
         creator_credits=creator_credits,
         contents=entries,
         story_titles=locg_contents.issue_titles(entries, exceeded),

@@ -35,7 +35,7 @@ from pullbox.schemas.metadata_sources import (
     SourceOutcome,
     SourceStatus,
 )
-from pullbox.services import locg_catalog_refresh, locg_series_editor
+from pullbox.services import locg_catalog_refresh, locg_edition_parents, locg_series_editor
 from pullbox.services.cover_files import publish_provider_cover
 from pullbox.services.cover_resolver import resolve_covers_dir
 from pullbox.services.gcd_unnumbered import (
@@ -321,6 +321,8 @@ async def refresh_series_catalog_from_sources(
         edition_only = standalone is not None and (
             not before.series.identities or only_providers == frozenset({"locg"})
         )
+        if standalone:
+            locg_profile = await locg_edition_parents.context(session, standalone)
         if not before.series.identities and not standalone:
             raise SeriesRefreshError(
                 "This series needs a verified metadata identity before refresh. Review its match."
@@ -492,13 +494,23 @@ async def refresh_series_catalog_from_sources(
         # Optional lookups may spend only the remaining interactive fetch budget.
         # A timeout here must not discard a complete primary catalog.
         supplemental, notice = prepared or (None, None)
+        parent_profile = None
         try:
             async with asyncio.timeout_at(budget.when()):
                 if prepared is None:
                     supplemental, notice = await locg_catalog_refresh.read_catalog(
                         locg, before, cache_first=cache_first
                     )
-                if supplemental and locg and not notice:
+                if standalone and locg and locg_profile.slug:
+                    parent_profile, notice = await locg_catalog_refresh.fetch_profile(
+                        locg,
+                        standalone.parent_id,
+                        before.series.values.title or "",
+                        locg_profile,
+                        cache_first=cache_first,
+                        waits=catalog_waits,
+                    )
+                elif supplemental and locg and not notice:
                     supplemental, notice = await locg_catalog_refresh.read_profile(
                         locg,
                         supplemental,
@@ -579,6 +591,11 @@ async def refresh_series_catalog_from_sources(
             if supplemental:
                 snapshot = supplemental.supplement_series(
                     snapshot, current.policies if replace_managed else ()
+                )
+            elif standalone and parent_profile:
+                await locg_edition_parents.remember_profile(session, standalone, parent_profile)
+                snapshot = locg_edition_parents.supplement_series(
+                    snapshot, parent_profile, current.policies if replace_managed else ()
                 )
             if profile:
                 await remember_metron_series_page(session, series_id, profile)

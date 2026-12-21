@@ -304,7 +304,13 @@ async def target(db: AsyncSession, sid: int, *, kind: SeriesType | None = None) 
         await db.execute(
             select(Issue, Link)
             .options(
-                load_only(Issue.id, Issue.issue_type, Issue.issue_number_text, Issue.store_date)
+                load_only(
+                    Issue.id,
+                    Issue.series_id,
+                    Issue.issue_type,
+                    Issue.issue_number_text,
+                    Issue.store_date,
+                )
             )
             .outerjoin(Link, (Link.issue_id == Issue.id) & (Link.identity_namespace == LOCG))
             .where(Issue.series_id == sid)

@@ -154,7 +154,7 @@ function seriesMetadataLinks(seriesId) {
       let saved;
       try { saved = JSON.parse(sessionStorage.getItem(key)); } catch { return; }
       if (!saved || this.catalogStep || this.refreshing || this.continuingLinks) return;
-      if (!this.identities.some(i => i.namespace === "locg" && i.external_id === saved.page?.parent_id)) {
+      if (!this.identities.some(i => i.namespace === "locg" && !i.edition_issue_id && i.external_id === saved.page?.parent_id)) {
         this.saveCatalogStep(null);
         return;
       }
@@ -457,7 +457,7 @@ function metadataEntityLinks(kind, localId) {
       if (this.unlinkTarget || this.open || this.unlinkBusy()) return;
       const version = ++this.unlinkVersion;
       this.trigger = button;
-      this.unlinkTarget = { namespace: identity.namespace, external_id: identity.external_id };
+      this.unlinkTarget = { namespace: identity.namespace, external_id: identity.edition_external_id || identity.external_id };
       this.unlinkEntity = issueMode || identity.edition_issue_id ? "issue" : "series";
       this.unlinkEndpoint = identity.edition_issue_id
         ? "/api/v1/issues/" + identity.edition_issue_id + "/metadata-links" : endpoint;

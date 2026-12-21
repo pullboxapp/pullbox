@@ -218,7 +218,8 @@ async def _record_new_edition(
 async def record_edition_identity(
     session: AsyncSession, issue: Issue, selection: CatalogSelection, user_id: int
 ) -> ExternalIdentityRef:
-    from pullbox.services.locg_editions import edition_locator
+    from pullbox.services.locg_edition_parents import reference
+    from pullbox.services.locg_editions import edition_locator, linked_edition
 
     row = selection.publication
     if not row or row.variant_of or len(selection.issues) != 1 or row.id != selection.issues[0].id:
@@ -264,6 +265,10 @@ async def record_edition_identity(
     await session.flush()
     from pullbox.services.variant_registry import synchronize
 
+    edition = await linked_edition(session, issue.series_id)
+    if not edition or edition.identity_id != link.id or edition.parent_id != parent.external_id:
+        raise CatalogPreviewError("Review the exact LOCG edition again.")
+    session.add(reference(edition, selection.series.slug))
     await record_locg_issue(session, link, row)
     await synchronize(session, [issue.id])
     return ref

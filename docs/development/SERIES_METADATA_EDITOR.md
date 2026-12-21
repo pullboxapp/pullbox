@@ -27,6 +27,24 @@ library bindings and issue edition formats, including protected clears, are
 respected. This projection makes no provider calls, does not fill titles,
 and does not modify XML, sidecars, filenames or legacy types.
 
+## Standalone LOCG editions
+
+The series card shows the LOCG parent ID separately from the chosen edition.
+The issue and its references retain the exact publication ID. Multiple books can
+reference one parent without claiming its catalog, adding sibling issues or
+changing a library folder. Unlinking targets only the selected publication.
+
+On startup Pullbox checks older, confirmed standalone selections offline.
+A parent ID must match the saved confirmation event. Search and What's New
+caches can supply an unambiguous address for that ID, not a new identity.
+If the series address is unavailable, the ID remains visible and the next
+verified issue detail page can provide the missing link.
+
+Refresh and Fetch provider values can use the verified parent page for
+language, genres, keywords and a description. Automatic refresh only uses
+the parent description to fill a gap. The parent title, publisher, dates,
+format and issue count do not replace the book's own values.
+
 ## User Workflow
 
 Open **Edit metadata** from series details and edit fields directly. A field's

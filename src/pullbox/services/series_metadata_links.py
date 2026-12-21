@@ -144,13 +144,20 @@ async def read_series_links(
     if IdentityNamespace.LOCG not in owned:
         target = await locg_editions.target(session, series_id)
         if edition := target.edition:
+            from pullbox.services.locg_edition_parents import context
+
+            slug = (await context(session, edition)).slug if include_page_urls else None
             identities.append(
                 SeriesLinkIdentity(
                     namespace=IdentityNamespace.LOCG,
-                    external_id=edition.external_id,
+                    external_id=edition.parent_id,
+                    edition_external_id=edition.external_id,
                     edition_issue_id=edition.issue_id,
                     state=locg_editions.VERIFIED,
-                    page_url=edition.url if include_page_urls else None,
+                    page_url=f"https://leagueofcomicgeeks.com/comics/series/{edition.parent_id}/{slug}"
+                    if slug
+                    else None,
+                    edition_page_url=edition.url if include_page_urls else None,
                 )
             )
     sources = describe_source_policies(policies, gcd_api_enabled=gcd_api_enabled)

@@ -4239,7 +4239,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["u04978bc9012"]
+        assert script.get_heads() == ["v15089cd0123"]
+        assert script.get_revision("v15089cd0123").down_revision == "u04978bc9012"
         assert script.get_revision("u04978bc9012").down_revision == "t93867ab8901"
         assert script.get_revision("t93867ab8901").down_revision == "s82756fa7890"
         assert script.get_revision("s82756fa7890").down_revision == "r71645ef6789"
