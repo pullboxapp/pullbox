@@ -90,6 +90,15 @@ def _from_cache[T](model: type[MetadataFetch[T]], payload: object) -> MetadataFe
         result = model.model_validate(payload)
     # Older GCD cache entries retain the complete designation but lack a match key.
     data = result.data
+    if (
+        isinstance(data, ProviderIssueRead)
+        and data.source is MetadataSource.GCD_API_V2
+        and data.indexed_contents
+    ):
+        # Older cache writers included text stories in the main cast.
+        from pullbox.providers.metadata.gcd_cast import indexed_cast
+
+        data.featured_names = indexed_cast(data.indexed_contents)
     for row in data.results if isinstance(data, MetadataPage) else [data]:
         if (
             isinstance(row, ProviderIssueRead)

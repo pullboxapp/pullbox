@@ -30,8 +30,9 @@ STORY_CREDIT = table("gcd_story_credit", *map(column, (*CREDIT_COLUMNS, "story_i
 ISSUE_CREDIT = table("gcd_issue_credit", *map(column, (*CREDIT_COLUMNS, "issue_id")))
 PROFILE = (STORY, NAME, ROLE, STORY_CREDIT, ISSUE_CREDIT)
 MAX_ROWS = PAGE_SIZE * MAX_CREDITS
-# GCD's CORE_TYPES: cartoon, cover/reprint, photo story, comic story, text story.
-CORE_STORY_TYPES = (5, 6, 7, 13, 19, 21)
+# The dump uses numeric type keys. Keep cover billing separate from interior work.
+COMIC_STORY = 19
+COVER_TYPES = (6, 7)
 
 # Match documented credit names, not foreign IDs. Custom work labels stay descriptive.
 ROLE_WORDS = {
@@ -72,12 +73,12 @@ def credit_query(credit: TableClause, identifiers: list[int]) -> Select[Any]:
     if credit is STORY_CREDIT:
         joined = joined.join(STORY, STORY.c.id == credit.c.story_id)
         parent = STORY.c.issue_id
-        cover = STORY.c.type_id.in_((6, 7))
+        cover = STORY.c.type_id.in_(COVER_TYPES)
         # Official dumps lack statistics: avoid scanning millions of core stories
         # through the low-selectivity type index instead of the requested issue IDs.
         conditions = [
             not_(STORY.c.deleted),
-            func.coalesce(STORY.c.type_id, -1).in_(CORE_STORY_TYPES),
+            func.coalesce(STORY.c.type_id, -1).in_((*COVER_TYPES, COMIC_STORY)),
         ]
     else:
         parent = credit.c.issue_id

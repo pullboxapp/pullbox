@@ -11,6 +11,7 @@ from sqlalchemy import delete, insert, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
+from pullbox.core.content_classification import locg_kind
 from pullbox.core.issue_barcodes import exact_cover_code as exact_cover_code
 from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models import Creator, IssueVariantCredit
@@ -40,7 +41,7 @@ def locg_stories(entries: tuple[IndexedContent, ...]) -> tuple[CreatorEvidence, 
                         c.linked_person_id,
                         c.literal_text,
                         c.role,
-                        scope=getattr(entry, "content_kind", "supplement"),
+                        scope=locg_kind(entry.content_type),
                         content=entry.external_id,
                         url=c.person_url,
                         image=c.portrait_url,

@@ -173,6 +173,50 @@ async def test_single_story_title_fills_blank_and_is_a_cached_editor_choice(
     reader.issue_details.assert_awaited_once()
 
 
+@pytest.mark.parametrize("text_first", [True, False])
+async def test_comic_title_survives_accompanying_text_story(
+    book, sec_db, sec_app, authenticated_client, text_first
+):
+    from tests.unit.test_locg_contents import story
+    from tests.unit.test_locg_issue_editor import detail
+
+    reader, sid, iid = book
+    comic = "Chapter 1: Road/Kill"
+    prose = "Oilfield Graveyard: Tales of the Wildcatter Myth"
+    panels = [
+        story(1, "Text Story", "Other").replace("Part 1", prose),
+        story(2, "Story", "Hero").replace("Part 2", comic),
+    ]
+    if not text_first:
+        panels.reverse()
+    reader.issue_details.return_value = detail(
+        '<section id="stories">' + "".join(panels) + "</section>"
+    )
+    async with sec_db.begin() as db:
+        (await db.get(Issue, iid)).title = None
+    async with sec_db() as db:
+        await refresh_issue_from_sources(
+            db, iid, gcd_api_enabled=False, locg=sec_app.state.locg_discovery
+        )
+        await db.commit()
+        saved = (await read_series_refresh_state(db, sid)).issues[0]
+        from pullbox.models import IssueContent
+
+        assert saved.values.story_titles == (comic,)
+        contents = await db.scalars(select(IssueContent).where(IssueContent.issue_id == iid))
+        assert {(c.title, c.content_type, c.content_kind) for c in contents} == {
+            (prose, "Text Story", "supplement"),
+            (comic, "Story", "story"),
+        }
+        assert saved.values.title == comic
+    url = f"/api/v1/issues/{iid}/metadata-editor/sources"
+    row = (await authenticated_client.get(url)).json()["sources"][0]
+    assert row["values"]["title"] == comic
+    assert row["field_labels"]["title"] == "LOCG (story title)"
+    assert row["proofs"]["title"]
+    reader.issue_details.assert_awaited_once()
+
+
 async def test_story_title_never_outranks_explicit_title_even_on_later_refresh(
     mixed, sec_db, sec_app, authenticated_client, monkeypatch
 ):

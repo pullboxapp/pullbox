@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import column, func, not_, select, table
 
+from pullbox.core.content_classification import gcd_kind
 from pullbox.core.featured_names import (
     MAX_NAMES,
     FeaturedNames,
@@ -13,7 +14,7 @@ from pullbox.core.featured_names import (
     cast_names,
     resource_id,
 )
-from pullbox.providers.metadata.gcd_local_credits import STORY
+from pullbox.providers.metadata.gcd_local_credits import COMIC_STORY, STORY
 from pullbox.providers.metadata.gcd_local_database import optional_profile, rows
 from pullbox.schemas.metadata_issue_universes import universe_choices
 from pullbox.schemas.metadata_labels import selectable_labels
@@ -22,11 +23,7 @@ if TYPE_CHECKING:
     import sqlite3
     from collections.abc import Iterable
 
-    from pullbox.schemas.metadata_sources import ProviderIssueRead
-
-# Only comic and text stories contribute to the main cast. Unlike creator
-# credits, a cover appearance belongs solely to its supplemental record.
-_CAST_STORY_TYPES = (19, 21)
+    from pullbox.schemas.metadata_sources import IndexedContent, ProviderIssueRead
 
 
 def _plain_names(texts: Iterable[object]) -> Iterable[str]:
@@ -50,18 +47,27 @@ def _plain_names(texts: Iterable[object]) -> Iterable[str]:
                 start = i + 1
 
 
+def _is_comic(kind: object) -> bool:
+    if not isinstance(kind, dict):
+        return False
+    if "name" not in kind:
+        return kind.get("id") == COMIC_STORY
+    return isinstance(kind["name"], str) and gcd_kind(kind["name"]) == "story"
+
+
 def api_cast(stories: object) -> FeaturedNames:
     if not isinstance(stories, list):
         return ()
     texts = (
         story.get("characters")
         for story in stories[:MAX_NAMES]
-        if isinstance(story, dict)
-        and (
-            story.get("type") is None
-            or (isinstance(story["type"], dict) and story["type"].get("id") in _CAST_STORY_TYPES)
-        )
+        if isinstance(story, dict) and _is_comic(story.get("type"))
     )
+    return cast_names((), (), _plain_names(texts))
+
+
+def indexed_cast(stories: tuple[IndexedContent, ...]) -> FeaturedNames:
+    texts = (s.cast_text for s in stories[:MAX_NAMES] if gcd_kind(s.content_type) == "story")
     return cast_names((), (), _plain_names(texts))
 
 
@@ -77,7 +83,7 @@ def load_local_cast(db: sqlite3.Connection, issue_id: int, profile: ProviderIssu
         .where(
             STORY.c.issue_id == issue_id,
             not_(STORY.c.deleted),
-            func.coalesce(STORY.c.type_id, -1).in_(_CAST_STORY_TYPES),
+            func.coalesce(STORY.c.type_id, -1) == COMIC_STORY,
         )
         .order_by(STORY.c.id)
         .limit(MAX_NAMES + 1)

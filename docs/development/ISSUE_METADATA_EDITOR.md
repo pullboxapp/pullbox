@@ -686,6 +686,12 @@ label does not remove a comic, and adding a title does not create an issue.
 Refresh uses explicit issue titles first. If **Title** is still blank and
 unlocked, a verified provider index with exactly one main story can supply
 that story's explicit title. Previews and supplementary entries do not count.
+LOCG's **Story** and **Story (Recolor / Remaster)** and GCD's **comic story**
+or **story** qualify. A **Text Story** is supplementary even when it's the only
+entry. Each entry keeps its original type, sequence, credits and appearances
+in the index. Only qualifying stories contribute to the main cast, interior
+credits and LOCG's **Story titles** suggestion. Pullbox does not guess from
+page count or position.
 Two main stories are ambiguous even if one is untitled or both have the same
 name. Inferred titles are not used. Core metadata priority breaks ties between
 eligible providers. A later explicit issue title supersedes an automatic

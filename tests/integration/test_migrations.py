@@ -1466,13 +1466,16 @@ def test_backfill_story_kinds_preserves_supplements_and_prior_decisions(alembic_
     engine = create_engine(url)
     cases = [
         ("gcd_local", "comic story", None, "story"),
-        ("gcd_local", "Text Story", None, "story"),
+        ("gcd_local", "Text Story", None, "supplement"),
+        ("gcd_api_v2", "text story", "story", "supplement"),
         ("gcd_local", "cover", None, "supplement"),
-        ("gcd_local", "preview (from the publisher)", None, "supplement"),
+        ("gcd_local", "preview (from the publisher)", None, "preview"),
         ("gcd_local", "comic story", "preview", "preview"),
         ("locg", "Story (Recolor / Remaster)", "supplement", "story"),
         ("locg", "Story Excerpt", "preview", "preview"),
         ("locg", "Unknown", "supplement", "supplement"),
+        ("locg", "Prose Story", "story", "supplement"),
+        ("locg", "Story (Recolor / Remaster)", "story", "story"),
         ("locg", "Story (Recolor / Remaster)", "preview", "preview"),
     ]
     try:
@@ -1497,6 +1500,71 @@ def test_backfill_story_kinds_preserves_supplements_and_prior_decisions(alembic_
                     text("SELECT content_kind FROM issue_contents ORDER BY sequence_number")
                 ).all() == [expected for *_, expected in cases]
             command.downgrade(cfg, previous)
+    finally:
+        engine.dispose()
+
+
+def test_reclassification_rekeys_only_the_matching_story_credit(alembic_cfg):
+    from pullbox.schemas.creator import billing
+    from pullbox.services.creator_registry import keyed
+
+    cfg, url = alembic_cfg
+    parent = "s82756fa7890"
+    command.upgrade(cfg, parent)
+    engine = create_engine(url)
+    old = next(iter(keyed(billing("51", "Alex", "writer", scope="story", content="42"))))
+    new = next(iter(keyed(billing("51", "Alex", "writer", scope="supplement", content="42"))))
+    try:
+        with engine.begin() as db:
+            _, iid = _seed_reader_state_owner(db, slug="text")
+            db.execute(
+                text("""
+                INSERT INTO series_external_identities
+                (id,series_id,identity_namespace,external_id,verification_state,evidence_kind)
+                SELECT 1,series_id,'locg','81','verified','user_selection' FROM issues WHERE id=:i
+            """),
+                {"i": iid},
+            )
+            db.execute(
+                text("""
+                INSERT INTO issue_external_identities
+                (id,issue_id,identity_namespace,external_id,verification_state,evidence_kind)
+                VALUES (1,:i,'locg','82','verified','user_selection')
+            """),
+                {"i": iid},
+            )
+            db.execute(
+                text("""
+                INSERT INTO issue_contents
+                (issue_id,source,external_id,issue_external_id,series_external_id,sequence_number,
+                 content_type,content_kind,title_inferred,page_count_uncertain)
+                VALUES (:i,'locg','42','82','81',1,'Text Story','story',0,0)
+            """),
+                {"i": iid},
+            )
+            db.execute(
+                text("""
+                INSERT INTO creator_profiles(id,namespace,external_id,name)
+                VALUES (1,'locg','51','Alex')
+            """)
+            )
+            db.execute(
+                text("""
+                INSERT INTO creator_credits
+                (identity_id,parent_id,profile_id,source,credit_key,position,scope,
+                 content_external_id,role,raw_role,credited_as)
+                VALUES (1,1,1,'locg',:old,0,'story','42','writer','writer','Alex'),
+                       (1,1,1,'locg','independent',1,'cover',NULL,'cover','cover','Alex')
+            """),
+                {"old": old},
+            )
+        for _ in range(2):
+            command.upgrade(cfg, "head")
+            with engine.connect() as db:
+                assert db.execute(
+                    text("SELECT scope, credit_key FROM creator_credits ORDER BY position")
+                ).all() == [("supplement", new), ("cover", "independent")]
+            command.downgrade(cfg, parent)
     finally:
         engine.dispose()
 
@@ -4171,7 +4239,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["s82756fa7890"]
+        assert script.get_heads() == ["t93867ab8901"]
+        assert script.get_revision("t93867ab8901").down_revision == "s82756fa7890"
         assert script.get_revision("s82756fa7890").down_revision == "r71645ef6789"
         assert script.get_revision("r71645ef6789").down_revision == "q60534de5678"
         assert script.get_revision("q60534de5678").down_revision == "p5f423cd4567"

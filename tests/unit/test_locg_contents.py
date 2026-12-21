@@ -46,19 +46,44 @@ def test_content_and_full_cast_survive_cache_without_flattening_preview():
         + "</section>"
     )
     data = detail(body)
-    assert data.characters == ("Brainiac 419,732", "Lois")
-    assert data.story_titles == ("Part 1", "Part 3")
-    assert {c.name for c in data.credits} == {"Writer 1", "Writer 3"}
+    assert data.characters == ("Brainiac 419,732",)
+    assert data.story_titles == ("Part 1",)
+    assert {c.name for c in data.credits} == {"Writer 1"}
     first, back, excerpt, backup = data.contents
     assert first.external_id == "1" and first.page_count_thousandths == 2000
     assert back.content_type == "Back Matter" and back.sequence_number == 2
-    assert excerpt.content_kind == "preview" and backup.content_kind == "story"
+    assert excerpt.content_kind == "preview" and backup.content_kind == "supplement"
+    assert backup.content_type == "Backup Story"
+    assert backup.credits[0].literal_text == "Writer 3"
+    assert "Lois" in {a.name for a in backup.appearances}
     assert excerpt.credits[0].linked_person_id == "2"
     hero = next(a for a in first.appearances if a.kind == "characters")
     assert (hero.role, hero.alternate_name, hero.universe_external_id) == ("Cameo", "Secret", "745")
     assert hero.resource_url.endswith("/character/1/hero")
     assert hero.image_url.endswith("/medium-1.jpg")
     assert IssueDetails.model_validate(data.model_dump(mode="json", exclude_none=True)) == data
+
+
+@pytest.mark.parametrize("include_story", [False, True])
+def test_saved_text_story_is_still_indexed_but_not_flattened(include_story):
+    panels = story(1, "Text Story", "Guest", 1)
+    if include_story:
+        panels += story(2, "Story", "Hero")
+        panels += (
+            '<section id="cover-artists"><div class="col-auto">'
+            '<div class="role">Cover Artist</div>'
+            '<div class="name"><a href="/people/3/name">Cover Artist</a></div></div></section>'
+        )
+    expected = detail(f'<section id="stories">{panels}</section>')
+    old = detail(f'<section id="stories">{panels.replace("Text Story", "Story")}</section>')
+    raw = old.model_dump(mode="json", exclude_none=True)
+    raw["contents"][0]["content_type"] = "Text Story"
+    restored = IssueDetails.model_validate(raw)
+    assert restored == expected
+    assert restored.contents[0].content_kind == "supplement"
+    assert restored.contents[0].credits[0].literal_text == "Writer 1"
+    assert restored.characters == (("Hero",) if include_story else None)
+    assert IssueDetails.model_validate_json(restored.model_dump_json()) == restored
 
 
 def test_same_name_preserves_distinct_character_ids_in_fresh_and_cached_stories():

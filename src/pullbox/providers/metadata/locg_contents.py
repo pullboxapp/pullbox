@@ -7,6 +7,7 @@ from collections.abc import Callable
 from typing import Any, Literal
 
 from pullbox.core.archive_metadata_fields import xml_credit_role
+from pullbox.core.content_classification import locg_kind
 from pullbox.schemas.creator import CreatorEvidence, billing
 from pullbox.schemas.metadata_catalog import CatalogCover, LocgContent
 from pullbox.schemas.metadata_credits import MAX_CREDITS, MetadataCredits, parse_credits
@@ -33,25 +34,6 @@ def _cached_limit(field: str, observed: int, limit: int) -> bool:
 _ORIGIN = "https://leagueofcomicgeeks.com"
 _HOST = r"(?:https://(?:www\.)?leagueofcomicgeeks\.com)?"
 _MEDIA = "https://s3.amazonaws.com/comicgeeks/"
-_REMASTER = "story (recolor / remaster)"
-_STORY = {
-    _REMASTER,
-    "story",
-    "comic story",
-    "backup",
-    "backup story",
-    "back-up story",
-    "short story",
-    "prose",
-    "prose story",
-    "text story",
-    "story reprint",
-    "reprint",
-    "reprinted story",
-    "feature story",
-    "main story",
-    "anthology story",
-}
 
 
 def _text(node: Any) -> str:
@@ -234,11 +216,6 @@ def contents(tree: Any, exceeded: LimitCheck) -> tuple[LocgContent, ...] | None:
         if pages:
             parts.pop()
         label = (parts[-1] if parts else "Unknown")[:255]
-        kind: Literal["story", "preview", "supplement"] = "supplement"
-        if label.casefold() in _STORY:
-            kind = "story"
-        elif re.search(r"\b(excerpt|preview|sampler)\b", label, re.I):
-            kind = "preview"
         origin = _link(summary.css_first('a[href*="/comic/"]'), "comic")
         ids = {
             m[1]
@@ -274,7 +251,7 @@ def contents(tree: Any, exceeded: LimitCheck) -> tuple[LocgContent, ...] | None:
                 title=title[:255] or None,
                 title_inferred=title.startswith("[") and title.endswith("]"),
                 content_type=label,
-                content_kind=kind,
+                content_kind=locg_kind(label),
                 related_issue_external_id=origin[0] if origin else None,
                 page_count_thousandths=int(pages[1]) * 1000 + int((pages[2] or "").ljust(3, "0"))
                 if pages
@@ -305,35 +282,39 @@ def issue_titles(
 
 
 def restore_story_choices(value: object) -> object:
-    """Repair old remaster classifications and missing casts without a provider read."""
+    """Rebuild outdated projections from the original index without a provider read."""
     if not isinstance(value, dict) or not isinstance(raw := value.get("contents"), list):
         return value
     if not raw or len(raw) > MAX_INDEXED_CONTENTS:
         return value
-    remaster = any(
+    reclassify = any(
         isinstance(row, dict)
-        and row.get("content_kind") == "supplement"
         and isinstance(label := row.get("content_type"), str)
-        and label.casefold() == _REMASTER
+        and row.get("content_kind") != locg_kind(label)
         for row in raw
     )
     recover_billing = not value.get("credits") and bool(value.get("creator_credits"))
-    if not remaster and value.get("characters") is not None and not recover_billing:
+    if not reclassify and value.get("characters") is not None and not recover_billing:
         return value
     entries = tuple(
-        e.model_copy(update={"content_kind": "story"})
-        if e.content_kind == "supplement" and e.content_type.casefold() == _REMASTER
-        else e
+        e.model_copy(update={"content_kind": locg_kind(e.content_type)}) if reclassify else e
         for e in map(LocgContent.model_validate, raw)
     )
     stories = [e for e in entries if e.content_kind == "story"]
     # Old detail responses contain the full story index even when the flattened
     # issue exceeded the former limits. A story-only index lacks cover evidence.
-    if recover_billing and stories and all(e.credits for e in stories):
-        evidence = tuple(map(CreatorEvidence.model_validate, value["creator_credits"]))
+    had_billing = bool(value.get("credits"))
+    if reclassify:
+        # Drop the stale aggregate, never the underlying per-entry evidence.
+        value = {**value, "credits": None}
+    if (reclassify and had_billing) or (
+        recover_billing and stories and all(e.credits for e in stories)
+    ):
+        evidence = tuple(map(CreatorEvidence.model_validate, value.get("creator_credits", ())))
         if all(c.scope in {"cover", "production"} for c in evidence) and (
             # This is the old cache writer's cutoff, not today's validation limit.
-            sum(len(e.credits) for e in stories) + len(evidence) > 128
+            reclassify
+            or sum(len(e.credits) for e in stories) + len(evidence) > 128
             or any(
                 c.scope == "cover"
                 and c.role
@@ -352,7 +333,7 @@ def restore_story_choices(value: object) -> object:
             )
             if credits := _display_credits(entries, other):
                 value = {**value, "credits": credits}
-    if not remaster and value.get("characters") is not None:
+    if not reclassify and value.get("characters") is not None:
         return value
     large_cast = (
         len(
@@ -366,9 +347,11 @@ def restore_story_choices(value: object) -> object:
         > MAX_CONTENT_VALUES
     )
     characters, universes = (
-        issue_cast(entries) if large_cast or all(e.appearances for e in stories) else (None, None)
+        issue_cast(entries)
+        if reclassify or large_cast or all(e.appearances for e in stories)
+        else (None, None)
     )
-    if not remaster:
+    if not reclassify:
         names = {
             a.name.casefold() for e in stories for a in e.appearances if a.kind == "characters"
         }
@@ -380,7 +363,6 @@ def restore_story_choices(value: object) -> object:
             "contents": entries,
             "characters": characters,
         }
-    # A saved index has no cover/production roster. Never assemble partial credits from it.
     return {
         **value,
         "contents": entries,

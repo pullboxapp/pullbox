@@ -57,7 +57,10 @@ def test_explicit_locg_choice_and_saved_source(authed_page, seeded_server, monke
         price="$4.99",
         description="Another summary",
         contents=detail(
-            '<section id="stories">' + story(1, "Story", "Batman") + "</section>"
+            '<section id="stories">'
+            + story(2, "Text Story", "Other")
+            + story(1, "Story", "Batman")
+            + "</section>"
         ).contents,
     )
     discovery = LocgDiscovery(reader)
@@ -110,9 +113,14 @@ def test_explicit_locg_choice_and_saved_source(authed_page, seeded_server, monke
     dialog.get_by_role("button", name="Save changes").click()
     expect(dialog).to_be_hidden()
     page.reload()
+    expect(page.get_by_test_id("issue-detail-subtitle")).to_have_text("Part 1")
     edit.click()
     expect(dialog.get_by_text("Saved source: LOCG", exact=True)).to_have_count(3)
     expect(dialog.get_by_label("New Title", exact=True)).to_have_value("Part 1")
+    title_menu = dialog.get_by_role("button", name="Compare Title sources", exact=True)
+    title_menu.click()
+    expect(dialog.get_by_role("menuitem", name="LOCG (story title): Part 1")).to_be_visible()
+    title_menu.click()
     expect(prices).to_have_value("US 4.99 USD")
     expect(field).to_have_value("28")
     assert [call.args[1] for call in reader.catalog.await_args_list] == list(range(8))

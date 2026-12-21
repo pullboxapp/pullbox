@@ -239,8 +239,8 @@ async def test_duplicate_story_credits_do_not_overflow_unique_credit_limit(tmp_p
     assert (await adapter.issue("10")).data.model_dump(mode="json")["credits"] == EXPECTED
 
 
-@pytest.mark.parametrize("story_type", [2, 12, 16, 26, 28, 29])
-async def test_letters_ads_and_house_columns_are_not_comic_writer_credits(tmp_path, story_type):
+@pytest.mark.parametrize("story_type", [2, 5, 12, 13, 16, 21, 26, 28, 29])
+async def test_supplements_are_not_comic_writer_credits(tmp_path, story_type):
     path = credited_dump(tmp_path / "gcd.db")
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("INSERT INTO gcd_story VALUES (999,10,?,0)", (story_type,))
@@ -249,8 +249,8 @@ async def test_letters_ads_and_house_columns_are_not_comic_writer_credits(tmp_pa
     assert (await adapter.issue("10")).data.model_dump(mode="json")["credits"] == EXPECTED
 
 
-@pytest.mark.parametrize("story_type", [5, 6, 7, 13, 19, 21])
-async def test_all_gcd_core_story_categories_retain_descriptive_credits(tmp_path, story_type):
+@pytest.mark.parametrize("story_type", [6, 7, 19])
+async def test_gcd_covers_and_comic_stories_retain_descriptive_credits(tmp_path, story_type):
     path = credited_dump(tmp_path / "gcd.db")
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("UPDATE gcd_story SET type_id=? WHERE id=205", (story_type,))

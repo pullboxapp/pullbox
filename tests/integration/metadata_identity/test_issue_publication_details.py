@@ -95,7 +95,11 @@ async def test_cast_names_require_exact_link_and_explicit_choice(
     profile = gcd_api_normalization.issue_detail(
         {
             **ROW,
-            "stories": [{"characters": "Wolverine; Skaar"}],
+            "stories": [
+                {"type": {"id": 19, "name": "comic story"}, "characters": "Wolverine; Skaar"},
+                {"type": {"id": 21, "name": "text story"}, "characters": "Guest"},
+                {"characters": "Unclassified"},
+            ],
         }
     ).model_copy(update={"source": source})
     original = await read(factory, issue_id)

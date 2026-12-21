@@ -14,7 +14,7 @@ from pullbox.core.issue_barcodes import exact_cover_code
 from pullbox.core.issue_publication_date import gcd_publication_date
 from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind, MetadataSource
 from pullbox.providers.metadata.edition_choices import gcd_choices
-from pullbox.providers.metadata.gcd_cast import api_cast
+from pullbox.providers.metadata.gcd_cast import api_cast, indexed_cast
 from pullbox.providers.metadata.gcd_content_attribution import story_genres
 from pullbox.providers.metadata.gcd_local_credits import ROLE_WORDS
 from pullbox.providers.metadata.gcd_numbers import normalize_gcd_issue
@@ -231,8 +231,12 @@ def _issue_contents(rows: object, parent: str) -> tuple[IndexedContent, ...] | N
 def issue_detail(value: object) -> ProviderIssueRead:
     result = issue(value, detail=True)
     row = object_row(value)
-    result.featured_names = api_cast(row.get("stories"))
     result.indexed_contents = _issue_contents(row.get("stories"), result.external_id)
+    result.featured_names = (
+        indexed_cast(result.indexed_contents)
+        if result.indexed_contents
+        else api_cast(row.get("stories"))
+    )
     api_publication_details(result, row)
     result.publication_date_choice = gcd_publication_date(
         row.get("publication_date"), row.get("key_date")

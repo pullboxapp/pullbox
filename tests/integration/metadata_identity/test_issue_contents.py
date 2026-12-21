@@ -126,6 +126,45 @@ def test_ambiguous_or_inferred_story_is_not_an_issue_title(entries):
     assert "title" not in _values(profile)
 
 
+def test_gcd_comic_title_with_text_story_requires_an_explicit_comic_title():
+    from pullbox.services.issue_editor_sources import _values
+
+    prose = {
+        **api_story(),
+        "id": 102,
+        "sequence_number": 2,
+        "type": {"id": 21, "name": "text story"},
+        "title": "Prose",
+    }
+    assert _values(api_profile([api_story(), prose]))["title"] == "An interlude"
+    assert "title" not in _values(api_profile([prose]))
+    assert not api_profile([prose]).featured_names
+    for invalid in ({"title": ""}, {"title_inferred": True}):
+        assert "title" not in _values(api_profile([{**api_story(), **invalid}, prose]))
+
+
+def test_cached_gcd_text_cast_does_not_reappear_as_a_main_character():
+    import json
+
+    from pullbox.schemas.metadata_sources import MetadataFetch, ProviderIssueRead, SourceStatus
+    from pullbox.services.metadata_read_cache import _cache_payload, _from_cache
+
+    prose = {
+        **api_story(),
+        "id": 102,
+        "sequence_number": 2,
+        "type": {"id": 21, "name": "text story"},
+        "characters": "Guest",
+    }
+    profile = api_profile([api_story(), prose])
+    model = MetadataFetch[ProviderIssueRead]
+    raw = json.loads(_cache_payload(model(status=SourceStatus.OK, data=profile)))
+    raw["data"]["featured_names"].append(["appearance", "Guest"])
+    restored = _from_cache(model, raw).data
+    assert restored.featured_names == (("appearance", "Visitor"),)
+    assert restored.indexed_contents[1].cast_text == "Guest"
+
+
 @pytest.mark.parametrize("source", list(Source))
 def test_classified_story_title_choice_is_provider_independent(source):
     from pullbox.core.metadata_identity import MetadataEntityKind

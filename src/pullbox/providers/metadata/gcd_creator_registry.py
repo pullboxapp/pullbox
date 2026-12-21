@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import column, func, select, table
 
+from pullbox.core.content_classification import gcd_kind
 from pullbox.core.featured_names import resource_id
 from pullbox.core.html_sanitizer import sanitize_rich_html
 from pullbox.providers.metadata.gcd_local_credits import (
@@ -94,12 +95,9 @@ def read_creator_profile(db: sqlite3.Connection, key: int) -> CreatorDetails | N
 
 
 def credit_scope(label: str) -> Scope:
-    kind = label.casefold()
-    if kind in {"comic story", "text story", "story", "prose"}:
-        return "story"
-    if kind in {"cover", "cover reprint (on interior page)"}:
+    if label.strip().casefold() in {"cover", "cover reprint (on interior page)"}:
         return "cover"
-    return "preview" if kind in {"preview", "story excerpt"} else "supplement"
+    return gcd_kind(label)
 
 
 def add_credit(

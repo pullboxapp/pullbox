@@ -3,6 +3,7 @@
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from pullbox.core.content_classification import gcd_kind, locg_kind
 from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models import IssueContent
 from pullbox.schemas.metadata_sources import IndexedContent, ProviderIssueRead
@@ -12,7 +13,6 @@ from pullbox.services.creator_registry import index_credits, locg_stories
 from pullbox.services.metadata_content_appearances import save_content_appearances
 from pullbox.services.metadata_content_attribution import save_content_attribution
 from pullbox.services.metadata_content_references import save_content_references
-from pullbox.services.metadata_story_titles import is_main_story
 
 
 async def save_issue_contents(
@@ -70,7 +70,9 @@ async def save_index(
             exclude={"credits", "appearances", "cast_incomplete", "credits_incomplete"}
         )
         if source in {MetadataSource.GCD_LOCAL.value, MetadataSource.GCD_API_V2.value}:
-            columns["content_kind"] = "story" if is_main_story(entry) else "supplement"
+            columns["content_kind"] = gcd_kind(entry.content_type)
+        elif source == "locg":
+            columns["content_kind"] = locg_kind(entry.content_type)
         current = saved.get(entry.external_id)
         if current is None:
             current = IssueContent(

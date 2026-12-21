@@ -100,16 +100,20 @@ def test_metron_suggestions_are_bounded_valid_names_from_detail_only():
 
 
 def test_gcd_uses_only_plain_appearance_names_not_notes_or_nested_groups():
+    comic = {"id": 19, "name": "comic story"}
     row = dict(
         ROW,
         stories=[
             {
+                "type": comic,
                 "characters": "Wolverine; Bruce Banner; Skaar; Romulus (cameo); "
-                "Victor Hudson (cameo)"
+                "Victor Hudson (cameo)",
             },
-            {"characters": "Wolverine; X-Men [Storm; Logan]; Hydra; ?"},
-            {"characters": "Skaar; cv_issue_id: 76", "notes": "Villain"},
-            {"characters": None},
+            {"type": comic, "characters": "Wolverine; X-Men [Storm; Logan]; Hydra; ?"},
+            {"type": comic, "characters": "Skaar; cv_issue_id: 76", "notes": "Villain"},
+            {"type": comic, "characters": None},
+            {"type": {"id": 21, "name": "text story"}, "characters": "Prose guest"},
+            {"characters": "Unclassified guest"},
         ],
     )
     names = gcd_api_normalization.issue_detail(row).featured_names

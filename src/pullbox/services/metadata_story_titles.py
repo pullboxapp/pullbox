@@ -2,18 +2,18 @@
 
 from collections.abc import Sequence
 
+from pullbox.core.content_classification import gcd_kind, locg_kind
 from pullbox.schemas.metadata_catalog import LocgContent
 from pullbox.schemas.metadata_sources import IndexedContent
 
 
 def is_main_story(entry: IndexedContent) -> bool:
-    if isinstance(entry, LocgContent):
-        return entry.content_kind == "story"
-    return entry.content_type.casefold() in {"comic story", "story", "text story", "prose"}
+    classify = locg_kind if isinstance(entry, LocgContent) else gcd_kind
+    return classify(entry.content_type) == "story"
 
 
 def single_story_title(entries: Sequence[IndexedContent] | None) -> str | None:
-    # Count occurrences first: an untitled second story or a repeated name is still an anthology.
+    # Count before inspecting titles: an untitled second comic is still ambiguous.
     stories = [entry for entry in entries or () if is_main_story(entry)]
     if len(stories) != 1 or stories[0].title_inferred:
         return None

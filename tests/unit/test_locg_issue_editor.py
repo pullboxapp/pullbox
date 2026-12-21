@@ -28,6 +28,28 @@ def detail(extra):
     return parsed
 
 
+@pytest.mark.parametrize(
+    "entries,expected",
+    [
+        (["Text Story"], None),
+        (["Text Story", "Prose"], None),
+        (["Story", "Text Story", "Story"], None),
+        (["Story", "Backup Story"], "Part 1"),
+        (["Text Story", "Backup Story"], None),
+        (["Text Story", "Comic Story", "Prose Story"], None),
+        (["Text Story", "Story (Recolor / Remaster)"], "Part 2"),
+        (["Story", "Story (Recolor / Remaster)"], None),
+    ],
+)
+def test_only_one_clear_comic_title_can_disambiguate_a_mixed_index(entries, expected):
+    from pullbox.services.locg_issue_editor import locg_choices
+    from tests.unit.test_locg_contents import story
+
+    panels = "".join(story(i, kind, "Hero") for i, kind in enumerate(entries, 1))
+    parsed = detail(f'<section id="stories">{panels}</section>')
+    assert locg_choices(parsed).get("title") == expected
+
+
 def test_exact_detail_candidates():
     from pullbox.services.locg_issue_editor import locg_choices
 
