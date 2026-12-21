@@ -15,6 +15,7 @@ from pullbox.core.config_resolver import load_system_config_values
 from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import LibraryFile, LibraryFileStorageMode
+from pullbox.services.library_mutation_coordination import lock_file_mutation_admission
 from pullbox.services.series_delete_targets import trash_relative_path
 from pullbox.utilities.settings import move_file_to_utility_trash, resolve_trash_directory
 
@@ -51,6 +52,7 @@ async def delete_issue_library_file(
     issue_id: int,
 ) -> IssueFileDeleteResult:
     """Delete or trash the file linked to an issue and make the issue importable again."""
+    await lock_file_mutation_admission(session)
     result = await session.execute(
         select(Issue)
         .options(
@@ -64,6 +66,12 @@ async def delete_issue_library_file(
         raise NotFoundError("Issue", issue_id)
     if issue.library_file is None:
         raise ValidationError("Issue does not have a linked library file.")
+    if await session.scalar(
+        select(LibraryFile.id).where(LibraryFile.copy_issue_id == issue_id).limit(1)
+    ):
+        raise ValidationError(
+            "Unlink the additional digital copies before removing the primary file."
+        )
 
     library_file = issue.library_file
     file_path = Path(library_file.file_path)

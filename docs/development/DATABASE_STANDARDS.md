@@ -379,6 +379,16 @@ can consolidate listings but cannot identify a user's copy. A replacement
 does not inherit the choice. A split listing requires review, while extra
 corroboration alone does not change a choice.
 
+Additional copy registration is disabled in both Issue Details and the API.
+LibraryFile.issue_id remains the primary placement used for downloads, reading
+progress, metadata synchronization and replacement. Additional digital copies
+use copy_issue_id instead. They must be referenced, never managed. Register
+only distinct existing files in enabled reference-capable roots. Recheck file
+identity before reading or selecting a cover. Unlinking removes only the file
+record and its own selection; it must not delete the comic. Removing a primary
+file requires unlinking additional copies first. Series removal preserves the
+referenced files on disk.
+
 On registration, retain unique, bounded source ComicInfo.xml and MetronInfo.xml
 members before conversion or writing. LibraryFile.original_metadata is deferred,
 private JSON mapping each document name to its exact base64-encoded bytes.

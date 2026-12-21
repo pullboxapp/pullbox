@@ -17,6 +17,7 @@ from sqlalchemy import select
 
 from pullbox.core.archive import ArchiveError
 from pullbox.core.events import EventBus, FileMatched
+from pullbox.core.exceptions import ValidationError
 from pullbox.core.issue_numbers import (
     issue_number_text_matches_numeric,
     normalize_issue_number_text,
@@ -72,6 +73,8 @@ class MatchingService:
         3. Filename parsing with exact match -> HIGH/MEDIUM
         4. Fuzzy series name matching -> LOW
         """
+        if library_file.copy_issue_id is not None:
+            return library_file.match_confidence
         log = logger.bind(file_id=library_file.id, file_name=library_file.file_name)
         log.info("matching_attempt")
 
@@ -111,6 +114,8 @@ class MatchingService:
 
             raise NotFoundError("Issue", issue_id)
 
+        if library_file.copy_issue_id is not None:
+            raise ValidationError("Unlink this additional digital copy from Issue Details first.")
         library_file.issue_id = issue_id
         library_file.match_confidence = MatchConfidence.MANUAL
 
@@ -138,6 +143,8 @@ class MatchingService:
 
             raise NotFoundError("LibraryFile", library_file_id)
 
+        if library_file.copy_issue_id is not None:
+            raise ValidationError("Unlink this additional digital copy from Issue Details instead.")
         library_file.issue_id = None
         library_file.match_confidence = MatchConfidence.UNMATCHED
 

@@ -63,6 +63,15 @@ def test_missing_folder_stays_disabled_after_alpine_initializes():
     assert ':disabled="true || busy' in html
 
 
+def test_already_registered_additional_copy_is_not_a_primary_candidate(context):
+    folder = Path(context["folder"])
+    primary = comic(folder, "Swamp Thing 001 (1986).cbz")
+    extra = comic(folder, "Swamp Thing 001 (1986) (variant).cbz")
+    context["copy_paths"] = [str(extra)]
+    plan = plan_series_rescan(context)
+    assert [(r["file_path"], r["outcome"]) for r in plan] == [(str(primary), "register")]
+
+
 def test_duplicate_candidates_are_not_arbitrarily_registered(context):
     folder = Path(context["folder"])
     comic(folder, "Swamp Thing 001 (1986).cbz")

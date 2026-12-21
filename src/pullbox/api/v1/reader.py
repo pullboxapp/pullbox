@@ -111,9 +111,11 @@ def _require_reader_enabled() -> None:
         raise HTTPException(status_code=404, detail="Not found")
 
 
-async def _load_source(request: Request, issue_id: int) -> ResolvedReaderSource:
+async def _load_source(
+    request: Request, issue_id: int, *, copy_id: int | None = None
+) -> ResolvedReaderSource:
     async with get_request_session_factory(request)() as session:
-        record = await load_reader_source_record(session, issue_id)
+        record = await load_reader_source_record(session, issue_id, copy_id=copy_id)
     return await anyio.to_thread.run_sync(resolve_reader_source, record, abandon_on_cancel=True)
 
 
@@ -457,6 +459,52 @@ async def reader_manifest(
     )
 
 
+@router.get("/issues/{issue_id}/copies/{file_id}/manifest")
+async def copy_manifest(
+    request: Request, issue_id: int, file_id: int, _user: InteractiveOperatorUser
+) -> JSONResponse:
+    """Extra copies may have different pagination. Never write primary progress."""
+    _require_reader_enabled()
+    try:
+        source = await _load_source(request, issue_id, copy_id=file_id)
+        manifest = await _content_service(request).get_manifest(source)
+    except ReaderWorkerBusyError as exc:
+        _raise_reader_busy(exc)
+    except PageSourceError as exc:
+        _raise_http_error(exc)
+    return JSONResponse(
+        content={
+            "title": manifest.title,
+            "issue_label": f"{manifest.issue_label} · Additional copy",
+            "page_count": manifest.page_count,
+            "revision": manifest.revision,
+            "initial_page_index": 0,
+            "page_url_template": (
+                f"/api/v1/reader/issues/{issue_id}/copies/{file_id}/pages/{{page_index}}"
+                f"?revision={manifest.revision}"
+            ),
+        },
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+@router.get("/issues/{issue_id}/copies/{file_id}/pages/{page_index}")
+async def copy_page(
+    request: Request,
+    issue_id: int,
+    file_id: int,
+    page_index: int,
+    _user: InteractiveOperatorUser,
+    revision: Annotated[str, Query(min_length=1, max_length=64)],
+) -> Response:
+    _require_reader_enabled()
+    try:
+        source = await _load_source(request, issue_id, copy_id=file_id)
+    except PageSourceError as exc:
+        _raise_http_error(exc)
+    return await _stream_page(request, source, page_index, revision)
+
+
 @router.get("/issues/{issue_id}/pages/{page_index}")
 async def reader_page(
     request: Request,
@@ -468,6 +516,12 @@ async def reader_page(
     """Stream one immutable cached page without a request-scoped DB session."""
     _require_reader_enabled()
     source = await _resolved_source(request, issue_id)
+    return await _stream_page(request, source, page_index, revision)
+
+
+async def _stream_page(
+    request: Request, source: ResolvedReaderSource, page_index: int, revision: str
+) -> Response:
     try:
         page = await _content_service(request).get_page(
             source,

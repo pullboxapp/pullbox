@@ -25,6 +25,9 @@
 {% if issue.library_file %}
 <section data-testid="issue-library-file-section" class="series-domain-section-card">
   <p data-testid="issue-library-file-title" class="series-domain-section-title">Library File</p>
+  {% if digital_copies %}
+    <h3 class="mb-2 text-sm font-medium text-pb-text">Primary copy</h3>
+  {% endif %}
   <div class="issue-domain-file-grid">
     <div class="series-domain-info-box">
       <p class="series-domain-info-label">Filename</p>
@@ -54,29 +57,34 @@
   {% else %}
     {{ file_path_panel(issue.library_file.file_path, "Path", "Copy path", "issue-library-file") }}
   {% endif %}
+  {% macro digital_cover(file_id, file_cover, suffix="") %}
   {% if file_cover %}
     {% from "components/dropdown_select.html" import dropdown_select %}
-    <div data-testid="file-cover" class="mt-3 min-w-0 space-y-2" x-show="!coverCleared"
-         x-data="fileCoverChoice({{ issue.id }}, {{ issue.library_file.id }}, {{ file_cover|tojson|forceescape }})">
-      <label for="file-cover-trigger" class="block text-sm font-medium text-pb-text-sec">Digital cover</label>
+    <div data-testid="file-cover{{ suffix }}" class="mt-3 min-w-0 space-y-2" x-show="!coverCleared"
+         x-data="fileCoverChoice({{ issue.id }}, {{ file_id }}, {{ file_cover|tojson|forceescape }})">
+      <label for="file-cover-trigger{{ suffix }}" class="block text-sm font-medium text-pb-text-sec">Digital cover</label>
       <div class="flex flex-wrap items-center gap-2">
         <div class="min-w-0 flex-1">
-          {{ dropdown_select(name="file-cover", trigger_id="file-cover-trigger",
-              trigger_testid="file-cover-trigger", class_name="w-full", local_model="coverChoice",
+          {{ dropdown_select(name="file-cover" ~ suffix, trigger_id="file-cover-trigger" ~ suffix,
+              trigger_testid="file-cover-trigger" ~ suffix, class_name="w-full", local_model="coverChoice",
               options_expression="coverOptions()", disabled_expression="coverSaving",
-              wrap_options=true, describedby="file-cover-status",
+              wrap_options=true, describedby="file-cover-status" ~ suffix,
               search_label="Filter covers" if file_cover.options|length > 10 else "") }}
         </div>
         <button type="button" class="btn-primary btn-sm" @click="saveCover()"
                 :disabled="coverSaving || (coverChoice === savedCover.choice && savedCover.status !== 'review')"
                 x-text="coverSaving ? 'Saving...' : 'Save cover'">Save cover</button>
       </div>
-      <p id="file-cover-status" data-testid="file-cover-status" class="text-sm text-pb-text-sec"
+      <p id="file-cover-status{{ suffix }}" data-testid="file-cover-status{{ suffix }}" class="text-sm text-pb-text-sec"
          :class="savedCover.status === 'review' && 'text-pb-warning'" role="status" x-text="coverStatus()"></p>
-      <p data-testid="file-cover-error" class="text-sm text-pb-error" role="alert"
+      <p data-testid="file-cover-error{{ suffix }}" class="text-sm text-pb-error" role="alert"
          x-cloak x-show="coverError" x-text="coverError"></p>
     </div>
+  {% elif suffix %}
+    <p class="mt-2 text-sm text-pb-text-sec">Digital cover: Unidentified</p>
   {% endif %}
+  {% endmacro %}
+  {{ digital_cover(issue.library_file.id, file_cover) }}
   {% if can_edit_file_metadata %}
     {% if (issue.library_file.naming_snapshot or {}).get('metadata_sync_size') %}
       <div class="mt-3 space-y-2" x-data="syncSizeExemption({{ issue.id }}, {{ issue.library_file.id }})">
@@ -102,6 +110,47 @@
     {% endif %}
   {% else %}
     <p class="text-sm text-pb-text-sec mt-3">File metadata writing is available for managed CBZ copies. Files kept in place are not modified.</p>
+  {% endif %}
+  {% for copy in digital_copies %}
+    <section class="mt-4 min-w-0 space-y-2 border-t border-pb-border pt-4" data-testid="digital-copy">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h3 class="text-sm font-medium text-pb-text">Additional copy {{ loop.index }} · {{ copy.format|upper }} · {{ copy.size|filesize }}</h3>
+        <div class="flex flex-wrap gap-2">
+          {% if reader_enabled %}
+            <button type="button" class="btn-ghost btn-sm" @click="openReader($event, {{ copy.id }})">Read copy</button>
+          {% endif %}
+          <button type="button" class="btn-ghost btn-sm" :disabled="copyBusy || !!pendingCopyPath || !!unlinkCopyId"
+                  @click="unlinkCopyId = {{ copy.id }}; copyError = ''">Unlink copy</button>
+        </div>
+      </div>
+      {{ file_path_panel(copy.path, "File kept in place", "Copy additional file path", "digital-copy-" ~ copy.id) }}
+      {{ digital_cover(copy.id, copy.cover, "-" ~ copy.id) }}
+      <div x-cloak x-show="unlinkCopyId === {{ copy.id }}" class="space-y-2">
+        <p class="text-sm text-pb-text-sec">Unlink this copy and remove its cover selection? The file stays on disk.</p>
+        <div class="flex flex-wrap gap-2">
+          <button type="button" class="btn-ghost btn-sm" :disabled="copyBusy" @click="resetCopyAction()">Cancel</button>
+          <button type="button" class="btn-primary btn-sm" :disabled="copyBusy" @click="saveDigitalCopy({{ copy.id }}, '{{ copy.revision }}')">Confirm unlink</button>
+        </div>
+      </div>
+    </section>
+  {% endfor %}
+  {% if copy_roots or digital_copies %}
+    <div class="mt-4 space-y-2">
+      {% if copy_roots %}
+        <button type="button" class="btn-ghost btn-sm" :disabled="copyBusy || !!unlinkCopyId"
+                x-show="!pendingCopyPath" @click="openCopyBrowser({{ issue.library_file.file_path|tojson|forceescape }})">Add digital copy</button>
+        <div x-cloak x-show="pendingCopyPath" class="space-y-2">
+          <p class="issue-domain-file-path" x-text="pendingCopyPath"></p>
+          <p class="text-sm text-pb-text-sec">Link this file in place? Pullbox won't move or edit it. Reading progress and metadata writes stay with your primary copy.</p>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" class="btn-ghost btn-sm" :disabled="copyBusy" @click="resetCopyAction()">Cancel</button>
+            <button type="button" class="btn-primary btn-sm" :disabled="copyBusy" @click="saveDigitalCopy({{ issue.library_file.id }})"
+                    x-text="copyBusy ? 'Checking file...' : 'Link copy'">Link copy</button>
+          </div>
+        </div>
+      {% endif %}
+      <p role="alert" class="text-sm text-pb-error" x-show="copyError" x-text="copyError" x-cloak></p>
+    </div>
   {% endif %}
 </section>
 {% endif %}

@@ -214,7 +214,9 @@ async def count_linked_existing_files(
     """Count series-linked files that are still present on disk."""
     issue_ids_subq = select(Issue.id).where(Issue.series_id == series_id)
     result = await session.execute(
-        select(LibraryFile.file_path).where(LibraryFile.issue_id.in_(issue_ids_subq))
+        select(LibraryFile.file_path).where(
+            LibraryFile.issue_id.in_(issue_ids_subq) | LibraryFile.copy_issue_id.in_(issue_ids_subq)
+        )
     )
     file_paths = [Path(file_path).expanduser() for file_path in result.scalars().all()]
 
@@ -238,7 +240,7 @@ async def count_linked_existing_files_by_storage(
     issue_ids_subq = select(Issue.id).where(Issue.series_id == series_id)
     result = await session.execute(
         select(LibraryFile.file_path, LibraryFile.storage_mode).where(
-            LibraryFile.issue_id.in_(issue_ids_subq)
+            LibraryFile.issue_id.in_(issue_ids_subq) | LibraryFile.copy_issue_id.in_(issue_ids_subq)
         )
     )
     managed_count = 0

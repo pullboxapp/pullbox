@@ -17,6 +17,7 @@
     seriesTitle: {{ issue.series.title|tojson|forceescape }},
     seriesYear: {{ (issue.series.year_start or '')|string|tojson|forceescape }},
     hasLibraryFile: {{ (issue.library_file is not none)|tojson }},
+    copyRoots: {{ copy_roots|default([])|tojson|forceescape }},
     pairedImportMetadata: {{ paired_import_metadata_enabled|default(false)|tojson }},
     preserveImportSource: {{ (request.query_params.get('import_source') == 'copy')|tojson }},
     csrfToken: {{ csrf_token|tojson|forceescape }},
@@ -84,7 +85,7 @@
   {% include "components/cover_modal.html" %}
   {{ character_dialog() }}
   {{ profile_dialog("creator", "Creator profile") }}
-  {% if reader_enabled and issue.status.value == "owned" and issue.library_file and issue.library_file.file_format.value in ["cbz", "cbr", "cb7", "cbt", "pdf"] %}
+  {% if reader_enabled and issue.status.value == "owned" and issue.library_file and (digital_copies or issue.library_file.file_format.value in ["cbz", "cbr", "cb7", "cbt", "pdf"]) %}
     {% include "components/reader_dialog.html" %}
   {% endif %}
 </div>

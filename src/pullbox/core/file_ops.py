@@ -494,6 +494,17 @@ async def register_library_file_with_metadata(
         # Prevent callers with dirty ORM state from opening a SQLite write
         # transaction before we finish the slow planning/materialization work.
         with session.no_autoflush:
+            # Reject before conversion, transfer or staging a primary replacement.
+            source_key = str(await asyncio.to_thread(source_path.resolve))
+            if (
+                await session.scalar(
+                    select(LibraryFile.id).where(
+                        LibraryFile.file_path == source_key, LibraryFile.copy_issue_id.is_not(None)
+                    )
+                )
+                is not None
+            ):
+                raise ConfigurationError("Unlink this additional digital copy before importing it.")
             # 2. Load effective ingest policy
             effective_ingest_policy = ingest_policy or await load_library_ingest_policy(session)
 
@@ -810,6 +821,8 @@ async def register_library_file_with_metadata(
                 select(LibraryFile).where(LibraryFile.file_path == str(final_path))
             )
             existing = existing_result.scalars().first()
+            if existing is not None and existing.copy_issue_id is not None:
+                raise ConfigurationError("This file is registered as an additional digital copy.")
             if update_embedded_comicinfo_from_match and not comicinfo_already_embedded:
                 payload = comicinfo_payload or await _build_comicinfo_payload_for_issue(
                     session,
@@ -1298,6 +1311,8 @@ async def _recover_materialized_target_without_source(
     detected_format = await asyncio.to_thread(archive_format, target_path)
     file_format = _FORMAT_MAP.get(detected_format, FileFormat.CBZ)
     if existing is not None:
+        if existing.copy_issue_id is not None:
+            raise ConfigurationError("This file is registered as an additional digital copy.")
         existing.issue_id = issue.id
         existing.file_format = file_format
         existing.match_confidence = confidence

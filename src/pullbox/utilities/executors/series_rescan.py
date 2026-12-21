@@ -66,7 +66,13 @@ class SeriesRescanExecutor(JobExecutor):
         files = list(
             (
                 await session.scalars(
-                    select(LibraryFile).join(Issue).where(Issue.series_id == series.id)
+                    select(LibraryFile)
+                    .join(
+                        Issue,
+                        (LibraryFile.issue_id == Issue.id)
+                        | (LibraryFile.copy_issue_id == Issue.id),
+                    )
+                    .where(Issue.series_id == series.id)
                 )
             ).all()
         )
@@ -94,6 +100,10 @@ class SeriesRescanExecutor(JobExecutor):
             "files": [
                 {"id": record.id, "path": record.file_path, "issue_id": record.issue_id}
                 for record in files
+                if record.issue_id is not None
+            ],
+            "copy_paths": [
+                record.file_path for record in files if record.copy_issue_id is not None
             ],
             "block_dangerous": await is_dangerous_file_blocking_enabled(session),
             "extensions": list(await get_allowed_extensions(session)),

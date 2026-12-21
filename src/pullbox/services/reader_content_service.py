@@ -15,6 +15,8 @@ import anyio
 from sqlalchemy import select
 from sqlalchemy.orm import joinedload
 
+from pullbox.core.exceptions import ConfigurationError
+from pullbox.core.library_file_ownership import build_file_identity_signature
 from pullbox.core.library_root_resolution import resolve_path_inside_roots
 from pullbox.core.page_sources import (
     SUPPORTED_READER_FORMATS,
@@ -86,6 +88,7 @@ class ReaderSourceRecord:
     root_path: str
     file_format: FileFormat
     stored_file_hash: str | None
+    copy_signature: dict[str, int | str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,7 +128,9 @@ class ReaderPageFile:
     etag: str
 
 
-async def load_reader_source_record(session: AsyncSession, issue_id: int) -> ReaderSourceRecord:
+async def load_reader_source_record(
+    session: AsyncSession, issue_id: int, *, copy_id: int | None = None
+) -> ReaderSourceRecord:
     """Load reader metadata only; perform no filesystem or archive work."""
     result = await session.execute(
         select(Issue)
@@ -142,6 +147,22 @@ async def load_reader_source_record(session: AsyncSession, issue_id: int) -> Rea
             "This issue does not have a readable downloaded file.",
         )
     library_file = issue.library_file
+    if copy_id is not None:
+        copy = await session.scalar(
+            select(LibraryFile)
+            .options(joinedload(LibraryFile.library_root))
+            .where(LibraryFile.id == copy_id, LibraryFile.copy_issue_id == issue_id)
+        )
+        if (
+            copy is None
+            or not copy.source_signature
+            or not copy.library_root.enabled
+            or not copy.library_root.allow_referenced_registrations
+        ):
+            raise PageSourceError(
+                PageSourceErrorCode.MISSING_FILE, "This digital copy is unavailable."
+            )
+        library_file = copy
     if library_file.file_format not in SUPPORTED_READER_FORMATS:
         raise PageSourceError(
             PageSourceErrorCode.UNSUPPORTED_FORMAT,
@@ -159,6 +180,7 @@ async def load_reader_source_record(session: AsyncSession, issue_id: int) -> Rea
         root_path=library_file.library_root.path,
         file_format=library_file.file_format,
         stored_file_hash=library_file.file_hash,
+        copy_signature=library_file.source_signature if copy_id is not None else None,
     )
 
 
@@ -171,7 +193,16 @@ def resolve_reader_source(record: ReaderSourceRecord) -> ResolvedReaderSource:
             require_file=True,
         )
         stat = path.stat()
-    except (OSError, ValueError) as exc:
+        if record.copy_signature is not None and (
+            str(path) != record.file_path
+            or stat.st_nlink != 1
+            or build_file_identity_signature(path) != record.copy_signature
+        ):
+            raise PageSourceError(
+                PageSourceErrorCode.MISSING_FILE,
+                "This copy changed. Unlink it and choose the file again.",
+            )
+    except (ConfigurationError, OSError, ValueError) as exc:
         raise PageSourceError(
             PageSourceErrorCode.MISSING_FILE,
             "This downloaded file is no longer available.",
@@ -180,6 +211,8 @@ def resolve_reader_source(record: ReaderSourceRecord) -> ResolvedReaderSource:
         f"reader-v1:{record.library_file_id}:{stat.st_size}:{stat.st_mtime_ns}:"
         f"{record.stored_file_hash or ''}"
     )
+    if record.copy_signature is not None:
+        revision_input += f":copy:{record.issue_id}:{stat.st_dev}:{stat.st_ino}"
     revision = hashlib.sha256(revision_input.encode()).hexdigest()[:32]
     return ResolvedReaderSource(
         issue_id=record.issue_id,

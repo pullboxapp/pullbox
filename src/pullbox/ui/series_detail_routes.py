@@ -49,6 +49,7 @@ from pullbox.services import (
     creator_issues,
     creator_presentation,
     creator_profiles,
+    digital_copies,
     file_variants,
 )
 from pullbox.services.airdcpp_route_tokens import (
@@ -559,11 +560,29 @@ async def issue_detail(
         )
         paired_import_metadata_enabled = policy.update_embedded_comicinfo_from_match
 
-    cover_review = (
-        await file_variants.review(session, issue_id, issue.library_file.id)
-        if issue.library_file and issue.status == IssueStatus.OWNED
-        else None
-    )
+    cover_review = None
+    copy_roots: list[str] = []
+    extra_copies = []
+    if issue.library_file and issue.status == IssueStatus.OWNED:
+        cover_reviews = await file_variants.reviews(session, issue_id)
+        cover_review = cover_reviews.get(issue.library_file.id)
+        copy_roots = await digital_copies.registration_roots(session)
+        for copy in await session.scalars(
+            select(LibraryFile)
+            .where(LibraryFile.copy_issue_id == issue_id)
+            .order_by(LibraryFile.id)
+        ):
+            view = cover_reviews.get(copy.id)
+            extra_copies.append(
+                {
+                    "id": copy.id,
+                    "path": copy.file_path,
+                    "size": copy.file_size,
+                    "format": copy.file_format.value,
+                    "revision": file_variants.placement(copy),
+                    "cover": asdict(view) if view else None,
+                }
+            )
     return _templates().TemplateResponse(
         request,
         "pages/issue_detail.html",
@@ -572,6 +591,8 @@ async def issue_detail(
             user,
             issue=issue,
             file_cover=asdict(cover_review) if cover_review else None,
+            copy_roots=copy_roots,
+            digital_copies=extra_copies,
             issue_cover_fallback=await _issue_cover_fallback(session, issue),
             metadata_sync=await sync_settings(session),
             paired_import_metadata_enabled=paired_import_metadata_enabled,

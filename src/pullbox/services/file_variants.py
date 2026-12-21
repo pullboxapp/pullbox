@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from collections import defaultdict
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 from sqlalchemy import select
 
+from pullbox.core.exceptions import ConfigurationError
+from pullbox.core.library_file_ownership import resolve_referenced_library_root
 from pullbox.models import Issue, IssueVariant, IssueVariantSource, LibraryFile, LibraryFileVariant
 from pullbox.models.issue import IssueStatus
 from pullbox.services.library_mutation_coordination import lock_file_mutation_admission
@@ -53,7 +57,7 @@ def _digest(data: object) -> str:
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
-def _placement(file: LibraryFile) -> str:
+def placement(file: LibraryFile) -> str:
     # Replacement can reuse the database ID. Verified XML edits, on the other
     # hand, update the archive hash without changing its original placement.
     signature = file.source_signature or (
@@ -61,33 +65,46 @@ def _placement(file: LibraryFile) -> str:
         file.file_size,
         str(file.file_modified_at),
     )
-    return _digest((file.id, file.issue_id, str(file.created_at), signature))
+    owner = file.issue_id if file.copy_issue_id is None else ("copy", file.copy_issue_id)
+    return _digest((file.id, owner, str(file.created_at), signature))
 
 
-async def _state(db: AsyncSession, iid: int, fid: int, *, lock: bool = False) -> _State | None:
-    # The current reader and replacement flow both use one file. Never
-    # silently use the first file if the library already contains two.
+async def _states(db: AsyncSession, iid: int, *, lock_fid: int | None = None) -> dict[int, _State]:
+    # Additional copies never disambiguate conflicting primary registrations.
     file_query = (
         select(LibraryFile)
-        .join(Issue, Issue.id == LibraryFile.issue_id)
+        .join(Issue, (Issue.id == LibraryFile.issue_id) | (Issue.id == LibraryFile.copy_issue_id))
         .where(Issue.id == iid, Issue.status == IssueStatus.OWNED)
-        .limit(2)
         .execution_options(populate_existing=True)
     )
-    if lock:
+    if lock_fid is not None:
         await db.scalar(select(Issue.id).where(Issue.id == iid).with_for_update())
         file_query = file_query.with_for_update()
     files = (await db.scalars(file_query)).all()
-    if len(files) != 1 or files[0].id != fid:
-        return None
-    file = files[0]
-    decision = await db.scalar(
-        select(LibraryFileVariant)
-        .where(LibraryFileVariant.library_file_id == fid)
-        .execution_options(populate_existing=True)
-    )
-    placement = _placement(file)
-    active = decision if decision and decision.placement == placement else None
+    if sum(f.issue_id == iid for f in files) != 1:
+        return {}
+    for file in files:
+        if file.id != lock_fid or file.copy_issue_id is None:
+            continue
+        try:
+            _, path, signature = await resolve_referenced_library_root(
+                db, Path(file.file_path), file.library_root_id
+            )
+            if (
+                signature != file.source_signature
+                or (await asyncio.to_thread(path.stat)).st_nlink != 1
+            ):
+                raise CoverChangedError
+        except (ConfigurationError, OSError, ValueError) as exc:
+            raise CoverChangedError from exc
+    decisions = {
+        decision.library_file_id: decision
+        for decision in await db.scalars(
+            select(LibraryFileVariant)
+            .where(LibraryFileVariant.library_file_id.in_([f.id for f in files]))
+            .execution_options(populate_existing=True)
+        )
+    }
     members: dict[int, set[int]] = defaultdict(set)
     variants: dict[int, IssueVariant] = {}
     for variant, lid in await db.execute(
@@ -99,8 +116,8 @@ async def _state(db: AsyncSession, iid: int, fid: int, *, lock: bool = False) ->
         variants[variant.id] = variant
         if lid is not None:
             members[variant.id].add(lid)
-    if not members and not active:
-        return None
+    if not members and not decisions:
+        return {}
 
     # Only accept complete, current groups. A reused registry ID after a
     # provider split is not evidence that the user chose either new cover.
@@ -130,12 +147,30 @@ async def _state(db: AsyncSession, iid: int, fid: int, *, lock: bool = False) ->
         listings[vid] = _digest((variant.variant_key, keys))
         evidence[vid] = _digest(variant.variant_key)
     options.sort(key=lambda o: (variants[o.id].variant_key != "primary", o.name.casefold(), o.id))
+    states = {}
+    for file in files:
+        state = _file_state(file, decisions.get(file.id), options, listings, evidence, variants)
+        if state:
+            states[file.id] = state
+    return states
+
+
+def _file_state(
+    file: LibraryFile,
+    decision: LibraryFileVariant | None,
+    options: list[Option],
+    listings: dict[int, str],
+    evidence: dict[int, str],
+    variants: dict[int, IssueVariant],
+) -> _State | None:
+    binding = placement(file)
+    active = decision if decision and decision.placement == binding else None
     if not options and not active:
         return None
 
     revision = _digest(
         (
-            placement,
+            binding,
             listings,
             [(o.id, o.name, o.providers) for o in options],
             decision.revision if decision else None,
@@ -156,20 +191,24 @@ async def _state(db: AsyncSession, iid: int, fid: int, *, lock: bool = False) ->
             status = "review"
     return _State(
         Review(revision, options, choice, status, name, identified),
-        placement,
+        binding,
         evidence,
         decision,
     )
 
 
+async def reviews(db: AsyncSession, iid: int) -> dict[int, Review]:
+    """Build the catalog once, with separate placement and decision evidence per file."""
+    return {fid: state.view for fid, state in (await _states(db, iid)).items()}
+
+
 async def review(db: AsyncSession, iid: int, fid: int) -> Review | None:
-    state = await _state(db, iid, fid)
-    return state.view if state else None
+    return (await reviews(db, iid)).get(fid)
 
 
 async def choose(db: AsyncSession, iid: int, fid: int, revision: str, choice: str) -> Review | None:
     await lock_file_mutation_admission(db)
-    state = await _state(db, iid, fid, lock=True)
+    state = (await _states(db, iid, lock_fid=fid)).get(fid)
     if not state or state.view.revision != revision:
         raise CoverChangedError
     decision = state.decision

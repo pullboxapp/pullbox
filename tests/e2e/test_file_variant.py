@@ -1,5 +1,6 @@
 """File cover selection is independent of metadata and requires a current review."""
 
+import pytest
 from playwright.sync_api import expect
 
 
@@ -32,8 +33,12 @@ async def _seed_variant() -> None:
         await synchronize(db, [1])
 
 
-def test_file_variant_choice_survives_reload_and_rejects_an_old_tab(authed_page, seeded_server):
+@pytest.fixture(scope="module", autouse=True)
+def variant_catalog(seeded_server):
     seeded_server.run_on_server(_seed_variant())
+
+
+def test_file_variant_choice_survives_reload_and_rejects_an_old_tab(authed_page, seeded_server):
     page = authed_page
     page.goto(f"{seeded_server}/issues/1")
     trigger = page.get_by_test_id("file-cover-trigger")
@@ -68,3 +73,76 @@ def test_file_variant_choice_survives_reload_and_rejects_an_old_tab(authed_page,
         assert page.get_by_test_id("file-cover").evaluate("el => el.scrollWidth <= el.clientWidth")
     finally:
         older.close()
+
+
+def test_additional_copy_registration_is_not_available(authed_page, seeded_server):
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/1")
+    expect(page.get_by_test_id("file-cover-trigger")).to_be_visible()
+    status = page.evaluate("""async () => {
+        const response = await fetch('/api/v1/issues/1/copies', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json', 'X-CSRF-Token': readCsrfTokenFromBody()},
+            body: JSON.stringify({primary_id: 1, file_path: '/unused.cbz'})
+        });
+        return response.status;
+    }""")
+    assert status == 404
+    expect(page.get_by_role("button", name="Add digital copy", include_hidden=True)).to_have_count(
+        0
+    )
+    expect(
+        page.get_by_role("button", name="Link copy", exact=True, include_hidden=True)
+    ).to_have_count(0)
+
+
+def test_extra_copy_has_its_own_cover_and_read_only_reader(authed_page, seeded_server, monkeypatch):
+    from zipfile import ZipFile
+
+    from pullbox.services import digital_copies
+    from tests.e2e.conftest import seeded_library_dir
+    from tests.unit.test_library_artwork import jpeg
+
+    monkeypatch.setattr(digital_copies, "REGISTRATION_ENABLED", True)
+    path = seeded_library_dir() / "01-batman" / "Second printing.cbz"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("page1.jpg", jpeg())
+        archive.writestr("page2.jpg", jpeg())
+    original = path.read_bytes()
+    page = authed_page
+    writes = []
+    page.on(
+        "request",
+        lambda req: (
+            writes.append(req.url) if "/reader/" in req.url and req.method != "GET" else None
+        ),
+    )
+    page.goto(f"{seeded_server}/issues/1")
+    page.get_by_role("button", name="Add digital copy").click()
+    page.get_by_test_id("file-browser-file-entry").filter(has_text=path.name).click()
+    page.get_by_role("button", name="Link copy", exact=True).click()
+    copy = page.get_by_test_id("digital-copy")
+    expect(copy).to_contain_text(path.name)
+    trigger = copy.locator("[data-dropdown-select-trigger]")
+    expect(trigger).to_contain_text("Unidentified")
+    trigger.click()
+    page.get_by_role("option", name="Cover B - Alex Ross").click()
+    copy.get_by_role("button", name="Save cover").click()
+    expect(copy.get_by_role("status")).to_contain_text("Manually selected")
+    page.reload()
+    expect(trigger).to_contain_text("Cover B - Alex Ross")
+    expect(page.get_by_test_id("file-cover-trigger")).to_contain_text("Unidentified")
+    copy.get_by_role("button", name="Read copy").click()
+    expect(page.get_by_test_id("comic-reader-page")).to_be_visible()
+    expect(page.get_by_test_id("comic-reader-next-issue")).to_be_hidden()
+    page.get_by_test_id("comic-reader-next").click()
+    expect(page.get_by_test_id("comic-reader-page-status")).to_contain_text("2 of 2")
+    page.get_by_test_id("comic-reader-close").click()
+    assert not writes
+    page.set_viewport_size({"width": 375, "height": 760})
+    assert copy.evaluate("el => el.scrollWidth <= el.clientWidth")
+    copy.get_by_role("button", name="Unlink copy").click()
+    copy.get_by_role("button", name="Confirm unlink").click()
+    expect(copy).to_have_count(0)
+    expect(page.get_by_test_id("file-cover-trigger")).to_be_visible()
+    assert path.read_bytes() == original

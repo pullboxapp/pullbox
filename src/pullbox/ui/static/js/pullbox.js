@@ -18587,6 +18587,7 @@ function readerMixin(config) {
 
   return {
     readerOpen: false,
+    readerCopyId: null,
     readerLoading: false,
     readerPageLoading: false,
     readerFatalError: false,
@@ -18688,7 +18689,7 @@ function readerMixin(config) {
       this.clearReaderWork();
     },
 
-    openReader: function (event) {
+    openReader: function (event, copyId) {
       var self = this;
       var dialog = self.$refs.readerDialog;
       if (!dialog || !cfg.readerManifestUrl || self.readerOpen) return;
@@ -18697,6 +18698,7 @@ function readerMixin(config) {
       self.readerSavedScrollX = window.scrollX;
       self.readerSavedScrollY = window.scrollY;
       self.resetReaderSession();
+      self.readerCopyId = copyId || null;
       self.readerOpen = true;
       self.readerLoading = true;
       var fullscreenTarget = self.$refs.readerShell;
@@ -18713,7 +18715,10 @@ function readerMixin(config) {
 
       var generation = self.readerIssueGeneration + 1;
       self.readerIssueGeneration = generation;
-      self.fetchReaderManifest(cfg.readerManifestUrl, generation)
+      var manifestUrl = self.readerCopyId
+        ? "/api/v1/reader/issues/" + cfg.issueId + "/copies/" + self.readerCopyId + "/manifest"
+        : cfg.readerManifestUrl;
+      self.fetchReaderManifest(manifestUrl, generation)
         .then(function (manifest) {
           if (!manifest) return false;
           return self.activateReaderManifest(manifest, false);
@@ -18871,10 +18876,11 @@ function readerMixin(config) {
 
     retryReader: function () {
       var opener = this.readerOpener;
+      var copyId = this.readerCopyId;
       this.closeReaderDialog();
       var self = this;
       window.setTimeout(function () {
-        self.openReader({ currentTarget: opener });
+        self.openReader({ currentTarget: opener }, copyId);
       }, 0);
     },
 
@@ -19004,8 +19010,9 @@ function readerMixin(config) {
           self.readerFatalError = true;
           self.readerFailedPageIndex = nextIndex;
           self.readerErrorTitle = "Page " + (nextIndex + 1) + " could not be displayed.";
-          self.readerErrorMessage =
-            cfg.previewOnly
+          self.readerErrorMessage = self.readerCopyId
+            ? "This page could not be displayed. Check that the extra copy is still available."
+            : cfg.previewOnly
               ? "This file could not be displayed. It may be damaged or no longer available. Close the reader to retry View File or choose Skip."
               : "Try this page again, navigate to another page, or download the original comic.";
           self.showReaderControls();
@@ -19814,7 +19821,7 @@ function readerMixin(config) {
         this.retryReader();
         return;
       }
-      if (cfg.previewOnly) {
+      if (cfg.previewOnly || this.readerCopyId) {
         await this.loadReaderPage(failedPage, true);
         return;
       }
@@ -19974,6 +19981,52 @@ function issueDetailPage(config) {
           self.dispatchToast("Unable to update this issue right now", "error");
           self.togglingStatus = false;
         });
+    },
+
+    copyBusy: false,
+    pendingCopyPath: "",
+    unlinkCopyId: null,
+    copyError: "",
+    resetCopyAction: function () {
+      this.pendingCopyPath = "";
+      this.unlinkCopyId = null;
+      this.copyError = "";
+    },
+    openCopyBrowser: function (currentPath) {
+      this.resetCopyAction();
+      this.openFileBrowser("_issueCopy", currentPath, {
+        selectionMode: "file",
+        title: "Add digital copy",
+        allowedRoots: cfg.copyRoots,
+        onSelectAction: "selectDigitalCopy",
+      });
+    },
+    selectDigitalCopy: function (selection) {
+      this.pendingCopyPath = selection.path;
+    },
+    saveDigitalCopy: async function (fileId, revision) {
+      if (this.copyBusy || (revision ? this.unlinkCopyId !== fileId : !this.pendingCopyPath)) return;
+      this.copyBusy = true;
+      this.copyError = "";
+      var url = "/api/v1/issues/" + cfg.issueId + "/copies";
+      var fallback = "Could not update this copy. Reload the issue and try again.";
+      try {
+        if (revision) url += "/" + fileId + "?revision=" + encodeURIComponent(revision);
+        var response = await fetch(url, {
+          method: revision ? "DELETE" : "POST",
+          headers: { "X-CSRF-Token": this.csrfToken(), "Content-Type": "application/json" },
+          body: revision ? undefined : JSON.stringify({ primary_id: fileId, file_path: this.pendingCopyPath }),
+        });
+        if (!response.ok) {
+          this.copyError = _extractApiErrorMessage(response, await response.json(), fallback);
+          this.copyBusy = false;
+          return;
+        }
+        window.location.reload();
+      } catch (_) {
+        this.copyError = fallback;
+        this.copyBusy = false;
+      }
     },
 
     openImportFileBrowser: function () {

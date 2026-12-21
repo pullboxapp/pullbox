@@ -31,6 +31,12 @@ type FileMetadataField = (
 type FileMetadataChoices = dict[FileMetadataField, FileMetadataSource]
 
 
+class DigitalCopyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    primary_id: int = Field(gt=0, lt=2**63)
+    file_path: str = Field(min_length=1, max_length=1000)
+
+
 class FileCoverChoice(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")

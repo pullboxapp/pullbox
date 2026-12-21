@@ -10,6 +10,7 @@ from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
+    CheckConstraint,
     Float,
     ForeignKey,
     Index,
@@ -67,6 +68,11 @@ class LibraryFile(Base, IdentityMixin, TimestampMixin):
         Index("ix_library_files_path", "file_path", unique=True),
         Index("ix_library_files_match", "match_confidence"),
         Index("ix_library_files_issue", "issue_id"),
+        Index("ix_library_files_copy_issue", "copy_issue_id"),
+        CheckConstraint(
+            "copy_issue_id IS NULL OR (issue_id IS NULL AND storage_mode = 'referenced')",
+            name="ck_library_file_copy",
+        ),
     )
 
     # File information
@@ -115,12 +121,16 @@ class LibraryFile(Base, IdentityMixin, TimestampMixin):
 
     # Foreign keys
     issue_id: Mapped[int | None] = mapped_column(ForeignKey("issues.id", ondelete="SET NULL"))
+    # Extra copies are read-only references, never primary acquisition or write targets.
+    copy_issue_id: Mapped[int | None] = mapped_column(ForeignKey("issues.id", ondelete="CASCADE"))
     library_root_id: Mapped[int] = mapped_column(
         ForeignKey("library_roots.id", ondelete="RESTRICT")
     )
 
     # Relationships
-    issue: Mapped[Issue | None] = relationship(back_populates="library_file")
+    issue: Mapped[Issue | None] = relationship(
+        back_populates="library_file", foreign_keys=[issue_id]
+    )
     library_root: Mapped[LibraryRoot] = relationship(back_populates="files")
 
 

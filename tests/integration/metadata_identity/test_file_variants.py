@@ -54,6 +54,80 @@ async def test_even_a_corroborated_filename_upc_cannot_assign_a_cover(digital):
         await covers.choose(db, iid, file.id, result.revision, "automatic")
 
 
+def _book(path):
+    from zipfile import ZipFile
+
+    from tests.unit.test_library_artwork import jpeg
+
+    with ZipFile(path, "w") as comic:
+        comic.writestr("1.jpg", jpeg())
+        comic.writestr("ComicInfo.xml", b"<ComicInfo/>")
+    return path.read_bytes()
+
+
+async def test_independent_copies_preserve_originals_and_primary(digital, tmp_path):
+    from base64 import b64decode
+
+    from pullbox.services import digital_copies as copies
+
+    db, iid, primary = digital
+    paths = [tmp_path / f"copy-{i}.cbz" for i in (1, 2)]
+    books = [_book(path) for path in paths]
+    first, second = [await copies.add(db, iid, primary.id, str(path)) for path in paths]
+    assert first.issue_id is None and first.copy_issue_id == iid
+    assert first.storage_mode == LibraryFileStorageMode.REFERENCED
+    assert (
+        first.page_count == 1
+        and b64decode(first.original_metadata["ComicInfo.xml"]) == b"<ComicInfo/>"
+    )
+    for book in (primary, first, second):
+        assert (await covers.review(db, iid, book.id)).status == "unidentified"
+    view = await covers.review(db, iid, first.id)
+    variant = next(o for o in view.options if "Momoko" in o.name)
+    await covers.choose(db, iid, first.id, view.revision, str(variant.id))
+    assert (await covers.review(db, iid, first.id)).variant_id == variant.id
+    assert (await covers.review(db, iid, second.id)).status == "unidentified"
+    assert (await covers.review(db, iid, primary.id)).status == "unidentified"
+    assert await covers.review(db, iid + 1, first.id) is None
+    for issue_id, file in [(iid, primary), (iid + 1, first)]:
+        with pytest.raises(copies.CopyError):
+            await copies.unlink(db, issue_id, file.id, covers.placement(file))
+    with pytest.raises(copies.CopyError):
+        await copies.unlink(db, iid, first.id, "0" * 64)
+    await copies.unlink(db, iid, first.id, covers.placement(first))
+    assert await db.get(LibraryFile, first.id) is None
+    assert await db.get(LibraryFile, second.id) is second
+    assert (
+        await db.scalars(select(LibraryFile).where(LibraryFile.issue_id == iid))
+    ).one() == primary
+    assert books == [path.read_bytes() for path in paths]
+
+
+async def test_copy_requires_distinct_safe_file_and_current_primary(digital, tmp_path):
+    from pullbox.services import digital_copies as copies
+
+    db, iid, primary = digital
+    path = tmp_path / "other.cbz"
+    _book(path)
+    alias = tmp_path / "alias.cbz"
+    alias.symlink_to(path)
+    damaged = tmp_path / "bad.cbz"
+    damaged.write_bytes(b"not a comic")
+    for bad in (alias, damaged, tmp_path.parent / "outside.cbz", primary.file_path):
+        with pytest.raises(copies.CopyError):
+            await copies.add(db, iid, primary.id, str(bad))
+    with pytest.raises(copies.CopyError):
+        await copies.add(db, iid, primary.id + 1, str(path))
+    book = await copies.add(db, iid, primary.id, str(path))
+    with pytest.raises(copies.CopyError):
+        await copies.add(db, iid, primary.id, str(path))
+    view = await covers.review(db, iid, book.id)
+    path.unlink()
+    with pytest.raises(covers.CoverChangedError):
+        await covers.choose(db, iid, book.id, view.revision, str(view.options[-1].id))
+    await copies.unlink(db, iid, book.id, covers.placement(book))
+
+
 async def test_manual_correction_and_clear_without_writing_file_or_issue(digital):
     db, iid, file = digital
     result = await covers.review(db, iid, file.id)
@@ -72,6 +146,68 @@ async def test_manual_correction_and_clear_without_writing_file_or_issue(digital
     assert file.naming_snapshot == {"source_path": f"/imports/Book [UPC {UPC}].cbz"}
     assert (await db.get(Issue, iid)).status == IssueStatus.OWNED
     assert await covers.review(db, iid + 1, file.id) is None
+
+
+async def test_copy_cannot_be_imported_over_primary_or_read_after_replacement(digital, tmp_path):
+    from pullbox.core.exceptions import ConfigurationError, ValidationError
+    from pullbox.core.file_ops import register_library_file
+    from pullbox.core.page_sources import PageSourceError
+    from pullbox.models.library import MatchConfidence
+    from pullbox.services import digital_copies as copies
+    from pullbox.services.issue_file_service import delete_issue_library_file
+    from pullbox.services.reader_content_service import (
+        load_reader_source_record,
+        resolve_reader_source,
+    )
+
+    db, iid, primary = digital
+    path = tmp_path / "extra.cbz"
+    _book(path)
+    book = await copies.add(db, iid, primary.id, str(path))
+    with pytest.raises(ValidationError, match="additional digital copies"):
+        await delete_issue_library_file(db, iid)
+    with pytest.raises(ConfigurationError, match="additional digital copy"):
+        await register_library_file(
+            db, path, await db.get(Issue, iid), MatchConfidence.MANUAL, transfer_method="move"
+        )
+    with pytest.raises(PageSourceError):
+        await load_reader_source_record(db, iid, copy_id=primary.id)
+    source = await load_reader_source_record(db, iid, copy_id=book.id)
+    assert resolve_reader_source(source).path == path
+    assert (await load_reader_source_record(db, iid)).library_file_id == primary.id
+    path.write_bytes(b"unverified replacement")
+    with pytest.raises(PageSourceError):
+        resolve_reader_source(source)
+    await copies.unlink(db, iid, book.id, covers.placement(book))
+    with pytest.raises(PageSourceError):
+        await load_reader_source_record(db, iid, copy_id=book.id)
+
+
+async def test_copy_rejects_conflicting_embedded_provider_and_disabled_nested_root(
+    digital, tmp_path
+):
+    from zipfile import ZipFile
+
+    from pullbox.services import digital_copies as copies
+
+    db, iid, primary = digital
+    path = tmp_path / "conflict.cbz"
+    _book(path)
+    with ZipFile(path, "a") as comic:
+        comic.writestr(
+            "MetronInfo.xml",
+            '<MetronInfo><IDS><ID source="Metron" primary="true">987654</ID></IDS></MetronInfo>',
+        )
+    with pytest.raises(copies.CopyError, match="Metron"):
+        await copies.add(db, iid, primary.id, str(path))
+    nested = tmp_path / "blocked"
+    nested.mkdir()
+    db.add(LibraryRoot(name="Blocked", path=str(nested), allow_referenced_registrations=False))
+    await db.flush()
+    _book(nested / "extra.cbz")
+    with pytest.raises(copies.CopyError, match="library folder"):
+        await copies.add(db, iid, primary.id, str(nested / "extra.cbz"))
+    assert not await db.scalar(select(LibraryFile.id).where(LibraryFile.copy_issue_id == iid))
 
 
 async def test_file_replacement_and_catalog_split_do_not_reassign_a_manual_choice(digital):

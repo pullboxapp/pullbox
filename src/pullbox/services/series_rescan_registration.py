@@ -106,6 +106,10 @@ async def apply_rescan_match(session: Any, series_id: int, item: dict[str, Any])
         path_record = await session.scalar(
             select(LibraryFile).where(LibraryFile.file_path == str(path))
         )
+        if path_record is not None and path_record.copy_issue_id is not None:
+            if path_record.copy_issue_id == issue.id:
+                return "unchanged", "Already registered as an additional digital copy."
+            return "review", "This file is an additional digital copy of another issue."
         if path_record is not None and path_record.issue_id not in {None, issue.id}:
             return (
                 "review",

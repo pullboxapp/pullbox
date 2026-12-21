@@ -146,6 +146,7 @@ def plan_series_rescan(context: dict[str, Any]) -> list[dict[str, Any]]:
         ) from exc
     # Check already-linked files outside this folder, but never enumerate their parents.
     paths.update(Path(record["path"]) for record in context["files"])
+    paths.difference_update(Path(path) for path in context.get("copy_paths", []))
     items = [_inspect(path, context) for path in sorted(paths)]
     counts = Counter(item["candidate_issue_id"] for item in items if "candidate_issue_id" in item)
     registered_paths = {record["path"]: record["issue_id"] for record in context["files"]}

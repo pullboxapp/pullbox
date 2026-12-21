@@ -452,7 +452,9 @@ class Issue(Base, IdentityMixin, TimestampMixin):
 
     # Relationships
     series: Mapped[Series] = relationship(back_populates="issues")
-    library_file: Mapped[LibraryFile | None] = relationship(back_populates="issue", uselist=False)
+    library_file: Mapped[LibraryFile | None] = relationship(
+        back_populates="issue", uselist=False, foreign_keys="LibraryFile.issue_id"
+    )
     creators: Mapped[list[Creator]] = relationship(
         secondary="issue_creators", back_populates="issues"
     )

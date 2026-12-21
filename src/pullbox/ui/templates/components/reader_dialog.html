@@ -63,7 +63,7 @@
         </div>
       </div>
       {% if not reader_preview|default(false) %}
-      <nav class="comic-reader__issue-navigation" aria-label="Issue navigation">
+      <nav x-show="!readerCopyId" class="comic-reader__issue-navigation" aria-label="Issue navigation">
         <button
           type="button"
           data-testid="comic-reader-previous-issue"

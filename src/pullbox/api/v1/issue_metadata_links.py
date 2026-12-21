@@ -15,6 +15,7 @@ from pullbox.core.exceptions import ValidationError
 from pullbox.core.file_safety import FileSafetyError
 from pullbox.models.operation_progress import OperationProgress, OperationProgressType
 from pullbox.schemas.issue_file_metadata import (
+    DigitalCopyRequest,
     FileCoverChoice,
     FileMetadataApproval,
     FileMetadataPreview,
@@ -41,7 +42,7 @@ from pullbox.schemas.metadata_sources import (
     IssueComparisonRequest,
 )
 from pullbox.schemas.series_metadata_links import MetadataLinkReceipt
-from pullbox.services import file_variants
+from pullbox.services import digital_copies, file_variants
 from pullbox.services.archive_metadata_binding import ArchiveMetadataBindingError
 from pullbox.services.archive_metadata_preservation import ArchiveMetadataRenderError
 from pullbox.services.archive_metadata_publication import ArchivePublicationError
@@ -70,6 +71,39 @@ from pullbox.utilities.router import _get_manager, _schedule_dispatch
 
 router = APIRouter(prefix="/issues", tags=["issues"])
 LocalId = Annotated[int, Path(gt=0, lt=2**63)]
+
+
+@router.post(
+    "/{issue_id}/copies", status_code=201, include_in_schema=digital_copies.REGISTRATION_ENABLED
+)
+async def add_digital_copy(
+    issue_id: LocalId, body: DigitalCopyRequest, session: DbSession, _user: InteractiveOperatorUser
+) -> dict[str, int]:
+    if not digital_copies.REGISTRATION_ENABLED:
+        raise HTTPException(404, "Not found")
+    try:
+        file = await digital_copies.add(session, issue_id, body.primary_id, body.file_path)
+    except digital_copies.CopyError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    fid = file.id
+    await session.commit()
+    return {"file_id": fid}
+
+
+@router.delete("/{issue_id}/copies/{file_id}", status_code=204)
+async def unlink_digital_copy(
+    issue_id: LocalId,
+    file_id: LocalId,
+    session: DbSession,
+    _user: InteractiveOperatorUser,
+    revision: Annotated[str, Query(pattern=r"^[a-f0-9]{64}$")],
+) -> Response:
+    try:
+        await digital_copies.unlink(session, issue_id, file_id, revision)
+    except digital_copies.CopyError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    await session.commit()
+    return Response(status_code=204)
 
 
 @router.put("/{issue_id}/files/{file_id}/variant")
