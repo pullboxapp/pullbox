@@ -3,9 +3,32 @@
 import pytest
 
 from pullbox.core.publisher_names import BUILTINS, STANDARD_ALIASES, PublisherNames, key
+from pullbox.core.publisher_relationships import CatalogPublisher, review_reason, reviewed_pair
 from pullbox.schemas.metadata_snapshot import MetadataValues
 from tests.unit.test_metadata_assembly import CV, METRON, assemble, origin
 from tests.unit.test_metadata_discovery import row
+
+
+def test_top_shelf_is_not_globally_an_imprint_of_idw():
+    names = PublisherNames()
+    assert not names.same("Top Shelf", "IDW Publishing")
+    cv = CatalogPublisher("Tim Ginger", 2015, 767, "Top Shelf")
+    gcd = CatalogPublisher(
+        "Tim Ginger", 2015, 1977, "IDW Publishing", (5470, "Top Shelf Productions")
+    )
+    pair = reviewed_pair(cv, gcd, names)
+    assert pair and not review_reason(pair, cv, gcd, cv.title, cv.year)
+    independent = CatalogPublisher("The Underwater Welder", 2012, 767, "Top Shelf")
+    assert reviewed_pair(independent, independent, names) is None
+    unrelated = CatalogPublisher(cv.title, cv.year, 777, cv.name)
+    assert reviewed_pair(unrelated, gcd, names) is None
+
+
+def test_storm_king_publisher_brand_is_not_a_verified_imprint():
+    cv = CatalogPublisher("Redhead", 2026, 5420, "Storm King Comics")
+    gcd = CatalogPublisher(cv.title, cv.year, 9116, "Storm King Productions")
+    pair = reviewed_pair(cv, gcd, PublisherNames())
+    assert pair and "not a separate imprint" in review_reason(pair, cv, gcd, cv.title, cv.year)
 
 
 @pytest.mark.parametrize(

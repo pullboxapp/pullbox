@@ -14,6 +14,55 @@ pytest_plugins = ["conftest_security"]
 URL = "/utilities/reconcile-metadata"
 
 
+async def test_relationship_preview_is_outside_the_publisher_form(
+    authenticated_client, sec_db, monkeypatch
+):
+    from pullbox.services import publisher_relationships as relationships
+
+    async with sec_db.begin() as db:
+        source = Publisher(name="Marvel")
+        db.add(source)
+        await db.flush()
+        await entry(db, source, "Ready Series")
+
+    async def preview(session):
+        return relationships.Report(
+            2,
+            (
+                relationships.Relationship(
+                    61,
+                    "One <two>",
+                    "Archaia",
+                    "Archaia",
+                    "Boom! Studios",
+                    "BOOM! Studios",
+                    "Archaia",
+                ),
+                relationships.Relationship(
+                    62,
+                    "Another",
+                    "Top Shelf",
+                    "Top Shelf",
+                    "IDW",
+                    "IDW Publishing",
+                    None,
+                    "Check this label.",
+                ),
+            ),
+        )
+
+    monkeypatch.setattr(relationships, "preview", preview)
+    page = await authenticated_client.get(URL)
+    assert page.status_code == 200
+    assert "Publisher relationships" in page.text
+    assert "One &lt;two&gt;" in page.text and "Check this label." in page.text
+    assert 'href="/series/61"' in page.text
+    form = re.search(
+        r'<form method="post" action="/utilities/reconcile-metadata".*?</form>', page.text, re.S
+    ).group()
+    assert "One &lt;two&gt;" not in form and "Check this label." not in form
+
+
 async def test_preview_apply_and_stale_selection(authenticated_client, sec_db):
     async with sec_db.begin() as db:
         source, target = Publisher(name="Marvel"), Publisher(name="Marvel Comics")

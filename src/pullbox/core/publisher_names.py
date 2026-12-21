@@ -171,6 +171,7 @@ _IMPRINT_NAMES = {
     ("Dark Horse Comics", "Curious Objects"): (),
     ("DC Comics", "DC Black Label"): ("Black Label",),
     ("DC Comics", "Vertigo"): ("Vertigo Comics", "DC Vertigo"),
+    ("IDW Publishing", "Top Shelf Productions"): (),
     ("Marvel Comics", "MAX"): ("MAX Comics",),
 }
 _IMPRINTS = {

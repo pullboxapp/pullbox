@@ -29,6 +29,7 @@ from pullbox.services import (
     enrichment_jobs,
     metadata_cache_admin,
     publisher_reconciliation,
+    publisher_relationships,
 )
 from pullbox.services.library_artwork import CoverQueue
 from pullbox.services.metadata_enrichment import (
@@ -962,6 +963,7 @@ async def _reconciliation_page(
             request,
             user,
             plan=plan,
+            relationships=await publisher_relationships.preview(session),
             preview_token=plan.confirmation(user.id) if plan.ready else "",
             applied=applied,
             error=error,

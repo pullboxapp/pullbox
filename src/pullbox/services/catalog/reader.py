@@ -17,6 +17,7 @@ import structlog
 from pullbox.config import get_settings
 from pullbox.core.issue_numbers import parse_issue_number_text
 from pullbox.core.naming import detect_issue_type_from_metadata_title
+from pullbox.core.publisher_relationships import CatalogPublisher
 from pullbox.providers.base import IssueMetadata, IssueSummary, SeriesMetadata, SeriesSearchResult
 from pullbox.services.catalog.contract import CatalogError, valid_version
 from pullbox.services.catalog.database import open_readonly, safe_path, validate_snapshot
@@ -153,6 +154,24 @@ class CatalogReader:
             f"https://comicvine.gamespot.com/volume/4050-{r[0]}/",
             cutoff,
         )
+
+    async def series_publishers(self, series_ids: Sequence[int]) -> dict[int, CatalogPublisher]:
+        """Read only the exact volume IDs and their own publisher identities."""
+        ids = list(dict.fromkeys(series_ids))
+        found = {}
+        for offset in range(0, len(ids), 200):
+            batch = ids[offset : offset + 200]
+            placeholders = ",".join("?" for _ in batch)
+            rows, _ = await disk_work(
+                self._query,
+                f"SELECT s.id,s.name,s.start_year,p.id,p.name FROM {SERIES_FROM} "
+                f"WHERE s.id IN ({placeholders})",
+                tuple(batch),
+            )
+            for sid, title, year, owner, name in rows:
+                if title and owner and name:
+                    found[sid] = CatalogPublisher(title, year, owner, name)
+        return found
 
     async def issues(self, series_id: int) -> list[IssueSummary]:
         rows, cutoff = await disk_work(

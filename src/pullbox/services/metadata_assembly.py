@@ -15,6 +15,7 @@ from pullbox.core.metadata_identity import (
 )
 from pullbox.core.metadata_proxy import locg_enabled
 from pullbox.core.publisher_names import PublisherNames
+from pullbox.core.publisher_relationships import is_imprint_label
 from pullbox.schemas.metadata_labels import selectable_labels
 from pullbox.schemas.metadata_snapshot import (
     ContentRating,
@@ -356,6 +357,17 @@ def assemble_metadata(
     if current.image_url and not allowed_artwork_url(current.image_url):
         raise MetadataAssemblyError("Existing artwork requires a supported public provider URL.")
     origins = {item.field: item for item in previous.origins} if previous else {}
+    imprint_origin = origins.get("imprint")
+    normalized_pair = (
+        kind is MetadataEntityKind.SERIES
+        and previous is not None
+        and imprint_origin is not None
+        and imprint_origin.derivation == "normalization"
+        and current.publisher == previous.values.publisher
+        and current.imprint == previous.values.imprint
+        and {IdentityNamespace.COMICVINE, IdentityNamespace.GCD}
+        <= {ref.namespace for ref in previous.identities}
+    )
     values = {field: getattr(current, field) for field in MetadataValues.model_fields}
     assembled: list[FieldOrigin] = []
 
@@ -413,6 +425,16 @@ def assemble_metadata(
                 if missing_metadata_value(value):
                     continue
                 if kind is MetadataEntityKind.SERIES:
+                    if (
+                        field == "publisher"
+                        and normalized_pair
+                        and current.publisher
+                        and current.imprint
+                        and is_imprint_label(
+                            publisher_names, current.publisher, current.imprint, value
+                        )
+                    ):
+                        continue
                     if field in {"year_start_uncertain", "year_end_uncertain"}:
                         year = field.removesuffix("_uncertain")
                         if not values[year] or values[year] != getattr(incoming, year):

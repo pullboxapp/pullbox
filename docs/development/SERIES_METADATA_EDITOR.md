@@ -189,6 +189,16 @@ Certainty applies only to the corresponding year. Issue frequency and
 individual story genres are not series facts. Alternate publication titles
 and genres still come from the editor or a reviewed sidecar, not search aliases.
 
+New series with both Comic Vine and GCD identities can use a verified publisher
+and imprint pair when both local catalogs are enabled. The series titles and
+start years must agree, the two publisher IDs and names must match a reviewed
+pair, and every GCD base issue must confirm the same publisher-owned imprint.
+Conflicting values or missing evidence leave the original selection intact.
+This is not a global alias: a label can publish independently on other series.
+For existing series, **Utilities > Reconcile library metadata** shows these
+relationships in a read-only preview, outside **Apply selected**. This check
+does not change issue imprints, indicia publishers, cover brands or files.
+
 Story Arc refresh also considers sort title, language, first publication year
 and its certainty, disambiguation and catalog notes. This does not change
 which provider supplies the chapters or how the reading order is approved.

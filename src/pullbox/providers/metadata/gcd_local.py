@@ -54,6 +54,7 @@ from pullbox.providers.metadata.gcd_publication_details import (
     local_keywords,
     local_publication_details,
     local_series_choices,
+    series_publishers,
     set_store_date,
 )
 from pullbox.providers.metadata.gcd_variant_facts import Front, confirmed_fronts, read_front_credits
@@ -79,6 +80,7 @@ if TYPE_CHECKING:
 
     from sqlalchemy.sql import Select
 
+    from pullbox.core.publisher_relationships import CatalogPublisher
     from pullbox.schemas.metadata_credits import MetadataCredit
 
 SOURCE = MetadataSource.GCD_LOCAL
@@ -328,6 +330,11 @@ class GcdLocalSource:
             return not await self._read(lambda db: rows(db, query))
         check = no_creator_links if creators else no_character_links
         return await self._read(lambda db: check(db, identifier))
+
+    async def series_publishers(self, ids: set[int]) -> dict[int, CatalogPublisher]:
+        if len(ids) > 200:
+            raise ValueError("Select at most 200 GCD series at a time.")
+        return await self._read(lambda db: series_publishers(db, ids))
 
     async def verified_cover_brand(
         self, series_id: str, issue_id: str, brand: str, publisher: str

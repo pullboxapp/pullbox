@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import date
 from typing import TYPE_CHECKING, Literal
 
-from sqlalchemy import case, column, func, select, table, true
+from sqlalchemy import case, column, func, literal_column, select, table, true
 
 from pullbox.core.issue_notes import safe_notes_prose
 from pullbox.core.issue_publication_date import parse_publication_date
+from pullbox.core.publisher_relationships import PAIRS, CatalogPublisher
 from pullbox.providers.metadata.gcd_local_database import (
     ISSUE,
     PUBLISHER,
@@ -60,6 +62,68 @@ def set_store_date(issue: ProviderIssueRead, raw: str | None, uncertain: object)
             issue.gcd_store_date_partial = parse_publication_date(value).iso
     except ValueError:
         issue.gcd_store_date_unverified = True
+
+
+def series_publishers(db: sqlite3.Connection, ids: set[int]) -> dict[int, CatalogPublisher]:
+    """Check every base issue for one unambiguous, publisher-owned brand group."""
+    s, p, i = SERIES.c, PUBLISHER.c, ISSUE.c
+    uncertain = any(
+        r[0] == "year_began_uncertain"
+        for r in db.execute("SELECT name FROM pragma_table_info('gcd_series')")
+    )
+    query = (
+        select(s.id, s.name, s.year_began, p.id, p.name)
+        .select_from(SERIES.join(PUBLISHER, p.id == s.publisher_id))
+        .where(s.id.in_(ids), s.deleted == 0, s.is_comics_publication == 1, p.deleted == 0)
+    )
+    if uncertain:
+        query = query.add_columns(literal_column("gcd_series.year_began_uncertain"))
+    found = {
+        r[0]: CatalogPublisher(r[1], r[2] if uncertain and r[5] == 0 else None, r[3], r[4])
+        for r in rows(db, query)
+        if r[1] and r[4]
+    }
+    parents = {gid for (_, gid), pair in PAIRS.items() if pair.group_id}
+    candidates = [sid for sid, fact in found.items() if fact.publisher_id in parents]
+    if not candidates or not optional_profile(db, (_EMBLEM, _BRAND, _GROUP_LINK, _GROUP)):
+        return found
+    if not any(
+        r[0] == "no_brand" for r in db.execute("SELECT name FROM pragma_table_info('gcd_issue')")
+    ):
+        return found
+    e, b, link, g = _EMBLEM.c, _BRAND.c, _GROUP_LINK.c, _GROUP.c
+    # Outer joins retain missing evidence and mixed labels rather than
+    # accidentally verifying only the subset of issues with an emblem.
+    groups = rows(
+        db,
+        select(i.series_id, literal_column("gcd_issue.no_brand"), g.id, g.name, g.parent_id)
+        .select_from(
+            ISSUE.outerjoin(_EMBLEM, e.issue_id == i.id)
+            .outerjoin(_BRAND, (b.id == e.brand_id) & (b.deleted == 0))
+            .outerjoin(_GROUP_LINK, link.brand_id == b.id)
+            .outerjoin(_GROUP, (g.id == link.brandgroup_id) & (g.deleted == 0))
+        )
+        # SQLite dumps without statistics otherwise favor scanning almost
+        # every active or non-variant issue over the series ID index.
+        .where(
+            i.series_id.in_(candidates),
+            func.likely(i.deleted == 0),
+            func.likely(i.variant_of_id.is_(None)),
+        )
+        .distinct()
+        .limit(1001),
+    )
+    if len(groups) > 1000:
+        return found
+    seen: set[int] = set()
+    for sid, no_brand, group_id, name, parent in groups:
+        fact = found[sid]
+        group = None
+        if sid not in seen and no_brand == 0 and group_id and name and parent == fact.publisher_id:
+            group = (group_id, name)
+        found[sid] = replace(fact, group=group)
+        seen.add(sid)
+    return found
 
 
 def verified_cover_brand(

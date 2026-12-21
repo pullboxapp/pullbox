@@ -83,5 +83,41 @@
       </ul>
     {% endcall %}
   {% endif %}
+
+  {% call section_card(title="Publisher relationships", eyebrow="Read-only preview", title_style="plain",
+      description="Compare verified series links in Comic Vine Local and GCD Local. These suggestions are excluded from Apply selected.") %}
+    {% if relationships.notice %}
+      <p class="text-sm text-pb-text-sec">{{ relationships.notice }}</p>
+    {% endif %}
+    {% if relationships.compared or not relationships.notice %}
+      <p class="text-sm text-pb-text-sec">{{ relationships.compared }} series compared &middot; Verified: {{ relationships.records|selectattr("verified")|list|length }} &middot; Needs review: {{ relationships.records|rejectattr("verified")|list|length }}</p>
+    {% endif %}
+    {% if relationships.records %}
+      <ul class="divide-y divide-pb-border text-sm">
+        {% for item in relationships.records %}
+          <li class="space-y-2 py-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <a class="min-w-0 break-words text-pb-accent hover:underline" href="/series/{{ item.id }}">{{ item.title }}</a>
+              {% if item.verified %}
+                <span class="text-pb-success">Verified</span>
+              {% else %}
+                <span class="text-pb-warning">Needs review</span>
+              {% endif %}
+            </div>
+            <p class="break-words"><span class="text-pb-text-sec">Current publisher:</span> {{ item.current }}
+              {% if item.imprint %}
+                <span class="text-pb-text-sec">&middot; Proposed publisher:</span> {{ item.publisher }}
+                <span class="text-pb-text-sec">&middot; Imprint:</span> {{ item.imprint }}
+              {% endif %}
+            </p>
+            <p class="text-pb-text-sec break-words">Comic Vine: {{ item.comicvine }} &middot; GCD: {{ item.gcd }}</p>
+            <p class="text-pb-text-sec">{{ item.reason or "Both catalogs agree on the title and year. Every GCD base issue confirms this imprint under the proposed publisher." }}</p>
+          </li>
+        {% endfor %}
+      </ul>
+    {% elif not relationships.notice %}
+      <p class="text-sm text-pb-text-sec">No publisher differences found among the compared series.</p>
+    {% endif %}
+  {% endcall %}
 </div>
 {% endblock %}

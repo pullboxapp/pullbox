@@ -69,6 +69,7 @@ from pullbox.services.metadata_source_reads import source_id
 from pullbox.services.metadata_sources import read_source_policies
 from pullbox.services.metadata_writer_identity import metadata_write_scope
 from pullbox.services.publication_classification import record_issue, record_series
+from pullbox.services.publisher_relationships import normalize_new_series
 
 logger = structlog.get_logger(__name__)
 
@@ -567,6 +568,8 @@ async def _adopt(
             )
         except ValueError as exc:
             raise SeriesAdoptionError("The source metadata cannot be assembled safely.") from exc
+        original_publisher = snapshot.values.publisher
+        snapshot = await normalize_new_series(session, snapshot, policies, now)
         values = snapshot.values
         publisher_id = None
         if values.publisher:
@@ -577,6 +580,7 @@ async def _adopt(
                 create=True,
                 comicvine_id=profile.publisher_comicvine_id
                 if profile.source is MetadataSource.COMICVINE_API
+                and values.publisher == original_publisher
                 else None,
             )
             publisher_id = owner.id
