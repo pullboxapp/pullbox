@@ -9078,6 +9078,44 @@ input[type="range"].range-pb::-moz-range-thumb {
   }
 }
 
+.import-review-scroll {
+  container: import-review / inline-size;
+}
+/* Keep the edition decision in view even when the series table scrolls sideways. */
+@container import-review (max-width: 47.5rem) {
+  .import-review-details:has(.import-edition-review) {
+    position: sticky;
+    left: 0.875rem;
+    width: calc(100cqw - 1.75rem);
+  }
+  .import-review-details:has(.import-edition-review) > .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.import-review-issue-choices-viewport {
+  container: issue-picker / inline-size;
+}
+.import-review-issue-choices-viewport .downloads-table {
+  min-width: 0;
+}
+@container issue-picker (max-width: 26rem) {
+  .import-review-issue-choices-viewport .downloads-table thead {
+    @apply sr-only;
+  }
+  .import-review-issue-choices-viewport .downloads-table tbody tr {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    height: auto;
+    padding-block: 0.5rem;
+  }
+  .import-review-issue-choices-viewport .downloads-table td:last-child {
+    grid-column: 1 / -1;
+  }
+  .import-review-issue-choices-viewport .downloads-table button {
+    width: 100%;
+  }
+}
+
 /* ── Embedded comic reader ───────────────────────────────────────── */
 
 .comic-reader {

@@ -9,6 +9,13 @@ from starlette.responses import Response
 from pullbox.api.deps import DbSession, InteractiveOperatorUser, Settings
 from pullbox.composition.services import build_metadata_service
 from pullbox.models.import_job import ImportedSeries, ImportJob
+from pullbox.services.import_edition_review import (
+    comicvine_editions,
+    edition_reason,
+    edition_scope,
+    file_edition_lines,
+    library_editions,
+)
 from pullbox.services.import_review_file_assignment import (
     assign_review_file,
     load_review_file,
@@ -644,6 +651,16 @@ async def preview_file_assignment(
     ]
     page_count = max(1, (len(filtered) + 24) // 25)
     issue_page = min(issue_page, page_count)
+    visible = filtered[(issue_page - 1) * 25 : issue_page * 25] if inline else issues
+    editions = await comicvine_editions(session, cv_id, visible)
+    reason = edition_reason(file)
+    edition_tokens = {}
+    if reason:
+        scope = review_scope(job, parent, file)
+        for item in visible:
+            edition_tokens[item.provider_id] = await sign_review_scope(
+                session, edition_scope(scope, cv_id, item, editions[item.provider_id])
+            )
     token = await sign_review_scope(
         session,
         {
@@ -664,7 +681,11 @@ async def preview_file_assignment(
             job=job,
             file=file,
             series=series,
-            issues=filtered[(issue_page - 1) * 25 : issue_page * 25] if inline else issues,
+            issues=visible,
+            editions=editions,
+            edition_review=reason,
+            edition_lines=file_edition_lines(file),
+            edition_tokens=edition_tokens,
             issue_page=issue_page,
             issue_page_count=page_count,
             query=q,
@@ -683,6 +704,7 @@ async def apply_file_assignment(
     cv_id: Annotated[int, Form(gt=0)],
     issue_cv_id: Annotated[int, Form(gt=0)],
     token: Annotated[str, Form()],
+    edition_token: Annotated[str, Form()] = "",
 ) -> Response:
     job, parent, file = await load_review_file(session, job_id, file_id)
     await verify_review_scope(
@@ -702,6 +724,7 @@ async def apply_file_assignment(
         cv_id=cv_id,
         issue_cv_id=issue_cv_id,
         metadata_service=await build_metadata_service(session),
+        edition_token=edition_token,
     )
     await session.commit()
     return JSONResponse(
@@ -740,9 +763,12 @@ async def preview_native_assignment(
         include_other_native=bool(parent.diagnostics.get("manual_library_series"))
         or has_compiled_series_choice(file),
     )
+    editions = await library_editions(session, issues)
     choices = {}
     for issue in issues:
-        choice = await native_issue_choice(session, job, parent, file, series, issue, user.id)
+        choice = await native_issue_choice(
+            session, job, parent, file, series, issue, user.id, edition=editions[issue.id]
+        )
         choice.token = await sign_review_scope(session, choice.scope)
         choices[issue.id] = choice
     return _templates().TemplateResponse(
@@ -759,6 +785,8 @@ async def preview_native_assignment(
             issue_page_count=pages,
             query=q,
             native_choices=choices,
+            editions=editions,
+            edition_review=edition_reason(file) if not follow_up else None,
             native_assignment=True,
             follow_up_choice=follow_up,
             manual_library_choice=bool(parent.diagnostics.get("manual_library_series")),

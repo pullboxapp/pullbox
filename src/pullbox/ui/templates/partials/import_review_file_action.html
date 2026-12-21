@@ -14,10 +14,22 @@
       {% if action == 'assign' %}
       <p class="text-sm text-pb-text-sec">{{ series.title }}{% if series.year_start %} ({{ series.year_start }}){% endif %}. Only this file's import match changes. Its source folder stays unchanged.</p>
       <input type="hidden" name="cv_id" value="{{ series.provider_id }}">
+      {% if edition_review %}
+      {% from "partials/import_review_edition.html" import edition_review_panel %}
+      {{ edition_review_panel(file.diagnostics.rejection_reason, edition_lines) }}
+      <input type="hidden" name="edition_token" :value='({{ edition_tokens|tojson }})[issueId] || ""'>
+      {% endif %}
       {% set choices = namespace(options=[["", "Choose an issue"]]) %}
-      {% for issue in issues %}{% set choices.options = choices.options + [[issue.provider_id, '#' ~ (issue.issue_number|issue_num(issue.issue_number_text|default(none))) ~ (' - ' ~ issue.title if issue.title else '')]] %}{% endfor %}
+      {% for issue in issues %}
+        {% set edition = editions[issue.provider_id] %}
+        {% set caption = namespace(text='#' ~ (issue.issue_number|issue_num(issue.issue_number_text|default(none))) ~ (' - ' ~ issue.title if issue.title else '')) %}
+        {% for line in edition.lines if edition_review or line.description != 'Issue' %}
+          {% set caption.text = caption.text ~ ' · ' ~ ((line.source ~ ': ') if edition.lines|length > 1 else '') ~ line.description %}
+        {% endfor %}
+        {% set _ = choices.options.append([issue.provider_id, caption.text ~ (' · Already owned' if edition.owned else '')]) %}
+      {% endfor %}
       <label for="review-file-issue-dropdown-trigger" class="block text-sm text-pb-text">Issue</label>
-      {{ dropdown_select(name="issue_cv_id", trigger_id="review-file-issue-dropdown-trigger", options=choices.options, local_model="issueId", class_name="w-full") }}
+      {{ dropdown_select(name="issue_cv_id", trigger_id="review-file-issue-dropdown-trigger", options=choices.options, local_model="issueId", class_name="w-full", wrap_options=true) }}
       {% else %}
       <input type="hidden" name="source_action" value="{{ source_action }}">
       {% if replacement_candidates %}
@@ -42,7 +54,8 @@
     <div class="modal-footer">
       <button type="button" class="btn-ghost" @click="close()" :disabled="selecting">Cancel</button>
       {% if action == 'assign' %}
-      <button type="submit" class="btn-primary" :disabled="selecting || !issueId" x-text="selecting ? 'Assigning...' : 'Assign issue'">Assign issue</button>
+      {% set assign_label = 'Confirm edition' if edition_review else 'Assign issue' %}
+      <button type="submit" class="btn-primary" :disabled="selecting || !issueId" x-text="selecting ? 'Assigning...' : '{{ assign_label }}'">{{ assign_label }}</button>
       {% else %}
       <button type="submit" class="btn-primary" :disabled="selecting{% if replacement_candidates %} || !candidateId{% endif %}">{{ 'Verify and pair' if replacement_candidates else 'Recheck recorded path' }}</button>
       {% endif %}

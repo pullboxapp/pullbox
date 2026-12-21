@@ -68,3 +68,50 @@ def test_native_issue_picker_selection_preserves_review(
     )
     assert f"resume_job_id={job_id}" in page.url
     assert not errors
+
+
+def test_review_second_knight_edition_before_assignment(authed_page, seeded_server, tmp_path):
+    from pullbox.database import get_session_factory
+    from tests.ui.test_import_edition_review import second_knight
+
+    async def seed():
+        async with get_session_factory()() as session:
+            return await second_knight(session, tmp_path, admit=False)
+
+    job_id, _, _, path, _ = _run_async_blocking(seed())
+    original = path.read_bytes()
+    page = authed_page
+    page.goto(f"{seeded_server}/import?tab=collection&resume_job_id={job_id}&resume_step=3")
+    ImportPage(page, seeded_server).click_review_control(
+        page.get_by_test_id("import-review-lane-decide")
+    )
+    page.locator(
+        '[data-testid="import-review-workspace-table"] button[aria-expanded="false"]'
+    ).first.click()
+    evidence = page.get_by_test_id("import-review-edition")
+    expect(evidence).to_be_visible()
+    expect(evidence).to_contain_text("ComicInfo.xml")
+    expect(evidence).to_contain_text("MetronInfo.xml")
+    expect(evidence).to_contain_text("Trade paperback")
+    expect(page.get_by_role("button", name="Skip this file", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Choose edition", exact=True).click()
+    choices = page.get_by_test_id("import-review-issue-choices")
+    expect(choices).to_contain_text("Hardcover")
+    confirm = choices.get_by_role("button", name="Confirm edition", exact=True)
+    expect(confirm).to_be_enabled()
+    assert_no_axe_violations(page, name="review-second-knight")
+    page.set_viewport_size({"width": 390, "height": 844})
+    viewport = choices.get_by_test_id("import-review-issue-choices-viewport")
+    expect(viewport).to_be_visible()
+    assert viewport.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    for control in (evidence, confirm):
+        assert control.evaluate(
+            """el => {
+                const rect = el.getBoundingClientRect();
+                return rect.left >= 0 && rect.right <= window.innerWidth;
+            }"""
+        )
+    confirm.click()
+    expect(page.get_by_test_id("import-review-lane-ready")).to_contain_text("(1)")
+    expect(evidence).to_have_count(0)
+    assert path.read_bytes() == original

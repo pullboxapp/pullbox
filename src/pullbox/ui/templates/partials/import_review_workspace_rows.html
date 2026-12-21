@@ -9,7 +9,7 @@
   {% if label %}{{ label }}{% else %}<svg data-import-review-expand-icon class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>{% endif %}
 </button>
 {% endmacro %}
-<div class="overflow-x-auto">
+<div class="import-review-scroll overflow-x-auto">
 <table class="downloads-table table-fixed {{ 'min-w-[820px]' if ready_table else 'min-w-[720px]' }} text-sm" data-testid="import-review-workspace-table">
   <thead><tr>
     {% if ready_table %}<th class="w-10"><label><span class="sr-only">Select all on this page</span><input type="checkbox" class="checkbox-pb" data-import-review-page-select @change="selectReviewPage($event.target.checked, $event.target)"></label></th>{% endif %}

@@ -22,6 +22,7 @@ from pullbox.models.import_job import (
 from pullbox.models.issue import Issue
 from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.providers.base import IssueSummary
+from pullbox.services.import_edition_review import edition_reason, library_editions
 from pullbox.services.import_file_match_targets import FileMatchTargetIndex
 from pullbox.services.import_metron_matching import (
     import_identity_namespace,
@@ -40,6 +41,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from pullbox.models.series import Series
+    from pullbox.services.import_edition_review import EditionChoice
 
 
 @dataclass
@@ -109,6 +111,8 @@ async def native_issue_choice(
     series: Series,
     issue: Issue,
     actor_id: int,
+    *,
+    edition: EditionChoice | None = None,
 ) -> NativeIssueChoice:
     index = FileMatchTargetIndex(existing_series=series, issue_entries=[(issue, False)])
     if issue.comicvine_id is not None:
@@ -131,6 +135,8 @@ async def native_issue_choice(
     explicit_choice = bool(manual) or (candidate is None and has_compiled_series_choice(file))
     if explicit_choice:
         selection = reviewed_issue_proof(file, issue, index)
+    if edition_reason(file) and edition is None:
+        edition = (await library_editions(session, [issue]))[issue.id]
     return NativeIssueChoice(
         issue,
         (selection is not None if explicit_choice else candidate is not None)
@@ -145,6 +151,7 @@ async def native_issue_choice(
             "issue_links": [list(key) for key in sorted(index.provider_id_map)],
             "number": issue.effective_issue_number_text,
             "title": issue.title,
+            **({"edition": edition.evidence} if edition_reason(file) and edition else {}),
             "manual_series": manual,
             "selection": selection,
         },

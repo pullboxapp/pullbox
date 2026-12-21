@@ -20,8 +20,9 @@ from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile
 from pullbox.models.series import Series
 from pullbox.services.import_counters import recompute_file_counters, recompute_series_counters
+from pullbox.services.import_edition_review import comicvine_editions, edition_reason, edition_scope
 from pullbox.services.import_metron_matching import file_metron_evidence, uses_metron_identity
-from pullbox.services.import_review_scope import review_scope
+from pullbox.services.import_review_scope import review_scope, verify_review_scope
 from pullbox.services.import_story_arc_resolution import refresh_story_arc_entries_for_import_files
 from pullbox.services.import_xml_identity_conflict import RECHECK_IDENTITY_MESSAGES
 
@@ -60,6 +61,7 @@ async def assign_review_file(
     cv_id: int,
     issue_cv_id: int,
     metadata_service: MetadataService,
+    edition_token: str = "",
 ) -> ImportedFile:
     """Change one staged identity; never move a file or rewrite its source metadata."""
     job, parent, file = await load_review_file(session, job_id, file_id)
@@ -96,6 +98,13 @@ async def assign_review_file(
     summary = next((value for value in summaries if value.provider_id == str(issue_cv_id)), None)
     if str(series_metadata.provider_id) != str(cv_id) or summary is None:
         raise ValidationError("The chosen issue does not belong to the selected series.")
+    if edition_reason(file):
+        editions = await comicvine_editions(session, cv_id, [summary])
+        await verify_review_scope(
+            session,
+            edition_token,
+            edition_scope(original_scope, cv_id, summary, editions[summary.provider_id]),
+        )
     library_series = await session.scalar(select(Series).where(Series.comicvine_id == cv_id))
     issue = await session.scalar(select(Issue).where(Issue.comicvine_id == issue_cv_id))
     if issue is not None and (library_series is None or issue.series_id != library_series.id):
@@ -216,10 +225,15 @@ async def apply_review_file_assignment(
     file.is_preferred = False
     file.error_message = None
     diagnostics = dict(file.diagnostics or {})
-    if diagnostics.get("kind") == "provider_issue_target_missing" and diagnostics.get("reason") in {
-        "local_issue_id_missing",
-        "local_issue_wrong_series",
-    }:
+    resolved_edition = edition_reason(file)
+    if resolved_edition or (
+        diagnostics.get("kind") == "provider_issue_target_missing"
+        and diagnostics.get("reason")
+        in {
+            "local_issue_id_missing",
+            "local_issue_wrong_series",
+        }
+    ):
         for key in (
             "kind",
             "reason",
@@ -228,6 +242,8 @@ async def apply_review_file_assignment(
             "preserve_series_match",
         ):
             diagnostics.pop(key, None)
+    if resolved_edition:
+        diagnostics.pop("conflict_type", None)
     file.diagnostics = {
         **diagnostics,
         "review_selection": not owned,
@@ -242,6 +258,7 @@ async def apply_review_file_assignment(
         },
         "target_state": "already_owned" if owned else "missing",
         "manual_file_assignment": {
+            **({"edition_review": resolved_edition} if resolved_edition else {}),
             "source_series_id": old_series_id,
             "target_series_id": target.id,
             "target_series_cv_id": target.cv_id,

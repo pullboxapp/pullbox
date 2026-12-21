@@ -1,0 +1,17 @@
+{% macro edition_review_panel(reason, lines) %}
+<fieldset class="import-edition-review mt-3 min-w-0 rounded-lg border border-pb-warning/50 px-3 pb-3 text-xs" data-testid="import-review-edition">
+  <legend class="px-1 text-sm font-semibold text-pb-warning">Review edition</legend>
+  <p class="mt-1 text-pb-text">{{ reason }}</p>
+  {% if lines %}
+  <dl class="mt-2 space-y-1">
+    {% for line in lines %}
+    <div class="grid grid-cols-[minmax(0,7rem)_minmax(0,1fr)] gap-x-2 [overflow-wrap:anywhere]">
+      <dt class="text-pb-text-sec">{{ line.source }}</dt>
+      <dd class="font-medium text-pb-text">{{ line.description }}</dd>
+    </div>
+    {% endfor %}
+  </dl>
+  {% endif %}
+  <p class="mt-2 text-pb-text-sec">Confirming changes only this import match. If unsure, skip this file for now.</p>
+</fieldset>
+{% endmacro %}

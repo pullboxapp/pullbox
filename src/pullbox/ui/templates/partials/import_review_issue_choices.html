@@ -15,12 +15,21 @@
   <div data-testid="import-review-issue-choices-viewport" data-visible-rows="10" tabindex="0" aria-label="Issue choices for {{ file.file_name }}" class="import-review-issue-choices-viewport rounded-lg border border-pb-border">
     <table class="downloads-table text-xs"><thead><tr><th>Issue</th><th>Title</th><th><span class="sr-only">Action</span></th></tr></thead><tbody>
       {% for issue in issues %}<tr>
-        <td class="font-semibold">#{{ issue.issue_number|issue_num(issue.issue_number_text|default(none)) }}</td><td>{{ issue.title or 'Untitled issue' }}</td>
+        {% set edition = editions[issue.id if native_assignment else issue.provider_id] %}
+        <td class="font-semibold">#{{ issue.issue_number|issue_num(issue.issue_number_text|default(none)) }}</td>
+        <td class="whitespace-normal [overflow-wrap:anywhere]">
+          <div>{{ issue.title or 'Untitled issue' }}</div>
+          {% for line in edition.lines if edition_review or line.description != 'Issue' %}
+          <div class="text-xs text-pb-text-sec">{{ line.source }}: {{ line.description }}</div>
+          {% endfor %}
+          {% if edition.owned %}<div class="text-xs font-medium text-pb-success">Already owned &middot; No new copy</div>{% endif %}
+        </td>
         <td><form hx-boost="false" {% if follow_up_choice %}@submit.prevent='chooseNativeIssue({{ file.id }}, {{ issue.id }}, $el.elements.token.value, {{ ("#" ~ issue.effective_issue_number_text ~ (" - " ~ issue.title if issue.title else ""))|tojson }})'{% else %}@submit.prevent="submit($el)"{% endif %}>
           {% if native_assignment %}
           <input type="hidden" name="token" value="{{ native_choices[issue.id].token }}"><input type="hidden" name="issue_id" value="{{ issue.id }}">
           {% else %}<input type="hidden" name="token" value="{{ token }}"><input type="hidden" name="cv_id" value="{{ series.provider_id }}"><input type="hidden" name="issue_cv_id" value="{{ issue.provider_id }}">{% endif %}
-          <button type="submit" class="btn-primary btn-sm whitespace-nowrap" :disabled="selecting{% if native_assignment and not native_choices[issue.id].eligible %} || true{% endif %}" {% if native_assignment and not native_choices[issue.id].eligible %}disabled title="The embedded identity or issue number does not agree with this issue. Review linked metadata or correct the source, then recheck."{% endif %} data-testid="import-review-use-issue">Use this</button>
+          {% if edition_review and not native_assignment %}<input type="hidden" name="edition_token" value="{{ edition_tokens[issue.provider_id] }}">{% endif %}
+          <button type="submit" class="btn-primary btn-sm whitespace-nowrap" :disabled="selecting{% if native_assignment and not native_choices[issue.id].eligible %} || true{% endif %}" {% if native_assignment and not native_choices[issue.id].eligible %}disabled title="The embedded identity or issue number does not agree with this issue. Review linked metadata or correct the source, then recheck."{% endif %} data-testid="import-review-use-issue">{{ 'Confirm edition' if edition_review else 'Use this' }}</button>
         </form></td>
       </tr>{% else %}<tr><td colspan="3" class="text-pb-text-dim">No matching issues. Try another number or title.</td></tr>{% endfor %}
     </tbody></table>
@@ -31,6 +40,8 @@
     {% if issue_page < issue_page_count %}<button type="button" class="btn-ghost btn-sm" hx-get="{{ choices_url }}?{{ choices_query }}issue_page={{ issue_page + 1 }}&q={{ query|urlencode }}" hx-target="#import-review-issue-choices-{{ file.id }}" hx-swap="outerHTML">Next</button>{% endif %}
   </nav>{% endif %}
   <p class="text-xs text-pb-text-sec">Verified issue list for {{ series.title }}. {% if follow_up_choice %}Your choice is applied only when you save recovery choices.{% else %}Only this file's match changes.{% endif %}</p>
-  {% if native_assignment %}<p class="text-xs text-pb-text-sec">Choices that disagree with source identities or issue numbers are disabled. {% if manual_library_choice %}This file has a user-selected series. Confirm its contents before choosing an issue. {% elif sidecar_library_choice %}series.json identifies the series, not this individual issue. Confirm the file's contents before choosing an issue. {% endif %}Review linked metadata or correct the source and recheck it; choosing an issue cannot override conflicting evidence.</p>{% endif %}
+  {% if native_assignment and edition_review %}
+  <p class="text-xs text-pb-text-sec">Choices that disagree with source identities or issue numbers are disabled. Check the linked metadata or correct the source, then recheck.</p>
+  {% elif native_assignment %}<p class="text-xs text-pb-text-sec">Choices that disagree with source identities or issue numbers are disabled. {% if manual_library_choice %}This file has a user-selected series. Confirm its contents before choosing an issue. {% elif sidecar_library_choice %}series.json identifies the series, not this individual issue. Confirm the file's contents before choosing an issue. {% endif %}Review linked metadata or correct the source and recheck it; choosing an issue cannot override conflicting evidence.</p>{% endif %}
   <p x-cloak x-show="error" x-text="error" role="alert" class="text-xs text-pb-error"></p>
 </div>
