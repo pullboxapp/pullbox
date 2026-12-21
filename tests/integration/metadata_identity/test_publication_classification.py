@@ -92,6 +92,71 @@ async def test_inherited_classification_survives_reload_but_not_unlink(identity_
         assert "metron_api" not in after.classification.sources.values()
 
 
+async def test_review_projections_keep_verified_sources_separate_and_drop_stale_links(
+    identity_probe_db,
+):
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from pullbox.api.v1.import_job_review_actions import list_import_files_response
+    from pullbox.models.import_job import ImportedFile, ImportedFileStatus
+
+    _, factory, _ = identity_probe_db
+    data = bundle(numbers=("1", "2"))
+    data.series.series_type = "hardcover"
+    async with factory.begin() as db:
+        sid = (await adopt_source_series_bundle(db, data)).series.id
+        ids = list(
+            await db.scalars(select(Issue.id).where(Issue.series_id == sid).order_by(Issue.id))
+        )
+        link = IssueExternalIdentity(
+            issue_id=ids[0],
+            external_id="702",
+            identity_namespace=IdentityNamespace.LOCG,
+            verification_state=IdentityVerificationState.VERIFIED,
+            evidence_kind=IdentityEvidenceKind.USER_SELECTION,
+        )
+        db.add(link)
+        await db.flush()
+        await record_locg_issue(db, link, Publication(id=702, title="Example Book One TPB"))
+        rows = [
+            ImportedFile(
+                id=i,
+                import_job_id=1,
+                import_series_id=1,
+                matched_issue_id=i,
+                file_path="test.cbz",
+                file_name="test.cbz",
+                file_size=123,
+                file_format="cbz",
+                has_comicinfo=False,
+                status=ImportedFileStatus.MATCHED,
+                is_preferred=False,
+                include_in_import=False,
+                created_at=datetime.now(UTC),
+                diagnostics={},
+            )
+            for i in ids
+        ]
+        service = SimpleNamespace(get_files_for_series=AsyncMock(return_value=(rows, len(rows))))
+
+        async def review():
+            result = await list_import_files_response(
+                service, db, 1, 1, status=None, page=1, page_size=50
+            )
+            return [r.diagnostics["target_publication_evidence"] for r in result.items]
+
+        first, second = await review()
+        assert first["metron_api_series"]["binding"] == "hardcover"
+        assert first["locg_issue"]["binding"] == "trade_paperback"
+        assert "locg_issue" not in second
+        assert all(row.diagnostics == {} for row in rows)
+        link.revision += 1
+        await db.flush()
+        assert "locg_issue" not in (await review())[0]
+
+
 def test_do_not_invent_a_binding_or_treat_a_story_as_a_book():
     assert normalize(label="Standard", title="Absolute Superman").binding is None
     assert not normalize(title="Absolute Superman").edition_types

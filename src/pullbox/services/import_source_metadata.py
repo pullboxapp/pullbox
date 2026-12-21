@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, TypedDict
 
 from sqlalchemy import select as sa_select
 
+from pullbox.core.import_publication import merge_publication_evidence
 from pullbox.core.issue_numbers import format_issue_number
 from pullbox.core.name_matcher import NameMatcher
 from pullbox.core.release_parser import normalize_issue_number, parse_release_title
@@ -429,6 +430,9 @@ async def load_deferred_source_metadata_for_import_file(
         ]
     reconciliation = base_metadata.diagnostics.get("mylar3_path_reconciliation")
     diagnostics = dict(loaded_metadata.diagnostics)
+    if "publication_evidence" in base_metadata.diagnostics:
+        merge_publication_evidence(diagnostics, base_metadata.diagnostics)
+        update["diagnostics"] = diagnostics
     # The legacy ComicInfo loader cannot recreate paired native-ID scan evidence.
     native_evidence = base_metadata.diagnostics.get("metron_import")
     if isinstance(native_evidence, dict):

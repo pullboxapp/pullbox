@@ -12,15 +12,21 @@ from typing import Any, TypedDict, cast
 
 from pullbox.core.archive import ArchiveError, ArchiveReader
 from pullbox.core.comicinfo import ComicInfoData
+from pullbox.core.import_publication import (
+    add_facts,
+    explicit_standard_issue,
+    path_evidence,
+    publication_hint,
+    sidecar_type_applies,
+)
 from pullbox.core.issue_numbers import format_issue_number, parse_issue_number_text
-from pullbox.core.naming import detect_issue_type
 from pullbox.core.release_parser import (
     ParsedRelease,
     normalize_issue_number,
     parse_release_title,
     split_scene_ebook_suffix,
 )
-from pullbox.core.series_sidecar import MAX_SIDECAR_BYTES, read_compiled_series_identity
+from pullbox.core.series_sidecar import MAX_SIDECAR_BYTES, read_compiled_series_evidence
 from pullbox.core.source_sidecars import parse_source_sidecar
 from pullbox.core.type_semantics import TypeFamily, issue_type_family
 from pullbox.models.issue import IssueType
@@ -37,10 +43,6 @@ _CV_ISSUE_NOTES_PATTERNS = (
     re.compile(r"\bissueid[:\s]+(\d+)\b", re.IGNORECASE),
 )
 _YEAR_RE = re.compile(r"\b(19|20)\d{2}\b")
-_EXPLICIT_STANDARD_ISSUE_RE = re.compile(
-    r"(?:^|[\s._-])issues?\s*(?:#|no\.?)?\s*[+-]?\d+(?:\.\d+)?[A-Za-z]?\b",
-    re.IGNORECASE,
-)
 _ORDINAL_SUFFIX_WORDS: dict[str, int] = {
     "one": 1,
     "two": 2,
@@ -420,10 +422,9 @@ class SourceMetadataExtractor:
         issue_type = IssueType.ISSUE
         if parsed is not None:
             issue_type = parsed.issue_type
-            if (
-                parsed.issue_number is not None
-                and _EXPLICIT_STANDARD_ISSUE_RE.search(Path(title).stem) is not None
-            ):
+            if source_path and issue_type != IssueType.ISSUE:
+                issue_type = publication_hint(title).issue_type or issue_type
+            if parsed.issue_number is not None and explicit_standard_issue(Path(title).stem):
                 # ``Issue 2 - Special Selection`` describes a numbered issue
                 # whose title contains a type word; it is not a Special. A
                 # sidecar BookType can still explicitly override this later.
@@ -434,14 +435,14 @@ class SourceMetadataExtractor:
         if folder_issue_type_applies and folder_issue_type is not None:
             issue_type = folder_issue_type
         signals: dict[str, MetadataSignal] = {}
-        if parsed and issue_type != IssueType.ISSUE:
+        if folder_issue_type_applies:
+            signals["issue_type"] = MetadataSignal.FOLDER_HINT
+        elif parsed and issue_type != IssueType.ISSUE:
             signals["issue_type"] = MetadataSignal.RELEASE_TITLE
         elif parsed and parsed.issue_number is not None:
             # A numbered issue is stronger evidence than a type keyword embedded
             # in the series-folder title (for example, "Should be Special").
             signals["issue_type"] = MetadataSignal.RELEASE_TITLE
-        elif folder_issue_type_applies:
-            signals["issue_type"] = MetadataSignal.FOLDER_HINT
 
         series_name = parsed.series_name if parsed is not None else None
         issue_number = parsed.issue_number if parsed is not None else None
@@ -538,6 +539,7 @@ class SourceMetadataExtractor:
             "archive_metadata_deferred": not include_archive_comicinfo,
         }
         diagnostics.update(metadata.diagnostics)
+        diagnostics.update(path_evidence(metadata.original_title, folder_name, sidecar))
         if isinstance(sidecar.get("series_sidecar"), dict):
             diagnostics["series_sidecar"] = sidecar["series_sidecar"]
 
@@ -663,7 +665,9 @@ class SourceMetadataExtractor:
             signals["comicvine_issue_id"] = MetadataSignal.SIDECAR
         if identity_conflicts:
             diagnostics["identity_conflicts"] = identity_conflicts
-        if sidecar["booktype"] is not None:
+        if sidecar["booktype"] is not None and sidecar_type_applies(
+            issue_type, sidecar["booktype"]
+        ):
             issue_type = sidecar["booktype"]
             signals["issue_type"] = MetadataSignal.SIDECAR
         elif metadata.folder_issue_type is not None and "issue_type" not in signals:
@@ -704,13 +708,7 @@ class SourceMetadataExtractor:
     def _folder_issue_type(folder_name: str | None) -> IssueType | None:
         if not folder_name:
             return None
-        detected = detect_issue_type(folder_name)
-        if detected == "issue":
-            return None
-        try:
-            return IssueType(detected)
-        except ValueError:
-            return None
+        return publication_hint(folder_name).issue_type
 
     @staticmethod
     def _read_archive_comicinfo(path: Path) -> ComicInfoData | None:
@@ -877,7 +875,11 @@ class SourceMetadataExtractor:
                 "pullbox" in sidecar_data or re.search(r'"pullbox"\s*:', raw_text)
             ):
                 try:
-                    payload["series_sidecar"] = read_compiled_series_identity(raw_bytes)
+                    payload["series_sidecar"], values = read_compiled_series_evidence(raw_bytes)
+                    compiled = publication_hint(
+                        values.series_type or "", label=True, binding=values.binding
+                    )
+                    add_facts(payload, "series.json:pullbox", compiled.facts)
                 except ValueError:
                     payload["series_sidecar"] = {
                         "source": sidecar_name,
@@ -905,11 +907,19 @@ class SourceMetadataExtractor:
             payload["issue_id"] = payload["issue_id"] or _as_int(
                 sidecar_data.get("issueid") or sidecar_data.get("comicvine_issue_id")
             )
-            payload["booktype"] = payload["booktype"] or _coerce_issue_type(
+            label = (
                 sidecar_data.get("booktype")
                 or sidecar_data.get("type")
                 or sidecar_data.get("series_type")
             )
+            binding = sidecar_data.get("binding")
+            hint = publication_hint(
+                label if isinstance(label, str) and len(label) <= 255 else "",
+                label=True,
+                binding=binding if isinstance(binding, str) and len(binding) <= 255 else None,
+            )
+            payload["booktype"] = payload["booktype"] or hint.issue_type
+            add_facts(payload, sidecar_name, hint.facts)
             payload["series_status"] = payload["series_status"] or _as_str(
                 sidecar_data.get("status")
             )
@@ -973,21 +983,6 @@ def _extract_issue_id_from_notes(notes: str | None) -> int | None:
         if match:
             return _as_int(match.group(1))
     return None
-
-
-def _coerce_issue_type(value: Any) -> IssueType | None:
-    text = _as_str(value)
-    if not text:
-        return None
-    normalized = text.strip().lower()
-    if normalized in {"print", "issue", "standard"}:
-        return IssueType.ISSUE
-    detection_source = text.replace("_", " ").replace("-", " ")
-    detected = detect_issue_type(detection_source)
-    try:
-        return IssueType(detected)
-    except ValueError:
-        return None
 
 
 def _comicinfo_series_redundant_ordinal_suffix(

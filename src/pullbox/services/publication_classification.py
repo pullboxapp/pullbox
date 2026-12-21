@@ -50,7 +50,14 @@ async def _record(
     values = {k: v for k, v in labels.items() if v and v.isprintable() and len(v) <= 500}
     if not values:
         return
-    facts = normalize(**values)
+    facts = normalize(
+        title=values.get("title"),
+        label=values.get("label"),
+        publication=values.get("publication"),
+        publishing=values.get("publishing"),
+        binding=values.get("binding"),
+        construction=values.get("construction"),
+    )
     if not any(facts.model_dump().values()):
         return
     payload = {
@@ -193,6 +200,38 @@ async def _observations(session: AsyncSession, local_id: int, *, issue: bool) ->
             )
         )
     )
+
+
+async def import_publications(
+    session: AsyncSession, issue_ids: set[int]
+) -> dict[int, dict[str, dict[str, object]]]:
+    """Read current verified observations for a review page, never a per-file request."""
+    result: dict[int, dict[str, dict[str, object]]] = {}
+    if not issue_ids:
+        return result
+    for scope, owner, condition in (
+        ("series", SeriesExternalIdentity, SeriesExternalIdentity.series_id == Issue.series_id),
+        ("issue", IssueExternalIdentity, IssueExternalIdentity.issue_id == Issue.id),
+    ):
+        rows = await session.execute(
+            select(Issue.id, Record)
+            .select_from(Issue)
+            .join(owner, condition)
+            .join_from(owner, Record)
+            .where(
+                Issue.id.in_(issue_ids),
+                owner.verification_state == IdentityVerificationState.VERIFIED,
+                owner.external_id == Record.external_id,
+                owner.revision == Record.identity_revision,
+            )
+        )
+        for iid, record in rows:
+            facts = PublicationFacts.model_validate(record, from_attributes=True).model_dump(
+                mode="json", exclude_defaults=True
+            )
+            if facts:
+                result.setdefault(iid, {})[f"{record.source}_{scope}"] = facts
+    return result
 
 
 class _Resolved:

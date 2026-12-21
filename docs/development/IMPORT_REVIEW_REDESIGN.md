@@ -2,6 +2,21 @@
 
 Status: prototype v2 presentation implemented; release validation remains required.
 
+## Publication evidence
+
+Import review separates the source file from the proposed library target.
+The scanner still supplies one legacy issue type to the existing matcher.
+It also keeps normalized facts in `diagnostics.source_metadata.publication_evidence`
+by filename, folder, selected layout, sidecar and embedded XML document. For
+example, an original graphic novel can also be a hardcover. A bare sidecar
+volume label is not a numbered book, and a series binding is not proof of an
+individual copy's binding.
+
+`diagnostics.target_publication_evidence` holds candidate catalog facts or,
+for a library issue, observations from current verified provider links read
+in batches for the review page. These facts do not assign ownership, change
+match thresholds, or rename or rewrite files.
+
 ## Approved V2 Contract
 
 The revised clickable prototype is the Step 3 presentation and interaction target.

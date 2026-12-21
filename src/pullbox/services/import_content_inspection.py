@@ -18,7 +18,7 @@ from pullbox.core.source_metadata import (
     SourceMetadataExtractor,
     archive_entry_issue_hint_from_names,
 )
-from pullbox.services.import_metron_matching import metron_import_evidence
+from pullbox.services.import_metron_matching import archive_import_evidence
 from pullbox.services.import_safety_diagnostics import build_import_safety_diagnostics
 
 if TYPE_CHECKING:
@@ -118,7 +118,7 @@ def inspect_import_content(
         },
     }
     if metadata_files is not None:
-        diagnostics["metron_import"] = metron_import_evidence(metadata_files)
+        diagnostics.update(archive_import_evidence(metadata_files))
     # Most imports contain no wrappers. Reuse the existing ZIP inventory rather
     # than opening every ordinary CBZ a second time on a large NAS library.
     nested = (

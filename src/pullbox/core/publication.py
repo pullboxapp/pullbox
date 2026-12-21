@@ -112,10 +112,15 @@ def _tokens(title: str | None) -> tuple[list[str], str | None, int | None]:
     return labels, ordinal, number
 
 
+def binding_options(value: str | None) -> set[str]:
+    return {_BINDINGS[key] for key in _MATERIAL.findall(_clean(value))}
+
+
 def normalize(
     *,
     title: str | None = None,
     label: str | None = None,
+    markers: tuple[str, ...] = (),
     publication: str | None = None,
     publishing: str | None = None,
     binding: str | None = None,
@@ -123,7 +128,7 @@ def normalize(
 ) -> PublicationFacts:
     """Structured labels win over a catalog suffix. Ambiguous constructions stay unknown."""
     suffix, ordinal, number = _tokens(title)
-    tags = [_clean(v) for v in (publishing, label) if v] + suffix
+    tags = [_clean(v) for v in (publishing, label, *markers) if v] + suffix
     editions = tuple(dict.fromkeys(_EDITIONS[k] for k in tags if k in _EDITIONS))
     form = next((_FORMATS[k] for k in tags if k in _FORMATS), None)
     if not form and ("omnibus" in editions or "compendium" in editions):
@@ -134,7 +139,7 @@ def normalize(
     physical = _clean(binding)
     build = _clean(construction)
     # A slash often describes two separate releases, not a selected printing.
-    materials = {_BINDINGS[key] for key in _MATERIAL.findall(physical)}
+    materials = binding_options(physical)
     cover = next((_BINDINGS[k] for k in tags if k in _BINDINGS), None)
     if materials:
         cover = next(iter(materials)) if len(materials) == 1 else None

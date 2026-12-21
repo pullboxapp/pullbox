@@ -678,6 +678,13 @@ def _is_minimal_separator_issue_format(title: str) -> bool:
     return not all(token in _GENERIC_MINIMAL_SERIES_TOKENS for token in alpha_tokens)
 
 
+def release_type_markers(title: str) -> tuple[tuple[IssueType, str], ...]:
+    """Expose all matching markers for imports without changing release search priority."""
+    return tuple(
+        (kind, match[0]) for kind, pattern in _TYPE_PATTERNS if (match := pattern.search(title))
+    )
+
+
 def _detect_type(title: str) -> IssueType:
     """Step e: Detect issue type from the title.
 

@@ -80,7 +80,7 @@ def read_series_sidecar(payload: bytes | None) -> dict[str, Any]:
         ) from None
 
 
-def read_compiled_series_identity(payload: bytes) -> dict[str, Any]:
+def read_compiled_series_evidence(payload: bytes) -> tuple[dict[str, Any], MetadataValues]:
     """Return claims from our compiled block, never copied verification state."""
     data = read_series_sidecar(payload)
     compiled = data.get("pullbox")
@@ -103,7 +103,7 @@ def read_compiled_series_identity(payload: bytes) -> dict[str, Any]:
             in {IdentityNamespace.COMICVINE, IdentityNamespace.METRON, IdentityNamespace.GCD}
         ],
         "problems": [],
-    }
+    }, snapshot.values
 
 
 def series_sidecar_is_current(existing: bytes | None, rendered: bytes) -> bool:

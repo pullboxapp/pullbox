@@ -39,6 +39,7 @@ from pullbox.core.collection_scan_grouping import (
     _type_qualified_issue_like_label,
 )
 from pullbox.core.exceptions import ConfigurationError
+from pullbox.core.import_publication import add_facts, publication_hint
 from pullbox.core.issue_numbers import format_issue_number
 from pullbox.core.library_file_ownership import build_file_identity_signature
 from pullbox.core.library_layout import (
@@ -48,7 +49,6 @@ from pullbox.core.library_layout import (
     compile_source_layout,
     resolve_source_layout_spec,
 )
-from pullbox.core.naming_type_detection import detect_issue_type
 from pullbox.core.release_parser import normalize_issue_number
 from pullbox.core.source_metadata import MetadataSignal, SourceMetadata, SourceMetadataExtractor
 from pullbox.core.source_volume_layout import assess_volume_leaf, volume_leaf_from_path
@@ -1296,7 +1296,9 @@ class CollectionScanner:
                     if metadata_signals.get("issue_number") == MetadataSignal.SOURCE_LAYOUT:
                         layout_issue_number_raw = layout_match.issue_number
                 if layout_match.issue_type is not None:
-                    selected_issue_type = IssueType(detect_issue_type(layout_match.issue_type))
+                    hint = publication_hint(layout_match.issue_type, label=True)
+                    add_facts(metadata_diagnostics, "source_layout", hint.facts)
+                    selected_issue_type = hint.issue_type or issue_type
                     issue_type = cast(
                         "IssueType",
                         apply_layout_value(

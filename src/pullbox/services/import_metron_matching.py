@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import and_, or_, select, update
 
 from pullbox.core.exceptions import NotFoundError, ValidationError
+from pullbox.core.import_publication import add_facts, publication_hint
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import IdentityNamespace
 from pullbox.core.metadata_identity_state import IdentityVerificationState
@@ -55,10 +56,14 @@ def _identity_diagnostic(item: ArchiveMetadataDiagnostic) -> bool:
     return True
 
 
-def metron_import_evidence(files: ArchiveMetadataFiles) -> dict[str, Any]:
+def archive_import_evidence(files: ArchiveMetadataFiles) -> dict[str, Any]:
     """Keep bounded normalized evidence, not raw XML or archive-controlled paths."""
     result = reconcile_archive_metadata(files)
-    return {
+    diagnostics: dict[str, object] = {}
+    for source, doc in (("ComicInfo.xml", result.comicinfo), ("MetronInfo.xml", result.metroninfo)):
+        if label := doc.series.series_type:
+            add_facts(diagnostics, source, publication_hint(label, label=True).facts)
+    diagnostics["metron_import"] = {
         "primary_source": (
             result.metroninfo.metron.primary_source.value
             if result.metroninfo.metron is not None and result.metroninfo.metron.primary_source
@@ -85,6 +90,7 @@ def metron_import_evidence(files: ArchiveMetadataFiles) -> dict[str, Any]:
             }
         ),
     }
+    return diagnostics
 
 
 def import_identity_namespace(evidence: dict[str, Any]) -> IdentityNamespace | None:

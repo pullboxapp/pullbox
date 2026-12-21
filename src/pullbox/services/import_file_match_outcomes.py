@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
+from pullbox.core.publication import comicvine_label, normalize
 from pullbox.core.release_parser import parse_release_title
 from pullbox.models.import_job import ImportedFileStatus
 from pullbox.models.issue import IssueType
@@ -252,9 +253,28 @@ def _target_issue_summary_diagnostics(
     )
     if issue_number_text is not None and issue_number_text != numeric_issue_text:
         target_summary["issue_number_text"] = issue_number_text
-    return {
-        "target_issue_summary": target_summary,
-    }
+    diagnostics = {"target_issue_summary": target_summary}
+    if match_candidate.matched_issue is None and match_candidate.synthetic_issue_type is None:
+        # The effective target type can be inferred from this very file. Only
+        # provider labels, never that inference, are independent observations.
+        evidence = {}
+        if (
+            imp_series.cv_id
+            and imp_series.cv_title
+            and (
+                series_facts := normalize(title=imp_series.cv_title).model_dump(
+                    mode="json", exclude_defaults=True
+                )
+            )
+        ):
+            evidence["comicvine_series"] = series_facts
+        if label := comicvine_label(match_candidate.target_issue_title):
+            evidence["comicvine_issue"] = normalize(title=label).model_dump(
+                mode="json", exclude_defaults=True
+            )
+        if evidence:
+            diagnostics["target_publication_evidence"] = evidence
+    return diagnostics
 
 
 def _target_issue_summary_type(

@@ -1033,6 +1033,8 @@ async def test_annual_row_preserves_release_identity_and_issue_type(tmp_path: Pa
         ("Fixture TPB 001 (2024).cbz", IssueType.TPB),
         ("Fixture Omnibus 001 (2024).cbz", IssueType.OMNIBUS),
         ("Fixture Graphic Novel 001 (2024).cbz", IssueType.GN),
+        ("Fixture OGN HC 001 (2024).cbz", IssueType.OGN),
+        ("Fixture Issue 2 - Special Selection.cbz", IssueType.ISSUE),
     ],
 )
 async def test_issue_row_preserves_non_standard_filename_type(
@@ -1072,6 +1074,17 @@ async def test_issue_row_preserves_non_standard_filename_type(
 
     assert len(results) == 1
     assert results[0].files[0].issue_type == expected_type
+    if expected_type == IssueType.ISSUE:
+        assert (
+            not results[0]
+            .files[0]
+            .metadata_diagnostics.get("publication_evidence", {})
+            .get("filename")
+        )
+    if expected_type == IssueType.OGN:
+        facts = results[0].files[0].metadata_diagnostics["publication_evidence"]["filename"]
+        assert facts["binding"] == "hardcover"
+        assert facts["edition_types"] == ["original_graphic_novel"]
 
 
 class TestBasicRead:

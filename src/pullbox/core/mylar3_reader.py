@@ -22,6 +22,12 @@ import structlog
 from pullbox.core.collection_scanner import COMIC_EXTENSIONS, DiscoveredFile, DiscoveredSeries
 from pullbox.core.exceptions import ConfigurationError, MylarReadError
 from pullbox.core.filesystem_policy import is_invalid_path_text
+from pullbox.core.import_publication import (
+    add_facts,
+    explicit_standard_issue,
+    path_evidence,
+    publication_hint,
+)
 from pullbox.core.issue_numbers import format_issue_number
 from pullbox.core.library_file_ownership import build_file_identity_signature
 from pullbox.core.library_layout import (
@@ -34,7 +40,6 @@ from pullbox.core.library_layout import (
 from pullbox.core.mylar3_database import open_mylar_source
 from pullbox.core.name_matcher import names_different_series
 from pullbox.core.naming import parse_filename
-from pullbox.core.naming_type_detection import detect_issue_type
 from pullbox.core.release_parser import normalize_issue_number
 from pullbox.core.source_metadata import MetadataSignal, SourceMetadataExtractor
 from pullbox.models.issue import IssueType
@@ -1401,16 +1406,19 @@ class Mylar3Reader:
                 metadata_signals["publisher"] = MetadataSignal.MYLAR3.value
             if parsed:
                 parsed_issue_number = parsed.issue_number
-                try:
-                    issue_type = IssueType(parsed.issue_type)
-                except ValueError:
-                    issue_type = IssueType.ISSUE
+                if not explicit_standard_issue(file_name):
+                    try:
+                        issue_type = publication_hint(file_name).issue_type or IssueType(
+                            parsed.issue_type
+                        )
+                    except ValueError:
+                        issue_type = IssueType.ISSUE
                 issue_number_raw = parsed.issue_number_text or format_issue_number(
                     parsed.issue_number
                 )
                 if parsed_issue_number is not None:
                     metadata_signals["issue_number"] = MetadataSignal.RELEASE_TITLE.value
-                if parsed.issue_type != IssueType.ISSUE.value:
+                if issue_type != IssueType.ISSUE or explicit_standard_issue(file_name):
                     metadata_signals["issue_type"] = MetadataSignal.RELEASE_TITLE.value
             if (
                 issue_record is None
@@ -1434,6 +1442,7 @@ class Mylar3Reader:
 
             normalized_sidecar = sidecar_data or {}
             metadata_diagnostics: dict[str, object] = {
+                **path_evidence(file_name, fpath.parent.name, normalized_sidecar),
                 "sidecar_files_present": sorted(
                     str(name) for name in normalized_sidecar.get("files_present") or []
                 ),
@@ -1908,7 +1917,9 @@ class Mylar3Reader:
             if metadata_signals.get("issue_number") == MetadataSignal.SOURCE_LAYOUT.value:
                 issue_number_raw = layout_match.issue_number
         if layout_match.issue_type is not None:
-            selected_issue_type = IssueType(detect_issue_type(layout_match.issue_type))
+            hint = publication_hint(layout_match.issue_type, label=True)
+            add_facts(metadata_diagnostics, "source_layout", hint.facts)
+            selected_issue_type = hint.issue_type or issue_type
             issue_type = cast(
                 "IssueType",
                 selected_value("issue_type", issue_type, selected_issue_type),

@@ -20,6 +20,7 @@ from pullbox.core.file_safety import (
     run_safety_checks,
 )
 from pullbox.core.filesystem_policy import is_invalid_path_text, resolve_preview_source
+from pullbox.core.import_publication import merge_publication_evidence
 from pullbox.core.library_file_ownership import (
     ReferencedFileValidationError,
     build_file_identity_signature,
@@ -253,9 +254,9 @@ def inspect_review_source(
         evidence: dict[str, Any] | None = nonzip_evidence or None
         if report is not None:
             if report.metadata_files is not None:
-                from pullbox.services.import_metron_matching import metron_import_evidence
+                from pullbox.services.import_metron_matching import archive_import_evidence
 
-                content["metron_import"] = metron_import_evidence(report.metadata_files)
+                content.update(archive_import_evidence(report.metadata_files))
             evidence = {
                 "member_index_scanned": True,
                 "comicinfo_entry_count": report.comicinfo_entry_count,
@@ -295,6 +296,8 @@ def inspect_review_source(
                 }
             }
         )
+        merge_publication_evidence(fresh.diagnostics, content)
+        content.pop("publication_evidence", None)
         # Do not accept evidence from a file replaced during the inspection.
         validate_file_identity_signature(
             dict(current_signature), build_file_identity_signature(path)

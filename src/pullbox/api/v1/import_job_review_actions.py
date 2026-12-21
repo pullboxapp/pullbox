@@ -36,6 +36,7 @@ from pullbox.schemas.import_job import (
 from pullbox.services.import_story_arc_policy_confirmation import (
     confirm_import_story_arc_policy,
 )
+from pullbox.services.publication_classification import import_publications
 from pullbox.services.story_arc_placement_integration import StoryArcPlacementPolicyInput
 
 
@@ -87,8 +88,18 @@ async def list_import_files_response(
         page_size=page_size,
     )
 
+    items = [ImportedFileRead.model_validate(f) for f in files]
+    observations = await import_publications(
+        session, {f.matched_issue_id for f in items if f.matched_issue_id is not None}
+    )
+    for row in items:
+        if row.matched_issue_id is not None:
+            # Never persist a stale copy of a linked provider's observations.
+            row.diagnostics.pop("target_publication_evidence", None)
+            if evidence := observations.get(row.matched_issue_id):
+                row.diagnostics["target_publication_evidence"] = evidence
     return ImportedFilesResponse(
-        items=[ImportedFileRead.model_validate(f) for f in files],
+        items=items,
         total=total,
         page=page,
         page_size=page_size,

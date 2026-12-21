@@ -126,6 +126,11 @@ async def apply_manual_file_match(
         imp_file.include_in_import = False
 
     imp_file.diagnostics = {
+        **{
+            k: v
+            for k, v in (imp_file.diagnostics or {}).items()
+            if k in {"source_metadata", "source_issue_type", "metadata_signals"}
+        },
         "kind": "duplicate_series_file" if duplicate_series else "file_match",
         "target_issue_id": issue.id,
         "target_issue_cv_id": issue.comicvine_id,

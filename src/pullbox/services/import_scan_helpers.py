@@ -23,12 +23,13 @@ from pullbox.core.file_safety import (
     is_dangerous_file_blocking_enabled,
     run_safety_checks,
 )
+from pullbox.core.import_publication import merge_publication_evidence
 from pullbox.core.import_resources import bounded_thread_map, detect_import_resources
 from pullbox.core.source_metadata import archive_entry_issue_hint_from_names
 from pullbox.models.import_job import ImportedFile, ImportedSeries, ImportJob
 from pullbox.models.story_arc_import import ImportedStoryArc, ImportedStoryArcEntry
 from pullbox.services.import_content_inspection import inspect_import_content
-from pullbox.services.import_metron_matching import metron_import_evidence
+from pullbox.services.import_metron_matching import archive_import_evidence
 from pullbox.services.import_safety_diagnostics import build_import_safety_diagnostics
 from pullbox.services.import_scan_reconciliation import reconcile_discovered_mylar_paths
 
@@ -230,10 +231,16 @@ async def validate_discovered_files_safety(
                 if inspection is None:
                     continue
                 for discovered_file in discovered_files:
-                    discovered_file.metadata_diagnostics = {
-                        **discovered_file.metadata_diagnostics,
-                        **content_diagnostics,
-                    }
+                    combined = dict(discovered_file.metadata_diagnostics)
+                    combined.update(
+                        {
+                            k: v
+                            for k, v in content_diagnostics.items()
+                            if k != "publication_evidence"
+                        }
+                    )
+                    merge_publication_evidence(combined, content_diagnostics)
+                    discovered_file.metadata_diagnostics = combined
                 archive_report = next(
                     (
                         report
@@ -244,15 +251,16 @@ async def validate_discovered_files_safety(
                 )
                 if archive_report is None:
                     continue
-                metron_evidence = (
-                    await asyncio.to_thread(metron_import_evidence, archive_report.metadata_files)
+                archive_facts = (
+                    await asyncio.to_thread(archive_import_evidence, archive_report.metadata_files)
                     if archive_report.metadata_files is not None
                     else None
                 )
                 for discovered_file in discovered_files:
                     metadata_diagnostics = dict(discovered_file.metadata_diagnostics)
-                    if metron_evidence is not None:
-                        metadata_diagnostics["metron_import"] = metron_evidence
+                    if archive_facts is not None:
+                        metadata_diagnostics["metron_import"] = archive_facts["metron_import"]
+                        merge_publication_evidence(metadata_diagnostics, archive_facts)
                     if archive_report.comicinfo_entry_count == 0:
                         async with bounded_thread_map(
                             partial(
