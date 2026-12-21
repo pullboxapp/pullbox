@@ -257,6 +257,9 @@ def _variants(rows: object) -> tuple[CatalogCover, ...]:
                     if isinstance(row.get("price"), (str, float, int))
                     else None,
                     sku=row.get("sku") or None,
+                    isbn=row["isbn"]
+                    if isinstance(row.get("isbn"), str) and 0 < len(row["isbn"]) <= 40
+                    else None,
                     barcode=row.get("upc") or None,
                     image_url=image if image and len(image) <= 2048 else None,
                 )

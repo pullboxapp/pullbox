@@ -16,6 +16,7 @@ from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_issue_contents import save_issue_contents
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState, SeriesRefreshState
 from pullbox.services.metron_crosslinks import reconcile_issue_references
+from pullbox.services.variant_facts import record_gcd, record_primary
 
 
 def matches_identity(
@@ -149,5 +150,17 @@ async def save_issue_catalog(
                 profile.external_id,
                 profile.alternate_covers,
             )
+        if edition := profile.edition_choices:
+            await record_primary(
+                session,
+                issue_id,
+                profile.source.value,
+                profile.external_id,
+                edition.upc or edition.gtin,
+                edition.isbn,
+                None,
+            )
+        if profile.source == MetadataSource.GCD_LOCAL and profile.front_credits:
+            await record_gcd(session, issue_id, profile.external_id, profile.front_credits)
         if profile.indexed_contents:
             await save_issue_contents(session, issue_id, profile)

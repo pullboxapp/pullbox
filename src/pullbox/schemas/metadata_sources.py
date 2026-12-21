@@ -530,6 +530,7 @@ class CatalogCover(BaseModel):
     printing: ContentName | None = None
     price: ContentName | None = None
     barcode: ContentName | None = None
+    isbn: ContentName | None = Field(default=None, exclude_if=lambda v: v is None)
     sku: ContentName | None = None
     publication_date: ContentName | None = None
     artist: ContentName | None = None
@@ -546,6 +547,9 @@ class ProviderIssueRead(BaseModel):
         default=(), max_length=1000, exclude_if=lambda v: not v
     )
     creator_credits: tuple[CreatorEvidence, ...] = Field(default=(), exclude=True, max_length=4096)
+    front_credits: dict[str, tuple[CreatorEvidence, ...]] = Field(
+        default_factory=dict, exclude=True
+    )
     alternate_covers: tuple[CatalogCover, ...] = Field(default=(), exclude=True, max_length=1000)
     universe_choices: IssueUniverseList | None = Field(default=None, exclude_if=lambda v: v is None)
     indexed_contents: tuple[IndexedContent, ...] | None = Field(

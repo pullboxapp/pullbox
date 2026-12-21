@@ -1,9 +1,11 @@
 """Library issue cover catalog, independent of the edition or files owned."""
 
+from datetime import datetime
+
 from sqlalchemy import CheckConstraint, ForeignKey, Index, String, UniqueConstraint, event, insert
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from pullbox.models.base import Base, IdentityMixin, TimestampMixin
+from pullbox.models.base import Base, IdentityMixin, TimestampMixin, UTCDateTime
 from pullbox.models.issue import Issue
 
 
@@ -61,6 +63,56 @@ class IssueVariantSource(Base, IdentityMixin, TimestampMixin):
     listing_id: Mapped[int | None] = mapped_column(
         ForeignKey("issue_cover_listings.id", ondelete="CASCADE")
     )
+    indexed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class IssueVariantIdentifier(Base, IdentityMixin, TimestampMixin):
+    """An observed printed code, never a claim about the file in the library."""
+
+    __tablename__ = "issue_variant_identifiers"
+    __table_args__ = (
+        UniqueConstraint("source_id", "source", "scheme", name="uq_variant_code"),
+        Index("ix_variant_code_lookup", "scheme", "normalized", "supplement"),
+        CheckConstraint("scheme IN ('isbn','upc','gtin','sku')", name="ck_variant_code"),
+        CheckConstraint(
+            "supplement IS NULL OR (scheme = 'upc' AND length(supplement) IN (2,5))",
+            name="ck_variant_supplement",
+        ),
+    )
+
+    source_id: Mapped[int] = mapped_column(
+        ForeignKey("issue_variant_sources.id", ondelete="CASCADE")
+    )
+    source: Mapped[str] = mapped_column(String(50))
+    scheme: Mapped[str] = mapped_column(String(8))
+    literal: Mapped[str] = mapped_column(String(255))
+    normalized: Mapped[str] = mapped_column(String(255))
+    supplement: Mapped[str | None] = mapped_column(String(5))
+
+
+class IssueVariantCredit(Base, IdentityMixin, TimestampMixin):
+    """Front-cover work only. Does not contribute to interior or file billing."""
+
+    __tablename__ = "issue_variant_credits"
+    __table_args__ = (
+        UniqueConstraint("source_id", "source", "credit_key", name="uq_variant_credit"),
+        Index("ix_variant_credit_profile", "profile_id"),
+    )
+
+    source_id: Mapped[int] = mapped_column(
+        ForeignKey("issue_variant_sources.id", ondelete="CASCADE")
+    )
+    source: Mapped[str] = mapped_column(String(50))
+    profile_id: Mapped[int] = mapped_column(ForeignKey("creator_profiles.id", ondelete="RESTRICT"))
+    credit_key: Mapped[str] = mapped_column(String(64))
+    content_external_id: Mapped[str | None] = mapped_column(String(255))
+    credit_id: Mapped[str | None] = mapped_column(String(32))
+    name_id: Mapped[str | None] = mapped_column(String(32))
+    role_id: Mapped[str | None] = mapped_column(String(32))
+    position: Mapped[int]
+    credited_as: Mapped[str] = mapped_column(String(255))
+    role: Mapped[str] = mapped_column(String(100))
+    raw_role: Mapped[str] = mapped_column(String(100))
 
 
 @event.listens_for(Session, "after_flush")

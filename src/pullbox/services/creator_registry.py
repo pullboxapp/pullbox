@@ -13,7 +13,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from pullbox.core.issue_barcodes import exact_cover_code as exact_cover_code
 from pullbox.core.metadata_identity import MetadataSource
-from pullbox.models import Creator
+from pullbox.models import Creator, IssueVariantCredit
 from pullbox.models import CreatorCredit as Credit
 from pullbox.models import CreatorProfile as Person
 from pullbox.providers.metadata.gcd_local_credits import page_assignment
@@ -66,7 +66,7 @@ def keyed(entries: tuple[CreatorEvidence, ...]) -> dict[str, CreatorEvidence]:
     return {_key(c): c for c in entries}
 
 
-async def _profiles(
+async def ensure_profiles(
     db: AsyncSession, namespace: str, items: dict[str, CreatorEvidence]
 ) -> dict[str, int]:
     profiles = {}
@@ -218,7 +218,7 @@ async def index_credits(
                 continue
             for row in missing.values():
                 await db.delete(row)
-        people = await _profiles(db, namespace, {c.person_id: c for c in group.values()})
+        people = await ensure_profiles(db, namespace, {c.person_id: c for c in group.values()})
         added = []
         for position, (key, c) in enumerate(group.items()):
             values = c.model_dump(
@@ -261,6 +261,9 @@ async def retire_profiles(db: AsyncSession, candidates: set[int]) -> list[tuple[
             .where(
                 Person.id.in_(batch),
                 ~select(Credit.id).where(Credit.profile_id == Person.id).exists(),
+                ~select(IssueVariantCredit.id)
+                .where(IssueVariantCredit.profile_id == Person.id)
+                .exists(),
             )
             .returning(Person.namespace, Person.external_id)
         )

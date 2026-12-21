@@ -7,7 +7,7 @@ from itertools import batched
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from sqlalchemy import delete, insert, select
+from sqlalchemy import delete, insert, select, update
 
 from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.core.metadata_identity_state import IdentityVerificationState
@@ -89,7 +89,7 @@ async def _sync_batch(db: AsyncSession, ids: Sequence[int]) -> None:
     old: dict[int, IssueVariant] = {}
     primaries: dict[int, IssueVariant] = {}
     owners: dict[int, int] = {}
-    sources: dict[tuple[int, int | None, int | None], int] = {}
+    sources: dict[tuple[int | None, int | None], tuple[int, int]] = {}
     for variant, source in await db.execute(
         select(IssueVariant, IssueVariantSource)
         .outerjoin(IssueVariantSource, IssueVariantSource.variant_id == IssueVariant.id)
@@ -100,7 +100,7 @@ async def _sync_batch(db: AsyncSession, ids: Sequence[int]) -> None:
         if variant.variant_key == "primary":
             primaries[variant.issue_id] = variant
         if source:
-            sources[variant.id, source.identity_id, source.listing_id] = source.id
+            sources[source.identity_id, source.listing_id] = (source.id, variant.id)
             if source.listing_id is not None:
                 owners[source.listing_id] = variant.id
 
@@ -142,12 +142,18 @@ async def _sync_batch(db: AsyncSession, ids: Sequence[int]) -> None:
         )
         for vid, iid, key in inserted:
             keys[iid, key] = vid
-    additions = [
-        {"variant_id": keys[k], "identity_id": lid, "listing_id": rid}
-        for k, lid, rid in desired
-        if sources.pop((keys[k], lid, rid), None) is None
-    ]
-    for stale in batched(sources.values(), _BATCH):
+    additions = []
+    moves = []
+    for k, identity_id, rid in desired:
+        previous = sources.pop((identity_id, rid), None)
+        if previous is None:
+            additions.append({"variant_id": keys[k], "identity_id": identity_id, "listing_id": rid})
+        elif previous[1] != keys[k]:
+            # Credits and identifiers follow the evidence through a merge or split.
+            moves.append({"id": previous[0], "variant_id": keys[k]})
+    if moves:
+        await db.execute(update(IssueVariantSource), moves)
+    for stale in batched((sid for sid, _ in sources.values()), _BATCH):
         await db.execute(delete(IssueVariantSource).where(IssueVariantSource.id.in_(stale)))
     for removed in batched(sorted(obsolete), _BATCH):
         await db.execute(delete(IssueVariant).where(IssueVariant.id.in_(removed)))
@@ -155,6 +161,10 @@ async def _sync_batch(db: AsyncSession, ids: Sequence[int]) -> None:
         await db.execute(
             insert(IssueVariantSource), additions, execution_options={"render_nulls": True}
         )
+    if grouped:
+        from pullbox.services.variant_facts import record_listings
+
+        await record_listings(db, scope)
 
 
 async def synchronize(db: AsyncSession, issue_ids: Iterable[int]) -> None:
@@ -196,7 +206,11 @@ async def backfill(factory: async_sessionmaker[AsyncSession]) -> int:
         async with factory.begin() as db:
             ids = list(await db.scalars(query if last is None else query.where(Issue.id > last)))
             if not ids:
-                return done
+                break
             await synchronize(db, ids)
             last = ids[-1]
             done += len(ids)
+    from pullbox.services.variant_backfill import backfill_facts
+
+    await backfill_facts(factory)
+    return done

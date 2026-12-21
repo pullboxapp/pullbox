@@ -47,6 +47,7 @@ from pullbox.services.metadata_editor_origins import choice_proof, locg_links, s
 from pullbox.services.metadata_issue_contents import save_index
 from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
 from pullbox.services.metadata_story_titles import single_story_title
+from pullbox.services.variant_facts import record_primary
 
 _DOLLAR_PRICE = re.compile(r"\$[0-9]{1,5}(?:\.[0-9]{2})?")
 
@@ -391,6 +392,16 @@ class LocgEditor:
             )
             await save_cover_listings(
                 session, self.local_id, "locg", self.external_id, detail.alternate_covers
+            )
+            await record_primary(
+                session,
+                self.local_id,
+                "locg",
+                self.external_id,
+                detail.upc,
+                detail.isbn,
+                detail.distributor_sku,
+                detail.creator_credits,
             )
 
 

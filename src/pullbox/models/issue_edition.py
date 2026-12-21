@@ -30,6 +30,7 @@ class IssueCoverListing(Base, IdentityMixin, TimestampMixin):
     printing: Mapped[str | None] = mapped_column(String(255))
     price: Mapped[str | None] = mapped_column(String(255))
     barcode: Mapped[str | None] = mapped_column(String(255))
+    isbn: Mapped[str | None] = mapped_column(String(255))
     sku: Mapped[str | None] = mapped_column(String(255))
     publication_date: Mapped[str | None] = mapped_column(String(255))
     artist: Mapped[str | None] = mapped_column(String(255))

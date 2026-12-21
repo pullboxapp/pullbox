@@ -52,6 +52,7 @@ class GcdVariant(BaseModel):
     base_id: ContentId
     name: str = Field(min_length=1, max_length=1024)
     barcode: ContentName | None = None
+    isbn: ContentName | None = Field(default=None, exclude_if=lambda v: v is None)
     price: ContentName | None = None
     publication_date: ContentName | None = None
 
@@ -75,6 +76,7 @@ class GcdVariant(BaseModel):
             or cover_label(raw.get("number"))
             or f"GCD variant {key}",
             barcode=None if raw.get("no_barcode") else text("barcode"),
+            isbn=None if raw.get("no_isbn") else text("isbn", 40),
             price=text("price"),
             publication_date=text("publication_date"),
         )
@@ -86,6 +88,7 @@ class GcdVariant(BaseModel):
             category="other",
             resource_url=f"{GCD_API_ORIGIN}/issue/{self.external_id}/",
             barcode=self.barcode,
+            isbn=self.isbn,
             price=self.price,
             publication_date=self.publication_date,
         )

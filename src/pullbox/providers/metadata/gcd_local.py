@@ -56,6 +56,7 @@ from pullbox.providers.metadata.gcd_publication_details import (
     local_series_choices,
     set_store_date,
 )
+from pullbox.providers.metadata.gcd_variant_facts import Front, confirmed_fronts, read_front_credits
 from pullbox.schemas.creator import CreatorDetails
 from pullbox.schemas.metadata_sources import (
     CatalogCover,
@@ -99,11 +100,13 @@ def _variants(
     # Same-series variants are separate records in the dump, not additional issues.
     fields = [
         literal_column("gcd_issue." + name, type_=String())
-        for name in ("variant_name", "price", "barcode", "publication_date")
+        for name in ("variant_name", "price", "barcode", "isbn", "publication_date")
         if name in columns
     ]
     if "no_barcode" in columns:
         fields.append(literal_column("gcd_issue.no_barcode"))
+    if "no_isbn" in columns:
+        fields.append(literal_column("gcd_issue.no_isbn"))
     data = rows(
         db,
         select(ISSUE.c.id, ISSUE.c.number, *fields)
@@ -133,6 +136,7 @@ def _variants(
                     resource_url=f"https://www.comics.org/issue/{key}/",
                     price=row.get("price") or None,
                     barcode=None if row.get("no_barcode") else row.get("barcode") or None,
+                    isbn=None if row.get("no_isbn") else row.get("isbn") or None,
                     publication_date=row.get("publication_date") or None,
                 )
             )
@@ -304,6 +308,9 @@ class GcdLocalSource:
 
     async def check(self) -> None:
         await self._read(lambda db: rows(db, series_query().limit(1)))
+
+    async def cover_facts(self, expected: dict[int, tuple[int, int | None]]) -> dict[int, Front]:
+        return await self._read(lambda db: confirmed_fronts(db, expected))
 
     async def creator(self, identifier: str) -> MetadataFetch[CreatorDetails]:
         profile = await self._read(lambda db: read_creator_profile(db, int(identifier)))
@@ -761,6 +768,11 @@ class GcdLocalSource:
             load_local_cast(db, identifier, profile)
             local_publication_details(db, profile, row)
             if include_contents:
+                ids = [
+                    identifier,
+                    *(int(c.external_id) for c in profile.alternate_covers if c.external_id),
+                ]
+                profile.front_credits = {str(k): v for k, v in read_front_credits(db, ids).items()}
                 profile.indexed_contents = read_contents(db, identifier)
                 profile.creator_credits = read_creator_credits(
                     db, identifier, profile.indexed_contents

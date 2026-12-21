@@ -12,7 +12,15 @@ import structlog
 from sqlalchemy import Select, delete, event, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from pullbox.models import CharacterOccurrence, CreatorCredit, Issue, LibraryCharacter
+from pullbox.models import (
+    CharacterOccurrence,
+    CreatorCredit,
+    Issue,
+    IssueCoverListing,
+    IssueVariantCredit,
+    IssueVariantSource,
+    LibraryCharacter,
+)
 from pullbox.models.metadata_identity import IssueExternalIdentity as Link
 from pullbox.services import character_checks, cover_files, cover_resolver
 from pullbox.services.creator_registry import retire_profiles
@@ -122,6 +130,17 @@ async def removing_links(db: AsyncSession, links: Select[int]) -> AsyncIterator[
     creators = set(
         await db.scalars(
             select(CreatorCredit.profile_id).where(CreatorCredit.identity_id.in_(links)).distinct()
+        )
+    )
+    creators.update(
+        await db.scalars(
+            select(IssueVariantCredit.profile_id)
+            .join(IssueVariantSource)
+            .outerjoin(IssueCoverListing)
+            .where(
+                IssueVariantSource.identity_id.in_(links) | IssueCoverListing.identity_id.in_(links)
+            )
+            .distinct()
         )
     )
     candidates = set(
