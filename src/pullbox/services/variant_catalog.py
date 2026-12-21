@@ -89,6 +89,7 @@ class Group:
 class _Evidence:
     upc: str | None
     caption: str | None
+    keywords: frozenset[str]
     printing: str | None
     ratio: str | None
     sku: str | None
@@ -100,6 +101,16 @@ class _Evidence:
     @property
     def blank_letter(self) -> str | None:
         return self.letter if self.blank and "sketch" not in self.special else None
+
+    @property
+    def marketed_caption(self) -> str | None:
+        """Candidate key only. This weaker wording requires separate corroboration."""
+        if not self.caption:
+            return None
+        tokens = [w for w in self.caption.split() if w not in {"unlimited", "virgin"}]
+        if len([w for w in tokens if w not in self.special and len(w) > 1]) < 2:
+            return None
+        return " ".join(tokens)
 
 
 def _evidence(row: Listing) -> _Evidence:
@@ -118,11 +129,23 @@ def _evidence(row: Listing) -> _Evidence:
         printing = str(_ORDINALS.index(m[1]) + 1) if m[1] in _ORDINALS else m[1].rstrip("stndrh")
     words = [w for w in re.findall(r"[^\W_]+", _PRINT.sub("", name)) if w not in _GENERIC]
     special = frozenset(w for w in words if w in _SPECIAL)
-    significant = [w for w in words if w not in special and len(w) > 1]
-    caption = " ".join(words) if len(significant) >= 2 else None
+    tokens = [w for w in words if w not in special]
+    # Two initials and a surname (A. L. Kaplan) are not a bare surname.
+    initials = (
+        len(tokens) == 3
+        and all(len(w) == 1 and w.isalpha() for w in tokens[:2])
+        and len(tokens[2]) > 1
+    )
+    caption = " ".join(words) if initials or sum(len(w) > 1 for w in tokens) >= 2 else None
+    keywords = frozenset(
+        "".join(c for c in unicodedata.normalize("NFD", word) if not unicodedata.combining(c))
+        for word in tokens
+        if len(word) > 1 and word not in {"unlimited", "black", "white", "and", "blind", "bag"}
+    )
     return _Evidence(
         exact_cover_code(row.barcode),
         caption,
+        keywords,
         printing,
         row.ratio or (ratio[0] if ratio else None),
         row.sku,
@@ -130,6 +153,19 @@ def _evidence(row: Listing) -> _Evidence:
         special,
         bool(printing and not words),
         words in (["blank"], ["blank", "sketch"]),
+    )
+
+
+def _supports_code(facts: list[_Evidence]) -> bool:
+    """Even a complete barcode can be reused or transposed between covers."""
+    named = [f.keywords for f in facts if f.keywords]
+    if named and not frozenset.intersection(*named):
+        return False
+    return (
+        len(named) == len(facts)
+        or all("blank" in f.special for f in facts)
+        or all(f.letter for f in facts)
+        or all(f.ratio for f in facts)
     )
 
 
@@ -168,16 +204,70 @@ def _omitted_treatment(rows: list[Listing], facts: list[_Evidence]) -> bool:
     return len(letters) >= 2 or len(ratios) >= 2 or len(detailed_sources) >= 2
 
 
+def _marketing_omission(rows: list[Listing], facts: list[_Evidence]) -> bool:
+    # Never treat Unlimited and Unlockable as synonyms. Only the former can be
+    # omitted, with two matching full codes and a third witness to the treatment.
+    paired = list(zip(rows, facts, strict=True))
+    if not all(f.marketed_caption for f in facts):
+        return False
+    if not any(f.caption and "unlimited" in f.caption.split() for f in facts):
+        return False
+    coded = {r.provider for r, f in paired if f.upc}
+    detailed = {r.provider for r, f in paired if "virgin" in f.special and f.letter}
+    plain = {r.provider for r, f in paired if "virgin" not in f.special}
+    return (
+        len(coded) >= 2
+        and len(detailed) >= 2
+        and bool(plain & coded)
+        and not plain & detailed
+        and len({f.special - {"virgin"} for f in facts}) == 1
+    )
+
+
 def consolidate(rows: Iterable[Listing]) -> list[Group]:
     """Combine native IDs first, then unique proofs. A tie is not a match."""
     native: dict[str, list[Listing]] = defaultdict(list)
     for row in rows:
         native[row.key].append(row)
-    groups = [sorted(items, key=lambda x: x.id) for items in native.values()]
-    evidence = {row.id: _evidence(row) for items in groups for row in items}
+    evidence = {row.id: _evidence(row) for items in native.values() for row in items}
+    # A reprint often repeats the original caption. Test uniqueness only
+    # within one printing, without ever splitting a provider's native ID.
+    editions: dict[str | None, list[list[Listing]]] = defaultdict(list)
+    result: list[Group] = []
+    for items in native.values():
+        items.sort(key=lambda x: x.id)
+        printings = {
+            evidence[r.id].printing or ("reprint" if r.category == "reprint" else None)
+            for r in items
+        }
+        if len(printings) == 1:
+            editions[printings.pop()].append(items)
+        else:
+            result.append(Group(tuple(items)))
+    for groups in editions.values():
+        result.extend(_consolidate_printing(groups, evidence))
+    return sorted(result, key=lambda g: g.anchor.id)
+
+
+def _consolidate_printing(
+    groups: list[list[Listing]], evidence: dict[int, _Evidence]
+) -> list[Group]:
+    code_keys: dict[str, set[str]] = defaultdict(set)
+    for items in groups:
+        for row in items:
+            if upc := evidence[row.id].upc:
+                code_keys[upc].add(row.key)
     # Revisit full codes only after strict captions have attached corroborating
     # listings. This also keeps a conflict in an attached listing disqualifying.
-    for field in ("upc", "sku", "caption", "printing", "blank_letter", "corroborated_upc"):
+    for field in (
+        "upc",
+        "sku",
+        "caption",
+        "printing",
+        "blank_letter",
+        "corroborated_upc",
+        "marketed_caption",
+    ):
         key = "upc" if field == "corroborated_upc" else field
         by_value: dict[str, list[int]] = defaultdict(list)
         for i, items in enumerate(groups):
@@ -198,10 +288,16 @@ def consolidate(rows: Iterable[Listing]) -> list[Group]:
                 for k in ("upc", "sku", "printing", "ratio", "letter")
             ):
                 continue
-            if len({f.printing for f in facts}) > 1:
+            if field in {"upc", "sku"} and not _supports_code(facts):
                 continue
             if field == "corroborated_upc":
                 if not _omitted_treatment(joined, facts):
+                    continue
+            elif field == "marketed_caption":
+                if not _marketing_omission(joined, facts):
+                    continue
+                # A caption must not hide a competing listing for the same code.
+                if any(f.upc and not code_keys[f.upc] <= {r.key for r in joined} for f in facts):
                     continue
             elif len({f.special for f in facts}) > 1:
                 continue
@@ -223,7 +319,7 @@ def consolidate(rows: Iterable[Listing]) -> list[Group]:
             for i in indices[1:]:
                 groups[i] = []
         groups = [items for items in groups if items]
-    return sorted((Group(tuple(items)) for items in groups), key=lambda g: g.anchor.id)
+    return [Group(tuple(items)) for items in groups]
 
 
 async def catalog(

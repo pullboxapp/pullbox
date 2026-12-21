@@ -21,6 +21,7 @@ from pullbox.services.locg_budget import ArtworkDeferredError
 from pullbox.services.metadata_sources import read_source_policies
 from pullbox.services.provider_artwork import ProviderArtworkClient, allowed_artwork_url
 from pullbox.services.variant_catalog import Group, Listing, catalog
+from pullbox.services.variant_confidence import IdentifierEvidence, identifier_confidence
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -49,6 +50,7 @@ class VariantView:
     sources: list[SourceRef]
     cover_url: str
     variant_id: int | None
+    identifiers: tuple[IdentifierEvidence, ...] = ()
 
 
 async def variants(db: AsyncSession, iid: int) -> list[VariantView]:
@@ -68,16 +70,21 @@ async def variants(db: AsyncSession, iid: int) -> list[VariantView]:
         if lid is not None:
             members.setdefault(vid, set()).add(lid)
     registry = {frozenset(lids): vid for vid, lids in members.items()}
-    return [
-        VariantView(
-            g.anchor.key,
-            g.anchor.name,
-            [SourceRef(r.source, r.external_id, r.name, r.sku, r.barcode) for r in g.rows],
-            f"/api/v1/issues/{iid}/variants/{g.anchor.key}/cover",
-            registry.get(frozenset(r.id for r in g.rows)),
+    evidence = await identifier_confidence(db, iid) if registry else {}
+    result = []
+    for group in groups.get(iid, []):
+        variant_id = registry.get(frozenset(r.id for r in group.rows))
+        result.append(
+            VariantView(
+                group.anchor.key,
+                group.anchor.name,
+                [SourceRef(r.source, r.external_id, r.name, r.sku, r.barcode) for r in group.rows],
+                f"/api/v1/issues/{iid}/variants/{group.anchor.key}/cover",
+                variant_id,
+                evidence.get(variant_id, ()) if variant_id is not None else (),
+            )
         )
-        for g in groups.get(iid, [])
-    ]
+    return result
 
 
 def _choices(group: Group, policies: list[SourcePolicyRead], locg: bool) -> tuple[Choice, ...]:

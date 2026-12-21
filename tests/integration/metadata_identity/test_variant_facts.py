@@ -17,6 +17,55 @@ from tests.integration.metadata_identity.test_series_adoption import (
 linked = test_variant_artwork.linked
 
 
+async def test_identifier_confidence_tracks_primary_sharing_and_provider_disagreement(linked):
+    from pullbox.services.variant_artwork import variants
+    from pullbox.services.variant_confidence import identifier_confidence
+    from pullbox.services.variant_facts import record_primary
+
+    factory, _, iid, *_ = linked
+    async with factory.begin() as db:
+        await synchronize(db, [iid])
+        vid = (await variants(db, iid))[0].variant_id
+        first = await identifier_confidence(db, iid)
+        assert set(first) == {vid}
+        (code,) = first[vid]
+        assert (code.normalized, code.supplement) == ("759606204274", "00141")
+        assert code.sources == ("gcd_api_v2", "gcd_local", "metron_api")
+        assert code.confidence == "corroborated"
+        await record_primary(db, iid, "locg", "4149670", "75960620427400141", None, None)
+        shared = await identifier_confidence(db, iid)
+        assert len(shared) == 2
+        assert {r.confidence for group in shared.values() for r in group} == {"shared"}
+        assert (await variants(db, iid))[0].identifiers == shared[vid]
+
+        await record_primary(db, iid, "gcd_local", "9000", "75960620427400111", None, None)
+        changed = await identifier_confidence(db, iid)
+        primary = next(k for k in changed if k != vid)
+        assert [c.confidence for c in changed[primary]] == ["conflicting", "conflicting"]
+        assert changed[vid][0].confidence == "shared"
+        await db.execute(delete(Link).where(Link.identity_namespace == "locg"))
+        await synchronize(db, [iid])
+        current = await identifier_confidence(db, iid)
+        assert current[primary][0].confidence == "single_source"
+        assert current[vid][0].confidence == "corroborated"
+
+
+async def test_identifier_confidence_counts_namespaces_not_feeds_or_partial_codes(linked):
+    from pullbox.services.variant_confidence import identifier_confidence
+    from pullbox.services.variant_facts import record_primary
+
+    factory, _, iid, *_ = linked
+    async with factory.begin() as db:
+        await db.execute(delete(Link).where(Link.identity_namespace == "metron"))
+        await synchronize(db, [iid])
+        await record_primary(db, iid, "locg", "4149670", "759606204274", None, None)
+        results = await identifier_confidence(db, iid)
+        assert {r.supplement: r.confidence for group in results.values() for r in group} == {
+            "00141": "single_source",
+            None: "incomplete",
+        }
+
+
 async def test_collection_indexes_specific_cover_and_unlink_retires_only_its_profiles(linked):
     from pullbox.models import IssueVariantCredit as Credit
     from pullbox.models import IssueVariantIdentifier as Code

@@ -15,6 +15,76 @@ def groups(*rows):
     return sorted(sorted(r.id for r in g.rows) for g in consolidate(rows))
 
 
+def test_explicit_reprint_does_not_veto_corroborated_original():
+    name = "John Tyler Christopher Negative Space"
+    rows = [
+        row(1, "metron_api", f"{name} Virgin Variant", barcode=UPC),
+        row(2, "gcd_api_v2", f"{name} Cover", barcode=UPC),
+        row(3, "locg", f"Punisher #1 {name} Virgin Variant"),
+        row(4, "locg", f"Punisher #1 2nd Printing {name} Virgin Variant"),
+        row(5, "gcd_local", f"Second Printing {name} Virgin", barcode=UPC),
+    ]
+    for order in (rows, list(reversed(rows))):
+        assert groups(*order) == [[1, 2, 3], [4, 5]]
+    assert groups(rows[0], rows[4]) == [[1], [5]]
+
+
+def test_reprint_without_an_ordinal_cannot_stand_in_for_an_original():
+    a = row(1, "gcd_local", "Alex Ross Cover", barcode=UPC)
+    b = row(2, "locg", "Issue #7 Alex Ross Variant", category="reprint")
+    c = row(3, "locg", "Issue #7 Alex Ross Variant")
+    assert groups(a, b) == [[1], [2]]
+    assert groups(a, b, c) == [[1, 3], [2]]
+
+
+@pytest.mark.parametrize("label", ["Michael Dialynas", "Michael Dialynas Unlimited"])
+def test_marketing_omission_requires_independent_evidence(label):
+    a = row(1, "metron_api", f"Cover G {label} Virgin Variant", barcode=UPC)
+    b = row(2, "gcd_local", "Michael Dialynas Unlimited Cover", barcode=UPC)
+    c = row(3, "locg", "Wynd #6 Cover G Michael Dialynas Virgin Variant")
+    assert groups(a, b) == [[1], [2]]
+    assert groups(a, b, c) == groups(c, b, a) == [[1, 2, 3]]
+    for other in ("Michael Dialynas Unlockable", "Steve Skroce Unlimited", "Michael Dialynas Foil"):
+        assert all(
+            2 not in g or g == [2] for g in groups(a, row(2, "gcd_local", other, barcode=UPC), c)
+        )
+    assert len(groups(a, b, row(4, "locg", "Wynd #6 Cover H Michael Dialynas Virgin"))) == 3
+    assert len(groups(a, b, c, row(4, "locg", c.name))) == 4
+
+
+def test_same_upc_does_not_overrule_unrelated_cover_descriptions():
+    a = row(1, "metron_api", "Cover G 1:30 Stephanie Hans Variant", barcode=UPC)
+    b = row(2, "gcd_local", "A. L. Kaplan Cover", barcode=UPC)
+    c = row(3, "locg", "Wynd #5 Cover G 1:30 A. L. Kaplan Variant")
+    assert groups(a, b, c) == [[1], [2, 3]]
+    assert groups(a, row(4, "gcd_local", "Stéphanie Hans Cover", barcode=UPC)) == [[1, 4]]
+
+
+def test_same_upc_alone_does_not_join_swapped_artist_codes_or_empty_captions():
+    a = row(1, "metron_api", "Simmonds Variant", barcode=UPC)
+    b = row(2, "gcd_local", "Dan Panosian Carnage Forever Variant", barcode=UPC)
+    c = row(3, "locg", "Moon Knight #9 Dan Panosian Carnage Forever Variant")
+    assert groups(a, b, c) == [[1], [2, 3]]
+    assert groups(a, row(4, "gcd_local", "Variant", barcode=UPC)) == [[1], [4]]
+    assert groups(a, row(4, "gcd_local", "Martin Simmonds Cover", barcode=UPC)) == [[1, 4]]
+    assert groups(a, row(4, "gcd_local", "Martin Simmonds Cover")) == [[1], [4]]
+
+
+def test_ambiguous_code_cannot_be_rescued_by_a_weaker_marketing_caption():
+    a = row(1, "metron_api", "Cover G Michael Dialynas Virgin Variant", barcode=UPC)
+    b = row(2, "gcd_local", "Michael Dialynas Unlimited Cover", barcode=UPC)
+    c = row(3, "locg", "Wynd #6 Cover G Michael Dialynas Virgin Variant")
+    d = row(4, "gcd_local", "Michael Dialynas Other Cover", barcode=UPC)
+    assert groups(a, b, c, d) == [[1, 3], [2], [4]]
+
+
+def test_same_provider_blind_bags_and_other_printings_remain_distinct():
+    a = row(1, "metron_api", "True Believers Blind Bag Variant", barcode=UPC)
+    b = row(2, "metron_api", "NetEase Games Blind Bag Variant", barcode=UPC)
+    assert groups(a, b) == [[1], [2]]
+    assert groups(a, row(3, "gcd_local", "Second Printing", barcode=UPC)) == [[1], [3]]
+
+
 def test_unique_numbered_blank_and_corroborated_treatment_preserve_all_red_roots_sources():
     blank = "70985304599100151"
     incentive = "70985304599100181"
