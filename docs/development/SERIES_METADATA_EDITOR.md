@@ -195,9 +195,16 @@ start years must agree, the two publisher IDs and names must match a reviewed
 pair, and every GCD base issue must confirm the same publisher-owned imprint.
 Conflicting values or missing evidence leave the original selection intact.
 This is not a global alias: a label can publish independently on other series.
-For existing series, **Utilities > Reconcile library metadata** shows these
-relationships in a read-only preview, outside **Apply selected**. This check
-does not change issue imprints, indicia publishers, cover brands or files.
+For existing series, **Utilities > Reconcile library metadata** offers a separate
+**Apply selected relationships** action. Only verified series can be selected.
+The preview expires after 15 minutes and is bound to the operator. Apply checks
+both local catalogs again before locking the selected series. Changes to the
+preview, saved metadata, locks or provider identities invalidate the selection.
+Publisher and imprint references and the corresponding series metadata are
+saved together. This does not rename publishers or change issue imprints,
+indicia publishers, cover brands, provider links or files.
+The separate publisher name preview can still correct capitalization in place
+when there is only one matching publisher and the publisher ID stays the same.
 
 Story Arc refresh also considers sort title, language, first publication year
 and its certainty, disambiguation and catalog notes. This does not change

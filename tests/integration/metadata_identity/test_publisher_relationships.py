@@ -16,9 +16,11 @@ from pullbox.core.metadata_identity import (
 from pullbox.core.metadata_identity import MetadataSource as Source
 from pullbox.models import Imprint, Issue, Publisher, Series
 from pullbox.models.config import SystemConfig
+from pullbox.models.metadata_baseline import SeriesMetadataBaseline
 from pullbox.models.metadata_identity import SeriesExternalIdentity
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.providers.metadata.gcd_local_database import validate_candidate
+from pullbox.services import publisher_reconciliation as publisher_names
 from pullbox.services import publisher_relationships as relationships
 from pullbox.services.gcd_local_activation import ACTIVE_KEY
 from pullbox.services.metadata_assembly import assemble_metadata
@@ -202,3 +204,168 @@ async def test_preview_and_repeated_add_do_not_reparent_existing_series(catalogs
         link.verification_state = "stale"
         await db.flush()
         assert not (await relationships.preview(db)).records
+
+
+@pytest.fixture
+async def existing_pair(catalogs):
+    factory, path, activate = catalogs
+    async with factory.begin() as db:
+        policy = await db.scalar(
+            select(MetadataSourceConfig).where(
+                MetadataSourceConfig.source == Source.COMICVINE_LOCAL
+            )
+        )
+        policy.enabled = False
+        result = await adopt_source_series_bundle(db, paired())
+        policy.enabled = True
+        sid = result.series.id
+        owner = result.series.publisher_id
+        db.add(Series(title="Independent book", sort_title="Independent book", publisher_id=owner))
+        await db.flush()
+    return factory, sid, owner, path, activate
+
+
+async def test_apply_only_reparents_selected_series_and_persists_origins(existing_pair):
+    factory, sid, owner, _, _ = existing_pair
+    async with factory.begin() as db:
+        parent = Publisher(name="Boom! Studios", comicvine_id=812)
+        explicit = Imprint(name="BOOM! - Archaia", publisher_id=owner)
+        db.add_all([parent, explicit])
+        await db.flush()
+        issue = await db.scalar(select(Issue).where(Issue.series_id == sid))
+        issue.imprint_id = explicit.id
+        await db.flush()
+        before = await read_series_refresh_state(db, sid)
+        report = await relationships.preview(db)
+        assert report.ready_ids == (sid,)
+        assert report.records[0].publisher == parent.name
+        token = report.confirmation(5)
+        assert await relationships.apply(db, 5, token, [sid]) == 1
+    async with factory.begin() as db:
+        after = await read_series_refresh_state(db, sid)
+        assert after.series.baseline_revision == before.series.baseline_revision + 1
+        assert (
+            after.series.values.publisher == after.series.baseline.values.publisher == parent.name
+        )
+        assert after.series_imprint == after.series.baseline.values.imprint == "Archaia"
+        origins = {o.field: o for o in after.series.baseline.origins}
+        assert origins["publisher"].source == Source.GCD_LOCAL
+        assert origins["imprint"].derivation == "normalization"
+        assert after.series.identities == before.series.identities
+        assert (await db.get(Publisher, owner)).name == "Archaia"
+        assert (await db.get(Publisher, parent.id)).comicvine_id == 812
+        assert (await db.get(Series, sid)).publisher_id == parent.id
+        assert await db.scalar(select(Series.publisher_id).where(Series.id != sid)) == owner
+        assert (await db.get(Issue, issue.id)).imprint_id == explicit.id
+        assert [i.baseline for i in before.issues] == [i.baseline for i in after.issues]
+        assert not (await relationships.preview(db)).records
+        with pytest.raises(ValueError):
+            await relationships.apply(db, 5, token, [sid])
+        # The new imprint must not block a later, separately approved change
+        # to casing that keeps both the publisher and imprint IDs intact.
+        names = await publisher_names.preview(db)
+        assert names.ready == 1 and not names.held
+        imprint_id = (await db.get(Series, sid)).imprint_id
+        assert (
+            await publisher_names.apply(db, 5, names.confirmation(5), [f"rename:{parent.id}"]) == 1
+        )
+        renamed = await read_series_refresh_state(db, sid)
+        assert renamed.series.values.publisher == "BOOM! Studios"
+        assert renamed.series_imprint == "Archaia"
+        assert (await db.get(Series, sid)).imprint_id == imprint_id
+        assert (await db.get(Issue, issue.id)).imprint_id == explicit.id
+
+
+async def test_case_change_must_not_move_imprints_to_another_publisher(existing_pair):
+    factory, sid, _, _, _ = existing_pair
+    async with factory.begin() as db:
+        parent = Publisher(name="Boom! Studios")
+        db.add(parent)
+        await db.flush()
+        token = (await relationships.preview(db)).confirmation(5)
+        await relationships.apply(db, 5, token, [sid])
+        db.add(Publisher(name="BOOM! Studios"))
+        await db.flush()
+        names = await publisher_names.preview(db)
+        assert names.ready == 0 and len(names.held) == 1
+        assert (await db.get(Series, sid)).publisher_id == parent.id
+
+
+async def test_relationship_confirmation_is_bound_to_preview_user_and_selection(
+    existing_pair, monkeypatch
+):
+    from itsdangerous import TimestampSigner
+
+    factory, sid, owner, _, _ = existing_pair
+    async with factory.begin() as db:
+        report = await relationships.preview(db)
+        token = report.confirmation(5)
+        for user, proof, selected in (
+            (6, token, [sid]),
+            (5, "invalid", [sid]),
+            (5, token, []),
+            (5, token, [sid, sid]),
+            (5, token, [sid, sid + 1]),
+        ):
+            with pytest.raises(ValueError):
+                await relationships.apply(db, user, proof, selected)
+        now = TimestampSigner("example").get_timestamp()
+        monkeypatch.setattr(TimestampSigner, "get_timestamp", lambda self: now + 901)
+        with pytest.raises(ValueError, match="expired"):
+            await relationships.apply(db, 5, token, [sid])
+        assert (await db.get(Series, sid)).publisher_id == owner
+
+
+@pytest.mark.parametrize("changed", ["revision", "locked", "links", "catalog", "missing", "target"])
+async def test_relationship_apply_rejects_changed_evidence(existing_pair, changed):
+    factory, sid, owner, path, activate = existing_pair
+    async with factory.begin() as db:
+        token = (await relationships.preview(db)).confirmation(5)
+        row = await db.scalar(
+            select(SeriesMetadataBaseline).where(SeriesMetadataBaseline.series_id == sid)
+        )
+        if changed == "revision":
+            row.revision += 1
+        elif changed == "locked":
+            saved = json.loads(row.snapshot_json)
+            next(o for o in saved["origins"] if o["field"] == "publisher")["user_override"] = True
+            row.snapshot_json = json.dumps(saved)
+        elif changed == "links":
+            link = await db.scalar(
+                select(SeriesExternalIdentity).where(
+                    SeriesExternalIdentity.identity_namespace == IdentityNamespace.METRON
+                )
+            )
+            link.verification_state = "stale"
+        elif changed == "missing":
+            await db.delete(row)
+        elif changed == "target":
+            db.add(Publisher(name="BOOM! Studios"))
+    if changed == "catalog":
+        with closing(sqlite3.connect(path)) as catalog, catalog:
+            catalog.execute("UPDATE gcd_issue SET no_brand=1 WHERE id=12")
+        await activate()
+    async with factory.begin() as db:
+        with pytest.raises(ValueError):
+            await relationships.apply(db, 5, token, [sid])
+        assert (await db.get(Series, sid)).publisher_id == owner
+        assert (await relationships.preview(db)).ready_ids == (
+            (sid,) if changed in {"revision", "target"} else ()
+        )
+
+
+async def test_relationship_failure_rolls_back_all_writes(existing_pair, monkeypatch):
+    factory, sid, owner, _, _ = existing_pair
+    async with factory.begin() as db:
+        token = (await relationships.preview(db)).confirmation(5)
+
+        async def fail(session, writes):
+            assert await session.scalar(select(Imprint.id))
+            raise ValueError("interrupted")
+
+        monkeypatch.setattr(relationships, "save_metadata_baselines", fail)
+        with pytest.raises(ValueError, match="interrupted"):
+            await relationships.apply(db, 5, token, [sid])
+        assert not await db.scalar(select(Imprint.id))
+        assert not await db.scalar(select(Publisher.id).where(Publisher.id != owner))
+        assert (await db.get(Series, sid)).publisher_id == owner

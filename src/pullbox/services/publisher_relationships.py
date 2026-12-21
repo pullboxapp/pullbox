@@ -1,14 +1,19 @@
-"""Compare verified series links without applying changes to existing records."""
+"""Preview publisher relationships and reconcile only explicitly selected series."""
 
 import asyncio
-from dataclasses import dataclass, replace
-from datetime import datetime
+import hashlib
+import json
+from dataclasses import asdict, dataclass, replace
+from datetime import UTC, datetime
+from itertools import batched
 
 import structlog
+from itsdangerous import BadSignature, URLSafeTimedSerializer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from pullbox.core.config_resolver import get_application_secret
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.core.publisher_names import PublisherNames, key
@@ -16,19 +21,37 @@ from pullbox.core.publisher_relationships import CatalogPublisher, review_reason
 from pullbox.models import Imprint, Publisher, Series
 from pullbox.models.metadata_baseline import SeriesMetadataBaseline
 from pullbox.models.metadata_identity import SeriesExternalIdentity
+from pullbox.models.series import IssueCatalogState
 from pullbox.providers.metadata.gcd_local import GcdLocalSource
 from pullbox.schemas.metadata_snapshot import FieldOrigin, MetadataSnapshot, field_domain
 from pullbox.schemas.metadata_sources import SourcePolicyRead
 from pullbox.services.catalog.reader import get_catalog_reader
 from pullbox.services.gcd_local_activation import active_snapshot
+from pullbox.services.metadata_baselines import (
+    MetadataBaselineWrite,
+    save_metadata_baselines,
+    verified_baseline_identities,
+)
 from pullbox.services.metadata_discovery import MetadataSourceError
+from pullbox.services.metadata_imprints import ensure_imprints
 from pullbox.services.metadata_sources import read_source_policies
-from pullbox.services.publisher_registry import publisher_names
+from pullbox.services.metadata_writer_identity import metadata_write_scope
+from pullbox.services.publisher_registry import (
+    PublisherMatch,
+    lock_registry,
+    publisher_names,
+    resolve_publisher,
+)
 
 log = structlog.get_logger(__name__)
 _CV = MetadataSource.COMICVINE_LOCAL
 _GCD = MetadataSource.GCD_LOCAL
 _LIMIT = 2**63 - 1
+_SERIES = MetadataEntityKind.SERIES
+
+
+def _signer() -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(get_application_secret(), salt="publisher-relationships-v1")
 
 
 @dataclass(frozen=True)
@@ -41,6 +64,7 @@ class Relationship:
     publisher: str
     imprint: str | None
     reason: str = ""
+    state_hash: str = ""
 
     @property
     def verified(self) -> bool:
@@ -52,6 +76,17 @@ class Report:
     compared: int = 0
     records: tuple[Relationship, ...] = ()
     notice: str = ""
+
+    @property
+    def ready_ids(self) -> tuple[int, ...]:
+        return tuple(row.id for row in self.records if row.verified)
+
+    def fingerprint(self) -> str:
+        changes = [asdict(row) for row in self.records if row.verified]
+        return hashlib.sha256(json.dumps(changes, sort_keys=True).encode()).hexdigest()
+
+    def confirmation(self, user_id: int) -> str:
+        return _signer().dumps([user_id, self.fingerprint()])
 
 
 async def _local_source(
@@ -133,10 +168,17 @@ async def normalize_new_series(
     )
     if not match or not match.verified or not match.imprint:
         return snapshot
+    return _normalized(snapshot, match, names, now)
+
+
+def _normalized(
+    snapshot: MetadataSnapshot, match: Relationship, names: PublisherNames, now: datetime
+) -> MetadataSnapshot:
+    values = snapshot.values
     origins = {o.field: o for o in snapshot.origins}
     if any(o.user_override for key_, o in origins.items() if key_ in {"publisher", "imprint"}):
         return snapshot
-    if not names.same(values.publisher, match.publisher):
+    if not values.publisher or not names.same(values.publisher, match.publisher):
         origins["publisher"] = FieldOrigin(
             field="publisher",
             domain=field_domain(MetadataEntityKind.SERIES, "publisher"),
@@ -161,22 +203,8 @@ async def normalize_new_series(
     )
 
 
-def _protected(raw: str | None, current: str, imprint: str | None) -> bool:
-    if not raw:
-        return False
-    try:
-        baseline = MetadataSnapshot.model_validate_json(raw)
-    except ValueError:
-        return True
-    return (
-        baseline.values.publisher != current
-        or baseline.values.imprint != imprint
-        or any(o.user_override and o.field in {"publisher", "imprint"} for o in baseline.origins)
-    )
-
-
 async def preview(session: AsyncSession) -> Report:
-    """Independent of the signed publisher-name plan and its Apply endpoint."""
+    """Keep these approvals separate from publisher spelling changes."""
     try:
         local = await _local_source(session, await read_source_policies(session))
         if not local or not get_catalog_reader().available:
@@ -191,17 +219,109 @@ async def preview(session: AsyncSession) -> Report:
         )
 
 
-async def _compare(session: AsyncSession, local: GcdLocalSource) -> Report:
+@dataclass
+class _Selection:
+    ids: set[int]
+    facts: dict[tuple[int, int], tuple[CatalogPublisher, CatalogPublisher]]
+
+
+@dataclass(frozen=True)
+class _SeriesRow:
+    id: int
+    title: str
+    year: int | None
+    publisher: str
+    imprint: str | None
+    cv_id: str
+    gcd_id: str
+    publisher_id: int
+    imprint_id: int | None
+    publisher_cv_id: int | None
+    uncertain: bool | None
+    catalog: IssueCatalogState
+
+    @property
+    def pair(self) -> tuple[int, int]:
+        return int(self.cv_id), int(self.gcd_id)
+
+
+async def _check_candidates(
+    session: AsyncSession,
+    candidates: list[tuple[Relationship, _SeriesRow]],
+    targets: dict[str, PublisherMatch],
+    writes: list[MetadataBaselineWrite] | None,
+) -> list[Relationship]:
+    ids = [m.id for m, _ in candidates]
+    links = await verified_baseline_identities(session, _SERIES, ids)
+    saved = {
+        sid: (rev, raw)
+        for sid, rev, raw in await session.execute(
+            select(
+                SeriesMetadataBaseline.series_id,
+                SeriesMetadataBaseline.revision,
+                SeriesMetadataBaseline.snapshot_json,
+            ).where(SeriesMetadataBaseline.series_id.in_(ids))
+        )
+    }
+    records = []
+    for item, row in candidates:
+        revision, raw = saved.get(item.id, (0, ""))
+        try:
+            baseline = MetadataSnapshot.model_validate_json(raw)
+        except ValueError:
+            records.append(replace(item, reason="No verifiable saved metadata for this series."))
+            continue
+        if baseline.entity_kind != _SERIES or set(baseline.identities) != links[item.id]:
+            item = replace(item, reason="The verified provider links have changed.")
+        elif (
+            baseline.values.publisher != item.current
+            or baseline.values.imprint != row.imprint
+            or any(
+                o.user_override and o.field in {"publisher", "imprint"} for o in baseline.origins
+            )
+        ):
+            item = replace(item, reason="The publisher or imprint is protected or has changed.")
+        if item.verified:
+            # Reuse the same publisher row as Add Series. An existing publisher
+            # may still have a legacy spelling until the separate name review.
+            if item.publisher not in targets:
+                try:
+                    targets[item.publisher] = await resolve_publisher(session, item.publisher)
+                except ValueError:
+                    records.append(replace(item, reason="Review the matching library publishers."))
+                    continue
+            owner = targets[item.publisher]
+            fingerprint = hashlib.sha256(
+                json.dumps([asdict(row), owner.id, revision, raw]).encode()
+            ).hexdigest()
+            item = replace(item, publisher=owner.name, state_hash=fingerprint)
+            if writes is not None:
+                writes.append(MetadataBaselineWrite(item.id, baseline, revision))
+        records.append(item)
+    return records
+
+
+async def _compare(
+    session: AsyncSession,
+    local: GcdLocalSource,
+    selection: _Selection | None = None,
+    writes: list[MetadataBaselineWrite] | None = None,
+) -> Report:
     cv_link, gcd_link = aliased(SeriesExternalIdentity), aliased(SeriesExternalIdentity)
     query = (
         select(
             Series.id,
             Series.title,
-            Series.year_start,
-            Publisher.name,
-            Imprint.name,
-            cv_link.external_id,
-            gcd_link.external_id,
+            Series.year_start.label("year"),
+            Publisher.name.label("publisher"),
+            Imprint.name.label("imprint"),
+            cv_link.external_id.label("cv_id"),
+            gcd_link.external_id.label("gcd_id"),
+            Series.publisher_id,
+            Series.imprint_id,
+            Publisher.comicvine_id.label("publisher_cv_id"),
+            Series.year_start_uncertain.label("uncertain"),
+            Series.issue_catalog_state.label("catalog"),
         )
         .join(cv_link, cv_link.series_id == Series.id)
         .join(gcd_link, gcd_link.series_id == Series.id)
@@ -213,54 +333,130 @@ async def _compare(session: AsyncSession, local: GcdLocalSource) -> Report:
             cv_link.verification_state == IdentityVerificationState.VERIFIED,
             gcd_link.verification_state == IdentityVerificationState.VERIFIED,
         )
-        .order_by(Series.title, Series.id)
     )
+    if writes is not None:
+        assert selection is not None
+        query = (
+            query.where(Series.id.in_(selection.ids)).order_by(Series.id).with_for_update(of=Series)
+        )
+    else:
+        query = query.order_by(Series.title, Series.id)
     names = await publisher_names(session)
     records = []
+    targets: dict[str, PublisherMatch] = {}
     compared = 0
     skipped = 0
     result = await session.stream(query.execution_options(yield_per=200))
-    async for batch in result.partitions(200):
-        pairs = [(int(row[-2]), int(row[-1])) for row in batch]
-        cvs, gcds = await _catalogs(local, [pair for pair in pairs if max(pair) <= _LIMIT])
+    async for batch in result.mappings().partitions(200):
+        rows = [_SeriesRow(**dict(row)) for row in batch]
+        pairs = [row.pair for row in rows]
+        if writes is None:
+            cvs, gcds = await _catalogs(local, [pair for pair in pairs if max(pair) <= _LIMIT])
+            facts = {(c, g): (cvs[c], gcds[g]) for c, g in pairs if c in cvs and g in gcds}
+            if selection:
+                for row in rows:
+                    if row.id in selection.ids and row.pair in facts:
+                        selection.facts[row.pair] = facts[row.pair]
+        else:
+            # The external catalogs were read immediately before taking the
+            # writer lock. Only the exact same two verified IDs can reuse them.
+            assert selection is not None
+            facts = selection.facts
         candidates = []
-        for row, (c, g) in zip(batch, pairs, strict=True):
-            if c not in cvs or g not in gcds:
+        for row in rows:
+            if row.pair not in facts:
                 skipped += 1
                 continue
             compared += 1
-            sid, title, year, current, imprint = row[:5]
-            match = _relationship(names, cvs[c], gcds[g], sid, title, year, current, imprint)
+            cv, gcd = facts[row.pair]
+            match = _relationship(
+                names, cv, gcd, row.id, row.title, row.year, row.publisher, row.imprint
+            )
             if not match:
                 continue
             if (
                 match.imprint
-                and imprint
-                and names.same(current, match.publisher)
-                and names.imprint(current, imprint) == match.imprint
+                and row.imprint
+                and names.same(row.publisher, match.publisher)
+                and names.imprint(row.publisher, row.imprint) == match.imprint
             ):
                 continue
-            candidates.append((match, imprint))
-        if candidates:
-            saved = dict(
-                (
-                    await session.execute(
-                        select(
-                            SeriesMetadataBaseline.series_id, SeriesMetadataBaseline.snapshot_json
-                        ).where(SeriesMetadataBaseline.series_id.in_([m.id for m, _ in candidates]))
-                    )
+            if row.uncertain or row.catalog == IssueCatalogState.HYDRATING:
+                match = replace(
+                    match, reason="The start year is uncertain or initial sync is in progress."
                 )
-                .tuples()
-                .all()
-            )
-            for item, existing in candidates:
-                if _protected(saved.get(item.id), item.current, existing):
-                    item = replace(
-                        item,
-                        reason="The publisher or imprint is protected or has changed.",
-                    )
-                records.append(item)
+            if names.same(row.publisher, cv.name) and row.publisher_cv_id not in (
+                None,
+                cv.publisher_id,
+            ):
+                match = replace(match, reason="The library publisher ID disagrees with Comic Vine.")
+            candidates.append((match, row))
+        if candidates:
+            records.extend(await _check_candidates(session, candidates, targets, writes))
     notice = (
         f"{skipped} linked series could not be found in both local catalogs." if skipped else ""
     )
     return Report(compared, tuple(records), notice)
+
+
+async def apply(session: AsyncSession, user_id: int, token: str, selected: list[int]) -> int:
+    """Recheck both catalogs, then publish the selected series and baselines atomically."""
+    try:
+        proof = _signer().loads(token, max_age=900)
+    except BadSignature as exc:
+        raise ValueError("Invalid or expired relationship preview.") from exc
+    wanted = set(selected)
+    if (
+        not wanted
+        or len(wanted) != len(selected)
+        or any(type(sid) is not int or not 0 < sid <= _LIMIT for sid in selected)
+    ):
+        raise ValueError("Invalid relationship selection.")
+    selection = _Selection(wanted, {})
+    try:
+        local = await _local_source(session, await read_source_policies(session))
+        if not local:
+            raise ValueError("Both catalogs must be enabled.")
+        plan = await _compare(session, local, selection)
+    except (OSError, MetadataSourceError, TimeoutError) as exc:
+        raise ValueError("Both catalogs must be available.") from exc
+    if proof != [user_id, plan.fingerprint()] or not wanted.issubset(plan.ready_ids):
+        raise ValueError("The relationship preview changed.")
+    approved = {row.id: row for row in plan.records if row.id in wanted}
+    async with metadata_write_scope(session):
+        await lock_registry(session)
+        writes: list[MetadataBaselineWrite] = []
+        locked = await _compare(session, local, selection, writes)
+        if {row.id: row for row in locked.records} != approved or len(writes) != len(wanted):
+            raise ValueError("The selected series changed.")
+        names = await publisher_names(session)
+        now = datetime.now(UTC)
+        owners: dict[str, int] = {}
+        for parent in sorted({row.publisher for row in approved.values()}):
+            owner = await resolve_publisher(session, parent, create=True)
+            if owner.id is None or owner.name != parent:
+                raise ValueError("Publisher changed.")
+            owners[parent] = owner.id
+        imprints = await ensure_imprints(
+            session, {(owners[r.publisher], r.imprint) for r in approved.values() if r.imprint}
+        )
+        for batch in batched(writes, 200):
+            series_by_id = {
+                row.id: row
+                for row in await session.scalars(
+                    select(Series)
+                    .where(Series.id.in_([w.local_id for w in batch]))
+                    .execution_options(populate_existing=True)
+                )
+            }
+            changed = []
+            for write in batch:
+                item = approved[write.local_id]
+                assert item.imprint
+                series = series_by_id[item.id]
+                series.publisher_id = owners[item.publisher]
+                series.imprint_id = imprints[series.publisher_id, item.imprint]
+                saved = _normalized(write.snapshot, item, names, now)
+                changed.append(replace(write, snapshot=saved))
+            await save_metadata_baselines(session, changed)
+    return len(writes)

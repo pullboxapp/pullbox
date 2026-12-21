@@ -18,6 +18,8 @@
       "Preview first", "db-check", accent="LIBRARY METADATA") }}
   {% if error %}
     {% call inline_alert(attrs='role="alert"') %}{{ error }}{% endcall %}
+  {% elif applied_relationships %}
+    <p class="text-sm text-pb-success" role="status">Updated {{ applied_relationships }} publisher relationship{{ '' if applied_relationships == 1 else 's' }}. No files were changed.</p>
   {% elif applied %}
     <p class="text-sm text-pb-success" role="status">Updated {{ applied }} record{{ '' if applied == 1 else 's' }}. No files were changed.</p>
   {% endif %}
@@ -84,20 +86,37 @@
     {% endcall %}
   {% endif %}
 
-  {% call section_card(title="Publisher relationships", eyebrow="Read-only preview", title_style="plain",
-      description="Compare verified series links in Comic Vine Local and GCD Local. These suggestions are excluded from Apply selected.") %}
+  {% call section_card(title="Publisher relationships", eyebrow="Library preview", title_style="plain",
+      description="Apply verified publishers and imprints to selected series only. Explicit issue imprints and protected blanks stay unchanged.") %}
     {% if relationships.notice %}
       <p class="text-sm text-pb-text-sec">{{ relationships.notice }}</p>
     {% endif %}
     {% if relationships.compared or not relationships.notice %}
-      <p class="text-sm text-pb-text-sec">{{ relationships.compared }} series compared &middot; Verified: {{ relationships.records|selectattr("verified")|list|length }} &middot; Needs review: {{ relationships.records|rejectattr("verified")|list|length }}</p>
+      <p class="text-sm text-pb-text-sec">{{ relationships.compared }} series compared &middot; Verified: {{ relationships.ready_ids|length }} &middot; Needs review: {{ relationships.records|rejectattr("verified")|list|length }}</p>
     {% endif %}
     {% if relationships.records %}
+      {% if relationship_token %}
+      <form method="post" action="{{ url }}/relationships" hx-post="{{ url }}/relationships"
+            hx-target="#reconcile-metadata" hx-select="#reconcile-metadata" hx-swap="outerHTML show:top"
+            hx-sync="this:drop" hx-disabled-elt="find button[type='submit']"
+            x-data='{ selected: [], codes: {{ relationships.ready_ids|map("string")|list|tojson }} }'>
+        <input type="hidden" name="preview_token" value="{{ relationship_token }}">
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" class="btn-ghost btn-sm" @click="selected = [...codes]" :disabled="selected.length === codes.length">Select verified</button>
+          <button type="button" class="btn-ghost btn-sm" @click="selected = []" :disabled="!selected.length">Clear selection</button>
+        </div>
+      {% endif %}
       <ul class="divide-y divide-pb-border text-sm">
         {% for item in relationships.records %}
           <li class="space-y-2 py-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <a class="min-w-0 break-words text-pb-accent hover:underline" href="/series/{{ item.id }}">{{ item.title }}</a>
+              <div class="flex min-w-0 items-center gap-3">
+                {% if item.verified %}
+                  <input type="checkbox" class="checkbox-pb" name="selected" value="{{ item.id }}"
+                         aria-labelledby="relationship-{{ item.id }}" x-model="selected">
+                {% endif %}
+                <a id="relationship-{{ item.id }}" class="min-w-0 break-words text-pb-accent hover:underline" href="/series/{{ item.id }}">{{ item.title }}</a>
+              </div>
               {% if item.verified %}
                 <span class="text-pb-success">Verified</span>
               {% else %}
@@ -115,6 +134,13 @@
           </li>
         {% endfor %}
       </ul>
+      {% if relationship_token %}
+        <div class="flex flex-wrap items-center justify-end gap-3 pt-3">
+          <span class="text-sm text-pb-text-sec" x-text="selected.length + ' of ' + codes.length + ' verified relationships selected'"></span>
+          <button type="submit" class="btn-primary" disabled :disabled="!selected.length">Apply selected relationships</button>
+        </div>
+      </form>
+      {% endif %}
     {% elif not relationships.notice %}
       <p class="text-sm text-pb-text-sec">No publisher differences found among the compared series.</p>
     {% endif %}

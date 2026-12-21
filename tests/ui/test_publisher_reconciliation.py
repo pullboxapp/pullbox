@@ -61,6 +61,35 @@ async def test_relationship_preview_is_outside_the_publisher_form(
         r'<form method="post" action="/utilities/reconcile-metadata".*?</form>', page.text, re.S
     ).group()
     assert "One &lt;two&gt;" not in form and "Check this label." not in form
+    action = URL + "/relationships"
+    relation_form = re.search(rf'<form method="post" action="{action}".*?</form>', page.text, re.S)
+    assert relation_form
+    assert 'name="selected" value="61"' in relation_form.group()
+    assert 'value="62"' not in relation_form.group()
+    assert "Apply selected relationships" in relation_form.group()
+    proof = re.search(r'name="preview_token" value="([^"]+)"', relation_form.group()).group(1)
+    headers = {"HX-Request": "true", "Origin": "http://testserver"}
+    data = {"preview_token": proof, "selected": "61"}
+    assert (await authenticated_client.post(action, data=data, headers=headers)).status_code == 403
+    token = authenticated_client.cookies.get(SESSION_COOKIE_NAME)
+    headers["X-CSRF-Token"] = AuthService.get_csrf_token_from_session(token)
+    assert (
+        "Nothing was changed"
+        in (await authenticated_client.post(URL, data=data, headers=headers)).text
+    )
+    assert (
+        "Nothing was changed"
+        in (await authenticated_client.post(action, data=data, headers=headers)).text
+    )
+
+    async def apply(session, user_id, confirmation, selected):
+        assert confirmation == proof and selected == [61]
+        return 1
+
+    monkeypatch.setattr(relationships, "apply", apply)
+    response = await authenticated_client.post(action, data=data, headers=headers)
+    assert "Updated 1 publisher relationship." in response.text
+    assert "No files were changed." in response.text
 
 
 async def test_preview_apply_and_stale_selection(authenticated_client, sec_db):

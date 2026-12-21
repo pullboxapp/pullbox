@@ -42,6 +42,13 @@ def test_reconcile_publishers(authed_page, seeded_server, width, theme, monkeypa
         )
 
     monkeypatch.setattr(relationships, "preview", compare)
+    applied = []
+
+    async def apply(session, user_id, confirmation, selected):
+        applied.append(selected)
+        return len(selected)
+
+    monkeypatch.setattr(relationships, "apply", apply)
 
     async def seed():
         async with get_session_factory().begin() as db:
@@ -59,11 +66,23 @@ def test_reconcile_publishers(authed_page, seeded_server, width, theme, monkeypa
     panel = page.locator("#reconcile-metadata")
     expect(panel.get_by_role("link", name="Tim Ginger")).to_have_attribute("href", "/series/10")
     expect(panel.get_by_text("Needs review", exact=True)).to_be_visible()
-    button = panel.get_by_role("button", name="Apply selected")
+    button = panel.get_by_role("button", name="Apply selected", exact=True)
+    form = panel.locator("form[action$='/relationships']")
+    confirm = form.get_by_role("button", name="Apply selected relationships")
+    expect(confirm).to_be_disabled()
+    expect(form.get_by_role("checkbox")).to_have_count(1)
+    form.get_by_role("button", name="Select verified").click()
+    expect(form.get_by_role("checkbox", name="Tim Ginger")).to_be_checked()
+    expect(confirm).to_be_enabled()
+    expect(button).to_be_disabled()
+    form.get_by_role("button", name="Clear selection").click()
+    expect(confirm).to_be_disabled()
     expect(button).to_be_disabled()
     panel.get_by_role("button", name="Select all").click()
     expect(button).to_be_enabled()
-    panel.get_by_role("button", name="Clear selection").click()
+    panel.locator("form[action$='/reconcile-metadata']").get_by_role(
+        "button", name="Clear selection"
+    ).click()
     expect(button).to_be_disabled()
     panel.get_by_role("checkbox", name="Zenescope to Zenescope Entertainment").check()
     expect(panel.get_by_text("Grimm Tales of Terror", exact=True)).to_be_visible()
@@ -75,3 +94,11 @@ def test_reconcile_publishers(authed_page, seeded_server, width, theme, monkeypa
     expect(panel.get_by_role("link", name="Tim Ginger")).to_be_visible()
     page.reload()
     expect(panel.get_by_text("Grimm Tales of Terror", exact=True)).to_have_count(0)
+    assert not applied
+    form.get_by_role("checkbox", name="Tim Ginger").check()
+    confirm.click()
+    expect(notice).to_contain_text("Updated 1 publisher relationship.")
+    assert applied == [[10]]
+    expect(panel.get_by_text("Needs review", exact=True)).to_be_visible()
+    expect(confirm).to_be_disabled()
+    assert panel.evaluate("el=>el.scrollWidth<=el.clientWidth+1")

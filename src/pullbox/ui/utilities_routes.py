@@ -953,9 +953,11 @@ async def _reconciliation_page(
     session: DbSession,
     *,
     applied: int | None = None,
+    applied_relationships: int | None = None,
     error: str = "",
 ) -> Response:
     plan = await publisher_reconciliation.preview(session)
+    relationships = await publisher_relationships.preview(session)
     return _templates().TemplateResponse(
         request,
         "pages/utilities_reconciliation.html",
@@ -963,7 +965,11 @@ async def _reconciliation_page(
             request,
             user,
             plan=plan,
-            relationships=await publisher_relationships.preview(session),
+            relationships=relationships,
+            relationship_token=relationships.confirmation(user.id)
+            if relationships.ready_ids
+            else "",
+            applied_relationships=applied_relationships,
             preview_token=plan.confirmation(user.id) if plan.ready else "",
             applied=applied,
             error=error,
@@ -1004,6 +1010,35 @@ async def apply_publisher_reconciliation(
             ),
         )
     return await _reconciliation_page(request, user, session, applied=applied)
+
+
+@page_router.post(
+    _RECONCILE_URL + "/relationships", response_class=HTMLResponse, include_in_schema=False
+)
+async def apply_publisher_relationships(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    preview_token: Annotated[str, Form(min_length=1, max_length=512)],
+    selected: Annotated[list[int], Form()],
+) -> Response:
+    if user in session:
+        session.expunge(user)
+    try:
+        count = await publisher_relationships.apply(session, user.id, preview_token, selected)
+        await session.commit()
+    except (ValueError, IntegrityError):
+        await session.rollback()
+        return await _reconciliation_page(
+            request,
+            user,
+            session,
+            error=(
+                "Nothing was changed. Pullbox could not verify the selected publisher "
+                "relationships. Review the current preview before applying."
+            ),
+        )
+    return await _reconciliation_page(request, user, session, applied_relationships=count)
 
 
 _CACHE_URL = "/utilities/metadata-cache"

@@ -74,7 +74,11 @@ type Snapshots = dict[tuple[Kind, int], MetadataSnapshot]
 
 
 async def _references(
-    session: AsyncSession, owners: dict[int, Publisher], snapshots: Snapshots | None
+    session: AsyncSession,
+    owners: dict[int, Publisher],
+    snapshots: Snapshots | None,
+    *,
+    casing_only: set[int],
 ) -> dict[int, list[Target]]:
     refs: dict[int, list[Target]] = defaultdict(list)
     if not owners:
@@ -123,7 +127,7 @@ async def _references(
                 reason = ""
                 if kind is Kind.STORY_ARC and row[4] != StoryArcLifecycle.ACTIVE:
                     reason = "Archived Story Arc."
-                elif kind is Kind.SERIES and row[3]:
+                elif kind is Kind.SERIES and row[3] and owner_id not in casing_only:
                     reason = "Review the series or issue imprint separately."
                 elif not raw:
                     reason = "No saved metadata to compare."
@@ -186,7 +190,14 @@ async def _plan(session: AsyncSession, snapshots: Snapshots | None) -> Preview:
         if publisher.name != standard:
             sources[publisher.id] = publisher
 
-    targets = await _references(session, sources, snapshots)
+    # An in-place capitalization fix keeps both the owner ID and every
+    # publisher-scoped imprint intact. Never extend this to reassignment.
+    casing_only = {
+        group[0].id
+        for name, group in groups.items()
+        if len(group) == 1 and group[0].name.casefold() == name.casefold()
+    }
+    targets = await _references(session, sources, snapshots, casing_only=casing_only)
     changes: list[Change] = []
     held: list[Target] = []
     for name, group in sorted(groups.items()):
