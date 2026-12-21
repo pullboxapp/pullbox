@@ -264,7 +264,7 @@ fresh preview with remaining changes enables **Write series.json** again.
 | --- | --- |
 | Series title and sorting title | Library and canonical sidecar; never renames folders or comics |
 | Publisher and description | Library and canonical sidecar; does not edit issue summaries |
-| Imprint | Belongs to the selected publisher. A series imprint does not replace an issue imprint. |
+| Imprint | Use exact aliases within the selected publisher, such as Vertigo Comics to Vertigo under DC Comics. Issues with an unlocked, empty imprint inherit the series label without copying the value. Explicit issue imprints and protected blanks take precedence. |
 | Start/end year, status and series type | Validated series values and canonical sidecar |
 | Start/end year certainty | Exact, Approximate or blank. A choice from a source requires the corresponding year to match. A protected certainty keeps its year during refresh; a different year cannot inherit an unlocked certainty. |
 | Country and publication frequency | Series facts, not an edition's price region or an individual issue's indicia frequency. |

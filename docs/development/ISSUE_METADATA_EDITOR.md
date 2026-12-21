@@ -28,6 +28,13 @@ to correct the attribution even when the text matches. Typing a correction
 instead saves it as **Custom**. Changing the lock alone preserves the source.
 Library saves reject stale drafts and do not write files.
 
+An empty, unlocked **Imprint** shows **Inherited from series** when the series
+has an imprint belonging to its publisher. The input stays empty because the
+issue has no imprint of its own. A series correction then applies on the next
+read. Save a value to override the default, even if the value matches the
+series. Lock an empty field to suppress inheritance. Unlocking the empty
+field restores the default. Inheritance alone writes neither XML document.
+
 **Compare ComicInfo.xml copies** appears when a managed CBZ contains one
 copy at the archive root and one in a folder. The draft keeps matching
 fields and fills gaps from either copy. Choose **Root** or **Nested** for

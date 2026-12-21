@@ -49,6 +49,7 @@ from pullbox.services.metadata_catalog_checkpoints import (
 )
 from pullbox.services.metadata_credits import read_issue_credits
 from pullbox.services.metadata_editions import EDITION_FIELDS, accepted_edition, read_editions
+from pullbox.services.metadata_imprints import saved_imprint
 from pullbox.services.metadata_issue_appearances import accepted_appearances, read_appearances
 from pullbox.services.metadata_issue_arc_references import (
     accepted_arc_references,
@@ -134,6 +135,8 @@ class SeriesRefreshState:
     checkpoints: tuple[CatalogCheckpoint, ...] = ()
     catalog_exclusions: tuple[CatalogExcludedIssue, ...] = ()
     publisher_names: PublisherNames = field(default_factory=PublisherNames)
+    # A display default only. Never project it into issue snapshots or file evidence.
+    series_imprint: str | None = None
 
 
 async def _read_issue_labels(
@@ -198,6 +201,7 @@ async def read_series_refresh_state(
                 Series,
                 Publisher.name,
                 Imprint.name,
+                Imprint.publisher_id,
                 SeriesMetadataBaseline.revision,
                 SeriesMetadataBaseline.snapshot_json,
                 select(SystemConfig.value).where(SystemConfig.key == ALIAS_KEY).scalar_subquery(),
@@ -211,11 +215,16 @@ async def read_series_refresh_state(
     ).one_or_none()
     if row is None:
         raise NotFoundError("Series", series_id)
-    series, publisher, series_imprint, revision, payload, alias_config = row
+    series, publisher, imprint, imprint_owner, revision, payload, alias_config = row
     publishing = alias_rules(alias_config)
     if series.issue_catalog_state is IssueCatalogState.HYDRATING and not allow_partial_catalog:
         raise ValueError("Initial metadata sync is already in progress.")
     baseline = _baseline(payload, MetadataEntityKind.SERIES)
+    series_imprint = None
+    if publisher and imprint and imprint_owner == series.publisher_id:
+        imprint = saved_imprint(publishing, publisher, imprint, baseline)
+        if imprint:
+            series_imprint = publishing.imprint(publisher, imprint)
     values = baseline.values.model_dump() if baseline else {}
     if any(values.get(field) for field in SERIES_LABEL_FIELDS):
         series_labels = await read_labels(session, [series_id], series=True)
@@ -236,7 +245,7 @@ async def read_series_refresh_state(
         volume=series.volume,
         volume_count=series.volume_count,
         language=series.language,
-        imprint=series_imprint,
+        imprint=imprint,
         country=series.country,
         publication_frequency=series.publication_frequency,
         color=series.color,
@@ -295,6 +304,7 @@ async def read_series_refresh_state(
                 for item in await read_source_policies(session)
             ),
             publisher_names=publishing,
+            series_imprint=series_imprint,
         )
     members = (
         await session.execute(
@@ -426,18 +436,7 @@ async def read_series_refresh_state(
     for issue, issue_revision, issue_payload, imprint in members:
         previous = _baseline(issue_payload, MetadataEntityKind.ISSUE)
         issue_values = previous.values.model_dump() if previous else {}
-        # Reusing a legacy label must not turn the normalized selection into
-        # an apparent manual edit on the next provider refresh.
-        saved_imprint = previous.values.imprint if previous else None
-        if (
-            publisher
-            and imprint
-            and saved_imprint
-            and saved_imprint != imprint
-            and publishing.imprint(publisher, saved_imprint).casefold()
-            == publishing.imprint(publisher, imprint).casefold()
-        ):
-            imprint = saved_imprint
+        imprint = saved_imprint(publishing, publisher, imprint, previous)
         links = tuple(references.get(issue.id, ()))
         if links != accepted_references(previous):
             raise ValueError("Reference links changed. Review the issue before saving.")
@@ -594,4 +593,5 @@ async def read_series_refresh_state(
         await read_catalog_checkpoints(session, series_id),
         tuple(CatalogExcludedIssue.model_validate(item) for item in series.catalog_exclusions),
         publisher_names=publishing,
+        series_imprint=series_imprint,
     )

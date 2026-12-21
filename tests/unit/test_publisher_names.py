@@ -39,6 +39,27 @@ def test_provider_labels_are_resolved_without_rewriting_evidence(label, publishe
         assert origin(saved, "imprint").source == CV
 
 
+@pytest.mark.parametrize(
+    ("publisher", "name", "expected"),
+    [
+        ("DC", "DC Vertigo", "Vertigo"),
+        ("DC Comics", "Vertigo Comics", "Vertigo"),
+        ("DC", "Black Label", "DC Black Label"),
+        ("Dark Horse", "curious   objects", "Curious Objects"),
+        ("Marvel", "max comics", "MAX"),
+        ("BOOM! Studios", "BOOM! - Archaia", "Archaia"),
+        ("Archaia", "BOOM! - Archaia", "BOOM! - Archaia"),
+        ("Another Press", "Vertigo Comics", "Vertigo Comics"),
+        ("Another Press", "Black Label", "Black Label"),
+        ("DC", "Vertigo Comics International", "Vertigo Comics International"),
+    ],
+)
+def test_imprint_aliases_are_exact_and_publisher_scoped(publisher, name, expected):
+    names = PublisherNames()
+    assert names.imprint(publisher, name) == expected
+    assert names.imprint(publisher, expected) == expected
+
+
 def test_each_standard_name_has_exactly_one_destination():
     names = PublisherNames()
     canonical = set(BUILTINS.values())

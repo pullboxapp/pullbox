@@ -601,7 +601,7 @@ def apply_library_field(
             values[key] = plain_description(member.baseline, member.values.description)
     else:
         raise IssueMetadataEditError("Only local corrections can be saved to the library.")
-    if key == "imprint" and values[key]:
+    if key == "imprint" and values.get(key):
         if not state.series.values.publisher:
             raise IssueMetadataEditError("Set the series publisher before assigning an imprint.")
         if edit.source == "custom":

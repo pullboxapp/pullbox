@@ -421,8 +421,11 @@ Migration `x1f23456bcde` adds publisher-scoped `imprints` and a nullable
 publisher. Preserve old baseline information if the publisher is missing.
 Selecting another name changes just that issue's reference, never the shared
 name. Metron's explicit issue imprint is a comparison choice. Do not infer
-an imprint from the publisher, a logo or a series default. Only reviewed
-imprint changes can replace embedded values.
+an imprint from the publisher, indicia or a logo. Use exact aliases scoped
+to the publisher and reuse matching legacy rows without renaming them.
+The Issue editor resolves an unlocked blank against the series imprint on
+each read. This default is not an issue ID, baseline value or provider
+observation. Only reviewed imprint changes can replace embedded values.
 
 `issues.publication_frequency` preserves the issue's printed wording.
 Use GCD issue detail when available; missing or explicitly absent frequency

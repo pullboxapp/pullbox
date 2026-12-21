@@ -5,7 +5,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from pullbox.core.publisher_names import key
+from pullbox.core.publisher_names import PublisherNames, key
 from pullbox.models import Imprint, Issue, Publisher, Series
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.services.publisher_registry import (
@@ -34,6 +34,9 @@ async def series_labels(
     if not name:
         return owner, None
     names = await publisher_names(session)
+    if standard := names.standard_imprint(owner.name, name):
+        # ensure_imprints reuses the matching row, not its legacy spelling.
+        return owner, standard
     canonical = names.imprint(owner.name, name)
     if owner.id:
         existing = list(
@@ -45,6 +48,25 @@ async def series_labels(
         if len(matches) == 1:
             canonical = matches[0]
     return owner, canonical
+
+
+def saved_imprint(
+    names: PublisherNames,
+    publisher: str | None,
+    stored: str | None,
+    baseline: MetadataSnapshot | None,
+) -> str | None:
+    """A reused legacy row must not look like an out-of-editor change on refresh."""
+    saved = baseline.values.imprint if baseline else None
+    if (
+        publisher
+        and stored
+        and saved
+        and saved != stored
+        and key(names.imprint(publisher, saved)) == key(names.imprint(publisher, stored))
+    ):
+        return saved
+    return stored
 
 
 def accepted_imprint(snapshot: MetadataSnapshot) -> str | None:

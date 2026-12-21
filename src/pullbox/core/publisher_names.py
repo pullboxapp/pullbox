@@ -164,12 +164,21 @@ _COMPOUNDS = {
     "marvel comics - max": ("Marvel Comics", "MAX"),
     "boom! - archaia": ("BOOM! Studios", "Archaia"),
 }
-_IMPRINTS = {
-    ("DC Comics", "vertigo comics"): "Vertigo",
-    ("DC Comics", "vertigo"): "Vertigo",
-    ("Marvel Comics", "max"): "MAX",
-    ("BOOM! Studios", "archaia"): "Archaia",
+# Only explicit imprint fields use these aliases. A matching brand or a
+# publisher of the same name is not evidence of an imprint relationship.
+_IMPRINT_NAMES = {
+    ("BOOM! Studios", "Archaia"): (),
+    ("Dark Horse Comics", "Curious Objects"): (),
+    ("DC Comics", "DC Black Label"): ("Black Label",),
+    ("DC Comics", "Vertigo"): ("Vertigo Comics", "DC Vertigo"),
+    ("Marvel Comics", "MAX"): ("MAX Comics",),
 }
+_IMPRINTS = {
+    (key(parent), key(spelling)): name
+    for (parent, name), aliases in _IMPRINT_NAMES.items()
+    for spelling in (name, *aliases)
+}
+_IMPRINTS.update({(key(parent), token): name for token, (parent, name) in _COMPOUNDS.items()})
 
 
 @dataclass(frozen=True)
@@ -186,9 +195,8 @@ class PublisherNames:
     def same(self, left: str, right: str) -> bool:
         return key(self.split(left)[0]) == key(self.split(right)[0])
 
+    def standard_imprint(self, publisher: str, value: str) -> str | None:
+        return _IMPRINTS.get((key(self.split(publisher)[0]), key(value)))
+
     def imprint(self, publisher: str, value: str) -> str:
-        parent = self.split(publisher)[0]
-        token = key(value)
-        if token in _COMPOUNDS and _COMPOUNDS[token][0] == parent:
-            return _COMPOUNDS[token][1]
-        return _IMPRINTS.get((parent, token), label(value))
+        return self.standard_imprint(publisher, value) or label(value)

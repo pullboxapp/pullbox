@@ -81,11 +81,16 @@ def library_read(state: SeriesRefreshState) -> IssueLibraryRead:
     values["description"] = plain_description(member.baseline, member.values.description) or ""
     rating = member.values.content_rating
     score = accepted_rating(member.baseline)
+    defaults = {
+        "genres": state.series.values.genres,
+        "keywords": state.series.values.keywords,
+        "imprint": state.series_imprint,
+    }
     return IssueLibraryRead(
         inherited_values={
-            key: display_editor_value(getattr(state.series.values, key))
-            for key in ("genres", "keywords")
-            if not values[key] and key not in locked and getattr(state.series.values, key)
+            key: display_editor_value(default)
+            for key, default in defaults.items()
+            if default and not values[key] and key not in locked
         },
         provider_links=snapshot.reference_pages,
         primary_provider=snapshot.primary_provider,

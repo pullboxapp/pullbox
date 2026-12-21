@@ -495,17 +495,20 @@ async def prepare_series_editor(
             if field in _YEAR_FLAGS
             else []
         )
+        proposed_value = values.get(field)
+        if field == "description" and field not in edited_fields:
+            proposed_value = plain_description(snapshot, snapshot.values.description)
+        if field == "imprint" and state.series_imprint:
+            current = state.series_imprint
+            if field not in edited_fields:
+                proposed_value = current
         fields.append(
             SeriesMetadataEditorField(
                 key=f"series.{field}",
                 label=label,
                 current=_display(current),
                 current_source_label=source_label,
-                proposed=_display(
-                    plain_description(snapshot, snapshot.values.description)
-                    if field == "description" and field not in edited_fields
-                    else values.get(field)
-                ),
+                proposed=_display(proposed_value),
                 input_type=input_type,
                 title_draft=(state.series.values.publication_titles or ())
                 if field == "publication_titles"

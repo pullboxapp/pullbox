@@ -758,6 +758,55 @@ def test_issue_notes_save_and_lock_without_changing_summary(authed_page, seeded_
     expect(dialog).not_to_be_visible()
 
 
+def test_inherited_imprint_tracks_the_saved_issue_lock(authed_page, seeded_server):
+    from pullbox.database import get_session_factory
+    from pullbox.models import Imprint, Issue, Publisher, Series
+
+    async def seed():
+        async with get_session_factory().begin() as db:
+            publisher = Publisher(name="DC Comics")
+            db.add(publisher)
+            await db.flush()
+            label = Imprint(publisher_id=publisher.id, name="Vertigo Comics")
+            db.add(label)
+            await db.flush()
+            series = Series(
+                title="Inheritance",
+                sort_title="Inheritance",
+                publisher_id=publisher.id,
+                imprint_id=label.id,
+            )
+            db.add(series)
+            await db.flush()
+            issue = Issue(series_id=series.id, issue_number=1)
+            db.add(issue)
+            await db.flush()
+            return issue.id
+
+    iid = seeded_server.run_on_server(seed())
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/{iid}")
+    edit = page.get_by_role("button", name="Edit metadata", exact=True)
+    edit.click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    imprint = dialog.get_by_label("New Imprint", exact=True)
+    inherited = dialog.get_by_text("Inherited from series: Vertigo", exact=True)
+    expect(imprint).to_have_value("")
+    expect(inherited).to_be_visible()
+    imprint.fill("A different imprint")
+    expect(inherited).not_to_be_visible()
+    imprint.clear()
+    expect(inherited).to_be_visible()
+    for locked in (True, False):
+        dialog.get_by_role("button", name="Protect Imprint from refresh").click()
+        dialog.get_by_role("button", name="Save changes").click()
+        expect(dialog).not_to_be_visible()
+        edit.click()
+        expect(imprint).to_have_value("")
+        expect(imprint).to_be_enabled(enabled=not locked)
+        expect(inherited).to_be_visible(visible=not locked)
+
+
 def test_issue_imprint_and_frequency_save_separately(authed_page, seeded_server):
     page = authed_page
     page.goto(f"{seeded_server}/issues/2")
