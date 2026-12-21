@@ -558,15 +558,15 @@ async def test_restart_preserves_limit_and_spacing(sec_db, transport, monkeypatc
         return LocgPreviewReader(store=storage(sec_db, now=lambda: now))
 
     start = now
-    for _ in range(60):
+    for _ in range(100):
         await reader().series("Book")
-    assert now - start == timedelta(seconds=59 * 30)
+    assert now - start == timedelta(seconds=99 * 30)
     with pytest.raises(LocgPausedError, match="hourly"):
         await reader().series("Book")
-    assert get.await_count == 60
+    assert get.await_count == 100
     now = start + timedelta(hours=1, seconds=1)
     await reader().series("Book")
-    assert get.await_count == 61
+    assert get.await_count == 101
 
 
 async def test_provider_pause_and_bad_budget_fail_closed(sec_db, transport):

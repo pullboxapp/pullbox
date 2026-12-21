@@ -128,7 +128,7 @@ def test_paused_cover_job_and_separate_usage(
     expect(page.get_by_role("button", name="Cancel rebuild")).to_be_visible()
     page.get_by_role("link", name="LOCG settings").click()
     card = page.get_by_test_id("locg-diagnostics")
-    expect(card).to_contain_text("0 of 60")
+    expect(card).to_contain_text("0 of 100")
     expect(card).to_contain_text("1 full-size")
     expect(card).to_contain_text("1 thumbnail cache hit")
     expect(card).to_contain_text("HTTP 403")

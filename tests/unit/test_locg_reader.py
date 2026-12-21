@@ -1186,16 +1186,16 @@ async def test_rolling_limit_is_shared_across_queries_and_recovers(monkeypatch, 
     wait = AsyncMock()
     monkeypatch.setattr(asyncio, "sleep", wait)
     reader = LocgPreviewReader(clock=lambda: now)
-    for i in range(60):
+    for i in range(100):
         await reader.series(f"Book {i}")
         now += 30
     now = 3599
     with pytest.raises(RuntimeError, match="hourly"):
         await reader.series("More")
-    assert get.await_count == 60
+    assert get.await_count == 100
     now = 3600
     await reader.series("More")
-    assert get.await_count == 61
+    assert get.await_count == 101
     with pytest.raises(RuntimeError, match="hourly"):
         await reader.series("Another")
     wait.assert_not_awaited()
@@ -1253,7 +1253,8 @@ async def test_limit_keeps_verified_editions_and_counts_failed_attempts(monkeypa
     )
     monkeypatch.setattr(asyncio, "sleep", AsyncMock())
     cached = await source.search("Book")
-    for i in range(57):
+    # Two requests populated the cache. Leave one slot for the failed attempt.
+    for i in range(97):
         now += 10
         await reader.series(f"Book {i}")
     fetch.side_effect = TimeoutError("private proxy failure")
@@ -1265,7 +1266,7 @@ async def test_limit_keeps_verified_editions_and_counts_failed_attempts(monkeypa
     assert await source.search("Book") == cached
     assert await source.search("BOOK", cached_only=True) == cached
     assert cached.groups[0].editions[0][1] == "Annual"
-    assert fetch.await_count == 60
+    assert fetch.await_count == 100
 
 
 def detail_html():

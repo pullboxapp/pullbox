@@ -130,7 +130,7 @@ date. Upcoming issues follow the same cache, request limits and access holds
 as published issues.
 
 LOCG uses one shared metadata request at a time, at least 30 seconds after
-the previous response, and a rolling limit of 60 attempts per hour. Static
+the previous response, and a rolling limit of 100 attempts per hour. Static
 covers and search thumbnails share one separate download slot with at least
 two seconds between responses and new requests. Add Series, Link provider
 and series refresh can pause between catalog pages. Reuse cached pages of
