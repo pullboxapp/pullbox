@@ -736,6 +736,97 @@ async def test_series_workers_overlap_without_batch_barriers_or_duplicate_steps(
     assert not running and sorted(stopped) == ids
 
 
+@pytest.mark.parametrize("action", ["edit", "pause", "cancel"])
+async def test_interrupted_worker_resumes_at_unfinished_issue_and_respects_intervention(
+    identity_probe_db, monkeypatch, action
+):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from pullbox.services import series_provider_sync as sync
+    from pullbox.utilities.models import UtilityJob
+
+    engine, factory, _ = identity_probe_db
+    sid, _, bundle = await seed(factory, count=3)
+    async with factory.begin() as db:
+        ids = list(await db.scalars(select(Issue.id).order_by(Issue.id)))
+        await sync.enqueue(db, sid, "operator", linked=False, before=None)
+        run_id = (await sync.status(db, sid)).run_id
+
+    release = asyncio.Event()
+    adapters = [
+        IssueAdapter(
+            issue.model_copy(update={"title": f"Updated {index}"}),
+            wait=release if index == 2 else None,
+        )
+        for index, issue in enumerate(bundle.issues, start=1)
+    ]
+
+    async def details(db, iid, **kwargs):
+        adapter = adapters[ids.index(iid)]
+        adapter.session = db
+        return await refresh_issue_from_sources(db, iid, registry=reader(adapter), **kwargs)
+
+    monkeypatch.setattr(sync, "refresh_issue_from_sources", details)
+    artwork = AsyncMock()
+    artwork.queue_added.return_value = 0
+    worker = sync.SeriesSyncQueue(factory, AsyncMock(), artwork, None)
+    worker.start()
+    try:
+        await asyncio.wait_for(adapters[1].started.wait(), 8)
+    finally:
+        await worker.close()
+    await engine.dispose()
+
+    async with factory() as db:
+        status = await sync.status(db, sid)
+        assert status.run_id == run_id and status.done == 1
+        assert (await db.get(Issue, ids[0])).title == "Updated 1"
+        original = (await db.get(Issue, ids[1])).title
+        assert original != "Updated 2"
+
+    # Hold the repeated read open while a second session changes the issue or job.
+    adapters[1].started.clear()
+    restarted = sync.SeriesSyncQueue(factory, AsyncMock(), artwork, None)
+    pending = asyncio.create_task(restarted.step(sid))
+    try:
+        await asyncio.wait_for(adapters[1].started.wait(), 8)
+        async with factory.begin() as db:
+            if action == "edit":
+                (await db.get(Issue, ids[1])).title = "Operator edit"
+            else:
+                await sync.control(db, sid, run_id, action)
+    finally:
+        release.set()
+        await pending
+
+    if action == "pause":
+        await restarted.step(sid)
+        async with factory.begin() as db:
+            assert (await db.get(UtilityJob, run_id)).state == "PAUSED"
+            assert (await db.get(Issue, ids[1])).title == original
+            assert len(adapters[1].calls) == 2
+            await sync.control(db, sid, run_id, "resume")
+    for _ in range(3):
+        await restarted.step(sid)
+    async with factory() as db:
+        status = await sync.status(db, sid)
+        job = await db.get(UtilityJob, run_id)
+        assert status.run_id == run_id and status.done == job.completed_items
+        assert len(adapters[0].calls) == 1
+        second = (await db.get(Issue, ids[1])).title
+        if action == "cancel":
+            assert job.state == "CANCELLED" and status.done == 1
+            assert second == original and not adapters[2].calls
+            artwork.queue_added.assert_not_awaited()
+        else:
+            assert job.state == "COMPLETED" and status.done == 3
+            assert status.review == (1 if action == "edit" else 0)
+            assert second == ("Operator edit" if action == "edit" else "Updated 2")
+            assert (await db.get(Issue, ids[2])).title == "Updated 3"
+            artwork.queue_added.assert_awaited_once_with(sid)
+
+
 async def test_worker_recovers_committed_work_on_start_and_skips_healthy_covers(
     identity_probe_db, monkeypatch
 ):
