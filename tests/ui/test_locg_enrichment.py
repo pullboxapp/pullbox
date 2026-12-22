@@ -47,6 +47,40 @@ PAGE = Publication(id=1511525, title="Absolute Batman #18", slug="absolute-batma
 DATE = date(2026, 3, 11)
 
 
+async def test_overview_preview_and_queue_controls(
+    cached, sec_app, sec_db, authenticated_client, monkeypatch, manager
+):
+    from pullbox.services import locg_overviews
+    from tests.ui.test_enrichment_jobs import headers
+
+    monkeypatch.setattr(locg_overviews, "locg_enabled", lambda: True)
+    monkeypatch.setattr("pullbox.core.metadata_proxy.locg_enabled", lambda: True)
+    sec_app.state.locg_overviews = locg_overviews.OverviewQueue(sec_db, object())
+    async with sec_db.begin() as db:
+        link = await db.scalar(select(SeriesExternalIdentity))
+        link.resource_url = "https://leagueofcomicgeeks.com/comics/series/178012/absolute-batman"
+    client = authenticated_client
+    path = URL + "/locg-overviews"
+    assert path in (await client.get(URL)).text
+    page = await client.get(path)
+    button = ">Retrieve missing Overviews</button>"
+    assert "Absolute Batman" in page.text and button in page.text
+    token = re.search(r'name="preview_token" value="([a-f0-9]{64})"', page.text)[1]
+    assert await post(client, path, preview_token=token) == path
+    async with sec_db() as db:
+        job = await locg_overviews.latest(db)
+        assert job.sync_fields["sync_scope"] == "overviews"
+        assert "pending" not in job.sync_fields
+    for action in ("pause", "resume", "cancel"):
+        page = await client.get(path)
+        assert "Manage in Queue" in page.text and button not in page.text
+        result = await client.post(
+            f"/api/v1/utilities/jobs/{job.id}/{action}", headers=headers(client)
+        )
+        assert result.status_code == 200, result.text
+    assert button in (await client.get(path)).text
+
+
 @pytest.fixture
 async def cached(sec_db, monkeypatch):
     forbid_online(monkeypatch)

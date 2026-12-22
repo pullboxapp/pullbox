@@ -901,6 +901,11 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     series_sync = SeriesSyncQueue(get_session_factory(), queue_mgr, artwork, discovery)
     _app.state.series_sync = series_sync
     series_sync.start()
+    from pullbox.services.locg_overviews import OverviewQueue
+
+    overviews = OverviewQueue(get_session_factory(), discovery)
+    _app.state.locg_overviews = overviews
+    overviews.start()
     logger.info(
         "application_ready",
         instance_name=instance_name_for_summary,
@@ -913,6 +918,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     try:
         yield
     finally:
+        await overviews.close()
         await series_sync.close()
         await artwork.close()
         if (locg := getattr(_app.state, "locg_discovery", None)) is not None:

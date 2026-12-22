@@ -90,7 +90,6 @@ def build_utility_operation_update(
         config = json.loads(job.config)
         source_label = "Metadata synchronization"
         title = job.display_name.partition(": ")[2] or job.display_name
-        detail_url = f"/series/{int(config['series_id'])}"
         message = config["status_message"]
         details["resume_at"] = config.get("resume_at")
         if provider := config.get("wait_provider"):
@@ -98,7 +97,11 @@ def build_utility_operation_update(
             message = f"Waiting for {label}" if label != "Provider" else "Waiting for provider"
         phase = config["phase"]
         unit = "issues"
-        if phase == "artwork":
+        if phase == "overviews":
+            source_label = "Metadata enrichment"
+            detail_url = "/utilities/enrich-metadata/locg-overviews"
+            unit = "overviews"
+        elif phase == "artwork":
             source_label = "Artwork synchronization"
             detail_url = f"/utilities/rebuild-cover-cache?series_id={int(config['series_id'])}"
             unit = "images"
@@ -107,6 +110,8 @@ def build_utility_operation_update(
                 visibility = OperationProgressVisibility.PASSIVE
                 if not config.get("resume_at"):
                     tone = OperationProgressTone.WARNING
+        else:
+            detail_url = f"/series/{int(config['series_id'])}"
         if job.warning_count and state is OperationProgressState.COMPLETED:
             tone = OperationProgressTone.WARNING
     if job.job_type == JobType.METADATA_ENRICHMENT:

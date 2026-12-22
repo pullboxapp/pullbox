@@ -1325,6 +1325,53 @@ async def repair_covers(
 _ENRICHMENT = "/utilities/enrich-metadata"
 _MATCHES = _ENRICHMENT + "/character-matches"
 _CREATOR_MATCHES = _ENRICHMENT + "/creator-matches"
+_OVERVIEWS = _ENRICHMENT + "/locg-overviews"
+
+
+@page_router.get(_OVERVIEWS, response_class=HTMLResponse, include_in_schema=False)
+async def overview_preview(
+    request: Request, user: InteractiveOperatorUser, session: DbSession
+) -> Response:
+    from pullbox.core.metadata_proxy import locg_enabled
+    from pullbox.services import locg_overview_plan, locg_overviews
+
+    if not locg_cache_enabled():
+        raise HTTPException(404)
+    worker = getattr(request.app.state, "locg_overviews", None)
+    job = await locg_overviews.latest(session)
+    active = job is not None and not job.is_terminal
+    return _templates().TemplateResponse(
+        request,
+        "pages/utilities_locg_overviews.html",
+        _ctx(
+            request,
+            user,
+            job=job,
+            active=active,
+            available=bool(worker and worker.reader and locg_enabled()),
+            preview=None if active else await locg_overview_plan.plan(session),
+            changed=request.query_params.get("changed") == "1",
+        ),
+    )
+
+
+@page_router.post(_OVERVIEWS, include_in_schema=False)
+async def retrieve_overviews(
+    request: Request,
+    user: InteractiveOperatorUser,
+    preview_token: Annotated[str, Form(pattern=r"^[a-f0-9]{64}$")],
+) -> Response:
+    worker = getattr(request.app.state, "locg_overviews", None)
+    if not locg_cache_enabled() or worker is None:
+        raise HTTPException(404)
+    url = _OVERVIEWS
+    try:
+        await worker.enqueue(preview_token, user.username)
+    except ValueError:
+        url += "?changed=1"
+    if request.headers.get("HX-Request"):
+        return Response(headers={"HX-Redirect": url})
+    return RedirectResponse(url, status_code=303)
 
 
 async def _open_enrichment_job(request: Request, session: DbSession, job: UtilityJob) -> Response:

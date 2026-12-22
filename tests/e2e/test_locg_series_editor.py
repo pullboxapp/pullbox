@@ -10,6 +10,62 @@ from pullbox.database import get_session_factory
 from pullbox.models import Series
 from pullbox.models.metadata_identity import SeriesExternalIdentity
 from pullbox.providers.metadata.locg import LocgDiscovery, SeriesHit, SeriesPage
+from tests.e2e.conftest import _running_live_server
+
+
+@pytest.fixture(scope="module")
+def live_server(browser_name):
+    # The Overview run persists comparisons, so each browser needs its own library.
+    with _running_live_server() as url:
+        yield url
+
+
+@pytest.mark.e2e
+def test_missing_overview_is_opt_in_and_reusable(authed_page, seeded_server, monkeypatch):
+    from pullbox.providers.metadata.locg import SeriesOverview
+    from pullbox.services import locg_overviews
+    from pullbox.ui import utilities_routes
+
+    async def seed():
+        async with get_session_factory().begin() as db:
+            db.add(
+                SeriesExternalIdentity(
+                    series_id=1,
+                    identity_namespace="locg",
+                    external_id="77",
+                    resource_url="https://leagueofcomicgeeks.com/comics/series/77/batman",
+                    verification_state="verified",
+                    evidence_kind="user_selection",
+                )
+            )
+
+    seeded_server.run_on_server(seed())
+    reader = AsyncMock()
+    reader.series_details.return_value = SeriesHit(
+        id=77,
+        title="Batman",
+        slug="batman",
+        overview=SeriesOverview(genres="Crime"),
+    )
+    discovery = LocgDiscovery(reader)
+    monkeypatch.setattr(utilities_routes, "locg_cache_enabled", lambda: True)
+    monkeypatch.setattr(locg_overviews, "locg_enabled", lambda: True)
+    monkeypatch.setattr("pullbox.core.metadata_proxy.locg_enabled", lambda: True)
+    monkeypatch.setattr(
+        locg_overviews.OverviewQueue, "reader", property(lambda self: discovery), raising=False
+    )
+    page = authed_page
+    page.goto(f"{seeded_server}/utilities/enrich-metadata")
+    page.get_by_role("link", name="LOCG Overviews").click()
+    retrieve = page.get_by_role("button", name="Retrieve missing Overviews")
+    expect(retrieve).to_be_visible()
+    reader.series_details.assert_not_awaited()
+    retrieve.click()
+    expect(page.locator("#overview-progress")).to_contain_text("1 saved", timeout=16000)
+    expect(retrieve).to_have_count(0)
+    page.reload()
+    expect(page.locator("#overview-progress")).to_contain_text("1 already saved")
+    reader.series_details.assert_awaited_once_with(77, "batman")
 
 
 @pytest.mark.e2e

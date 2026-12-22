@@ -490,6 +490,7 @@ async def refresh_series_catalog_from_sources(
             previous=before.series.baseline,
             overrides=before.series.overrides,
             replace_managed=replace_managed,
+            verified_edition_parent=before.series.edition is not None,
             fields=SERIES_FIELDS | SERIES_PUBLICATION,
             publisher_names=before.publisher_names,
         )

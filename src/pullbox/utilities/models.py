@@ -173,11 +173,12 @@ class UtilityJob(Base):
             return {}
         info = json.loads(self.config)
         fields: dict[str, int | str] = {
-            "series_id": int(info["series_id"]),
             "status_message": str(info["status_message"]),
         }
-        if info.get("phase") == "artwork":
-            fields["sync_scope"] = "artwork"
+        if info.get("phase") != "overviews":
+            fields["series_id"] = int(info["series_id"])
+        if info.get("phase") in ("artwork", "overviews"):
+            fields["sync_scope"] = info["phase"]
             if info.get("resume_at"):
                 fields["resume_at"] = str(info["resume_at"])
         return fields

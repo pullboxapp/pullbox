@@ -444,6 +444,16 @@ async def _control_series_job(
         return None
     if rollback or job.is_terminal:
         raise ValidationError("Only active metadata jobs can be controlled, without rollback.")
+    if job.sync_fields.get("sync_scope") == "overviews":
+        worker = getattr(request.app.state, "locg_overviews", None)
+        if worker is None:
+            raise ValidationError("The LOCG Overview worker is unavailable.")
+        await session.rollback()
+        try:
+            status = await worker.control(job_id, action)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from None
+        return {"status": status, "job_id": job_id}
     if job.is_artwork_sync:
         artwork = getattr(request.app.state, "cover_queue", None)
         if artwork is None:

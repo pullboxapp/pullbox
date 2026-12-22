@@ -9,6 +9,7 @@ from urllib.parse import unquote, urlsplit
 from pullbox.core.comicinfo_text import selectable_single_line
 from pullbox.core.edition_evidence import EditionPrinting, isbn_fact
 from pullbox.core.featured_names import cast_names, list_choices, resource_names
+from pullbox.core.genres import genre_name
 from pullbox.core.html_sanitizer import sanitize_rich_html
 from pullbox.core.issue_barcodes import exact_cover_code
 from pullbox.core.issue_numbers import normalize_issue_number_text
@@ -22,6 +23,7 @@ from pullbox.providers.metadata.edition_choices import metron_choices
 from pullbox.schemas.creator import CreatorDetails, CreatorEvidence, billing
 from pullbox.schemas.metadata_credits import MAX_CREDITS, MetadataCredit, parse_credits
 from pullbox.schemas.metadata_issue_universes import universe_choices
+from pullbox.schemas.metadata_labels import selectable_labels
 from pullbox.schemas.metadata_sources import (
     CatalogCover,
     CharacterProfile,
@@ -158,6 +160,28 @@ def _imprint(row: dict[str, object]) -> str | None:
     return None
 
 
+def _genres(raw: object) -> dict[str, str]:
+    """Keep the ordered name/ID pairs together; never offer a partial list."""
+    if not isinstance(raw, list) or not 1 <= len(raw) <= 128:
+        return {}
+    names: dict[str, str] = {}
+    try:
+        for item in raw:
+            row = object_row(item)
+            label = _text(row.get("name"), required=True, limit=255)
+            if not label:
+                return {}
+            name = genre_name(label)
+            identifier = external_id(row.get("id"))
+            if names.setdefault(name, identifier) != identifier:
+                return {}
+    except ValueError:
+        return {}
+    if len(set(names.values())) != len(names) or not selectable_labels(tuple(names)):
+        return {}
+    return names
+
+
 def series(value: object, *, detail: bool = False) -> ProviderSeriesRead:
     row = object_row(value)
     title = _text(row.get("name" if detail else "series"), required=True)
@@ -178,7 +202,10 @@ def series(value: object, *, detail: bool = False) -> ProviderSeriesRead:
     format_name = _named(row.get("series_type")) if detail else None
     volume = _integer(row.get("volume"))
     status = _text(row.get("status"))
+    genres = _genres(row.get("genres")) if detail else {}
     return ProviderSeriesRead(
+        genres=tuple(genres) or None,
+        genre_ids=tuple(genres.values()),
         publication_choices={"imprint": name} if detail and (name := _imprint(row)) else {},
         source=MetadataSource.METRON_API,
         identity_namespace=IdentityNamespace.METRON,

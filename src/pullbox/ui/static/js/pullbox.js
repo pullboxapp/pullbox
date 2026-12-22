@@ -9737,13 +9737,14 @@ function utilitiesQueue(config) {
     },
 
     seriesJobUrl: function (job) {
+      if (job.sync_scope === "overviews") return "/utilities/enrich-metadata/locg-overviews";
       return job.sync_scope === "artwork"
         ? "/utilities/rebuild-cover-cache?series_id=" + job.series_id
         : "/series/" + job.series_id;
     },
 
     stateLabel: function (job) {
-      if (job.sync_scope === "artwork") {
+      if (job.sync_scope === "artwork" || job.sync_scope === "overviews") {
         const saved = job.completed_items || 0;
         const skipped = job.skipped_items || 0;
         const resume = job.resume_at && Date.parse(job.resume_at) > Date.now()
@@ -14033,6 +14034,9 @@ function appShell() {
     activityOverallLabel: function (operation) {
       if (this.isMetadataSync(operation) && operation.overall?.total > 0) {
         const { current, total } = operation.overall;
+        if (operation.overall.unit === "overviews") {
+          return current + " of " + total + (total === 1 ? " Overview checked" : " Overviews checked");
+        }
         if (operation.overall.unit === "images") {
           return current + " of " + total + (total === 1 ? " image processed" : " images processed");
         }

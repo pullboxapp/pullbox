@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% from "components/utility_workflow.html" import utility_workflow_header %}
+{% from "components/settings_shell.html" import inline_alert, section_card %}
+{% block title %}LOCG Overviews | {{ instance_name() }}{% endblock %}
+{% block page_title %}Utilities{% endblock %}
+{% block content_container_classes %}px-4 sm:px-6 pt-4 sm:pt-5{% endblock %}
+{% block content %}
+{% set url = "/utilities/enrich-metadata/locg-overviews" %}
+<div class="utilities-tool-page space-y-6" hx-boost="false">
+  {{ utility_workflow_header(
+    "locg-overviews-header", "locg-overviews-back", "LOCG",
+    "Retrieve missing Overviews for verified series across the library. This saves provider comparisons, not library fields or comic files.",
+    "Experimental", "db-check", accent="OVERVIEWS"
+  ) }}
+  <div id="overview-progress"
+       {% if active and job.state == "RUNNING" %}
+       hx-get="{{ url }}" hx-trigger="every 10s" hx-select="#overview-progress" hx-swap="outerHTML"
+       {% endif %}>
+    {% call section_card(class_name="utility-workspace-shell", body_class="utility-workspace-body utility-tool-body") %}
+      {% if changed and not active %}
+        {% call inline_alert(tone="warning", icon="warning") %}The available Overviews changed. Review the updated list before starting.{% endcall %}
+      {% endif %}
+      {% if job %}
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <h2 class="utility-tool-section-label">{{ job.state|title }} &middot; {{ job.completed_items }} saved &middot; {{ job.skipped_items }} skipped of {{ job.total_items }} Overviews</h2>
+          {% if active %}<a class="btn-ghost btn-sm" href="/utilities?tab=queue">Manage in Queue</a>{% endif %}
+        </div>
+        {% if active %}
+          <p role="status" class="text-sm text-pb-text-sec">{{ job.sync_fields.status_message }}
+            {% if job.sync_fields.resume_at %}<span x-text="'Resumes ' + window._pb.formatFull('{{ job.sync_fields.resume_at }}')"></span>{% endif %}
+          </p>
+          <p class="text-sm text-pb-text-sec">Use Background Activity or Queue to pause, resume or cancel. Completed comparisons are kept.</p>
+        {% endif %}
+      {% endif %}
+      {% if preview %}
+        <h2 class="utility-tool-section-label">Library preview</h2>
+        <p class="text-sm text-pb-text">{{ preview.retained }} already saved &middot; {{ preview.pending|length }} missing Overviews &middot; Up to {{ preview.requests }} LOCG page requests</p>
+        <p class="text-sm text-pb-text-sec">Books with the same parent share one lookup. Cached comparisons are checked first. The run waits automatically for request limits.</p>
+        {% if preview.pending %}
+          <details>
+            <summary class="cursor-pointer text-sm text-pb-interactive">Review series to check</summary>
+            <ul class="mt-2 max-h-64 space-y-1 overflow-auto text-sm">
+              {% for batch in preview.pending %}
+                <li>LOCG {{ batch.parent }} &middot;
+                  {% for target in batch.targets %}
+                    <a class="text-pb-interactive hover:underline" href="/series/{{ target.series }}">{{ preview.titles[target.series] }}</a>{{ ", " if not loop.last }}
+                  {% endfor %}
+                  {% if not batch.slug %}(cached){% endif %}
+                </li>
+              {% endfor %}
+            </ul>
+          </details>
+          {% if available %}
+            <form method="post" action="{{ url }}" hx-post="{{ url }}" hx-disabled-elt="find button">
+              <input type="hidden" name="preview_token" value="{{ preview.token }}">
+              <button type="submit" class="btn-primary btn-sm">Retrieve missing Overviews</button>
+            </form>
+          {% else %}
+            <p class="text-sm text-pb-text-sec">Enable LOCG in Metadata settings to retrieve missing Overviews.</p>
+          {% endif %}
+        {% endif %}
+        {% if preview.unresolved %}
+          <details>
+            <summary class="cursor-pointer text-sm text-pb-interactive">Excluded: no verified series page ({{ preview.unresolved|length }})</summary>
+            <ul class="mt-2 max-h-64 space-y-1 overflow-auto text-sm">
+              {% for sid in preview.unresolved %}
+                <li><a class="text-pb-interactive hover:underline" href="/series/{{ sid }}">{{ preview.titles[sid] }}</a></li>
+              {% endfor %}
+            </ul>
+          </details>
+        {% endif %}
+      {% endif %}
+      <div class="flex flex-wrap items-center gap-3">
+        <a class="btn-ghost btn-sm" href="/utilities/enrich-metadata?catalog=local_cached">Enrich library metadata</a>
+        <span class="text-sm text-pb-text-sec">Use Local catalogs + cached API results to preview missing values before applying.</span>
+      </div>
+    {% endcall %}
+  </div>
+</div>
+{% endblock %}

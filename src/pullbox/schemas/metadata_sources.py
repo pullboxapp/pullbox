@@ -17,7 +17,7 @@ from pullbox.core.metadata_identity import (
 from pullbox.schemas.creator import CreatorEvidence
 from pullbox.schemas.metadata_credits import MetadataCredits
 from pullbox.schemas.metadata_issue_universes import IssueUniverseList
-from pullbox.schemas.metadata_labels import IssueTextList
+from pullbox.schemas.metadata_labels import IssueLabels, IssueTextList
 
 
 class MetadataDomain(enum.StrEnum):
@@ -295,6 +295,8 @@ class SeriesDiscoveryQuery(BaseModel):
 
 
 class ProviderSeriesRead(BaseModel):
+    genres: IssueLabels | None = Field(default=None, exclude_if=lambda v: v is None)
+    genre_ids: tuple[str, ...] = Field(default=(), max_length=128, exclude_if=lambda v: not v)
     # Explicit comparison only. These facts must not become automatic refresh inputs.
     keyword_choices: IssueTextList | None = Field(default=None, exclude_if=lambda v: v is None)
     publication_choices: dict[str, str | bool] = Field(

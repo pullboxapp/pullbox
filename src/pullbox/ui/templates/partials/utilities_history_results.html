@@ -53,7 +53,10 @@
               <tr class="table-row">
                 <td class="table-cell table-cell-tight max-w-[300px]">
                   <div class="min-w-0">
-                    {% if job.series_id|default(none) %}
+                    {% if job.sync_scope|default('') == 'overviews' %}
+                      <a href="/utilities/enrich-metadata/locg-overviews" class="block truncate text-pb-interactive hover:underline">{{ job.display_name }}</a>
+                      <span class="mt-0.5 block text-xs text-pb-text-dim">{{ job.status_message }}</span>
+                    {% elif job.series_id|default(none) %}
                       <a href="{{ '/utilities/rebuild-cover-cache?series_id=' if job.sync_scope|default('') == 'artwork' else '/series/' }}{{ job.series_id }}" class="block truncate text-pb-interactive hover:underline">{{ job.display_name }}</a>
                       <span class="mt-0.5 block text-xs text-pb-text-dim">{{ job.status_message }}</span>
                     {% else %}

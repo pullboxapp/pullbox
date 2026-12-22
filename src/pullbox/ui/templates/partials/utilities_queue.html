@@ -38,16 +38,16 @@
                   </td>
                   <td class="align-top">
                     <div class="utilities-queue-job-name text-sm font-medium text-pb-text">
-                      <template x-if="job.series_id">
+                      <template x-if="job.series_id || job.sync_scope === 'overviews'">
                         <a class="text-pb-interactive hover:underline" :href="seriesJobUrl(job)" x-text="job.display_name"></a>
                       </template>
-                      <span x-show="!job.series_id" x-text="job.display_name"></span>
+                      <span x-show="!job.series_id && job.sync_scope !== 'overviews'" x-text="job.display_name"></span>
                     </div>
                     <div class="utilities-queue-job-type" x-text="job.status_message || job.job_type"></div>
                     <div class="utilities-queue-job-meta" x-text="stateLabel(job)"></div>
                   </td>
                   <td class="c align-top">
-                    <span class="utilities-queue-items" x-text="((job.completed_items || 0) + (job.sync_scope === 'artwork' ? (job.skipped_items || 0) : 0)) + '/' + (job.total_items || 0)"></span>
+                    <span class="utilities-queue-items" x-text="((job.completed_items || 0) + (job.sync_scope ? (job.skipped_items || 0) : 0)) + '/' + (job.total_items || 0)"></span>
                   </td>
                   <td class="align-top utilities-queue-progress-cell">
                     <div class="series-mission-control-bar">

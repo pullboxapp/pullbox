@@ -231,6 +231,7 @@ async def test_series_refresh_cascades_publication_choices_and_labels(identity_p
     data.series.publisher = "Publisher"
     data.series.year_start = 1998
     data.series.keyword_choices = ("Time travel", "Science fiction")
+    data.series.genres = ("Science Fiction", "Adventure")
     data.series.publication_choices = {
         "imprint": "Imprint",
         "country": "US",
@@ -258,6 +259,10 @@ async def test_series_refresh_cascades_publication_choices_and_labels(identity_p
         assert values.year_start == 1998 and values.year_start_uncertain is True
         assert values.year_end_uncertain is None and values.title == data.series.title
         assert values.keywords == data.series.keyword_choices
+        assert values.genres == data.series.genres
+        assert next(o for o in saved.baseline.origins if o.field == "genres").managed_source == (
+            Source.METRON_API
+        )
         assert values.publication_notes == "Published quarterly"
         assert next(o for o in saved.baseline.origins if o.field == "keywords").managed_source == (
             Source.METRON_API

@@ -3,7 +3,7 @@
 import json
 import re
 from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -14,12 +14,12 @@ from pullbox.models.metadata_identity import IssueExternalIdentity as Link
 from pullbox.models.metadata_identity import SeriesExternalIdentity
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
 from pullbox.models.whats_new import WhatsNewReleaseCache
-from pullbox.providers.metadata.locg import CATALOG_TTL, SeriesHit, SeriesOverview, SeriesPage
+from pullbox.providers.metadata.locg import SeriesHit, SeriesOverview, SeriesPage
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.schemas.metadata_sources import SourcePolicyRead
 from pullbox.services.locg_cache import release_rows
 from pullbox.services.locg_editions import LOCG, VERIFIED, Edition, linked_edition
-from pullbox.services.locg_series_editor import ProfileContext, profile_values
+from pullbox.services.locg_series_editor import ProfileContext, profile_values, saved_profile
 from pullbox.services.metadata_assembly import supplement
 
 _SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,199}")
@@ -58,18 +58,18 @@ async def context(db: AsyncSession, edition: Edition) -> ProfileContext:
     row = await _read(db, edition)
     if not row:
         return ProfileContext()
+    return edition_context(row, datetime.now(UTC))
+
+
+def edition_context(row: Parent, now: datetime) -> ProfileContext:
     slug = row.slug if row.slug and _SLUG.fullmatch(row.slug) else None
-    if (
-        row.checked_at
-        and row.overview
-        and timedelta(0) <= datetime.now(UTC) - row.checked_at < CATALOG_TTL
-    ):
+    if row.checked_at and row.overview:
         try:
             overview = SeriesOverview.model_validate(row.overview)
         except ValueError:
             return ProfileContext(slug)
-        hit = SeriesHit(id=int(edition.parent_id), title="LOCG", slug=slug, overview=overview)
-        return ProfileContext(slug, (row.checked_at, hit))
+        hit = SeriesHit(id=int(row.parent_external_id), title="LOCG", slug=slug, overview=overview)
+        return saved_profile(slug, row.checked_at, hit, now)
     return ProfileContext(slug)
 
 

@@ -83,6 +83,7 @@ SERIES_FIELDS = frozenset(
         "image_url",
         "volume",
         "language",
+        "genres",
     }
 )
 ISSUE_FIELDS = frozenset(

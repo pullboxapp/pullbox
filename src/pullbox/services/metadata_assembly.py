@@ -301,6 +301,7 @@ def assemble_metadata(
     overrides: frozenset[str] = frozenset(),
     replace_managed: bool = False,
     parent_identities: Sequence[ExternalIdentityRef] = (),
+    verified_edition_parent: bool = False,
     fields: frozenset[str] | None = None,
     archive: ArchiveMetadataReconciliation | None = None,
     publisher_names: PublisherNames | None = None,
@@ -524,8 +525,15 @@ def assemble_metadata(
                     and value == existing
                 ):
                     break
+                # A standalone book can inherit a parent's genres without owning
+                # its series identity, including on a Metron-only refresh.
+                parent_genres = (
+                    verified_edition_parent
+                    and kind is MetadataEntityKind.SERIES
+                    and field == "genres"
+                )
                 may_replace = replace_managed and priority.may_replace(
-                    source, prior, locg_linked=IdentityNamespace.LOCG in verified
+                    source, prior, locg_linked=IdentityNamespace.LOCG in verified or parent_genres
                 )
                 if missing_metadata_value(existing) or may_replace:
                     if (
@@ -537,7 +545,7 @@ def assemble_metadata(
                     values[field] = value
                     # Ordered lists have their own relational projections and need
                     # the same managed provenance as a provider choice in the editor.
-                    managed_list = field in APPEARANCE_GROUP or field == "keywords"
+                    managed_list = field in APPEARANCE_GROUP or field in {"keywords", "genres"}
                     chosen = FieldOrigin(
                         field=field,
                         domain=domain,

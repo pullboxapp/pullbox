@@ -55,7 +55,7 @@ class MetadataRefreshSnapshot(BaseModel):
     candidates: tuple[MetadataCandidate, ...] = ()
 
 
-SUPPLEMENTAL_SERIES_FIELDS = frozenset({"genres", "archive_format"})
+SUPPLEMENTAL_SERIES_FIELDS = frozenset({"archive_format"})
 
 
 def can_supply_issue_field(source: MetadataSource, field: str) -> bool:
@@ -250,6 +250,11 @@ async def fetch_metadata_snapshot(
                     or source not in {MetadataSource.GCD_LOCAL, MetadataSource.GCD_API_V2}
                 )
                 and (kind != MetadataEntityKind.ISSUE or can_supply_issue_field(source, field))
+                and (
+                    kind is not MetadataEntityKind.SERIES
+                    or field != "genres"
+                    or source is MetadataSource.METRON_API
+                )
                 and offers_publication_field(kind, source, field)
                 and (winner is None or rank(source, field) < rank(winner, field))
             ]

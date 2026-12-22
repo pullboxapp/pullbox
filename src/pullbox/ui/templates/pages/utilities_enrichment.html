@@ -58,6 +58,12 @@
 
   {% call section_card(class_name="utility-workspace-shell", body_class="utility-workspace-body utility-tool-body") %}
     {% include "partials/enrichment_modes.html" %}
+    {% if locg_cache_enabled %}
+      <div class="flex flex-wrap items-center gap-3">
+        <a class="btn-ghost btn-sm" href="{{ url }}/locg-overviews">LOCG Overviews</a>
+        <span class="text-sm text-pb-text-sec">Check for missing series details before previewing cached results.</span>
+      </div>
+    {% endif %}
     <nav aria-label="Enrichment scope" hx-boost="true" hx-target="#enrichment" hx-select="#enrichment"
          x-effect="syncLinks($el)" :inert="!ready"
          hx-swap="outerHTML" hx-sync="#enrichment:drop" {% if preview %}hx-indicator="#enrich-loading"{% endif %}>

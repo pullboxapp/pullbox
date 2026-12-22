@@ -40,6 +40,18 @@ class SeriesFacts(BaseModel):
 class ProfileContext:
     slug: str | None = None
     cached: tuple[datetime, SeriesHit] | None = None
+    expired: bool = False
+
+
+def saved_profile(
+    slug: str | None, checked: datetime, hit: SeriesHit, now: datetime
+) -> ProfileContext:
+    """An expired comparison isn't missing, but must not supply new values."""
+    if checked > now or not hit.overview:
+        return ProfileContext(slug)
+    if now - checked >= CATALOG_TTL:
+        return ProfileContext(slug, expired=True)
+    return ProfileContext(slug, (checked, hit))
 
 
 def _verified(
@@ -76,19 +88,26 @@ async def profile_context(
     if not row:
         return ProfileContext()
     url, revision, saved = row
+    return series_context(series_id, external_id, url, revision, saved, now)
+
+
+def series_context(
+    series_id: int,
+    external_id: str,
+    url: str | None,
+    revision: int,
+    saved: Observation | None,
+    now: datetime,
+) -> ProfileContext:
     match = re.fullmatch(
         rf"https://leagueofcomicgeeks\.com/comics/series/{re.escape(external_id)}/([A-Za-z0-9][A-Za-z0-9_-]{{0,199}})/?",
         url or "",
     )
     slug = match[1] if match else None
-    if (
-        saved
-        and saved.external_id == external_id
-        and timedelta(0) <= now - saved.checked_at < CATALOG_TTL
-    ):
+    if saved and saved.external_id == external_id:
         hit = _verified(saved.values_json, series_id, external_id, revision)
-        if hit and hit.overview:
-            return ProfileContext(slug, (saved.checked_at, hit))
+        if hit:
+            return saved_profile(slug, saved.checked_at, hit, now)
     return ProfileContext(slug)
 
 

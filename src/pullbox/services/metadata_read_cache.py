@@ -133,6 +133,8 @@ def _address(
         "page": page,
     }
     # Revalidate only after the cached detail includes all current editor choices.
+    if source is MetadataSource.METRON_API and capability is SourceCapability.SERIES_DETAILS:
+        request["series_genres"] = 1
     if (
         capability is SourceCapability.ISSUE_DETAILS
         and source is not MetadataSource.COMICVINE_LOCAL

@@ -510,6 +510,17 @@ async def _preview_record(
         & allowed
     )
     if not parent:
+        # Local catalogs cannot supply series genres. An absent Metron cache
+        # should not turn that optional field into an unrelated link request.
+        if "genres" not in (locg or {}) and (
+            reader.read_cache is None
+            or MetadataSource.METRON_API not in reader.runtime
+            or not any(
+                ref.namespace == MetadataSource.METRON_API.identity_namespace
+                for ref in record.identities
+            )
+        ):
+            missing = missing.difference({"genres"})
         missing = missing.difference(
             (SUPPLEMENTAL_SERIES_FIELDS | {"keywords"}).difference(locg or {})
         )
