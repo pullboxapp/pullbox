@@ -86,7 +86,25 @@
                     search_label="Search options", local_on_change="directEdit(field)",
                     disabled_expression="busy || locked(field) || field.read_only === true") }}</div>
               </template>
-              <template x-if="field.options.length && field.key !== 'series.language' && field.input_type !== 'publication'">
+              {% if prefix == "issue" and not structured %}
+              <template x-if="field.input_type === 'dimensions'">
+                <div class="space-y-2">
+                  {{ dropdown_select(name="issue-editor-size", trigger_id="issue-editor-value-dimensions",
+                      local_model="drafts.dimensions.sizeChoice", options_expression="sizeOptions(field)",
+                      search_label="Search options", local_on_change="selectSize(field)",
+                      disabled_expression="busy || locked(field) || field.read_only === true") }}
+                  <template x-if="drafts.dimensions.sizeChoice === 'custom'">
+                    <div class="{{ helper_type }}">
+                      <label for="issue-measurements">Width and height</label>
+                      <input id="issue-measurements" class="input-pb mt-1 w-full" type="text" maxlength="255"
+                             x-model="drafts.dimensions.value" placeholder="6 5/8 x 10 3/16 in" aria-describedby="issue-measurements-units">
+                      <span id="issue-measurements-units">Use in, cm or mm. Decimals and fractions are supported.</span>
+                    </div>
+                  </template>
+                </div>
+              </template>
+              {% endif %}
+              <template x-if="field.options.length && field.key !== 'series.language' && !['publication', 'dimensions'].includes(field.input_type)">
                 <div>{{ dropdown_select(name=prefix ~ "-editor-value", trigger_id_expression="'" ~ prefix ~ "-editor-value-' + field.key", local_model="drafts[field.key].value", options_expression="valueOptions(field)", local_on_change="directEdit(field)", disabled_expression="busy || locked(field) || field.read_only === true") }}</div>
               </template>
               <template x-if="!field.options.length && field.input_type === 'textarea'">

@@ -103,6 +103,7 @@ async def test_editor_can_override_physical_details_without_changing_tracking_ty
             "interior_color",
             "cover_type",
             "paper_stock",
+            "dimensions",
             "distribution",
             "volume_designation",
         }
@@ -303,6 +304,108 @@ async def test_issue_dimensions_and_stock_do_not_change_the_run_or_another_copy(
         parent = await db.get(Series, sid)
         assert (parent.dimensions, parent.paper_stock) == ("Standard US", "Glossy")
     assert comic.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("standard Modern Age U.S.", "Standard Modern Age US"),
+        ('6 5/8" x 10 3/16"', "6 5/8 x 10 3/16 in"),
+        ("7.25 in. x 10.875 in.", "7.25 x 10.875 in"),
+    ],
+)
+async def test_issue_dimensions_standardize_without_assigning_series_evidence(
+    managed_series, raw, expected
+):
+    factory, sid, _, _, comic = managed_series
+    before = comic.read_bytes()
+    async with factory.begin() as db:
+        parent = await db.get(Series, sid)
+        parent.dimensions = raw
+        iid = await db.scalar(select(Issue.id).where(Issue.series_id == sid))
+    async with factory.begin() as db:
+        form = await read_issue_library(db, iid)
+        assert form.values["dimensions"] == ""
+        assert form.publication_notes["dimensions"] == f"Series suggests: {expected}."
+        assert expected in form.publication_options["dimensions"]
+        assert "Digest" in form.publication_options["dimensions"]
+        await save_issue_library(
+            db,
+            iid,
+            IssueMetadataEditorReview.model_validate(
+                {
+                    "library_revision": form.revision,
+                    "edits": {"dimensions": {"source": "custom", "value": raw, "protect": True}},
+                }
+            ),
+        )
+    async with factory.begin() as db:
+        form = await read_issue_library(db, iid)
+        assert form.values["dimensions"] == expected
+        assert "dimensions" in form.protected_fields
+        assert "dimensions" not in form.publication_notes
+        assert (await db.get(Series, sid)).dimensions == raw
+        cleared = await save_issue_library(
+            db,
+            iid,
+            IssueMetadataEditorReview.model_validate(
+                {
+                    "library_revision": form.revision,
+                    "edits": {"dimensions": {"source": "clear", "protect": True}},
+                }
+            ),
+        )
+        assert not cleared.values["dimensions"]
+        assert "dimensions" not in cleared.publication_notes
+    assert comic.read_bytes() == before
+
+
+async def test_legacy_size_survives_unrelated_edits_and_mixed_series_is_not_a_preset(
+    managed_series, monkeypatch
+):
+    from pullbox.services import issue_metadata_editor
+
+    factory, sid, _, _, _ = managed_series
+    original = "Oblong album with fold-out"
+    async with factory.begin() as db:
+        parent = await db.get(Series, sid)
+        parent.dimensions = "Digest (#1-2); magazine size (#3)"
+        iid = await db.scalar(select(Issue.id).where(Issue.series_id == sid))
+        form = await read_issue_library(db, iid)
+        assert "dimensions" not in form.publication_notes
+        assert parent.dimensions not in form.publication_options["dimensions"]
+        # Simulate the old free-text editor.
+        with monkeypatch.context() as patch:
+            patch.setattr(issue_metadata_editor, "custom_issue_value", lambda field, value: value)
+            await save_issue_library(
+                db,
+                iid,
+                IssueMetadataEditorReview.model_validate(
+                    {
+                        "library_revision": form.revision,
+                        "edits": {
+                            "dimensions": {"source": "custom", "value": original, "protect": True}
+                        },
+                    }
+                ),
+            )
+    async with factory.begin() as db:
+        form = await read_issue_library(db, iid)
+        assert form.values["dimensions"] == original
+        saved = await save_issue_library(
+            db,
+            iid,
+            IssueMetadataEditorReview.model_validate(
+                {
+                    "library_revision": form.revision,
+                    "edits": {
+                        "paper_stock": {"source": "custom", "value": "Glossy", "protect": False}
+                    },
+                }
+            ),
+        )
+        assert saved.values["dimensions"] == original
+        assert "dimensions" in saved.protected_fields
 
 
 async def test_cover_and_interior_suggestions_are_independent_issue_choices(managed_series):

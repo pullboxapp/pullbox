@@ -2,6 +2,7 @@
 
 import re
 
+from pullbox.core.publication_dimensions import US_COMIC_SIZES, named_size
 from pullbox.schemas.publication import PublicationFacts
 
 _FORMATS = {
@@ -161,7 +162,6 @@ ISSUE_PUBLICATION_OPTIONS = {
 }
 PHYSICAL_LABELS = ("dimensions", "paper_stock")
 
-_COMIC_SIZE = re.compile(r"standard (?:golden|silver|bronze|modern) age u\.? ?s\.?")
 _MINI_SERIES = re.compile(r"\d{1,3} issue (?:mini ?series|limited series)")
 _TECHNIQUE = re.compile(r"\b(?:" + "|".join(_CONSTRUCTION) + r")\b")
 _WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
@@ -280,7 +280,7 @@ def _publication_type(
         # GCD uses "magazine" for comics too. A mixed or missing size isn't proof.
         if dimensions in {"magazine size", "standard magazine size"}:
             return "magazine"
-        if not binding and _COMIC_SIZE.fullmatch(dimensions):
+        if not binding and named_size(dimensions) in US_COMIC_SIZES:
             return "single_issue"
         return None
     if publication in _TYPES:

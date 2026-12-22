@@ -1004,7 +1004,6 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     values = {
         "Cover prices": "3.99 USD\n4.99 CAD",
-        "Dimensions": "6.5 x 10 in",
         "Variant name": "Cover B",
         "Printing": "002",
         "Distributor SKU": "001a-A/13",
@@ -1016,6 +1015,14 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
     expect(dialog.get_by_role("button", name="New Publishing format", exact=True)).to_have_count(0)
     expect(dialog.get_by_label("New Dimensions", exact=True)).to_be_hidden()
     physical.click()
+    size = dialog.get_by_role("button", name="New Dimensions", exact=True)
+    size.click()
+    page.get_by_role("option", name="Custom measurements", exact=True).click()
+    measurement = dialog.get_by_label("Width and height", exact=True)
+    expect(measurement).to_be_visible()
+    measurement.fill('6 5/8" by 10 3/16"')
+    size_lock = dialog.get_by_role("button", name="Protect Dimensions from refresh")
+    size_lock.click()
     for name, value in values.items():
         dialog.get_by_label("New " + name, exact=True).fill(value)
     materials = {"Paper stock": "Glossy", "Cover type": "Foil"}
@@ -1041,6 +1048,19 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
     physical.click()
     for name, value in values.items():
         expect(dialog.get_by_label("New " + name, exact=True)).to_have_value(value)
+    expect(measurement).to_have_value("6 5/8 x 10 3/16 in")
+    expect(measurement).to_be_disabled()
+    expect(size).to_be_disabled()
+    size_lock.click()
+    size.click()
+    page.get_by_role("option", name="Digest", exact=True).click()
+    expect(measurement).to_be_hidden()
+    dialog.get_by_role("button", name="Undo Dimensions value change").click()
+    expect(measurement).to_have_value("6 5/8 x 10 3/16 in")
+    measurement.clear()
+    expect(dialog.get_by_role("button", name="Save changes")).to_be_disabled()
+    size.click()
+    page.get_by_role("option", name="No value", exact=True).click()
     for name, value in materials.items():
         picker = dialog.get_by_role("button", name="New " + name, exact=True)
         expect(picker).to_have_text(value)
@@ -1073,7 +1093,7 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
         ("Distributor SKU", "001a-B/2026.12-Variant"),
         ("Binding", "Hardcover"),
         ("Publication type", "Graphic Novel"),
-        ("Dimensions", "7 x 10 in"),
+        ("Dimensions", "Standard Modern Age US"),
         ("Paper stock", "Glossy"),
         ("Cover type", "Glossy Cardstock"),
         ("Edition", "Omnibus"),
@@ -1099,7 +1119,7 @@ def test_library_only_edit_uses_library_save_even_for_a_comic_with_a_file(
     in_group = label not in {"Summary type", "Distributor SKU"}
     if in_group:
         physical.click()
-    dropdown = label not in {"Distributor SKU", "Dimensions"}
+    dropdown = label != "Distributor SKU"
     field = (
         dialog.get_by_role("button", name=f"New {label}", exact=True)
         if dropdown

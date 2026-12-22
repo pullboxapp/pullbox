@@ -23,6 +23,7 @@ from pullbox.core.publication_colors import (
     interior_color,
     series_color_hints,
 )
+from pullbox.core.publication_dimensions import NAMED_SIZES, normalize_dimensions
 from pullbox.core.publication_stock import STOCK_OPTIONS, series_stock_hints, stock_choice
 from pullbox.models import Issue, Series
 from pullbox.schemas.issue_metadata_editor import (
@@ -140,6 +141,11 @@ def library_read(
         "imprint": state.series_imprint,
     }
     options = {**ISSUE_PUBLICATION_OPTIONS, **COLOR_OPTIONS, **STOCK_OPTIONS}
+    options["dimensions"] = {name: name for name in NAMED_SIZES}
+    values["dimensions"] = normalize_dimensions(member.values.dimensions) or values["dimensions"]
+    size_hint = normalize_dimensions(state.series.values.dimensions)
+    if size_hint and not values["dimensions"] and "dimensions" not in locked:
+        options["dimensions"][size_hint] = size_hint
     cover_build = normalize(construction=member.values.cover_type).construction
     if cover_build:
         values["cover_type"] = ""
@@ -152,7 +158,7 @@ def library_read(
     suggestions = {
         **series_color_hints(state.series.values.color),
         **series_stock_hints(state.series.values.paper_stock),
-        "dimensions": state.series.values.dimensions,
+        "dimensions": size_hint,
     }
     notes = {
         key: f"Series suggests: {label.rstrip('.')}."

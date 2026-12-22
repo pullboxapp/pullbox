@@ -71,7 +71,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       xmlKey: "issue.black_and_white"},
     {key: "cover_type", label: "Cover type", input_type: "publication", physical: true},
     {key: "paper_stock", label: "Paper stock", input_type: "publication", physical: true},
-    {key: "dimensions", label: "Dimensions", input_type: "text", max_length: 255, physical: true},
+    {key: "dimensions", label: "Dimensions", input_type: "dimensions", physical: true},
     {key: "printing", label: "Printing", input_type: "text", max_length: 255, physical: true,
       reason: "Library only. Enter the printing as shown in your copy, such as Second printing."},
     {key: "isbn", label: "ISBN", input_type: "text", max_length: 40},
@@ -198,11 +198,31 @@ function issueLibraryEditor(id, managed, sync = {}) {
     },
     initialDraft(field) {
       const draft = controls.initialDraft.call(this, field);
+      if (field.key === "dimensions") {
+        const preset = field.options.some(option => option.value === draft.value);
+        draft.sizeChoice = draft.value && !preset ? "custom" : draft.value;
+        draft.measurements = preset ? "" : draft.value;
+      }
       if (field.row) draft.value = this.rowsFor(field, this.original.structured?.[field.key]);
       if (field.row === "link") draft.provider = this.original.primary_provider || null;
       return draft;
     },
+    sizeOptions(field) {
+      return [...this.valueOptions(field), {value: "custom", label: "Custom measurements"}];
+    },
+    selectSize(field) {
+      const draft = this.drafts.dimensions;
+      draft.value = draft.sizeChoice === "custom" ? draft.measurements : draft.sizeChoice;
+      this.directEdit(field);
+      if (draft.sizeChoice === "custom") this.$nextTick(() => document.getElementById("issue-measurements")?.focus());
+    },
+    needsMeasurements() {
+      const draft = this.drafts.dimensions;
+      return draft?.sizeChoice === "custom" && !draft.value.trim();
+    },
     directEdit(field, badNumber = false) {
+      if (field.key === "dimensions" && this.drafts.dimensions.sizeChoice === "custom")
+        this.drafts.dimensions.measurements = this.drafts.dimensions.value;
       if (field.key === "prices") this.drafts.prices.pricePrompt = null;
       if (field.row) return this.updateRows(field);
       controls.directEdit.call(this, field, badNumber);
@@ -391,6 +411,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       if (this.mode === "file" && this.file?.provider_ids?.length) return "Review provider IDs before syncing this comic.";
       const numberError = this.bookNumberError();
       if (numberError) return numberError;
+      if (this.needsMeasurements()) return "Enter the width and height in Physical publication details, or choose another size.";
       const hidden = this.hiddenSelections();
       if (hidden.length) return hidden.map(f => f.label).join(", ") +
         (hidden.length === 1 ? " is pending." : " are pending.") + " Expand Additional file fields to review before saving.";
@@ -555,7 +576,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
           reset_only: !!(inFile && row.reset_only),
           primary_link_locked: !!(inFile && row.primary_link_locked),
           reason: (inFile && reviewed && (!field.physical || !row.editable) && row.reason) || this.original.publication_notes?.[field.key] || field.reason,
-          options: field.input_type === "publication"
+          options: field.input_type === "publication" || field.input_type === "dimensions"
             ? Object.entries(this.original.publication_options[field.key]).map(([value, label]) => ({value, label}))
             : (values || []).map(value => ({value, label: valueLabel(field.key, value)})),
           current: field.key === "content_rating" ? this.ratingLabel(current) : current,
@@ -637,7 +658,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       if (this.comparingCopies()) return !this.busy && !this.confirmingDiscard && !this.missingCopies().length;
       if (this.mode === "file" && this.file?.provider_ids?.length) return false;
       return !this.busy && !this.stale && !this.confirmingDiscard && !this.drafts.prices?.pricePrompt
-        && !this.bookNumberError() && !this.hiddenSelections().length && !this.pendingChoices().length
+        && !this.bookNumberError() && !this.needsMeasurements() && !this.hiddenSelections().length && !this.pendingChoices().length
         && (this.mode === "file" ? !!this.file && (this.changes().length || this.fileChoiceCount() || !this.file.unchanged)
           : !!this.changes().length && !this.fileChoiceCount())
         && !this.changes().some(field => this.drafts[field.key].badNumber);

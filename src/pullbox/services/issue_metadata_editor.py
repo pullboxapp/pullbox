@@ -57,6 +57,7 @@ from pullbox.core.publication_colors import (
     comicinfo_flag,
     interior_color,
 )
+from pullbox.core.publication_dimensions import normalize_dimensions
 from pullbox.core.publication_stock import STOCK_OPTIONS, stock_choice
 from pullbox.schemas.issue_metadata_editor import (
     EDITOR_XML_FIELDS,
@@ -407,6 +408,13 @@ def issue_library_revision(state: SeriesRefreshState) -> str:
 
 
 def custom_issue_value(field: str, text: str) -> object:
+    if field == "dimensions":
+        if size := normalize_dimensions(text):
+            return size
+        raise IssueMetadataEditError(
+            "Choose a named size or enter width x height in inches, cm or mm, "
+            "such as 6 5/8 x 10 3/16 in."
+        )
     if field == "volume_number":
         if not (text.isascii() and text.isdecimal() and len(text) <= 6 and int(text) > 0):
             raise IssueMetadataEditError("Enter a volume number from 1 to 999999.")
