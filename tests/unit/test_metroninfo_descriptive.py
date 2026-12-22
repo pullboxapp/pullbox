@@ -155,7 +155,13 @@ def test_malformed_rich_fields_report_safe_locators(xml: str, locator: str) -> N
     assert "x" * 100 not in repr(data.diagnostics)
 
 
-@pytest.mark.parametrize("lang", ["en-US", "ENG", "E1", "../", ""])
+@pytest.mark.parametrize("lang", ["en-US", "ENG", "English"])
+def test_series_language_accepts_equivalent_forms(lang: str) -> None:
+    data = parse_metroninfo(_xml(series=f'<Series lang="{lang}"><Name>A</Name></Series>'))
+    assert data.language == "en" and not data.diagnostics
+
+
+@pytest.mark.parametrize("lang", ["en-INVALID", "ZZZ", "E1", "../", ""])
 def test_invalid_series_language_is_reported_not_inferred(lang: str) -> None:
     data = parse_metroninfo(_xml(series=f'<Series lang="{lang}"><Name>A</Name></Series>'))
     assert (Code.INVALID_FIELD, "Series/@lang") in {

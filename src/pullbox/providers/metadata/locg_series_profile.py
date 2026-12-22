@@ -4,31 +4,9 @@ import re
 from importlib import import_module
 from typing import Any
 
+from pullbox.core.languages import language_code
 from pullbox.providers.metadata.locg import SeriesHit, SeriesOverview
 from pullbox.providers.metadata.locg_contents import MAX_DESCRIPTION
-
-_LANGUAGES = {
-    "english": "en",
-    "french": "fr",
-    "spanish": "es",
-    "german": "de",
-    "italian": "it",
-    "dutch": "nl",
-    "portuguese": "pt",
-    "japanese": "ja",
-    "chinese": "zh",
-    "korean": "ko",
-    "swedish": "sv",
-    "danish": "da",
-    "finnish": "fi",
-    "norwegian": "no",
-    "polish": "pl",
-    "russian": "ru",
-    "turkish": "tr",
-    "arabic": "ar",
-    "greek": "el",
-    "czech": "cs",
-}
 
 
 def _text(node: Any) -> str:
@@ -113,7 +91,7 @@ def parse_series(raw: bytes, series_id: int, slug: str) -> SeriesHit | None:
         overview=SeriesOverview(
             description=_synopsis(tree, title, publisher),
             year_end=end if start and end and end >= start else None,
-            language=_LANGUAGES.get(fields.get("language", "").casefold()),
+            language=language_code(fields.get("language")),
             genres=_labels(fields.get("genres", "")),
             keywords=_labels(
                 fields.get("themes", ""), age if age.casefold().endswith(" age") else ""

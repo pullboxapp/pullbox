@@ -28,6 +28,7 @@ from pullbox.services import (
     creator_matches,
     enrichment_jobs,
     imprint_reconciliation,
+    language_reconciliation,
     metadata_cache_admin,
     publication_apply,
     publication_reconciliation,
@@ -958,6 +959,7 @@ async def _reconciliation_page(
     applied: int | None = None,
     applied_relationships: int | None = None,
     applied_imprints: int | None = None,
+    applied_languages: int | None = None,
     applied_publications: int | None = None,
     publication_error: str = "",
     publication_page: int | None = None,
@@ -967,6 +969,7 @@ async def _reconciliation_page(
     plan = await publisher_reconciliation.preview(session)
     relationships = await publisher_relationships.preview(session)
     imprints = await imprint_reconciliation.preview(session, relationships)
+    languages = await language_reconciliation.preview(session)
     publications = (
         await publication_reconciliation.preview(
             session, page=publication_page, query=publication_q
@@ -991,6 +994,9 @@ async def _reconciliation_page(
             publication_error=publication_error,
             imprint_token=imprints.confirmation(user.id) if imprints.ready_codes else "",
             applied_imprints=applied_imprints,
+            languages=languages,
+            language_token=languages.confirmation(user.id) if languages.ready_ids else "",
+            applied_languages=applied_languages,
             relationship_token=relationships.confirmation(user.id)
             if relationships.ready_ids
             else "",
@@ -1099,6 +1105,35 @@ async def apply_imprints(
             ),
         )
     return await _reconciliation_page(request, user, session, applied_imprints=count)
+
+
+@page_router.post(
+    _RECONCILE_URL + "/languages", response_class=HTMLResponse, include_in_schema=False
+)
+async def apply_languages(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    preview_token: Annotated[str, Form(min_length=1, max_length=512)],
+    selected: Annotated[list[str], Form()],
+) -> Response:
+    if user in session:
+        session.expunge(user)
+    try:
+        count = await language_reconciliation.apply(session, user.id, preview_token, selected)
+        await session.commit()
+    except (ValueError, IntegrityError):
+        await session.rollback()
+        return await _reconciliation_page(
+            request,
+            user,
+            session,
+            error=(
+                "Nothing was changed. The language preview expired or the selected series "
+                "could not be verified. Review the new preview before applying."
+            ),
+        )
+    return await _reconciliation_page(request, user, session, applied_languages=count)
 
 
 @page_router.post(

@@ -10,7 +10,7 @@ from xml.etree import ElementTree as ET
 from pydantic import ValidationError
 
 from pullbox.core.archive_metadata import ArchiveMetadataFiles
-from pullbox.core.archive_metadata_fields import normalize_comicinfo_aliases
+from pullbox.core.archive_metadata_fields import archive_language_code, normalize_comicinfo_aliases
 from pullbox.core.comicinfo_text import descriptive_text
 from pullbox.core.featured_names import APPEARANCE_FIELDS
 from pullbox.core.metadata_xml import MetadataXmlError, parse_metadata_xml
@@ -127,6 +127,11 @@ def preserved_roots(
                     raise ArchiveMetadataRenderError("unsupported_content", name)
                 root.attrib.pop("version", None)
                 root.attrib.pop(_SCHEMA_HINT, None)
+                # Repair only the series attribute before full schema validation.
+                # Alternate titles can be in different languages.
+                series = root.find("Series")
+                if series is not None and (code := archive_language_code(series.get("lang"))):
+                    series.set("lang", code)
                 for node in root.findall("IDS/ID"):
                     source = node.get("source", "").strip().casefold()
                     label = {

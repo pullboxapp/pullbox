@@ -72,7 +72,15 @@
             <fieldset x-show="field.input_type !== 'titles'" :disabled="busy || locked(field) || field.read_only === true" :class="(locked(field) || field.read_only === true) && 'opacity-60'" class="min-w-0 flex-1 space-y-2" @input="if ($event.target.matches('textarea,input:not([type=hidden])')) directEdit(field, $event.target.validity.badInput)">
               {% if structured %}{% with unified=true %}{% include "partials/issue_metadata_rows.html" %}{% endwith %}{% endif %}
               <label x-show="!field.row" class="sr-only" :for="'{{ prefix }}-editor-value-' + field.key" x-text="'New ' + field.label"></label>
-              <template x-if="field.options.length">
+              {% if prefix == "series" %}
+              <template x-if="field.key === 'series.language' && field.options.length">
+                <div>{{ dropdown_select(name="series-editor-language", trigger_id_expression="'series-editor-value-' + field.key",
+                    local_model="drafts[field.key].value", options_expression="languageOptions(field)",
+                    search_label="Search languages", local_on_change="directEdit(field)",
+                    disabled_expression="busy || locked(field) || field.read_only === true") }}</div>
+              </template>
+              {% endif %}
+              <template x-if="field.options.length && field.key !== 'series.language'">
                 <div>{{ dropdown_select(name=prefix ~ "-editor-value", trigger_id_expression="'" ~ prefix ~ "-editor-value-' + field.key", local_model="drafts[field.key].value", options_expression="valueOptions(field)", local_on_change="directEdit(field)", disabled_expression="busy || locked(field) || field.read_only === true") }}</div>
               </template>
               <template x-if="!field.options.length && field.input_type === 'textarea'">

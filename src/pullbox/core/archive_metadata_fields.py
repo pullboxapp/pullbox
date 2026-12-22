@@ -2,6 +2,7 @@
 
 from xml.etree import ElementTree as ET
 
+from pullbox.core.languages import language_code
 from pullbox.core.metadata_identity import ExternalIdentityRef, IdentityNamespace
 from pullbox.schemas.metadata_credits import MetadataCredit, parse_credits
 
@@ -46,11 +47,7 @@ def archive_issue_title(value: str | None) -> str | None:
     return value.strip() or value
 
 
-def archive_language_code(value: str | None) -> str | None:
-    """Both XML formats can share a two-letter code. Never truncate a locale."""
-    if value and len(value) == 2 and value.isascii() and value.isalpha():
-        return value.lower()
-    return None
+archive_language_code = language_code
 
 
 def plain_comicinfo_field(node: ET.Element) -> bool:

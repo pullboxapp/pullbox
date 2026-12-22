@@ -18,6 +18,7 @@ from pullbox.config import get_settings
 from pullbox.core.config_resolver import get_application_secret
 from pullbox.core.featured_names import APPEARANCE_GROUP
 from pullbox.core.issue_numbers import normalize_issue_number_text
+from pullbox.core.languages import language_label
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
 from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueAppearance, IssueStatus, IssueUniverse
@@ -356,7 +357,9 @@ def _fill_snapshot(
     return MetadataBaselineWrite(record.local_id, snapshot, record.baseline_revision)
 
 
-def _display(value: object) -> str:
+def _display(key: str, value: object) -> str:
+    if key == "language" and isinstance(value, str):
+        return language_label(value)
     if isinstance(value, ContentRating):
         return value.label
     if isinstance(value, tuple):
@@ -404,7 +407,7 @@ def _proposals(
         if key == "content_rating" and source != MetadataSource.GCD_LOCAL:
             continue
         label = SOURCE_LABELS[source] + (" (cached)" if cached and source in _API else "")
-        changes.append(Proposal(key, name, _display(value), label))
+        changes.append(Proposal(key, name, _display(key, value), label))
     return changes
 
 
@@ -624,7 +627,10 @@ async def _preview_record(
             if key in missing and key in locg and origin.copied_from == "locg":
                 changes.append(
                     Proposal(
-                        key, labels[key], _display(getattr(snapshot.values, key)), "LOCG (cached)"
+                        key,
+                        labels[key],
+                        _display(key, getattr(snapshot.values, key)),
+                        "LOCG (cached)",
                     )
                 )
     notices = []

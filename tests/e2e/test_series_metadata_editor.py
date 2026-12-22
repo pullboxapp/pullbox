@@ -1223,6 +1223,18 @@ def test_publication_titles_are_collapsed_last_and_keep_drafts(
         }
     )
     editor_api["fields"].insert(1, field)
+    editor_api["fields"].append(
+        _field(
+            "language",
+            "Language",
+            "en",
+            input_type="select",
+            options=[
+                {"value": "en", "label": "en - English"},
+                {"value": "fr", "label": "fr - French"},
+            ],
+        )
+    )
     dialog = _open(page, seeded_server)
     toggle = dialog.get_by_role("button", name="Alternate publication titles (1)", exact=True)
     expect(toggle).to_have_attribute("aria-expanded", "false")
@@ -1232,7 +1244,7 @@ def test_publication_titles_are_collapsed_last_and_keep_drafts(
     toggle.click()
     table = dialog.get_by_role("table", name="Alternate publication titles")
     expect(table.get_by_role("columnheader")).to_have_text(["Title", "Language", "Actions"])
-    expect(table.get_by_role("button", name="Title language 1")).to_have_text("French")
+    expect(table.get_by_role("button", name="Title language 1")).to_have_text("fr - French")
     expect(table.get_by_label("Publication title 1", exact=True)).to_be_in_viewport(ratio=1)
     assert_no_axe_violations(
         page, name="alternate-titles", include=['[aria-labelledby="series-editor-title"]']
@@ -1259,16 +1271,16 @@ def test_publication_titles_are_collapsed_last_and_keep_drafts(
     search = page.get_by_role("searchbox", name="Search languages")
     expect(search).to_be_focused()
     search.fill("nomatches")
-    expect(page.get_by_text("No matches", exact=True)).to_be_visible()
+    expect(page.get_by_role("status").filter(has_text="No matches")).to_be_visible()
     search.press("Escape")
     expect(language).to_be_focused()
-    expect(language).to_have_text("French")
+    expect(language).to_have_text("fr - French")
     language.click()
     expect(search).to_be_focused()
     expect(search).to_have_value("")
     search.fill("en")
     search.press("Enter")
-    expect(language).to_have_text("English")
+    expect(language).to_have_text("en - English")
     expect(dialog.locator("footer")).to_contain_text("1 unsaved change")
     dialog.get_by_role("button", name="Undo Alternate publication titles value change").click()
     dialog.get_by_role("button", name="Close", exact=True).click()
@@ -1375,6 +1387,26 @@ def test_series_publication_inputs_and_certainty(authed_page, seeded_server):
 
 
 @pytest.mark.usefixtures("sync_disabled")
+def test_series_language_dropdown_sends_only_the_two_letter_code(authed_page, seeded_server):
+    page = authed_page
+    writes = _capture_write(page)
+    dialog = _open(page, seeded_server)
+    trigger = dialog.get_by_role("button", name="New Language", exact=True)
+    search = page.get_by_role("searchbox", name="Search languages")
+    trigger.click(timeout=4000)
+    search.fill("French")
+    page.get_by_role("option", name="fr - French", exact=True).click()
+    expect(trigger).to_have_text("fr - French")
+    trigger.click()
+    search.fill("ja")
+    page.get_by_role("option", name="ja - Japanese", exact=True).click()
+    expect(trigger).to_have_text("ja - Japanese")
+    dialog.get_by_role("button", name="Save changes", exact=True).click()
+    expect(dialog.get_by_role("alert")).to_have_text("Test write captured.")
+    assert writes[0]["edits"]["language"]["value"] == "ja"
+
+
+@pytest.mark.usefixtures("sync_disabled")
 def test_editor_real_api_previews_typed_library_only_corrections(authed_page, seeded_server):
     page = authed_page
     writes = _capture_write(page)
@@ -1395,14 +1427,14 @@ def test_editor_real_api_previews_typed_library_only_corrections(authed_page, se
     search = page.get_by_role("searchbox", name="Search languages")
     expect(search).to_be_focused()
     search.fill("fre")
-    expect(page.get_by_role("option", name="French", exact=True)).to_be_visible()
-    expect(page.get_by_role("option", name="English", exact=True)).to_be_hidden()
+    expect(page.get_by_role("option", name="fr - French", exact=True)).to_be_visible()
+    expect(page.get_by_role("option", name="en - English", exact=True)).to_be_hidden()
     search.press("Enter")
-    expect(language).to_have_text("French")
+    expect(language).to_have_text("fr - French")
     dialog.get_by_role("button", name="Add publication title").click()
     dialog.get_by_label("Publication title 2", exact=True).fill("The Harbor")
     expect(dialog.get_by_role("button", name="Title language 2", exact=True)).to_have_text(
-        "English"
+        "en - English"
     )
     expect(dialog.get_by_role("button", name="Alternate publication titles (2)")).to_be_visible()
     for action in (
@@ -1415,7 +1447,7 @@ def test_editor_real_api_previews_typed_library_only_corrections(authed_page, se
         expect(button.locator("svg")).to_be_visible()
     dialog.get_by_role("button", name="Move publication title 2 up").click()
     expect(dialog.get_by_label("Publication title 1", exact=True)).to_have_value("The Harbor")
-    expect(language).to_have_text("English")
+    expect(language).to_have_text("en - English")
     dialog.get_by_role("button", name="Move publication title 1 down").click()
     lock = dialog.get_by_role("button", name="Protect Alternate publication titles from refresh")
     lock.click()

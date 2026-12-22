@@ -17,6 +17,13 @@ def page(key, name, slug, years, description, rows):
     """.encode()
 
 
+def test_overview_language_uses_the_same_registry_as_other_series():
+    for text, code in (("Bengali", "bn"), ("eng", "en"), ("fr-CA", "fr"), ("en/es", None)):
+        raw = page(206998, "Of the Earth", "of-the-earth", "2026", "Home.", [("Language", text)])
+        hit = parse_series(raw, 206998, "of-the-earth")
+        assert hit and hit.overview and hit.overview.language == code
+
+
 def test_limited_series_profile_is_not_issue_or_status_data():
     raw = page(
         206998,

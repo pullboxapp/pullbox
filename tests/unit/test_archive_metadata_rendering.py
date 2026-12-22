@@ -638,7 +638,7 @@ def test_partial_publication_date_cannot_be_replaced_by_unrelated_full_date(ci, 
 def test_schema_failure_never_returns_half_a_pair():
     series, issue = snapshots()
     series = series.model_copy(
-        update={"values": series.values.model_copy(update={"language": "english"})}
+        update={"values": series.values.model_copy(update={"language": "english, french"})}
     )
     with pytest.raises(ArchiveMetadataRenderError, match="invalid_output"):
         render_archive_metadata(series, issue, files())

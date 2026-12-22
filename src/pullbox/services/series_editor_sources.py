@@ -81,7 +81,13 @@ def _retained_values(
         or not _cross_ids_match(observation.cross_identities, links)
     ):
         return None
-    return observation.values
+    values = observation.values.copy()
+    if "language" in values:
+        try:
+            values["language"] = _display(_validated("language", values["language"]))
+        except ValueError:
+            del values["language"]
+    return values
 
 
 def _values(profile: ProviderSeriesRead) -> dict[str, str]:

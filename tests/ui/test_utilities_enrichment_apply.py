@@ -50,10 +50,12 @@ async def test_enrichment_persists_series_volume_and_language_columns(
     async def publication(self, identifier, **kwargs):
         result = await original(self, identifier, **kwargs)
         result.data.volume = "IV"
-        result.data.language = "fr"
+        result.data.language = "fr-CA"
         return result
 
     monkeypatch.setattr(ComicVineLocalSource, "series", publication)
+    page = await authenticated_client.get(URL, params={"series_id": sid, "groups": "publication"})
+    assert "fr - French" in page.text
     data = await preview(authenticated_client, sid, groups="publication")
     response = await submit(authenticated_client, data)
     assert "Filled 2 missing values" in response.text

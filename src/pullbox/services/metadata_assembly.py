@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from pullbox.core.featured_names import APPEARANCE_FIELDS, APPEARANCE_GROUP
 from pullbox.core.issue_numbers import parse_issue_number_text
+from pullbox.core.languages import language_code
 from pullbox.core.metadata_identity import (
     ExternalIdentityRef,
     IdentityNamespace,
@@ -157,6 +158,10 @@ def supplement(
     values = snapshot.values.model_dump()
     origins = {o.field: o for o in snapshot.origins}
     for field, value in fields.items():
+        if field == "language" and snapshot.entity_kind == MetadataEntityKind.SERIES:
+            if snapshot.values.language and not language_code(snapshot.values.language):
+                continue
+            value = language_code(value) if isinstance(value, str) else None
         if _brand_choice(origins.get("publisher"), snapshot.values.publisher, field, value):
             continue
         if missing_metadata_value(value) or not eligible(snapshot, field, policies, source=source):
@@ -267,6 +272,7 @@ def _candidate_values(
         if "universes" in fields:
             values["universes"] = candidate.universe_choices
     if isinstance(candidate, ProviderSeriesRead):
+        values["language"] = language_code(candidate.language)
         try:
             MetadataValues(issue_count=candidate.issue_count)
         except ValidationError:
@@ -402,10 +408,29 @@ def assemble_metadata(
         domain = field_domain(kind, field)
         prior = origins.get(field)
         edited = previous is not None and existing != getattr(previous.values, field)
+        if kind is MetadataEntityKind.SERIES and field == "language":
+            code = language_code(current.language)
+            if code and previous and code == language_code(previous.values.language):
+                edited = False
+            if (
+                code
+                and (fields is None or field in fields)
+                and not (field in overrides or edited or (prior and prior.user_override))
+            ):
+                existing = values[field] = code
         if edited and field == "prices" and previous and current.prices and previous.values.prices:
             edited = not equivalent_prices(current.prices, previous.values.prices)
         protected = field in overrides or edited or (prior is not None and prior.user_override)
         chosen = prior or FieldOrigin(field=field, domain=domain, observed_at=now)
+        if (
+            kind == MetadataEntityKind.SERIES
+            and field == "language"
+            and current.language
+            and not language_code(current.language)
+            and not protected
+        ):
+            assembled.append(chosen)
+            continue
         if protected:
             # Keep an explicit source choice on refresh, not on out-of-editor changes.
             if edited or not (
@@ -608,6 +633,10 @@ def _archive_values(
         if archive.verified_file_pages is not None:
             return archive.issue.model_copy(update={"page_count": None})
         return archive.issue
+    if archive.series.language and not language_code(archive.series.language):
+        # Keep the raw value for file review without promoting it to the library.
+        diagnostics.add("archive:series:language:disagreement")
+        return archive.series.model_copy(update={"language": None})
     return archive.series
 
 

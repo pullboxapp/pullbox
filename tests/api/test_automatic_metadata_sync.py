@@ -1735,7 +1735,15 @@ async def test_language_follows_the_comic_not_the_whole_series(sec_db, tmp_path,
 
 @pytest.mark.parametrize(
     ("ci_code", "mi_code", "library_code"),
-    [("EN", "en", None), ("EN", None, None), (None, "en", None), ("en", "en", "EN")],
+    [
+        ("EN", "en", None),
+        ("EN", None, None),
+        (None, "en", None),
+        ("en", "en", "EN"),
+        ("English", "en-US", None),
+        ("eng", "English", None),
+        ("en", "en", "en_US"),
+    ],
 )
 async def test_refresh_normalizes_only_agreed_language_in_existing_pair(
     sec_db, tmp_path, refresh, ci_code, mi_code, library_code
@@ -1760,7 +1768,9 @@ async def test_refresh_normalizes_only_agreed_language_in_existing_pair(
             assert fromstring(archive.read("ComicInfo.xml")).findtext("LanguageISO") == "en"
             assert fromstring(archive.read("MetronInfo.xml")).find("Series").get("lang") == "en"
         async with sec_db() as session:
-            assert (await issue_editor_state(session, iid)).series.values.language == library_code
+            assert (await issue_editor_state(session, iid)).series.values.language == (
+                "en" if library_code else None
+            )
         assert (await refresh(sid))["counts"] == {"current": 1}
 
 
@@ -1809,7 +1819,7 @@ async def test_language_never_overwrites_disagreements(sec_db, tmp_path, refresh
     async with prepared(sec_db, tmp_path) as (path, staged, plan):
         sid = plan.target.binding.metadata.series.local_id
         iid = plan.target.binding.metadata.issues[0].local_id
-        code = "en-US" if scenario == "invalid" else "en"
+        code = "en-invalid" if scenario == "invalid" else "en"
         await seed_languages(
             sec_db, path, staged, plan, code, "fr", single=scenario != "different_xml"
         )
@@ -1818,7 +1828,10 @@ async def test_language_never_overwrites_disagreements(sec_db, tmp_path, refresh
         before = path.read_bytes(), path.stat().st_mtime_ns
         async with sec_db() as session:
             opened = await inspect_issue_sync(session, iid)
-            assert any(c.key == "series.language" for c in opened.preview.conflicts)
+            conflict = next(c for c in opened.preview.conflicts if c.key == "series.language")
+            if scenario == "different_xml":
+                labels = {item.value for item in conflict.options}
+                assert {"en - English", "fr - French"} <= labels
         report = await refresh(sid)
         assert report["counts"] == {"attention": 1}, report["targets"]
         assert before == (path.read_bytes(), path.stat().st_mtime_ns)

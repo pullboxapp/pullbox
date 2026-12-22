@@ -13,6 +13,7 @@ from pullbox.core.archive_metadata_fields import (
     xml_credits,
 )
 from pullbox.core.catalog_page_count import CatalogPageCount
+from pullbox.core.languages import language_label
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.core.metadata_plain_text import plain_description
 from pullbox.core.metroninfo_schema import metron_credit_roles
@@ -419,7 +420,11 @@ def review_metadata_fields(
                 raise ArchiveMetadataRenderError("invalid_choice", field)
             display = [
                 FileMetadataOption(
-                    source=source, value=_display(value), selectable=source in allowed
+                    source=source,
+                    value=language_label(value)
+                    if field == "language" and isinstance(value, str)
+                    else _display(value),
+                    selectable=source in allowed,
                 )
                 for source, value in options.items()
             ]

@@ -8,6 +8,7 @@ import pytest
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.models import Series
 from pullbox.schemas.series_metadata_editor import SeriesMetadataEditorReview
+from pullbox.services import language_reconciliation
 from pullbox.services.metadata_assembly import assemble_metadata
 from pullbox.services.metadata_series_refresh_state import read_series_refresh_state
 from pullbox.services.series_metadata_editor import (
@@ -528,6 +529,65 @@ async def test_publication_titles_can_be_restored_from_a_verified_sidecar(manage
         assert [entry.model_dump() for entry in draft.title_draft] == titles
         assert draft.overridden
     assert (sidecar.read_bytes(), sidecar.stat().st_mtime_ns) == before
+    assert (comic.read_bytes(), comic.stat().st_mtime_ns) == original
+
+
+async def test_series_language_from_sidecar_round_trips_without_relabeling_titles(managed_series):
+    factory, series_id, _, folder, _ = managed_series
+    sidecar = folder / "series.json"
+    sidecar.write_text(json.dumps({"ComicID": 42, "Language": "fr-CA"}))
+    async with factory() as session:
+        plan = await prepare_series_editor(session, series_id, SeriesMetadataEditorReview())
+        field = next(f for f in plan.preview.editor_fields if f.key == "series.language")
+        source = next(s for s in field.sources if s.token != "library")
+        assert source.value == "fr"
+    titles = [{"name": "The Harbor", "language": "en"}]
+    edits = {
+        "language": {"action": "sidecar", "source": source.token},
+        "publication_titles": {"action": "set", "value": titles},
+    }
+    review = SeriesMetadataEditorReview.model_validate({"edits": edits})
+    plan = await save(factory, series_id, review)
+    async with factory() as session:
+        assert (await run_series_editor_target(session, plan, 0))["outcome"] == "saved"
+        assert (await session.get(Series, series_id)).language == "fr"
+        saved = (await read_series_refresh_state(session, series_id)).series.baseline
+        assert next(o for o in saved.origins if o.field == "language").copied_from == "series.json"
+    data = json.loads(sidecar.read_bytes())
+    values = data["pullbox"]["snapshot"]["values"]
+    assert data["Language"] == data["language"] == values["language"] == "fr"
+    assert values["publication_titles"] == titles
+
+
+async def test_language_reconciliation_rejects_stale_preview_before_applying(managed_series):
+    factory, series_id, _, folder, comic = managed_series
+    original = comic.read_bytes(), comic.stat().st_mtime_ns
+    edit = {"action": "set", "value": "fr", "protect_from_refresh": False}
+    review = SeriesMetadataEditorReview.model_validate(
+        {"mode": "library_only", "edits": {"language": edit}}
+    )
+    await save(factory, series_id, review)
+    async with factory.begin() as db:
+        (await db.get(Series, series_id)).language = "French"
+    async with factory() as db:
+        preview = await language_reconciliation.preview(db)
+        selected = [str(series_id)]
+        assert preview.ready_ids == selected
+        stale = preview.confirmation(5)
+    async with factory.begin() as db:
+        (await db.get(Series, series_id)).language = "fr-CA"
+    async with factory() as db:
+        with pytest.raises(ValueError, match="stale"):
+            await language_reconciliation.apply(db, 5, stale, selected)
+        assert (await db.get(Series, series_id)).language == "fr-CA"
+        token = (await language_reconciliation.preview(db)).confirmation(5)
+    async with factory.begin() as db:
+        assert await language_reconciliation.apply(db, 5, token, selected) == 1
+    async with factory() as db:
+        state = (await read_series_refresh_state(db, series_id)).series
+        assert state.values.language == state.baseline.values.language == "fr"
+        assert "language" not in state.overrides
+    assert not (folder / "series.json").exists()
     assert (comic.read_bytes(), comic.stat().st_mtime_ns) == original
 
 

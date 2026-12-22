@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import date
 from typing import TYPE_CHECKING
 
+from pullbox.core.languages import language_code
 from pullbox.core.metadata_identity import (
     ExactIdentityEvidence,
     ExternalIdentityRef,
@@ -220,10 +221,15 @@ class _Reader:
 
     def language(self, node: ElementTree.Element | None, locator: str) -> str | None:
         value = self.attribute(node, "lang", locator)
-        if value is not None and not re.fullmatch(r"[a-z]{2}", value):
-            self.diagnostic(MetronInfoDiagnosticCode.INVALID_FIELD, f"{locator}/@lang")
+        if value is None:
             return None
-        return value
+        if locator == "Series":
+            if code := language_code(value):
+                return code
+        elif re.fullmatch(r"[a-z]{2}", value):
+            return value
+        self.diagnostic(MetronInfoDiagnosticCode.INVALID_FIELD, f"{locator}/@lang")
+        return None
 
     def resource(
         self, node: ElementTree.Element | None, locator: str, *, localized: bool = False

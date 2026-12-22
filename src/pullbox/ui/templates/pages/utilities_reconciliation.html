@@ -18,6 +18,8 @@
       "Preview first", "db-check", accent="LIBRARY METADATA") }}
   {% if error %}
     {% call inline_alert(attrs='role="alert"') %}{{ error }}{% endcall %}
+  {% elif applied_languages %}
+    <p class="text-sm text-pb-success" role="status">Updated {{ applied_languages }} series language{{ '' if applied_languages == 1 else 's' }}. No files were changed.</p>
   {% elif applied_imprints %}
     <p class="text-sm text-pb-success" role="status">Updated {{ applied_imprints }} imprint{{ '' if applied_imprints == 1 else 's' }}. No files were changed.</p>
   {% elif applied_relationships %}
@@ -214,6 +216,53 @@
         {% endif %}
       {% else %}
         <p class="text-sm text-pb-text-sec">No imprint differences found.</p>
+      {% endif %}
+    {% endcall %}
+  </section>
+  <section id="language-preview" aria-label="Series language preview">
+    {% call section_card(title="Series languages", eyebrow="Library preview", title_style="plain",
+        description="Standardize saved languages to two-letter ISO 639-1 codes. Locked fields, blank values and alternate publication titles stay unchanged.") %}
+      {% if languages.records %}
+        {% if language_token %}
+        <form method="post" action="{{ url }}/languages" hx-post="{{ url }}/languages"
+              hx-target="#reconcile-metadata" hx-select="#reconcile-metadata" hx-swap="outerHTML show:top"
+              hx-sync="this:drop" hx-disabled-elt="find button[type='submit']"
+              x-data='{ selected: [], codes: {{ languages.ready_ids|tojson }} }'>
+          <input type="hidden" name="preview_token" value="{{ language_token }}">
+        {% endif %}
+        <div class="flex flex-wrap items-center gap-2">
+          <p class="text-sm text-pb-text-sec">{{ languages.ready_ids|length }} ready to update &middot; {{ languages.records|length - languages.ready_ids|length }} held for review</p>
+          {% if language_token %}
+            <button type="button" class="btn-ghost btn-sm" @click="selected = [...codes]" :disabled="selected.length === codes.length">Select ready languages</button>
+            <button type="button" class="btn-ghost btn-sm" @click="selected = []" :disabled="!selected.length">Clear selection</button>
+          {% endif %}
+        </div>
+        <ul class="divide-y divide-pb-border text-sm">
+          {% for item in languages.records %}
+            <li class="flex flex-wrap items-center gap-3 py-3">
+              {% if not item.reason and language_token %}
+                <input type="checkbox" class="checkbox-pb" name="selected" value="{{ item.id }}"
+                       aria-labelledby="language-{{ item.id }}" x-model="selected">
+              {% endif %}
+              <a class="text-pb-accent hover:underline break-words" id="language-{{ item.id }}" href="/series/{{ item.id }}">{{ item.title }}</a>
+              <span class="break-words">{{ item.current }}</span>
+              {% if item.reason %}
+                <span class="text-pb-warning">Needs review: {{ item.reason }}</span>
+              {% else %}
+                <span>&rarr; {{ item.proposed }}</span>
+              {% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+        {% if language_token %}
+          <div class="flex flex-wrap items-center justify-end gap-3">
+            <span class="text-sm text-pb-text-sec" x-text="selected.length + ' of ' + codes.length + ' ready languages selected'"></span>
+            <button type="submit" class="btn-primary" disabled :disabled="!selected.length">Apply selected languages</button>
+          </div>
+        </form>
+        {% endif %}
+      {% else %}
+        <p class="text-sm text-pb-text-sec">No series language differences found.</p>
       {% endif %}
     {% endcall %}
   </section>

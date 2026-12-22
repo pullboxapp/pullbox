@@ -1,7 +1,6 @@
 /* The server schedules managed comic updates from the saved series changes. */
 function seriesMetadataEditor(seriesId, sync = {}) {
   const endpoint = "/api/v1/series/" + seriesId + "/metadata-editor";
-  let languages;
   return {
     ...metadataEditorControls(endpoint, "series"),
     comicsQueued: false, checkingJob: true, preview: null, fileChoices: {},
@@ -59,22 +58,13 @@ function seriesMetadataEditor(seriesId, sync = {}) {
     },
     titleRow(title = {}) { return { key: ++this.nextTitleRow, name: title.name || "", language: title.language || "en" }; },
     titleLanguages(current) {
-      if (!languages) {
-        // ISO 639-1 codes keep the existing two-letter file and API representation.
-        const codes = `aa ab ae af ak am an ar as av ay az ba be bg bh bi bm bn bo br bs
-          ca ce ch co cr cs cu cv cy da de dv dz ee el en eo es et eu fa ff fi fj fo fr fy
-          ga gd gl gn gu gv ha he hi ho hr ht hu hy hz ia id ie ig ii ik io is it iu ja jv
-          ka kg ki kj kk kl km kn ko kr ks ku kv kw ky la lb lg li ln lo lt lu lv
-          mg mh mi mk ml mn mr ms mt my na nb nd ne ng nl nn no nr nv ny oc oj om or os
-          pa pi pl ps pt qu rm rn ro ru rw sa sc sd se sg si sk sl sm sn so sq sr ss st su sv sw
-          ta te tg th ti tk tl tn to tr ts tt tw ty ug uk ur uz ve vi vo wa wo xh yi yo za zh zu`;
-        const names = new Intl.DisplayNames(["en"], { type: "language" });
-        languages = codes.split(/\s+/).map(value => ({ value, label: names.of(value) }))
-          .sort((a, b) => a.label.localeCompare(b.label, "en"));
-      }
-      // Preserve unrecognized codes restored from a saved snapshot.
-      return languages.some(item => item.value === current) ? languages :
-        [{ value: current, label: current.toUpperCase() }, ...languages];
+      const options = this.preview?.editor_fields.find(field => field.key === "series.language")?.options || [];
+      // A legacy title may use a retired code. Keep that title's choice recoverable.
+      return !current || options.some(item => item.value === current) ? options :
+        [{ value: current, label: current }, ...options];
+    },
+    languageOptions(field) {
+      return this.valueOptions({ ...field, options: this.titleLanguages(field.current) });
     },
     titleLabel(field) {
       const count = this.drafts[field.key].value.filter(row => row.name.trim()).length;
@@ -110,6 +100,11 @@ function seriesMetadataEditor(seriesId, sync = {}) {
       });
       if (files.some(file => file.value !== field.current) && this.mode !== "library_only") {
         choices.push({ key: "library", label: "Library", value: field.current, titles: field.title_draft, library: true });
+      }
+      if (name === "language") {
+        for (const choice of choices) {
+          choice.displayValue = field.options.find(option => option.value === choice.value)?.label;
+        }
       }
       if (name === "year_start_uncertain" || name === "year_end_uncertain") {
         const year = field.key.slice(0, -"_uncertain".length);
