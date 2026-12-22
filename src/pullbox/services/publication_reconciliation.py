@@ -1,0 +1,348 @@
+"""Read-only review of publication classifications."""
+
+from dataclasses import dataclass
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
+
+from pullbox.core.metadata_identity import IdentityNamespace as Namespace
+from pullbox.core.metadata_identity import MetadataEntityKind as Kind
+from pullbox.core.metadata_identity_state import IdentityVerificationState
+from pullbox.core.publication import normalize
+from pullbox.models import Issue, Series
+from pullbox.models.issue import IssueType
+from pullbox.models.issue_edition import IssueEdition
+from pullbox.models.library import LibraryFile
+from pullbox.models.metadata_identity import IssueExternalIdentity
+from pullbox.models.publication import PublicationClassification
+from pullbox.models.series import IssueCatalogState
+from pullbox.schemas.metadata_snapshot import MetadataSnapshot
+from pullbox.schemas.metadata_sources import MetadataDomain
+from pullbox.schemas.publication import PublicationFacts, PublicationRead
+from pullbox.services import publication_evidence
+from pullbox.services.metadata_assembly import FieldPriority
+from pullbox.services.metadata_baselines import (
+    MetadataBaselineConflictError,
+    load_metadata_baseline,
+)
+from pullbox.services.metadata_sources import read_source_policies
+from pullbox.services.publication_classification import classification
+from pullbox.services.publication_evidence import Catalogs, Evidence, SeriesEvidence
+
+PAGE_SIZE = 20
+_FIELDS = {
+    "publication_type": "Publication type",
+    "publishing_format": "Publishing format",
+    "issue_designation": "Issue designation",
+    "edition_types": "Edition",
+    "binding": "Binding",
+    "construction": "Construction",
+    "volume_designation": "Numbering",
+    "distribution": "Distribution",
+}
+_SOURCES = {
+    "comicvine_local": "Comic Vine Local",
+    "comicvine_api": "Comic Vine API",
+    "gcd_local": "GCD Local",
+    "gcd_api_v2": "GCD API",
+    "metron_api": "Metron",
+    "locg": "LOCG",
+    "import": "Imported copy",
+    "library": "Library",
+}
+_PRINT = {"binding", "construction", "edition_types"}
+_PROVIDERS = {
+    Namespace.COMICVINE: "Comic Vine",
+    Namespace.METRON: "Metron",
+    Namespace.GCD: "GCD",
+    Namespace.LOCG: "LOCG",
+}
+
+
+def _label(value: str) -> str:
+    return {"one_shot": "One-Shot", "mini_comic": "Mini-Comic", "collectors": "Collector's"}.get(
+        value, value.replace("_", " ").title()
+    )
+
+
+def _display(facts: PublicationFacts, key: str) -> str:
+    value = getattr(facts, key)
+    if not value:
+        return ""
+    if isinstance(value, tuple):
+        return ", ".join(_label(v) for v in sorted(value))
+    if key == "volume_designation" and facts.volume_number:
+        return f"{_label(value)} {facts.volume_number}"
+    return _label(value)
+
+
+@dataclass(frozen=True)
+class Field:
+    label: str
+    current: str
+    proposed: str
+    evidence: tuple[str, ...]
+    reason: str
+
+
+@dataclass(frozen=True)
+class Record:
+    id: int
+    title: str
+    legacy: str
+    fields: tuple[Field, ...]
+    reason: str = ""
+
+    @property
+    def status(self) -> str:
+        if self.reason or any(f.reason for f in self.fields):
+            return "Needs review"
+        if not self.fields:
+            return "Not enough evidence"
+        if any(f.proposed != f.current for f in self.fields):
+            return "Verified"
+        return "Already current"
+
+
+@dataclass(frozen=True)
+class Group:
+    series: Record
+    issues: tuple[Record, ...]
+    checked: int
+    unavailable: tuple[str, ...]
+    unclassified: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Preview:
+    groups: tuple[Group, ...]
+    total: int
+    page: int
+    query: str
+    notices: tuple[str, ...]
+
+    @property
+    def pages(self) -> int:
+        return (self.total + PAGE_SIZE - 1) // PAGE_SIZE
+
+    @property
+    def counts(self) -> dict[str, int]:
+        counts = dict.fromkeys(
+            ("Verified", "Needs review", "Not enough evidence", "Already current"), 0
+        )
+        for group in self.groups:
+            for item in (group.series, *group.issues):
+                counts[item.status] += 1
+        return counts
+
+
+def _compare(
+    current: PublicationRead,
+    legacy: str,
+    offers: list[Evidence],
+    protected: set[str],
+    *,
+    printing: bool,
+    reviewed: bool,
+) -> tuple[Field, ...]:
+    previous = normalize(label=legacy)
+    fields = []
+    for key, label in _FIELDS.items():
+        present = _display(current, key)
+        values: dict[str, list[str]] = {}
+        reasons = []
+        for item in offers:
+            if value := _display(item.facts, key):
+                source = _SOURCES[item.source]
+                sources = values.setdefault(value, [])
+                if source not in sources:
+                    sources.append(source)
+                if item.reason:
+                    reasons.append(f"{source}: {item.reason}")
+        if not values and not present:
+            continue
+        old = _display(previous, key)
+        proposed = next(iter(values), present) if len(values) <= 1 else ""
+        if len(values) > 1 or key in current.conflicts:
+            reasons.append("Providers disagree. Compare their values before deciding.")
+        elif (old and old != proposed) or (present and present != proposed):
+            reasons.append("The saved classification or legacy label differs.")
+        if key in protected and present != proposed:
+            reasons.append("This field is protected, including when empty.")
+        if reviewed and any(
+            s in ("GCD Local", "GCD API") for names in values.values() for s in names
+        ):
+            reasons.append("GCD was confirmed for identity only, not for this printing.")
+        if not printing and key in _PRINT and proposed and proposed != present:
+            reasons.append("No independent identifier confirms this printing.")
+        evidence = [f"{', '.join(names)}: {value}" for value, names in values.items()]
+        if present:
+            source = current.sources.get(key, "library")
+            origin = _SOURCES.get(source, source)
+            evidence.append(
+                f"{'Inherited from series' if key in current.inherited else 'Saved'}: {origin}"
+            )
+        fields.append(
+            Field(label, present, proposed, tuple(evidence), " ".join(dict.fromkeys(reasons)))
+        )
+    return tuple(fields)
+
+
+def _protected(snapshot: MetadataSnapshot | None) -> set[str]:
+    locked = (
+        {origin.field for origin in snapshot.origins if origin.user_override} if snapshot else set()
+    )
+    fields = set()
+    if locked & {"binding", "cover_type", "edition_format"}:
+        fields.update(_PRINT)
+    if "archive_format" in locked:
+        fields.add("publishing_format")
+    if locked & {"series_type", "issue_type"}:
+        fields.update(
+            {"publication_type", "issue_designation", "edition_types", "publishing_format"}
+        )
+    return fields
+
+
+async def _record(
+    db: AsyncSession,
+    catalogs: Catalogs,
+    series: Series,
+    data: SeriesEvidence,
+    issue: Issue | None = None,
+) -> Record:
+    iid = issue.id if issue else None
+    kind = Kind.ISSUE if issue else Kind.SERIES
+    legacy = issue.issue_type if issue else series.series_type
+    local_id = issue.id if issue else series.id
+    title = series.title
+    if issue:
+        title = f"{title} #{issue.effective_issue_number_text}"
+    elif series.year_start:
+        title = f"{title} ({series.year_start})"
+    try:
+        current = await classification(db, series, iid)
+        baseline = await load_metadata_baseline(db, kind, local_id)
+    except MetadataBaselineConflictError:
+        return Record(
+            local_id, title, legacy.display_name, (), "The saved metadata could not be verified."
+        )
+    snapshot = baseline.snapshot if baseline else None
+    offers = data.issues.get(local_id, []) if issue else data.series
+    reason = ""
+    if series.issue_catalog_state == IssueCatalogState.HYDRATING:
+        reason = "The initial catalog is still loading."
+    if snapshot:
+        links = (
+            {ns: c.external_id for ns, c in data.claims.get(local_id, {}).items()}
+            if issue
+            else {ns: v[1] for ns, v in data.links.items()}
+        )
+        if {ref.namespace: ref.external_id for ref in snapshot.identities} != links:
+            reason = "Verified provider links differ from the last saved metadata."
+    priority = FieldPriority(catalogs.policies)
+    offers.sort(key=lambda row: priority.rank(row.source, MetadataDomain.CORE))
+    printing = not issue
+    if issue and any(
+        _display(o.facts, k) and _display(o.facts, k) != _display(current, k)
+        for k in _PRINT
+        for o in offers
+    ):
+        printing = await publication_evidence.verified_printing(
+            db,
+            series.id,
+            issue.id,
+            issue.effective_issue_number_text,
+            snapshot,
+            data,
+            catalogs,
+        )
+    reviewed = local_id in data.reviewed if issue else bool(data.reviewed)
+    fields = _compare(
+        current, legacy.value, offers, _protected(snapshot), printing=printing, reviewed=reviewed
+    )
+    return Record(local_id, title, legacy.display_name or "Issue", fields, reason)
+
+
+async def _group(db: AsyncSession, series: Series, catalogs: Catalogs) -> Group:
+    rows = (
+        await db.execute(
+            select(Issue, IssueEdition.edition_format)
+            .options(
+                load_only(Issue.id, Issue.issue_type, Issue.issue_number, Issue.issue_number_text)
+            )
+            .outerjoin(
+                IssueEdition,
+                (IssueEdition.issue_id == Issue.id) & (IssueEdition.edition_key == "library"),
+            )
+            .where(Issue.series_id == series.id)
+            .order_by(Issue.issue_number, Issue.id)
+        )
+    ).all()
+    numbers = {issue.id: issue.effective_issue_number_text for issue, _ in rows}
+    data = await publication_evidence.collect(db, series, numbers, catalogs)
+    parent = await _record(db, catalogs, series, data)
+    # A stored observation or import snapshot can outlive its provider response.
+    link = IssueExternalIdentity
+    fact = PublicationClassification
+    recorded = (
+        select(link.issue_id)
+        .join(Issue)
+        .join(fact, fact.issue_identity_id == link.id)
+        .where(
+            Issue.series_id == series.id,
+            link.verification_state == IdentityVerificationState.VERIFIED,
+            link.external_id == fact.external_id,
+            link.revision == fact.identity_revision,
+        )
+    )
+    imported = (
+        select(LibraryFile.issue_id)
+        .join(Issue, Issue.id == LibraryFile.issue_id)
+        .where(
+            Issue.series_id == series.id,
+            LibraryFile.naming_snapshot["publication"]["issue_id"].as_string().is_not(None),
+        )
+    )
+    separate = set(await db.scalars(recorded.union_all(imported)))
+    issues = []
+    for issue, saved_format in rows:
+        if (
+            issue.issue_type != IssueType.ISSUE
+            or saved_format
+            or issue.id in data.issues
+            or issue.id in separate
+        ):
+            issues.append(await _record(db, catalogs, series, data, issue))
+    available: set[Namespace] = set()
+    classified: set[Namespace] = set()
+    for offer in data.series:
+        ns = Namespace.LOCG if offer.source == "locg" else offer.source.identity_namespace
+        available.add(ns)
+        if any(offer.facts.model_dump().values()):
+            classified.add(ns)
+    return Group(
+        parent,
+        tuple(issues),
+        len(rows),
+        tuple(sorted(_PROVIDERS[n] for n in data.links.keys() - available)),
+        tuple(sorted(_PROVIDERS[n] for n in available - classified)),
+    )
+
+
+async def preview(db: AsyncSession, *, query: str = "", page: int = 1) -> Preview:
+    """Compare a page of series without repeating series proposals for ordinary issues."""
+    with db.no_autoflush:
+        matched = Series.title.icontains(query.strip(), autoescape=True)
+        total = await db.scalar(select(func.count(Series.id)).where(matched)) or 0
+        catalogs = await Catalogs.open(db, await read_source_policies(db))
+        selected = await db.scalars(
+            select(Series)
+            .where(matched)
+            .order_by(Series.sort_title, Series.id)
+            .limit(PAGE_SIZE)
+            .offset((page - 1) * PAGE_SIZE)
+        )
+        groups = [await _group(db, series, catalogs) for series in selected]
+        return Preview(tuple(groups), total, page, query, tuple(sorted(catalogs.notices)))

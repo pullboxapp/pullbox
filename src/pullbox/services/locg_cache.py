@@ -3,7 +3,7 @@
 import hashlib
 import json
 import re
-from collections.abc import Hashable
+from collections.abc import Hashable, Mapping
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -473,10 +473,11 @@ async def peek_series(
 async def peek_details(
     db: AsyncSession,
     parent: int,
-    requests: dict[str, tuple[str, Hashable]],
+    requests: Mapping[str, tuple[str, Hashable]],
     now: datetime,
     *,
     require_binding: frozenset[str] = frozenset(),
+    primary_titles: dict[str, str] | None = None,
 ) -> dict[str, tuple[datetime, IssueDetails]]:
     """One indexed read for a preview page. No address lookup, hit counter or fallback."""
     if not requests:
@@ -500,6 +501,8 @@ async def peek_details(
             row, parent, number, identifier, binding, bound_only=identifier in require_binding
         ):
             results[identifier] = hit
+            if primary_titles is not None and not row.payload["row"].get("variant_of"):
+                primary_titles[identifier] = row.payload["row"]["title"]
     return results
 
 

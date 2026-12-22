@@ -185,3 +185,21 @@ def test_reconcile_publishers(
     expect(imprints).to_contain_text("Publisher change first")
     expect(imprints.locator("input, button, form")).to_have_count(0)
     assert applied == [[10012]]
+
+
+@pytest.mark.parametrize("width,theme", [(1280, "light"), (320, "dark")])
+def test_preview_publications(authed_page, seeded_server, imprint_records, width, theme):
+    page = authed_page
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(f"{seeded_server}/utilities/reconcile-metadata")
+    panel = page.locator("#publication-preview")
+    panel.get_by_label("Series title").fill("Persephone")
+    panel.get_by_role("button", name="Preview publication details").click()
+    expect(panel.get_by_role("link", name="Persephone")).to_have_attribute(
+        "href", f"/series/{imprint_records[0]}"
+    )
+    page.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
+    expect(panel).to_contain_text("Not enough evidence")
+    expect(panel.locator("form[method=post], input[type=checkbox]")).to_have_count(0)
+    assert panel.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+    assert_no_axe_violations(page, name=f"publications-{theme}", include=["#publication-preview"])

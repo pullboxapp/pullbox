@@ -1,0 +1,89 @@
+{% from "components/settings_shell.html" import section_card %}
+{% macro publication_record(record, issue=false) %}
+  <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+    <a class="min-w-0 break-words font-medium text-pb-accent hover:underline"
+       href="/{{ 'issues' if issue else 'series' }}/{{ record.id }}">{{ record.title }}</a>
+    <span class="{{ 'text-pb-warning' if record.status == 'Needs review' else 'text-pb-success' if record.status == 'Verified' else 'text-pb-text-sec' }}">{{ record.status }}</span>
+  </div>
+  <p class="text-pb-text-sec">Legacy {{ 'issue' if issue else 'series' }} label: {{ record.legacy }}</p>
+  {% if record.reason %}<p class="text-pb-warning">{{ record.reason }}</p>{% endif %}
+  {% if record.fields %}
+    <details>
+      <summary class="cursor-pointer font-medium text-pb-text">Compare {{ 'issue' if issue else 'series' }} details</summary>
+      <dl class="divide-y divide-pb-border">
+        {% for field in record.fields %}
+          <div class="grid min-w-0 gap-1 py-2 sm:grid-cols-3">
+            <dt class="font-medium">{{ field.label }}</dt>
+            <dd class="min-w-0 space-y-1 break-words sm:col-span-2">
+              <p><span class="text-pb-text-sec">Current:</span> {{ field.current or 'Not set' }}
+                <span class="text-pb-text-sec">&middot; Proposed:</span> {{ field.proposed or 'No consensus' }}</p>
+              <p class="text-pb-text-sec">{{ field.evidence|join(' · ') }}</p>
+              {% if field.reason %}<p class="text-pb-warning">{{ field.reason }}</p>{% endif %}
+            </dd>
+          </div>
+        {% endfor %}
+      </dl>
+    </details>
+  {% endif %}
+{% endmacro %}
+<section id="publication-preview" aria-label="Publication details" class="scroll-mt-20">
+  {% call section_card(title="Publication details", eyebrow="Read-only preview", title_style="plain",
+      description="Compare publication types, formats, editions and bindings using verified links, local catalogs and saved provider data. No live lookups or changes to your library or files.") %}
+    <form action="{{ url }}#publication-preview" method="get" role="search" aria-label="Publication details" class="space-y-2">
+      <input type="hidden" name="publication_page" value="1">
+      <label for="publication-query" class="utility-tool-section-label block">Series title</label>
+      <div class="flex flex-col gap-2 sm:flex-row">
+        <input type="search" id="publication-query" name="publication_q" maxlength="500"
+               class="input-pb min-w-0 flex-1" placeholder="All series" value="{{ publications.query if publications else '' }}">
+        <button type="submit" class="btn-primary">Preview publication details</button>
+      </div>
+    </form>
+    {% if publications %}
+      {% for notice in publications.notices %}<p class="text-sm text-pb-warning">{{ notice }}</p>{% endfor %}
+      {% if publications.groups %}
+        <p class="text-sm">{{ publications.total }} matching series &middot; Page {{ publications.page }} of {{ publications.pages }}</p>
+        <div class="flex flex-wrap gap-x-4 gap-y-1 text-sm text-pb-text-sec">
+          <span>Records on this page:</span>
+          {% for status, count in publications.counts.items() %}<span>{{ status }}: {{ count }}</span>{% endfor %}
+        </div>
+        <p class="text-sm text-pb-text-sec">Only issues with separate publication details are listed. Verified means the evidence supports a change, not that it has been applied.</p>
+        <ul class="divide-y divide-pb-border text-sm">
+          {% for group in publications.groups %}
+            <li class="min-w-0 space-y-1 py-3">
+              {{ publication_record(group.series) }}
+              {% if group.unavailable %}
+                <p class="text-pb-text-sec">No current series data: {{ group.unavailable|join(', ') }}</p>
+              {% endif %}
+              {% if group.unclassified %}
+                <p class="text-pb-text-sec">No specific classification in series data: {{ group.unclassified|join(', ') }}</p>
+              {% endif %}
+              {% if group.issues %}
+                <details>
+                  <summary class="cursor-pointer text-pb-text-sec">{{ group.checked }} issue{{ '' if group.checked == 1 else 's' }} checked &middot; {{ group.issues|length }} with separate details</summary>
+                  <ul class="ml-2 divide-y divide-pb-border border-l border-pb-border pl-3">
+                    {% for issue in group.issues %}
+                      <li class="min-w-0 space-y-1 py-2">{{ publication_record(issue, true) }}</li>
+                    {% endfor %}
+                  </ul>
+                </details>
+              {% else %}
+                <p class="text-pb-text-sec">{{ group.checked }} issue{{ '' if group.checked == 1 else 's' }} checked</p>
+              {% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="text-sm text-pb-text-sec">No series found on this page.</p>
+      {% endif %}
+      {% if publications.page > 1 or publications.page < publications.pages %}
+        <nav class="flex flex-wrap justify-end gap-2" aria-label="Publication preview pages">
+          {% for label, page in [('Previous', publications.page-1), ('Next', publications.page+1)] %}
+            {% if 1 <= page <= publications.pages %}
+              <a class="btn-ghost btn-sm" href="{{ url }}?publication_page={{ page }}&amp;publication_q={{ publications.query|urlencode }}#publication-preview">{{ label }}</a>
+            {% endif %}
+          {% endfor %}
+        </nav>
+      {% endif %}
+    {% endif %}
+  {% endcall %}
+</section>

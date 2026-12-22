@@ -29,6 +29,7 @@ from pullbox.services import (
     enrichment_jobs,
     imprint_reconciliation,
     metadata_cache_admin,
+    publication_reconciliation,
     publisher_reconciliation,
     publisher_relationships,
 )
@@ -956,6 +957,8 @@ async def _reconciliation_page(
     applied: int | None = None,
     applied_relationships: int | None = None,
     applied_imprints: int | None = None,
+    publication_page: int | None = None,
+    publication_q: str = "",
     error: str = "",
 ) -> Response:
     plan = await publisher_reconciliation.preview(session)
@@ -970,6 +973,11 @@ async def _reconciliation_page(
             plan=plan,
             relationships=relationships,
             imprints=imprints,
+            publications=await publication_reconciliation.preview(
+                session, page=publication_page, query=publication_q
+            )
+            if publication_page
+            else None,
             imprint_token=imprints.confirmation(user.id) if imprints.ready_codes else "",
             applied_imprints=applied_imprints,
             relationship_token=relationships.confirmation(user.id)
@@ -986,9 +994,15 @@ async def _reconciliation_page(
 
 @page_router.get(_RECONCILE_URL, response_class=HTMLResponse, include_in_schema=False)
 async def reconcile_metadata(
-    request: Request, user: InteractiveOperatorUser, session: DbSession
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    publication_page: int | None = Query(None, ge=1, lt=2**31),
+    publication_q: str = Query("", max_length=500),
 ) -> Response:
-    return await _reconciliation_page(request, user, session)
+    return await _reconciliation_page(
+        request, user, session, publication_page=publication_page, publication_q=publication_q
+    )
 
 
 @page_router.post(_RECONCILE_URL, response_class=HTMLResponse, include_in_schema=False)
