@@ -154,9 +154,18 @@ def library_read(
     if cover_build:
         values["cover_type"] = ""
     if publication:
+        values["volume_number"] = publication_choice(publication, "volume_number") or ""
+        if source := publication_source(publication, "volume_number"):
+            sources.setdefault("volume_number", source)
         for key, labels in ISSUE_PUBLICATION_OPTIONS.items():
             fact = PUBLICATION_FIELDS[key]
             value = publication_choice(publication, key)
+            if key == "distribution" and len(publication.distribution) > 1:
+                names = ", ".join(publication_label(item) for item in publication.distribution)
+                if fact in publication.inherited:
+                    defaults[key] = names
+                else:
+                    notes[key] = f"Current distribution: {names}. Choosing one overrides this list."
             if key == "publication_edition" and len(publication.edition_types) > 1:
                 notes[key] = (
                     "Current editions: "

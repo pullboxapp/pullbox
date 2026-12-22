@@ -56,7 +56,7 @@ def _values(profile: ProviderIssueRead) -> dict[str, str]:
         if profile.source.identity_namespace == IdentityNamespace.COMICVINE
         else None
     )
-    values = publication_choices(title=label)
+    values = publication_choices(title=label, issue=True)
     for field in LIBRARY_ISSUE_FIELDS:
         if field in {
             "description_kind",

@@ -405,6 +405,10 @@ def issue_library_revision(state: SeriesRefreshState) -> str:
 
 
 def custom_issue_value(field: str, text: str) -> object:
+    if field == "volume_number":
+        if not (text.isascii() and text.isdecimal() and len(text) <= 6 and int(text) > 0):
+            raise IssueMetadataEditError("Enter a volume number from 1 to 999999.")
+        return int(text)
     if field in COLOR_OPTIONS:
         if text not in COLOR_OPTIONS[field]:
             raise IssueMetadataEditError("Choose a recognized publication color.")
@@ -648,7 +652,11 @@ def apply_library_field(
         if key in PUBLICATION_FIELDS and key not in origins:
             fact = PUBLICATION_FIELDS[key]
             if publication and fact not in publication.inherited:
-                values[key] = publication_choice(publication, key)
+                values[key] = (
+                    publication.volume_number
+                    if key == "volume_number"
+                    else publication_choice(publication, key)
+                )
                 source = publication.sources.get(fact)
                 if source == "locg":
                     copied_from = "locg"

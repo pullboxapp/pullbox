@@ -216,6 +216,11 @@ class MetadataValues(BaseModel):
     publication_binding: str | None = Field(default=None, exclude_if=lambda v: v is None)
     publication_type: str | None = Field(default=None, exclude_if=lambda v: v is None)
     publication_edition: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    distribution: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    volume_designation: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    volume_number: int | None = Field(
+        default=None, strict=True, ge=1, le=999999, exclude_if=lambda v: v is None
+    )
     construction: str | None = Field(default=None, exclude_if=lambda v: v is None)
     publishing_format: str | None = Field(default=None, exclude_if=lambda v: v is None)
     publication_notes: str | None = Field(
@@ -293,8 +298,16 @@ class MetadataValues(BaseModel):
     image_url: str | None = Field(default=None, max_length=500)
     credits: MetadataCredits | None = None
 
+    @model_validator(mode="after")
+    def complete_book_number(self) -> Self:
+        if (self.volume_number is None) != (self.volume_designation is None):
+            raise ValueError("Set or clear the volume designation and number together.")
+        return self
+
     @field_validator(
         "publication_binding",
+        "distribution",
+        "volume_designation",
         "construction",
         "publishing_format",
         "publication_type",

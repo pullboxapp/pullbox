@@ -307,6 +307,69 @@ async def test_series_evidence_keeps_provider_vocabulary_and_projects_without_re
         assert row.publication_type == "book"
 
 
+async def test_clearing_issue_distribution_restores_the_run_default(identity_probe_db):
+    from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
+    from pullbox.services.issue_library_editor import read_issue_library, save_issue_library
+
+    _, factory, _ = identity_probe_db
+    data = bundle(numbers=("1",))
+    data.series.publishing_format = "one-shot; print"
+    async with factory.begin() as db:
+        sid = (await adopt_source_series_bundle(db, data)).series.id
+        iid = await db.scalar(select(Issue.id).where(Issue.series_id == sid))
+        claim = IssueExternalIdentity(
+            issue_id=iid,
+            external_id="702",
+            identity_namespace=IdentityNamespace.LOCG,
+            verification_state=IdentityVerificationState.VERIFIED,
+            evidence_kind=IdentityEvidenceKind.USER_SELECTION,
+        )
+        db.add(claim)
+        await db.flush()
+        await record_locg_issue(
+            db, claim, Publication(id=702, title="Example"), IssueDetails(edition_format="Giveaway")
+        )
+    async with factory.begin() as db:
+        form = await read_issue_library(db, iid)
+        assert form.values["distribution"] == "giveaway"
+        restored = await save_issue_library(
+            db,
+            iid,
+            IssueMetadataEditorReview.model_validate(
+                {
+                    "library_revision": form.revision,
+                    "edits": {"distribution": {"source": "clear", "protect": False}},
+                }
+            ),
+        )
+        assert restored.values["distribution"] == ""
+        assert restored.inherited_values["distribution"] == "Print"
+        assert (await _load_issue_response(db, iid)).classification.sources[
+            "distribution"
+        ] == "metron_api"
+
+
+async def test_multiple_distribution_labels_survive_an_unrelated_edit(identity_probe_db):
+    from pullbox.services.issue_library_editor import read_issue_library
+    from tests.integration.metadata_identity.test_publication_editor import fields, request
+    from tests.integration.metadata_identity.test_series_editor_contract import save
+
+    _, factory, _ = identity_probe_db
+    data = bundle(numbers=("1",))
+    data.series.publishing_format = "one-shot; giveaway; promotional"
+    async with factory.begin() as db:
+        sid = (await adopt_source_series_bundle(db, data)).series.id
+        iid = await db.scalar(select(Issue.id).where(Issue.series_id == sid))
+    rows = await fields(factory, sid)
+    assert rows["distribution"].current == ""
+    assert "Giveaway, Promotional" in rows["distribution"].reason
+    await save(factory, sid, request(volume_count={"action": "set", "value": 2}))
+    async with factory() as db:
+        form = await read_issue_library(db, iid)
+        assert form.inherited_values["distribution"] == "Giveaway, Promotional"
+        assert form.values["distribution"] == ""
+
+
 async def test_locked_empty_library_binding_is_not_refilled_by_provider(identity_probe_db):
     from pullbox.schemas.series_metadata_editor import SeriesMetadataEditorReview
     from tests.integration.metadata_identity.test_series_editor_contract import save

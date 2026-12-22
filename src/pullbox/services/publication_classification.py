@@ -317,6 +317,7 @@ class _Resolved:
         self.sources: dict[str, str] = {}
         self.conflicts: set[str] = set()
         self.inherited: set[str] = set()
+        self.series_distribution: tuple[object, str] | None = None
 
     def apply(self, rows: list[Record], *, issue: bool) -> None:
         def rank(row: Record) -> tuple[int, bool, str]:
@@ -358,9 +359,20 @@ class _Resolved:
             # An unlocked issue clear resumes inheritance; a locked blank does not.
             if baseline and (decision := origins.get(canonical)):
                 selected = getattr(baseline.snapshot.values, canonical)
+                if (
+                    key == "distribution"
+                    and not selected
+                    and not decision.user_override
+                    and self.series_distribution
+                ):
+                    self.values[key], self.sources[key] = self.series_distribution
+                    self.inherited.add(key)
+                    continue
                 if selected or decision.user_override or key not in self.inherited:
                     self.values[key] = (
-                        ((selected,) if selected else ()) if key == "edition_types" else selected
+                        ((selected,) if selected else ())
+                        if key in {"edition_types", "distribution"}
+                        else selected
                     )
                     self.sources[key] = str(decision.copied_from or decision.source or "library")
                     self.inherited.discard(key)
@@ -445,6 +457,13 @@ async def classification(
             result.sources.pop(key, None)
             result.conflicts.discard(key)
         result.inherited.update(result.values)
+        # Issue observations and import evidence can both replace the run default.
+        # An explicit unlocked clear must still be able to return to it.
+        if "distribution" in result.values:
+            result.series_distribution = (
+                result.values["distribution"],
+                result.sources["distribution"],
+            )
         result.apply(await _observations(session, issue_id, issue=True), issue=True)
         snapshot = await session.scalar(
             select(LibraryFile.naming_snapshot).where(LibraryFile.issue_id == issue_id)

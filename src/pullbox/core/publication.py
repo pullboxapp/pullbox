@@ -116,6 +116,9 @@ _CONSTRUCTION = {
 # The original binding label may describe both material and construction.
 # Keep it as evidence, not as the storage slot for either individual edit.
 PUBLICATION_FIELDS = {
+    "distribution": "distribution",
+    "volume_designation": "volume_designation",
+    "volume_number": "volume_number",
     "publication_type": "publication_type",
     "publishing_format": "publishing_format",
     "publication_edition": "edition_types",
@@ -138,12 +141,18 @@ PUBLICATION_OPTIONS = {
     for key, labels in (
         ("publication_type", _TYPES),
         ("publishing_format", _FORMATS),
+        ("distribution", _DISTRIBUTION),
         ("publication_edition", _EDITIONS),
         ("publication_binding", _BINDINGS),
         ("construction", _CONSTRUCTION),
     )
 }
 
+
+VOLUME_PAIR = ("volume_designation", "volume_number")
+PUBLICATION_OPTIONS["volume_designation"] = {
+    key: publication_label(key) for key in ("volume", "book", "part")
+}
 
 # The run can supply evidence for individual books, but only the issue editor
 # offers corrections to those physical facts.
@@ -330,6 +339,10 @@ def normalize(
 
 
 def publication_choice(facts: PublicationFacts, field: str) -> str | None:
+    if field == "distribution":
+        return facts.distribution[0] if len(facts.distribution) == 1 else None
+    if field == "volume_number":
+        return str(facts.volume_number) if facts.volume_number else None
     if field == "publication_edition":
         # A single selection must not silently discard other edition labels.
         return facts.edition_types[0] if len(facts.edition_types) == 1 else None
@@ -337,7 +350,7 @@ def publication_choice(facts: PublicationFacts, field: str) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def publication_choices(**labels: str | None) -> dict[str, str]:
+def publication_choices(*, issue: bool = False, **labels: str | None) -> dict[str, str]:
     facts = normalize(
         title=labels.get("title"),
         label=labels.get("label"),
@@ -348,7 +361,9 @@ def publication_choices(**labels: str | None) -> dict[str, str]:
         dimensions=labels.get("dimensions"),
     )
     return {
-        field: value for field in PUBLICATION_FIELDS if (value := publication_choice(facts, field))
+        field: value
+        for field in PUBLICATION_FIELDS
+        if (issue or field not in VOLUME_PAIR) and (value := publication_choice(facts, field))
     }
 
 

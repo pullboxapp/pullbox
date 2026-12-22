@@ -101,6 +101,8 @@ async def test_editor_can_override_physical_details_without_changing_tracking_ty
             "construction",
             "cover_color",
             "interior_color",
+            "distribution",
+            "volume_designation",
         }
         result = await save_issue_library(
             db,
@@ -147,10 +149,12 @@ async def test_lock_uses_verified_issue_observation_even_without_a_raw_edition(m
         )
         db.add(link)
         await db.flush()
-        await record_locg_issue(db, link, Publication(id=702, title="Legacy Omnibus HC"))
+        await record_locg_issue(db, link, Publication(id=702, title="Legacy Omnibus Vol. 3 HC"))
     async with factory.begin() as db:
         form = await read_issue_library(db, iid)
         assert form.values["publication_edition"] == "omnibus"
+        assert form.values["volume_number"] == "3"
+        assert form.values["volume_designation"] == "volume"
         result = await save_issue_library(
             db,
             iid,
@@ -163,12 +167,20 @@ async def test_lock_uses_verified_issue_observation_even_without_a_raw_edition(m
                             "publication_type",
                             "publication_binding",
                             "publication_edition",
+                            "volume_number",
+                            "volume_designation",
                         )
                     },
                 }
             ),
         )
-        for key in ("publication_type", "publication_binding", "publication_edition"):
+        for key in (
+            "publication_type",
+            "publication_binding",
+            "publication_edition",
+            "volume_number",
+            "volume_designation",
+        ):
             assert result.values[key] == form.values[key]
             assert result.source_labels[key] == "LOCG"
             assert key in result.protected_fields
@@ -289,6 +301,175 @@ async def test_issue_dimensions_and_stock_do_not_change_the_run_or_another_copy(
         parent = await db.get(Series, sid)
         assert (parent.dimensions, parent.paper_stock) == ("Standard US", "Glossy")
     assert comic.read_bytes() == before
+
+
+async def test_distribution_default_and_volume_scope(managed_series):
+    factory, sid, _, folder, comic = managed_series
+    before = comic.read_bytes()
+    rows = await fields(factory, sid)
+    assert rows["volume"].label == "Series volume"
+    assert rows["volume_count"].label == "Total volumes"
+    assert "volume_number" not in rows and "volume_designation" not in rows
+    assert {opt.value for opt in rows["distribution"].options} == {
+        "print",
+        "digital_only",
+        "promotional",
+        "giveaway",
+    }
+    plan = await save(
+        factory,
+        sid,
+        request(
+            volume={"action": "set", "value": "02"},
+            volume_count={"action": "set", "value": 4},
+            distribution={"action": "set", "value": "print"},
+        ),
+    )
+    async with factory() as db:
+        assert (await run_series_editor_target(db, plan, 0))["outcome"] == "saved"
+    async with factory.begin() as db:
+        iid = await db.scalar(select(Issue.id).where(Issue.series_id == sid))
+        sibling = Issue(series_id=sid, issue_number=2)
+        db.add(sibling)
+        await db.flush()
+        sibling_id = sibling.id
+    saved_sidecar = (folder / "series.json").read_bytes()
+    assert json.loads(saved_sidecar)["pullbox"]["snapshot"]["values"]["distribution"] == "print"
+    async with factory.begin() as db:
+        form = await read_issue_library(db, iid)
+        assert form.inherited_values["distribution"] == "Print"
+        assert (
+            form.values["distribution"]
+            == form.values["volume_number"]
+            == form.values["volume_designation"]
+            == ""
+        )
+        assert "volume_number" not in form.inherited_values
+        await save_issue_library(
+            db,
+            iid,
+            IssueMetadataEditorReview.model_validate(
+                {
+                    "library_revision": form.revision,
+                    "edits": {
+                        key: {"source": "custom", "value": value, "protect": True}
+                        for key, value in (
+                            ("volume_designation", "book"),
+                            ("volume_number", "3"),
+                            ("distribution", "giveaway"),
+                        )
+                    },
+                }
+            ),
+        )
+    await save(factory, sid, request(distribution={"action": "set", "value": "digital_only"}))
+    async with factory.begin() as db:
+        parent = await db.get(Series, sid)
+        assert (parent.volume, parent.volume_count) == ("02", 4)
+        own = await classification(db, parent, iid)
+        other = await classification(db, parent, sibling_id)
+        assert (own.volume_designation, own.volume_number, own.distribution) == (
+            "book",
+            3,
+            ("giveaway",),
+        )
+        assert (other.volume_designation, other.volume_number, other.distribution) == (
+            None,
+            None,
+            ("digital_only",),
+        )
+        form = await read_issue_library(db, iid)
+        assert {"volume_designation", "volume_number", "distribution"} <= set(form.protected_fields)
+        assert form.values["volume_number"] == "3"
+        assert form.values["manga_volume"] == ""
+        cleared = await save_issue_library(
+            db,
+            iid,
+            IssueMetadataEditorReview.model_validate(
+                {
+                    "library_revision": form.revision,
+                    "edits": {
+                        key: {"source": "clear", "protect": True}
+                        for key in ("distribution", "volume_number", "volume_designation")
+                    },
+                }
+            ),
+        )
+        assert "distribution" not in cleared.inherited_values
+        assert not cleared.values["volume_number"] and not cleared.values["volume_designation"]
+        reset = await save_issue_library(
+            db,
+            iid,
+            IssueMetadataEditorReview.model_validate(
+                {
+                    "library_revision": cleared.revision,
+                    "edits": {"distribution": {"source": "reset", "protect": False}},
+                }
+            ),
+        )
+        assert reset.inherited_values["distribution"] == "Digital Only"
+    assert (folder / "series.json").read_bytes() == saved_sidecar
+    assert comic.read_bytes() == before
+
+
+async def test_book_number_cannot_borrow_a_missing_designation(managed_series):
+    factory, sid, _, _, _ = managed_series
+    async with factory.begin() as db:
+        iid = await db.scalar(select(Issue.id).where(Issue.series_id == sid))
+        initial = await read_issue_library(db, iid)
+        with pytest.raises(ValueError, match=r"(?i)volume designation"):
+            await save_issue_library(
+                db,
+                iid,
+                IssueMetadataEditorReview.model_validate(
+                    {
+                        "library_revision": initial.revision,
+                        "edits": {
+                            "volume_number": {"source": "custom", "value": "3", "protect": False},
+                            "volume_designation": {"source": "library", "protect": False},
+                        },
+                    }
+                ),
+            )
+        assert (await read_issue_library(db, iid)).revision == initial.revision
+
+
+@pytest.mark.parametrize(
+    "designation,number",
+    [
+        ("part", None),
+        (None, "1"),
+        ("book", "0"),
+        ("volume", "2.5"),
+        ("chapter", "3"),
+        ("volume", "-1"),
+        ("volume", "1000000"),
+    ],
+)
+async def test_invalid_book_numbers_are_never_saved(managed_series, designation, number):
+    factory, sid, _, _, _ = managed_series
+    async with factory.begin() as db:
+        iid = await db.scalar(select(Issue.id).where(Issue.series_id == sid))
+        initial = await read_issue_library(db, iid)
+        with pytest.raises(ValueError, match=r"(?i)volume|designation|publication detail"):
+            await save_issue_library(
+                db,
+                iid,
+                IssueMetadataEditorReview.model_validate(
+                    {
+                        "library_revision": initial.revision,
+                        "edits": {
+                            key: {"source": "custom", "value": value, "protect": False}
+                            for key, value in (
+                                ("volume_designation", designation),
+                                ("volume_number", number),
+                            )
+                            if value is not None
+                        },
+                    }
+                ),
+            )
+        assert (await read_issue_library(db, iid)).revision == initial.revision
 
 
 async def test_issue_binding_and_construction_override_only_the_selected_issue(managed_series):

@@ -96,6 +96,9 @@ type EditableIssueField = Literal[
     "edition_format",
     "cover_color",
     "interior_color",
+    "distribution",
+    "volume_designation",
+    "volume_number",
     "dimensions",
     "paper_stock",
     "publication_binding",
@@ -199,6 +202,9 @@ LIBRARY_ONLY_FIELDS = (
     "edition_format",
     "cover_color",
     "interior_color",
+    "distribution",
+    "volume_designation",
+    "volume_number",
     "dimensions",
     "paper_stock",
     "publication_binding",
@@ -348,6 +354,15 @@ class IssueMetadataEditorReview(BaseModel):
 
     @model_validator(mode="after")
     def matching_input_types(self) -> Self:
+        designation = self.edits.get("volume_designation")
+        number = self.edits.get("volume_number")
+        if (designation or number) and (
+            not designation
+            or not number
+            or designation.protect != number.protect
+            or (designation.source == "clear") != (number.source == "clear")
+        ):
+            raise ValueError("Set, clear and protect the volume designation and number together.")
         if "interior_color" in self.edits and "black_and_white" in self.edits:
             raise ValueError("Choose the interior color only once.")
         if (

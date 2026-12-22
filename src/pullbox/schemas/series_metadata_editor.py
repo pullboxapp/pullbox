@@ -28,6 +28,7 @@ type EditableSeriesField = Literal[
     "publication_edition",
     "construction",
     "publishing_format",
+    "distribution",
     "publication_notes",
     "genres",
     "keywords",

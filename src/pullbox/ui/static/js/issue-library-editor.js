@@ -2,6 +2,7 @@
 function issueLibraryEditor(id, managed, sync = {}) {
   const endpoint = "/api/v1/issues/" + id + "/metadata-editor";
   const controls = metadataEditorControls(endpoint, "issue");
+  const bookFields = ["volume_designation", "volume_number"];
   const xml = issueEditorDraftState("issue-xml-");
   const valueLabel = (key, value) => {
     if (key === "description_kind") {
@@ -53,10 +54,16 @@ function issueLibraryEditor(id, managed, sync = {}) {
       reason: "Library only. Enter one brand or logo per line, in cover order."},
     {key: "publication_frequency", label: "Publication frequency", input_type: "text", max_length: 255, seriesOverride: true,
       reason: "Library only. Use the wording printed in this issue, such as monthly or twice a year."},
+    {key: "distribution", label: "Distribution", input_type: "publication", seriesOverride: true,
+      reason: "Leave unset to follow the series. Lock an empty value to prevent inheritance."},
     {key: "variant_name", label: "Variant name", input_type: "text", max_length: 255,
       reason: "Library only. Choose the name that matches your copy, such as Direct Edition or Cover B."},
     {key: "publication_type", label: "Publication type", input_type: "publication", physical: true},
     {key: "publication_edition", label: "Edition", input_type: "publication", physical: true},
+    {key: "volume_designation", label: "Volume designation", input_type: "publication", physical: true,
+      reason: "The label on this book. Both volume fields lock together."},
+    {key: "volume_number", label: "Volume number", input_type: "number", physical: true,
+      reason: "This book's number, not the series run or issue number."},
     {key: "publication_binding", label: "Binding", input_type: "publication", physical: true},
     {key: "construction", label: "Construction", input_type: "publication", physical: true},
     {key: "cover_color", label: "Cover color", input_type: "publication", physical: true},
@@ -149,6 +156,20 @@ function issueLibraryEditor(id, managed, sync = {}) {
     toggleProtection(field) {
       if (field.key === "prices") this.drafts.prices.pricePrompt = null;
       controls.toggleProtection.call(this, field);
+      if (bookFields.includes(field.key)) {
+        const other = this.fields().find(item => bookFields.includes(item.key) && item.key !== field.key);
+        if (other && this.locked(other) !== this.locked(field)) controls.toggleProtection.call(this, other);
+      }
+    },
+    bookNumberError() {
+      const number = this.drafts.volume_number;
+      const designation = this.drafts.volume_designation;
+      if (!number || !designation) return "";
+      if (number.badNumber || (number.value !== "" && !/^(?=\d{1,6}$)0*[1-9]\d*$/.test(number.value)))
+        return "Enter a volume number from 1 to 999999 in Physical publication details.";
+      if (!!designation.value !== (number.value !== ""))
+        return "Set or clear both Volume designation and Volume number in Physical publication details.";
+      return "";
     },
     primaryPage() {
       const draft = this.drafts.web_links;
@@ -369,6 +390,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
       }
       if (this.review?.correct_provider_id) return "Review the provider ID before writing.";
       if (this.mode === "file" && this.file?.provider_ids?.length) return "Review provider IDs before syncing this comic.";
+      const numberError = this.bookNumberError();
+      if (numberError) return numberError;
       const hidden = this.hiddenSelections();
       if (hidden.length) return hidden.map(f => f.label).join(", ") +
         (hidden.length === 1 ? " is pending." : " are pending.") + " Expand Additional file fields to review before saving.";
@@ -615,7 +638,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       if (this.comparingCopies()) return !this.busy && !this.confirmingDiscard && !this.missingCopies().length;
       if (this.mode === "file" && this.file?.provider_ids?.length) return false;
       return !this.busy && !this.stale && !this.confirmingDiscard && !this.drafts.prices?.pricePrompt
-        && !this.hiddenSelections().length && !this.pendingChoices().length
+        && !this.bookNumberError() && !this.hiddenSelections().length && !this.pendingChoices().length
         && (this.mode === "file" ? !!this.file && (this.changes().length || this.fileChoiceCount() || !this.file.unchanged)
           : !!this.changes().length && !this.fileChoiceCount())
         && !this.changes().some(field => this.drafts[field.key].badNumber);
@@ -633,6 +656,12 @@ function issueLibraryEditor(id, managed, sync = {}) {
         if (source === "custom") {
           edits[field.key].value = field.row ? this.rowValues(field, draft.value) : String(draft.originalLabel ?? draft.value);
           if (draft.selection) edits[field.key].selection = draft.selection;
+        }
+      }
+      // Bind an unchanged partner to the saved book, never to the parent series volume.
+      if (bookFields.some(key => edits[key])) {
+        for (const key of bookFields) {
+          if (!edits[key]) edits[key] = {source: "library", protect: this.original.protected_fields.includes(key)};
         }
       }
       const body = {edits, library_revision: this.original.revision};
@@ -754,7 +783,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       this.saving = this.mode === "library" || (!body.comicinfo_merge && !body.sync_file && !body.series_choices && Object.keys(body.edits).every(key =>
         ["description_kind", "publication_date", "indicia_publisher", "cover_brands", "publication_frequency",
           "keywords", "legacy_number", "foc_date", "variant_name", "cover_type", "printing", "dimensions", "paper_stock",
-          "distributor_sku"].includes(key) || (key !== "interior_color" && Object.hasOwn(this.original.publication_options || {}, key))
+          "volume_number", "distributor_sku"].includes(key) || (key !== "interior_color" && Object.hasOwn(this.original.publication_options || {}, key))
         || (key === "page_count" && this.libraryOnlyPages())));
       const generation = this.generation;
       const original = this.original;

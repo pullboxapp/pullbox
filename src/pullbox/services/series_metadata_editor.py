@@ -89,7 +89,7 @@ _NON_EDITABLE = frozenset(
         "archive_format",
         "series_type",
         "color",
-        *ISSUE_PUBLICATION_OPTIONS,
+        *(ISSUE_PUBLICATION_OPTIONS.keys() - {"distribution"}),
         *PHYSICAL_LABELS,
     }
 )
@@ -111,11 +111,12 @@ FIELDS = {
     "series_type": ("Type", "select"),
     "publication_type": ("Publication type", "publication"),
     "publishing_format": ("Publishing format", "publication"),
+    "distribution": ("Distribution", "publication"),
     "publication_edition": ("Edition", "publication"),
     "publication_binding": ("Binding", "publication"),
     "construction": ("Construction", "publication"),
     "archive_format": ("Publication format", "select"),
-    "volume": ("Volume", "text"),
+    "volume": ("Series volume", "text"),
     "volume_count": ("Total volumes", "number"),
     "language": ("Language", "select"),
     "country": ("Country", "text"),
@@ -127,6 +128,9 @@ FIELDS = {
     "publication_notes": ("Publication notes", "textarea"),
 }
 _FIELD_HELP = {
+    "volume": "Identifies the series run, not a numbered book in the series.",
+    "volume_count": "Total volumes in this series, not the number of issues.",
+    "distribution": "Applies unless an issue has its own distribution.",
     "publication_titles": (
         "These titles do not change the alternate names used for search and import."
     ),
@@ -482,6 +486,12 @@ async def prepare_series_editor(
             ):
                 previous = origins.get(legacy)
                 source_label = field_sources.get(legacy)
+            if field == "distribution" and len(facts.distribution) > 1:
+                reason = (
+                    "Current distribution: "
+                    + ", ".join(publication_label(item) for item in facts.distribution)
+                    + ". Choosing one overrides this list."
+                )
             if field == "publication_edition" and len(facts.edition_types) > 1:
                 reason = (
                     "Current editions: "

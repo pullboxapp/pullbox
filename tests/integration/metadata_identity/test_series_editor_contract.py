@@ -133,6 +133,7 @@ async def test_one_choice_per_series_file_for_each_editor_field(managed_series):
         "language": ["en"],
         "volume": ["1"],
         "volume_count": ["4"],
+        "distribution": [],
         "publishing_format": ["limited_series"],
         "publication_titles": ["Le Port (fr)"],
     }

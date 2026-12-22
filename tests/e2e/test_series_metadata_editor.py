@@ -1372,10 +1372,20 @@ def test_series_publication_pickers_are_searchable(authed_page, seeded_server):
     page.get_by_role("searchbox", name="Search options").fill("Limit")
     page.get_by_role("option", name="Limited Series", exact=True).click()
     expect(field).to_have_text("Limited Series")
+    expect(dialog.get_by_label("New Series volume", exact=True)).to_be_visible()
+    expect(dialog.get_by_label("New Total volumes", exact=True)).to_be_visible()
+    expect(dialog.get_by_label("New Volume number", exact=True)).to_have_count(0)
+    expect(dialog.get_by_label("New Volume designation", exact=True)).to_have_count(0)
+    distribution = dialog.get_by_role("button", name="New Distribution", exact=True)
+    distribution.click()
+    page.get_by_role("searchbox", name="Search options").fill("dig")
+    page.get_by_role("option", name="Digital Only", exact=True).click()
+    expect(distribution).to_have_text("Digital Only")
     dialog.get_by_role("button", name="Save changes", exact=True).click()
     expect(dialog.get_by_role("alert")).to_have_text("Test write captured.")
     assert {k: v["value"] for k, v in writes[0]["edits"].items()} == {
         "publishing_format": "limited_series",
+        "distribution": "digital_only",
     }
 
 
