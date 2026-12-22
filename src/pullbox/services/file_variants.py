@@ -33,6 +33,8 @@ class Option:
     id: int
     name: str
     providers: str
+    printing: int | None
+    is_reprint: bool
 
 
 @dataclass(frozen=True)
@@ -43,6 +45,8 @@ class Review:
     status: Literal["manual", "unidentified", "review"]
     name: str | None
     variant_id: int | None
+    printing: int | None
+    is_reprint: bool | None
 
 
 @dataclass(frozen=True)
@@ -141,7 +145,7 @@ async def _states(db: AsyncSession, iid: int, *, lock_fid: int | None = None) ->
                 "Metron" if name == "metron" else name.upper()
                 for name in sorted({row.provider for row in group.rows})
             )
-        options.append(Option(vid, variant.name, providers))
+        options.append(Option(vid, variant.name, providers, variant.printing, variant.is_reprint))
         # Membership guards stale forms. The stable registry identity, not the
         # changing list of corroborating providers, binds a saved selection.
         listings[vid] = _digest((variant.variant_key, keys))
@@ -172,25 +176,32 @@ def _file_state(
         (
             binding,
             listings,
-            [(o.id, o.name, o.providers) for o in options],
+            [(o.id, o.name, o.providers, o.printing, o.is_reprint) for o in options],
             decision.revision if decision else None,
         )
     )
-    identified = None
-    choice, name = "unidentified", None
+    selected = None
     status: Literal["manual", "unidentified", "review"] = "unidentified"
     if active and active.evidence:
         if active.variant_id is not None and active.evidence in (
             evidence.get(active.variant_id),
             listings.get(active.variant_id),
         ):
-            identified = active.variant_id
-            choice, name = str(active.variant_id), variants[active.variant_id].name
+            selected = variants[active.variant_id]
             status = "manual"
         else:
             status = "review"
     return _State(
-        Review(revision, options, choice, status, name, identified),
+        Review(
+            revision=revision,
+            options=options,
+            choice=str(selected.id) if selected else "unidentified",
+            status=status,
+            name=selected.name if selected else None,
+            variant_id=selected.id if selected else None,
+            printing=selected.printing if selected else None,
+            is_reprint=selected.is_reprint if selected else None,
+        ),
         binding,
         evidence,
         decision,

@@ -1004,8 +1004,6 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     values = {
         "Cover prices": "3.99 USD\n4.99 CAD",
-        "Variant name": "Cover B",
-        "Printing": "002",
         "Distributor SKU": "001a-A/13",
         "ISBN": "0-306-40615-2",
         "UPC": "036000291452 00111",
@@ -1015,6 +1013,9 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
     expect(dialog.get_by_role("button", name="New Publishing format", exact=True)).to_have_count(0)
     expect(dialog.get_by_label("New Dimensions", exact=True)).to_be_hidden()
     physical.click()
+    for label in ("Variant name", "Printing"):
+        expect(dialog.get_by_label(f"New {label}", exact=True)).to_have_count(0)
+        expect(dialog.get_by_role("button", name=f"Protect {label} from refresh")).to_have_count(0)
     size = dialog.get_by_role("button", name="New Dimensions", exact=True)
     size.click()
     page.get_by_role("option", name="Custom measurements", exact=True).click()
@@ -1032,7 +1033,6 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
         page.get_by_role("option", name=value, exact=True).click()
         dialog.get_by_role("button", name=f"Protect {name} from refresh").click()
     dialog.get_by_role("button", name="Protect UPC from refresh").click()
-    dialog.get_by_role("button", name="Protect Printing from refresh").click()
     expect(dialog.get_by_text("Edition format", exact=True)).to_have_count(0)
     for name in ("Type", "Issue type", "Series type"):
         expect(dialog.get_by_role("button", name="New " + name, exact=True)).to_have_count(0)
@@ -1069,7 +1069,6 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
         picker.click()
         page.get_by_role("option", name="No value", exact=True).click()
     expect(dialog.get_by_label("New UPC", exact=True)).to_be_disabled()
-    expect(dialog.get_by_label("New Printing", exact=True)).to_be_disabled()
     expect(binding).to_be_disabled()
     expect(binding).to_have_text("Trade Paperback")
     dialog.get_by_role("button", name="Protect Binding from refresh").click()
@@ -1077,8 +1076,6 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
     page.get_by_role("option", name="No value", exact=True).click()
     expect(dialog.get_by_label("New Distributor SKU", exact=True)).to_be_disabled()
     dialog.get_by_role("button", name="Protect Distributor SKU from refresh").click()
-    expect(dialog.get_by_label("New Variant name", exact=True)).to_be_enabled()
-    dialog.get_by_role("button", name="Protect Printing from refresh").click()
     dialog.get_by_role("button", name="Protect UPC from refresh").click()
     for name in values:
         dialog.get_by_label("New " + name, exact=True).clear()
@@ -1316,13 +1313,14 @@ def test_issue_edition_choices_label_only_edition_fields_and_sign_the_selection(
     page.goto(f"{seeded_server}/issues/2")
     page.get_by_role("button", name="Edit metadata", exact=True).click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    dialog.get_by_role("button", name="Series overrides", exact=True).click()
+    expect(dialog.get_by_role("button", name="Compare Variant name sources")).to_have_count(0)
     for name, prefix, value in (
         ("Content rating", "GCD Local", "Parental Advisory"),
         ("Indicia publisher", "GCD Local", "Marvel Publishing Inc."),
         ("Publication frequency", "GCD Local", "monthly"),
         ("Cover brands", "GCD Local", "Marvel [in horizontal box]"),
         ("Keywords", "GCD Local", "New York, NY"),
-        ("Variant name", "GCD Local", "Direct Edition"),
         ("UPC", label, "75960605963804111"),
         ("Cover prices", label, "2.99 USD"),
     ):
@@ -1342,7 +1340,7 @@ def test_issue_edition_choices_label_only_edition_fields_and_sign_the_selection(
     assert edits["publication_frequency"]["selection"] == {"source": "gcd_local", "proof": "a" * 64}
     assert edits["cover_brands"]["selection"] == {"source": "gcd_local", "proof": "f" * 64}
     assert edits["keywords"]["selection"] == {"source": "gcd_local", "proof": "7" * 64}
-    assert edits["variant_name"]["selection"] == {"source": "gcd_local", "proof": "8" * 64}
+    assert not {"variant_name", "printing"} & edits.keys()
     assert "selection" not in edits["upc"]
 
 

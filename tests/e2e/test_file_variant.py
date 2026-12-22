@@ -20,16 +20,22 @@ async def _seed_variant() -> None:
             [link, SeriesExternalIdentity(series_id=issue.series_id, external_id="2000", **attrs)]
         )
         await db.flush()
-        db.add(
-            IssueCoverListing(
-                identity_id=link.id,
-                source="gcd_local",
-                listing_key="9001",
-                external_id="9001",
-                name="Cover B - Alex Ross",
-                category="other",
+        for external, name, printing in [
+            ("9001", "Cover B - Alex Ross", "2nd Printing"),
+            ("9002", "Cover C - Third Printing", "3rd Printing"),
+            ("9003", "Classics Edition", None),
+        ]:
+            db.add(
+                IssueCoverListing(
+                    identity_id=link.id,
+                    source="gcd_local",
+                    listing_key=external,
+                    external_id=external,
+                    name=name,
+                    category="reprint",
+                    printing=printing,
+                )
             )
-        )
         await synchronize(db, [1])
 
 
@@ -53,7 +59,13 @@ def test_file_variant_choice_survives_reload_and_rejects_an_old_tab(authed_page,
         trigger.focus()
         trigger.press("Enter")
         expect(page.get_by_role("option", name="Identify automatically")).to_have_count(0)
-        page.get_by_role("option", name="Cover B - Alex Ross").click()
+        expect(
+            page.get_by_role("option", name="Cover C - Third Printing (GCD)", exact=True)
+        ).to_be_visible()
+        expect(
+            page.get_by_role("option", name="Classics Edition (Reprint, GCD)", exact=True)
+        ).to_be_visible()
+        page.get_by_role("option", name="Cover B - Alex Ross (Printing 2, GCD)", exact=True).click()
         save.click()
         expect(page.get_by_test_id("file-cover-status")).to_contain_text("Manually selected")
         older.get_by_test_id("file-cover-trigger").click()
@@ -62,12 +74,13 @@ def test_file_variant_choice_survives_reload_and_rejects_an_old_tab(authed_page,
         expect(older.get_by_test_id("file-cover-error")).to_contain_text("Reload")
         page.set_viewport_size({"width": 375, "height": 760})
         page.reload()
-        expect(trigger).to_contain_text("Cover B - Alex Ross")
+        expect(trigger).to_contain_text("Cover B - Alex Ross (Printing 2, GCD)")
         expect(save).to_be_disabled()
         trigger.click()
         page.get_by_role("option", name="Unidentified", exact=True).click()
         save.click()
         expect(page.get_by_test_id("file-cover-status")).to_contain_text("Unidentified")
+        expect(trigger).not_to_contain_text("Printing")
         page.reload()
         expect(trigger).to_contain_text("Unidentified")
         assert page.get_by_test_id("file-cover").evaluate("el => el.scrollWidth <= el.clientWidth")

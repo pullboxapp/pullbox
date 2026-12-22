@@ -56,8 +56,6 @@ function issueLibraryEditor(id, managed, sync = {}) {
       reason: "Library only. Use the wording printed in this issue, such as monthly or twice a year."},
     {key: "distribution", label: "Distribution", input_type: "publication", seriesOverride: true,
       reason: "Leave unset to follow the series. Lock an empty value to prevent inheritance."},
-    {key: "variant_name", label: "Variant name", input_type: "text", max_length: 255,
-      reason: "Library only. Choose the name that matches your copy, such as Direct Edition or Cover B."},
     {key: "publication_type", label: "Publication type", input_type: "publication", physical: true},
     {key: "publication_edition", label: "Edition", input_type: "publication", physical: true},
     {key: "volume_designation", label: "Volume designation", input_type: "publication", physical: true,
@@ -72,8 +70,6 @@ function issueLibraryEditor(id, managed, sync = {}) {
     {key: "cover_type", label: "Cover type", input_type: "publication", physical: true},
     {key: "paper_stock", label: "Paper stock", input_type: "publication", physical: true},
     {key: "dimensions", label: "Dimensions", input_type: "dimensions", physical: true},
-    {key: "printing", label: "Printing", input_type: "text", max_length: 255, physical: true,
-      reason: "Library only. Enter the printing as shown in your copy, such as Second printing."},
     {key: "isbn", label: "ISBN", input_type: "text", max_length: 40},
     {key: "upc", label: "UPC", input_type: "text", max_length: 40},
     {key: "gtin", label: "GTIN", input_type: "text", max_length: 40},
@@ -561,7 +557,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
       if (!this.original) return [];
       const fields = [...definitions, ...appearances, references, ...additional];
       const xmlFields = new Map((this.file?.editor_fields || []).map(row => [row.key, row]));
-      return fields.filter(field => field.input_type !== "publication" || this.original.publication_options?.[field.key]).map(field => {
+      return fields.filter(field => !["publication", "dimensions"].includes(field.input_type)
+        || this.original.publication_options?.[field.key]).map(field => {
         const row = xmlFields.get(field.xmlKey || "issue." + field.key);
         const isExtra = extraKeys.has(field.key);
         const appearance = appearanceKeys.has(field.key);
@@ -802,7 +799,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       this.busy = true; this.error = "";
       this.saving = this.mode === "library" || (!body.comicinfo_merge && !body.sync_file && !body.series_choices && Object.keys(body.edits).every(key =>
         ["description_kind", "publication_date", "indicia_publisher", "cover_brands", "publication_frequency",
-          "keywords", "legacy_number", "foc_date", "variant_name", "cover_type", "printing", "dimensions", "paper_stock",
+          "keywords", "legacy_number", "foc_date", "cover_type", "dimensions", "paper_stock",
           "volume_number", "distributor_sku"].includes(key) || (key !== "interior_color" && Object.hasOwn(this.original.publication_options || {}, key))
         || (key === "page_count" && this.libraryOnlyPages())));
       const generation = this.generation;

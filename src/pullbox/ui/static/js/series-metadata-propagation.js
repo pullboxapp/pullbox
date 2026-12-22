@@ -140,19 +140,28 @@ function fileCoverChoice(issueId, fileId, saved) {
     coverCleared: false,
     coverSaving: false,
     coverError: "",
+    coverLabel(item) {
+      const details = [];
+      if (item.printing && !/\bprinting\b/i.test(item.name)) details.push("Printing " + item.printing);
+      else if (!item.printing && item.is_reprint && !/\breprint\b/i.test(item.name)) details.push("Reprint");
+      if (item.providers) details.push(item.providers);
+      return details.length ? item.name + " (" + details.join(", ") + ")" : item.name;
+    },
     coverOptions() {
       return [
         { value: "unidentified", label: "Unidentified" },
         ...this.savedCover.options.map(item => ({
           value: String(item.id),
-          label: item.name + (item.providers ? " (" + item.providers + ")" : ""),
+          label: this.coverLabel(item),
         })),
       ];
     },
     coverStatus() {
       if (this.savedCover.status === "review") return "The previous cover match changed. Choose a cover again or keep it unidentified.";
-      if (this.savedCover.status === "manual") return "Manually selected: " + this.savedCover.name;
-      return "Unidentified";
+      if (this.savedCover.status === "manual") {
+        return this.coverChoice === this.savedCover.choice ? "Manually selected" : "Saved: " + this.coverLabel(this.savedCover);
+      }
+      return this.coverChoice === this.savedCover.choice ? "Unidentified" : "Saved: Unidentified";
     },
     async saveCover() {
       if (this.coverSaving) return;

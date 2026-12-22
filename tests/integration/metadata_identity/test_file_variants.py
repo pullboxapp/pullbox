@@ -128,6 +128,56 @@ async def test_copy_requires_distinct_safe_file_and_current_primary(digital, tmp
     await copies.unlink(db, iid, book.id, covers.placement(book))
 
 
+async def test_printing_follows_the_selected_file_not_the_issue_label(digital):
+    from pullbox.models import IssueEdition
+
+    db, iid, file = digital
+    edition = IssueEdition(
+        issue_id=iid, edition_key="library", variant_name="Direct Edition", printing="First"
+    )
+    db.add(edition)
+    await db.execute(
+        update(IssueCoverListing)
+        .where(IssueCoverListing.external_id == "6632506")
+        .values(printing="2nd Printing", category="reprint")
+    )
+    await synchronize(db, [iid])
+    view = await covers.review(db, iid, file.id)
+    assert view.status == "unidentified" and view.printing is None and view.name is None
+    option = next(o for o in view.options if "Alternate Artist" in o.name)
+    assert option.is_reprint and option.printing == 2
+    saved = await covers.choose(db, iid, file.id, view.revision, str(option.id))
+    assert saved.name == option.name and saved.printing == 2 and saved.is_reprint
+    assert await covers.review(db, iid, file.id) == saved
+    primary = next(o for o in saved.options if o.name == "Cover A")
+    selected = await covers.choose(db, iid, file.id, saved.revision, str(primary.id))
+    assert selected.name == "Cover A" and selected.printing is None
+    cleared = await covers.choose(db, iid, file.id, selected.revision, "unidentified")
+    assert cleared.printing is None and cleared.name is None and cleared.is_reprint is None
+    await db.refresh(edition)
+    assert (edition.variant_name, edition.printing) == ("Direct Edition", "First")
+
+
+async def test_changed_printing_rejects_stale_choice_even_when_label_is_the_same(digital):
+    db, iid, file = digital
+    before = await covers.review(db, iid, file.id)
+    selected = next(o for o in before.options if "Alternate Artist" in o.name)
+    for printing in (None, "2nd Printing", "3rd Printing"):
+        await db.execute(
+            update(IssueCoverListing)
+            .where(IssueCoverListing.external_id == "6632506")
+            .values(printing=printing, category="reprint")
+        )
+        await synchronize(db, [iid])
+        with pytest.raises(covers.CoverChangedError):
+            await covers.choose(db, iid, file.id, before.revision, str(selected.id))
+        before = await covers.review(db, iid, file.id)
+        current = next(o for o in before.options if o.id == selected.id)
+        assert current.name == selected.name and current.is_reprint
+        assert current.printing == (int(printing[0]) if printing else None)
+        assert before.status == "unidentified"
+
+
 async def test_manual_correction_and_clear_without_writing_file_or_issue(digital):
     db, iid, file = digital
     result = await covers.review(db, iid, file.id)
@@ -224,6 +274,7 @@ async def test_file_replacement_and_catalog_split_do_not_reassign_a_manual_choic
     await synchronize(db, [iid])
     changed = await covers.review(db, iid, file.id)
     assert changed.status == "review" and changed.name is None
+    assert changed.printing is None and changed.is_reprint is None
     with pytest.raises(covers.CoverChangedError):
         await covers.choose(db, iid, file.id, saved.revision, str(selected.id))
     await covers.choose(db, iid, file.id, changed.revision, str(selected.id))
