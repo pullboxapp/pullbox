@@ -8,7 +8,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.featured_names import APPEARANCE_FIELDS, MAX_NAMES
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
-from pullbox.core.publication import PUBLICATION_FIELDS, comicvine_label, publication_choices
+from pullbox.core.publication import (
+    PHYSICAL_LABELS,
+    PUBLICATION_FIELDS,
+    comicvine_label,
+    publication_choices,
+)
 from pullbox.core.publication_colors import COLOR_OPTIONS
 from pullbox.providers.metadata.locg import LocgDiscovery
 from pullbox.schemas.issue_metadata_editor import LIBRARY_ISSUE_FIELDS
@@ -63,6 +68,7 @@ def _values(profile: ProviderIssueRead) -> dict[str, str]:
             "edition_format",
             *PUBLICATION_FIELDS,
             *COLOR_OPTIONS,
+            *PHYSICAL_LABELS,
             "distributor_sku",
             "genres",
             "tags",

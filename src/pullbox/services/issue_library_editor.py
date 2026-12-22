@@ -10,8 +10,9 @@ from pullbox.core.issue_barcodes import barcode_gtin, native_kind
 from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.core.metadata_plain_text import plain_description
 from pullbox.core.publication import (
+    ISSUE_PUBLICATION_OPTIONS,
+    PHYSICAL_LABELS,
     PUBLICATION_FIELDS,
-    PUBLICATION_OPTIONS,
     normalize,
     publication_choice,
     publication_label,
@@ -138,10 +139,14 @@ def library_read(
         "keywords": state.series.values.keywords,
         "imprint": state.series_imprint,
     }
+    suggestions = {
+        **series_color_hints(state.series.values.color),
+        **{key: getattr(state.series.values, key) for key in PHYSICAL_LABELS},
+    }
     notes = {
-        key: f"Series suggests: {label}."
-        for key, label in series_color_hints(state.series.values.color).items()
-        if not values[key] and key not in locked
+        key: f"Series suggests: {label.rstrip('.')}."
+        for key, label in suggestions.items()
+        if label and not values[key] and key not in locked
     }
     # Preserve raw provider evidence but don't offer a second control for a
     # construction label. Other cover descriptions (e.g. foil) remain editable.
@@ -149,7 +154,7 @@ def library_read(
     if cover_build:
         values["cover_type"] = ""
     if publication:
-        for key, labels in PUBLICATION_OPTIONS.items():
+        for key, labels in ISSUE_PUBLICATION_OPTIONS.items():
             fact = PUBLICATION_FIELDS[key]
             value = publication_choice(publication, key)
             if key == "publication_edition" and len(publication.edition_types) > 1:
@@ -174,7 +179,7 @@ def library_read(
                 if legacy in sources:
                     sources[key] = sources[legacy]
     return IssueLibraryRead(
-        publication_options={**PUBLICATION_OPTIONS, **COLOR_OPTIONS},
+        publication_options={**ISSUE_PUBLICATION_OPTIONS, **COLOR_OPTIONS},
         comicinfo_colors={flag.value: color.value for flag, color in FLAG_COLORS.items()},
         publication_notes=notes,
         inherited_values={

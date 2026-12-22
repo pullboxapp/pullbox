@@ -70,9 +70,12 @@ async def test_editor_can_override_physical_details_without_changing_tracking_ty
         iid = issue.id
         issue.issue_type = IssueType.HC
     rows = await fields(factory, sid)
-    assert rows["publication_type"].current == "collected_edition"
-    assert rows["publication_edition"].current == "omnibus"
-    assert not rows["publication_binding"].current
+    assert not {"publication_type", "publication_edition", "publication_binding"} & rows.keys()
+    async with factory() as db:
+        facts = await classification(db, await db.get(Series, sid), editor=True)
+        assert facts.publication_type == "collected_edition"
+        assert facts.edition_types == ("omnibus",)
+        assert not facts.binding
     await save(
         factory,
         sid,
@@ -85,12 +88,14 @@ async def test_editor_can_override_physical_details_without_changing_tracking_ty
     async with factory.begin() as db:
         form = await read_issue_library(db, iid)
         assert form.inherited_values["publication_type"] == "Anthology"
-        assert form.inherited_values["publishing_format"] == "One-Shot"
+        assert "publishing_format" not in form.inherited_values
+        assert (
+            await classification(db, await db.get(Series, sid), iid)
+        ).publishing_format == "one_shot"
         assert form.inherited_values["publication_edition"] == "Deluxe"
         assert form.values["publication_binding"] == "hardcover"
         assert set(form.publication_options) == {
             "publication_type",
-            "publishing_format",
             "publication_edition",
             "publication_binding",
             "construction",
@@ -176,16 +181,22 @@ async def test_publication_controls_split_existing_evidence_and_preserve_xml(man
         (await db.get(Series, sid)).binding = "squarebound; trade paperback"
     await save(factory, sid, request(archive_format={"action": "set", "value": "Limited Series"}))
     rows = await fields(factory, sid)
-    assert {
-        "publication_binding",
-        "publishing_format",
-        "construction",
-        "publication_type",
-        "publication_edition",
-    } <= rows.keys()
+    assert (
+        not {
+            "publication_binding",
+            "construction",
+            "publication_type",
+            "publication_edition",
+            "dimensions",
+            "paper_stock",
+        }
+        & rows.keys()
+    )
     assert not {"archive_format", "binding", "series_type"} & rows.keys()
-    assert rows["publication_binding"].current == "trade_paperback"
-    assert rows["construction"].current == "squarebound"
+    async with factory() as db:
+        facts = await classification(db, await db.get(Series, sid))
+        assert facts.binding == "trade_paperback"
+        assert facts.construction == "squarebound"
     assert rows["publishing_format"].current == "limited_series"
     assert rows["publishing_format"].overridden
     plan = await save(
@@ -234,6 +245,50 @@ async def test_digital_chapter_is_not_a_run_length_or_an_ownership_choice(manage
     assert plan.snapshot.values.series_type == "standard"
     with pytest.raises(ValueError):
         await save(factory, sid, request(construction={"action": "set", "value": "Hardcover"}))
+
+
+async def test_issue_dimensions_and_stock_do_not_change_the_run_or_another_copy(managed_series):
+    factory, sid, _, _, comic = managed_series
+    before = comic.read_bytes()
+    async with factory.begin() as db:
+        parent = await db.get(Series, sid)
+        parent.dimensions = "Standard US"
+        parent.paper_stock = "Glossy"
+        iid = await db.scalar(select(Issue.id).where(Issue.series_id == sid))
+        sibling = Issue(series_id=sid, issue_number=2)
+        db.add(sibling)
+        await db.flush()
+        sibling_id = sibling.id
+    async with factory.begin() as db:
+        form = await read_issue_library(db, iid)
+        assert form.publication_notes["dimensions"] == "Series suggests: Standard US."
+        assert form.publication_notes["paper_stock"] == "Series suggests: Glossy."
+        assert not form.values["dimensions"] and not form.values["paper_stock"]
+        await save_issue_library(
+            db,
+            iid,
+            IssueMetadataEditorReview.model_validate(
+                {
+                    "library_revision": form.revision,
+                    "edits": {
+                        "dimensions": {"source": "custom", "value": "6 x 9 in", "protect": True},
+                        "paper_stock": {"source": "clear", "protect": True},
+                    },
+                }
+            ),
+        )
+    async with factory() as db:
+        form = await read_issue_library(db, iid)
+        assert form.values["dimensions"] == "6 x 9 in"
+        assert {"paper_stock", "dimensions"} <= set(form.protected_fields)
+        assert "paper_stock" not in form.publication_notes
+        assert form.values["paper_stock"] == ""
+        other = await read_issue_library(db, sibling_id)
+        assert other.values["dimensions"] == other.values["paper_stock"] == ""
+        assert other.publication_notes["dimensions"] == "Series suggests: Standard US."
+        parent = await db.get(Series, sid)
+        assert (parent.dimensions, parent.paper_stock) == ("Standard US", "Glossy")
+    assert comic.read_bytes() == before
 
 
 async def test_issue_binding_and_construction_override_only_the_selected_issue(managed_series):

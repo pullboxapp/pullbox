@@ -699,6 +699,7 @@ def test_editor_select_preview_apply_and_validation_retention(
     expect(score).to_have_attribute("inputmode", "decimal")
     score.fill("0")
     copy("Notes", "ComicInfo.xml")
+    dialog.get_by_role("button", name="Series overrides", exact=True).click()
     copy("Imprint", "MetronInfo.xml")
     imprint = dialog.get_by_label("New Imprint", exact=True)
     expect(imprint).to_have_value("Harbor Books")

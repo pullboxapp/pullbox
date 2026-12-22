@@ -145,6 +145,13 @@ PUBLICATION_OPTIONS = {
 }
 
 
+# The run can supply evidence for individual books, but only the issue editor
+# offers corrections to those physical facts.
+ISSUE_PUBLICATION_OPTIONS = {
+    key: choices for key, choices in PUBLICATION_OPTIONS.items() if key != "publishing_format"
+}
+PHYSICAL_LABELS = ("dimensions", "paper_stock")
+
 _COMIC_SIZE = re.compile(r"standard (?:golden|silver|bronze|modern) age u\.? ?s\.?")
 _MINI_SERIES = re.compile(r"\d{1,3} issue (?:mini ?series|limited series)")
 _TECHNIQUE = re.compile(r"\b(?:" + "|".join(_CONSTRUCTION) + r")\b")

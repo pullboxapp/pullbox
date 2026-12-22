@@ -1160,7 +1160,7 @@ def test_editor_hides_operational_types_and_volume_conversion(authed_page, seede
     for label in ("Type", "Series type", "Library category", "Issue type"):
         expect(dialog.get_by_role("button", name="New " + label, exact=True)).to_have_count(0)
     expect(dialog.get_by_label("Apply Volume to eligible issues", exact=True)).to_have_count(0)
-    expect(dialog.get_by_role("button", name="New Publication type", exact=True)).to_be_visible()
+    expect(dialog.get_by_role("button", name="New Publishing format", exact=True)).to_be_visible()
 
 
 def test_publication_titles_are_collapsed_last_and_keep_drafts(
@@ -1317,15 +1317,11 @@ def test_series_publication_inputs_and_certainty(authed_page, seeded_server):
         ("Imprint", "Night Line"),
         ("Country", "US"),
         ("Publication frequency", "Monthly"),
-        ("Dimensions", "digest"),
-        ("Paper stock", "glossy"),
         ("Publication notes", "First run.\n\nSecond run."),
         ("Start year", "1985"),
         ("End year", "1996"),
     ):
         dialog.get_by_label("New " + label, exact=True).fill(value)
-    dialog.get_by_role("button", name="New Construction", exact=True).click()
-    page.get_by_role("option", name="Glued", exact=True).click()
     compare = dialog.get_by_role("button", name="Compare Start year certainty sources", exact=True)
     expect(compare).to_be_visible()
     dialog.get_by_label("New Start year", exact=True).fill("1986")
@@ -1337,17 +1333,18 @@ def test_series_publication_inputs_and_certainty(authed_page, seeded_server):
         select.click()
         page.get_by_role("option", name=value, exact=True).click()
         expect(select).to_contain_text(value)
-    paper = dialog.get_by_label("New Paper stock", exact=True)
-    dialog.get_by_role("button", name="Protect Paper stock from refresh", exact=True).click()
-    expect(paper).to_be_disabled()
+    frequency = dialog.get_by_label("New Publication frequency", exact=True)
+    dialog.get_by_role(
+        "button", name="Protect Publication frequency from refresh", exact=True
+    ).click()
+    expect(frequency).to_be_disabled()
     dialog.get_by_role("button", name="Save changes", exact=True).click()
     expect(dialog.get_by_role("alert")).to_have_text("Test write captured.")
     edits = writes[0]["edits"]
     assert edits["year_start_uncertain"]["value"] == "Exact"
     assert edits["year_end_uncertain"]["value"] == "Approximate"
     assert edits["publication_notes"]["value"] == "First run.\n\nSecond run."
-    assert edits["construction"]["value"] == "glued"
-    assert edits["paper_stock"].get("protect_from_refresh", True)
+    assert edits["publication_frequency"].get("protect_from_refresh", True)
 
 
 @pytest.mark.usefixtures("sync_disabled")
@@ -1359,26 +1356,26 @@ def test_series_publication_pickers_are_searchable(authed_page, seeded_server):
     expect(dialog.get_by_label("New Color", exact=True)).to_have_count(0)
     expect(dialog.get_by_label("New Interior color", exact=True)).to_have_count(0)
     expect(dialog.get_by_label("New Cover color", exact=True)).to_have_count(0)
-    for label, value in [
-        ("Publication type", "Collected Edition"),
-        ("Publishing format", "Limited Series"),
-        ("Edition", "Omnibus"),
-        ("Binding", "Trade Paperback"),
-        ("Construction", "Squarebound"),
-    ]:
-        field = dialog.get_by_role("button", name=f"New {label}", exact=True)
-        field.click(timeout=4000)
-        page.get_by_role("searchbox", name="Search options").fill(value[:5])
-        page.get_by_role("option", name=value, exact=True).click()
-        expect(field).to_have_text(value)
+    for label in (
+        "Publication type",
+        "Edition",
+        "Binding",
+        "Construction",
+        "Dimensions",
+        "Paper stock",
+        "Cover type",
+        "Printing",
+    ):
+        expect(dialog.get_by_label("New " + label, exact=True)).to_have_count(0)
+    field = dialog.get_by_role("button", name="New Publishing format", exact=True)
+    field.click(timeout=4000)
+    page.get_by_role("searchbox", name="Search options").fill("Limit")
+    page.get_by_role("option", name="Limited Series", exact=True).click()
+    expect(field).to_have_text("Limited Series")
     dialog.get_by_role("button", name="Save changes", exact=True).click()
     expect(dialog.get_by_role("alert")).to_have_text("Test write captured.")
     assert {k: v["value"] for k, v in writes[0]["edits"].items()} == {
-        "publication_type": "collected_edition",
-        "publication_edition": "omnibus",
         "publishing_format": "limited_series",
-        "publication_binding": "trade_paperback",
-        "construction": "squarebound",
     }
 
 

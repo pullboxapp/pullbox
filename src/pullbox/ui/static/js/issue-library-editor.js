@@ -31,9 +31,6 @@ function issueLibraryEditor(id, managed, sync = {}) {
       reason: "Library only. Enter one keyword per line. Commas stay part of the keyword."},
     {key: "collection_title", label: "Collection title", input_type: "text", max_length: 4096,
       reason: "The collection this issue belongs to. This does not rename the issue or series."},
-    {key: "cover_color", label: "Cover color", input_type: "publication", physical: true},
-    {key: "interior_color", label: "Interior color", input_type: "publication", physical: true,
-      xmlKey: "issue.black_and_white"},
     {key: "manga", label: "Manga", input_type: "select",
       reason: "Describes this issue. It does not change your reader settings."},
     {key: "manga_volume", label: "Manga volume", input_type: "text", max_length: 4096,
@@ -48,24 +45,28 @@ function issueLibraryEditor(id, managed, sync = {}) {
     {key: "foc_date", label: "Final order cutoff", input_type: "date",
       reason: "Library only. The deadline for retailers to adjust orders. This does not schedule a download."},
     {key: "content_rating", label: "Content rating", input_type: "text", max_length: 128},
-    {key: "imprint", label: "Imprint", input_type: "text", max_length: 255,
+    {key: "imprint", label: "Imprint", input_type: "text", max_length: 255, seriesOverride: true,
       reason: "The publishing label for this issue. This does not change the series publisher."},
     {key: "indicia_publisher", label: "Indicia publisher", input_type: "text", max_length: 255,
       reason: "Library only. The publisher named in the legal notice inside this issue, not the series publisher."},
     {key: "cover_brands", label: "Cover brands", input_type: "textarea", max_length: 32767,
       reason: "Library only. Enter one brand or logo per line, in cover order."},
-    {key: "publication_frequency", label: "Publication frequency", input_type: "text", max_length: 255,
+    {key: "publication_frequency", label: "Publication frequency", input_type: "text", max_length: 255, seriesOverride: true,
       reason: "Library only. Use the wording printed in this issue, such as monthly or twice a year."},
     {key: "variant_name", label: "Variant name", input_type: "text", max_length: 255,
       reason: "Library only. Choose the name that matches your copy, such as Direct Edition or Cover B."},
-    {key: "publication_type", label: "Publication type", input_type: "publication"},
-    {key: "publishing_format", label: "Publishing format", input_type: "publication"},
-    {key: "publication_edition", label: "Edition", input_type: "publication"},
-    {key: "publication_binding", label: "Binding", input_type: "publication"},
-    {key: "construction", label: "Construction", input_type: "publication"},
-    {key: "cover_type", label: "Cover type", input_type: "text", max_length: 255,
+    {key: "publication_type", label: "Publication type", input_type: "publication", physical: true},
+    {key: "publication_edition", label: "Edition", input_type: "publication", physical: true},
+    {key: "publication_binding", label: "Binding", input_type: "publication", physical: true},
+    {key: "construction", label: "Construction", input_type: "publication", physical: true},
+    {key: "cover_color", label: "Cover color", input_type: "publication", physical: true},
+    {key: "interior_color", label: "Interior color", input_type: "publication", physical: true,
+      xmlKey: "issue.black_and_white"},
+    {key: "cover_type", label: "Cover type", input_type: "text", max_length: 255, physical: true,
       reason: "Library only. Describe the cover, such as foil or cardstock."},
-    {key: "printing", label: "Printing", input_type: "text", max_length: 255,
+    {key: "paper_stock", label: "Paper stock", input_type: "text", max_length: 255, physical: true},
+    {key: "dimensions", label: "Dimensions", input_type: "text", max_length: 255, physical: true},
+    {key: "printing", label: "Printing", input_type: "text", max_length: 255, physical: true,
       reason: "Library only. Enter the printing as shown in your copy, such as Second printing."},
     {key: "isbn", label: "ISBN", input_type: "text", max_length: 40},
     {key: "upc", label: "UPC", input_type: "text", max_length: 40},
@@ -224,7 +225,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
     },
     original: null, saving: false, stale: false, mode: "library", file: null,
     copyPreview: null, copyChoices: {},
-    seriesChoices: {}, physicalOpen: false, additionalOpen: false, showIds: false, removePublisherId: false,
+    seriesChoices: {}, physicalOpen: false, overridesOpen: false, additionalOpen: false, showIds: false, removePublisherId: false,
     fileBusy: false, fileError: "", preview: null, review: null, choicesDirty: false,
     destroy() { this.disposed = true; this.generation++; this.sourceGeneration++; },
     resetDraft() {
@@ -234,7 +235,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
       this.seriesChoices = {};
       this.copyPreview = null; this.copyChoices = {};
       this.removePublisherId = false;
-      this.physicalOpen = false; this.additionalOpen = false; this.showIds = false; this.choicesDirty = false;
+      this.physicalOpen = false; this.overridesOpen = false;
+      this.additionalOpen = false; this.showIds = false; this.choicesDirty = false;
     },
     dismiss() { this.dismissEditor(); },
     showEditor() { this.review = null; this.preview = this.file; this.navigate("editor"); },
@@ -751,7 +753,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       this.busy = true; this.error = "";
       this.saving = this.mode === "library" || (!body.comicinfo_merge && !body.sync_file && !body.series_choices && Object.keys(body.edits).every(key =>
         ["description_kind", "publication_date", "indicia_publisher", "cover_brands", "publication_frequency",
-          "keywords", "legacy_number", "foc_date", "variant_name", "cover_type", "printing",
+          "keywords", "legacy_number", "foc_date", "variant_name", "cover_type", "printing", "dimensions", "paper_stock",
           "distributor_sku"].includes(key) || (key !== "interior_color" && Object.hasOwn(this.original.publication_options || {}, key))
         || (key === "page_count" && this.libraryOnlyPages())));
       const generation = this.generation;

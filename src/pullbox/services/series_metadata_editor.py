@@ -20,6 +20,8 @@ from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.core.metadata_plain_text import plain_description
 from pullbox.core.naming_type_detection import detect_issue_type_from_metadata_title
 from pullbox.core.publication import (
+    ISSUE_PUBLICATION_OPTIONS,
+    PHYSICAL_LABELS,
     PUBLICATION_FIELDS,
     PUBLICATION_OPTIONS,
     publication_choice,
@@ -79,6 +81,18 @@ from pullbox.services.series_sidecar import (
     write_editor_sidecar_target,
 )
 from pullbox.utilities.models import ItemState, JobState, JobType, UtilityJob, UtilityJobItem
+
+# Keep old API and sidecar fields readable without offering a second editor.
+_NON_EDITABLE = frozenset(
+    {
+        "binding",
+        "archive_format",
+        "series_type",
+        "color",
+        *ISSUE_PUBLICATION_OPTIONS,
+        *PHYSICAL_LABELS,
+    }
+)
 
 FIELDS = {
     "title": ("Title", "text"),
@@ -565,7 +579,7 @@ async def prepare_series_editor(
         fields.append(
             SeriesMetadataEditorField(
                 key=f"series.{field}",
-                editable=field not in {"binding", "archive_format", "series_type", "color"},
+                editable=field not in _NON_EDITABLE,
                 label=label,
                 current=_display(current),
                 current_source_label=source_label,

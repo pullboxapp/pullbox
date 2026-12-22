@@ -45,6 +45,7 @@ from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.core.metadata_plain_text import plain_description
 from pullbox.core.metroninfo import MAX_METRONINFO_FIELD_LENGTH
 from pullbox.core.publication import (
+    PHYSICAL_LABELS,
     PUBLICATION_FIELDS,
     PUBLICATION_OPTIONS,
     publication_choice,
@@ -419,7 +420,7 @@ def custom_issue_value(field: str, text: str) -> object:
             raise IssueMetadataEditError(
                 "Choose Synopsis or Publisher solicitation for the summary type."
             ) from None
-    if field in EDITION_LABELS or field == "distributor_sku":
+    if field in EDITION_LABELS or field in PHYSICAL_LABELS or field == "distributor_sku":
         try:
             return getattr(MetadataValues.model_validate({field: text}), field)
         except ValidationError:

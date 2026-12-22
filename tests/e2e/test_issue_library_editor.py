@@ -827,6 +827,9 @@ def test_inherited_imprint_tracks_the_saved_issue_lock(authed_page, seeded_serve
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     imprint = dialog.get_by_label("New Imprint", exact=True)
     inherited = dialog.get_by_text("Inherited from series: Vertigo", exact=True)
+    exceptions = dialog.get_by_role("button", name="Series overrides", exact=True)
+    expect(imprint).to_be_hidden()
+    exceptions.click()
     expect(imprint).to_have_value("")
     expect(inherited).to_be_visible()
     imprint.fill("A different imprint")
@@ -838,6 +841,7 @@ def test_inherited_imprint_tracks_the_saved_issue_lock(authed_page, seeded_serve
         dialog.get_by_role("button", name="Save changes").click()
         expect(dialog).not_to_be_visible()
         edit.click()
+        exceptions.click()
         expect(imprint).to_have_value("")
         expect(imprint).to_be_enabled(enabled=not locked)
         expect(inherited).to_be_visible(visible=not locked)
@@ -851,6 +855,9 @@ def test_issue_imprint_and_frequency_save_separately(authed_page, seeded_server)
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     imprint = dialog.get_by_label("New Imprint", exact=True)
     frequency = dialog.get_by_label("New Publication frequency", exact=True)
+    exceptions = dialog.get_by_role("button", name="Series overrides", exact=True)
+    expect(frequency).to_be_hidden()
+    exceptions.click()
     imprint.fill("Night Line")
     frequency.fill("Monthly except July")
     lock = dialog.get_by_role("button", name="Protect Imprint from refresh")
@@ -858,6 +865,7 @@ def test_issue_imprint_and_frequency_save_separately(authed_page, seeded_server)
     dialog.get_by_role("button", name="Save changes").click()
     expect(dialog).not_to_be_visible()
     edit.click()
+    exceptions.click()
     expect(imprint).to_have_value("Night Line")
     expect(imprint).to_be_disabled()
     expect(frequency).to_have_value("Monthly except July")
@@ -941,6 +949,8 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     values = {
         "Cover prices": "3.99 USD\n4.99 CAD",
+        "Dimensions": "6.5 x 10 in",
+        "Paper stock": "Glossy",
         "Variant name": "Cover B",
         "Cover type": "Foil",
         "Printing": "002",
@@ -949,6 +959,10 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
         "UPC": "036000291452 00111",
         "GTIN": "036000291452",
     }
+    physical = dialog.get_by_role("button", name="Physical publication details", exact=True)
+    expect(dialog.get_by_role("button", name="New Publishing format", exact=True)).to_have_count(0)
+    expect(dialog.get_by_label("New Dimensions", exact=True)).to_be_hidden()
+    physical.click()
     for name, value in values.items():
         dialog.get_by_label("New " + name, exact=True).fill(value)
     dialog.get_by_role("button", name="Protect UPC from refresh").click()
@@ -965,6 +979,7 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
     dialog.get_by_role("button", name="Save changes").click()
     expect(dialog).to_be_hidden()
     edit.click()
+    physical.click()
     for name, value in values.items():
         expect(dialog.get_by_label("New " + name, exact=True)).to_have_value(value)
     expect(dialog.get_by_label("New UPC", exact=True)).to_be_disabled()
@@ -992,7 +1007,8 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
         ("Distributor SKU", "001a-B/2026.12-Variant"),
         ("Binding", "Hardcover"),
         ("Publication type", "Graphic Novel"),
-        ("Publishing format", "Limited Series"),
+        ("Dimensions", "7 x 10 in"),
+        ("Paper stock", "Glossy"),
         ("Edition", "Omnibus"),
         ("Construction", "Case Bound"),
         ("Cover color", "Grayscale"),
@@ -1012,9 +1028,11 @@ def test_library_only_edit_uses_library_save_even_for_a_comic_with_a_file(
     edit.click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     expect(dialog.get_by_text("Changes sync to ComicInfo.xml", exact=False)).to_be_visible()
-    if label == "Cover color":
-        dialog.get_by_role("button", name="Physical publication details").click()
-    dropdown = label != "Distributor SKU"
+    physical = dialog.get_by_role("button", name="Physical publication details", exact=True)
+    in_group = label not in {"Summary type", "Distributor SKU"}
+    if in_group:
+        physical.click()
+    dropdown = label not in {"Distributor SKU", "Paper stock", "Dimensions"}
     field = (
         dialog.get_by_role("button", name=f"New {label}", exact=True)
         if dropdown
@@ -1045,8 +1063,8 @@ def test_library_only_edit_uses_library_save_even_for_a_comic_with_a_file(
     expect(dialog).to_be_hidden()
     assert actions == [("PATCH", "library")]
     edit.click()
-    if label == "Cover color":
-        dialog.get_by_role("button", name="Physical publication details").click()
+    if in_group:
+        physical.click()
     if dropdown:
         expect(field).to_contain_text(value)
     else:
