@@ -2,7 +2,7 @@
 <template x-for="row in {{ rows }}" :key="row.key">
   <fieldset class="space-y-2 min-w-0" :disabled="busy">
     <legend class="{{ label_type }}">
-      <span x-text="row.label"></span>
+      <span x-text="conflictTitle(row)"></span>
       <span class="ml-2 text-xs text-pb-success" x-show="resolved(row)">Resolved</span>
     </legend>
     <p class="{{ helper_type }}" x-show="row.note" x-text="row.note"></p>

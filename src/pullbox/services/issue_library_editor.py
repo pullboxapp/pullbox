@@ -16,6 +16,13 @@ from pullbox.core.publication import (
     publication_choice,
     publication_label,
 )
+from pullbox.core.publication_colors import (
+    COLOR_OPTIONS,
+    FLAG_COLORS,
+    comicinfo_flag,
+    interior_color,
+    series_color_hints,
+)
 from pullbox.models import Issue, Series
 from pullbox.schemas.issue_metadata_editor import (
     ISSUE_EDITOR_FIELDS,
@@ -117,6 +124,13 @@ def library_read(
         field: display_editor_value(getattr(member.values, field)) for field in ISSUE_EDITOR_FIELDS
     }
     values["description"] = plain_description(member.baseline, member.values.description) or ""
+    values["interior_color"] = (
+        interior_color(member.values.interior_color, member.values.black_and_white) or ""
+    )
+    if "black_and_white" in locked and "interior_color" not in locked:
+        locked.append("interior_color")
+    if "black_and_white" in sources:
+        sources["interior_color"] = sources["black_and_white"]
     rating = member.values.content_rating
     score = accepted_rating(member.baseline)
     defaults = {
@@ -124,7 +138,11 @@ def library_read(
         "keywords": state.series.values.keywords,
         "imprint": state.series_imprint,
     }
-    notes: dict[str, str] = {}
+    notes = {
+        key: f"Series suggests: {label}."
+        for key, label in series_color_hints(state.series.values.color).items()
+        if not values[key] and key not in locked
+    }
     # Preserve raw provider evidence but don't offer a second control for a
     # construction label. Other cover descriptions (e.g. foil) remain editable.
     cover_build = normalize(construction=member.values.cover_type).construction
@@ -156,7 +174,8 @@ def library_read(
                 if legacy in sources:
                     sources[key] = sources[legacy]
     return IssueLibraryRead(
-        publication_options=PUBLICATION_OPTIONS,
+        publication_options={**PUBLICATION_OPTIONS, **COLOR_OPTIONS},
+        comicinfo_colors={flag.value: color.value for flag, color in FLAG_COLORS.items()},
         publication_notes=notes,
         inherited_values={
             key: display_editor_value(default)
@@ -211,6 +230,11 @@ async def save_issue_library(
             if key == "content_rating":
                 continue
             apply_library_field(state, key, edit, values, origins, publication=publication)
+        if "interior_color" in review.edits:
+            values["black_and_white"] = comicinfo_flag(values.get("interior_color"))
+            origins["black_and_white"] = origins["interior_color"].model_copy(
+                update={"field": "black_and_white"}
+            )
         if review.edits.keys() & {"gtin", "isbn", "upc"}:
             gtin = barcode_gtin("gtin", values.get("gtin"))
             if gtin and (kind := native_kind(gtin)):

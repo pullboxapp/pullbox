@@ -49,6 +49,12 @@ from pullbox.core.publication import (
     PUBLICATION_OPTIONS,
     publication_choice,
 )
+from pullbox.core.publication_colors import (
+    COLOR_OPTIONS,
+    FLAG_COLORS,
+    comicinfo_flag,
+    interior_color,
+)
 from pullbox.schemas.issue_metadata_editor import (
     EDITOR_XML_FIELDS,
     ISSUE_EDITOR_FIELDS,
@@ -354,13 +360,20 @@ def issue_edit_source(
 ) -> EditorSource | None:
     if edit.selection:
         member = state.issues[0]
+        choice = _choice_value(edit.value)
+        if field == "interior_color" and edit.selection.source == "ComicInfo.xml":
+            # The proof signs the original XML flag, not the displayed palette.
+            flag = comicinfo_flag(choice)
+            if not flag or FLAG_COLORS[flag] != choice:
+                raise IssueMetadataEditError("ComicInfo.xml does not specify that interior color.")
+            field, choice = "black_and_white", flag.value
         try:
             return verified_selection(
                 edit.selection,
                 MetadataEntityKind.ISSUE,
                 member.local_id,
                 field,
-                _choice_value(edit.value),
+                choice,
                 member.identities,
                 state.series.identities,
                 series_links=locg_links(state) if edit.selection.source == "locg" else (),
@@ -391,6 +404,10 @@ def issue_library_revision(state: SeriesRefreshState) -> str:
 
 
 def custom_issue_value(field: str, text: str) -> object:
+    if field in COLOR_OPTIONS:
+        if text not in COLOR_OPTIONS[field]:
+            raise IssueMetadataEditError("Choose a recognized publication color.")
+        return text
     if field in PUBLICATION_OPTIONS:
         if text not in PUBLICATION_OPTIONS[field]:
             raise IssueMetadataEditError("Choose a recognized publication detail.")
@@ -606,7 +623,8 @@ def apply_library_field(
 ) -> None:
     """Apply a library decision, including library-only fields in a paired save."""
     member = state.issues[0]
-    copied_from = issue_edit_source(state, key, edit, origins.get(key))
+    previous = origins.get("black_and_white") if key == "interior_color" else origins.get(key)
+    copied_from = issue_edit_source(state, key, edit, previous)
     if edit.source == "custom" and isinstance(edit.value, str):
         values[key] = custom_issue_value(key, edit.value)
         if key == "prices":
@@ -622,6 +640,10 @@ def apply_library_field(
     elif edit.source in {"library", "reset"}:
         if key == "description":
             values[key] = plain_description(member.baseline, member.values.description)
+        if key == "interior_color":
+            values[key] = interior_color(
+                member.values.interior_color, member.values.black_and_white
+            )
         if key in PUBLICATION_FIELDS and key not in origins:
             fact = PUBLICATION_FIELDS[key]
             if publication and fact not in publication.inherited:
@@ -652,6 +674,9 @@ def apply_library_field(
         rating_count=_selected_votes(key, edit, origins.get(key)),
         resource_ids=_selected_ids(edit, origins.get(key)),
     )
+    if key == "black_and_white":
+        values.pop("interior_color", None)
+        origins.pop("interior_color", None)
 
 
 def edited_content_rating(
@@ -787,11 +812,22 @@ def prepare_issue_editor(
             )
             rating = rating.model_copy(update={"xml_choice": projection})
     values["content_rating"] = rating
+    color_edit = review.edits.get("interior_color")
+    if color_edit and color_edit.source == "reset" and "interior_color" not in origins:
+        # Legacy issues only stored an override for the XML flag.
+        del effective["interior_color"]
     for key, library_edit in review.edits.items():
         if key in LIBRARY_ONLY_FIELDS:
             apply_library_field(
                 metadata, key, library_edit, values, origins, publication=publication
             )
+    if color_edit:
+        flag = comicinfo_flag(cast("str | None", values.get("interior_color")))
+        effective["black_and_white"] = (
+            IssueMetadataEdit(source="custom", value=flag.value, protect=color_edit.protect)
+            if color_edit.source == "custom" and flag
+            else color_edit
+        )
     native_barcodes: dict[str, object] = {}
     ci, mi = preserved_roots(files, allow_price_review=True)
     raw_count = mi.findtext("CommunityRating/RatingCount", "").strip()
@@ -993,10 +1029,19 @@ def prepare_issue_editor(
                 observed_at=_edit_observed_at(field, edit, previous),
                 user_override=locked,
                 provider_managed=not locked,
-                copied_from=issue_edit_source(metadata, field, edit, previous),
+                copied_from=origins["interior_color"].copied_from
+                if field == "black_and_white" and color_edit
+                else issue_edit_source(metadata, field, edit, previous),
                 rating_count=_selected_votes(field, edit, previous, file_votes),
                 resource_ids=_selected_ids(edit, previous),
             )
+            if (
+                field == "black_and_white"
+                and not color_edit
+                and edit.source not in {"library", "reset"}
+            ):
+                values.pop("interior_color", None)
+                origins.pop("interior_color", None)
             if (
                 field == "imprint"
                 and edit.source not in {"reset", "library"}

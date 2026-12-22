@@ -124,7 +124,6 @@ async def test_one_choice_per_series_file_for_each_editor_field(managed_series):
         "country": [],
         "publication_frequency": [],
         "publication_notes": [],
-        "color": [],
         "dimensions": [],
         "paper_stock": [],
         "publication_binding": [],

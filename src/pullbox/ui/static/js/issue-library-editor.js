@@ -31,7 +31,9 @@ function issueLibraryEditor(id, managed, sync = {}) {
       reason: "Library only. Enter one keyword per line. Commas stay part of the keyword."},
     {key: "collection_title", label: "Collection title", input_type: "text", max_length: 4096,
       reason: "The collection this issue belongs to. This does not rename the issue or series."},
-    {key: "black_and_white", label: "Black and white", input_type: "select"},
+    {key: "cover_color", label: "Cover color", input_type: "publication", physical: true},
+    {key: "interior_color", label: "Interior color", input_type: "publication", physical: true,
+      xmlKey: "issue.black_and_white"},
     {key: "manga", label: "Manga", input_type: "select",
       reason: "Describes this issue. It does not change your reader settings."},
     {key: "manga_volume", label: "Manga volume", input_type: "text", max_length: 4096,
@@ -222,7 +224,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
     },
     original: null, saving: false, stale: false, mode: "library", file: null,
     copyPreview: null, copyChoices: {},
-    seriesChoices: {}, additionalOpen: false, showIds: false, removePublisherId: false,
+    seriesChoices: {}, physicalOpen: false, additionalOpen: false, showIds: false, removePublisherId: false,
     fileBusy: false, fileError: "", preview: null, review: null, choicesDirty: false,
     destroy() { this.disposed = true; this.generation++; this.sourceGeneration++; },
     resetDraft() {
@@ -232,7 +234,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       this.seriesChoices = {};
       this.copyPreview = null; this.copyChoices = {};
       this.removePublisherId = false;
-      this.additionalOpen = false; this.showIds = false; this.choicesDirty = false;
+      this.physicalOpen = false; this.additionalOpen = false; this.showIds = false; this.choicesDirty = false;
     },
     dismiss() { this.dismissEditor(); },
     showEditor() { this.review = null; this.preview = this.file; this.navigate("editor"); },
@@ -369,7 +371,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       if (hidden.length) return hidden.map(f => f.label).join(", ") +
         (hidden.length === 1 ? " is pending." : " are pending.") + " Expand Additional file fields to review before saving.";
       const pending = this.pendingChoices();
-      if (pending.length) return "The following fields require resolution: " + pending.map(row => row.label).join(", ") + ".";
+      if (pending.length) return "The following fields require resolution: " + pending.map(row => this.conflictTitle(row)).join(", ") + ".";
       return this.syncOnly() ? "Review file changes before writing." : this.changeLabel(this.changes().length + this.fileChoiceCount());
     },
     resolved(row) {
@@ -378,6 +380,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
     },
     conflictField(row) {
       if (row.key === "xml.AgeRating") return "content_rating";
+      if (row.key === "xml.BlackAndWhite" || row.key === "issue.black_and_white") return "interior_color";
       const match = this.file?.editor_fields?.find(field => field.key === row.key || field.xml_conflict_key === row.key);
       return (match?.key || row.key).replace(/^issue\./, "");
     },
@@ -447,7 +450,16 @@ function issueLibraryEditor(id, managed, sync = {}) {
         return !!row.combined_value && !this.locked(field);
       return option.source === "library" || (!this.locked(field) && this.choices(field).some(c => c.key === option.source));
     },
+    conflictTitle(row) {
+      return this.conflictField(row) === "interior_color" ? "Interior color" : row.label;
+    },
+    interiorChoice(option) {
+      return option.source === "library" ? this.original.values.interior_color
+        : this.original.comicinfo_colors?.[option.value];
+    },
     conflictValue(row, option) {
+      if (this.conflictField(row) === "interior_color")
+        return this.original.publication_options.interior_color[this.interiorChoice(option)] || option.value;
       return row.key === "series.series_type" && option.value === "standard" ? "Single Issue" : option.value;
     },
     fileChoiceCount() {
@@ -505,10 +517,10 @@ function issueLibraryEditor(id, managed, sync = {}) {
       const fields = [...definitions, ...appearances, references, ...additional];
       const xmlFields = new Map((this.file?.editor_fields || []).map(row => [row.key, row]));
       return fields.filter(field => field.input_type !== "publication" || this.original.publication_options?.[field.key]).map(field => {
-        const row = xmlFields.get("issue." + field.key);
+        const row = xmlFields.get(field.xmlKey || "issue." + field.key);
         const isExtra = extraKeys.has(field.key);
         const appearance = appearanceKeys.has(field.key);
-        const reviewed = isExtra || appearance || field.row === "link";
+        const reviewed = isExtra || appearance || field.row === "link" || field.key === "interior_color";
         const inFile = this.mode === "file" && row;
         const values = this.original.flag_choices?.[field.key];
         const current = this.original.values[field.key] ?? "";
@@ -518,7 +530,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
           read_only: !!(inFile && reviewed && (!row.editable || row.reset_only)),
           reset_only: !!(inFile && row.reset_only),
           primary_link_locked: !!(inFile && row.primary_link_locked),
-          reason: (inFile && reviewed && row.reason) || this.original.publication_notes?.[field.key] || field.reason,
+          reason: (inFile && reviewed && (!field.physical || !row.editable) && row.reason) || this.original.publication_notes?.[field.key] || field.reason,
           options: field.input_type === "publication"
             ? Object.entries(this.original.publication_options[field.key]).map(([value, label]) => ({value, label}))
             : (values || []).map(value => ({value, label: valueLabel(field.key, value)})),
@@ -538,7 +550,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       return label + " (" + count + (count === 1 ? " vote)" : " votes)");
     },
     choices(field) {
-      const row = this.file?.editor_fields?.find(item => item.key === "issue." + field.key);
+      const row = this.file?.editor_fields?.find(item => item.key === (field.xmlKey || "issue." + field.key));
       const choices = this.providerChoices(field.key).filter(option => !field.row || option.rows?.length);
       if (field.input_type === "publication") {
         for (const option of choices) option.displayValue = this.original.publication_options[field.key][option.value];
@@ -551,14 +563,15 @@ function issueLibraryEditor(id, managed, sync = {}) {
       for (const option of row?.options || []) {
         if (!option.value || option.selectable === false) continue;
         if (field.row && !option.rows?.length) continue;
+        const value = field.key === "interior_color" ? this.interiorChoice(option) : option.value;
+        if (!value) continue;
+        const displayValue = this.original.publication_options?.[field.key]?.[value] || valueLabel(field.key, value);
         if (option.source === "library") {
           if (row.differs && this.mode === "file")
-            choices.push({key: "library", label: "Library", value: option.value, rows: option.rows, library: true,
-              displayValue: valueLabel(field.key, option.value)});
+            choices.push({key: "library", label: "Library", value, rows: option.rows, library: true, displayValue});
         } else {
           choices.push({
-            key: option.source, label: option.source, value: option.value, rows: option.rows,
-            displayValue: valueLabel(field.key, option.value),
+            key: option.source, label: option.source, value, rows: option.rows, displayValue,
             selection: option.proof ? {source: option.source, proof: option.proof,
               ...(option.rating_count != null ? {rating_count: option.rating_count} : {})} : null,
           });
@@ -704,6 +717,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
         && plan.editor_file_revision === this.file.editor_file_revision;
     },
     previewValue(field) {
+      if (field.input_type === "publication")
+        return this.original.publication_options[field.key][this.drafts[field.key]?.value] || "Empty";
       if (field.key === "gtin" && this.projectingBarcode()) {
         return this.preview?.editor_fields?.find(f => f.key === "issue.gtin")?.proposed || "Check file changes";
       }
@@ -737,7 +752,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       this.saving = this.mode === "library" || (!body.comicinfo_merge && !body.sync_file && !body.series_choices && Object.keys(body.edits).every(key =>
         ["description_kind", "publication_date", "indicia_publisher", "cover_brands", "publication_frequency",
           "keywords", "legacy_number", "foc_date", "variant_name", "cover_type", "printing",
-          "distributor_sku"].includes(key) || Object.hasOwn(this.original.publication_options || {}, key)
+          "distributor_sku"].includes(key) || (key !== "interior_color" && Object.hasOwn(this.original.publication_options || {}, key))
         || (key === "page_count" && this.libraryOnlyPages())));
       const generation = this.generation;
       const original = this.original;

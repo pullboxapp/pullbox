@@ -30,6 +30,36 @@ def request(**edits):
     return SeriesMetadataEditorReview.model_validate({"edits": edits})
 
 
+async def test_series_color_is_evidence_not_an_issue_edit(managed_series):
+    factory, sid, _, _, comic = managed_series
+    before = comic.read_bytes()
+    async with factory.begin() as db:
+        series = await db.get(Series, sid)
+        series.color = "Color Cover; Black and White Interior"
+        iid = await db.scalar(select(Issue.id).where(Issue.series_id == sid))
+    assert "color" not in await fields(factory, sid)
+    async with factory.begin() as db:
+        form = await read_issue_library(db, iid)
+        assert form.publication_notes["cover_color"] == "Series suggests: Full Color."
+        assert form.publication_notes["interior_color"] == "Series suggests: Black and White."
+        assert form.values["cover_color"] == form.values["interior_color"] == ""
+        saved = await save_issue_library(
+            db,
+            iid,
+            IssueMetadataEditorReview.model_validate(
+                {
+                    "library_revision": form.revision,
+                    "edits": {"interior_color": {"source": "clear", "protect": True}},
+                }
+            ),
+        )
+        assert "interior_color" not in saved.publication_notes
+        assert "interior_color" in saved.protected_fields
+        assert "cover_color" in saved.publication_notes
+        assert (await db.get(Series, sid)).color == "Color Cover; Black and White Interior"
+    assert comic.read_bytes() == before
+
+
 async def test_editor_can_override_physical_details_without_changing_tracking_types(managed_series):
     factory, sid, _, _, comic = managed_series
     before = comic.read_bytes()
@@ -64,6 +94,8 @@ async def test_editor_can_override_physical_details_without_changing_tracking_ty
             "publication_edition",
             "publication_binding",
             "construction",
+            "cover_color",
+            "interior_color",
         }
         result = await save_issue_library(
             db,

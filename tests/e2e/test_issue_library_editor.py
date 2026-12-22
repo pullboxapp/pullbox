@@ -246,7 +246,14 @@ def test_library_flags_display_a_friendly_choice_but_save_the_exact_xml_value(
             json={
                 "file_id": 1,
                 "ready": True,
-                "editor_fields": [{"key": "issue.manga", "options": [choice]}],
+                "editor_fields": [
+                    {"key": "issue.manga", "options": [choice]},
+                    {
+                        "key": "issue.black_and_white",
+                        "editable": True,
+                        "options": [{**choice, "value": "No", "proof": "a" * 64}],
+                    },
+                ],
             }
         ),
     )
@@ -261,17 +268,29 @@ def test_library_flags_display_a_friendly_choice_but_save_the_exact_xml_value(
     dialog.get_by_role("menuitem", name="ComicInfo.xml: Yes (right to left)").click()
     expect(dialog.locator("#issue-editor-value-manga")).to_contain_text("Yes (right to left)")
     expect(dialog.get_by_text("Selected source: ComicInfo.xml", exact=True)).to_be_visible()
+    dialog.get_by_role("button", name="Physical publication details").click()
+    dialog.get_by_role("button", name="Compare Interior color sources").click()
+    dialog.get_by_role("menuitem", name="ComicInfo.xml: Color (unspecified)").click()
+    expect(dialog.locator("#issue-editor-value-interior_color")).to_contain_text(
+        "Color (unspecified)"
+    )
     with page.expect_request(
         lambda req: req.method == "PATCH" and req.url.endswith("/metadata-editor/library")
     ) as sent:
         dialog.get_by_role("button", name="Save changes").click()
     assert sent.value.post_data_json["edits"] == {
+        "interior_color": {
+            "source": "custom",
+            "value": "not_black_and_white",
+            "protect": False,
+            "selection": {"source": "ComicInfo.xml", "proof": "a" * 64},
+        },
         "manga": {
             "source": "custom",
             "value": "YesAndRightToLeft",
             "protect": False,
             "selection": {"source": "ComicInfo.xml", "proof": "b" * 64},
-        }
+        },
     }
 
 
@@ -317,28 +336,45 @@ def test_library_flags_save_reopen_and_clear_without_a_file(authed_page, seeded_
     edit.click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     manga = dialog.locator("#issue-editor-value-manga")
-    color = dialog.locator("#issue-editor-value-black_and_white")
+    expect(dialog.locator("#issue-editor-value-black_and_white")).to_have_count(0)
+    physical = dialog.get_by_role("button", name="Physical publication details", exact=True)
+    expect(physical).to_have_attribute("aria-expanded", "false")
+    color = dialog.locator("#issue-editor-value-interior_color")
+    cover = dialog.locator("#issue-editor-value-cover_color")
     expect(manga).to_contain_text("Choose a value")
     manga.click()
     page.get_by_role("option", name="Yes (right to left)", exact=True).click()
     lock = dialog.get_by_role("button", name="Protect Manga from refresh", exact=True)
     lock.click()
+    physical.click()
+    cover.click()
+    page.get_by_role("searchbox", name="Search options").fill("full")
+    page.get_by_role("option", name="Full Color", exact=True).click()
     color.click()
-    page.get_by_role("option", name="Unknown", exact=True).click()
+    page.get_by_role("option", name="Black and White", exact=True).click()
+    protect = dialog.get_by_role("button", name="Protect Interior color from refresh", exact=True)
+    protect.click()
     dialog.get_by_role("button", name="Save changes").click()
     expect(dialog).not_to_be_visible()
     edit.click()
     expect(manga).to_contain_text("Yes (right to left)")
     expect(manga).to_be_disabled()
-    expect(color).to_contain_text("Unknown")
+    expect(physical).to_have_attribute("aria-expanded", "false")
+    physical.click()
+    expect(color).to_contain_text("Black and White")
+    expect(color).to_be_disabled()
+    expect(cover).to_contain_text("Full Color")
+    protect.click()
     lock.click()
-    for field in (color, manga):
+    for field in (color, cover, manga):
         field.click()
         page.get_by_role("option", name="No value", exact=True).click()
     dialog.get_by_role("button", name="Save changes").click()
     expect(dialog).not_to_be_visible()
     edit.click()
+    physical.click()
     expect(color).to_contain_text("Choose a value")
+    expect(cover).to_contain_text("Choose a value")
     expect(manga).to_contain_text("Choose a value")
 
 
@@ -959,6 +995,7 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
         ("Publishing format", "Limited Series"),
         ("Edition", "Omnibus"),
         ("Construction", "Case Bound"),
+        ("Cover color", "Grayscale"),
         ("Summary type", "Synopsis"),
     ],
 )
@@ -975,6 +1012,8 @@ def test_library_only_edit_uses_library_save_even_for_a_comic_with_a_file(
     edit.click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     expect(dialog.get_by_text("Changes sync to ComicInfo.xml", exact=False)).to_be_visible()
+    if label == "Cover color":
+        dialog.get_by_role("button", name="Physical publication details").click()
     dropdown = label != "Distributor SKU"
     field = (
         dialog.get_by_role("button", name=f"New {label}", exact=True)
@@ -1006,6 +1045,8 @@ def test_library_only_edit_uses_library_save_even_for_a_comic_with_a_file(
     expect(dialog).to_be_hidden()
     assert actions == [("PATCH", "library")]
     edit.click()
+    if label == "Cover color":
+        dialog.get_by_role("button", name="Physical publication details").click()
     if dropdown:
         expect(field).to_contain_text(value)
     else:

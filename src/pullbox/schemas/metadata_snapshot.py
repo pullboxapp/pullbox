@@ -36,6 +36,7 @@ from pullbox.core.metadata_identity import (
 )
 from pullbox.core.metroninfo import MAX_METRONINFO_FIELD_LENGTH
 from pullbox.core.publication import PUBLICATION_OPTIONS
+from pullbox.core.publication_colors import PublicationColor
 from pullbox.schemas.metadata_credits import MetadataCredits
 from pullbox.schemas.metadata_issue_arcs import IssueArcList
 from pullbox.schemas.metadata_issue_links import IssueWebLinks, ProviderIssueLink
@@ -280,6 +281,8 @@ class MetadataValues(BaseModel):
     alternate_count: int | None = Field(
         default=None, ge=-1, le=2147483647, strict=True, exclude_if=lambda v: v is None
     )
+    cover_color: PublicationColor | None = Field(default=None, exclude_if=lambda v: v is None)
+    interior_color: PublicationColor | None = Field(default=None, exclude_if=lambda v: v is None)
     black_and_white: ColorFlag | None = Field(default=None, exclude_if=lambda v: v is None)
     manga: MangaFlag | None = Field(default=None, exclude_if=lambda v: v is None)
     scan_information: str | None = Field(default=None, exclude_if=lambda v: v is None)

@@ -92,7 +92,7 @@
         {% endif %}
         <div x-show="!comparingCopies()" class="space-y-4">
         {{ provider_comparison(issue=true) }}
-        {% call(place) editor_fields("issue", "fields().filter(f => !f.appearance && !f.additional && f.row !== 'link')") %}
+        {% call(place) editor_fields("issue", "fields().filter(f => !f.physical && !f.appearance && !f.additional && f.row !== 'link')") %}
           {% if place == "extras" %}
           <template x-if="field.key === 'prices' && drafts.prices.pricePrompt">
             <div id="locg-price-options" tabindex="-1" role="group" aria-labelledby="locg-price-label"
@@ -143,6 +143,18 @@
           {% endif %}
           {% endif %}
         {% endcall %}
+        <section class="space-y-3">
+          <button type="button" class="btn-ghost btn-sm gap-2" :aria-expanded="physicalOpen" aria-controls="issue-physical-publication"
+                  @click="physicalOpen = !physicalOpen" :disabled="busy">
+            <svg class="h-4 w-4 shrink-0" :class="physicalOpen && 'rotate-180'" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+            Physical publication details
+          </button>
+          <div id="issue-physical-publication" :hidden="!physicalOpen">
+            <template x-if="physicalOpen">
+              {{ editor_fields("issue", "fields().filter(f => f.physical)") }}
+            </template>
+          </div>
+        </section>
         <section aria-labelledby="issue-appearances-heading" class="space-y-3">
           <h3 id="issue-appearances-heading" class="{{ label_type }}">Appearances</h3>
           {{ issue_field_group("fields().filter(f => f.appearance)") }}
@@ -214,7 +226,7 @@
           <p class="text-sm text-pb-text break-words" x-text="field.label + ': ' + previewValue(field) + (locked(field) || (field.key === 'gtin' && projectingBarcode()) ? ' (protected)' : ' (unlocked)')"></p>
         </template>
         <template x-for="conflict in (preview?.conflicts || []).filter(row => !row.selected)" :key="conflict.key">
-          <p class="{{ helper_type }}" x-text="conflict.label + (conflict.note ? ': ' + conflict.note : '')"></p>
+          <p class="{{ helper_type }}" x-text="conflictTitle(conflict) + (conflict.note ? ': ' + conflict.note : '')"></p>
         </template>
         {% include "partials/issue_metadata_xml_changes.html" %}
       </div></template>

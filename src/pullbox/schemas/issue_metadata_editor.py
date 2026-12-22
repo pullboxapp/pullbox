@@ -94,6 +94,8 @@ type EditableIssueField = Literal[
     "cover_type",
     "printing",
     "edition_format",
+    "cover_color",
+    "interior_color",
     "publication_binding",
     "publication_type",
     "publishing_format",
@@ -193,6 +195,8 @@ LIBRARY_ONLY_FIELDS = (
     "cover_type",
     "printing",
     "edition_format",
+    "cover_color",
+    "interior_color",
     "publication_binding",
     "publication_type",
     "publishing_format",
@@ -249,6 +253,7 @@ ISSUE_EDITOR_FIELDS = (
 
 
 class IssueLibraryRead(BaseModel):
+    comicinfo_colors: dict[str, str] = Field(default_factory=dict)
     publication_options: dict[str, dict[str, str]] = Field(default_factory=dict)
     publication_notes: dict[str, str] = Field(default_factory=dict)
     inherited_values: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
@@ -339,6 +344,8 @@ class IssueMetadataEditorReview(BaseModel):
 
     @model_validator(mode="after")
     def matching_input_types(self) -> Self:
+        if "interior_color" in self.edits and "black_and_white" in self.edits:
+            raise ValueError("Choose the interior color only once.")
         if (
             self.library_revision
             and "age_rating" in self.edits

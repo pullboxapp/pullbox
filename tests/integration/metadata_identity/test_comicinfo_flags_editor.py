@@ -26,6 +26,157 @@ from tests.integration.metadata_identity.test_series_adoption import (
 )
 
 
+async def write_color(factory, issue, key, value):
+    draft = review(
+        await read(factory, issue),
+        **{
+            key: dict(
+                source="custom" if value else "clear",
+                value=value,
+                protect=False,
+            )
+        },
+    )
+    async with factory() as session:
+        report = (await prepare_file_metadata(session, issue, editor=draft)).preview
+    assert report.ready
+    await write_file_metadata(
+        factory,
+        issue,
+        report.review_key,
+        uuid4(),
+        limit=1000000,
+        check_control=no_control,
+        progress=no_progress,
+        editor=draft,
+    )
+
+
+async def test_issue_colors_persist_and_project_only_the_interior(identity_probe_db, tmp_path):
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        await source(factory, plan, path, "", "")
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        initial = await read(factory, issue)
+        async with factory.begin() as session:
+            saved = await save_issue_library(
+                session,
+                issue,
+                review(
+                    initial,
+                    cover_color=dict(source="custom", value="full_color", protect=False),
+                    interior_color=dict(source="custom", value="two_color", protect=True),
+                ),
+            )
+        assert saved.values["cover_color"] == "full_color"
+        assert saved.values["interior_color"] == "two_color"
+        assert saved.values["black_and_white"] == "No"
+        assert "interior_color" in saved.protected_fields
+        assert "black_and_white" in saved.protected_fields
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+        pending = await preview(factory, issue)
+        assert any(row.key == "xml.BlackAndWhite" for row in pending.conflicts)
+        await write_color(factory, issue, "interior_color", "two_color")
+        await edit(factory, issue, {"manga": {"source": "custom", "value": "Yes"}})
+        assert (await read(factory, issue)).values["interior_color"] == "two_color"
+        assert documents(path)[0].findtext("BlackAndWhite") == "No"
+        await write_color(factory, issue, "interior_color", "black_and_white")
+        ci, mi = documents(path)
+        assert ci.findtext("BlackAndWhite") == "Yes"
+        assert mi.find("BlackAndWhite") is None
+        assert (await read(factory, issue)).values["cover_color"] == "full_color"
+        await write_color(factory, issue, "cover_color", "mixed")
+        assert documents(path)[0].findtext("BlackAndWhite") == "Yes"
+        await write_color(factory, issue, "interior_color", None)
+        assert documents(path)[0].find("BlackAndWhite") is None
+        saved = await read(factory, issue)
+        assert saved.values["interior_color"] == ""
+        assert saved.values["cover_color"] == "mixed"
+
+
+async def test_legacy_comicinfo_no_is_not_full_color(identity_probe_db, tmp_path):
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        await source(factory, plan, path, "", "", ci_extra="<BlackAndWhite>No</BlackAndWhite>")
+        await edit(factory, issue, {"black_and_white": {"source": "ComicInfo.xml"}})
+        saved = await read(factory, issue)
+        assert saved.values["interior_color"] == "not_black_and_white"
+        assert saved.values["cover_color"] == ""
+        assert "interior_color" in saved.protected_fields
+        assert saved.source_labels["interior_color"] == "ComicInfo.xml"
+        async with factory.begin() as session:
+            saved = await save_issue_library(
+                session,
+                issue,
+                review(
+                    saved,
+                    interior_color=dict(source="library", protect=False),
+                ),
+            )
+        assert not {"interior_color", "black_and_white"}.intersection(saved.protected_fields)
+        assert saved.values["black_and_white"] == "No"
+        assert saved.source_labels["interior_color"] == "ComicInfo.xml"
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+async def test_color_file_selection_preserves_source_and_unlock(
+    identity_probe_db, tmp_path, legacy
+):
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        await source(factory, plan, path, "", "", ci_extra="<BlackAndWhite>No</BlackAndWhite>")
+        initial = await read(factory, issue)
+        async with factory() as session:
+            report = (await prepare_file_metadata(session, issue, editor=review(initial))).preview
+        row = next(f for f in report.editor_fields if f.key == "issue.black_and_white")
+        choice = next(o for o in row.options if o.source == "ComicInfo.xml")
+
+        def select_color(value):
+            return review(
+                initial,
+                interior_color=dict(
+                    source="custom",
+                    value=value,
+                    protect=True,
+                    selection=dict(source=choice.source, proof=choice.proof),
+                ),
+            )
+
+        with pytest.raises(IssueMetadataEditError, match="does not specify"):
+            async with factory.begin() as session:
+                await save_issue_library(session, issue, select_color("full_color"))
+        if legacy:
+            await edit(factory, issue, {"black_and_white": {"source": "ComicInfo.xml"}})
+            saved = await read(factory, issue)
+        else:
+            async with factory.begin() as session:
+                saved = await save_issue_library(
+                    session, issue, select_color("not_black_and_white")
+                )
+        assert saved.source_labels["interior_color"] == "ComicInfo.xml"
+        release = review(saved, interior_color=dict(source="reset", protect=False))
+        async with factory() as session:
+            report = (await prepare_file_metadata(session, issue, editor=release)).preview
+        assert report.ready
+        await write_file_metadata(
+            factory,
+            issue,
+            report.review_key,
+            uuid4(),
+            limit=1000000,
+            check_control=no_control,
+            progress=no_progress,
+            editor=release,
+        )
+        after = await read(factory, issue)
+        assert after.values["interior_color"] == "not_black_and_white"
+        assert not {"black_and_white", "interior_color"}.intersection(after.protected_fields)
+        assert documents(path)[0].findtext("BlackAndWhite") == "No"
+
+
 async def test_library_flags_distinguish_blank_unknown_and_reading_direction(
     identity_probe_db, tmp_path
 ):

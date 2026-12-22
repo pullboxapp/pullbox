@@ -1317,15 +1317,15 @@ def test_series_publication_inputs_and_certainty(authed_page, seeded_server):
         ("Imprint", "Night Line"),
         ("Country", "US"),
         ("Publication frequency", "Monthly"),
-        ("Color", "color"),
         ("Dimensions", "digest"),
         ("Paper stock", "glossy"),
-        ("Binding", "glued"),
         ("Publication notes", "First run.\n\nSecond run."),
         ("Start year", "1985"),
         ("End year", "1996"),
     ):
         dialog.get_by_label("New " + label, exact=True).fill(value)
+    dialog.get_by_role("button", name="New Construction", exact=True).click()
+    page.get_by_role("option", name="Glued", exact=True).click()
     compare = dialog.get_by_role("button", name="Compare Start year certainty sources", exact=True)
     expect(compare).to_be_visible()
     dialog.get_by_label("New Start year", exact=True).fill("1986")
@@ -1346,6 +1346,7 @@ def test_series_publication_inputs_and_certainty(authed_page, seeded_server):
     assert edits["year_start_uncertain"]["value"] == "Exact"
     assert edits["year_end_uncertain"]["value"] == "Approximate"
     assert edits["publication_notes"]["value"] == "First run.\n\nSecond run."
+    assert edits["construction"]["value"] == "glued"
     assert edits["paper_stock"].get("protect_from_refresh", True)
 
 
@@ -1355,6 +1356,9 @@ def test_series_publication_pickers_are_searchable(authed_page, seeded_server):
     writes = _capture_write(page)
     dialog = _open(page, seeded_server)
     expect(dialog.get_by_text("Publication format", exact=True)).to_have_count(0)
+    expect(dialog.get_by_label("New Color", exact=True)).to_have_count(0)
+    expect(dialog.get_by_label("New Interior color", exact=True)).to_have_count(0)
+    expect(dialog.get_by_label("New Cover color", exact=True)).to_have_count(0)
     for label, value in [
         ("Publication type", "Collected Edition"),
         ("Publishing format", "Limited Series"),

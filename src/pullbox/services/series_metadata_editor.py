@@ -565,7 +565,7 @@ async def prepare_series_editor(
         fields.append(
             SeriesMetadataEditorField(
                 key=f"series.{field}",
-                editable=field not in {"binding", "archive_format", "series_type"},
+                editable=field not in {"binding", "archive_format", "series_type", "color"},
                 label=label,
                 current=_display(current),
                 current_source_label=source_label,
