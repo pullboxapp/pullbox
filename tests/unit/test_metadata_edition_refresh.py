@@ -46,6 +46,19 @@ def test_gcd_transports_cannot_confirm_each_other_or_override_a_reviewed_printin
     assert apply([LOCAL], current=selected, reviewed=True).values == selected
 
 
+def test_known_physical_differences_block_edition_specific_updates():
+    from pullbox.services.metadata_edition_refresh import EditionOffer
+
+    offer = EditionOffer(
+        "locg", {"upc": CODE, "edition_format": "Hardcover", "cover_type": "Case Bound"}, NOW, ()
+    )
+    assert offer.confirmed_for(MetadataValues(publication_binding="hardcover"), offer.codes)
+    assert not offer.confirmed_for(
+        MetadataValues(publication_binding="trade_paperback"), offer.codes
+    )
+    assert not offer.confirmed_for(MetadataValues(construction="saddle_stitched"), offer.codes)
+
+
 @pytest.mark.parametrize("sources", [[METRON, LOCAL], [API, METRON]])
 def test_edition_facts_follow_authority_not_read_order(sources):
     saved = apply(sources)

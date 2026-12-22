@@ -56,8 +56,11 @@ function issueLibraryEditor(id, managed, sync = {}) {
       reason: "Library only. Use the wording printed in this issue, such as monthly or twice a year."},
     {key: "variant_name", label: "Variant name", input_type: "text", max_length: 255,
       reason: "Library only. Choose the name that matches your copy, such as Direct Edition or Cover B."},
-    {key: "edition_format", label: "Edition format", input_type: "text", max_length: 255,
-      reason: "Library only. Enter the format of this copy, such as hardcover or trade paperback. This does not change the issue type."},
+    {key: "publication_type", label: "Publication type", input_type: "publication"},
+    {key: "publishing_format", label: "Publishing format", input_type: "publication"},
+    {key: "publication_edition", label: "Edition", input_type: "publication"},
+    {key: "publication_binding", label: "Binding", input_type: "publication"},
+    {key: "construction", label: "Construction", input_type: "publication"},
     {key: "cover_type", label: "Cover type", input_type: "text", max_length: 255,
       reason: "Library only. Describe the cover, such as foil or cardstock."},
     {key: "printing", label: "Printing", input_type: "text", max_length: 255,
@@ -501,7 +504,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       if (!this.original) return [];
       const fields = [...definitions, ...appearances, references, ...additional];
       const xmlFields = new Map((this.file?.editor_fields || []).map(row => [row.key, row]));
-      return fields.map(field => {
+      return fields.filter(field => field.input_type !== "publication" || this.original.publication_options?.[field.key]).map(field => {
         const row = xmlFields.get("issue." + field.key);
         const isExtra = extraKeys.has(field.key);
         const appearance = appearanceKeys.has(field.key);
@@ -515,8 +518,10 @@ function issueLibraryEditor(id, managed, sync = {}) {
           read_only: !!(inFile && reviewed && (!row.editable || row.reset_only)),
           reset_only: !!(inFile && row.reset_only),
           primary_link_locked: !!(inFile && row.primary_link_locked),
-          reason: (inFile && reviewed && row.reason) || field.reason,
-          options: (values || []).map(value => ({value, label: valueLabel(field.key, value)})),
+          reason: (inFile && reviewed && row.reason) || this.original.publication_notes?.[field.key] || field.reason,
+          options: field.input_type === "publication"
+            ? Object.entries(this.original.publication_options[field.key]).map(([value, label]) => ({value, label}))
+            : (values || []).map(value => ({value, label: valueLabel(field.key, value)})),
           current: field.key === "content_rating" ? this.ratingLabel(current) : current,
           current_source_label: this.savedSourceLabel(field.key),
           inherited: this.original.inherited_values?.[field.key],
@@ -535,6 +540,9 @@ function issueLibraryEditor(id, managed, sync = {}) {
     choices(field) {
       const row = this.file?.editor_fields?.find(item => item.key === "issue." + field.key);
       const choices = this.providerChoices(field.key).filter(option => !field.row || option.rows?.length);
+      if (field.input_type === "publication") {
+        for (const option of choices) option.displayValue = this.original.publication_options[field.key][option.value];
+      }
       if (field.key === "prices") {
         const priceOptions = this.compared.find(provider => provider.source === "locg")?.price_options;
         if (priceOptions) choices.push({key: "locg", label: "LOCG", priceOptions,
@@ -729,7 +737,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       this.saving = this.mode === "library" || (!body.comicinfo_merge && !body.sync_file && !body.series_choices && Object.keys(body.edits).every(key =>
         ["description_kind", "publication_date", "indicia_publisher", "cover_brands", "publication_frequency",
           "keywords", "legacy_number", "foc_date", "variant_name", "cover_type", "printing",
-          "edition_format", "distributor_sku"].includes(key)
+          "distributor_sku"].includes(key) || Object.hasOwn(this.original.publication_options || {}, key)
         || (key === "page_count" && this.libraryOnlyPages())));
       const generation = this.generation;
       const original = this.original;

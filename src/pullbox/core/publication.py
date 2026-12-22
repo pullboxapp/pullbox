@@ -113,6 +113,38 @@ _CONSTRUCTION = {
     "limt rygg": "glued",
     "limmad": "glued",
 }
+# The original binding label may describe both material and construction.
+# Keep it as evidence, not as the storage slot for either individual edit.
+PUBLICATION_FIELDS = {
+    "publication_type": "publication_type",
+    "publishing_format": "publishing_format",
+    "publication_edition": "edition_types",
+    "publication_binding": "binding",
+    "construction": "construction",
+}
+
+
+def publication_label(value: str) -> str:
+    return {
+        "one_shot": "One-Shot",
+        "mini_comic": "Mini-Comic",
+        "collectors": "Collector's",
+        "saddle_stitched": "Saddle-Stitched",
+    }.get(value, value.replace("_", " ").title())
+
+
+PUBLICATION_OPTIONS = {
+    key: {code: publication_label(code) for code in sorted(set(labels.values()))}
+    for key, labels in (
+        ("publication_type", _TYPES),
+        ("publishing_format", _FORMATS),
+        ("publication_edition", _EDITIONS),
+        ("publication_binding", _BINDINGS),
+        ("construction", _CONSTRUCTION),
+    )
+}
+
+
 _COMIC_SIZE = re.compile(r"standard (?:golden|silver|bronze|modern) age u\.? ?s\.?")
 _MINI_SERIES = re.compile(r"\d{1,3} issue (?:mini ?series|limited series)")
 _TECHNIQUE = re.compile(r"\b(?:" + "|".join(_CONSTRUCTION) + r")\b")
@@ -288,3 +320,51 @@ def normalize(
         volume_designation=ordinal,
         volume_number=number,
     )
+
+
+def publication_choice(facts: PublicationFacts, field: str) -> str | None:
+    if field == "publication_edition":
+        # A single selection must not silently discard other edition labels.
+        return facts.edition_types[0] if len(facts.edition_types) == 1 else None
+    value = getattr(facts, PUBLICATION_FIELDS[field])
+    return value if isinstance(value, str) else None
+
+
+def publication_choices(**labels: str | None) -> dict[str, str]:
+    facts = normalize(
+        title=labels.get("title"),
+        label=labels.get("label"),
+        publication=labels.get("publication"),
+        publishing=labels.get("publishing"),
+        binding=labels.get("binding"),
+        construction=labels.get("construction"),
+        dimensions=labels.get("dimensions"),
+    )
+    return {
+        field: value for field in PUBLICATION_FIELDS if (value := publication_choice(facts, field))
+    }
+
+
+def legacy_publication(kind: str | None) -> PublicationFacts:
+    """Editor fallback only. Never infer a tracking type from an editor value."""
+    match kind:
+        case "standard" | "issue":
+            return PublicationFacts(publication_type="single_issue")
+        case "gn" | "graphic_novel":
+            return PublicationFacts(publication_type="graphic_novel")
+        case "ogn":
+            return PublicationFacts(
+                publication_type="graphic_novel", edition_types=("original_graphic_novel",)
+            )
+        case "tpb":
+            return PublicationFacts(publication_type="collected_edition", binding="trade_paperback")
+        case "hc" | "hardcover":
+            return PublicationFacts(binding="hardcover")
+        case "omnibus" | "compendium":
+            return PublicationFacts(publication_type="collected_edition", edition_types=(kind,))
+        case "deluxe":
+            return PublicationFacts(edition_types=("deluxe",))
+        case "one_shot":
+            return PublicationFacts(publishing_format="one_shot")
+        case _:
+            return PublicationFacts()

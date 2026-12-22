@@ -19,6 +19,13 @@ from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.core.metadata_plain_text import plain_description
 from pullbox.core.naming_type_detection import detect_issue_type_from_metadata_title
+from pullbox.core.publication import (
+    PUBLICATION_FIELDS,
+    PUBLICATION_OPTIONS,
+    publication_choice,
+    publication_choices,
+    publication_label,
+)
 from pullbox.core.series_sidecar import read_series_sidecar, render_series_sidecar
 from pullbox.core.source_sidecars import parse_source_sidecar
 from pullbox.models import Issue, Series
@@ -49,6 +56,7 @@ from pullbox.services.metadata_assembly import assemble_metadata, missing_metada
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_editor_origins import (
     choice_proof,
+    publication_source,
     retained_source,
     saved_field_sources,
     verified_selection,
@@ -62,6 +70,7 @@ from pullbox.services.metadata_series_refresh_state import (
 )
 from pullbox.services.metadata_writer_identity import metadata_write_scope
 from pullbox.services.provider_artwork import allowed_artwork_url
+from pullbox.services.publication_classification import classification
 from pullbox.services.series_sidecar import (
     SidecarBinding,
     SidecarTarget,
@@ -86,6 +95,11 @@ FIELDS = {
     "year_end_uncertain": ("End year certainty", "select"),
     "status": ("Status", "select"),
     "series_type": ("Type", "select"),
+    "publication_type": ("Publication type", "publication"),
+    "publishing_format": ("Publishing format", "publication"),
+    "publication_edition": ("Edition", "publication"),
+    "publication_binding": ("Binding", "publication"),
+    "construction": ("Construction", "publication"),
     "archive_format": ("Publication format", "select"),
     "volume": ("Volume", "text"),
     "volume_count": ("Total volumes", "number"),
@@ -282,6 +296,11 @@ def _saved_sources(
                 valid[field] = _validated(field, value)
             except ValueError:
                 continue
+        for key, choice in publication_choices(
+            binding=type_cast("str | None", valid.get("binding")),
+            publishing=type_cast("str | None", valid.get("archive_format")),
+        ).items():
+            valid.setdefault(key, choice)
         token = hashlib.sha256(str(target.location.directory).encode()).hexdigest()
         sources[token] = (f"series.json ({Path(target.location.directory).name})", valid)
     return sources
@@ -402,11 +421,13 @@ async def prepare_series_editor(
             )
         except ArchiveMetadataBindingError:
             pass
+    facts = await classification(session, series, editor=True)
     edited_fields = frozenset(
         key
         for key, edit in review.edits.items()
         if not (
             edit.action == "library"
+            and (key not in PUBLICATION_FIELDS or not publication_choice(facts, key))
             and getattr(state.series.values, key) in (None, "")
             and all(source.get(key) in (None, "") for _, source in sources.values())
         )
@@ -429,6 +450,32 @@ async def prepare_series_editor(
             current = plain_description(state.series.baseline, state.series.values.description)
         previous = origins.get(field)
         source_label = field_sources.get(field)
+        reason = _FIELD_HELP.get(field, "")
+        if field in PUBLICATION_FIELDS:
+            current = publication_choice(facts, field)
+            legacy = {
+                "publication_binding": "binding",
+                "construction": "binding",
+                "publishing_format": "archive_format",
+            }.get(field)
+            if (
+                previous is None
+                and legacy
+                and not (
+                    legacy == "archive_format"
+                    and snapshot.values.archive_format == "Digital Chapter"
+                )
+            ):
+                previous = origins.get(legacy)
+                source_label = field_sources.get(legacy)
+            if field == "publication_edition" and len(facts.edition_types) > 1:
+                reason = (
+                    "Current editions: "
+                    + ", ".join(publication_label(item) for item in facts.edition_types)
+                    + ". Choosing one overrides this list."
+                )
+            if not source_label and current:
+                source_label = publication_source(facts, field)
         if missing_metadata_value(current):
             source_label = None
         elif (
@@ -441,6 +488,8 @@ async def prepare_series_editor(
             if edit.action == "reset":
                 if previous is None or not previous.user_override:
                     raise ValueError(f"{label} has no manual override to remove.")
+                if field in PUBLICATION_FIELDS:
+                    values[field] = current
             elif edit.action == "set":
                 values[field] = _validated(field, edit.value)
             elif edit.action == "clear":
@@ -503,6 +552,8 @@ async def prepare_series_editor(
             else []
         )
         proposed_value = values.get(field)
+        if field in PUBLICATION_FIELDS and field not in edited_fields:
+            proposed_value = current
         if field == "language" and isinstance(proposed_value, str):
             proposed_value = language_code(proposed_value) or proposed_value
         if field == "description" and field not in edited_fields:
@@ -514,6 +565,7 @@ async def prepare_series_editor(
         fields.append(
             SeriesMetadataEditorField(
                 key=f"series.{field}",
+                editable=field not in {"binding", "archive_format", "series_type"},
                 label=label,
                 current=_display(current),
                 current_source_label=source_label,
@@ -522,7 +574,7 @@ async def prepare_series_editor(
                 title_draft=(state.series.values.publication_titles or ())
                 if field == "publication_titles"
                 else (),
-                reason=_FIELD_HELP.get(field, ""),
+                reason=reason,
                 overridden=bool(previous and previous.user_override),
                 selected=edit is not None,
                 changed=field in edited_fields,
@@ -532,6 +584,11 @@ async def prepare_series_editor(
                     for code, name in LANGUAGE_OPTIONS
                 ]
                 if field == "language"
+                else [
+                    SeriesMetadataEditorOption(value=code, label=name)
+                    for code, name in PUBLICATION_OPTIONS[field].items()
+                ]
+                if field in PUBLICATION_OPTIONS
                 else [
                     SeriesMetadataEditorOption(value=value, label=value.replace("_", " ").title())
                     for value in choices
@@ -562,6 +619,16 @@ async def prepare_series_editor(
                 ],
             )
         )
+    if "publishing_format" in edited_fields and values["archive_format"] != "Digital Chapter":
+        # Limited Series is the only run format with a legacy XML equivalent.
+        values["archive_format"] = (
+            "Limited Series" if values["publishing_format"] == "limited_series" else None
+        )
+        if values["archive_format"] or snapshot.values.archive_format:
+            origins["archive_format"] = origins["publishing_format"].model_copy(
+                update={"field": "archive_format"}
+            )
+            edited_fields |= {"archive_format"}
     if values["publisher"] and edited_fields & {"publisher", "imprint"}:
         # Selection proofs bind the original provider spelling, not our display label.
         publisher_edit = review.edits.get("publisher")

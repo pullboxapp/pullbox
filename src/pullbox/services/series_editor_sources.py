@@ -16,6 +16,7 @@ from pullbox.core.metadata_identity import (
     MetadataSource,
 )
 from pullbox.core.metadata_identity_state import IdentityVerificationState
+from pullbox.core.publication import publication_choices
 from pullbox.models import Series
 from pullbox.models.metadata_identity import SeriesExternalIdentity as Link
 from pullbox.models.metadata_identity import SeriesProviderObservation as Observation
@@ -82,6 +83,9 @@ def _retained_values(
     ):
         return None
     values = observation.values.copy()
+    values.update(
+        publication_choices(binding=values.get("binding"), publishing=values.get("archive_format"))
+    )
     if "language" in values:
         try:
             values["language"] = _display(_validated("language", values["language"]))
@@ -110,6 +114,16 @@ def _values(profile: ProviderSeriesRead) -> dict[str, str]:
             values[field] = _display(_validated(field, value))
         except ValueError:
             continue
+    values.update(
+        publication_choices(
+            title=profile.title,
+            label=profile.series_type,
+            publication=profile.publication_type,
+            dimensions=values.get("dimensions"),
+            binding=values.get("binding"),
+            publishing=profile.publishing_format or values.get("archive_format"),
+        )
+    )
     return values
 
 

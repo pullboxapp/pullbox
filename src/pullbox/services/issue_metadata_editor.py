@@ -41,9 +41,14 @@ from pullbox.core.issue_community_rating import (
 )
 from pullbox.core.issue_notes import UneditableNotesError, document_notes, safe_notes_prose
 from pullbox.core.issue_summary import SummaryType
-from pullbox.core.metadata_identity import MetadataEntityKind
+from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.core.metadata_plain_text import plain_description
 from pullbox.core.metroninfo import MAX_METRONINFO_FIELD_LENGTH
+from pullbox.core.publication import (
+    PUBLICATION_FIELDS,
+    PUBLICATION_OPTIONS,
+    publication_choice,
+)
 from pullbox.schemas.issue_metadata_editor import (
     EDITOR_XML_FIELDS,
     ISSUE_EDITOR_FIELDS,
@@ -85,6 +90,7 @@ from pullbox.schemas.metadata_snapshot import (
     selectable_imprint,
 )
 from pullbox.schemas.metadata_sources import EditorSource, FeaturedChoice, StructuredRows
+from pullbox.schemas.publication import PublicationRead
 from pullbox.services.archive_metadata_links import DocumentLinks
 from pullbox.services.archive_metadata_preservation import (
     ArchiveMetadataRenderError,
@@ -385,6 +391,10 @@ def issue_library_revision(state: SeriesRefreshState) -> str:
 
 
 def custom_issue_value(field: str, text: str) -> object:
+    if field in PUBLICATION_OPTIONS:
+        if text not in PUBLICATION_OPTIONS[field]:
+            raise IssueMetadataEditError("Choose a recognized publication detail.")
+        return text
     if field == "description_kind":
         try:
             return SummaryType(text)
@@ -591,9 +601,12 @@ def apply_library_field(
     edit: IssueMetadataEdit,
     values: dict[str, object],
     origins: dict[str, FieldOrigin],
+    *,
+    publication: PublicationRead | None = None,
 ) -> None:
     """Apply a library decision, including library-only fields in a paired save."""
     member = state.issues[0]
+    copied_from = issue_edit_source(state, key, edit, origins.get(key))
     if edit.source == "custom" and isinstance(edit.value, str):
         values[key] = custom_issue_value(key, edit.value)
         if key == "prices":
@@ -609,6 +622,17 @@ def apply_library_field(
     elif edit.source in {"library", "reset"}:
         if key == "description":
             values[key] = plain_description(member.baseline, member.values.description)
+        if key in PUBLICATION_FIELDS and key not in origins:
+            fact = PUBLICATION_FIELDS[key]
+            if publication and fact not in publication.inherited:
+                values[key] = publication_choice(publication, key)
+                source = publication.sources.get(fact)
+                if source == "locg":
+                    copied_from = "locg"
+                elif source and source in MetadataSource:
+                    copied_from = MetadataSource(source)
+            if edit.protect and not values.get(key):
+                raise IssueMetadataEditError("Choose a publication value before locking it.")
     else:
         raise IssueMetadataEditError("Only local corrections can be saved to the library.")
     if key == "imprint" and values.get(key):
@@ -624,7 +648,7 @@ def apply_library_field(
         observed_at=_edit_observed_at(key, edit, origins.get(key)),
         user_override=bool(edit.protect),
         provider_managed=not edit.protect,
-        copied_from=issue_edit_source(state, key, edit, origins.get(key)),
+        copied_from=copied_from,
         rating_count=_selected_votes(key, edit, origins.get(key)),
         resource_ids=_selected_ids(edit, origins.get(key)),
     )
@@ -720,6 +744,8 @@ def prepare_issue_editor(
     assembled_issue: MetadataSnapshot,
     files: ArchiveMetadataFiles,
     review: IssueMetadataEditorReview,
+    *,
+    publication: PublicationRead | None = None,
 ) -> tuple[
     MetadataSnapshot, MetadataSnapshot, list[IssueMetadataEditorField], IssueMetadataEditorReview
 ]:
@@ -763,7 +789,9 @@ def prepare_issue_editor(
     values["content_rating"] = rating
     for key, library_edit in review.edits.items():
         if key in LIBRARY_ONLY_FIELDS:
-            apply_library_field(metadata, key, library_edit, values, origins)
+            apply_library_field(
+                metadata, key, library_edit, values, origins, publication=publication
+            )
     native_barcodes: dict[str, object] = {}
     ci, mi = preserved_roots(files, allow_price_review=True)
     raw_count = mi.findtext("CommunityRating/RatingCount", "").strip()

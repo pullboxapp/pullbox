@@ -9,6 +9,7 @@ from decimal import Decimal
 
 from pullbox.core.issue_barcodes import barcode_gtin, exact_cover_code, native_kind
 from pullbox.core.metadata_identity import IdentityNamespace
+from pullbox.core.publication import publication_choices
 from pullbox.schemas.metadata_issue_prices import IssuePriceEntry, parse_cover_prices, with_markets
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
 from pullbox.schemas.metadata_sources import (
@@ -77,6 +78,14 @@ def provider_offers(
 
 
 def _compatible(values: MetadataValues, offer: EditionOffer) -> bool:
+    binding, cover = offer.fields.get("edition_format"), offer.fields.get("cover_type")
+    if binding or cover:
+        facts = publication_choices(
+            binding=binding if isinstance(binding, str) else None,
+            construction=cover if isinstance(cover, str) else None,
+        )
+        if any(getattr(values, key) not in (None, choice) for key, choice in facts.items()):
+            return False
     gtin = barcode_gtin("gtin", values.gtin or offer.fields.get("gtin"))
     if gtin and (kind := native_kind(gtin)):
         retail = barcode_gtin(kind, getattr(values, kind) or offer.fields.get(kind))

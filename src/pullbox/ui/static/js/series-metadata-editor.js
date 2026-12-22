@@ -4,8 +4,8 @@ function seriesMetadataEditor(seriesId, sync = {}) {
   return {
     ...metadataEditorControls(endpoint, "series"),
     comicsQueued: false, checkingJob: true, preview: null, fileChoices: {},
-    mode: sync.sidecars ? "library_and_sidecars" : "library_only", reviewedInputs: null, applyVolume: false,
-    openingLibrary: null, openingDestination: null, needsLatest: false, offerReload: false, confirmVolume: false,
+    mode: sync.sidecars ? "library_and_sidecars" : "library_only", reviewedInputs: null,
+    openingLibrary: null, openingDestination: null, needsLatest: false, offerReload: false,
     unconfirmed: null, savedValues: null, nextTitleRow: 0, titlesOpen: false,
     writePending: false, timer: null, jobGeneration: 0,
     job: null, jobTargets: [], jobWarnings: [], retryable: false, editorLoadPending: false,
@@ -37,24 +37,14 @@ function seriesMetadataEditor(seriesId, sync = {}) {
     },
     resetDraft() {
       this.preview = null; this.drafts = {}; this.fileChoices = {};
-      this.reviewedInputs = null; this.applyVolume = false;
+      this.reviewedInputs = null;
       this.needsLatest = false; this.offerReload = false; this.error = "";
     },
     dismiss() {
-      this.confirmVolume = false;
       this.dismissEditor();
-    },
-    volumeSelected() {
-      const field = this.preview?.editor_fields.find(field => field.key === "series.series_type");
-      const draft = field && this.drafts[field.key];
-      if (!draft || this.editSource(field) === "reset") return false;
-      const value = draft.source === "custom" ? draft.value : draft.source === "unchanged" ? field.current : field.sources.find(source => source.token === draft.source)?.value;
-      return value === "volume";
     },
     invalidate() {
       this.reviewedInputs = null;
-      this.confirmVolume = false;
-      if (!this.volumeSelected()) this.applyVolume = false;
     },
     titleRow(title = {}) { return { key: ++this.nextTitleRow, name: title.name || "", language: title.language || "en" }; },
     titleLanguages(current) {
@@ -101,7 +91,7 @@ function seriesMetadataEditor(seriesId, sync = {}) {
       if (files.some(file => file.value !== field.current) && this.mode !== "library_only") {
         choices.push({ key: "library", label: "Library", value: field.current, titles: field.title_draft, library: true });
       }
-      if (name === "language") {
+      if (name === "language" || field.input_type === "publication") {
         for (const choice of choices) {
           choice.displayValue = field.options.find(option => option.value === choice.value)?.label;
         }
@@ -144,17 +134,12 @@ function seriesMetadataEditor(seriesId, sync = {}) {
         if (source !== "reset" && !this.locked(field, draft)) edit.protect_from_refresh = false;
         edits[field.key.slice(7)] = edit;
       });
-      if (this.applyVolume && this.volumeSelected() && !edits.series_type) {
-        const type = this.fields().find(field => field.key === "series.series_type");
-        edits.series_type = this.locked(type) ? { action: "library" } : { action: "library", protect_from_refresh: false };
-      }
-      return { mode: this.mode, edits: edits, ...(this.applyVolume && this.volumeSelected() ? { apply_volume_to_issues: true } : {}) };
+      return { mode: this.mode, edits };
     },
     saveStatus() {
       const count = Object.keys(this.inputs().edits).length;
       const conflict = this.fields().find(field => this.drafts[field.key]?.lockConflict);
       if (conflict) return "Unlock " + conflict.label + " or undo its value change; the field was locked elsewhere.";
-      if (this.confirmVolume) return "Issues to change to Volume: " + this.preview.volume_issue_count + ".";
       return this.changeLabel(count);
     },
     canSave() {
@@ -163,16 +148,8 @@ function seriesMetadataEditor(seriesId, sync = {}) {
     },
     async save() {
       if (!this.canSave()) return;
-      if (this.confirmVolume && this.canWrite()) return this.write();
       if (!await this.loadPreview() || !this.open || !this.canWrite()) return;
-      if (this.inputs().apply_volume_to_issues) {
-        if (!Number.isSafeInteger(this.preview.volume_issue_count) || this.preview.volume_issue_count < 0) {
-          this.error = "Pullbox could not verify the number of eligible issues. Nothing was saved.";
-          return;
-        }
-        this.confirmVolume = true;
-        this.$nextTick(() => this.$refs.confirmation.focus());
-      } else await this.write();
+      await this.write();
     },
     canWrite() {
       return this.screen === "editor" && !this.confirmingDiscard && !this.busy && !this.checkingJob && !this.unconfirmed && !this.jobBlocksSave() && this.preview && this.preview.ready && this.preview.editor_changed &&
@@ -244,7 +221,6 @@ function seriesMetadataEditor(seriesId, sync = {}) {
           this.needsLatest = false;
           this.offerReload = false;
           this.drafts = {};
-          if (!keepDraft) this.applyVolume = false;
           data.editor_fields.filter(field => field.editable).forEach(field => {
             const draft = previous[field.key];
             const prior = previousFields.find(old => old.key === field.key);

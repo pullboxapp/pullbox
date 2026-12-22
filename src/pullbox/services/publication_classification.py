@@ -11,7 +11,12 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from pullbox.core.import_file_edition import saved_publication
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
 from pullbox.core.metadata_identity_state import IdentityVerificationState
-from pullbox.core.publication import comicvine_label, normalize
+from pullbox.core.publication import (
+    PUBLICATION_FIELDS,
+    comicvine_label,
+    legacy_publication,
+    normalize,
+)
 from pullbox.models.issue import Issue
 from pullbox.models.issue_edition import IssueEdition
 from pullbox.models.library import LibraryFile
@@ -348,9 +353,31 @@ class _Resolved:
         origins = {o.field: o for o in baseline.snapshot.origins} if baseline else {}
         facts = normalize(binding=saved)
         construction = normalize(construction=cover_type).construction
-        for key in ("binding", "construction"):
+        for canonical, key in PUBLICATION_FIELDS.items():
+            # A field-level decision supersedes only its part of a compound label.
+            # An unlocked issue clear resumes inheritance; a locked blank does not.
+            if baseline and (decision := origins.get(canonical)):
+                selected = getattr(baseline.snapshot.values, canonical)
+                if selected or decision.user_override or key not in self.inherited:
+                    self.values[key] = (
+                        ((selected,) if selected else ()) if key == "edition_types" else selected
+                    )
+                    self.sources[key] = str(decision.copied_from or decision.source or "library")
+                    self.inherited.discard(key)
+                continue
+            if key not in {"binding", "construction", "publishing_format"}:
+                continue
             origin = origins.get(field)
             value = getattr(facts, key)
+            if key == "publishing_format":
+                if (
+                    kind != MetadataEntityKind.SERIES
+                    or not baseline
+                    or baseline.snapshot.values.archive_format != "Limited Series"
+                ):
+                    continue
+                origin = origins.get("archive_format")
+                value = "limited_series"
             if key == "construction" and kind == MetadataEntityKind.ISSUE:
                 cover = origins.get("cover_type")
                 if construction or (cover and cover.user_override):
@@ -370,6 +397,23 @@ class _Resolved:
                 )
                 self.inherited.discard(key)
 
+    def legacy_defaults(self, kind: str | None, *, issue: bool = False) -> None:
+        defaults = legacy_publication(kind)
+        for key in PUBLICATION_FIELDS.values():
+            value = getattr(defaults, key)
+            if not value or value == self.values.get(key):
+                continue
+            if key in self.values and not (
+                issue
+                and key in self.inherited
+                and kind != "issue"
+                and self.sources.get(key) == "legacy"
+            ):
+                continue
+            self.values[key] = value
+            self.sources[key] = "legacy"
+            self.inherited.discard(key)
+
     def read(self) -> PublicationRead:
         return PublicationRead.model_validate(
             {
@@ -382,11 +426,18 @@ class _Resolved:
 
 
 async def classification(
-    session: AsyncSession, series: Series, issue_id: int | None = None
+    session: AsyncSession,
+    series: Series,
+    issue_id: int | None = None,
+    *,
+    editor: bool = False,
+    issue_type: str | None = None,
 ) -> PublicationRead:
     result = _Resolved(FieldPriority(await read_source_policies(session)))
     result.apply(await _observations(session, series.id, issue=False), issue=False)
     await result.physical(session, series.id, "binding", series.binding)
+    if editor:
+        result.legacy_defaults(series.series_type)
     if issue_id is not None:
         # A run's volume is not the sequence number of an individual book.
         for key in ("volume_number", "volume_designation"):
@@ -419,4 +470,6 @@ async def classification(
             edition.edition_format if edition else None,
             cover_type=edition.cover_type if edition else None,
         )
+        if editor:
+            result.legacy_defaults(issue_type, issue=True)
     return result.read()

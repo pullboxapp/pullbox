@@ -48,6 +48,7 @@ def test_limited_series_profile_is_not_issue_or_status_data():
         "description": "A return.\n\nHome.",
         "language": "en",
         "archive_format": "Limited Series",
+        "publishing_format": "limited_series",
         "genres": "Horror",
         "keywords": "Monsters\nPixel Age",
     }

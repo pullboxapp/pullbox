@@ -9,6 +9,13 @@ from pullbox.core.exceptions import NotFoundError
 from pullbox.core.issue_barcodes import barcode_gtin, native_kind
 from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.core.metadata_plain_text import plain_description
+from pullbox.core.publication import (
+    PUBLICATION_FIELDS,
+    PUBLICATION_OPTIONS,
+    normalize,
+    publication_choice,
+    publication_label,
+)
 from pullbox.models import Issue, Series
 from pullbox.schemas.issue_metadata_editor import (
     ISSUE_EDITOR_FIELDS,
@@ -20,6 +27,7 @@ from pullbox.schemas.metadata_snapshot import (
     MetadataSnapshot,
     MetadataValues,
 )
+from pullbox.schemas.publication import PublicationRead
 from pullbox.services.issue_metadata_editor import (
     apply_library_field,
     display_editor_value,
@@ -31,7 +39,7 @@ from pullbox.services.issue_reference_pages import with_reference_pages
 from pullbox.services.metadata_assembly import assemble_metadata
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_credits import write_issue_credits
-from pullbox.services.metadata_editor_origins import saved_field_sources
+from pullbox.services.metadata_editor_origins import publication_source, saved_field_sources
 from pullbox.services.metadata_entity_values import apply_issue_metadata_values
 from pullbox.services.metadata_issue_ratings import accepted_rating
 from pullbox.services.metadata_series_refresh_state import (
@@ -39,6 +47,7 @@ from pullbox.services.metadata_series_refresh_state import (
     read_series_refresh_state,
 )
 from pullbox.services.metadata_writer_identity import metadata_write_scope
+from pullbox.services.publication_classification import classification
 
 
 async def issue_editor_state(
@@ -68,7 +77,36 @@ def _snapshot(state: SeriesRefreshState) -> MetadataSnapshot:
     )
 
 
-def library_read(state: SeriesRefreshState) -> IssueLibraryRead:
+async def read_issue_library(session: AsyncSession, issue_id: int) -> IssueLibraryRead:
+    state = await issue_editor_state(session, issue_id)
+    return library_read(state, await _publication(session, state))
+
+
+async def _publication(session: AsyncSession, state: SeriesRefreshState) -> PublicationRead:
+    series = await session.get(Series, state.series.local_id)
+    assert series is not None
+    issue = state.issues[0]
+    return await classification(
+        session, series, issue.local_id, editor=True, issue_type=issue.issue_type
+    )
+
+
+async def publication_for_locks(
+    session: AsyncSession, state: SeriesRefreshState, review: IssueMetadataEditorReview
+) -> PublicationRead | None:
+    # Resolve the same verified projection the editor displayed, not a presumed
+    # format from the filename or the old issue type. No provider requests.
+    if any(
+        key in PUBLICATION_FIELDS and edit.source in {"library", "reset"}
+        for key, edit in review.edits.items()
+    ):
+        return await _publication(session, state)
+    return None
+
+
+def library_read(
+    state: SeriesRefreshState, publication: PublicationRead | None = None
+) -> IssueLibraryRead:
     member = state.issues[0]
     snapshot = with_reference_pages(member, _snapshot(state))
     sources = saved_field_sources(member)
@@ -86,7 +124,40 @@ def library_read(state: SeriesRefreshState) -> IssueLibraryRead:
         "keywords": state.series.values.keywords,
         "imprint": state.series_imprint,
     }
+    notes: dict[str, str] = {}
+    # Preserve raw provider evidence but don't offer a second control for a
+    # construction label. Other cover descriptions (e.g. foil) remain editable.
+    cover_build = normalize(construction=member.values.cover_type).construction
+    if cover_build:
+        values["cover_type"] = ""
+    if publication:
+        for key, labels in PUBLICATION_OPTIONS.items():
+            fact = PUBLICATION_FIELDS[key]
+            value = publication_choice(publication, key)
+            if key == "publication_edition" and len(publication.edition_types) > 1:
+                notes[key] = (
+                    "Current editions: "
+                    + ", ".join(publication_label(item) for item in publication.edition_types)
+                    + ". Choosing one overrides this list."
+                )
+            if fact in publication.inherited:
+                if value:
+                    defaults[key] = labels[value]
+                continue
+            values[key] = value or ""
+            if label := publication_source(publication, key):
+                sources.setdefault(key, label)
+            if key not in {"publication_binding", "construction"}:
+                continue
+            legacy = "cover_type" if key == "construction" and cover_build else "edition_format"
+            if not any(o.field == key for o in snapshot.origins):
+                if legacy in locked:
+                    locked.append(key)
+                if legacy in sources:
+                    sources[key] = sources[legacy]
     return IssueLibraryRead(
+        publication_options=PUBLICATION_OPTIONS,
+        publication_notes=notes,
         inherited_values={
             key: display_editor_value(default)
             for key, default in defaults.items()
@@ -135,10 +206,11 @@ async def save_issue_library(
         origins = {o.field: o for o in snapshot.origins}
         values = member.values.model_dump()
         values["content_rating"] = edited_content_rating(state, review, origins)
+        publication = await publication_for_locks(session, state, review)
         for key, edit in review.edits.items():
             if key == "content_rating":
                 continue
-            apply_library_field(state, key, edit, values, origins)
+            apply_library_field(state, key, edit, values, origins, publication=publication)
         if review.edits.keys() & {"gtin", "isbn", "upc"}:
             gtin = barcode_gtin("gtin", values.get("gtin"))
             if gtin and (kind := native_kind(gtin)):
@@ -170,4 +242,4 @@ async def save_issue_library(
             session, [MetadataBaselineWrite(issue_id, updated, member.baseline_revision)]
         )
         await session.flush()
-        return library_read(await issue_editor_state(session, issue_id))
+        return await read_issue_library(session, issue_id)

@@ -1155,49 +1155,12 @@ def _capture_write(page):
 
 
 @pytest.mark.usefixtures("sync_disabled")
-def test_editor_reviews_volume_issue_count_before_apply(authed_page, seeded_server):
-    page = authed_page
-    writes = _capture_write(page)
-    dialog = _open(page, seeded_server)
-    expect(dialog.get_by_text("series.json synchronization is off.", exact=False)).to_be_visible()
-    dialog.get_by_role("button", name="New Type", exact=True).click()
-    page.get_by_role("option", name="Volume", exact=True).click()
-    option = dialog.get_by_label("Apply Volume to eligible issues", exact=True)
-    lock = dialog.get_by_role("button", name="Protect Type from refresh")
-    lock.click()
-    expect(dialog.get_by_role("button", name="New Type", exact=True)).to_be_disabled()
-    lock.click()
-    expect(option).not_to_be_checked()
-    option.check()
-    with page.expect_response("**/metadata-editor/preview") as response:
-        dialog.get_by_role("button", name="Review issue changes").click()
-    data = response.value.json()
-    assert data["volume_issue_count"] > 0
-    expect(
-        dialog.get_by_text(f"Issues to change to Volume: {data['volume_issue_count']}.")
-    ).to_be_visible()
-    confirm = dialog.get_by_role("button", name="Confirm and save")
-    expect(confirm).to_be_enabled()
-    option.uncheck()
-    expect(confirm).to_be_hidden()
-    expect(dialog.get_by_role("button", name="Save changes", exact=True)).to_be_enabled()
-    assert not writes
-    option.check()
-    dialog.get_by_role("button", name="Review issue changes").click()
-    expect(confirm).to_be_enabled()
-    assert not writes
-    confirm.click()
-    expect(dialog.get_by_role("alert")).to_have_text("Test write captured.")
-    assert writes == [
-        {
-            "mode": "library_only",
-            "edits": {
-                "series_type": {"action": "set", "value": "volume", "protect_from_refresh": False}
-            },
-            "apply_volume_to_issues": True,
-            "review_key": data["review_key"],
-        }
-    ]
+def test_editor_hides_operational_types_and_volume_conversion(authed_page, seeded_server):
+    dialog = _open(authed_page, seeded_server)
+    for label in ("Type", "Series type", "Library category", "Issue type"):
+        expect(dialog.get_by_role("button", name="New " + label, exact=True)).to_have_count(0)
+    expect(dialog.get_by_label("Apply Volume to eligible issues", exact=True)).to_have_count(0)
+    expect(dialog.get_by_role("button", name="New Publication type", exact=True)).to_be_visible()
 
 
 def test_publication_titles_are_collapsed_last_and_keep_drafts(
@@ -1387,6 +1350,35 @@ def test_series_publication_inputs_and_certainty(authed_page, seeded_server):
 
 
 @pytest.mark.usefixtures("sync_disabled")
+def test_series_publication_pickers_are_searchable(authed_page, seeded_server):
+    page = authed_page
+    writes = _capture_write(page)
+    dialog = _open(page, seeded_server)
+    expect(dialog.get_by_text("Publication format", exact=True)).to_have_count(0)
+    for label, value in [
+        ("Publication type", "Collected Edition"),
+        ("Publishing format", "Limited Series"),
+        ("Edition", "Omnibus"),
+        ("Binding", "Trade Paperback"),
+        ("Construction", "Squarebound"),
+    ]:
+        field = dialog.get_by_role("button", name=f"New {label}", exact=True)
+        field.click(timeout=4000)
+        page.get_by_role("searchbox", name="Search options").fill(value[:5])
+        page.get_by_role("option", name=value, exact=True).click()
+        expect(field).to_have_text(value)
+    dialog.get_by_role("button", name="Save changes", exact=True).click()
+    expect(dialog.get_by_role("alert")).to_have_text("Test write captured.")
+    assert {k: v["value"] for k, v in writes[0]["edits"].items()} == {
+        "publication_type": "collected_edition",
+        "publication_edition": "omnibus",
+        "publishing_format": "limited_series",
+        "publication_binding": "trade_paperback",
+        "construction": "squarebound",
+    }
+
+
+@pytest.mark.usefixtures("sync_disabled")
 def test_series_language_dropdown_sends_only_the_two_letter_code(authed_page, seeded_server):
     page = authed_page
     writes = _capture_write(page)
@@ -1505,29 +1497,29 @@ def test_editor_empty_enum_shows_placeholder_until_a_value_is_chosen(
     page = authed_page
     editor_api["fields"].append(
         _field(
-            "archive_format",
-            "Publication format",
+            "publishing_format",
+            "Publishing format",
             "",
-            input_type="select",
+            input_type="publication",
             options=[
-                {"value": "Limited Series", "label": "Limited Series"},
-                {"value": "Digital Chapter", "label": "Digital Chapter"},
+                {"value": "limited_series", "label": "Limited Series"},
+                {"value": "ongoing_series", "label": "Ongoing Series"},
             ],
         )
     )
     dialog = _open(page, seeded_server)
-    value = dialog.get_by_role("button", name="New Publication format", exact=True)
+    value = dialog.get_by_role("button", name="New Publishing format", exact=True)
     expect(value).to_contain_text("Choose a value")
     expect(dialog.get_by_role("button", name="Save changes")).to_be_disabled()
     assert len(editor_api["previews"]) == 1
     value.click()
-    page.get_by_role("option", name="Digital Chapter", exact=True).click()
+    page.get_by_role("option", name="Ongoing Series", exact=True).click()
     dialog.get_by_role("button", name="Save changes", exact=True).click()
     expect(dialog.get_by_text("Library changes are saved.")).to_be_visible()
     assert editor_api["previews"][-1]["edits"] == {
-        "archive_format": {
+        "publishing_format": {
             "action": "set",
-            "value": "Digital Chapter",
+            "value": "ongoing_series",
             "protect_from_refresh": False,
         }
     }

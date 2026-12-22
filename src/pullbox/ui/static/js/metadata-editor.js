@@ -203,6 +203,9 @@ function metadataEditorControls(endpoint, entity) {
       this.invalidate?.();
     },
     valueOptions(field) {
+      if (field.input_type === "publication" && field.inherited && !this.locked(field)) {
+        return [{value: "", label: "Series: " + field.inherited}, ...field.options];
+      }
       return [{ value: "", label: field.can_clear && field.current ? "No value" : "Choose a value", disabled: !field.can_clear }].concat(field.options);
     },
     undoValue(field) {

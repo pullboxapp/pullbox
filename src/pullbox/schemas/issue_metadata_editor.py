@@ -94,6 +94,11 @@ type EditableIssueField = Literal[
     "cover_type",
     "printing",
     "edition_format",
+    "publication_binding",
+    "publication_type",
+    "publishing_format",
+    "publication_edition",
+    "construction",
     "distributor_sku",
     "store_date",
     "page_count",
@@ -188,6 +193,11 @@ LIBRARY_ONLY_FIELDS = (
     "cover_type",
     "printing",
     "edition_format",
+    "publication_binding",
+    "publication_type",
+    "publishing_format",
+    "publication_edition",
+    "construction",
     "distributor_sku",
 )
 
@@ -239,6 +249,8 @@ ISSUE_EDITOR_FIELDS = (
 
 
 class IssueLibraryRead(BaseModel):
+    publication_options: dict[str, dict[str, str]] = Field(default_factory=dict)
+    publication_notes: dict[str, str] = Field(default_factory=dict)
     inherited_values: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
     provider_links: tuple[ProviderIssueLink, ...] = ()
     primary_provider: IdentityNamespace | None = None

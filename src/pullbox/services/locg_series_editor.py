@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.metadata_identity import IdentityNamespace
 from pullbox.core.metadata_identity_state import IdentityVerificationState
+from pullbox.core.publication import publication_choices
 from pullbox.models.metadata_identity import SeriesExternalIdentity as Link
 from pullbox.models.metadata_identity import SeriesProviderObservation as Observation
 from pullbox.providers.metadata.locg import (
@@ -136,7 +137,13 @@ def profile_values(hit: SeriesHit) -> dict[str, object]:
 
 
 def choices(hit: SeriesHit) -> dict[str, str]:
-    return {field: _display(value) for field, value in profile_values(hit).items()}
+    values = {field: _display(value) for field, value in profile_values(hit).items()}
+    values.update(
+        publication_choices(
+            title=hit.title, binding=values.get("binding"), publishing=values.get("archive_format")
+        )
+    )
+    return values
 
 
 async def compare(

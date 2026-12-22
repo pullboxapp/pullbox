@@ -9,7 +9,8 @@ from sqlalchemy.orm import load_only
 from pullbox.core.metadata_identity import IdentityNamespace as Namespace
 from pullbox.core.metadata_identity import MetadataEntityKind as Kind
 from pullbox.core.metadata_identity_state import IdentityVerificationState
-from pullbox.core.publication import normalize
+from pullbox.core.publication import PUBLICATION_FIELDS, normalize
+from pullbox.core.publication import publication_label as _label
 from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueType
 from pullbox.models.issue_edition import IssueEdition
@@ -58,12 +59,6 @@ _PROVIDERS = {
     Namespace.GCD: "GCD",
     Namespace.LOCG: "LOCG",
 }
-
-
-def _label(value: str) -> str:
-    return {"one_shot": "One-Shot", "mini_comic": "Mini-Comic", "collectors": "Collector's"}.get(
-        value, value.replace("_", " ").title()
-    )
 
 
 def _display(facts: PublicationFacts, key: str) -> str:
@@ -284,7 +279,7 @@ def _protected(snapshot: MetadataSnapshot | None) -> set[str]:
     locked = (
         {origin.field for origin in snapshot.origins if origin.user_override} if snapshot else set()
     )
-    fields = set()
+    fields = {PUBLICATION_FIELDS[key] for key in locked & PUBLICATION_FIELDS.keys()}
     if locked & {"binding", "cover_type", "edition_format"}:
         fields.update(_PRINT)
     if "archive_format" in locked:

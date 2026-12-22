@@ -80,7 +80,13 @@
                     disabled_expression="busy || locked(field) || field.read_only === true") }}</div>
               </template>
               {% endif %}
-              <template x-if="field.options.length && field.key !== 'series.language'">
+              <template x-if="field.input_type === 'publication' && field.options.length">
+                <div>{{ dropdown_select(name=prefix ~ "-editor-publication", trigger_id_expression="'" ~ prefix ~ "-editor-value-' + field.key",
+                    local_model="drafts[field.key].value", options_expression="valueOptions(field)",
+                    search_label="Search options", local_on_change="directEdit(field)",
+                    disabled_expression="busy || locked(field) || field.read_only === true") }}</div>
+              </template>
+              <template x-if="field.options.length && field.key !== 'series.language' && field.input_type !== 'publication'">
                 <div>{{ dropdown_select(name=prefix ~ "-editor-value", trigger_id_expression="'" ~ prefix ~ "-editor-value-' + field.key", local_model="drafts[field.key].value", options_expression="valueOptions(field)", local_on_change="directEdit(field)", disabled_expression="busy || locked(field) || field.read_only === true") }}</div>
               </template>
               <template x-if="!field.options.length && field.input_type === 'textarea'">

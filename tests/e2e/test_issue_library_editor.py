@@ -906,7 +906,6 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
     values = {
         "Cover prices": "3.99 USD\n4.99 CAD",
         "Variant name": "Cover B",
-        "Edition format": "Trade paperback",
         "Cover type": "Foil",
         "Printing": "002",
         "Distributor SKU": "001a-A/13",
@@ -918,7 +917,14 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
         dialog.get_by_label("New " + name, exact=True).fill(value)
     dialog.get_by_role("button", name="Protect UPC from refresh").click()
     dialog.get_by_role("button", name="Protect Printing from refresh").click()
-    dialog.get_by_role("button", name="Protect Edition format from refresh").click()
+    expect(dialog.get_by_text("Edition format", exact=True)).to_have_count(0)
+    for name in ("Type", "Issue type", "Series type"):
+        expect(dialog.get_by_role("button", name="New " + name, exact=True)).to_have_count(0)
+    binding = dialog.get_by_role("button", name="New Binding", exact=True)
+    binding.click(timeout=4000)
+    page.get_by_role("searchbox", name="Search options").fill("trade")
+    page.get_by_role("option", name="Trade Paperback", exact=True).click()
+    dialog.get_by_role("button", name="Protect Binding from refresh").click()
     dialog.get_by_role("button", name="Protect Distributor SKU from refresh").click()
     dialog.get_by_role("button", name="Save changes").click()
     expect(dialog).to_be_hidden()
@@ -927,8 +933,11 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
         expect(dialog.get_by_label("New " + name, exact=True)).to_have_value(value)
     expect(dialog.get_by_label("New UPC", exact=True)).to_be_disabled()
     expect(dialog.get_by_label("New Printing", exact=True)).to_be_disabled()
-    expect(dialog.get_by_label("New Edition format", exact=True)).to_be_disabled()
-    dialog.get_by_role("button", name="Protect Edition format from refresh").click()
+    expect(binding).to_be_disabled()
+    expect(binding).to_have_text("Trade Paperback")
+    dialog.get_by_role("button", name="Protect Binding from refresh").click()
+    binding.click()
+    page.get_by_role("option", name="No value", exact=True).click()
     expect(dialog.get_by_label("New Distributor SKU", exact=True)).to_be_disabled()
     dialog.get_by_role("button", name="Protect Distributor SKU from refresh").click()
     expect(dialog.get_by_label("New Variant name", exact=True)).to_be_enabled()
@@ -945,7 +954,11 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
     "label,value",
     [
         ("Distributor SKU", "001a-B/2026.12-Variant"),
-        ("Edition format", "Hardcover"),
+        ("Binding", "Hardcover"),
+        ("Publication type", "Graphic Novel"),
+        ("Publishing format", "Limited Series"),
+        ("Edition", "Omnibus"),
+        ("Construction", "Case Bound"),
         ("Summary type", "Synopsis"),
     ],
 )
@@ -962,13 +975,15 @@ def test_library_only_edit_uses_library_save_even_for_a_comic_with_a_file(
     edit.click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     expect(dialog.get_by_text("Changes sync to ComicInfo.xml", exact=False)).to_be_visible()
-    dropdown = label == "Summary type"
+    dropdown = label != "Distributor SKU"
     field = (
-        dialog.locator("#issue-editor-value-description_kind")
+        dialog.get_by_role("button", name=f"New {label}", exact=True)
         if dropdown
         else dialog.get_by_label(f"New {label}", exact=True)
     )
-    if dropdown:
+    if label == "Publication type":
+        expect(field).to_contain_text("Single Issue")
+    elif dropdown:
         expect(field).to_contain_text("Choose a value")
     else:
         expect(field).to_have_value("")
@@ -981,6 +996,8 @@ def test_library_only_edit_uses_library_save_even_for_a_comic_with_a_file(
     page.on("request", record_action)
     if dropdown:
         field.click()
+        if label != "Summary type":
+            page.get_by_role("searchbox", name="Search options").fill(value[:5])
         page.get_by_role("option", name=value, exact=True).click()
     else:
         field.fill(value)

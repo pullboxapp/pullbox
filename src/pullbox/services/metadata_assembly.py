@@ -16,6 +16,7 @@ from pullbox.core.metadata_identity import (
     MetadataSource,
 )
 from pullbox.core.metadata_proxy import locg_enabled
+from pullbox.core.publication import PUBLICATION_FIELDS
 from pullbox.core.publisher_names import PublisherNames
 from pullbox.core.publisher_relationships import is_brand_label, is_imprint_label
 from pullbox.schemas.metadata_issue_prices import equivalent_prices
@@ -243,7 +244,7 @@ def _candidate_values(
     values = {
         key: value
         for key, value in candidate.model_dump().items()
-        if key in MetadataValues.model_fields
+        if key in MetadataValues.model_fields and key not in PUBLICATION_FIELDS
     }
     if isinstance(candidate, ProviderIssueRead) and candidate.content_rating:
         values["content_rating"] = ContentRating(label=candidate.content_rating)

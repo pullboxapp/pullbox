@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind
+from pullbox.core.publication import normalize, publication_choices
 from pullbox.models.metadata_identity import IssueExternalIdentity, IssueProviderObservation
 from pullbox.providers.metadata.locg import (
     CatalogPreviewError,
@@ -97,7 +98,9 @@ def verified_dollar_price(
 
 def locg_choices(detail: IssueDetails) -> dict[str, str]:
     """Validate each choice independently. A bare dollar sign is not a currency code."""
-    values = {}
+    values = publication_choices(
+        label=detail.edition_format, binding=detail.edition_format, construction=detail.cover_type
+    )
     if detail.credits:
         values["credits"] = display_editor_value(detail.credits)
     if detail.characters:
@@ -113,7 +116,9 @@ def locg_choices(detail: IssueDetails) -> dict[str, str]:
         "page_count": detail.page_count,
         "foc_date": detail.foc_date,
         "edition_format": detail.edition_format,
-        "cover_type": detail.cover_type,
+        "cover_type": None
+        if normalize(construction=detail.cover_type).construction
+        else detail.cover_type,
         "distributor_sku": detail.distributor_sku,
         "upc": detail.upc,
         "isbn": detail.isbn,

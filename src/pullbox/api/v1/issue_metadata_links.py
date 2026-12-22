@@ -49,8 +49,7 @@ from pullbox.services.archive_metadata_publication import ArchivePublicationErro
 from pullbox.services.issue_editor_sources import compare_issue_sources
 from pullbox.services.issue_file_metadata import file_metadata_error, prepare_file_metadata
 from pullbox.services.issue_library_editor import (
-    issue_editor_state,
-    library_read,
+    read_issue_library,
     save_issue_library,
 )
 from pullbox.services.issue_metadata_links import (
@@ -397,7 +396,7 @@ async def read_editor_library(
     issue_id: LocalId, session: DbSession, _user: InteractiveOperatorUser
 ) -> IssueLibraryRead:
     try:
-        return library_read(await issue_editor_state(session, issue_id))
+        return await read_issue_library(session, issue_id)
     except (ValueError, ValidationError) as exc:
         raise HTTPException(409, str(exc)) from exc
 

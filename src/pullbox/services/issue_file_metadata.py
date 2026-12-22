@@ -127,6 +127,7 @@ if TYPE_CHECKING:
         IssueMetadataEditorReview,
     )
     from pullbox.schemas.metadata_snapshot import MetadataSnapshot
+    from pullbox.schemas.publication import PublicationRead
     from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReconciliation
     from pullbox.services.archive_metadata_rendering import RenderedArchiveMetadata
     from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
@@ -513,6 +514,11 @@ async def prepare_file_metadata(
     binding = await read_archive_metadata_binding(
         session, file_id, expected_issue_id=issue_id, allow_conversion_source=True
     )
+    publication = None
+    if editor:
+        from pullbox.services.issue_library_editor import publication_for_locks
+
+        publication = await publication_for_locks(session, binding.metadata, editor)
     if expected_series_id is not None and binding.metadata.series.local_id != expected_series_id:
         raise ArchiveMetadataRenderError("approval_changed")
     if (
@@ -688,6 +694,7 @@ async def prepare_file_metadata(
                 choices or {},
                 editor,
                 publisher_change=publisher_change,
+                publication=publication,
                 previous_count=previous_count,
                 automatic_pair=automatic_pair,
             )
@@ -774,6 +781,7 @@ async def prepare_file_metadata(
                 choices or {},
                 editor,
                 publisher_change=publisher_change,
+                publication=publication,
                 previous_count=previous_count,
                 automatic_pair=automatic_pair,
                 paired_date=paired_date,
@@ -955,6 +963,7 @@ def review_metadata_pair(
     editor: IssueMetadataEditorReview | None,
     *,
     managed_editor: bool = False,
+    publication: PublicationRead | None = None,
     preserve_genre_variants: bool = False,
     publisher_id_removal: PublisherIdRemoval | None = None,
     fill_rating: bool = False,
@@ -979,7 +988,7 @@ def review_metadata_pair(
             raise ArchiveMetadataRenderError("invalid_choice")
         file_language = archive_language_code(series.values.language)
         series, issue, editor_fields, editor = prepare_issue_editor(
-            metadata, archive, series, issue, files, editor
+            metadata, archive, series, issue, files, editor, publication=publication
         )
         managed_review = (
             managed_editor
@@ -1450,6 +1459,7 @@ def _prepare(
     paired_date: bool = False,
     repairs: frozenset[str] = frozenset(),
     publisher_change: PublisherIdRemoval | None = None,
+    publication: PublicationRead | None = None,
 ) -> PreparedFileMetadata:
     binding = target.binding
     files = archive.files
@@ -1580,6 +1590,7 @@ def _prepare(
             choices,
             editor,
             managed_editor=True,
+            publication=publication,
             preserve_genre_variants=preserve_genre_variants,
             publisher_id_removal=removal,
             corrections=corrections,

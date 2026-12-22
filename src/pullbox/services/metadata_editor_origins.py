@@ -11,6 +11,7 @@ from pullbox.core.metadata_identity import (
     MetadataEntityKind,
     MetadataSource,
 )
+from pullbox.core.publication import PUBLICATION_FIELDS
 from pullbox.schemas.metadata_snapshot import FieldOrigin
 from pullbox.schemas.metadata_sources import (
     ComparisonSource,
@@ -20,6 +21,7 @@ from pullbox.schemas.metadata_sources import (
     LocgComparisonSource,
     StructuredRows,
 )
+from pullbox.schemas.publication import PublicationRead
 from pullbox.services.metadata_assembly import missing_metadata_value
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState, SeriesRefreshState
 from pullbox.services.series_metadata_links import SOURCE_LABELS
@@ -253,6 +255,15 @@ def origin_label(origin: FieldOrigin) -> str | None:
             "classification": "Pullbox (series classification)",
             "normalization": "Pullbox (normalized value)",
         }[origin.derivation]
+    return None
+
+
+def publication_source(facts: PublicationRead, field: str) -> str | None:
+    source = facts.sources.get(PUBLICATION_FIELDS[field])
+    if source in {"legacy", "import", "locg"}:
+        return {"legacy": "Library", "import": "Import", "locg": "LOCG"}[source]
+    if source and source in MetadataSource:
+        return SOURCE_LABELS[MetadataSource(source)]
     return None
 
 

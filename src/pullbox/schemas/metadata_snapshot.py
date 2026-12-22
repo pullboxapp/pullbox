@@ -35,6 +35,7 @@ from pullbox.core.metadata_identity import (
     MetadataSource,
 )
 from pullbox.core.metroninfo import MAX_METRONINFO_FIELD_LENGTH
+from pullbox.core.publication import PUBLICATION_OPTIONS
 from pullbox.schemas.metadata_credits import MetadataCredits
 from pullbox.schemas.metadata_issue_arcs import IssueArcList
 from pullbox.schemas.metadata_issue_links import IssueWebLinks, ProviderIssueLink
@@ -211,6 +212,11 @@ class MetadataValues(BaseModel):
     dimensions: str | None = Field(default=None, max_length=255, exclude_if=lambda v: v is None)
     paper_stock: str | None = Field(default=None, max_length=255, exclude_if=lambda v: v is None)
     binding: str | None = Field(default=None, max_length=255, exclude_if=lambda v: v is None)
+    publication_binding: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    publication_type: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    publication_edition: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    construction: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    publishing_format: str | None = Field(default=None, exclude_if=lambda v: v is None)
     publication_notes: str | None = Field(
         default=None, max_length=20000, exclude_if=lambda v: v is None
     )
@@ -283,6 +289,19 @@ class MetadataValues(BaseModel):
     locations: IssueLabels | None = Field(default=None, exclude_if=lambda v: v is None)
     image_url: str | None = Field(default=None, max_length=500)
     credits: MetadataCredits | None = None
+
+    @field_validator(
+        "publication_binding",
+        "construction",
+        "publishing_format",
+        "publication_type",
+        "publication_edition",
+    )
+    @classmethod
+    def publication_choice(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is not None and value not in PUBLICATION_OPTIONS[info.field_name or ""]:
+            raise ValueError("Select a recognized publication detail.")
+        return value
 
     @field_validator(
         "country",

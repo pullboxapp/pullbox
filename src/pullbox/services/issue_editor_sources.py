@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.featured_names import APPEARANCE_FIELDS, MAX_NAMES
-from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
+from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
+from pullbox.core.publication import PUBLICATION_FIELDS, comicvine_label, publication_choices
 from pullbox.providers.metadata.locg import LocgDiscovery
 from pullbox.schemas.issue_metadata_editor import LIBRARY_ISSUE_FIELDS
 from pullbox.schemas.metadata_sources import (
@@ -44,7 +45,12 @@ if TYPE_CHECKING:
 
 
 def _values(profile: ProviderIssueRead) -> dict[str, str]:
-    values = {}
+    label = (
+        comicvine_label(profile.title)
+        if profile.source.identity_namespace == IdentityNamespace.COMICVINE
+        else None
+    )
+    values = publication_choices(title=label)
     for field in LIBRARY_ISSUE_FIELDS:
         if field in {
             "description_kind",
@@ -54,6 +60,7 @@ def _values(profile: ProviderIssueRead) -> dict[str, str]:
             "cover_type",
             "printing",
             "edition_format",
+            *PUBLICATION_FIELDS,
             "distributor_sku",
             "genres",
             "tags",

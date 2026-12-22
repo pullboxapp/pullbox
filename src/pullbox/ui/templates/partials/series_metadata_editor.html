@@ -61,15 +61,6 @@
                   </template>
                 </div>
               </template>
-              <template x-if="field.key === 'series.series_type' && volumeSelected()">
-                <div class="space-y-1">
-                  <label class="flex items-center gap-2 text-sm text-pb-text">
-                    <input type="checkbox" class="checkbox-pb" x-model="applyVolume" @change="invalidate()" :disabled="busy">
-                    Apply Volume to eligible issues
-                  </label>
-                  <p class="{{ helper_type }}">Changes library records used for search. Annuals, specials, and other explicit types stay unchanged.</p>
-                </div>
-              </template>
             {% endif %}
           {% endcall %}
           <template x-for="warning in (preview ? preview.warnings || [] : [])" :key="warning"><p class="text-sm text-pb-warning" x-text="warning"></p></template>
@@ -109,7 +100,7 @@
       </template>
       <button type="button" class="btn-primary" @click="reviewAfterCheck()" x-show="screen === 'unconfirmed' && savedValues" :disabled="busy">Review changes again</button>
       <button type="button" class="btn-ghost" @click="loadPreview({ reset: true, keepDraft: true })" x-show="(needsLatest || offerReload) && !unconfirmed && screen === 'editor'" :disabled="busy">Review latest values</button>
-      <button type="button" class="btn-primary" @click="save()" x-show="preview && screen === 'editor'" :disabled="!canSave()" x-text="confirmVolume ? 'Confirm and save' : (applyVolume ? 'Review issue changes' : 'Save changes')"></button>
+      <button type="button" class="btn-primary" @click="save()" x-show="preview && screen === 'editor'" :disabled="!canSave()">Save changes</button>
     {% endif %}
   {% endcall %}
 </div>

@@ -111,6 +111,18 @@ def test_exact_detail_candidates():
     }
 
 
+def test_case_bound_is_construction_not_a_second_cover_type_choice():
+    from pullbox.services.locg_issue_editor import locg_choices
+
+    parsed = detail("").model_copy(
+        update={"edition_format": "Hardcover", "cover_type": "Case Bound"}
+    )
+    choices = locg_choices(parsed)
+    assert choices["publication_binding"] == "hardcover"
+    assert choices["construction"] == "case_bound"
+    assert "cover_type" not in choices
+
+
 def test_invalid_ambiguous_or_variant_identifiers_stay_out():
     from pullbox.services.locg_issue_editor import locg_choices
 
