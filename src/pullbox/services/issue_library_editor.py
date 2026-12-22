@@ -135,8 +135,11 @@ def library_read(
         sources["interior_color"] = sources["black_and_white"]
     rating = member.values.content_rating
     score = accepted_rating(member.baseline)
+    from pullbox.services.genre_inheritance import inherited_genres
+
+    genres = inherited_genres(state)
     defaults = {
-        "genres": state.series.values.genres,
+        "genres": genres.names if genres else None,
         "keywords": state.series.values.keywords,
         "imprint": state.series_imprint,
     }
@@ -205,6 +208,7 @@ def library_read(
         publication_options=options,
         comicinfo_colors={flag.value: color.value for flag, color in FLAG_COLORS.items()},
         publication_notes=notes,
+        inherited_genre_source=genres.source if genres else None,
         inherited_values={
             key: display_editor_value(default)
             for key, default in defaults.items()

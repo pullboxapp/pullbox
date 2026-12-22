@@ -15,7 +15,7 @@ from pullbox.core.featured_names import APPEARANCE_GROUP
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_xml import MetadataXmlError, parse_metadata_xml
 from pullbox.core.metroninfo_schema import validate_metroninfo_xml
-from pullbox.schemas.metadata_labels import LABEL_XML_PATHS
+from pullbox.schemas.metadata_labels import LABEL_XML_PATHS, GenreProjection
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.schemas.series_publication_titles import MAX_PUBLICATION_TITLES, SeriesPublicationTitle
 from pullbox.services.archive_metadata_preservation import (
@@ -25,6 +25,7 @@ from pullbox.services.archive_metadata_preservation import (
     apply_universes,
     comicinfo_labels,
     preserved_roots,
+    project_genres,
     rating_sync_state,
     review_preserved_fields,
     set_text,
@@ -43,6 +44,7 @@ FIELDS = {
     "title": "Series name",
     "publisher": "Publisher",
     "language": "Language",
+    "genres": "Inherited genres",
     "format": "Publication format",
     "sort_title": "Series sort name",
     "year_start": "Series start year",
@@ -119,6 +121,7 @@ def render_series_propagation(
     fields: frozenset[str],
     *,
     preserve_file_language: bool = False,
+    genre_projection: GenreProjection | None = None,
 ) -> RenderedArchiveMetadata:
     # Internal refresh projections are not selectable series fields.
     selected = fields - INTERNAL_FIELDS
@@ -158,6 +161,8 @@ def render_series_propagation(
     if conflicts:
         raise ArchiveMetadataRenderError("unreconciled_field", conflicts[0].key)
     ci, mi = preserved_roots(files)
+    if genre_projection and "genres" in fields:
+        project_genres(ci, mi, genre_projection)
     if "content_rating" in fields:
         rating_state = rating_sync_state(ci, mi, issue)
         if rating_state == "conflict":

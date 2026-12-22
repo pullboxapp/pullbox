@@ -19,6 +19,7 @@ from pullbox.core.metadata_identity import ExternalIdentityRef
 from pullbox.core.metadata_pdf_source import PdfQuality
 from pullbox.schemas.issue_file_metadata import PublisherIdRemoval, SharedXmlChoices
 from pullbox.schemas.issue_metadata_editor import ComicInfoMerge, EditorXmlField
+from pullbox.schemas.metadata_labels import GenreProjection
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.services.archive_metadata_rendering import ArchiveMetadataRenderError
 from pullbox.services.archive_metadata_writing import write_cbz_metadata
@@ -54,6 +55,7 @@ class _StagingRequest(BaseModel):
     metadata_state: SeriesRefreshState | None = None
     shared_choices: SharedXmlChoices | None = None
     preserve_genre_variants: bool = False
+    genre_projection: GenreProjection | None = None
     reviewed_xml_fields: frozenset[EditorXmlField] = frozenset()
     legacy_artist_projection: bool = Field(default=False, strict=True)
     comicinfo_merge: ComicInfoMerge | None = None
@@ -124,6 +126,7 @@ async def stage_cbz_metadata_interruptible(
     metadata_state: SeriesRefreshState | None = None,
     shared_choices: SharedXmlChoices | None = None,
     preserve_genre_variants: bool = False,
+    genre_projection: GenreProjection | None = None,
     reviewed_xml_fields: frozenset[EditorXmlField] = frozenset(),
     legacy_artist_projection: bool = False,
     comicinfo_merge: ComicInfoMerge | None = None,
@@ -161,6 +164,7 @@ async def stage_cbz_metadata_interruptible(
         metadata_state=metadata_state,
         shared_choices=shared_choices,
         preserve_genre_variants=preserve_genre_variants,
+        genre_projection=genre_projection,
         reviewed_xml_fields=reviewed_xml_fields,
         legacy_artist_projection=legacy_artist_projection,
         comicinfo_merge=comicinfo_merge,
@@ -308,6 +312,7 @@ def worker_stage_metadata(payload: dict[str, Any]) -> dict[str, Any]:
             metadata_state=request.metadata_state,
             shared_choices=request.shared_choices,
             preserve_genre_variants=request.preserve_genre_variants,
+            genre_projection=request.genre_projection,
             reviewed_xml_fields=request.reviewed_xml_fields,
             legacy_artist_projection=request.legacy_artist_projection,
             comicinfo_merge=request.comicinfo_merge,

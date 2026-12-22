@@ -394,6 +394,8 @@ def issue_edit_source(
 
 def issue_library_revision(state: SeriesRefreshState) -> str:
     """Bind a draft to the saved issue, including edits made outside the editor."""
+    from pullbox.services.genre_inheritance import inherited_genres
+
     member = state.issues[0]
     payload = (
         state.series.local_id,
@@ -405,7 +407,12 @@ def issue_library_revision(state: SeriesRefreshState) -> str:
         member.values.model_dump(mode="json"),
         [(ref.namespace, ref.external_id, status, rev) for ref, status, rev in member.claims],
     )
-    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    genres = inherited_genres(state)
+    return hashlib.sha256(
+        json.dumps(
+            (*payload, genres.source, genres.names) if genres else payload, sort_keys=True
+        ).encode()
+    ).hexdigest()
 
 
 def custom_issue_value(field: str, text: str) -> object:

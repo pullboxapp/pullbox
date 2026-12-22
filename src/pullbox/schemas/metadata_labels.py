@@ -1,8 +1,8 @@
 """Bounded issue label lists and their format-specific separators."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
-from pydantic import AfterValidator, Field, TypeAdapter, ValidationError
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from pullbox.core.metroninfo import MAX_METRONINFO_FIELD_LENGTH
 
@@ -42,6 +42,17 @@ type IssueLabels = Annotated[
     AfterValidator(_labels),
 ]
 _LABELS: TypeAdapter[tuple[str, ...]] = TypeAdapter(IssueLabels)
+
+
+class GenreProjection(BaseModel):
+    """File-only evidence. Never materialize a default as an issue label."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    source: Literal["series", "stories", "issue", "clear"]
+    names: IssueLabels | None
+    previous: IssueLabels | None = None
+
+
 _CHARACTERS: TypeAdapter[tuple[str, ...]] = TypeAdapter(CharacterList)
 type MetronTitleList = Annotated[
     tuple[Annotated[str, Field(min_length=1, max_length=MAX_METRONINFO_FIELD_LENGTH)], ...],

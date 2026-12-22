@@ -578,6 +578,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
           current: field.key === "content_rating" ? this.ratingLabel(current) : current,
           current_source_label: this.savedSourceLabel(field.key),
           inherited: this.original.inherited_values?.[field.key],
+          inheritedFrom: field.key === "genres" ? this.original.inherited_genre_source : "series",
           overridden: this.original.protected_fields.includes(field.key),
         };
       });

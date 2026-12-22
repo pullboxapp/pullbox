@@ -25,6 +25,7 @@ from pullbox.core.metadata_identity import ExternalIdentityRef
 from pullbox.core.metadata_pdf_source import PdfQuality
 from pullbox.schemas.issue_file_metadata import PublisherIdRemoval, SharedXmlChoices
 from pullbox.schemas.issue_metadata_editor import ComicInfoMerge, EditorXmlField
+from pullbox.schemas.metadata_labels import GenreProjection
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.services.archive_metadata_binding import (
     assemble_archive_metadata_state,
@@ -60,6 +61,7 @@ def write_cbz_metadata(
     metadata_state: SeriesRefreshState | None = None,
     shared_choices: SharedXmlChoices | None = None,
     preserve_genre_variants: bool = False,
+    genre_projection: GenreProjection | None = None,
     reviewed_xml_fields: frozenset[EditorXmlField] = frozenset(),
     legacy_artist_projection: bool = False,
     comicinfo_merge: ComicInfoMerge | None = None,
@@ -172,6 +174,7 @@ def write_cbz_metadata(
                 replace_managed=replace_managed,
                 shared_choices=shared_choices,
                 preserve_genre_variants=preserve_genre_variants,
+                genre_projection=genre_projection,
                 reviewed_xml_fields=reviewed_xml_fields,
                 propagation_fields=propagation_fields,
                 identity_only=identity_only,

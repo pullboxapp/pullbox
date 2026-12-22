@@ -1,6 +1,6 @@
 """Bounded, immutable library read set for source-aware refresh."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -119,6 +119,7 @@ class RefreshEntityState:
     linked_codes: tuple[EditionCode, ...] = ()
     gcd_edition: ReviewedEdition | None = None
     file_page_counts: tuple[int | None, ...] = ()
+    story_genres: tuple[str, ...] = ()
 
     @property
     def identities(self) -> tuple[ExternalIdentityRef, ...]:
@@ -586,9 +587,17 @@ async def read_series_refresh_state(
                 file_page_counts=file_page_counts,
             )
         )
+    from pullbox.services.genre_inheritance import story_consensus
+
+    consensus = await story_consensus(session, parent, issues)
     return SeriesRefreshState(
         parent,
-        tuple(issues),
+        tuple(
+            replace(member, story_genres=consensus[member.local_id])
+            if member.local_id in consensus
+            else member
+            for member in issues
+        ),
         policies,
         await read_catalog_checkpoints(session, series_id),
         tuple(CatalogExcludedIssue.model_validate(item) for item in series.catalog_exclusions),

@@ -267,6 +267,7 @@ class IssueLibraryRead(BaseModel):
     publication_options: dict[str, dict[str, str]] = Field(default_factory=dict)
     publication_notes: dict[str, str] = Field(default_factory=dict)
     inherited_values: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    inherited_genre_source: str | None = Field(default=None, exclude_if=lambda v: v is None)
     provider_links: tuple[ProviderIssueLink, ...] = ()
     primary_provider: IdentityNamespace | None = None
     community_rating_count: RatingCount | None = Field(default=None, exclude_if=lambda v: v is None)

@@ -43,7 +43,7 @@ from pullbox.schemas.issue_file_metadata import PublisherIdRemoval, SharedXmlCho
 from pullbox.schemas.issue_metadata_editor import EditorXmlField
 from pullbox.schemas.metadata_issue_arcs import comicinfo_arcs
 from pullbox.schemas.metadata_issue_prices import project_prices, xml_prices_match
-from pullbox.schemas.metadata_labels import LABEL_XML_PATHS, METRON_TITLE_LISTS
+from pullbox.schemas.metadata_labels import LABEL_XML_PATHS, METRON_TITLE_LISTS, GenreProjection
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
 from pullbox.services.archive_metadata_links import DocumentLinks, project_issue_pages
 from pullbox.services.archive_metadata_preservation import (
@@ -63,6 +63,7 @@ from pullbox.services.archive_metadata_preservation import (
     embedded_universes,
     metron_simple_text,
     preserved_roots,
+    project_genres,
     set_reviewed_imprint,
     set_text,
 )
@@ -109,6 +110,7 @@ def render_archive_metadata(
     replace_managed: bool = False,
     shared_choices: SharedXmlChoices | None = None,
     preserve_genre_variants: bool = False,
+    genre_projection: GenreProjection | None = None,
     reviewed_xml_fields: frozenset[EditorXmlField] = frozenset(),
     propagation_fields: frozenset[str] | None = None,
     identity_only: bool = False,
@@ -141,7 +143,12 @@ def render_archive_metadata(
         from pullbox.services.series_metadata_propagation_rendering import render_series_propagation
 
         return render_series_propagation(
-            series, issue, files, propagation_fields, preserve_file_language=True
+            series,
+            issue,
+            files,
+            propagation_fields,
+            preserve_file_language=True,
+            genre_projection=genre_projection,
         )
     from pullbox.core.metadata_plain_text import plain_description_snapshot
     from pullbox.services.archive_series_metadata import archive_render_series
@@ -359,6 +366,9 @@ def render_archive_metadata(
     ):
         raise ArchiveMetadataRenderError("label_override_changed", "Imprint")
     for field, (ci_path, mi_path) in LABEL_XML_PATHS.items():
+        if field == "genres" and genre_projection:
+            project_genres(ci, mi, genre_projection)
+            continue
         values = getattr(issue.values, field) or ()
         if field in reviewed_xml_fields:
             apply_issue_labels(ci, mi, ci_path, mi_path, values)

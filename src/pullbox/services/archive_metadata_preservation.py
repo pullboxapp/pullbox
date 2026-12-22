@@ -31,7 +31,7 @@ from pullbox.schemas.metadata_issue_prices import (
     xml_price_keys,
 )
 from pullbox.schemas.metadata_issue_universes import UNIVERSE_LIST, IssueUniverseEntry
-from pullbox.schemas.metadata_labels import LABEL_XML_PATHS, selectable_labels
+from pullbox.schemas.metadata_labels import LABEL_XML_PATHS, GenreProjection, selectable_labels
 from pullbox.schemas.metadata_snapshot import (
     ContentRating,
     FieldOrigin,
@@ -297,6 +297,24 @@ def apply_issue_labels(
 ) -> None:
     set_text(ci, ci_path, comicinfo_labels(ci_path, values))
     apply_metron_labels(mi, mi_path, values)
+
+
+def project_genres(ci: ET.Element, mi: ET.Element, projection: GenreProjection) -> None:
+    desired = projection.names or ()
+    left = embedded_labels(ci, "Genre")
+    right = embedded_labels(mi, "Genres/Genre")
+    if left == right == desired:
+        return
+    if (
+        left != right
+        or left != (projection.previous or ())
+        or (
+            not projection.previous
+            and (ci.find("Genre") is not None or mi.find("Genres") is not None)
+        )
+    ):
+        raise ArchiveMetadataRenderError("library_value_conflict", "xml.Genre")
+    apply_issue_labels(ci, mi, "Genre", "Genres/Genre", desired)
 
 
 def apply_metron_labels(mi: ET.Element, mi_path: str, values: tuple[str, ...]) -> None:

@@ -42,9 +42,10 @@ def _managed(snapshot: MetadataSnapshot, state: RefreshEntityState, key: str) ->
     return any(ref.namespace == provider and ref in state.identities for ref in snapshot.identities)
 
 
-async def _last_write(
+async def last_managed_write(
     session: AsyncSession, target: ArchiveMetadataTarget
 ) -> ArchivePublicationPlan | None:
+    """Match the finalized receipt to this issue and file. Callers verify the actual digest."""
     binding = target.binding
     row = (
         await session.execute(
@@ -135,7 +136,7 @@ async def verified_replacements(
     files: ArchiveMetadataFiles,
     fields: frozenset[str],
 ) -> frozenset[str]:
-    previous = await _last_write(session, target)
+    previous = await last_managed_write(session, target)
     await session.commit()
     if previous is None or not (eligible := _eligible(previous, target, fields)):
         return frozenset()
@@ -153,7 +154,7 @@ async def require_replacements(
     session: AsyncSession, plan: ArchivePublicationPlan, fields: frozenset[str]
 ) -> None:
     # The staged write hashed the source again. Do not read the archive under the write lock.
-    previous = await _last_write(session, plan.target)
+    previous = await last_managed_write(session, plan.target)
     if (
         previous is None
         or previous.output_digest != plan.source_digest

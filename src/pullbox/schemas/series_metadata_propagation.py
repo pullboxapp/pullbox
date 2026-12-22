@@ -8,6 +8,7 @@ type PropagationField = Literal[
     "title",
     "publisher",
     "language",
+    "genres",
     "format",
     "sort_title",
     "year_start",
@@ -19,7 +20,7 @@ type PropagationField = Literal[
 
 class PropagationReview(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-    fields: frozenset[PropagationField] = Field(min_length=1, max_length=9)
+    fields: frozenset[PropagationField] = Field(min_length=1, max_length=10)
 
 
 class PropagationApproval(BaseModel):
