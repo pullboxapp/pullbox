@@ -10,6 +10,7 @@ from decimal import Decimal
 from pullbox.core.issue_barcodes import barcode_gtin, exact_cover_code, native_kind
 from pullbox.core.metadata_identity import IdentityNamespace
 from pullbox.core.publication import publication_choices
+from pullbox.core.publication_stock import stock_choice
 from pullbox.schemas.metadata_issue_prices import IssuePriceEntry, parse_cover_prices, with_markets
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
 from pullbox.schemas.metadata_sources import (
@@ -32,6 +33,7 @@ class EditionOffer:
     checked: datetime
     covers: tuple[CatalogCover, ...]
     alternate_upcs: tuple[str, ...] = ()
+    unrecognized_cover: str | None = None
 
     @property
     def codes(self) -> set[EditionCode]:
@@ -101,7 +103,13 @@ def _compatible(values: MetadataValues, offer: EditionOffer) -> bool:
                 return False
     for field in ("variant_name", "cover_type", "edition_format", "distributor_sku"):
         old, new = getattr(values, field), offer.fields.get(field)
+        if field == "cover_type" and not new:
+            new = offer.unrecognized_cover
         if old and new and old != new:
+            if field == "cover_type" and isinstance(new, str):
+                label = stock_choice(field, old)
+                if label and label == stock_choice(field, new):
+                    continue
             return False
     return True
 

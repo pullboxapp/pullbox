@@ -46,6 +46,15 @@ def test_gcd_transports_cannot_confirm_each_other_or_override_a_reviewed_printin
     assert apply([LOCAL], current=selected, reviewed=True).values == selected
 
 
+def test_only_equivalent_cover_labels_agree_for_edition_updates():
+    from pullbox.services.metadata_edition_refresh import EditionOffer
+
+    offer = EditionOffer("locg", {"upc": CODE, "cover_type": "Cardstock"}, NOW, ())
+    assert offer.confirmed_for(MetadataValues(cover_type="Card Stock Cover"), offer.codes)
+    assert not offer.confirmed_for(MetadataValues(cover_type="Glossy Cardstock"), offer.codes)
+    assert not offer.confirmed_for(MetadataValues(cover_type="Special stock"), offer.codes)
+
+
 def test_known_physical_differences_block_edition_specific_updates():
     from pullbox.services.metadata_edition_refresh import EditionOffer
 

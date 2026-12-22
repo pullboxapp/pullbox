@@ -113,7 +113,8 @@ async def test_direct_series_profile_supplies_editor_and_inheritance(
     url = f"/api/v1/issues/{iid}/metadata-editor/library"
     issue = (await authenticated_client.get(url)).json()
     assert not issue["values"]["genres"]
-    assert issue["inherited_values"] == {"genres": "Crime\nMystery", "keywords": "Pixel Age"}
+    inherited = {"keywords": "Pixel Age", "publication_type": "Single Issue"}
+    assert issue["inherited_values"] == {**inherited, "genres": "Crime\nMystery"}
     for value, locked in (("Horror", False), ("", True)):
         result = await authenticated_client.patch(
             url,
@@ -132,7 +133,7 @@ async def test_direct_series_profile_supplies_editor_and_inheritance(
         assert result.status_code == 200, result.text
         issue = (await authenticated_client.get(url)).json()
         assert issue["values"]["genres"] == value
-        assert issue["inherited_values"] == {"keywords": "Pixel Age"}
+        assert issue["inherited_values"] == inherited
 
 
 @pytest.mark.parametrize(
@@ -1060,10 +1061,11 @@ async def test_verified_edition_cascades_per_field_without_guessing_currency(
         assert values.upc == "759606216413-00111"
         assert values.gtin == "759606216413"
         assert values.prices[0].label() == "4.99 USD"
-        assert values.cover_type == "Card stock" and values.edition_format == "Comic"
+        assert values.cover_type == "Cardstock" and values.edition_format == "Comic"
         assert values.distributor_sku is None
         origins = {o.field: o for o in issue.baseline.origins}
         assert origins["upc"].copied_from == "locg"
+        assert origins["cover_type"].copied_from == "locg"
         assert origins["prices"].managed_source == "metron_api"
         assert origins["distributor_sku"].user_override
 

@@ -280,8 +280,14 @@ def _protected(snapshot: MetadataSnapshot | None) -> set[str]:
         {origin.field for origin in snapshot.origins if origin.user_override} if snapshot else set()
     )
     fields = {PUBLICATION_FIELDS[key] for key in locked & PUBLICATION_FIELDS.keys()}
-    if locked & {"binding", "cover_type", "edition_format"}:
+    if locked & {"binding", "edition_format"}:
         fields.update(_PRINT)
+    if (
+        snapshot
+        and "cover_type" in locked
+        and normalize(construction=snapshot.values.cover_type).construction
+    ):
+        fields.add("construction")
     if "archive_format" in locked:
         fields.add("publishing_format")
     if locked & {"series_type", "issue_type"}:

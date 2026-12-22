@@ -15,6 +15,8 @@ from pullbox.models.publication import PublicationClassification
 from pullbox.providers.metadata.gcd_api_normalization import series as gcd_series
 from pullbox.providers.metadata.locg import IssueDetails, Publication
 from pullbox.providers.metadata.metron_normalization import series as metron_series
+from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
+from pullbox.services.issue_library_editor import read_issue_library, save_issue_library
 from pullbox.services.metadata_series_adoption import adopt_source_series_bundle
 from pullbox.services.publication_classification import record_locg_issue, record_series
 from tests.integration.metadata_identity.test_series_adoption import (
@@ -209,6 +211,19 @@ async def test_issue_overrides_are_scoped_to_verified_edition_and_revision(ident
         assert result.binding == "trade_paperback"
         assert result.construction == "perfect_bound" and result.volume_number == 1
         assert result.sources["binding"] == "locg" and "binding" not in result.inherited
+        form = await read_issue_library(db, first)
+        locked = await save_issue_library(
+            db,
+            first,
+            IssueMetadataEditorReview.model_validate(
+                {
+                    "library_revision": form.revision,
+                    "edits": {"cover_type": {"source": "custom", "value": "Foil", "protect": True}},
+                }
+            ),
+        )
+        assert locked.values["construction"] == "perfect_bound"
+        assert "construction" not in locked.protected_fields
         sibling = (await _load_issue_response(db, second)).classification
         assert sibling.binding == "hardcover" and "binding" in sibling.inherited
         assert sibling.volume_number is None

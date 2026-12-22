@@ -101,6 +101,8 @@ async def test_editor_can_override_physical_details_without_changing_tracking_ty
             "construction",
             "cover_color",
             "interior_color",
+            "cover_type",
+            "paper_stock",
             "distribution",
             "volume_designation",
         }
@@ -300,6 +302,51 @@ async def test_issue_dimensions_and_stock_do_not_change_the_run_or_another_copy(
         assert other.publication_notes["dimensions"] == "Series suggests: Standard US."
         parent = await db.get(Series, sid)
         assert (parent.dimensions, parent.paper_stock) == ("Standard US", "Glossy")
+    assert comic.read_bytes() == before
+
+
+async def test_cover_and_interior_suggestions_are_independent_issue_choices(managed_series):
+    factory, sid, _, _, comic = managed_series
+    before = comic.read_bytes()
+    raw = "glossy cover; matte paper interiors"
+    async with factory.begin() as db:
+        parent = await db.get(Series, sid)
+        parent.paper_stock = raw
+        iid = await db.scalar(select(Issue.id).where(Issue.series_id == sid))
+    async with factory.begin() as db:
+        form = await read_issue_library(db, iid)
+        assert form.publication_notes["cover_type"] == "Series suggests: Glossy."
+        assert form.publication_notes["paper_stock"] == "Series suggests: Matte."
+        assert form.values["cover_type"] == form.values["paper_stock"] == ""
+        await save_issue_library(
+            db,
+            iid,
+            IssueMetadataEditorReview.model_validate(
+                {
+                    "library_revision": form.revision,
+                    "edits": {
+                        "cover_type": {
+                            "source": "custom",
+                            "value": "Card Stock Cover",
+                            "protect": True,
+                        },
+                        "paper_stock": {
+                            "source": "custom",
+                            "value": "BOND paper",
+                            "protect": False,
+                        },
+                    },
+                }
+            ),
+        )
+    async with factory() as db:
+        form = await read_issue_library(db, iid)
+        assert form.values["cover_type"] == "Cardstock"
+        assert form.values["paper_stock"] == "Bond"
+        assert "cover_type" in form.protected_fields
+        assert "paper_stock" not in form.protected_fields
+        assert not {"paper_stock", "cover_type"} & form.publication_notes.keys()
+        assert (await db.get(Series, sid)).paper_stock == raw
     assert comic.read_bytes() == before
 
 

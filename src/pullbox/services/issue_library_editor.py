@@ -11,7 +11,6 @@ from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.core.metadata_plain_text import plain_description
 from pullbox.core.publication import (
     ISSUE_PUBLICATION_OPTIONS,
-    PHYSICAL_LABELS,
     PUBLICATION_FIELDS,
     normalize,
     publication_choice,
@@ -24,6 +23,7 @@ from pullbox.core.publication_colors import (
     interior_color,
     series_color_hints,
 )
+from pullbox.core.publication_stock import STOCK_OPTIONS, series_stock_hints, stock_choice
 from pullbox.models import Issue, Series
 from pullbox.schemas.issue_metadata_editor import (
     ISSUE_EDITOR_FIELDS,
@@ -139,20 +139,26 @@ def library_read(
         "keywords": state.series.values.keywords,
         "imprint": state.series_imprint,
     }
+    options = {**ISSUE_PUBLICATION_OPTIONS, **COLOR_OPTIONS, **STOCK_OPTIONS}
+    cover_build = normalize(construction=member.values.cover_type).construction
+    if cover_build:
+        values["cover_type"] = ""
+    for key in STOCK_OPTIONS:
+        if raw := values[key]:
+            values[key] = stock_choice(key, raw) or raw
+            if values[key] not in options[key]:
+                # Keep an unrecognized saved description on this issue only.
+                options[key] = {**options[key], raw: raw}
     suggestions = {
         **series_color_hints(state.series.values.color),
-        **{key: getattr(state.series.values, key) for key in PHYSICAL_LABELS},
+        **series_stock_hints(state.series.values.paper_stock),
+        "dimensions": state.series.values.dimensions,
     }
     notes = {
         key: f"Series suggests: {label.rstrip('.')}."
         for key, label in suggestions.items()
         if label and not values[key] and key not in locked
     }
-    # Preserve raw provider evidence but don't offer a second control for a
-    # construction label. Other cover descriptions (e.g. foil) remain editable.
-    cover_build = normalize(construction=member.values.cover_type).construction
-    if cover_build:
-        values["cover_type"] = ""
     if publication:
         values["volume_number"] = publication_choice(publication, "volume_number") or ""
         if source := publication_source(publication, "volume_number"):
@@ -187,8 +193,10 @@ def library_read(
                     locked.append(key)
                 if legacy in sources:
                     sources[key] = sources[legacy]
+    if cover_build and "cover_type" in locked:
+        locked.remove("cover_type")
     return IssueLibraryRead(
-        publication_options={**ISSUE_PUBLICATION_OPTIONS, **COLOR_OPTIONS},
+        publication_options=options,
         comicinfo_colors={flag.value: color.value for flag, color in FLAG_COLORS.items()},
         publication_notes=notes,
         inherited_values={

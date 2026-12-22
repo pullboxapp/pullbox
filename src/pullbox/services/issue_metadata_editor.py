@@ -48,6 +48,7 @@ from pullbox.core.publication import (
     PHYSICAL_LABELS,
     PUBLICATION_FIELDS,
     PUBLICATION_OPTIONS,
+    normalize,
     publication_choice,
 )
 from pullbox.core.publication_colors import (
@@ -56,6 +57,7 @@ from pullbox.core.publication_colors import (
     comicinfo_flag,
     interior_color,
 )
+from pullbox.core.publication_stock import STOCK_OPTIONS, stock_choice
 from pullbox.schemas.issue_metadata_editor import (
     EDITOR_XML_FIELDS,
     ISSUE_EDITOR_FIELDS,
@@ -426,7 +428,7 @@ def custom_issue_value(field: str, text: str) -> object:
             ) from None
     if field in EDITION_LABELS or field in PHYSICAL_LABELS or field == "distributor_sku":
         try:
-            return getattr(MetadataValues.model_validate({field: text}), field)
+            label_value = getattr(MetadataValues.model_validate({field: text}), field)
         except ValidationError:
             label = (
                 "Distributor SKU"
@@ -437,6 +439,11 @@ def custom_issue_value(field: str, text: str) -> object:
             raise IssueMetadataEditError(
                 f"{label} must be one printable line of up to {limit} characters."
             ) from None
+        if field in STOCK_OPTIONS:
+            if choice := stock_choice(field, text):
+                return choice
+            raise IssueMetadataEditError(f"Choose a recognized {field.replace('_', ' ')}.")
+        return label_value
     if field == "legacy_number":
         try:
             return MetadataValues(legacy_number=text).legacy_number
@@ -629,6 +636,16 @@ def apply_library_field(
     """Apply a library decision, including library-only fields in a paired save."""
     member = state.issues[0]
     previous = origins.get("black_and_white") if key == "interior_color" else origins.get(key)
+    if key == "cover_type" and (
+        build := normalize(construction=member.values.cover_type).construction
+    ):
+        # Move a legacy construction and its original protection together only
+        # when this slot is actually reused. Never replace a separate decision.
+        if previous and "construction" not in origins and not values.get("construction"):
+            values["construction"] = build
+            origins["construction"] = previous.model_copy(update={"field": "construction"})
+        values[key] = None
+        previous = None
     copied_from = issue_edit_source(state, key, edit, previous)
     if edit.source == "custom" and isinstance(edit.value, str):
         values[key] = custom_issue_value(key, edit.value)

@@ -26,7 +26,6 @@ from pullbox.services.locg_budget import DetailTiming, detail_timeout
 from pullbox.services.metadata_assembly import eligible as eligible
 from pullbox.services.metadata_assembly import supplement as supplement
 from pullbox.services.metadata_edition_refresh import EditionOffer
-from pullbox.services.metadata_editions import EDITION_FIELDS
 from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
 from pullbox.services.series_sync_waits import ProviderWaitError
 
@@ -78,11 +77,10 @@ async def refresh_values(
     for key in ("foc_date", "community_rating", "store_date"):
         if key in choices:
             fields[key] = custom_issue_value(key, choices[key])
-    edition = {k: custom_issue_value(k, choices[k]) for k in EDITION_FIELDS & choices.keys()}
     return IssueResult(
         checked,
         fields,
-        EditionOffer("locg", edition, checked, detail.alternate_covers),
+        locg_issue_editor.edition_offer(detail, choices, checked),
         story_title=story_title,
     )
 

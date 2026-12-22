@@ -107,7 +107,7 @@ def test_exact_detail_candidates():
         "distributor_sku": "0126DC0059",
         "upc": "76194138584601811",
         "edition_format": "Comic",
-        "cover_type": "Card Stock Cover",
+        "cover_type": "Cardstock",
     }
 
 
@@ -121,6 +121,28 @@ def test_case_bound_is_construction_not_a_second_cover_type_choice():
     assert choices["publication_binding"] == "hardcover"
     assert choices["construction"] == "case_bound"
     assert "cover_type" not in choices
+
+
+async def test_unknown_cover_is_still_evidence_against_overwriting_a_different_printing():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from pullbox.schemas.metadata_snapshot import MetadataValues
+    from pullbox.services.locg_refresh import refresh_values
+    from tests.unit.test_metadata_assembly import NOW
+
+    parsed = detail("").model_copy(
+        update={
+            "upc": "75960621641300111",
+            "cover_type": "Silk finish with spot varnish",
+            "price": None,
+        }
+    )
+    editor = SimpleNamespace(verified_release=AsyncMock(return_value=None))
+    result = await refresh_values(editor, None, NOW, parsed)
+    offer = result.edition
+    assert "cover_type" not in offer.fields
+    assert offer.codes and not offer.confirmed_for(MetadataValues(cover_type="Foil"), offer.codes)
 
 
 def test_invalid_ambiguous_or_variant_identifiers_stay_out():

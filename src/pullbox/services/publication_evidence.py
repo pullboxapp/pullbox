@@ -47,14 +47,11 @@ from pullbox.services import (
 from pullbox.services.catalog.reader import get_catalog_reader
 from pullbox.services.gcd_local_activation import active_snapshot
 from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, reviewed_edition
-from pullbox.services.issue_metadata_editor import custom_issue_value
 from pullbox.services.metadata_discovery import MetadataSourceError
 from pullbox.services.metadata_edition_refresh import (
-    EditionOffer,
     confirmed_edition_codes,
     provider_offers,
 )
-from pullbox.services.metadata_editions import EDITION_FIELDS
 from pullbox.services.metadata_enrichment import cached_policies
 
 
@@ -596,9 +593,8 @@ async def verified_printing(
     if not snapshot or not detail:
         return False
     choices = locg_issue_editor.locg_choices(detail)
-    edition = {k: custom_issue_value(k, choices[k]) for k in EDITION_FIELDS & choices.keys()}
     now = datetime.now(UTC)
-    locg = EditionOffer("locg", edition, now, detail.alternate_covers)
+    locg = locg_issue_editor.edition_offer(detail, choices, now)
     if not locg.codes or locg.ambiguous():
         return False
     claims = data.claims[iid]

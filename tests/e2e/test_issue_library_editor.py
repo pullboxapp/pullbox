@@ -1005,9 +1005,7 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
     values = {
         "Cover prices": "3.99 USD\n4.99 CAD",
         "Dimensions": "6.5 x 10 in",
-        "Paper stock": "Glossy",
         "Variant name": "Cover B",
-        "Cover type": "Foil",
         "Printing": "002",
         "Distributor SKU": "001a-A/13",
         "ISBN": "0-306-40615-2",
@@ -1020,6 +1018,12 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
     physical.click()
     for name, value in values.items():
         dialog.get_by_label("New " + name, exact=True).fill(value)
+    materials = {"Paper stock": "Glossy", "Cover type": "Foil"}
+    for name, value in materials.items():
+        dialog.get_by_role("button", name="New " + name, exact=True).click()
+        page.get_by_role("searchbox", name="Search options").fill(value[:4])
+        page.get_by_role("option", name=value, exact=True).click()
+        dialog.get_by_role("button", name=f"Protect {name} from refresh").click()
     dialog.get_by_role("button", name="Protect UPC from refresh").click()
     dialog.get_by_role("button", name="Protect Printing from refresh").click()
     expect(dialog.get_by_text("Edition format", exact=True)).to_have_count(0)
@@ -1037,6 +1041,13 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
     physical.click()
     for name, value in values.items():
         expect(dialog.get_by_label("New " + name, exact=True)).to_have_value(value)
+    for name, value in materials.items():
+        picker = dialog.get_by_role("button", name="New " + name, exact=True)
+        expect(picker).to_have_text(value)
+        expect(picker).to_be_disabled()
+        dialog.get_by_role("button", name=f"Protect {name} from refresh").click()
+        picker.click()
+        page.get_by_role("option", name="No value", exact=True).click()
     expect(dialog.get_by_label("New UPC", exact=True)).to_be_disabled()
     expect(dialog.get_by_label("New Printing", exact=True)).to_be_disabled()
     expect(binding).to_be_disabled()
@@ -1064,6 +1075,7 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
         ("Publication type", "Graphic Novel"),
         ("Dimensions", "7 x 10 in"),
         ("Paper stock", "Glossy"),
+        ("Cover type", "Glossy Cardstock"),
         ("Edition", "Omnibus"),
         ("Construction", "Case Bound"),
         ("Cover color", "Grayscale"),
@@ -1087,7 +1099,7 @@ def test_library_only_edit_uses_library_save_even_for_a_comic_with_a_file(
     in_group = label not in {"Summary type", "Distributor SKU"}
     if in_group:
         physical.click()
-    dropdown = label not in {"Distributor SKU", "Paper stock", "Dimensions"}
+    dropdown = label not in {"Distributor SKU", "Dimensions"}
     field = (
         dialog.get_by_role("button", name=f"New {label}", exact=True)
         if dropdown

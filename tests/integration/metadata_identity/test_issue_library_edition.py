@@ -158,6 +158,41 @@ async def test_edition_choices_are_signed_and_never_auto_applied(
         assert manual.source_labels["variant_name"] == label
 
 
+@pytest.mark.parametrize("legacy", ["Silk finish with spot varnish", "Case Bound"])
+async def test_historical_cover_detail_survives_editor_changes(
+    identity_probe_db, monkeypatch, legacy
+):
+    from pullbox.services import issue_metadata_editor
+    from pullbox.services.issue_library_editor import read_issue_library
+
+    _, factory, _ = identity_probe_db
+    _, iid, _ = await seed(factory)
+    original = await read(factory, iid)
+    # The former free-text editor accepted any printable label.
+    with monkeypatch.context() as patch:
+        patch.setattr(issue_metadata_editor, "custom_issue_value", lambda field, value: value)
+        async with factory.begin() as db:
+            await save_issue_library(db, iid, review(original, cover_type=custom(legacy)))
+    async with factory.begin() as db:
+        form = await read_issue_library(db, iid)
+        if legacy == "Case Bound":
+            assert form.values["construction"] == "case_bound" and not form.values["cover_type"]
+            assert (
+                "construction" in form.protected_fields
+                and "cover_type" not in form.protected_fields
+            )
+            saved = await save_issue_library(db, iid, review(form, cover_type=custom("Foil")))
+            assert (
+                saved.values["construction"] == "case_bound"
+                and saved.values["cover_type"] == "Foil"
+            )
+            assert "construction" in saved.protected_fields
+        else:
+            assert form.publication_options["cover_type"][legacy] == legacy
+            saved = await save_issue_library(db, iid, review(form, printing=custom("First")))
+            assert saved.values["cover_type"] == legacy and "cover_type" in saved.protected_fields
+
+
 async def test_edition_labels_without_codes_preserve_sibling_editions_and_detect_drift(
     identity_probe_db,
 ):

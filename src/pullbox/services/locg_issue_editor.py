@@ -46,6 +46,7 @@ from pullbox.services.locg_editions import Edition
 from pullbox.services.locg_releases import base_release, release_choices
 from pullbox.services.metadata_cover_listings import save_cover_listings
 from pullbox.services.metadata_edition_refresh import EditionOffer, confirmed_edition_codes
+from pullbox.services.metadata_editions import EDITION_FIELDS
 from pullbox.services.metadata_editor_origins import choice_proof, locg_links, sign_comparison
 from pullbox.services.metadata_issue_contents import save_index
 from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
@@ -131,6 +132,17 @@ def locg_choices(detail: IssueDetails) -> dict[str, str]:
             if text:
                 values[field] = text
     return values
+
+
+def edition_offer(detail: IssueDetails, choices: dict[str, str], checked: datetime) -> EditionOffer:
+    fields = {k: custom_issue_value(k, choices[k]) for k in EDITION_FIELDS & choices.keys()}
+    # An unfamiliar cover may rule out a printing without being an editable choice.
+    unknown = None
+    if "cover_type" not in fields and not normalize(construction=detail.cover_type).construction:
+        unknown = detail.cover_type
+    return EditionOffer(
+        "locg", fields, checked, detail.alternate_covers, unrecognized_cover=unknown
+    )
 
 
 class _Facts(BaseModel):

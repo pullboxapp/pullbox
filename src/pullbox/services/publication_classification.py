@@ -390,10 +390,8 @@ class _Resolved:
                     continue
                 origin = origins.get("archive_format")
                 value = "limited_series"
-            if key == "construction" and kind == MetadataEntityKind.ISSUE:
-                cover = origins.get("cover_type")
-                if construction or (cover and cover.user_override):
-                    value, origin = construction, cover
+            if key == "construction" and kind == MetadataEntityKind.ISSUE and construction:
+                value, origin = construction, origins.get("cover_type")
             if (origin and origin.user_override) or (
                 value
                 and (
