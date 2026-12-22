@@ -1,6 +1,6 @@
-"""Read-only review of publication classifications."""
+"""Preview the missing publication fields supported by current provider evidence."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,7 +18,7 @@ from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.models.publication import PublicationClassification
 from pullbox.models.series import IssueCatalogState
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
-from pullbox.schemas.metadata_sources import MetadataDomain
+from pullbox.schemas.metadata_sources import MetadataDomain, PrioritySource
 from pullbox.schemas.publication import PublicationFacts, PublicationRead
 from pullbox.services import publication_evidence
 from pullbox.services.metadata_assembly import FieldPriority
@@ -78,6 +78,21 @@ def _display(facts: PublicationFacts, key: str) -> str:
 
 
 @dataclass(frozen=True)
+class Change:
+    kind: Kind
+    local_id: int
+    series_id: int
+    key: str
+    source: PrioritySource
+    identity: tuple[int, str, int]
+    values: dict[str, object]
+
+    @property
+    def code(self) -> str:
+        return f"{self.kind.value}:{self.local_id}:{self.key}"
+
+
+@dataclass(frozen=True)
 class Field:
     label: str
     current: str
@@ -86,6 +101,8 @@ class Field:
     reason: str
     via_series: bool = False
     note: str = ""
+    key: str = ""
+    change: Change | None = None
 
     @property
     def verified(self) -> bool:
@@ -99,6 +116,8 @@ class Record:
     legacy: str
     fields: tuple[Field, ...]
     reason: str = ""
+    revision: int = 0
+    identities: tuple[tuple[int, str, int], ...] = ()
 
     @property
     def verified_fields(self) -> tuple[Field, ...]:
@@ -144,6 +163,20 @@ class Preview:
     @property
     def pages(self) -> int:
         return (self.total + PAGE_SIZE - 1) // PAGE_SIZE
+
+    @property
+    def changes(self) -> tuple[Change, ...]:
+        return tuple(
+            field.change
+            for group in self.groups
+            for record in (group.series, *group.issues)
+            for field in record.verified_fields
+            if field.change is not None
+        )
+
+    @property
+    def ready_codes(self) -> tuple[str, ...]:
+        return tuple(change.code for change in self.changes)
 
     @property
     def counts(self) -> dict[str, int]:
@@ -241,6 +274,7 @@ def _compare(
                 reason="" if unchanged else message,
                 via_series=via_series,
                 note=message if unchanged else "",
+                key=key,
             )
         )
     return tuple(fields)
@@ -325,7 +359,45 @@ async def _record(
         reviewed=reviewed,
         parent=parent if not reason else None,
     )
-    return Record(local_id, title, legacy.display_name or "Issue", fields, reason)
+    targets = (
+        data.links
+        if not issue
+        else {
+            ns: (claim.id, claim.external_id, claim.revision)
+            for ns, claim in data.claims.get(local_id, {}).items()
+        }
+    )
+    planned = []
+    for field in fields:
+        if field.verified and not reason:
+            # Keep typed values from the highest priority agreeing source, not display text.
+            offer = next(item for item in offers if getattr(item.facts, field.key))
+            namespace = (
+                Namespace.LOCG if offer.source == "locg" else offer.source.identity_namespace
+            )
+            keys = {field.key}
+            if field.key == "volume_designation":
+                keys.add("volume_number")
+            change = Change(
+                kind,
+                local_id,
+                series.id,
+                field.key,
+                offer.source,
+                targets[namespace],
+                offer.facts.model_dump(mode="json", include=keys),
+            )
+            field = replace(field, change=change)
+        planned.append(field)
+    return Record(
+        local_id,
+        title,
+        legacy.display_name or "Issue",
+        tuple(planned),
+        reason,
+        baseline.revision if baseline else 0,
+        tuple(sorted(targets.values())),
+    )
 
 
 async def _group(db: AsyncSession, series: Series, catalogs: Catalogs) -> Group:

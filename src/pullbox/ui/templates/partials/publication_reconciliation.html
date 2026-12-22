@@ -15,7 +15,15 @@
         {% for field in record.fields %}
           <div class="grid min-w-0 gap-1 py-2 sm:grid-cols-3">
             <dt class="font-medium">
-              {{ field.label }}
+              {% if publication_token and field.change %}
+                <label class="flex items-center gap-2">
+                  <input type="checkbox" class="checkbox-pb" name="selected" value="{{ field.change.code }}"
+                         aria-label="{{ field.label }}: {{ field.proposed }} for {{ record.title }}" x-model="selected">
+                  {{ field.label }}
+                </label>
+              {% else %}
+                {{ field.label }}
+              {% endif %}
               {% if field.reason %}
                 <span class="block text-pb-warning">Needs review</span>
               {% elif field in record.verified_fields %}
@@ -42,8 +50,8 @@
   {% endif %}
 {% endmacro %}
 <section id="publication-preview" aria-label="Publication details" class="scroll-mt-20">
-  {% call section_card(title="Publication details", eyebrow="Read-only preview", title_style="plain",
-      description="Compare publication types, formats, editions and bindings using verified links, local catalogs and saved provider data. No live lookups or changes to your library or files.") %}
+  {% call section_card(title="Publication details", eyebrow="Library preview", title_style="plain",
+      description="Fill missing publication details from verified links, local catalogs and saved provider data. No live lookups. Changes stay in the library and do not update comic files or series.json.") %}
     <form action="{{ url }}#publication-preview" method="get" role="search" aria-label="Publication details" class="space-y-2">
       <input type="hidden" name="publication_page" value="1">
       <label for="publication-query" class="utility-tool-section-label block">Series title</label>
@@ -54,6 +62,11 @@
       </div>
     </form>
     {% if publications %}
+      {% if publication_error %}
+        <p class="text-sm text-pb-warning" role="alert">{{ publication_error }}</p>
+      {% elif applied_publications %}
+        <p class="text-sm text-pb-success" role="status">Updated {{ applied_publications }} publication field{{ '' if applied_publications == 1 else 's' }}. No files were changed.</p>
+      {% endif %}
       {% for notice in publications.notices %}<p class="text-sm text-pb-warning">{{ notice }}</p>{% endfor %}
       {% if publications.groups %}
         <p class="text-sm">{{ publications.total }} matching series &middot; Page {{ publications.page }} of {{ publications.pages }}</p>
@@ -61,8 +74,21 @@
           <span>Records on this page:</span>
           {% for status, count in publications.counts.items() %}<span>{{ status }}: {{ count }}</span>{% endfor %}
         </div>
-        <p class="text-sm"><strong>Verified fields: {{ publications.verified_field_count }}</strong> on this page. No changes have been made.</p>
+        <p class="text-sm"><strong>Verified fields: {{ publications.verified_field_count }}</strong> on this page.</p>
         <p class="text-sm text-pb-text-sec">Only issues with separate publication details are listed. On partially verified records, only fields marked Verified are ready. Information only means no change is proposed.</p>
+        {% if publication_token %}
+        <form method="post" action="{{ url }}/publications" hx-post="{{ url }}/publications"
+              hx-target="#publication-preview" hx-select="#publication-preview" hx-swap="outerHTML show:top"
+              hx-sync="this:drop" hx-disabled-elt="find button[type='submit']"
+              x-data='{ selected: [], codes: {{ publications.ready_codes|tojson }} }'>
+          <input type="hidden" name="preview_token" value="{{ publication_token }}">
+          <input type="hidden" name="publication_page" value="{{ publications.page }}">
+          <input type="hidden" name="publication_q" value="{{ publications.query }}">
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" class="btn-ghost btn-sm" @click="selected = [...codes]" :disabled="selected.length === codes.length">Select verified fields on this page</button>
+            <button type="button" class="btn-ghost btn-sm" @click="selected = []" :disabled="!selected.length">Clear selection</button>
+          </div>
+        {% endif %}
         <ul class="divide-y divide-pb-border text-sm">
           {% for group in publications.groups %}
             <li class="min-w-0 space-y-1 py-3">
@@ -88,6 +114,13 @@
             </li>
           {% endfor %}
         </ul>
+        {% if publication_token %}
+          <div class="flex flex-wrap items-center justify-end gap-3 pt-3">
+            <span class="text-sm text-pb-text-sec" aria-live="polite" x-text="selected.length + ' of ' + codes.length + ' verified fields selected'"></span>
+            <button type="submit" class="btn-primary" disabled :disabled="!selected.length">Apply selected fields</button>
+          </div>
+        </form>
+        {% endif %}
       {% else %}
         <p class="text-sm text-pb-text-sec">No series found on this page.</p>
       {% endif %}

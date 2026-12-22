@@ -1,4 +1,4 @@
-"""The reconciliation preview is usable without automatic writes or provider calls."""
+"""Reconciliation stages local metadata changes for explicit approval."""
 
 import pytest
 from playwright.sync_api import expect
@@ -253,3 +253,66 @@ def test_publication_field_decisions(authed_page, seeded_server, monkeypatch, wi
     assert_no_axe_violations(
         page, name=f"publication-fields-{theme}", include=["#publication-preview"]
     )
+
+
+@pytest.fixture(scope="module")
+def publication_series(seeded_server):
+    from tests.integration.metadata_identity.test_publication_reconciliation import seed
+
+    async def create():
+        async with get_session_factory().begin() as db:
+            _, metron, _ = await seed(db)
+            return metron.id
+
+    return seeded_server.run_on_server(create())
+
+
+@pytest.mark.parametrize("width,theme", [(1280, "light"), (320, "dark")])
+def test_apply_selected_publication_field(
+    authed_page, seeded_server, publication_series, width, theme
+):
+    from sqlalchemy import delete
+
+    from pullbox.models.publication import PublicationClassification
+
+    async def reset_edition():
+        async with get_session_factory().begin() as db:
+            await db.execute(
+                delete(PublicationClassification).where(
+                    PublicationClassification.series_identity_id == publication_series
+                )
+            )
+
+    seeded_server.run_on_server(reset_edition())
+    page = authed_page
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(
+        f"{seeded_server}/utilities/reconcile-metadata?publication_page=1&publication_q=A+Collection"
+    )
+    page.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
+    panel = page.locator("#publication-preview")
+    button = panel.get_by_role("button", name="Apply selected fields")
+    expect(button).to_be_disabled()
+    panel.get_by_text("Compare series details").click()
+    panel.get_by_text("with separate details").click()
+    panel.get_by_text("Compare issue details").click()
+    expect(panel.locator("li li input")).to_have_count(0)
+    panel.get_by_role("button", name="Select verified fields on this page").click()
+    expect(panel.locator("input:checked")).to_have_count(2)
+    panel.get_by_role("button", name="Clear selection").click()
+    expect(button).to_be_disabled()
+    panel.get_by_role("checkbox", name="Edition: Omnibus for A Collection (2020)").check()
+    expect(panel).to_contain_text("1 of 2 verified fields selected")
+    assert panel.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+    assert_no_axe_violations(
+        page, name=f"publication-apply-{theme}", include=["#publication-preview"]
+    )
+    button.click()
+    expect(panel.get_by_role("status")).to_contain_text("Updated 1 publication field.")
+    expect(panel.get_by_label("Series title")).to_have_value("A Collection")
+    expect(panel).to_contain_text("Verified fields: 1")
+    expect(button).to_be_disabled()
+    panel.get_by_role("button", name="Select verified fields on this page").click()
+    button.click()
+    expect(button).to_have_count(0)
+    expect(panel).to_contain_text("Verified fields: 0")

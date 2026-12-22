@@ -24,13 +24,16 @@ from pullbox.models.metadata_identity import (
     SeriesExternalIdentity,
     SeriesProviderObservation,
 )
+from pullbox.models.publication import PublicationClassification
 from pullbox.providers.metadata.locg import EditionDetail, IssueDetails
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
 from pullbox.schemas.metadata_sources import EditionChoices, ProviderIssueRead, ProviderSeriesRead
 from pullbox.schemas.publication import PublicationFacts, PublicationRead
+from pullbox.services import publication_apply
 from pullbox.services.editor_observations import Binding
 from pullbox.services.locg_cache import LocgStore
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
+from pullbox.services.publication_classification import classification, import_publications
 from pullbox.services.publication_evidence import Catalogs, Evidence
 from pullbox.services.publication_reconciliation import Record, _compare, preview
 
@@ -148,6 +151,178 @@ async def test_catalog_year_change_is_held(identity_probe_db):
         (group,) = (await preview(db)).groups
         assert group.series.status == "Needs review"
         assert "year" in group.series.fields[0].reason
+
+
+async def test_apply_only_selected_missing_facts_with_provider_and_inheritance(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        series, metron, _ = await seed(db)
+        sid, link = series.id, metron.id
+        iid = await db.scalar(select(Issue.id))
+    async with factory.begin() as db:
+        plan = await preview(db)
+        kind, edition = f"series:{sid}:publication_type", f"series:{sid}:edition_types"
+        assert set(plan.ready_codes) == {kind, edition}
+        token = publication_apply.confirmation(plan, 1)
+        assert await publication_apply.apply(db, 1, token, [edition]) == 1
+    async with factory.begin() as db:
+        series = await db.get(Series, sid)
+        saved = await db.scalar(select(PublicationClassification))
+        assert saved.series_identity_id == link and saved.identity_revision == 1
+        assert saved.source == "metron_api" and saved.external_id == "21"
+        assert saved.edition_types == ["omnibus"] and saved.publication_type is None
+        child = await classification(db, series, iid)
+        assert child.edition_types == ("omnibus",) and not child.publication_type
+        assert child.inherited == ("edition_types",)
+        assert child.sources["edition_types"] == "metron_api"
+        assert (await import_publications(db, {iid}))[iid] == {
+            "metron_api_series": {"edition_types": ["omnibus"]}
+        }
+        assert (await db.get(Issue, iid)).issue_type == IssueType.TPB
+        assert not (await db.scalars(select(IssueEdition))).all()
+        with pytest.raises(ValueError):
+            await publication_apply.apply(db, 1, token, [kind])
+        plan = await preview(db)
+        assert plan.ready_codes == (kind,)
+        assert (
+            await publication_apply.apply(db, 1, publication_apply.confirmation(plan, 1), [kind])
+            == 1
+        )
+        assert not (await preview(db)).ready_codes
+        facts = await classification(db, series, iid)
+        assert facts.publication_type == "collected_edition" and facts.edition_types == ("omnibus",)
+
+
+async def test_reject_wrong_operator_stale_and_forged_publications(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        series, _, _ = await seed(db)
+        sid = series.id
+        iid = await db.scalar(select(Issue.id))
+    async with factory.begin() as db:
+        plan = await preview(db, query="Collection")
+        token = publication_apply.confirmation(plan, 1)
+        code = f"series:{sid}:publication_type"
+        for operator, proof, selected, query, page in [
+            (2, token, [code], "Collection", 1),
+            (1, token + "x", [code], "Collection", 1),
+            (1, token, [code], "", 1),
+            (1, token, [code], "Collection", 2),
+            (1, token, [], "Collection", 1),
+            (1, token, [code, code], "Collection", 1),
+            (1, token, [code, f"issue:{iid}:binding"], "Collection", 1),
+        ]:
+            with pytest.raises(ValueError):
+                await publication_apply.apply(db, operator, proof, selected, query=query, page=page)
+        series = await db.get(Series, sid)
+        series.year_start = 2021
+        await db.flush()
+        with pytest.raises(ValueError):
+            await publication_apply.apply(db, 1, token, [code], query="Collection")
+        assert not (await db.scalars(select(PublicationClassification))).all()
+
+
+async def test_expiry_and_identity_change_during_submission_are_rejected(
+    identity_probe_db, monkeypatch
+):
+    from itsdangerous import TimestampSigner
+
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        await seed(db)
+    async with factory.begin() as db:
+        plan = await preview(db)
+        with monkeypatch.context() as clock:
+            clock.setattr(TimestampSigner, "get_timestamp", lambda self: 100)
+            expired = publication_apply.confirmation(plan, 1)
+        with pytest.raises(ValueError, match="expired"):
+            await publication_apply.apply(db, 1, expired, list(plan.ready_codes))
+
+        async def relink_after_preview(session, **kwargs):
+            current = await preview(session, **kwargs)
+            observation = await session.scalar(select(SeriesProviderObservation))
+            link = await session.get(SeriesExternalIdentity, observation.identity_id)
+            link.revision += 1
+            # Even identical labels don't authorize a write against a replacement link.
+            observation.values_json = {**observation.values_json, "revision": link.revision}
+            await session.flush()
+            return current
+
+        monkeypatch.setattr(publication_apply.review, "preview", relink_after_preview)
+        with pytest.raises(ValueError, match="changed while saving"):
+            await publication_apply.apply(
+                db, 1, publication_apply.confirmation(plan, 1), list(plan.ready_codes)
+            )
+        assert not (await db.scalars(select(PublicationClassification))).all()
+
+
+async def test_partial_issue_apply_preserves_raw_labels_and_skips_binding(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        series, _, locg = await seed(db)
+        child = await db.scalar(select(IssueExternalIdentity))
+        binding = Binding(child.id, child.revision, locg.id, locg.revision)
+        sid, iid = series.id, child.issue_id
+        db.add(
+            PublicationClassification(
+                issue_identity_id=child.id,
+                source="locg",
+                identity_revision=child.revision,
+                external_id="33",
+                raw_labels={"construction": "Sewn"},
+                construction="sewn",
+                edition_types=[],
+            )
+        )
+    book = EditionDetail(
+        id=33,
+        parent_id=32,
+        local_number="1",
+        title="A Collection Vol. 1 TP",
+        slug="a-collection-vol-1-tp",
+    )
+    await LocgStore(factory).save_detail(32, book, IssueDetails(), datetime.now(UTC), binding)
+    async with factory.begin() as db:
+        plan = await preview(db)
+        assert plan.groups[0].issues[0].status == "Partially verified"
+        code = f"issue:{iid}:volume_designation"
+        assert code in plan.ready_codes and f"issue:{iid}:binding" not in plan.ready_codes
+        assert (
+            await publication_apply.apply(db, 1, publication_apply.confirmation(plan, 1), [code])
+            == 1
+        )
+    async with factory.begin() as db:
+        saved = (await db.scalars(select(PublicationClassification))).one()
+        assert saved.volume_number == 1 and saved.volume_designation == "volume"
+        assert saved.raw_labels["construction"] == "Sewn" and not saved.binding
+        result = await classification(db, await db.get(Series, sid), iid)
+        assert result.construction == "sewn" and result.volume_number == 1
+        assert result.sources["volume_designation"] == "locg"
+        assert (await preview(db)).groups[0].issues[0].status == "Needs review"
+        assert not (await db.get(Series, sid)).binding
+
+
+async def test_rollback_entire_publication_selection_on_write_failure(
+    identity_probe_db, monkeypatch
+):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        await seed(db)
+    async with factory.begin() as db:
+        plan = await preview(db)
+        publish = publication_apply._publish
+
+        async def fail_after_write(*args, **kwargs):
+            await publish(*args, **kwargs)
+            await db.flush()
+            raise ValueError("write interrupted")
+
+        monkeypatch.setattr(publication_apply, "_publish", fail_after_write)
+        with pytest.raises(ValueError, match="write interrupted"):
+            await publication_apply.apply(
+                db, 1, publication_apply.confirmation(plan, 1), list(plan.ready_codes)
+            )
+        assert not (await db.scalars(select(PublicationClassification))).all()
 
 
 async def test_no_inferences_from_standard_or_absent_comparisons(identity_probe_db):

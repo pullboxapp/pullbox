@@ -42,7 +42,7 @@ type Link = SeriesExternalIdentity | IssueExternalIdentity
 def _facts(labels: dict[str, str]) -> PublicationFacts:
     # Replay the original labels for older rows, including distribution markers
     # which are retained in raw_labels rather than separate catalog columns.
-    return normalize(
+    facts = normalize(
         title=labels.get("title"),
         label=labels.get("label"),
         publication=labels.get("publication"),
@@ -51,6 +51,29 @@ def _facts(labels: dict[str, str]) -> PublicationFacts:
         construction=labels.get("construction"),
         dimensions=labels.get("dimensions"),
     )
+    # Replaying an entire label (e.g. Omnibus) would infer unselected fields.
+    # Only supplement the original provider labels with explicitly accepted facts.
+    if saved := labels.get("reconciled"):
+        accepted = PublicationFacts.model_validate_json(saved).model_dump(exclude_defaults=True)
+        return facts.model_copy(update={k: v for k, v in accepted.items() if not getattr(facts, k)})
+    return facts
+
+
+def fill_missing(row: Record, values: dict[str, object]) -> None:
+    """Add normalized facts to one current observation without replacing its raw labels."""
+    current = _facts(row.raw_labels)
+    if any(getattr(current, key) or getattr(row, key, None) for key in values):
+        raise ValueError("The selected publication field is no longer empty.")
+    saved = row.raw_labels.get("reconciled", "{}")
+    previous = PublicationFacts.model_validate_json(saved).model_dump(exclude_defaults=True)
+    accepted = PublicationFacts.model_validate({**previous, **values})
+    for key, value in values.items():
+        if key != "distribution":
+            setattr(row, key, value)
+    row.raw_labels = {
+        **row.raw_labels,
+        "reconciled": accepted.model_dump_json(exclude_defaults=True),
+    }
 
 
 async def _record(

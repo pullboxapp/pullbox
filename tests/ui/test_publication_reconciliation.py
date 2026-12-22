@@ -1,5 +1,6 @@
-"""Publication details are an operator-only comparison, never an apply form."""
+"""Publication changes require a current operator preview and explicit selection."""
 
+import re
 import sys
 from pathlib import Path
 
@@ -9,6 +10,8 @@ from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueType
 from pullbox.models.metadata_identity import SeriesExternalIdentity
 from pullbox.models.series import SeriesType
+from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
+from tests.integration.metadata_identity.test_publication_reconciliation import seed
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 pytest_plugins = ["conftest_security"]
@@ -66,3 +69,42 @@ async def test_publications_page_preserves_filter_and_reports_bound_sources(
     last = await authenticated_client.get(URL, params=params)
     assert "Group &amp; 20 Omnibus" in last.text and "Group &amp; 19 Omnibus" not in last.text
     assert "Not enough evidence" in last.text
+
+
+async def test_publication_selection_requires_csrf_and_current_preview(
+    authenticated_client, sec_db
+):
+    async with sec_db.begin() as db:
+        series, _, _ = await seed(db)
+        sid = series.id
+    args = {"publication_page": "1", "publication_q": "Collection"}
+    action = URL + "/publications"
+    result = await authenticated_client.get(URL, params=args)
+    form = re.search(rf'<form method="post" action="{action}".*?</form>', result.text, re.S)
+    assert form and "Apply selected fields" in form.group()
+    assert len(re.findall('name="selected"', form.group())) == 2
+    assert 'type="checkbox"' in form.group() and 'name="selected" checked' not in form.group()
+    proof = re.search(r'name="preview_token" value="([^"]+)"', form.group()).group(1)
+    headers = {"HX-Request": "true", "Origin": "http://testserver"}
+    data = dict(args, preview_token=proof, selected=f"series:{sid}:publication_type")
+    assert (await authenticated_client.post(action, data=data, headers=headers)).status_code == 403
+    cookie = authenticated_client.cookies.get(SESSION_COOKIE_NAME)
+    headers["X-CSRF-Token"] = AuthService.get_csrf_token_from_session(cookie)
+    invalid = dict(data, selected=f"series:{sid}:binding")
+    assert (
+        "Nothing was changed"
+        in (await authenticated_client.post(action, data=invalid, headers=headers)).text
+    )
+    response = await authenticated_client.post(action, data=data, headers=headers)
+    assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
+    assert (
+        "Updated 1 publication field." in response.text
+        and "No files were changed." in response.text
+    )
+    assert 'value="Collection"' in response.text and "Verified fields: 1" in response.text
+    assert f'value="series:{sid}:publication_type"' not in response.text
+    assert f'value="series:{sid}:edition_types"' in response.text
+    assert (
+        "Nothing was changed"
+        in (await authenticated_client.post(action, data=data, headers=headers)).text
+    )

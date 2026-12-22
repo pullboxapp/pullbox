@@ -29,6 +29,7 @@ from pullbox.services import (
     enrichment_jobs,
     imprint_reconciliation,
     metadata_cache_admin,
+    publication_apply,
     publication_reconciliation,
     publisher_reconciliation,
     publisher_relationships,
@@ -957,6 +958,8 @@ async def _reconciliation_page(
     applied: int | None = None,
     applied_relationships: int | None = None,
     applied_imprints: int | None = None,
+    applied_publications: int | None = None,
+    publication_error: str = "",
     publication_page: int | None = None,
     publication_q: str = "",
     error: str = "",
@@ -964,6 +967,13 @@ async def _reconciliation_page(
     plan = await publisher_reconciliation.preview(session)
     relationships = await publisher_relationships.preview(session)
     imprints = await imprint_reconciliation.preview(session, relationships)
+    publications = (
+        await publication_reconciliation.preview(
+            session, page=publication_page, query=publication_q
+        )
+        if publication_page
+        else None
+    )
     return _templates().TemplateResponse(
         request,
         "pages/utilities_reconciliation.html",
@@ -973,11 +983,12 @@ async def _reconciliation_page(
             plan=plan,
             relationships=relationships,
             imprints=imprints,
-            publications=await publication_reconciliation.preview(
-                session, page=publication_page, query=publication_q
-            )
-            if publication_page
-            else None,
+            publications=publications,
+            publication_token=publication_apply.confirmation(publications, user.id)
+            if publications and publications.ready_codes
+            else "",
+            applied_publications=applied_publications,
+            publication_error=publication_error,
             imprint_token=imprints.confirmation(user.id) if imprints.ready_codes else "",
             applied_imprints=applied_imprints,
             relationship_token=relationships.confirmation(user.id)
@@ -1088,6 +1099,45 @@ async def apply_imprints(
             ),
         )
     return await _reconciliation_page(request, user, session, applied_imprints=count)
+
+
+@page_router.post(
+    _RECONCILE_URL + "/publications", response_class=HTMLResponse, include_in_schema=False
+)
+async def apply_publications(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    preview_token: Annotated[str, Form(min_length=1, max_length=512)],
+    selected: Annotated[list[str], Form()],
+    publication_page: Annotated[int, Form(ge=1, lt=2**31)],
+    publication_q: Annotated[str, Form(max_length=500)] = "",
+) -> Response:
+    if user in session:
+        session.expunge(user)
+    error = ""
+    applied = None
+    try:
+        count = await publication_apply.apply(
+            session, user.id, preview_token, selected, query=publication_q, page=publication_page
+        )
+        await session.commit()
+        applied = count
+    except (ValueError, IntegrityError):
+        await session.rollback()
+        error = (
+            "Nothing was changed. The preview expired or Pullbox could not verify the selection. "
+            "Review the current publication details and select the fields again."
+        )
+    return await _reconciliation_page(
+        request,
+        user,
+        session,
+        publication_page=publication_page,
+        publication_q=publication_q,
+        applied_publications=applied,
+        publication_error=error,
+    )
 
 
 _CACHE_URL = "/utilities/metadata-cache"
