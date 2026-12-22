@@ -904,7 +904,7 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
     edit.click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     values = {
-        "Cover prices": "US 3.99 USD\n4.99 CAD",
+        "Cover prices": "3.99 USD\n4.99 CAD",
         "Variant name": "Cover B",
         "Edition format": "Trade paperback",
         "Cover type": "Foil",

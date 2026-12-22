@@ -2,6 +2,7 @@
 
 import pytest
 
+from pullbox.schemas.metadata_issue_prices import parse_cover_prices
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
 from pullbox.schemas.metadata_sources import EditionChoices
 from pullbox.services.metadata_edition_refresh import apply_verified_editions, provider_offers
@@ -14,14 +15,14 @@ API = Source.GCD_API_V2
 CODE = "75960621641300111"
 
 
-def apply(sources, *, reviewed=False, current=None):
+def apply(sources, *, reviewed=False, current=None, metron_price="4.990 USD"):
     rows = [
         issue_row(
             source=s,
             identity_namespace=s.identity_namespace,
             edition_choices=EditionChoices(
                 upc=CODE,
-                prices="3.99 USD" if s == METRON else "4.99 USD",
+                prices=metron_price if s == METRON else "4.99 USD",
                 label="Main listing" if s == METRON else "Direct edition",
             ),
         )
@@ -48,11 +49,59 @@ def test_gcd_transports_cannot_confirm_each_other_or_override_a_reviewed_printin
 @pytest.mark.parametrize("sources", [[METRON, LOCAL], [API, METRON]])
 def test_edition_facts_follow_authority_not_read_order(sources):
     saved = apply(sources)
-    expected = "3.99" if sources[0] == METRON else "4.99"
-    assert saved.values.prices[0].amount == expected
+    assert saved.values.prices == parse_cover_prices("4.99 USD")
     assert origin(saved, "prices").managed_source == sources[0]
     assert saved.values.variant_name == "Direct edition"
     assert origin(saved, "variant_name").managed_source.identity_namespace == API.identity_namespace
+
+
+def test_verified_price_mismatch_needs_review_without_blocking_the_other_fields():
+    saved = apply([METRON, LOCAL], metron_price="3.99 USD")
+    assert not saved.values.prices
+    assert saved.values.upc == CODE
+    assert "review:issue:prices" in saved.diagnostics
+
+
+@pytest.mark.parametrize("locked", [None, parse_cover_prices("3.50 USD")])
+def test_verified_edition_never_changes_a_protected_price_or_clear(locked):
+    from pullbox.services.metadata_assembly import assemble_metadata
+
+    snapshot = assemble_metadata(
+        Kind.ISSUE,
+        (identity(METRON, Kind.ISSUE),),
+        (),
+        (),
+        current=MetadataValues(upc=CODE, prices=locked),
+        now=NOW,
+        overrides=frozenset({"prices"}),
+    )
+    row = issue_row(
+        source=METRON,
+        identity_namespace=METRON.identity_namespace,
+        edition_choices=EditionChoices(upc=CODE, prices="4.99 USD"),
+    )
+    checked = apply_verified_editions(
+        snapshot, provider_offers([row], NOW, reviewed_gcd=False), [runtime(METRON).policy]
+    )
+    assert checked.values.prices == locked
+    assert origin(checked, "prices").user_override
+    assert "review:issue:prices" not in checked.diagnostics
+
+
+def test_refresh_keeps_all_saved_markets_and_rejects_price_drift():
+    snapshot = apply([METRON, LOCAL], metron_price="4.99 USD\n6.99 CAD")
+    assert snapshot.values.prices == parse_cover_prices("4.99 USD\n6.99 CAD")
+    for price in ("4.99 USD", "5.99 USD"):
+        row = issue_row(
+            source=METRON,
+            identity_namespace=METRON.identity_namespace,
+            edition_choices=EditionChoices(upc=CODE, prices=price),
+        )
+        checked = apply_verified_editions(
+            snapshot, provider_offers([row], NOW, reviewed_gcd=False), [runtime(METRON).policy]
+        )
+        assert checked.values.prices == snapshot.values.prices
+        assert ("review:issue:prices" in checked.diagnostics) == (price == "5.99 USD")
 
 
 def test_conflicting_library_gtin_or_selected_printing_blocks_inferred_edition():

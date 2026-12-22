@@ -17,6 +17,7 @@ from pullbox.core.metadata_identity import (
 from pullbox.core.metadata_proxy import locg_enabled
 from pullbox.core.publisher_names import PublisherNames
 from pullbox.core.publisher_relationships import is_brand_label, is_imprint_label
+from pullbox.schemas.metadata_issue_prices import equivalent_prices
 from pullbox.schemas.metadata_labels import selectable_labels
 from pullbox.schemas.metadata_snapshot import (
     ContentRating,
@@ -401,6 +402,8 @@ def assemble_metadata(
         domain = field_domain(kind, field)
         prior = origins.get(field)
         edited = previous is not None and existing != getattr(previous.values, field)
+        if edited and field == "prices" and previous and current.prices and previous.values.prices:
+            edited = not equivalent_prices(current.prices, previous.values.prices)
         protected = field in overrides or edited or (prior is not None and prior.user_override)
         chosen = prior or FieldOrigin(field=field, domain=domain, observed_at=now)
         if protected:
@@ -416,6 +419,13 @@ def assemble_metadata(
             for reason in ("disagreement", "current_disagreement")
         ):
             local_value = getattr(archive_values, field)
+            if (
+                field == "prices"
+                and current.prices
+                and archive_values.prices
+                and equivalent_prices(current.prices, archive_values.prices)
+            ):
+                local_value = existing
             has_local_value = local_value is not None and (
                 local_value == () or not missing_metadata_value(local_value)
             )

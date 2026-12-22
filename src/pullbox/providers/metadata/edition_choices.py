@@ -1,10 +1,10 @@
 """Manual suggestions from a single issue detail, never from its alternate printings."""
 
-import re
 from collections.abc import Mapping
 from typing import Literal
 
 from pullbox.core.issue_barcodes import barcode_gtin
+from pullbox.schemas.metadata_issue_prices import parse_cover_prices
 from pullbox.schemas.metadata_sources import EditionChoices
 
 
@@ -15,16 +15,17 @@ def _text(value: object, limit: int) -> str | None:
 
 
 def _prices(value: str | None) -> str | None:
-    # Never offer a partial price list or infer a country from a currency.
-    if not value:
+    # Never offer part of a multi-market price list.
+    if not value or not all(part.strip() for part in value.split(";")):
         return None
-    rows = []
-    for part in value.split(";"):
-        match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?) +([A-Z]{3})", part.strip())
-        if not match:
-            return None
-        rows.append(f"{match[1]} {match[2]}")
-    return "\n".join(rows)
+    try:
+        rows = parse_cover_prices(value.replace(";", "\n"))
+    except ValueError:
+        return None
+    if any(not row.currency or row.amount.startswith("-") for row in rows):
+        return None
+    result = "\n".join(row.label() for row in rows)
+    return result if len(result) <= 512 else None
 
 
 def _choices(

@@ -68,7 +68,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
     {key: "distributor_sku", label: "Distributor SKU", input_type: "text", max_length: 40,
       reason: "Library only. Enter the distributor's order code for this edition, not the retail barcode."},
     {key: "prices", label: "Cover prices", input_type: "textarea", max_length: 200000,
-      reason: "One price per line, for example US 3.99 USD or 4.99 CAD. MetronInfo requires a country and stores only country and amount."},
+      reason: "One price per line, such as 3.99 USD or 4.99 CAD. For shared currencies, include the country for MetronInfo.xml, such as FR 4.99 EUR."},
     {key: "main_character_or_team", label: "Main character or team", input_type: "text", max_length: 255,
       reason: "Choose a name from the cast or type one. This does not change the cast list."},
     {key: "description", label: "Summary", input_type: "textarea", max_length: 200000},

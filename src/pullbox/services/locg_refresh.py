@@ -68,9 +68,12 @@ async def refresh_values(
 ) -> IssueResult:
     choices = locg_issue_editor.locg_choices(detail)
     story_title = choices.get("title")
-    release = await editor.verified_release(state, detail.price)
+    release = await editor.verified_release(state)
     if release:
-        choices.update({k: v for k, v in release[1].items() if k not in choices})
+        values = locg_issue_editor.compatible_release_values(detail.price, release[1])
+        choices.update({k: v for k, v in values.items() if k not in choices})
+    elif price := locg_issue_editor.verified_dollar_price(state, detail, checked):
+        choices["prices"] = price
     fields = detail_values(detail)
     for key in ("foc_date", "community_rating", "store_date"):
         if key in choices:

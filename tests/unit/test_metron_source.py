@@ -378,7 +378,7 @@ async def test_metron_content_rating_uses_only_the_label_not_community_scores(ra
     [
         (
             {"upc": "036000291452 00111", "price": "3.990", "price_currency": "USD"},
-            {"prices": "3.990 USD", "upc": "036000291452 00111", "gtin": "036000291452"},
+            {"prices": "3.99 USD", "upc": "036000291452 00111", "gtin": "036000291452"},
         ),
         (
             {"isbn": "0-306-40615-2", "price": "0.00", "price_currency": "CAD"},

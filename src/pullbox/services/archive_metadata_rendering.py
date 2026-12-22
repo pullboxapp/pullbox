@@ -42,6 +42,7 @@ from pullbox.core.metroninfo_schema import metron_credit_roles, validate_metroni
 from pullbox.schemas.issue_file_metadata import PublisherIdRemoval, SharedXmlChoices
 from pullbox.schemas.issue_metadata_editor import EditorXmlField
 from pullbox.schemas.metadata_issue_arcs import comicinfo_arcs
+from pullbox.schemas.metadata_issue_prices import project_prices, xml_prices_match
 from pullbox.schemas.metadata_labels import LABEL_XML_PATHS, METRON_TITLE_LISTS
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
 from pullbox.services.archive_metadata_links import DocumentLinks, project_issue_pages
@@ -282,16 +283,16 @@ def render_archive_metadata(
             if not reviewed:
                 raise ArchiveMetadataRenderError("label_override_changed", tag)
             set_text(mi, tag, desired)
-    if "prices" in protected and all(p.country for p in issue.values.prices or ()):
-        xml_prices = tuple(p.xml_price() for p in issue.values.prices or ()) or None
+    if "prices" in protected:
         try:
             prices = embedded_prices(mi)
+            xml_prices = project_prices(issue.values.prices or (), prices)
         except ValueError as exc:
             raise ArchiveMetadataRenderError("label_override_changed", "Prices") from exc
         if "prices" in reviewed_xml_fields:
-            if prices != xml_prices or not prices:
-                apply_prices(mi, xml_prices or ())
-        elif prices != xml_prices:
+            if not xml_prices_match(prices, xml_prices) or not prices:
+                apply_prices(mi, xml_prices)
+        elif not xml_prices_match(prices, xml_prices):
             raise ArchiveMetadataRenderError("label_override_changed", "Prices")
     if "universes" in protected:
         try:
@@ -544,6 +545,10 @@ def _guard_values(
                     # Neither XML format can represent this library-only count.
                     continue
                 if old is None:
+                    continue
+                if field == "prices":
+                    # Not a core scalar: only the reviewed country/amount projection
+                    # above can write Prices. Otherwise retain the original XML.
                     continue
                 if field == "issue_number_text":
                     try:

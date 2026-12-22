@@ -73,6 +73,7 @@ from pullbox.services.archive_metadata_preservation import (
     appearance_sync_states,
     comicinfo_only_rating,
     preserved_roots,
+    price_sync_state,
     rating_sync_state,
     review_preserved_roots,
     shared_xml_choices,
@@ -1047,7 +1048,11 @@ def review_metadata_pair(
     for field, xml_key in EDITOR_XML_FIELDS.items():
         if field in sync_conflicts and not any(c.key == xml_key for c in shared_conflicts):
             shared_conflicts.append(
-                FileMetadataConflict(key=xml_key, label=field.capitalize(), options=[])
+                FileMetadataConflict(
+                    key=xml_key,
+                    label="Cover prices" if field == "prices" else field.capitalize(),
+                    options=[],
+                )
             )
     for editor_field, key in EDITOR_XML_FIELDS.items() if editor else ():
         if editor_field in reviewed_xml_fields:
@@ -1105,6 +1110,8 @@ def review_metadata_pair(
             metadata.issues[0], issue, link_edit.primary_provider if link_edit else None
         )
     conflicts.extend(shared_conflicts)
+    if any(item.key == "xml.Prices" and item.selected is None for item in shared_conflicts):
+        return series, issue, editor_fields, conflicts, shared_choices, None, editor
     ready = all(item.selected is not None for item in conflicts)
     try:
         rendered = render_archive_metadata(
@@ -1523,14 +1530,12 @@ def _prepare(
     if managed_sync:
         saved_issue = binding.metadata.issues[0]
         prices = saved_issue.values.prices
-        if (
-            prices
-            and all(p.country for p in prices)
-            and issue.values.prices == prices
-            and roots[1].find("Prices") is None
-            and not (editor and "prices" in editor.edits)
-        ):
-            corrections = corrections | {"issue.prices"}
+        if prices and issue.values.prices == prices and not (editor and "prices" in editor.edits):
+            price_state = price_sync_state(roots[1], prices)
+            if price_state == "fill":
+                corrections = corrections | {"issue.prices"}
+            elif price_state == "conflict":
+                sync_conflicts.add("prices")
         if (
             not (editor and {"age_rating", "content_rating"}.intersection(editor.edits))
             and saved_issue.values.content_rating == issue.values.content_rating

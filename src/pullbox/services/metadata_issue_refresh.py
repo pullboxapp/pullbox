@@ -15,7 +15,7 @@ from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKi
 from pullbox.models import Issue, Series
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.providers.metadata.locg import LocgDeniedError, LocgDiscovery, LocgPausedError
-from pullbox.schemas.issue_metadata_links import IssueRefreshRead
+from pullbox.schemas.issue_metadata_links import PRICE_REVIEW_NOTICE, IssueRefreshRead
 from pullbox.schemas.metadata_sources import ProviderIssueRead, SourceStatus
 from pullbox.services import gcd_variants, locg_refresh
 from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, recheck_standalone_issue
@@ -24,7 +24,11 @@ from pullbox.services.metadata_assembly import fill_issue_title
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
-from pullbox.services.metadata_edition_refresh import apply_verified_editions, provider_offers
+from pullbox.services.metadata_edition_refresh import (
+    PRICE_REVIEW,
+    apply_verified_editions,
+    provider_offers,
+)
 from pullbox.services.metadata_entity_values import apply_issue_metadata_values
 from pullbox.services.metadata_identity_review import unlinked_issue_ids, unlinked_series_ids
 from pullbox.services.metadata_issue_collection import catalog_only, save_issue_catalog
@@ -368,6 +372,9 @@ async def refresh_issue_from_sources(
             locg_checked=detail.checked if detail else None,
         )
         snapshot = apply_verified_editions(snapshot, offers, current.policies)
+        if PRICE_REVIEW in snapshot.diagnostics:
+            result.price_review = True
+            result.notices.insert(len(result.outcomes), PRICE_REVIEW_NOTICE)
         if metron and additions:
             await attach_links(
                 session,

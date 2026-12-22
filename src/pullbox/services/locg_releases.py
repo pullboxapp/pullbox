@@ -53,8 +53,8 @@ def release_choices(item: dict[str, Any]) -> dict[str, str]:
     amount, currency = str(item.get("price")), item.get("currency")
     if (
         isinstance(currency, str)
-        and re.fullmatch("[A-Z]{3}", currency)
-        and re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,2})?", amount)
+        and re.fullmatch("[A-Za-z]{3}", currency)
+        and re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,6})?", amount)
     ):
         fields["prices"] = f"{amount} {currency}"
     score = shared_score(str(item.get("community_rating")))

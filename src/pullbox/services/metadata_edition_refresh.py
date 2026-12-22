@@ -1,14 +1,15 @@
 """Apply printing facts only after exact issue, parent and edition verification."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 
 from pullbox.core.issue_barcodes import barcode_gtin, exact_cover_code, native_kind
 from pullbox.core.metadata_identity import IdentityNamespace
-from pullbox.schemas.metadata_issue_prices import parse_cover_prices
+from pullbox.schemas.metadata_issue_prices import IssuePriceEntry, parse_cover_prices, with_markets
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
 from pullbox.schemas.metadata_sources import (
     CatalogCover,
@@ -18,7 +19,9 @@ from pullbox.schemas.metadata_sources import (
     SourcePolicyRead,
 )
 from pullbox.services.issue_upc_matching import EditionCode, edition_codes
-from pullbox.services.metadata_assembly import FieldPriority, supplement
+from pullbox.services.metadata_assembly import FieldPriority, eligible, supplement
+
+PRICE_REVIEW = "review:issue:prices"
 
 
 @dataclass(frozen=True)
@@ -113,6 +116,31 @@ def confirmed_edition_codes(
     return selected or {code for code, sources in witnesses.items() if len(sources) >= 2}
 
 
+def _price_source(
+    saved: tuple[IssuePriceEntry, ...], offers: list[EditionOffer]
+) -> tuple[EditionOffer | None, tuple[IssuePriceEntry, ...]]:
+    # One field has one origin. Only accept a complete, corroborated price list;
+    # never attribute another source's rows to the priority winner.
+    markets: dict[tuple[str | None, str | None], Counter[Decimal]] = {}
+    candidates = []
+    for offer in [None, *offers]:
+        raw = offer.fields.get("prices") if offer else saved
+        if not isinstance(raw, tuple) or not raw:
+            continue
+        rows = with_markets(raw, saved)
+        amounts: dict[tuple[str | None, str | None], Counter[Decimal]] = defaultdict(Counter)
+        for price in rows:
+            amounts[price.currency, price.country][Decimal(price.amount)] += 1
+        for key, values in amounts.items():
+            if markets.setdefault(key, values) != values:
+                raise ValueError("Conflicting cover prices")
+        candidates.append((offer, rows, len(amounts)))
+    for candidate, prices, count in candidates:
+        if count == len(markets):
+            return candidate, prices
+    raise ValueError("No complete cover price list")
+
+
 def apply_verified_editions(
     snapshot: MetadataSnapshot, offers: list[EditionOffer], policies: Sequence[SourcePolicyRead]
 ) -> MetadataSnapshot:
@@ -120,9 +148,29 @@ def apply_verified_editions(
     if not confirmed:
         return snapshot
     priority = FieldPriority(policies)
+    priced = []
     for offer in sorted(offers, key=lambda o: priority.rank(o.source, MetadataDomain.CORE)):
         if offer.confirmed_for(snapshot.values, confirmed):
+            if offer.fields.get("prices") and eligible(
+                snapshot, "prices", policies, source=offer.source
+            ):
+                priced.append(offer)
             snapshot = supplement(
-                snapshot, offer.fields, offer.checked, policies, source=offer.source
+                snapshot,
+                {k: v for k, v in offer.fields.items() if k != "prices"},
+                offer.checked,
+                policies,
+                source=offer.source,
+            )
+    if priced:
+        try:
+            winner, rows = _price_source(snapshot.values.prices or (), priced)
+        except ValueError:
+            return snapshot.model_copy(
+                update={"diagnostics": tuple(sorted({*snapshot.diagnostics, PRICE_REVIEW}))}
+            )
+        if winner:
+            snapshot = supplement(
+                snapshot, {"prices": rows}, winner.checked, policies, source=winner.source
             )
     return snapshot

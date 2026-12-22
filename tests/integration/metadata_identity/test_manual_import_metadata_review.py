@@ -468,7 +468,7 @@ async def test_manual_editor_previews_and_applies_only_approved_edits(
                 ]
                 assert ci.findtext("Title") not in {"Opening", "Second feature"}
                 price = mi.find("Prices/Price")
-                assert (price.get("country"), price.text) == ("GB", "2.990")
+                assert (price.get("country"), price.text) == ("GB", "2.99")
                 assert ci.find("Prices") is None
                 assert mi.find("Universes/Universe/Designation") is ci.find("Universes") is None
                 assert [(r.text, r.get("id")) for r in mi.findall("Reprints/Reprint")] == [

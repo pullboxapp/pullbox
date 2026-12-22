@@ -59,7 +59,13 @@ from pullbox.schemas.issue_metadata_editor import (
 )
 from pullbox.schemas.metadata_issue_arcs import IssueArcEntry, comicinfo_arcs
 from pullbox.schemas.metadata_issue_links import IssueWebLink
-from pullbox.schemas.metadata_issue_prices import IssuePriceEntry, parse_cover_prices
+from pullbox.schemas.metadata_issue_prices import (
+    IssuePriceEntry,
+    parse_cover_prices,
+    project_prices,
+    with_markets,
+    xml_prices_match,
+)
 from pullbox.schemas.metadata_issue_universes import IssueUniverseEntry
 from pullbox.schemas.metadata_labels import (
     LABEL_XML_PATHS,
@@ -152,8 +158,7 @@ FIELD_HELP = {
         "the preview updates it there too."
         for key in NATIVE_BARCODES
     },
-    "prices": "MetronInfo.xml only. Enter each amount with its two-letter country code. "
-    "A country can appear more than once. No currency is inferred or converted.",
+    "prices": "MetronInfo.xml stores the country and amount. A country can appear more than once.",
     "story_titles": "MetronInfo.xml only. Enter the stories in reading order, one title per line. "
     "This does not rename the issue. Retained titles keep their IDs; new titles get no ID.",
     "universes": "MetronInfo.xml only. A name can appear with different designations. "
@@ -460,7 +465,8 @@ def custom_issue_value(field: str, text: str) -> object:
             return parse_cover_prices(text)
         except ValueError:
             raise IssueMetadataEditError(
-                "Enter one cover price per line, for example US 3.99 USD or 4.99 CAD."
+                "Enter one price per line, such as 3.99 USD or 4.99 CAD. "
+                "Use a valid currency code and a matching country."
             ) from None
     if field == "age_rating" and text not in EXACT_XML_RATINGS:
         raise IssueMetadataEditError("Use Edit metadata to choose a mapped age classification.")
@@ -590,6 +596,10 @@ def apply_library_field(
     member = state.issues[0]
     if edit.source == "custom" and isinstance(edit.value, str):
         values[key] = custom_issue_value(key, edit.value)
+        if key == "prices":
+            values[key] = with_markets(
+                cast("tuple[IssuePriceEntry, ...]", values[key]), member.values.prices or ()
+            )
     elif (
         edit.source == "custom" and key in STRUCTURED_ISSUE_FIELDS and isinstance(edit.value, tuple)
     ):
@@ -989,17 +999,21 @@ def prepare_issue_editor(
                         f"Choose Use Metron {barcode_kind.upper()} for the ComicInfo barcode, "
                         "correct both values, or clear the one that does not belong."
                     )
+        if field == "prices" and edit and edit.source not in ("clear", "reset"):
+            entries = MetadataValues.model_validate(values).prices or ()
+            embedded = options.get("MetronInfo.xml")
+            try:
+                prices = with_markets(entries, issue_state.values.prices or ())
+                prices = with_markets(prices, embedded if isinstance(embedded, tuple) else ())
+                if any(not p.country for p in prices):
+                    raise ValueError("Missing market")
+            except ValueError:
+                raise IssueMetadataEditError(
+                    "MetronInfo requires a country for every price. "
+                    "Add a matching country, such as FR 4.99 EUR, or save to the library only."
+                ) from None
+            values[field] = prices
         proposed = MetadataValues.model_validate(values)
-        if (
-            field == "prices"
-            and edit
-            and edit.source not in ("clear", "reset")
-            and any(not price.country for price in proposed.prices or ())
-        ):
-            raise IssueMetadataEditError(
-                "MetronInfo requires a country for every price. "
-                "Supply the country or choose Keep changes in library only."
-            )
         if field == "web_links" and links and edit and edit.source != "reset":
             try:
                 links.checked_web(proposed.web_links or ())
@@ -1034,17 +1048,21 @@ def prepare_issue_editor(
         universe_draft: tuple[IssueUniverseEntry, ...] = ()
         price_draft: tuple[IssuePriceEntry, ...] = ()
         if field == "prices":
-            embedded = options.get("MetronInfo.xml")
+            price_xml = cast(
+                "tuple[IssuePriceEntry, ...] | str | None", options.get("MetronInfo.xml")
+            )
             if issue_state.values.prices:
                 original_prices = issue_state.values.prices
-                differs = (
-                    all(p.country for p in original_prices)
-                    and tuple(p.xml_price() for p in original_prices) != embedded
-                )
+                try:
+                    differs = not xml_prices_match(
+                        price_xml, project_prices(original_prices, price_xml)
+                    )
+                except ValueError:
+                    differs = True
             if current or (previous and previous.user_override):
                 price_draft = issue_state.values.prices or ()
-            elif isinstance(embedded, tuple):
-                price_draft = embedded
+            elif isinstance(price_xml, tuple):
+                price_draft = price_xml
         if field == "universes":
             embedded = options.get("MetronInfo.xml")
             if current or (previous and previous.user_override):

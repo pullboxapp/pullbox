@@ -25,6 +25,7 @@ from pullbox.providers.metadata.locg import (
     SeriesHit,
     StaleCatalogCursorError,
 )
+from pullbox.schemas.metadata_issue_prices import parse_cover_prices
 from pullbox.schemas.metadata_sources import (
     LocgComparisonSource,
     LocgPriceConfirmation,
@@ -43,6 +44,7 @@ from pullbox.services.locg_cache import DETAIL_TTL
 from pullbox.services.locg_editions import Edition
 from pullbox.services.locg_releases import base_release, release_choices
 from pullbox.services.metadata_cover_listings import save_cover_listings
+from pullbox.services.metadata_edition_refresh import EditionOffer, confirmed_edition_codes
 from pullbox.services.metadata_editor_origins import choice_proof, locg_links, sign_comparison
 from pullbox.services.metadata_issue_contents import save_index
 from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
@@ -51,12 +53,46 @@ from pullbox.services.publication_classification import record_locg_issue
 from pullbox.services.variant_facts import record_primary
 
 _DOLLAR_PRICE = re.compile(r"\$[0-9]{1,5}(?:\.[0-9]{2})?")
+_DOLLAR_CURRENCIES = ("USD", "CAD", "AUD", "NZD")
 
 
-def _same_price(price: str, release: str) -> bool:
-    return bool(_DOLLAR_PRICE.fullmatch(price)) and Decimal(price[1:]) == Decimal(
-        release.split()[0]
-    )
+def compatible_release_values(price: str | None, values: dict[str, str]) -> dict[str, str]:
+    """Never borrow an incompatible currency or amount from What's New."""
+    if price and "prices" in values:
+        (release,) = parse_cover_prices(values["prices"])
+        if (
+            not _DOLLAR_PRICE.fullmatch(price)
+            or release.currency not in _DOLLAR_CURRENCIES
+            or Decimal(price[1:]) != Decimal(release.amount)
+        ):
+            return {k: v for k, v in values.items() if k != "prices"}
+    return values
+
+
+def verified_dollar_price(
+    state: SeriesRefreshState, detail: IssueDetails, checked: datetime
+) -> str | None:
+    """Only the verified US printing can supply the missing currency on a dollar price."""
+    if not detail.price or not _DOLLAR_PRICE.fullmatch(detail.price):
+        return None
+    market = (state.series.values.country or "").strip().upper()
+    if market not in {"US", "USA", "UNITED STATES", "UNITED STATES OF AMERICA"}:
+        return None
+    member = state.issues[0]
+    if member.gcd_edition or any(
+        p.currency not in (None, "USD") or p.country not in (None, "US")
+        for p in member.values.prices or ()
+    ):
+        return None
+    fields: dict[str, object] = {
+        "upc": detail.upc,
+        "isbn": detail.isbn,
+        "edition_format": detail.edition_format,
+    }
+    offer = EditionOffer("locg", fields, checked, detail.alternate_covers)
+    if not offer.confirmed_for(member.values, confirmed_edition_codes(member.values, [offer])):
+        return None
+    return parse_cover_prices(f"{detail.price[1:]} USD")[0].label()
 
 
 def locg_choices(detail: IssueDetails) -> dict[str, str]:
@@ -170,8 +206,8 @@ class LocgEditor:
         # The reader only supplies the amount. Bind each explicit confirmation to both links.
         options = []
         links = locg_links(state)
-        for country, currency in (("US", "USD"), ("CA", "CAD"), ("AU", "AUD"), ("NZ", "NZD")):
-            value = f"{country} {price[1:]} {currency}"
+        for currency in _DOLLAR_CURRENCIES:
+            value = parse_cover_prices(f"{price[1:]} {currency}")[0].label()
             proof = choice_proof(
                 MetadataEntityKind.ISSUE,
                 self.local_id,
@@ -186,7 +222,7 @@ class LocgEditor:
         return LocgPriceConfirmation(display=price, choices=tuple(options))
 
     async def verified_release(
-        self, state: SeriesRefreshState, price: str | None = None
+        self, state: SeriesRefreshState
     ) -> tuple[datetime, dict[str, str]] | None:
         store = self.reader.store
         if not store or self.edition or isinstance(self.linked, EditionDetail):
@@ -209,9 +245,6 @@ class LocgEditor:
                 return None
             if not found:
                 found = checked, values
-        # Never attach a release currency to a different issue-page amount.
-        if found and price and "prices" in found[1] and not _same_price(price, found[1]["prices"]):
-            del found[1]["prices"]
         return found
 
     async def compare(
@@ -326,9 +359,7 @@ class LocgEditor:
         price = last[1].price if last else None
         if release:
             checked, values = release
-            if price and "prices" in values and not _same_price(price, values["prices"]):
-                del values["prices"]
-            for field, value in values.items():
+            for field, value in compatible_release_values(price, values).items():
                 if field not in row.values:
                     row.values[field] = value
                     row.field_labels[field] = "LOCG (What's New)"
@@ -339,6 +370,8 @@ class LocgEditor:
                 )
                 if row.status == SourceStatus.OK:
                     row.notice += " Use Refresh LOCG for full issue details."
+        if last and not release and (verified := verified_dollar_price(state, last[1], last[0])):
+            row.values["prices"] = verified
         if price and "prices" not in row.values and _DOLLAR_PRICE.fullmatch(price):
             row.price_options = self._price_options(state, price)
             row.notice = (

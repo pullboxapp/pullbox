@@ -82,8 +82,15 @@ class IssueLinkPreview(BaseModel):
     review: IdentityReviewRead
 
 
+PRICE_REVIEW_NOTICE = (
+    "Cover prices need review. Compare the verified editions in Edit metadata. "
+    "Saved prices were kept."
+)
+
+
 class IssueRefreshRead(BaseModel):
     locg_deferral: LocgAccess | None = Field(default=None, exclude=True)
+    price_review: bool = Field(default=False, exclude=True)
     file_sync: Literal["queued", "review", "current"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

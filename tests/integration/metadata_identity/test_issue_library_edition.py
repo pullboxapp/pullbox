@@ -311,7 +311,10 @@ async def test_edition_without_a_file(identity_probe_db):
         await save_issue_library(session, issue_id, draft)
     stored = await read(factory, issue_id)
     for key, edit in edits.items():
-        assert stored.values[key] == edit["value"]
+        if key == "prices":
+            assert stored.values[key] == "0.00 USD\n1.50 USD\n2.10 CAD"
+        else:
+            assert stored.values[key] == edit["value"]
         assert stored.source_labels[key] == "Custom" and key in stored.protected_fields
     editions = Base.metadata.tables["issue_editions"].c
     codes = Base.metadata.tables["issue_edition_identifiers"].c
@@ -335,7 +338,7 @@ async def test_edition_without_a_file(identity_probe_db):
                 .where(prices.issue_edition_id == edition)
                 .order_by(prices.position)
             )
-        ).all() == [("US", "0.00", "USD"), ("US", "1.50", "USD"), (None, "2.10", "CAD")]
+        ).all() == [("US", "0.00", "USD"), ("US", "1.50", "USD"), ("CA", "2.10", "CAD")]
     with pytest.raises(ValueError, match="changed"):
         async with factory.begin() as session:
             await save_issue_library(session, issue_id, draft)
@@ -366,14 +369,14 @@ async def test_invalid_edition_is_atomic_and_file_safe(identity_probe_db, tmp_pa
             dict(distributor_sku=custom("0" * 41)),
             dict(upc=custom("036000291452"), gtin=custom("042100005264")),
             dict(isbn=custom("0-306-40615-3")),
-            dict(prices=custom("USD 1.50")),
+            dict(prices=custom("XYZ 1.50")),
             dict(prices=custom("US 1.20\nUS NaN")),
         ):
             with pytest.raises(ValueError):
                 async with factory.begin() as session:
                     await save_issue_library(session, issue_id, review(original, **edits))
         assert (await read(factory, issue_id)).revision == original.revision
-        request = review(original, prices=custom("3.99 USD"))
+        request = review(original, prices=custom("3.99 EUR"))
         async with factory() as session:
             with pytest.raises(ValueError, match="country"):
                 await prepare_file_metadata(session, issue_id, editor=request)
@@ -387,7 +390,7 @@ async def test_file_save_keeps_currency_in_library_and_reopens_cleanly(identity_
         before = await read(factory, issue_id)
         request = review(
             before,
-            prices=custom("US 3.990 USD\nCA 0 CAD"),
+            prices=custom("USD 3.990\nCA 0 CAD"),
             variant_name=custom("Rare Cover"),
             cover_type=custom("Silver Foil"),
             printing=custom("Third print"),
@@ -421,8 +424,8 @@ async def test_file_save_keeps_currency_in_library_and_reopens_cleanly(identity_
             and mi.findtext("GTIN/UPC") == "036000291452 00111"
         )
         assert [(n.attrib, n.text) for n in mi.findall("Prices/Price")] == [
-            ({"country": "US"}, "3.990"),
-            ({"country": "CA"}, "0"),
+            ({"country": "US"}, "3.99"),
+            ({"country": "CA"}, "0.00"),
         ]
         stored = await read(factory, issue_id)
         assert stored.values["variant_name"] == "Rare Cover"
@@ -430,7 +433,7 @@ async def test_file_save_keeps_currency_in_library_and_reopens_cleanly(identity_
         assert stored.values["printing"] == "Third print"
         assert stored.values["edition_format"] == "Oversized hardcover"
         assert stored.values["distributor_sku"] == "001a-A/13"
-        assert stored.values["prices"] == "US 3.990 USD\nCA 0 CAD"
+        assert stored.values["prices"] == "3.99 USD\n0.00 CAD"
         async with factory() as session:
             reopened = (
                 await prepare_file_metadata(session, issue_id, editor=review(stored))

@@ -23,7 +23,13 @@ def accepted_edition(snapshot: MetadataSnapshot) -> dict[str, Any]:
         origin.field: value
         for origin in snapshot.origins
         if origin.field in EDITION_FIELDS
-        and (origin.user_override or origin.provider_managed or origin.copied_from or origin.source)
+        and (
+            origin.user_override
+            or origin.provider_managed
+            or origin.copied_from
+            or origin.source
+            or (origin.field == "prices" and origin.embedded_documents == ("MetronInfo.xml",))
+        )
         and (value := getattr(snapshot.values, origin.field)) is not None
     }
 

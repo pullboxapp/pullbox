@@ -3,6 +3,7 @@
 import csv
 from collections import Counter, defaultdict, deque
 from copy import deepcopy
+from decimal import Decimal
 from typing import Literal, cast
 from xml.etree import ElementTree as ET
 
@@ -22,7 +23,12 @@ from pullbox.schemas.issue_file_metadata import (
     SharedXmlField,
 )
 from pullbox.schemas.metadata_issue_arcs import ARC_LIST, IssueArcEntry
-from pullbox.schemas.metadata_issue_prices import PRICE_LIST, IssuePriceEntry
+from pullbox.schemas.metadata_issue_prices import (
+    PRICE_LIST,
+    IssuePriceEntry,
+    project_prices,
+    xml_price_keys,
+)
 from pullbox.schemas.metadata_issue_universes import UNIVERSE_LIST, IssueUniverseEntry
 from pullbox.schemas.metadata_labels import LABEL_XML_PATHS, selectable_labels
 from pullbox.schemas.metadata_snapshot import (
@@ -343,6 +349,25 @@ def embedded_prices(mi: ET.Element) -> tuple[IssuePriceEntry, ...] | str | None:
         )[:4096]
 
 
+def price_sync_state(
+    mi: ET.Element, prices: tuple[IssuePriceEntry, ...]
+) -> Literal["fill", "conflict"] | None:
+    try:
+        embedded = embedded_prices(mi)
+        if isinstance(embedded, str):
+            return "conflict"
+        expected = xml_price_keys(project_prices(prices, embedded))
+    except ValueError:
+        return "conflict"
+    current = xml_price_keys(embedded or ())
+    if current == expected:
+        return None
+    markets = {market for market, _ in current}
+    if current < expected and not any(market in markets for market, _ in expected - current):
+        return "fill"
+    return "conflict"
+
+
 def _only_price_values_invalid(mi: ET.Element) -> bool:
     try:
         if not isinstance(embedded_prices(mi), str):
@@ -363,6 +388,8 @@ def _only_price_values_invalid(mi: ET.Element) -> bool:
 
 
 def apply_prices(mi: ET.Element, entries: tuple[IssuePriceEntry, ...]) -> None:
+    if any(not entry.country for entry in entries):
+        raise ArchiveMetadataRenderError("invalid_choice", "Prices")
     parent = mi.find("Prices")
     if not entries:
         if parent is not None:
@@ -370,10 +397,24 @@ def apply_prices(mi: ET.Element, entries: tuple[IssuePriceEntry, ...]) -> None:
         return
     if parent is None:
         parent = ET.SubElement(mi, "Prices")
+    # Append missing markets without moving or reformatting existing XML rows.
+    existing = embedded_prices(mi)
+    if isinstance(existing, tuple) and xml_price_keys(existing) < xml_price_keys(entries):
+        retained_keys = xml_price_keys(existing)
+        for entry in entries:
+            key = entry.country, Decimal(entry.amount)
+            if retained_keys[key]:
+                retained_keys[key] -= 1
+            elif entry.country:
+                ET.SubElement(parent, "Price", country=entry.country).text = entry.amount
+        return
     # Reuse matching nodes in order, including repeated prices and their original XML whitespace.
     retained: defaultdict[tuple[str | None, str], deque[ET.Element]] = defaultdict(deque)
-    for node in list(parent):
-        retained[node.get("country"), (node.text or "").strip(" \t\r\n")].append(node)
+    for index, node in enumerate(list(parent)):
+        literal = (node.text or "").strip(" \t\r\n")
+        if isinstance(existing, tuple):
+            literal = existing[index].xml_price().amount
+        retained[node.get("country"), literal].append(node)
         parent.remove(node)
     for entry in entries:
         if not entry.country:

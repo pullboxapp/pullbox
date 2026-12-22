@@ -401,7 +401,7 @@ def test_editor_select_preview_apply_and_validation_retention(
             "input_type": "prices",
             "xml_conflict_key": "xml.Prices",
             "price_draft": [{"country": "US", "amount": "2.00"}, {"country": "CA", "amount": "0"}],
-            "options": [{"source": "MetronInfo.xml", "value": "US 2.00\nCA 0"}],
+            "options": [{"source": "MetronInfo.xml", "value": "2.00 USD\n0.00 CAD"}],
             "differs": False,
         },
         {
@@ -681,7 +681,7 @@ def test_editor_select_preview_apply_and_validation_retention(
     expect(dialog.get_by_label("Primary link 1", exact=True)).to_be_checked()
     copy("Cover prices", "MetronInfo.xml")
     prices = dialog.get_by_label("New Cover prices", exact=True)
-    expect(prices).to_have_value("US 2.00\nCA 0")
+    expect(prices).to_have_value("2.00 USD\n0.00 CAD")
     prices.fill("CA 0\nUS 4.990\nGB 0.123456789012345678")
     copy("Story titles", "MetronInfo.xml")
     stories = dialog.get_by_label("New Story titles", exact=True)

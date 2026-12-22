@@ -199,12 +199,13 @@ async def test_release_refresh_is_explicit_and_does_not_replace_detail(
     reader.issue_details.assert_awaited_once()
 
 
+@pytest.mark.parametrize("changes", [{"price": "2.99"}, {"currency": "EUR"}])
 async def test_release_price_must_not_disagree_with_detail(
-    linked, sec_db, sec_app, authenticated_client
+    linked, sec_db, sec_app, authenticated_client, changes
 ):
     reader, editor = linked
     sec_app.state.locg_discovery = LocgDiscovery(reader, store=storage(sec_db))
-    await insert_feed(sec_db, exact_release(price="2.99"))
+    await insert_feed(sec_db, exact_release(**changes))
     full = await compare(authenticated_client, editor, locg_refresh=True)
     assert full["values"]["page_count"] == "28"
     assert "prices" not in full["values"] and "$4.99" in full["notice"]

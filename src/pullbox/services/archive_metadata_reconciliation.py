@@ -1,7 +1,7 @@
 """Compare embedded evidence without selecting identities or mutating archives."""
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from urllib.parse import urlsplit
 from xml.etree import ElementTree
@@ -33,6 +33,7 @@ from pullbox.core.metroninfo import MetronInfoData, parse_metroninfo
 from pullbox.core.partial_issue import is_story_extract
 from pullbox.schemas.metadata_credits import MetadataCredit
 from pullbox.schemas.metadata_snapshot import MAX_TITLE_LENGTH, MetadataSnapshot, MetadataValues
+from pullbox.services.archive_metadata_preservation import embedded_prices
 
 _CI_ROLES = COMICINFO_ROLES
 _CV_HOSTS = frozenset(
@@ -217,7 +218,23 @@ def _read_document(
             diagnostics.append(ArchiveMetadataDiagnostic(document, "unreadable", document))
         return EmbeddedMetadataValues(diagnostics=tuple(diagnostics))
     if document == "MetronInfo.xml":
-        return _metron_values(parse_metroninfo(member.payload), diagnostics, independent_stories)
+        metron = _metron_values(parse_metroninfo(member.payload), diagnostics, independent_stories)
+        if not diagnostics or any(item.code != "unmapped_content" for item in diagnostics):
+            return metron
+        if b"Prices" not in member.payload and b"\x00" not in member.payload:
+            return metron
+        # Use the same strict XML boundary as the editor. Annotated or malformed
+        # lists are preserved for review, not silently reduced to a subset.
+        try:
+            root = parse_metadata_xml(member.payload, root_name="MetronInfo", preserve_misc=True)
+            prices = embedded_prices(root)
+            if isinstance(prices, tuple):
+                rows = tuple(p.normalized() for p in prices)
+                if all(p.currency for p in rows):
+                    return replace(metron, issue=metron.issue.model_copy(update={"prices": rows}))
+        except ValueError:
+            pass
+        return metron
     try:
         root = parse_metadata_xml(member.payload, root_name="ComicInfo")
     except MetadataXmlError as exc:

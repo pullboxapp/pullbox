@@ -148,6 +148,30 @@ async def test_locg_explicit_fetch_and_saved_origin(linked, authenticated_client
     assert (await client.get(editor + "/library")).json()["source_labels"]["page_count"] == "LOCG"
 
 
+@pytest.mark.parametrize("market, expected", [("US", "4.99 USD"), ("CA", None), (None, None)])
+async def test_locg_dollar_price_for_verified_us_printing(
+    linked, authenticated_client, sec_db, market, expected
+):
+    reader, editor = linked
+    async with sec_db.begin() as db:
+        series = await db.scalar(select(Series).where(Series.title == "Absolute Batman"))
+        series.country = market
+    reader.issue_details.return_value = IssueDetails(price="$4.99", upc="75960621641300111")
+    original = (await authenticated_client.get(editor + "/library")).json()
+    saved = await authenticated_client.patch(
+        editor + "/library",
+        headers=csrf(authenticated_client),
+        json={
+            "library_revision": original["revision"],
+            "edits": {"upc": {"source": "custom", "value": "75960621641300111", "protect": True}},
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    row = await fetch(authenticated_client, editor)
+    assert row["values"].get("prices") == expected
+    assert bool(row.get("price_options")) is (expected is None)
+
+
 async def test_locg_price_requires_signed_country_and_currency_choice(linked, authenticated_client):
     reader, editor = linked
     client = authenticated_client
@@ -155,7 +179,7 @@ async def test_locg_price_requires_signed_country_and_currency_choice(linked, au
     assert "prices" not in row["values"]
     assert row["price_options"]["display"] == "$4.99"
     options = {option["value"]: option["proof"] for option in row["price_options"]["choices"]}
-    assert {"US 4.99 USD", "CA 4.99 CAD"} <= options.keys()
+    assert {"4.99 USD", "4.99 CAD"} <= options.keys()
     original = (await client.get(editor + "/library")).json()
     assert not original["values"].get("prices")
 
@@ -170,18 +194,18 @@ async def test_locg_price_requires_signed_country_and_currency_choice(linked, au
                         "source": "custom",
                         "value": value,
                         "protect": False,
-                        "selection": {"source": "locg", "proof": options["CA 4.99 CAD"]},
+                        "selection": {"source": "locg", "proof": options["4.99 CAD"]},
                     }
                 },
             },
         )
 
-    for tampered in ("US 4.99 USD", "CA 5.99 CAD", "CA 4.99 USD"):
+    for tampered in ("4.99 USD", "5.99 CAD", "CA 4.99 USD"):
         assert (await save(tampered)).status_code == 409
-    response = await save("CA 4.99 CAD")
+    response = await save("4.99 CAD")
     assert response.status_code == 200, response.text
     assert response.json()["source_labels"]["prices"] == "LOCG"
-    assert response.json()["values"]["prices"] == "CA 4.99 CAD"
+    assert response.json()["values"]["prices"] == "4.99 CAD"
     reader.issue_details.assert_awaited_once()
 
 
