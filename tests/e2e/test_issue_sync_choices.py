@@ -335,12 +335,21 @@ def test_gap_fills_and_explicit_combine(authed_page, seeded_server, credit_issue
         expect(combine).not_to_be_checked()
         combine.check()
         expect(status).not_to_contain_text("require resolution")
-        expect(dialog.get_by_label(f"New {field}", exact=True)).to_have_value(
-            "Chris | designer, letterer" if roles else "Thriller\nHistorical"
-        )
+        control = dialog.get_by_label(f"New {field}", exact=True)
+        if roles:
+            expect(control).to_have_value("Chris | designer, letterer")
+        else:
+            for name in ("Thriller", "Historical"):
+                expect(
+                    dialog.get_by_role("button", name=f"Remove {name}", exact=True)
+                ).to_be_visible()
         expect(combine).to_be_checked()
         expect(save).to_be_enabled()
-        dialog.get_by_label(f"New {field}", exact=True).fill("Alex | writer" if roles else "Noir")
+        if roles:
+            control.fill("Alex | writer")
+        else:
+            control.click()
+            page.get_by_role("option", name="Noir", exact=True).click()
         expect(combine).not_to_be_checked()
         combine.check()
         with page.expect_response("**/metadata-editor/preview") as preview:
@@ -349,6 +358,7 @@ def test_gap_fills_and_explicit_combine(authed_page, seeded_server, credit_issue
         assert payload["edits"]["page_count"]["selection"]["source"] == "ComicInfo.xml"
         if not roles:
             assert payload["edits"]["credits"]["selection"]["source"] == "ComicInfo.xml"
+            assert payload["edits"]["genres"]["value"] == "Thriller\nHistorical"
         expect(dialog.get_by_role("button", name="Apply selected changes")).to_be_enabled()
         assert (path.read_bytes(), path.stat().st_mtime_ns) == original
     finally:

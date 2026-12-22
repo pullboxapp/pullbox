@@ -796,6 +796,7 @@ async def test_format_conflict_allows_explicit_file_choice_without_reclassifying
     ("comicinfo", "metron"),
     [
         ("Superhero", [("Super-Hero", "10")]),
+        ("Sci-Fi, Nonfiction", [("non-fiction", "12"), ("Science Fiction", "14")]),
         ("Horror,Humor,Superhero", [("Horror", "5"), ("Humor", "6"), ("Super-Hero", "10")]),
         ("Horror,Crime", [("Crime", "13"), ("Horror", "5")]),
     ],

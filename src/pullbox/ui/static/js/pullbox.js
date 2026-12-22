@@ -15028,9 +15028,9 @@ function dropdownSelectData(config) {
       }
     },
 
-    filterOptions: function (query) {
+    filterOptions: function (query, suggestions) {
       var term = query.trim().toLowerCase();
-      this.options = normalizedOptions.filter(function (option) {
+      this.options = suggestions || normalizedOptions.filter(function (option) {
         return option.value.toLowerCase() === term || option.label.toLowerCase().includes(term);
       });
       this.selectedIndex = this.options.findIndex(option => option.value === this.value);
@@ -15040,7 +15040,7 @@ function dropdownSelectData(config) {
       this.schedulePanelPositionUpdate();
     },
 
-    runChangeExpression: function () {
+    runChangeExpression: function (picked) {
       if (!this.changeExpression || !this.$el) {
         return;
       }
@@ -15054,8 +15054,8 @@ function dropdownSelectData(config) {
         scope: {
           $event: {
             detail: {
-              value: this.value,
-              label: this.currentLabel,
+              value: picked ? picked.value : this.value,
+              label: picked ? picked.label : this.currentLabel,
             },
           },
         },
@@ -15547,6 +15547,12 @@ function dropdownSelectData(config) {
     selectByIndex: function (index) {
       var option = this.options[index];
       if (!option || option.disabled) {
+        return;
+      }
+      // An additive picker owns its selections outside this single-value trigger.
+      if (cfg.pickOnly) {
+        this.close();
+        this.runChangeExpression(option);
         return;
       }
 

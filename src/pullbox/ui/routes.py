@@ -21,6 +21,7 @@ from starlette.responses import Response
 import pullbox
 from pullbox.api.deps import load_sidebar_health_counts
 from pullbox.config import get_settings
+from pullbox.core.genres import GENRE_NAMES
 from pullbox.core.naming import (
     resolve_collection_non_standard_file_template,
     resolve_single_non_standard_file_template,
@@ -116,6 +117,7 @@ def get_instance_name() -> str:
 
 
 templates.env.globals["instance_name"] = get_instance_name
+templates.env.globals["genre_names"] = GENRE_NAMES
 templates.env.globals["browser_cover"] = browser_cover
 templates.env.filters["sanitize_rich_html"] = _sanitize_rich_html_filter
 

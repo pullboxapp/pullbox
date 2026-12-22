@@ -25,6 +25,7 @@ from pullbox.core.comicinfo_text import (
     selectable_single_line,
 )
 from pullbox.core.featured_names import ResourceIds, cast_names
+from pullbox.core.genres import normalize_genres
 from pullbox.core.issue_barcodes import (
     BARCODE_HELP,
     NATIVE_BARCODES,
@@ -610,7 +611,8 @@ def custom_issue_value(field: str, text: str) -> object:
             credits.append({"name": name.strip(), "role": role.strip()})
         value = credits
     try:
-        return getattr(MetadataValues.model_validate({field: value}), field)
+        parsed = getattr(MetadataValues.model_validate({field: value}), field)
+        return normalize_genres(parsed) if field == "genres" and parsed else parsed
     except ValidationError:
         if field in BARCODE_HELP:
             raise IssueMetadataEditError(BARCODE_HELP[field]) from None
@@ -1054,6 +1056,8 @@ def prepare_issue_editor(
                         "Choose a shared rating or clear it."
                     )
                 values[field] = options[edit.source]
+                if field == "genres" and edit.source in {"ComicInfo.xml", "MetronInfo.xml"}:
+                    values[field] = normalize_genres(cast("tuple[str, ...]", values[field]))
             else:
                 raise ArchiveMetadataRenderError("choices_changed", field)
             locked = edit.source != "reset" if edit.protect is None else edit.protect

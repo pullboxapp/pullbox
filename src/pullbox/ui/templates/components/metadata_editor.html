@@ -107,7 +107,28 @@
               <template x-if="field.options.length && field.key !== 'series.language' && !['publication', 'dimensions'].includes(field.input_type)">
                 <div>{{ dropdown_select(name=prefix ~ "-editor-value", trigger_id_expression="'" ~ prefix ~ "-editor-value-' + field.key", local_model="drafts[field.key].value", options_expression="valueOptions(field)", local_on_change="directEdit(field)", disabled_expression="busy || locked(field) || field.read_only === true") }}</div>
               </template>
-              <template x-if="!field.options.length && field.input_type === 'textarea'">
+              <template x-if="field.key === 'genres' || field.key === 'series.genres'">
+                <div x-data='genrePicker({{ genre_names|tojson }})' class="space-y-2">
+                  {{ dropdown_select(name=prefix ~ "-editor-genres", trigger_id_expression="'" ~ prefix ~ "-editor-value-' + field.key",
+                      options_expression="genreOptions(field)", search_label="Search or add a genre",
+                      pick_suggestions="genreOptions(field, $event.target.value)",
+                      local_on_change="changeGenre(field, $event.detail.value)",
+                      disabled_expression="busy || locked(field) || field.read_only === true || genreList(field).length >= 128") }}
+                  <div class="flex flex-wrap gap-2" x-show="genreList(field).length">
+                    <template x-for="genre in genreList(field)" :key="genre">
+                      <span class="pill pill-neutral max-w-full">
+                        <span class="truncate" x-text="genre" :title="genre"></span>
+                        <button type="button" class="icon-btn shrink-0" :aria-label="'Remove ' + genre"
+                                :disabled="busy || locked(field) || field.read_only === true"
+                                @click="changeGenre(field, genre, true)">
+                          <svg aria-hidden="true" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18L18 6"/></svg>
+                        </button>
+                      </span>
+                    </template>
+                  </div>
+                </div>
+              </template>
+              <template x-if="!field.options.length && field.input_type === 'textarea' && !['genres', 'series.genres'].includes(field.key)">
                 <textarea class="input-pb w-full min-h-32" :id="'{{ prefix }}-editor-value-' + field.key" rows="5" x-model="drafts[field.key].value" :maxlength="field.max_length || null" :disabled="busy"></textarea>
               </template>
               <template x-if="!field.row && !field.options.length && !['textarea', 'titles'].includes(field.input_type)">

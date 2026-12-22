@@ -14,6 +14,7 @@ from sqlalchemy import JSON, Text, cast, select, type_coerce
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
+from pullbox.core.genres import normalize_genres
 from pullbox.core.languages import LANGUAGE_OPTIONS, language_code
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.core.metadata_identity_state import IdentityVerificationState
@@ -134,7 +135,7 @@ _FIELD_HELP = {
     "publication_titles": (
         "These titles do not change the alternate names used for search and import."
     ),
-    "genres": "One genre per line, without commas.",
+    "genres": "Choose a genre or add a custom name without commas.",
     "keywords": "One keyword per line. Commas stay part of the keyword.",
 }
 _CERTAINTY = {"Exact": False, "Approximate": True}
@@ -266,7 +267,8 @@ def _validated(field: str, value: object) -> object:
             value = SeriesType(value).value
         if field in SERIES_LABEL_FIELDS and isinstance(value, str):
             value = tuple(line.strip() for line in value.split("\n") if line.strip())
-        return getattr(MetadataValues.model_validate({field: value}), field)
+        parsed = getattr(MetadataValues.model_validate({field: value}), field)
+        return normalize_genres(parsed) if field == "genres" and parsed else parsed
     except (ValueError, TypeError):
         if field in SERIES_LABEL_FIELDS:
             raise ValueError(

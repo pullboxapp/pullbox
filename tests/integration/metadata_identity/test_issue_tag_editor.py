@@ -131,6 +131,35 @@ async def test_library_labels_are_ordered_independent_and_keep_xml_sources(
         assert (path.read_bytes(), path.stat().st_mtime_ns) == before
 
 
+async def test_genre_aliases_keep_the_only_identified_spelling_on_review(
+    identity_probe_db, tmp_path
+):
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        await source(
+            factory,
+            plan,
+            path,
+            "",
+            "",
+            ci_extra="<Genre>Superhero, Super-Hero</Genre>",
+            mi_extra='<Genres><Genre>Superhero</Genre><Genre id="10">Super-Hero</Genre></Genres>',
+        )
+        edits = {"genres": {"source": "MetronInfo.xml"}}
+        assert await edit(factory, issue, edits) == "written"
+        saved = await read(factory, issue)
+        assert saved.values["genres"] == "Superhero"
+        assert saved.source_labels["genres"] == "MetronInfo.xml"
+        with ZipFile(path) as archive:
+            assert ET.fromstring(archive.read("ComicInfo.xml")).findtext("Genre") == "Superhero"
+            mi = ET.fromstring(archive.read("MetronInfo.xml"))
+            assert [(n.text, n.get("id")) for n in mi.findall("Genres/Genre")] == [
+                ("Superhero", "10")
+            ]
+            assert archive.read("page.jpg") == b"page bytes"
+
+
 async def test_genre_edit_preserves_ids_by_field_and_requires_fresh_review(
     identity_probe_db, tmp_path
 ):

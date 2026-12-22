@@ -52,7 +52,8 @@
   on_change="",
   value_expression="",
   panel_host="body",
-  search_label=""
+  search_label="",
+  pick_suggestions=""
 ) %}
 {%- set normalized_size = namespace(value=size) -%}
 {%- if normalized_size.value == "default" -%}
@@ -94,6 +95,7 @@
     fitWidth: {{ "true" if fit_width else "false" }},
     wrapOptions: {{ "true" if wrap_options else "false" }},
     {% if search_label %}searchable: true,{% endif %}
+    {% if pick_suggestions %}pickOnly: true,{% endif %}
     changeExpression: {{ change_handler.value|trim|tojson }}
   })'
   x-init="init()"
@@ -204,7 +206,7 @@
       {% if search_label %}
       <div class="sticky top-0 bg-pb-card px-2 pb-1">
         <input type="search" class="input-pb w-full" x-ref="search" placeholder="{{ search_label }}"
-               aria-label="{{ search_label }}" autocomplete="off" @input.stop="filterOptions($event.target.value)"
+               aria-label="{{ search_label }}" autocomplete="off" @input.stop="filterOptions($event.target.value{% if pick_suggestions %}, {{ pick_suggestions }}{% endif %})"
                @keydown.space.stop @keydown.home.stop @keydown.end.stop
                @keydown.arrow-down.prevent.stop="focusBoundary('start')"
                @keydown.arrow-up.prevent.stop="focusBoundary('end')">

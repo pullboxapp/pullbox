@@ -13,6 +13,7 @@ from pullbox.core.archive_metadata import ArchiveMetadataFiles
 from pullbox.core.archive_metadata_fields import archive_language_code, normalize_comicinfo_aliases
 from pullbox.core.comicinfo_text import descriptive_text
 from pullbox.core.featured_names import APPEARANCE_FIELDS
+from pullbox.core.genres import genre_name
 from pullbox.core.metadata_xml import MetadataXmlError, parse_metadata_xml
 from pullbox.core.metroninfo_schema import validate_metroninfo_xml
 from pullbox.schemas.issue_file_metadata import (
@@ -521,7 +522,7 @@ def _shared_lists(
         return _LIST_FIELDS
 
     def names(labels: tuple[str, ...]) -> set[str]:
-        return {"Super-Hero" if name == "Superhero" else name for name in labels}
+        return {genre_name(name) for name in labels}
 
     expected = names(right)
     ids = [node.attrib["id"] for node in nodes if "id" in node.attrib]
@@ -685,27 +686,43 @@ def editor_arc_value(
 
 
 def _replace_list(mi: ET.Element, path: str, values: tuple[str, ...]) -> None:
+    def match_key(label: str) -> str:
+        return genre_name(label) if path == "Genres/Genre" else label
+
     parent_tag, child_tag = path.split("/")
     parent = mi.find(parent_tag)
     assert parent is not None
     old = parent.findall(child_tag)
     matches_by_label: defaultdict[str, list[ET.Element]] = defaultdict(list)
     for node in old:
-        matches_by_label[(node.text or "").strip()].append(node)
-    counts = Counter(values)
+        matches_by_label[match_key((node.text or "").strip())].append(node)
+    counts = Counter(map(match_key, values))
     for label, matches in matches_by_label.items():
+        if any(len(node) for node in matches):
+            raise ArchiveMetadataRenderError("unsupported_content", parent_tag)
+        if path == "Genres/Genre" and len(matches) > 1 and counts[label] == 1:
+            # A prior combine can leave an unannotated alias beside the native genre.
+            identified = [node for node in matches if "id" in node.attrib]
+            if (
+                len(identified) == 1
+                and len({(node.text or "").strip() for node in matches}) == len(matches)
+                and all(
+                    not node.attrib and not (node.tail or "").strip()
+                    for node in matches
+                    if node is not identified[0]
+                )
+            ):
+                matches[:] = identified
         if (
             counts[label]
             and (len(matches) != 1 or counts[label] != 1)
             and any("id" in node.attrib for node in matches)
         ):
             raise ArchiveMetadataRenderError("ambiguous_list_id", parent_tag)
-        if any(len(node) for node in matches):
-            raise ArchiveMetadataRenderError("unsupported_content", parent_tag)
     for node in old:
         parent.remove(node)
     for value in values:
-        matches = matches_by_label[value]
+        matches = matches_by_label[match_key(value)]
         node = deepcopy(matches[0]) if len(matches) == 1 else ET.Element(child_tag)
         node.text = value
         parent.append(node)

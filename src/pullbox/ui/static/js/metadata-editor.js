@@ -1,3 +1,31 @@
+function genrePicker(names) {
+  const labels = [...new Set(Object.values(names))];
+  const canonical = name => Object.hasOwn(names, name.toLowerCase()) ? names[name.toLowerCase()] : name;
+  return {
+    genreList(field) {
+      const value = this.drafts[field.key]?.value || "";
+      return [...new Set(value.split("\n").filter(Boolean).map(canonical))];
+    },
+    genreOptions(field, query = "") {
+      const selected = new Set(this.genreList(field).map(label => label.toLowerCase()));
+      const raw = query.trim();
+      const term = canonical(raw).toLowerCase();
+      const items = labels.filter(label => label.toLowerCase().includes(term))
+        .map(label => ({value: label, label, disabled: selected.has(label.toLowerCase())}));
+      if (!term) items.unshift({value: "", label: "Add genre", disabled: true});
+      else if (!Object.hasOwn(names, term) && !selected.has(term) && !raw.includes(",") && raw.length <= 255)
+        items.push({value: raw, label: "Add " + raw, disabled: false});
+      return items;
+    },
+    changeGenre(field, label, remove = false) {
+      if (this.busy || this.locked(field) || field.read_only) return;
+      const items = this.genreList(field);
+      this.drafts[field.key].value = (remove ? items.filter(item => item !== label) : [...items, label]).join("\n");
+      this.directEdit(field);
+    },
+  };
+}
+
 /* Shared editor interactions. Each editor owns its draft payload and save workflow. */
 function metadataEditorControls(endpoint, entity) {
   return {

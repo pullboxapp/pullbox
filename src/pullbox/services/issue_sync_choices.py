@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from xml.etree.ElementTree import Element
 
 from pullbox.core.archive_metadata_fields import xml_credits
+from pullbox.core.genres import normalize_genres
 from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.core.metroninfo_schema import metron_credit_roles
 from pullbox.schemas.issue_file_metadata import FileMetadataConflict, FileMetadataOption
@@ -227,6 +228,8 @@ def _validated(key: str, text: str) -> str:
 
 
 def _combine(key: str, values: list[str]) -> str | None:
+    if key == "genres":
+        values = ["\n".join(normalize_genres(text.splitlines())) for text in values]
     if key not in {"credits", "genres", "tags"} or len(set(values)) < 2:
         return None
     unique: dict[str, str] = {}
