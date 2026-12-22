@@ -42,6 +42,9 @@ class EditionOffer:
             return True
         return any(self.codes & edition_codes(c.barcode, c.barcode) for c in self.covers)
 
+    def confirmed_for(self, values: MetadataValues, confirmed: set[EditionCode]) -> bool:
+        return bool(self.codes & confirmed) and _compatible(values, self)
+
 
 def provider_offers(
     rows: Sequence[ProviderIssueRead], now: datetime, *, reviewed_gcd: bool
@@ -91,28 +94,34 @@ def _compatible(values: MetadataValues, offer: EditionOffer) -> bool:
     return True
 
 
-def apply_verified_editions(
-    snapshot: MetadataSnapshot, offers: list[EditionOffer], policies: Sequence[SourcePolicyRead]
-) -> MetadataSnapshot:
-    saved = snapshot.values
+def confirmed_edition_codes(
+    saved: MetadataValues, offers: Sequence[EditionOffer]
+) -> set[EditionCode]:
+    """Printing evidence is independent of whether any saved field would change."""
     selected = edition_codes(saved.isbn, saved.upc)
     if not selected and (saved.printing or saved.variant_name or saved.distributor_sku):
-        return snapshot
+        return set()
     witnesses: dict[EditionCode, set[IdentityNamespace]] = defaultdict(set)
     for offer in offers:
         if offer.ambiguous():
-            return snapshot
+            return set()
         for code in offer.codes:
             witnesses[code].add(offer.namespace)
     # Two transports for the same catalog are not independent witnesses.
-    confirmed = selected or {code for code, sources in witnesses.items() if len(sources) >= 2}
-    if not confirmed:
-        return snapshot
     if not selected and len({scheme for scheme, _ in witnesses}) != len(witnesses):
+        return set()
+    return selected or {code for code, sources in witnesses.items() if len(sources) >= 2}
+
+
+def apply_verified_editions(
+    snapshot: MetadataSnapshot, offers: list[EditionOffer], policies: Sequence[SourcePolicyRead]
+) -> MetadataSnapshot:
+    confirmed = confirmed_edition_codes(snapshot.values, offers)
+    if not confirmed:
         return snapshot
     priority = FieldPriority(policies)
     for offer in sorted(offers, key=lambda o: priority.rank(o.source, MetadataDomain.CORE)):
-        if offer.codes & confirmed and _compatible(snapshot.values, offer):
+        if offer.confirmed_for(snapshot.values, confirmed):
             snapshot = supplement(
                 snapshot, offer.fields, offer.checked, policies, source=offer.source
             )

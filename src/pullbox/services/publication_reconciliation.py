@@ -84,6 +84,7 @@ class Field:
     proposed: str
     evidence: tuple[str, ...]
     reason: str
+    via_series: bool = False
 
 
 @dataclass(frozen=True)
@@ -100,8 +101,10 @@ class Record:
             return "Needs review"
         if not self.fields:
             return "Not enough evidence"
-        if any(f.proposed != f.current for f in self.fields):
+        if any(f.proposed != f.current and not f.via_series for f in self.fields):
             return "Verified"
+        if any(f.via_series for f in self.fields):
+            return "Via series"
         return "Already current"
 
 
@@ -129,7 +132,7 @@ class Preview:
     @property
     def counts(self) -> dict[str, int]:
         counts = dict.fromkeys(
-            ("Verified", "Needs review", "Not enough evidence", "Already current"), 0
+            ("Verified", "Via series", "Needs review", "Not enough evidence", "Already current"), 0
         )
         for group in self.groups:
             for item in (group.series, *group.issues):
@@ -145,8 +148,14 @@ def _compare(
     *,
     printing: bool,
     reviewed: bool,
+    parent: Record | None = None,
 ) -> tuple[Field, ...]:
     previous = normalize(label=legacy)
+    defaults = (
+        {f.label: f.proposed for f in parent.fields if not f.current and f.proposed}
+        if parent and parent.status == "Verified"
+        else {}
+    )
     fields = []
     for key, label in _FIELDS.items():
         present = _display(current, key)
@@ -183,8 +192,22 @@ def _compare(
             evidence.append(
                 f"{'Inherited from series' if key in current.inherited else 'Saved'}: {origin}"
             )
+        # A book's ordinal is never inherited from the series volume.
+        via_series = (
+            not reasons
+            and not present
+            and key != "volume_designation"
+            and defaults.get(label) == proposed
+        )
         fields.append(
-            Field(label, present, proposed, tuple(evidence), " ".join(dict.fromkeys(reasons)))
+            Field(
+                label,
+                present,
+                proposed,
+                tuple(evidence),
+                " ".join(dict.fromkeys(reasons)),
+                via_series,
+            )
         )
     return tuple(fields)
 
@@ -211,6 +234,7 @@ async def _record(
     series: Series,
     data: SeriesEvidence,
     issue: Issue | None = None,
+    parent: Record | None = None,
 ) -> Record:
     iid = issue.id if issue else None
     kind = Kind.ISSUE if issue else Kind.SERIES
@@ -251,16 +275,21 @@ async def _record(
     ):
         printing = await publication_evidence.verified_printing(
             db,
-            series.id,
-            issue.id,
-            issue.effective_issue_number_text,
+            series,
+            issue,
             snapshot,
             data,
             catalogs,
         )
     reviewed = local_id in data.reviewed if issue else bool(data.reviewed)
     fields = _compare(
-        current, legacy.value, offers, _protected(snapshot), printing=printing, reviewed=reviewed
+        current,
+        legacy.value,
+        offers,
+        _protected(snapshot),
+        printing=printing,
+        reviewed=reviewed,
+        parent=parent if not reason else None,
     )
     return Record(local_id, title, legacy.display_name or "Issue", fields, reason)
 
@@ -268,9 +297,16 @@ async def _record(
 async def _group(db: AsyncSession, series: Series, catalogs: Catalogs) -> Group:
     rows = (
         await db.execute(
-            select(Issue, IssueEdition.edition_format)
+            select(Issue, IssueEdition.edition_format, IssueEdition.cover_type)
             .options(
-                load_only(Issue.id, Issue.issue_type, Issue.issue_number, Issue.issue_number_text)
+                load_only(
+                    Issue.id,
+                    Issue.issue_type,
+                    Issue.issue_number,
+                    Issue.issue_number_text,
+                    Issue.store_date,
+                    Issue.release_date,
+                )
             )
             .outerjoin(
                 IssueEdition,
@@ -280,7 +316,7 @@ async def _group(db: AsyncSession, series: Series, catalogs: Catalogs) -> Group:
             .order_by(Issue.issue_number, Issue.id)
         )
     ).all()
-    numbers = {issue.id: issue.effective_issue_number_text for issue, _ in rows}
+    numbers = {issue.id: issue.effective_issue_number_text for issue, _, _ in rows}
     data = await publication_evidence.collect(db, series, numbers, catalogs)
     parent = await _record(db, catalogs, series, data)
     # A stored observation or import snapshot can outlive its provider response.
@@ -307,14 +343,15 @@ async def _group(db: AsyncSession, series: Series, catalogs: Catalogs) -> Group:
     )
     separate = set(await db.scalars(recorded.union_all(imported)))
     issues = []
-    for issue, saved_format in rows:
+    for issue, saved_format, cover_type in rows:
         if (
             issue.issue_type != IssueType.ISSUE
             or saved_format
+            or cover_type
             or issue.id in data.issues
             or issue.id in separate
         ):
-            issues.append(await _record(db, catalogs, series, data, issue))
+            issues.append(await _record(db, catalogs, series, data, issue, parent))
     available: set[Namespace] = set()
     classified: set[Namespace] = set()
     for offer in data.series:

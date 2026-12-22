@@ -275,20 +275,27 @@ class _Resolved:
                 self.inherited.discard(key)
 
     async def physical(
-        self, session: AsyncSession, local_id: int, field: str, saved: str | None
+        self,
+        session: AsyncSession,
+        local_id: int,
+        field: str,
+        saved: str | None,
+        *,
+        cover_type: str | None = None,
     ) -> None:
         kind = MetadataEntityKind.SERIES if field == "binding" else MetadataEntityKind.ISSUE
         baseline = await load_metadata_baseline(session, kind, local_id)
-        origin = (
-            next((o for o in baseline.snapshot.origins if o.field == field), None)
-            if baseline
-            else None
-        )
-        protected = bool(origin and origin.user_override)
+        origins = {o.field: o for o in baseline.snapshot.origins} if baseline else {}
         facts = normalize(binding=saved)
+        construction = normalize(construction=cover_type).construction
         for key in ("binding", "construction"):
+            origin = origins.get(field)
             value = getattr(facts, key)
-            if protected or (
+            if key == "construction" and kind == MetadataEntityKind.ISSUE:
+                cover = origins.get("cover_type")
+                if construction or (cover and cover.user_override):
+                    value, origin = construction, cover
+            if (origin and origin.user_override) or (
                 value
                 and (
                     key not in self.values
@@ -338,10 +345,18 @@ async def classification(
                     result.values[key] = value
                     result.sources[key] = "import"
                     result.inherited.discard(key)
-        label = await session.scalar(
-            select(IssueEdition.edition_format).where(
-                IssueEdition.issue_id == issue_id, IssueEdition.edition_key == "library"
+        edition = (
+            await session.execute(
+                select(IssueEdition.edition_format, IssueEdition.cover_type).where(
+                    IssueEdition.issue_id == issue_id, IssueEdition.edition_key == "library"
+                )
             )
+        ).one_or_none()
+        await result.physical(
+            session,
+            issue_id,
+            "edition_format",
+            edition.edition_format if edition else None,
+            cover_type=edition.cover_type if edition else None,
         )
-        await result.physical(session, issue_id, "edition_format", label)
     return result.read()

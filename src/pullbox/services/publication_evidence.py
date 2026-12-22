@@ -1,5 +1,6 @@
 """Publication evidence for review. Only local catalogs and verified saved responses."""
 
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from itertools import batched
@@ -9,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.edition_evidence import title_key
 from pullbox.core.issue_numbers import normalize_issue_number_text
+from pullbox.core.issue_publication_date import parse_publication_date
 from pullbox.core.metadata_identity import IdentityNamespace as Namespace
 from pullbox.core.metadata_identity import MetadataEntityKind as Kind
 from pullbox.core.metadata_identity import MetadataSource as Source
@@ -44,12 +46,12 @@ from pullbox.services import (
 )
 from pullbox.services.catalog.reader import get_catalog_reader
 from pullbox.services.gcd_local_activation import active_snapshot
-from pullbox.services.gcd_unnumbered import reviewed_edition
+from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, reviewed_edition
 from pullbox.services.issue_metadata_editor import custom_issue_value
 from pullbox.services.metadata_discovery import MetadataSourceError
 from pullbox.services.metadata_edition_refresh import (
     EditionOffer,
-    apply_verified_editions,
+    confirmed_edition_codes,
     provider_offers,
 )
 from pullbox.services.metadata_editions import EDITION_FIELDS
@@ -91,15 +93,44 @@ class Catalogs:
         return catalogs
 
 
-def _series_check(series: Series, title: str | None, year: int | None) -> str:
-    if not title or title_key(title) != title_key(series.title):
-        return "The provider title is missing or differs from the library title."
-    if not year or year != series.year_start or series.year_start_uncertain:
+def _alias(title: str, year: int) -> str:
+    """Compare typography only, never strip an edition, volume or subtitle."""
+    words = re.sub(r"(?<=[a-z])(?=[A-Z][a-z])", " ", title)
+    key = title_key(words).removesuffix(f" ({year})")
+    key = key.replace("[", "(").replace("]", ")").replace(" & ", " and ")
+    key = re.sub(r"^(?:the|an|a) ", "", key)
+    return re.sub(rf"\b{year} annual$", f"annual {year}", key)
+
+
+async def _series_check(
+    db: AsyncSession,
+    series: Series,
+    title: str | None,
+    year: int | None,
+    *,
+    cover_year: int | None = None,
+) -> str:
+    if not year or not series.year_start or series.year_start_uncertain:
         return "The series start year is missing, uncertain or different."
+    if title and title_key(title) == title_key(series.title):
+        if year == series.year_start or year == cover_year:
+            return ""
+        return "The series start year is missing, uncertain or different."
+    if not title or year != series.year_start or _alias(title, year) != _alias(series.title, year):
+        return "The provider title is missing or differs from the library title."
+    # Include other records outside the search results and the current page.
+    others = await db.scalars(
+        select(Series.title).where(Series.year_start == year, Series.id != series.id)
+    )
+    key = _alias(title, year)
+    if not key or any(_alias(other, year) == key for other in others):
+        return "More than one series could match this title and year."
     return ""
 
 
-def _series_profile(series: Series, profile: ProviderSeriesRead) -> Evidence:
+async def _series_profile(
+    db: AsyncSession, series: Series, profile: ProviderSeriesRead, cover_year: int | None = None
+) -> Evidence:
     choices = profile.publication_choices
     binding, size = choices.get("binding"), choices.get("dimensions")
     facts = normalize(
@@ -110,7 +141,9 @@ def _series_profile(series: Series, profile: ProviderSeriesRead) -> Evidence:
         binding=binding if isinstance(binding, str) else None,
         dimensions=size if isinstance(size, str) else None,
     )
-    reason = _series_check(series, profile.title, profile.year_start)
+    reason = await _series_check(
+        db, series, profile.title, profile.year_start, cover_year=cover_year
+    )
     if choices.get("year_start_uncertain"):
         reason = "The provider marks this start year as uncertain."
     return Evidence(profile.source, facts, reason)
@@ -125,10 +158,70 @@ class SeriesEvidence:
     issues: dict[int, list[Evidence]] = field(default_factory=dict)
     details: dict[int, IssueDetails] = field(default_factory=dict)
     edition: locg_editions.Edition | None = None
+    sole_issue_id: int | None = None
 
     def add_issue(self, iid: int, evidence: Evidence) -> None:
         if any(evidence.facts.model_dump().values()):
             self.issues.setdefault(iid, []).append(evidence)
+
+
+async def _gcd_cover_year(
+    db: AsyncSession,
+    series: Series,
+    data: SeriesEvidence,
+    catalogs: Catalogs,
+) -> int | None:
+    """Identify a run dated by its first cover rather than its first sale."""
+    if not catalogs.gcd or not series.year_start or series.series_type != SeriesType.STANDARD:
+        return None
+    first = await db.scalar(
+        select(Issue)
+        .where(Issue.series_id == series.id)
+        .order_by(Issue.issue_number, Issue.id)
+        .limit(1)
+    )
+    if not first or first.effective_issue_number_text != "1" or first.id in data.reviewed:
+        return None
+    link = data.claims.get(first.id, {}).get(Namespace.GCD)
+    sale, cover = first.store_date, first.release_date
+    if (
+        not link
+        or not sale
+        or not cover
+        or sale.year != series.year_start
+        or cover.year != sale.year + 1
+    ):
+        return None
+    try:
+        row = (await catalogs.gcd.issue(link.external_id)).data
+        if (
+            not row
+            or row.source != Source.GCD_LOCAL
+            or row.identity_namespace != Namespace.GCD
+            or row.external_id != link.external_id
+            or row.series_external_id != data.links[Namespace.GCD][1]
+            or not _number_matches(row.issue_number_text, "1")
+            or row.gcd_store_date_unverified
+            or row.store_date != sale
+        ):
+            return None
+        if row.cover_date and row.cover_date != cover:
+            return None
+        if row.publication_date_choice:
+            date = parse_publication_date(row.publication_date_choice)
+            if (
+                date.uncertain
+                or date.precision not in ("day", "month")
+                or not date.iso
+                or not cover.isoformat().startswith(date.iso)
+            ):
+                return None
+        elif not row.cover_date:
+            return None
+    except (ValueError, MetadataSourceError, OSError, TimeoutError):
+        catalogs.notices.add("GCD Local could not verify a first issue's dates.")
+        return None
+    return cover.year
 
 
 async def _series(
@@ -138,6 +231,7 @@ async def _series(
     catalogs: Catalogs,
 ) -> None:
     links = data.links
+    cover_year = None
     if (link := links.get(Namespace.COMICVINE)) and catalogs.cv:
         try:
             cv = await get_catalog_reader().series(int(link[1]))
@@ -149,7 +243,7 @@ async def _series(
                     Evidence(
                         Source.COMICVINE_LOCAL,
                         normalize(title=cv.title),
-                        _series_check(series, cv.title, cv.year_start),
+                        await _series_check(db, series, cv.title, cv.year_start),
                     )
                 )
     if (link := links.get(Namespace.GCD)) and catalogs.gcd:
@@ -158,8 +252,14 @@ async def _series(
         except (ValueError, MetadataSourceError, OSError, TimeoutError):
             catalogs.notices.add("GCD Local could not check some series.")
         else:
-            if gcd and gcd.external_id == link[1]:
-                data.series.append(_series_profile(series, gcd))
+            if gcd and series_editor_sources._matches(gcd, Source.GCD_LOCAL, link[1], links):
+                if (
+                    series.year_start
+                    and gcd.year_start == series.year_start + 1
+                    and not gcd.publication_choices.get("year_start_uncertain")
+                ):
+                    cover_year = await _gcd_cover_year(db, series, data, catalogs)
+                data.series.append(await _series_profile(db, series, gcd, cover_year))
 
     saved = {
         r.identity_id: r
@@ -192,7 +292,7 @@ async def _series(
                             title=hit.title,
                             publishing=hit.overview.archive_format if hit.overview else None,
                         ),
-                        _series_check(series, hit.title, hit.year),
+                        await _series_check(db, series, hit.title, hit.year),
                     )
                 )
             continue
@@ -219,10 +319,12 @@ async def _series(
                         binding=values.get("binding"),
                         publishing=values.get("archive_format"),
                     ),
-                    _series_check(
+                    await _series_check(
+                        db,
                         series,
                         values.get("title"),
                         int(year) if len(year) == 4 and year.isdecimal() else None,
+                        cover_year=cover_year if namespace == Namespace.GCD else None,
                     ),
                 )
             )
@@ -236,7 +338,11 @@ async def _series(
                 MetadataFetch[ProviderSeriesRead],
             )
             if profile and series_editor_sources._matches(profile, api.source, external, links):
-                data.series.append(_series_profile(series, profile))
+                data.series.append(
+                    await _series_profile(
+                        db, series, profile, cover_year if namespace == Namespace.GCD else None
+                    )
+                )
 
 
 def _number_matches(number: str, expected: str) -> bool:
@@ -409,6 +515,8 @@ async def collect(
 ) -> SeriesEvidence:
     links = await series_editor_sources._links(db, series.id)
     data = SeriesEvidence(links, {}, set())
+    if len(numbers) == 1 and series.issue_count == 1:
+        data.sole_issue_id = next(iter(numbers))
     for claim in await db.scalars(
         select(IssueExternalIdentity)
         .join(Issue)
@@ -437,24 +545,66 @@ async def collect(
     return data
 
 
+async def _printing_number_matches(
+    profile: ProviderIssueRead,
+    series: Series,
+    issue: Issue,
+    snapshot: MetadataSnapshot,
+    data: SeriesEvidence,
+    catalogs: Catalogs,
+) -> bool:
+    number = issue.effective_issue_number_text
+    if not is_gcd_unnumbered(profile):
+        return _number_matches(profile.issue_number_text, number)
+    # Never equate [nn] with #1 globally. The linked catalog must prove this exact book.
+    sale = issue.store_date
+    if (
+        not catalogs.gcd
+        or not series.year_start
+        or series.year_start_uncertain
+        or data.sole_issue_id != issue.id
+        or issue.id in data.reviewed
+        or number != "1"
+        or snapshot.values.issue_number_text != number
+        or not sale
+        or profile.store_date != sale
+        or profile.gcd_store_date_unverified
+        or snapshot.values.store_date != sale
+    ):
+        return False
+    try:
+        exact = await catalogs.gcd.unnumbered_issue_id(
+            profile.series_external_id, series.year_start, store_date=sale, automatic=True
+        )
+    except (ValueError, MetadataSourceError, OSError, TimeoutError):
+        catalogs.notices.add("GCD Local could not verify a standalone printing.")
+        return False
+    return exact == profile.external_id
+
+
 async def verified_printing(
     db: AsyncSession,
-    series_id: int,
-    iid: int,
-    number: str,
+    series: Series,
+    issue: Issue,
     snapshot: MetadataSnapshot | None,
     data: SeriesEvidence,
     catalogs: Catalogs,
 ) -> bool:
-    """Run the refresh printing check on an immutable snapshot, without saving it."""
+    """Use the same identifier and ambiguity checks as refresh, without merging fields."""
+    iid = issue.id
     detail = data.details.get(iid)
-    if not snapshot or not detail or not detail.edition_format:
+    if not snapshot or not detail:
+        return False
+    choices = locg_issue_editor.locg_choices(detail)
+    edition = {k: custom_issue_value(k, choices[k]) for k in EDITION_FIELDS & choices.keys()}
+    now = datetime.now(UTC)
+    locg = EditionOffer("locg", edition, now, detail.alternate_covers)
+    if not locg.codes or locg.ambiguous():
         return False
     claims = data.claims[iid]
-    bindings = await editor_observations.issue_bindings(db, iid, series_id)
+    bindings = await editor_observations.issue_bindings(db, iid, series.id)
     saved = await editor_observations.retained(db, bindings, ProviderIssueRead)
     profiles: list[ProviderIssueRead] = []
-    now = datetime.now(UTC)
     for source in dict.fromkeys([Source.GCD_LOCAL, *(p.source for p in catalogs.api), *saved]):
         ns = source.identity_namespace
         if (
@@ -488,7 +638,7 @@ async def verified_printing(
             and profile.identity_namespace == ns
             and profile.external_id == external
             and profile.series_external_id == data.links[ns][1]
-            and _number_matches(profile.issue_number_text, number)
+            and await _printing_number_matches(profile, series, issue, snapshot, data, catalogs)
             and all(
                 ref.entity_kind == Kind.ISSUE
                 and (
@@ -500,11 +650,5 @@ async def verified_printing(
         ):
             profiles.append(profile)
     offers = provider_offers(profiles, now, reviewed_gcd=iid in data.reviewed)
-    choices = locg_issue_editor.locg_choices(detail)
-    edition = {k: custom_issue_value(k, choices[k]) for k in EDITION_FIELDS & choices.keys()}
-    offers.append(EditionOffer("locg", edition, now, detail.alternate_covers))
-    updated = apply_verified_editions(snapshot, offers, catalogs.policies)
-    return bool(
-        updated.values.edition_format
-        and updated.values.edition_format != snapshot.values.edition_format
-    )
+    confirmed = confirmed_edition_codes(snapshot.values, [*offers, locg])
+    return locg.confirmed_for(snapshot.values, confirmed)

@@ -16,7 +16,8 @@
             <dt class="font-medium">{{ field.label }}</dt>
             <dd class="min-w-0 space-y-1 break-words sm:col-span-2">
               <p><span class="text-pb-text-sec">Current:</span> {{ field.current or 'Not set' }}
-                <span class="text-pb-text-sec">&middot; Proposed:</span> {{ field.proposed or 'No consensus' }}</p>
+                <span class="text-pb-text-sec">&middot; {{ 'Via series' if field.via_series else 'Proposed' }}:</span> {{ field.proposed or 'No consensus' }}</p>
+              {% if field.via_series %}<p class="text-pb-text-sec">Would inherit the series change without a separate issue edit.</p>{% endif %}
               <p class="text-pb-text-sec">{{ field.evidence|join(' · ') }}</p>
               {% if field.reason %}<p class="text-pb-warning">{{ field.reason }}</p>{% endif %}
             </dd>

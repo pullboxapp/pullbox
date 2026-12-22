@@ -1,14 +1,23 @@
 """Only evidence for the current verified identity can suggest a publication change."""
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
+import pytest
 from sqlalchemy import event, select
 
-from pullbox.core.metadata_identity import IdentityEvidenceKind, MetadataSource
+from pullbox.core.metadata_identity import (
+    ExternalIdentityRef,
+    IdentityEvidenceKind,
+    MetadataEntityKind,
+    MetadataSource,
+)
 from pullbox.core.metadata_identity import IdentityNamespace as Namespace
 from pullbox.core.metadata_identity_state import IdentityVerificationState as State
 from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueType
+from pullbox.models.issue_edition import IssueEdition
 from pullbox.models.metadata_identity import (
     IssueExternalIdentity,
     IssueProviderObservation,
@@ -16,10 +25,13 @@ from pullbox.models.metadata_identity import (
     SeriesProviderObservation,
 )
 from pullbox.providers.metadata.locg import EditionDetail, IssueDetails
+from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
+from pullbox.schemas.metadata_sources import EditionChoices, ProviderIssueRead, ProviderSeriesRead
 from pullbox.schemas.publication import PublicationFacts, PublicationRead
 from pullbox.services.editor_observations import Binding
 from pullbox.services.locg_cache import LocgStore
-from pullbox.services.publication_evidence import Evidence
+from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
+from pullbox.services.publication_evidence import Catalogs, Evidence
 from pullbox.services.publication_reconciliation import _compare, preview
 
 
@@ -225,3 +237,277 @@ def test_no_silent_choice_for_conflicts_protected_blanks_and_reviewed_editions()
         reviewed=True,
     )
     assert "protected" in locked.reason and "identity only" in locked.reason
+
+
+@pytest.fixture
+def catalog(monkeypatch):
+    volume = ProviderSeriesRead(
+        source=MetadataSource.GCD_LOCAL,
+        identity_namespace=Namespace.GCD,
+        external_id="41",
+        title="The Hero",
+        year_start=2020,
+        publishing_format="ongoing series",
+    )
+    member = ProviderIssueRead(
+        source=MetadataSource.GCD_LOCAL,
+        identity_namespace=Namespace.GCD,
+        series_external_id="41",
+        external_id="42",
+        issue_number_text="1",
+        store_date=date(2020, 11, 4),
+        publication_date_choice="January 2021",
+        edition_choices=EditionChoices(isbn="9780306406157"),
+    )
+    source = SimpleNamespace(
+        series=AsyncMock(return_value=SimpleNamespace(data=volume)),
+        issue=AsyncMock(return_value=SimpleNamespace(data=member)),
+        unnumbered_issue_id=AsyncMock(return_value="42"),
+    )
+
+    async def open_catalog(db, policies):
+        return Catalogs(policies, [], source, False)
+
+    monkeypatch.setattr(Catalogs, "open", open_catalog)
+    return volume, member, source
+
+
+async def linked_series(db):
+    series = Series(title="The Hero", sort_title="Hero", year_start=2020, issue_count=1)
+    db.add(series)
+    await db.flush()
+    issue = Issue(
+        series_id=series.id,
+        issue_number=1,
+        store_date=date(2020, 11, 4),
+        release_date=date(2021, 1, 1),
+    )
+    db.add(issue)
+    await db.flush()
+    db.add_all(
+        [
+            SeriesExternalIdentity(
+                series_id=series.id,
+                external_id="41",
+                identity_namespace=Namespace.GCD,
+                verification_state=State.VERIFIED,
+                evidence_kind=IdentityEvidenceKind.USER_SELECTION,
+            ),
+            IssueExternalIdentity(
+                issue_id=issue.id,
+                external_id="42",
+                identity_namespace=Namespace.GCD,
+                verification_state=State.VERIFIED,
+                evidence_kind=IdentityEvidenceKind.USER_SELECTION,
+            ),
+        ]
+    )
+    await db.flush()
+    return series, issue
+
+
+async def test_verified_title_variations_keep_edition_words_and_require_unique_run(
+    identity_probe_db, catalog
+):
+    _, factory, _ = identity_probe_db
+    volume, _, _ = catalog
+    async with factory.begin() as db:
+        series, _ = await linked_series(db)
+        for title, provider in [
+            ("The Hero", "Hero"),
+            ("AfterDark", "After Dark"),
+            ("Night & Day", "Night and Day"),
+            ("War (Collection)", "War [Collection]"),
+            ("Hero 2020 Annual", "Hero Annual 2020"),
+            ("Hero", "Hero (2020)"),
+        ]:
+            series.title = title
+            volume.title = provider
+            await db.flush()
+            assert (await preview(db)).groups[0].series.status == "Verified", title
+        for provider in ["Hero Volume 2", "Hero (2019)", "Hero HC", "Hero Deluxe Edition"]:
+            volume.title = provider
+            assert (await preview(db)).groups[0].series.status == "Needs review"
+        volume.title = "The Hero"
+        db.add(Series(title="The Hero", sort_title="Other", year_start=2020))
+        await db.flush()
+        (first, _) = (await preview(db)).groups
+        assert first.series.status == "Needs review"
+
+
+async def test_cover_year_exception_requires_first_issue_exact_store_and_cover_evidence(
+    identity_probe_db, catalog
+):
+    _, factory, _ = identity_probe_db
+    volume, member, _ = catalog
+    volume.year_start = 2021
+    async with factory.begin() as db:
+        _, issue = await linked_series(db)
+        assert (await preview(db)).groups[0].series.status == "Verified"
+        for key, value in [
+            ("store_date", date(2020, 11, 5)),
+            ("gcd_store_date_unverified", True),
+            ("issue_number_text", "2"),
+            ("external_id", "43"),
+            ("series_external_id", "51"),
+            ("publication_date_choice", "February 2021"),
+            ("publication_date_choice", "2021?"),
+        ]:
+            original = getattr(member, key)
+            setattr(member, key, value)
+            assert (await preview(db)).groups[0].series.status == "Needs review", key
+            setattr(member, key, original)
+        issue.release_date = None
+        await db.flush()
+        assert (await preview(db)).groups[0].series.status == "Needs review"
+
+
+async def test_unnumbered_issue_requires_singleton_exact_sale_and_same_printing(
+    identity_probe_db,
+    catalog,
+    monkeypatch,
+):
+    _, factory, _ = identity_probe_db
+    volume, member, source = catalog
+    volume.title = "A Collection"
+    member.issue_number_text = "[nn]"
+    async with factory.begin() as db:
+        series, _, _ = await seed(db)
+        series.issue_count = 1
+        issue = await db.scalar(select(Issue))
+        issue.store_date = member.store_date
+        db.add_all(
+            [
+                SeriesExternalIdentity(
+                    series_id=series.id,
+                    external_id="41",
+                    identity_namespace=Namespace.GCD,
+                    verification_state=State.VERIFIED,
+                    evidence_kind=IdentityEvidenceKind.USER_SELECTION,
+                ),
+                IssueExternalIdentity(
+                    issue_id=issue.id,
+                    external_id="42",
+                    identity_namespace=Namespace.GCD,
+                    verification_state=State.VERIFIED,
+                    evidence_kind=IdentityEvidenceKind.USER_SELECTION,
+                ),
+            ]
+        )
+        await db.flush()
+        snapshot = MetadataSnapshot(
+            entity_kind=MetadataEntityKind.ISSUE,
+            identities=tuple(
+                ExternalIdentityRef(ns, MetadataEntityKind.ISSUE, key)
+                for ns, key in [(Namespace.LOCG, "33"), (Namespace.GCD, "42")]
+            ),
+            values=MetadataValues(issue_number_text="1", store_date=issue.store_date),
+        )
+        await save_metadata_baselines(db, [MetadataBaselineWrite(issue.id, snapshot)])
+
+        async def status():
+            await db.flush()
+            return (await preview(db)).groups[0].issues[0].status
+
+        assert await status() == "Verified"
+        source.unnumbered_issue_id.assert_awaited_with(
+            "41",
+            2020,
+            store_date=date(2020, 11, 4),
+            automatic=True,
+        )
+        source.unnumbered_issue_id.return_value = "99"
+        assert await status() == "Needs review"
+        source.unnumbered_issue_id.return_value = "42"
+        member.store_date = date(2020, 11, 5)
+        assert await status() == "Needs review"
+        member.store_date = issue.store_date
+        member.edition_choices = EditionChoices(isbn="9780140328721")
+        assert await status() == "Needs review"
+        member.edition_choices = EditionChoices(isbn="9780306406157")
+        with monkeypatch.context() as patch:
+            patch.setattr("pullbox.services.publication_evidence.reviewed_edition", lambda *_: True)
+            assert await status() == "Needs review"
+        db.add(Issue(series_id=series.id, issue_number=2))
+        assert await status() == "Needs review"
+
+
+async def test_matching_saved_identifier_can_prove_construction_without_a_format_change(
+    identity_probe_db,
+):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        await seed(db)
+        observation = await db.scalar(select(IssueProviderObservation))
+        observation.values_json = {
+            **observation.values_json,
+            "detail": {
+                **observation.values_json["detail"],
+                "cover_type": "Perfect Bound",
+            },
+        }
+        issue = await db.scalar(select(Issue))
+        db.add(
+            IssueEdition(issue_id=issue.id, edition_key="library", edition_format="Trade Paperback")
+        )
+        snapshot = MetadataSnapshot(
+            entity_kind=MetadataEntityKind.ISSUE,
+            identities=(ExternalIdentityRef(Namespace.LOCG, MetadataEntityKind.ISSUE, "33"),),
+            values=MetadataValues(edition_format="Trade Paperback", isbn="9780306406157"),
+        )
+        await db.flush()
+        await save_metadata_baselines(db, [MetadataBaselineWrite(issue.id, snapshot)])
+        child = (await preview(db)).groups[0].issues[0]
+        assert child.status == "Verified"
+        assert [f.proposed for f in child.fields if f.proposed != f.current] == ["Perfect Bound"]
+
+
+async def test_cover_construction_is_not_missing_or_a_binding(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        series, _ = await linked_series(db)
+        issue = await db.scalar(select(Issue))
+        series.binding = "Hardcover; perfect bound"
+        db.add(IssueEdition(issue_id=issue.id, edition_key="library", cover_type="Case Bound"))
+        await db.flush()
+        (group,) = (await preview(db)).groups
+        (child,) = group.issues
+        assert {f.label: f.current for f in child.fields} == {
+            "Binding": "Hardcover",
+            "Construction": "Case Bound",
+        }
+        assert child.status == "Already current"
+
+
+async def test_matching_issue_proposal_depends_on_verified_parent_not_numbering(
+    identity_probe_db, catalog
+):
+    _, factory, _ = identity_probe_db
+    volume, _, _ = catalog
+    volume.publishing_format = "graphic novel"
+    async with factory.begin() as db:
+        series, _, _ = await seed(db)
+        series.title = volume.title
+        await db.delete(await db.scalar(select(SeriesProviderObservation)))
+        row = await db.scalar(select(IssueProviderObservation))
+        row.values_json = {**row.values_json, "detail": {"edition_format": "Graphic Novel"}}
+        db.add(
+            SeriesExternalIdentity(
+                series_id=series.id,
+                external_id="41",
+                identity_namespace=Namespace.GCD,
+                verification_state=State.VERIFIED,
+                evidence_kind=IdentityEvidenceKind.USER_SELECTION,
+            )
+        )
+        await db.flush()
+        report = await preview(db)
+        assert report.counts["Verified"] == 1
+        child = report.groups[0].issues[0]
+        assert child.status == "Via series"
+        assert not child.fields[0].current and child.fields[0].via_series
+        assert "LOCG: Graphic Novel" in child.fields[0].evidence
+        volume.year_start = 2019
+        report = await preview(db)
+        assert report.groups[0].series.status == "Needs review"
+        assert report.groups[0].issues[0].status == "Verified"
