@@ -203,3 +203,53 @@ def test_preview_publications(authed_page, seeded_server, imprint_records, width
     expect(panel.locator("form[method=post], input[type=checkbox]")).to_have_count(0)
     assert panel.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
     assert_no_axe_violations(page, name=f"publications-{theme}", include=["#publication-preview"])
+
+
+@pytest.mark.parametrize("width,theme", [(1280, "light"), (320, "dark")])
+def test_publication_field_decisions(authed_page, seeded_server, monkeypatch, width, theme):
+    from pullbox.schemas.publication import PublicationRead
+    from pullbox.services import publication_reconciliation as pub
+
+    async def compare(session, *, page, query):
+        saved = pub._compare(
+            PublicationRead(binding="hardcover"), "tpb", [], set(), printing=False, reviewed=False
+        )
+        series = pub.Record(1, "A Collection", "TPB", saved)
+        issue = pub.Record(
+            2,
+            "A Collection #1",
+            "Issue",
+            (
+                pub.Field(
+                    "Binding",
+                    "",
+                    "Trade Paperback",
+                    ("LOCG: Trade Paperback",),
+                    "Unverified printing.",
+                ),
+                pub.Field("Numbering", "", "Book 1", ("LOCG: Book 1",), ""),
+            ),
+        )
+        return pub.Preview((pub.Group(series, (issue,), 1, (), ()),), 1, page, query, ())
+
+    monkeypatch.setattr(pub, "preview", compare)
+    page = authed_page
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(f"{seeded_server}/utilities/reconcile-metadata?publication_page=1")
+    page.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
+    panel = page.locator("#publication-preview")
+    expect(panel).to_contain_text("Verified fields: 1")
+    expect(panel).to_contain_text("Partially verified: 1")
+    expect(panel).to_contain_text("Information only: 1")
+    panel.get_by_text("Compare series details").click()
+    expect(panel.get_by_text("legacy label differs")).to_be_visible()
+    panel.get_by_text("with separate details").click()
+    panel.get_by_text("Compare issue details").click()
+    details = panel.locator("li li")
+    expect(details.locator("dl > div").filter(has_text="Binding")).to_contain_text("Needs review")
+    expect(details.locator("dl > div").filter(has_text="Numbering")).to_contain_text("Verified")
+    expect(panel.locator("form[method=post], input[type=checkbox]")).to_have_count(0)
+    assert panel.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+    assert_no_axe_violations(
+        page, name=f"publication-fields-{theme}", include=["#publication-preview"]
+    )

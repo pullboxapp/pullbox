@@ -85,6 +85,11 @@ class Field:
     evidence: tuple[str, ...]
     reason: str
     via_series: bool = False
+    note: str = ""
+
+    @property
+    def verified(self) -> bool:
+        return bool(self.proposed and not self.current and not self.reason and not self.via_series)
 
 
 @dataclass(frozen=True)
@@ -96,15 +101,26 @@ class Record:
     reason: str = ""
 
     @property
+    def verified_fields(self) -> tuple[Field, ...]:
+        # A stale baseline or a changing catalog invalidates every field on this record.
+        if self.reason:
+            return ()
+        return tuple(f for f in self.fields if f.verified)
+
+    @property
     def status(self) -> str:
-        if self.reason or any(f.reason for f in self.fields):
+        if self.reason:
             return "Needs review"
         if not self.fields:
             return "Not enough evidence"
-        if any(f.proposed != f.current and not f.via_series for f in self.fields):
+        if any(f.reason for f in self.fields):
+            return "Partially verified" if self.verified_fields else "Needs review"
+        if self.verified_fields:
             return "Verified"
         if any(f.via_series for f in self.fields):
             return "Via series"
+        if any(f.note for f in self.fields):
+            return "Information only"
         return "Already current"
 
 
@@ -132,12 +148,29 @@ class Preview:
     @property
     def counts(self) -> dict[str, int]:
         counts = dict.fromkeys(
-            ("Verified", "Via series", "Needs review", "Not enough evidence", "Already current"), 0
+            (
+                "Verified",
+                "Partially verified",
+                "Via series",
+                "Needs review",
+                "Information only",
+                "Not enough evidence",
+                "Already current",
+            ),
+            0,
         )
         for group in self.groups:
             for item in (group.series, *group.issues):
                 counts[item.status] += 1
         return counts
+
+    @property
+    def verified_field_count(self) -> int:
+        return sum(
+            len(record.verified_fields)
+            for group in self.groups
+            for record in (group.series, *group.issues)
+        )
 
 
 def _compare(
@@ -151,11 +184,7 @@ def _compare(
     parent: Record | None = None,
 ) -> tuple[Field, ...]:
     previous = normalize(label=legacy)
-    defaults = (
-        {f.label: f.proposed for f in parent.fields if not f.current and f.proposed}
-        if parent and parent.status == "Verified"
-        else {}
-    )
+    defaults = {f.label: f.proposed for f in parent.verified_fields} if parent else {}
     fields = []
     for key, label in _FIELDS.items():
         present = _display(current, key)
@@ -173,7 +202,8 @@ def _compare(
             continue
         old = _display(previous, key)
         proposed = next(iter(values), present) if len(values) <= 1 else ""
-        if len(values) > 1 or key in current.conflicts:
+        disagreement = len(values) > 1 or key in current.conflicts
+        if disagreement:
             reasons.append("Providers disagree. Compare their values before deciding.")
         elif (old and old != proposed) or (present and present != proposed):
             reasons.append("The saved classification or legacy label differs.")
@@ -192,6 +222,9 @@ def _compare(
             evidence.append(
                 f"{'Inherited from series' if key in current.inherited else 'Saved'}: {origin}"
             )
+        # Blank with no consensus is a conflict, not an unchanged value.
+        message = " ".join(dict.fromkeys(reasons))
+        unchanged = bool(present and proposed == present and not disagreement)
         # A book's ordinal is never inherited from the series volume.
         via_series = (
             not reasons
@@ -205,8 +238,9 @@ def _compare(
                 present,
                 proposed,
                 tuple(evidence),
-                " ".join(dict.fromkeys(reasons)),
-                via_series,
+                reason="" if unchanged else message,
+                via_series=via_series,
+                note=message if unchanged else "",
             )
         )
     return tuple(fields)

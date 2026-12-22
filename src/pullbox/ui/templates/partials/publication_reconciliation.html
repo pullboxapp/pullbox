@@ -3,7 +3,8 @@
   <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
     <a class="min-w-0 break-words font-medium text-pb-accent hover:underline"
        href="/{{ 'issues' if issue else 'series' }}/{{ record.id }}">{{ record.title }}</a>
-    <span class="{{ 'text-pb-warning' if record.status == 'Needs review' else 'text-pb-success' if record.status == 'Verified' else 'text-pb-text-sec' }}">{{ record.status }}</span>
+    {% set status = record.status %}
+    <span class="{{ 'text-pb-warning' if status in ('Needs review', 'Partially verified') else 'text-pb-success' if status == 'Verified' else 'text-pb-text-sec' }}">{{ status }}</span>
   </div>
   <p class="text-pb-text-sec">Legacy {{ 'issue' if issue else 'series' }} label: {{ record.legacy }}</p>
   {% if record.reason %}<p class="text-pb-warning">{{ record.reason }}</p>{% endif %}
@@ -13,13 +14,26 @@
       <dl class="divide-y divide-pb-border">
         {% for field in record.fields %}
           <div class="grid min-w-0 gap-1 py-2 sm:grid-cols-3">
-            <dt class="font-medium">{{ field.label }}</dt>
+            <dt class="font-medium">
+              {{ field.label }}
+              {% if field.reason %}
+                <span class="block text-pb-warning">Needs review</span>
+              {% elif field in record.verified_fields %}
+                <span class="block text-pb-success">Verified</span>
+              {% elif field.note %}
+                <span class="block text-pb-text-sec">Information only</span>
+              {% endif %}
+            </dt>
             <dd class="min-w-0 space-y-1 break-words sm:col-span-2">
               <p><span class="text-pb-text-sec">Current:</span> {{ field.current or 'Not set' }}
-                <span class="text-pb-text-sec">&middot; {{ 'Via series' if field.via_series else 'Proposed' }}:</span> {{ field.proposed or 'No consensus' }}</p>
+                {% if not field.current or field.current != field.proposed %}
+                  <span class="text-pb-text-sec">&middot; {{ 'Via series' if field.via_series else 'Proposed' }}:</span> {{ field.proposed or 'No consensus' }}
+                {% endif %}
+              </p>
               {% if field.via_series %}<p class="text-pb-text-sec">Would inherit the series change without a separate issue edit.</p>{% endif %}
               <p class="text-pb-text-sec">{{ field.evidence|join(' · ') }}</p>
               {% if field.reason %}<p class="text-pb-warning">{{ field.reason }}</p>{% endif %}
+              {% if field.note %}<p class="text-pb-text-sec">{{ field.note }}</p>{% endif %}
             </dd>
           </div>
         {% endfor %}
@@ -47,7 +61,8 @@
           <span>Records on this page:</span>
           {% for status, count in publications.counts.items() %}<span>{{ status }}: {{ count }}</span>{% endfor %}
         </div>
-        <p class="text-sm text-pb-text-sec">Only issues with separate publication details are listed. Verified means the evidence supports a change, not that it has been applied.</p>
+        <p class="text-sm"><strong>Verified fields: {{ publications.verified_field_count }}</strong> on this page. No changes have been made.</p>
+        <p class="text-sm text-pb-text-sec">Only issues with separate publication details are listed. On partially verified records, only fields marked Verified are ready. Information only means no change is proposed.</p>
         <ul class="divide-y divide-pb-border text-sm">
           {% for group in publications.groups %}
             <li class="min-w-0 space-y-1 py-3">

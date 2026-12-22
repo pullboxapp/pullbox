@@ -32,7 +32,7 @@ from pullbox.services.editor_observations import Binding
 from pullbox.services.locg_cache import LocgStore
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.publication_evidence import Catalogs, Evidence
-from pullbox.services.publication_reconciliation import _compare, preview
+from pullbox.services.publication_reconciliation import Record, _compare, preview
 
 
 async def seed(db):
@@ -202,11 +202,17 @@ async def test_cached_book_title_requires_the_reviewed_issue_and_series(identity
     )
     await store.save_detail(32, book, IssueDetails(), datetime.now(UTC), binding)
     async with factory() as db:
-        (group,) = (await preview(db)).groups
-        fields = {f.label: f for f in group.issues[0].fields}
+        report = await preview(db)
+        (group,) = report.groups
+        issue = group.issues[0]
+        fields = {f.label: f for f in issue.fields}
         assert fields["Numbering"].evidence == ("LOCG: Volume 1",)
         assert fields["Binding"].proposed == "Trade Paperback"
         assert "printing" in fields["Binding"].reason
+        assert issue.status == "Partially verified"
+        assert issue.verified_fields == (fields["Numbering"],)
+        assert report.counts["Partially verified"] == 1
+        assert report.verified_field_count == len(group.series.verified_fields) + 1
     await store.save_detail(
         32, book, IssueDetails(), datetime.now(UTC), Binding(binding.id, binding.revision + 1)
     )
@@ -237,6 +243,77 @@ def test_no_silent_choice_for_conflicts_protected_blanks_and_reviewed_editions()
         reviewed=True,
     )
     assert "protected" in locked.reason and "identity only" in locked.reason
+
+
+def test_unchanged_legacy_and_identity_warnings_are_information_not_edits():
+    fields = _compare(
+        PublicationRead(binding="hardcover"),
+        "tpb",
+        [Evidence(MetadataSource.GCD_LOCAL, PublicationFacts(binding="hardcover"))],
+        set(),
+        printing=False,
+        reviewed=True,
+    )
+    record = Record(1, "An Omnibus", "TPB", fields)
+    assert record.status == "Information only"
+    assert not record.verified_fields
+    assert "legacy" in fields[0].note and "identity only" in fields[0].note
+    assert not fields[0].reason
+
+
+def test_empty_consensus_and_saved_provider_conflict_stay_in_review():
+    fields = _compare(
+        PublicationRead(binding="hardcover", conflicts=("binding",)),
+        "standard",
+        [
+            Evidence("locg", PublicationFacts(volume_designation="volume", volume_number=1)),
+            Evidence(
+                MetadataSource.COMICVINE_LOCAL,
+                PublicationFacts(volume_designation="book", volume_number=1),
+            ),
+        ],
+        set(),
+        printing=True,
+        reviewed=False,
+    )
+    binding, number = fields
+    assert binding.current == binding.proposed == "Hardcover"
+    assert not number.current and not number.proposed
+    assert all("disagree" in field.reason for field in fields)
+    record = Record(1, "Book One", "Standard", fields)
+    assert record.status == "Needs review"
+    assert not record.verified_fields
+
+
+def test_only_independent_verified_fields_can_be_inherited():
+    facts = PublicationFacts(
+        publication_type="graphic_novel",
+        binding="hardcover",
+        volume_designation="volume",
+        volume_number=1,
+    )
+    offers = [Evidence("locg", facts)]
+    fields = _compare(
+        PublicationRead(), "standard", offers, {"binding"}, printing=True, reviewed=False
+    )
+    parent = Record(1, "Novel", "Standard", fields)
+    assert parent.status == "Partially verified"
+    assert [f.label for f in parent.verified_fields] == ["Publication type", "Numbering"]
+    child = _compare(
+        PublicationRead(), "standard", offers, set(), printing=True, reviewed=False, parent=parent
+    )
+    assert [f.label for f in child if f.via_series] == ["Publication type"]
+    assert [f.label for f in Record(2, "Novel #1", "Issue", child).verified_fields] == [
+        "Binding",
+        "Numbering",
+    ]
+    blocked = Record(1, "Novel", "Standard", fields, "Verified provider links differ.")
+    assert blocked.status == "Needs review"
+    assert not blocked.verified_fields
+    separate = _compare(
+        PublicationRead(), "standard", offers, set(), printing=True, reviewed=False, parent=blocked
+    )
+    assert not any(f.via_series for f in separate)
 
 
 @pytest.fixture
