@@ -34,7 +34,8 @@ from tests.integration.metadata_identity.test_series_adoption import (
 def test_book_suffix_does_not_replace_format(name, edition, ordinal):
     facts = normalize(title=name, label="Hardcover")
     assert facts.binding == "hardcover"
-    assert facts.publishing_format == ("collected_edition" if edition else "graphic_novel")
+    assert facts.publication_type == ("collected_edition" if edition else "graphic_novel")
+    assert facts.publishing_format is None
     assert facts.edition_types == ((edition,) if edition else ())
     assert facts.volume_number == ordinal
 
@@ -76,11 +77,11 @@ async def test_inherited_classification_survives_reload_but_not_unlink(identity_
         classification = getattr(saved, "classification", None)
         assert classification is not None
         assert classification.edition_types == ("omnibus",)
-        assert classification.sources["publishing_format"] == "metron_api"
+        assert classification.sources["publication_type"] == "metron_api"
         iid = await session.scalar(select(Issue.id).where(Issue.series_id == sid).limit(1))
         issue = await _load_issue_response(session, iid)
-        assert issue.classification.publishing_format == "collected_edition"
-        assert "publishing_format" in issue.classification.inherited
+        assert issue.classification.publication_type == "collected_edition"
+        assert "publication_type" in issue.classification.inherited
         assert issue.classification.volume_number is None
         assert issue.title == data.issues[0].title
         link = await session.scalar(
@@ -258,7 +259,7 @@ async def test_source_priority_is_dynamic_and_conflicts_are_not_silently_combine
         await record_series(db, sid, [gcd])
         result = (await _load_series_response(db, sid)).classification
         assert result.binding == "hardcover" and "binding" in result.conflicts
-        assert result.publishing_format == "graphic_novel"
+        assert result.publication_type == "graphic_novel"
         metron = await db.scalar(
             select(MetadataSourceConfig).where(
                 MetadataSourceConfig.source == MetadataSource.METRON_API.value
@@ -268,6 +269,42 @@ async def test_source_priority_is_dynamic_and_conflicts_are_not_silently_combine
         await db.flush()
         result = (await _load_series_response(db, sid)).classification
         assert result.binding == "trade_paperback" and result.sources["binding"] == "gcd_api_v2"
+
+
+async def test_series_evidence_keeps_provider_vocabulary_and_projects_without_rewrite(
+    identity_probe_db,
+):
+    _, factory, _ = identity_probe_db
+    data = bundle(numbers=("1",))
+    data.series.publication_type = "magazine"
+    data.series.publishing_format = "one-shot; giveaway"
+    data.series.publication_choices = {
+        "dimensions": "standard Modern Age US",
+        "binding": "saddle-stitched",
+    }
+    async with factory.begin() as db:
+        sid = (await adopt_source_series_bundle(db, data)).series.id
+        iid = await db.scalar(select(Issue.id).where(Issue.series_id == sid))
+        row = await db.scalar(select(PublicationClassification))
+        assert row.raw_labels["publication"] == "magazine"
+        assert row.publication_type == "single_issue"
+        # A pre-split row retains the original labels, not the new normalized columns.
+        row.publication_type = "book"
+        row.publishing_format = "collected_edition"
+        row.raw_labels = {
+            "publication": "book",
+            "publishing": "one-shot; collected edition; giveaway",
+        }
+    async with factory() as db:
+        result = (await _load_issue_response(db, iid)).classification
+        assert result.publication_type == "collected_edition"
+        assert result.publishing_format == "one_shot"
+        assert result.distribution == ("giveaway",)
+        assert result.sources["distribution"] == "metron_api"
+        assert "distribution" in result.inherited
+        assert not db.dirty
+        row = await db.scalar(select(PublicationClassification))
+        assert row.publication_type == "book"
 
 
 async def test_locked_empty_library_binding_is_not_refilled_by_provider(identity_probe_db):

@@ -23,6 +23,8 @@ class FilePublication(PublicationFacts):
             return "HC"
         if self.binding == "trade_paperback":
             return "TPB"
+        if self.binding == "mass_market_paperback":
+            return "Mass Market Paperback"
         if self.binding in {"softcover", "paperback"}:
             return "Paperback"
         return ""
@@ -57,6 +59,17 @@ def saved_publication(snapshot: dict[str, Any] | None, issue_id: int) -> FilePub
     if not isinstance(raw, dict) or raw.get("issue_id") != issue_id:
         return None
     try:
-        return FilePublication.model_validate(raw)
+        placed = FilePublication.model_validate(raw)
     except ValidationError:
         return None
+    if placed.publishing_format in {"graphic_novel", "collected_edition"}:
+        return placed.model_copy(
+            update={"publication_type": placed.publishing_format, "publishing_format": None}
+        )
+    if placed.publication_type == "digital_only":
+        return placed.model_copy(
+            update={"publication_type": None, "distribution": ("digital_only",)}
+        )
+    if placed.publication_type == "book":
+        return placed.model_copy(update={"publication_type": None})
+    return placed

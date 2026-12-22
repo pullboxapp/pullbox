@@ -39,6 +39,20 @@ if TYPE_CHECKING:
 type Link = SeriesExternalIdentity | IssueExternalIdentity
 
 
+def _facts(labels: dict[str, str]) -> PublicationFacts:
+    # Replay the original labels for older rows, including distribution markers
+    # which are retained in raw_labels rather than separate catalog columns.
+    return normalize(
+        title=labels.get("title"),
+        label=labels.get("label"),
+        publication=labels.get("publication"),
+        publishing=labels.get("publishing"),
+        binding=labels.get("binding"),
+        construction=labels.get("construction"),
+        dimensions=labels.get("dimensions"),
+    )
+
+
 async def _record(
     session: AsyncSession, link: Link, source: PrioritySource, **labels: str | None
 ) -> None:
@@ -52,18 +66,11 @@ async def _record(
     values = {k: v for k, v in labels.items() if v and v.isprintable() and len(v) <= 500}
     if not values:
         return
-    facts = normalize(
-        title=values.get("title"),
-        label=values.get("label"),
-        publication=values.get("publication"),
-        publishing=values.get("publishing"),
-        binding=values.get("binding"),
-        construction=values.get("construction"),
-    )
-    if not any(facts.model_dump().values()):
+    facts = _facts(values)
+    if not any(facts.model_dump().values()) and not values.get("publication"):
         return
     payload = {
-        **facts.model_dump(mode="json"),
+        **facts.model_dump(mode="json", exclude={"distribution"}),
         "external_id": link.external_id,
         "identity_revision": link.revision,
         "raw_labels": values,
@@ -114,6 +121,7 @@ async def record_series(
         ):
             continue
         binding = profile.publication_choices.get("binding")
+        dimensions = profile.publication_choices.get("dimensions")
         await _record(
             session,
             link,
@@ -123,6 +131,7 @@ async def record_series(
             publication=profile.publication_type,
             publishing=profile.publishing_format,
             binding=binding if isinstance(binding, str) else None,
+            dimensions=dimensions if isinstance(dimensions, str) else None,
         )
 
 
@@ -230,9 +239,7 @@ async def import_publications(
             )
         )
         for iid, record in rows:
-            facts = PublicationFacts.model_validate(record, from_attributes=True).model_dump(
-                mode="json", exclude_defaults=True
-            )
+            facts = _facts(record.raw_labels).model_dump(mode="json", exclude_defaults=True)
             if facts:
                 result.setdefault(iid, {})[f"{record.source}_{scope}"] = facts
     return result
@@ -252,12 +259,13 @@ class _Resolved:
             return self.priority.rank(source, MetadataDomain.CORE)
 
         rows.sort(key=rank)
+        observations = [(row.source, _facts(row.raw_labels)) for row in rows]
         for key in PublicationFacts.model_fields:
-            evidence = [(r.source, getattr(r, key)) for r in rows if getattr(r, key)]
+            evidence = [(source, getattr(r, key)) for source, r in observations if getattr(r, key)]
             if not evidence:
                 continue
             source, value = evidence[0]
-            if key == "edition_types":
+            if key in {"edition_types", "distribution"}:
                 value = tuple(dict.fromkeys(t for _, types in evidence for t in types))
             elif any(item != value for _, item in evidence[1:]):
                 self.conflicts.add(key)

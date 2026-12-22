@@ -6,27 +6,65 @@ from pullbox.schemas.publication import PublicationFacts
 
 _FORMATS = {
     "ongoing": "ongoing_series",
+    "was ongoing": "ongoing_series",
+    "was on going series": "ongoing_series",
     "ongoing series": "ongoing_series",
     "was ongoing series": "ongoing_series",
+    "doorlopend": "ongoing_series",
+    "was doorlopend": "ongoing_series",
+    "série contínua (encerrada)": "ongoing_series",
+    "fue una serie en curso": "ongoing_series",
+    "fue una serie continua": "ongoing_series",
+    "var pågående": "ongoing_series",
     "limited": "limited_series",
     "limited series": "limited_series",
     "mini series": "limited_series",
     "miniseries": "limited_series",
+    "minissérie": "limited_series",
+    "serie limitada": "limited_series",
     "one shot": "one_shot",
+    "eenmalig": "one_shot",
+    "éénmalig": "one_shot",
+    "eénmalig": "one_shot",
+    "engångspublikation": "one_shot",
+    "edição única": "one_shot",
+    "número único": "one_shot",
+}
+_TYPES = {
+    "single issue": "single_issue",
+    "regular issue": "single_issue",
+    "comic book": "single_issue",
     "collected edition": "collected_edition",
+    "collected editions": "collected_edition",
     "collection": "collected_edition",
+    "comic strip collection": "collected_edition",
+    "manga reprint collection": "collected_edition",
+    "encadernado": "collected_edition",
+    "verzamelbundel": "collected_edition",
     "original graphic novel": "graphic_novel",
     "graphic novel": "graphic_novel",
     "gn": "graphic_novel",
     "ogn": "graphic_novel",
-}
-_TYPES = {
-    "book": "book",
+    "album": "album",
+    "anthology": "anthology",
+    "mini comic": "mini_comic",
+    "minicomic": "mini_comic",
+    "ashcan": "ashcan",
+    "ashcan edition": "ashcan",
     "magazine": "magazine",
+}
+_DISTRIBUTION = {
+    "print": "print",
     "digital": "digital_only",
     "digital only": "digital_only",
+    "giveaway": "giveaway",
+    "promotional": "promotional",
 }
 _EDITIONS = {
+    "standard edition": "standard",
+    "anniversary edition": "anniversary",
+    "treasury edition": "treasury",
+    "facsimile edition": "facsimile",
     "omnibus": "omnibus",
     "compendium": "compendium",
     "deluxe": "deluxe",
@@ -42,20 +80,42 @@ _BINDINGS = {
     "hc": "hardcover",
     "hardcover": "hardcover",
     "hard cover": "hardcover",
+    "hardback": "hardcover",
+    "hardbound": "hardcover",
+    "harde kaft": "hardcover",
+    "capa dura": "hardcover",
+    "tapa dura": "hardcover",
     "tp": "trade_paperback",
     "tpb": "trade_paperback",
     "trade paperback": "trade_paperback",
+    "sc": "softcover",
     "softcover": "softcover",
     "soft cover": "softcover",
+    "tapa blanda": "softcover",
+    "mass market paperback": "mass_market_paperback",
     "paperback": "paperback",
 }
 _CONSTRUCTION = {
     "saddle stitched": "saddle_stitched",
+    "geheftet": "saddle_stitched",
+    "ruggeniet": "saddle_stitched",
+    "lombada com grampos": "saddle_stitched",
     "perfect bound": "perfect_bound",
     "squarebound": "squarebound",
     "square bound": "squarebound",
+    "lombada quadrada": "squarebound",
+    "dorso quadro": "squarebound",
     "case bound": "case_bound",
+    "sewn": "sewn",
+    "folded": "folded",
+    "glued": "glued",
+    "gelijmd": "glued",
+    "limt rygg": "glued",
+    "limmad": "glued",
 }
+_COMIC_SIZE = re.compile(r"standard (?:golden|silver|bronze|modern) age u\.? ?s\.?")
+_MINI_SERIES = re.compile(r"\d{1,3} issue (?:mini ?series|limited series)")
+_TECHNIQUE = re.compile(r"\b(?:" + "|".join(_CONSTRUCTION) + r")\b")
 _WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
 _ORDINAL = re.compile(
     r"\b(vol(?:ume)?\.?|book|part) ([1-9][0-9]{0,5}|" + "|".join(_WORDS[1:]) + r")$"
@@ -67,7 +127,17 @@ _SUFFIX = re.compile(
     + "|".join(
         re.escape(k)
         for k in sorted(
-            {*_BINDINGS, *_EDITIONS, "gn", "graphic novel", "annual", "one shot", "special"},
+            {
+                *_BINDINGS,
+                *_EDITIONS,
+                "gn",
+                "graphic novel",
+                "annual",
+                "one shot",
+                "special",
+                "collected edition",
+                "ashcan edition",
+            },
             key=len,
             reverse=True,
         )
@@ -113,7 +183,63 @@ def _tokens(title: str | None) -> tuple[list[str], str | None, int | None]:
 
 
 def binding_options(value: str | None) -> set[str]:
-    return {_BINDINGS[key] for key in _MATERIAL.findall(_clean(value))}
+    text = _clean(value)
+    materials = {_BINDINGS[key] for key in _MATERIAL.findall(text)}
+    # A generic cover description can qualify a more specific paperback label.
+    if not re.search(r"/|\bor\b", text) and materials & {
+        "trade_paperback",
+        "mass_market_paperback",
+    }:
+        materials -= {"softcover", "paperback"}
+    return materials
+
+
+def _labels(value: str | None) -> list[str]:
+    """Recognize whole catalog labels, including GCD's bracketed translations."""
+    labels = []
+    for text in _clean(value).split(";"):
+        part = text.strip()
+        if not part:
+            continue
+        if match := re.fullmatch(r".* \[([^\[\]]+)\]", part):
+            part = match[1]
+        if _MINI_SERIES.fullmatch(part):
+            labels.append("limited series")
+        elif part in {"promotional one shot", "one shot giveaway"}:
+            labels.extend(
+                ("one shot", "promotional" if part.startswith("promotional") else "giveaway")
+            )
+        elif part in {"one shot collected edition", "collected edition one shot"}:
+            labels.extend(("one shot", "collected edition"))
+        else:
+            labels.append(part)
+    return labels
+
+
+def _publication_type(
+    tags: list[str],
+    publication: str,
+    dimensions: str,
+    editions: tuple[str, ...],
+    designation: str | None,
+    binding: str | None,
+) -> str | None:
+    if kind := next((_TYPES[key] for key in tags if key in _TYPES), None):
+        return kind
+    if "omnibus" in editions or "compendium" in editions:
+        return "collected_edition"
+    if publication == "magazine":
+        # GCD uses "magazine" for comics too. A mixed or missing size isn't proof.
+        if dimensions in {"magazine size", "standard magazine size"}:
+            return "magazine"
+        if not binding and _COMIC_SIZE.fullmatch(dimensions):
+            return "single_issue"
+        return None
+    if publication in _TYPES:
+        return _TYPES[publication]
+    if not binding and "comic" in tags and designation == "regular":
+        return "single_issue"
+    return None
 
 
 def normalize(
@@ -125,40 +251,38 @@ def normalize(
     publishing: str | None = None,
     binding: str | None = None,
     construction: str | None = None,
+    dimensions: str | None = None,
 ) -> PublicationFacts:
     """Structured labels win over a catalog suffix. Ambiguous constructions stay unknown."""
     suffix, ordinal, number = _tokens(title)
-    tags = [_clean(v) for v in (publishing, label, *markers) if v] + suffix
+    tags = [tag for v in (publishing, label, *markers) for tag in _labels(v)] + suffix
     editions = tuple(dict.fromkeys(_EDITIONS[k] for k in tags if k in _EDITIONS))
+    distribution = tuple(
+        dict.fromkeys(_DISTRIBUTION[k] for k in [*tags, _clean(publication)] if k in _DISTRIBUTION)
+    )
     form = next((_FORMATS[k] for k in tags if k in _FORMATS), None)
-    if not form and ("omnibus" in editions or "compendium" in editions):
-        form = "collected_edition"
     designation = next((k for k in tags if k in {"annual", "special", "regular"}), None)
     if not designation and ("regular issue" in tags or ("comic" in tags and "#" in (title or ""))):
         designation = "regular"
     physical = _clean(binding)
-    build = _clean(construction)
-    # A slash often describes two separate releases, not a selected printing.
-    materials = binding_options(physical)
-    cover = next((_BINDINGS[k] for k in tags if k in _BINDINGS), None)
-    if materials:
-        cover = next(iter(materials)) if len(materials) == 1 else None
-    technique = next(
-        (
-            v
-            for k, v in _CONSTRUCTION.items()
-            if k in {build, *tags} or re.search(rf"\b{k}\b", physical)
-        ),
-        None,
+    materials = (
+        binding_options(physical)
+        or binding_options(label)
+        or binding_options(" ".join(k for k in tags if k in _BINDINGS))
     )
-    kind = _TYPES.get(_clean(publication)) or next((_TYPES[k] for k in tags if k in _TYPES), None)
-    if not kind and (cover or form in {"graphic_novel", "collected_edition"}):
-        kind = "book"
+    cover = next(iter(materials)) if len(materials) == 1 else None
+    builds = {_CONSTRUCTION[k] for k in _TECHNIQUE.findall(physical)}
+    builds.update(_CONSTRUCTION[k] for k in [*tags, _clean(construction)] if k in _CONSTRUCTION)
+    technique = next(iter(builds)) if len(builds) == 1 else None
+    kind = _publication_type(
+        tags, _clean(publication), _clean(dimensions), editions, designation, cover
+    )
     return PublicationFacts(
         publication_type=kind,
         publishing_format=form,
         issue_designation=designation,
         edition_types=editions,
+        distribution=distribution,
         binding=cover,
         construction=technique,
         volume_designation=ordinal,

@@ -9,6 +9,7 @@ class PublicationFacts(BaseModel):
     publishing_format: str | None = None
     issue_designation: str | None = None
     edition_types: tuple[str, ...] = ()
+    distribution: tuple[str, ...] = ()
     binding: str | None = None
     construction: str | None = None
     volume_designation: str | None = None

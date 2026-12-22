@@ -78,7 +78,8 @@ def publication_hint(
         facts = facts.model_copy(update={"volume_designation": "volume"})
     # A source may mention both bindings. Preserve the alternatives without
     # deciding which printing the user owns.
-    options = binding_options(binding) | binding_options(" ".join(markers))
+    options = binding_options(binding)
+    options |= (binding_options(text) if label else set()) or binding_options(" ".join(markers))
     if len(options) > 1:
         facts = ImportFacts(
             **facts.model_dump(exclude={"binding"}), binding_options=tuple(sorted(options))

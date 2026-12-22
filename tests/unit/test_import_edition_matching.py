@@ -231,6 +231,14 @@ async def test_issue_specific_binding_beats_series_and_legacy_type(db_session):
     assert (await match(db_session, series, source("HC 01")))[0] is None
 
 
+@pytest.mark.parametrize("label", ["SC", "Paperback"])
+async def test_unspecified_paperback_cannot_prove_ownership_of_a_trade(db_session, label):
+    series, _ = await book(db_session, "tpb", owned=True)
+    candidate, conflict = await match(db_session, series, source("Vol 01", None, comic=label))
+    assert candidate is None
+    assert conflict["conflict_type"] == "edition_ambiguous"
+
+
 @pytest.mark.parametrize(
     "label,title",
     [

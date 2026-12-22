@@ -32,7 +32,8 @@ if TYPE_CHECKING:
 
 EDITION_MESSAGES = {
     "edition_binding_conflict": (
-        "Hardcover and paperback labels disagree. Review the file and choose the correct edition."
+        "Binding labels disagree. Hardcover and paperback editions, including different "
+        "paperback formats, are separate. Review the file and choose the correct edition."
     ),
     "edition_volume_conflict": "Book or volume numbers disagree. Verify the edition.",
     "edition_format_conflict": "Publication formats disagree. Review the edition before matching.",
@@ -48,10 +49,10 @@ def _bindings(records: Iterable[Facts]) -> set[str]:
     for record in records:
         values = record.get("binding_options") or [record.get("binding")]
         for value in values:
-            if value in {"paperback", "softcover", "trade_paperback"}:
+            if value in {"paperback", "softcover"}:
                 result.add("paperback")
-            elif value == "hardcover":
-                result.add("hardcover")
+            elif value in {"hardcover", "trade_paperback", "mass_market_paperback"}:
+                result.add(value)
     return result
 
 
@@ -318,10 +319,12 @@ def check_edition(
         return None, edition_conflict("edition_format_conflict")
     offered, wanted = _bindings(file_facts), _bindings(target)
     if not wanted and issue and issue.issue_type in {IssueType.HC, IssueType.TPB}:
-        wanted = {"hardcover" if issue.issue_type == IssueType.HC else "paperback"}
+        wanted = {"hardcover" if issue.issue_type == IssueType.HC else "trade_paperback"}
     if not wanted and series and series.series_type in {SeriesType.HARDCOVER, SeriesType.TPB}:
-        wanted = {"hardcover" if series.series_type == SeriesType.HARDCOVER else "paperback"}
+        wanted = {"hardcover" if series.series_type == SeriesType.HARDCOVER else "trade_paperback"}
     if len(offered | wanted) > 1:
+        if "paperback" in offered | wanted and "hardcover" not in offered | wanted:
+            return None, edition_conflict("edition_ambiguous")
         return None, edition_conflict("edition_binding_conflict")
     if issue and not exact and not (offered and wanted):
         if issue.effective_issue_number_text in index.competing:

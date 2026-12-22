@@ -55,7 +55,7 @@ def test_compound_labels_are_consistent_across_import_sources(
     sources = row.diagnostics["publication_evidence"]
     for source in ["filename", "folder", "series.json"]:
         if expected == "gn":
-            assert sources[source]["publishing_format"] == "graphic_novel"
+            assert sources[source]["publication_type"] == "graphic_novel"
         assert sources[source]["binding"] == binding
         if edition:
             assert edition in sources[source]["edition_types"]

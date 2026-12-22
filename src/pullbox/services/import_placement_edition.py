@@ -66,7 +66,7 @@ def resolve_publication(
     rows = target + source
     values: Facts = {}
     for key in PublicationFacts.model_fields:
-        if key == "edition_types":
+        if key in {"edition_types", "distribution"}:
             continue
         for group in (target, source):
             if key == "binding" and len(_bindings(group)) > 1:
@@ -82,6 +82,9 @@ def resolve_publication(
     types = tuple(dict.fromkeys(t for row in editions for t in row.get("edition_types", ())))
     if types:
         values["edition_types"] = types
+    distribution = tuple(dict.fromkeys(t for row in rows for t in row.get("distribution", ())))
+    if distribution:
+        values["distribution"] = distribution
     if not values and not reviewed:
         return None
     if kind in {IssueType.ISSUE, IssueType.VOLUME, IssueType.TPB, IssueType.HC}:
@@ -92,7 +95,7 @@ def resolve_publication(
             kind = IssueType.COMPENDIUM
         elif "original_graphic_novel" in types:
             kind = IssueType.OGN
-        elif values.get("publishing_format") == "graphic_novel":
+        elif "graphic_novel" in (values.get("publication_type"), values.get("publishing_format")):
             kind = IssueType.GN
         elif values.get("publishing_format") == "one_shot":
             kind = IssueType.ONE_SHOT
