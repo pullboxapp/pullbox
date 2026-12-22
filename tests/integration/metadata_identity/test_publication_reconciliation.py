@@ -25,7 +25,7 @@ from pullbox.models.metadata_identity import (
     SeriesProviderObservation,
 )
 from pullbox.models.publication import PublicationClassification
-from pullbox.providers.metadata.locg import EditionDetail, IssueDetails
+from pullbox.providers.metadata.locg import EditionDetail, IssueDetails, Publication
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
 from pullbox.schemas.metadata_sources import EditionChoices, ProviderIssueRead, ProviderSeriesRead
 from pullbox.schemas.publication import PublicationFacts, PublicationRead
@@ -33,7 +33,13 @@ from pullbox.services import publication_apply
 from pullbox.services.editor_observations import Binding
 from pullbox.services.locg_cache import LocgStore
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
-from pullbox.services.publication_classification import classification, import_publications
+from pullbox.services.publication_classification import (
+    classification,
+    fill_missing,
+    import_publications,
+    record_locg_issue,
+    record_series,
+)
 from pullbox.services.publication_evidence import Catalogs, Evidence
 from pullbox.services.publication_reconciliation import Record, _compare, preview
 
@@ -193,6 +199,44 @@ async def test_apply_only_selected_missing_facts_with_provider_and_inheritance(i
         assert facts.publication_type == "collected_edition" and facts.edition_types == ("omnibus",)
 
 
+async def test_refresh_preserves_only_accepted_series_facts_until_replaced(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        series, _, _ = await seed(db)
+        sid, iid = series.id, await db.scalar(select(Issue.id))
+        plan = await preview(db)
+        await publication_apply.apply(
+            db, 1, publication_apply.confirmation(plan, 1), [f"series:{sid}:edition_types"]
+        )
+    partial = ProviderSeriesRead(
+        source=MetadataSource.METRON_API,
+        identity_namespace=Namespace.METRON,
+        external_id="21",
+        title="A Collection",
+        year_start=2020,
+        publication_choices={"binding": "Hardcover"},
+    )
+    for label, expected in [
+        (None, ["omnibus"]),
+        ("Omnibus", ["omnibus"]),
+        (None, ["omnibus"]),
+        ("Deluxe", ["deluxe"]),
+        (None, []),
+    ]:
+        async with factory.begin() as db:
+            await record_series(db, sid, [partial.model_copy(update={"series_type": label})])
+        async with factory() as db:
+            row = await db.scalar(select(PublicationClassification))
+            assert row.edition_types == expected
+            assert row.binding == "hardcover"
+            if not label:
+                assert row.publication_type is None  # Never approved the inferred type.
+            child = await classification(db, await db.get(Series, sid), iid)
+            assert child.edition_types == tuple(expected)
+            imported = (await import_publications(db, {iid}))[iid]["metron_api_series"]
+            assert imported.get("edition_types", []) == expected
+
+
 async def test_reject_wrong_operator_stale_and_forged_publications(identity_probe_db):
     _, factory, _ = identity_probe_db
     async with factory.begin() as db:
@@ -300,6 +344,22 @@ async def test_partial_issue_apply_preserves_raw_labels_and_skips_binding(identi
         assert result.sources["volume_designation"] == "locg"
         assert (await preview(db)).groups[0].issues[0].status == "Needs review"
         assert not (await db.get(Series, sid)).binding
+    async with factory.begin() as db:
+        link = await db.scalar(select(IssueExternalIdentity))
+        await record_locg_issue(db, link, None, IssueDetails(cover_type="Perfect Bound"))
+        saved = await db.scalar(select(PublicationClassification))
+        assert (saved.volume_designation, saved.volume_number) == ("volume", 1)
+        assert saved.construction == "perfect_bound" and not saved.binding
+        # A new ordinal must replace both parts, even if only the number changes.
+        await record_locg_issue(
+            db,
+            link,
+            Publication(id=33, title="A Collection Vol. 2 TP"),
+            IssueDetails(cover_type="Perfect Bound"),
+        )
+        await db.refresh(saved)
+        assert (saved.volume_designation, saved.volume_number) == ("volume", 2)
+        assert "reconciled" not in saved.raw_labels
 
 
 async def test_rollback_entire_publication_selection_on_write_failure(
@@ -558,6 +618,70 @@ async def linked_series(db):
     return series, issue
 
 
+async def test_refresh_preserves_gcd_facts_only_for_same_source_and_link(
+    identity_probe_db, catalog
+):
+    _, factory, _ = identity_probe_db
+    volume, _, _ = catalog
+    async with factory.begin() as db:
+        series, _ = await linked_series(db)
+        sid = series.id
+        plan = await preview(db)
+        await publication_apply.apply(
+            db, 1, publication_apply.confirmation(plan, 1), [f"series:{sid}:publishing_format"]
+        )
+    local = volume.model_copy(
+        update={"publishing_format": None, "publication_choices": {"binding": "Hardcover"}}
+    )
+    api = local.model_copy(update={"source": MetadataSource.GCD_API_V2})
+    async with factory.begin() as db:
+        await record_series(db, sid, [api, local])
+        rows = {r.source: r for r in await db.scalars(select(PublicationClassification))}
+        assert rows[api.source].publishing_format is None
+        assert rows[local.source].publishing_format == "ongoing_series"
+        assert rows[local.source].binding == "hardcover"
+        link = await db.scalar(select(SeriesExternalIdentity))
+        link.revision += 1
+        await db.flush()
+        await record_series(db, sid, [local])
+        await db.refresh(rows[local.source])
+        assert rows[local.source].publishing_format is None
+        assert "reconciled" not in rows[local.source].raw_labels
+
+
+async def test_refresh_preserves_unrelated_accepted_distribution_on_binding_change(
+    identity_probe_db,
+):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        series, _ = await linked_series(db)
+        link = SeriesExternalIdentity(
+            series_id=series.id,
+            external_id="52",
+            identity_namespace=Namespace.COMICVINE,
+            verification_state=State.VERIFIED,
+            evidence_kind=IdentityEvidenceKind.USER_SELECTION,
+        )
+        db.add(link)
+        await db.flush()
+        profile = ProviderSeriesRead(
+            source=MetadataSource.COMICVINE_API,
+            identity_namespace=Namespace.COMICVINE,
+            external_id="52",
+            title="The Hero Omnibus",
+        )
+        await record_series(db, series.id, [profile])
+        row = await db.scalar(select(PublicationClassification))
+        fill_missing(row, {"binding": "hardcover", "distribution": ("giveaway",)})
+        await db.flush()
+        await record_series(db, series.id, [profile.model_copy(update={"title": "The Hero TPB"})])
+        assert row.binding == "trade_paperback"
+        assert not row.edition_types  # The previous label wasn't a reconciled field.
+        await record_series(db, series.id, [profile])
+        assert row.binding is None
+        assert (await classification(db, series)).distribution == ("giveaway",)
+
+
 async def test_verified_title_variations_keep_edition_words_and_require_unique_run(
     identity_probe_db, catalog
 ):
@@ -709,9 +833,17 @@ async def test_matching_saved_identifier_can_prove_construction_without_a_format
         )
         await db.flush()
         await save_metadata_baselines(db, [MetadataBaselineWrite(issue.id, snapshot)])
-        child = (await preview(db)).groups[0].issues[0]
+        plan = await preview(db)
+        child = plan.groups[0].issues[0]
         assert child.status == "Verified"
         assert [f.proposed for f in child.fields if f.proposed != f.current] == ["Perfect Bound"]
+        await publication_apply.apply(
+            db, 1, publication_apply.confirmation(plan, 1), [f"issue:{issue.id}:construction"]
+        )
+        link = await db.scalar(select(IssueExternalIdentity))
+        await record_locg_issue(db, link, None, IssueDetails(edition_format="Trade Paperback"))
+        saved = await db.scalar(select(PublicationClassification))
+        assert saved.construction == "perfect_bound" and saved.binding == "trade_paperback"
 
 
 async def test_cover_construction_is_not_missing_or_a_binding(identity_probe_db):

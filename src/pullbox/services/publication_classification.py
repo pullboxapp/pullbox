@@ -76,6 +76,26 @@ def fill_missing(row: Record, values: dict[str, object]) -> None:
     }
 
 
+def _refresh_reconciled(row: Record, labels: dict[str, str], fresh: PublicationFacts) -> None:
+    # An omission isn't a correction. Retire an accepted value only when this
+    # same provider supplies a different one, so it can't resurface later.
+    accepted = PublicationFacts.model_validate_json(row.raw_labels["reconciled"])
+    retained = accepted.model_dump(exclude_defaults=True)
+    for key, value in fresh.model_dump(exclude_defaults=True).items():
+        if key in retained and retained[key] != value:
+            if key in {"volume_designation", "volume_number"}:
+                retained.pop("volume_designation", None)
+                retained.pop("volume_number", None)
+            else:
+                del retained[key]
+    if retained:
+        labels["reconciled"] = PublicationFacts(**retained).model_dump_json(exclude_defaults=True)
+    if row.raw_labels != labels:
+        row.raw_labels = labels
+        for key, value in _facts(labels).model_dump(mode="json", exclude={"distribution"}).items():
+            setattr(row, key, value)
+
+
 async def _record(
     session: AsyncSession, link: Link, source: PrioritySource, **labels: str | None
 ) -> None:
@@ -102,22 +122,39 @@ async def _record(
     statement = insert(Record).values({owner.key: link.id, "source": source, **payload})
     changed = (Record.external_id != link.external_id) | (Record.identity_revision != link.revision)
     # Listing a volume again must not replace the full detail from the same link.
-    if (
+    can_refresh = (
         source != "locg"
         or not isinstance(link, IssueExternalIdentity)
         or labels.get("label")
         or labels.get("construction")
-    ):
+    )
+    reconciled = Record.raw_labels["reconciled"].as_string().is_not(None)
+    if can_refresh:
         changed = changed | (
-            cast(Record.raw_labels, String) != cast(statement.excluded.raw_labels, String)
+            ~reconciled
+            & (cast(Record.raw_labels, String) != cast(statement.excluded.raw_labels, String))
         )
-    await session.execute(
+    # The guarded upsert locks an existing observation before we read its
+    # accepted fields. A replacement identity always starts from scratch.
+    written = await session.scalar(
         statement.on_conflict_do_update(
             index_elements=[owner, Record.source],
             set_={**payload, "updated_at": func.now()},
             where=changed,
         )
+        .returning(Record)
+        .execution_options(populate_existing=True)
     )
+    if written is not None or not can_refresh:
+        return
+    row = await session.scalar(
+        select(Record)
+        .where(owner == link.id, Record.source == source, reconciled)
+        .execution_options(populate_existing=True)
+    )
+    if row is not None:
+        _refresh_reconciled(row, values, facts)
+        await session.flush([row])
 
 
 async def record_series(
