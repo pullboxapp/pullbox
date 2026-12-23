@@ -22,12 +22,39 @@ def live_server(browser_name):
 
 @pytest.mark.e2e
 def test_missing_overview_is_opt_in_and_reusable(authed_page, seeded_server, monkeypatch):
-    from pullbox.providers.metadata.locg import SeriesOverview
+    from pullbox.models import Issue
+    from pullbox.models.metadata_identity import IssueExternalIdentity
+    from pullbox.providers.metadata.locg import IssueDetails, SeriesOverview
     from pullbox.services import locg_overviews
     from pullbox.ui import utilities_routes
 
     async def seed():
         async with get_session_factory().begin() as db:
+            other = Series(title="Monthly", sort_title="Monthly")
+            db.add(other)
+            await db.flush()
+            issue = Issue(series_id=other.id, issue_number=1, issue_number_text="1")
+            db.add(issue)
+            await db.flush()
+            db.add(
+                SeriesExternalIdentity(
+                    series_id=other.id,
+                    identity_namespace="locg",
+                    external_id="78",
+                    verification_state="verified",
+                    evidence_kind="user_selection",
+                )
+            )
+            db.add(
+                IssueExternalIdentity(
+                    issue_id=issue.id,
+                    identity_namespace="locg",
+                    external_id="79",
+                    resource_url="https://leagueofcomicgeeks.com/comic/79/monthly-1",
+                    verification_state="verified",
+                    evidence_kind="user_selection",
+                )
+            )
             db.add(
                 SeriesExternalIdentity(
                     series_id=1,
@@ -41,10 +68,11 @@ def test_missing_overview_is_opt_in_and_reusable(authed_page, seeded_server, mon
 
     seeded_server.run_on_server(seed())
     reader = AsyncMock()
-    reader.series_details.return_value = SeriesHit(
-        id=77,
-        title="Batman",
-        slug="batman",
+    reader.issue_details.return_value = IssueDetails(parent_slug="monthly")
+    reader.series_details.side_effect = lambda key, slug: SeriesHit(
+        id=key,
+        title=slug.title(),
+        slug=slug,
         overview=SeriesOverview(genres="Crime"),
     )
     discovery = LocgDiscovery(reader)
@@ -59,12 +87,21 @@ def test_missing_overview_is_opt_in_and_reusable(authed_page, seeded_server, mon
     page.get_by_role("link", name="LOCG Overviews").click()
     retrieve = page.get_by_role("button", name="Retrieve missing Overviews")
     expect(retrieve).to_be_visible()
+    recover = page.get_by_role("button", name="Recover addresses only (2 requests max)")
+    expect(recover).to_be_visible()
+    reader.issue_details.assert_not_awaited()
     reader.series_details.assert_not_awaited()
+    recover.click()
+    expect(page.locator("#overview-progress")).to_contain_text("1 already saved", timeout=16000)
+    expect(recover).to_have_count(0)
+    reader.issue_details.assert_awaited_once()
+    reader.series_details.assert_awaited_once_with(78, "monthly")
+    reader.series_details.reset_mock()
     retrieve.click()
-    expect(page.locator("#overview-progress")).to_contain_text("1 saved", timeout=16000)
+    expect(page.locator("#overview-progress")).to_contain_text("2 already saved", timeout=16000)
     expect(retrieve).to_have_count(0)
     page.reload()
-    expect(page.locator("#overview-progress")).to_contain_text("1 already saved")
+    expect(page.locator("#overview-progress")).to_contain_text("2 already saved")
     reader.series_details.assert_awaited_once_with(77, "batman")
 
 

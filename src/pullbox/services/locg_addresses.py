@@ -27,7 +27,13 @@ def publication_page(key: str, slug: str | None) -> str | None:
     return f"{_ROOT}{key}/{slug}"
 
 
-async def remember_series_address(session: AsyncSession, series_id: int, hit: SeriesHit) -> None:
+async def remember_series_address(
+    session: AsyncSession,
+    series_id: int,
+    hit: SeriesHit,
+    *,
+    missing_only: bool = False,
+) -> None:
     if not (page := series_page(hit)):
         return
     link = SeriesExternalIdentity
@@ -38,7 +44,9 @@ async def remember_series_address(session: AsyncSession, series_id: int, hit: Se
             link.identity_namespace == IdentityNamespace.LOCG,
             link.external_id == str(hit.id),
             link.verification_state == IdentityVerificationState.VERIFIED,
-            link.resource_url.is_distinct_from(page),
+            link.resource_url.is_(None)
+            if missing_only
+            else link.resource_url.is_distinct_from(page),
         )
         .values(resource_url=page)
     )

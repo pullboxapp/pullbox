@@ -8,17 +8,27 @@ import pytest
 from sqlalchemy import select
 
 from pullbox.models import Issue, LocgEditionParent, Series, User
-from pullbox.models.metadata_identity import SeriesExternalIdentity, SeriesProviderObservation
+from pullbox.models.metadata_identity import (
+    IssueExternalIdentity,
+    SeriesExternalIdentity,
+    SeriesProviderObservation,
+)
 from pullbox.models.series import SeriesType
 from pullbox.providers.metadata.locg import (
     CatalogIssue,
     CatalogSelection,
+    IssueDetails,
+    LocgDiscovery,
     Publication,
     SeriesHit,
     SeriesOverview,
+    SeriesPage,
 )
 from pullbox.services import locg_overviews as overview
+from pullbox.services.locg_cache import LocgStore
+from pullbox.services.locg_refresh import prepare_issue
 from pullbox.services.locg_series_add import record_edition_identity
+from pullbox.services.metadata_series_refresh_state import read_series_refresh_state
 from pullbox.utilities.models import UtilityJob
 
 
@@ -80,6 +90,222 @@ async def start(factory, worker):
     return await worker.enqueue(preview.token, "operator")
 
 
+async def missing_parent(factory):
+    sid = await seed(factory, 70, None)
+    async with factory.begin() as db:
+        issue = Issue(series_id=sid, issue_number=1, issue_number_text="1")
+        db.add(issue)
+        await db.flush()
+        db.add(
+            IssueExternalIdentity(
+                issue_id=issue.id,
+                identity_namespace="locg",
+                external_id="71",
+                evidence_kind="user_selection",
+                verification_state="verified",
+                resource_url="https://leagueofcomicgeeks.com/comic/71/example-1",
+            )
+        )
+    return sid
+
+
+def recovery_worker(factory):
+    source = AsyncMock()
+    source.issue_details.return_value = IssueDetails(parent_slug="monthly")
+    source.series_details.return_value = SeriesHit(
+        id=70, title="Parent", slug="monthly", overview=SeriesOverview(genres="Crime")
+    )
+    return source, overview.OverviewQueue(factory, LocgDiscovery(source, store=LocgStore(factory)))
+
+
+@pytest.mark.parametrize("existing", [None, "original"])
+async def test_issue_refresh_fills_missing_address_without_overwriting(
+    identity_probe_db, reader, existing
+):
+    _, factory, _ = identity_probe_db
+    sid = await missing_parent(factory)
+    source, worker = recovery_worker(factory)
+    root = "https://leagueofcomicgeeks.com/comics/series/70/"
+    async with factory.begin() as db:
+        link = await db.scalar(select(SeriesExternalIdentity))
+        if existing:
+            link.resource_url = root + existing
+            await db.flush()
+        state = await read_series_refresh_state(db, sid)
+        editor = await prepare_issue(db, worker.reader, state)
+        editor.fresh = datetime.now(UTC), IssueDetails(parent_slug="monthly")
+        await editor.remember(db)
+    async with factory() as db:
+        assert await db.scalar(select(SeriesExternalIdentity.resource_url)) == root + (
+            existing or "monthly"
+        )
+        assert not await db.scalar(select(SeriesProviderObservation))
+    source.series_details.assert_not_awaited()
+
+
+@pytest.mark.parametrize("bound", [True, False])
+async def test_recovery_only_trusts_issue_cache_for_current_binding(
+    identity_probe_db, reader, bound
+):
+    _, factory, _ = identity_probe_db
+    sid = await missing_parent(factory)
+    source, worker = recovery_worker(factory)
+    async with factory() as db:
+        state = await read_series_refresh_state(db, sid)
+        editor = await prepare_issue(db, worker.reader, state)
+    await LocgStore(factory).save_detail(
+        70,
+        editor.linked,
+        IssueDetails(parent_slug="monthly" if bound else "untrusted"),
+        datetime.now(UTC),
+        editor.binding if bound else None,
+    )
+    async with factory() as db:
+        preview = (await overview.plan(db)).addresses_only()
+        assert preview.requests == (1 if bound else 2)
+    await worker.enqueue(preview.token, "operator", addresses_only=True)
+    await worker.tick()
+    if not bound:
+        await worker.tick()
+    assert source.issue_details.await_count == int(not bound)
+    source.series_details.assert_awaited_once_with(70, "monthly")
+
+
+async def test_recovery_prefers_later_cached_issue_to_first_uncached_issue(
+    identity_probe_db, reader
+):
+    _, factory, _ = identity_probe_db
+    sid = await missing_parent(factory)
+    source, worker = recovery_worker(factory)
+    async with factory.begin() as db:
+        second = Issue(series_id=sid, issue_number=2, issue_number_text="2")
+        db.add(second)
+        await db.flush()
+        db.add(
+            IssueExternalIdentity(
+                issue_id=second.id,
+                identity_namespace="locg",
+                external_id="72",
+                evidence_kind="user_selection",
+                verification_state="verified",
+                resource_url="https://leagueofcomicgeeks.com/comic/72/example-2",
+            )
+        )
+        await db.flush()
+        state = await read_series_refresh_state(db, sid, issue_ids=(second.id,))
+        editor = await prepare_issue(db, worker.reader, state)
+    await LocgStore(factory).save_detail(
+        70, editor.linked, IssueDetails(parent_slug="monthly"), datetime.now(UTC), editor.binding
+    )
+    async with factory() as db:
+        preview = (await overview.plan(db)).addresses_only()
+        assert preview.requests == 1
+        assert preview.pending[0].witness.external_id == "72"
+    await worker.enqueue(preview.token, "operator", addresses_only=True)
+    await worker.tick()
+    source.issue_details.assert_not_awaited()
+    source.series_details.assert_awaited_once_with(70, "monthly")
+
+
+@pytest.mark.parametrize("edition", [True, False])
+async def test_recover_one_parent_and_resume_without_another_issue_lookup(
+    identity_probe_db, reader, edition
+):
+    _, factory, _ = identity_probe_db
+    if edition:
+        await seed(factory, 71, None, edition=True)
+    else:
+        await missing_parent(factory)
+    source, worker = recovery_worker(factory)
+    async with factory() as db:
+        preview = await overview.plan(db)
+        assert preview.requests == 2 and not preview.unresolved
+    key = await worker.enqueue(preview.token, "operator")
+    await worker.tick()
+    source.issue_details.assert_awaited_once()
+    if not edition:
+        assert source.issue_details.await_args.args[1].title == "Example #1"
+    source.series_details.assert_not_awaited()
+    source.catalog.assert_not_awaited()
+    async with factory() as db:
+        assert not await db.scalar(select(LocgEditionParent.slug))
+        assert not await db.scalar(select(SeriesExternalIdentity.resource_url))
+    await worker.control(key, "pause")
+    resumed = overview.OverviewQueue(factory, worker.reader)
+    await resumed.control(key, "resume")
+    await resumed.tick()
+    source.series_details.assert_awaited_once_with(70, "monthly")
+    source.issue_details.assert_awaited_once()
+    async with factory() as db:
+        assert (await db.get(UtilityJob, key)).completed_items == 1
+        if edition:
+            assert await db.scalar(select(LocgEditionParent.slug)) == "monthly"
+            assert not await db.scalar(select(SeriesExternalIdentity))
+        else:
+            assert (
+                await db.scalar(select(SeriesExternalIdentity.resource_url))
+                == "https://leagueofcomicgeeks.com/comics/series/70/monthly"
+            )
+        assert (await overview.plan(db)).retained == 1
+
+
+@pytest.mark.parametrize("failure", ["ambiguous", "mismatch", "changed"])
+async def test_recovery_fails_closed(identity_probe_db, reader, failure):
+    _, factory, _ = identity_probe_db
+    await missing_parent(factory)
+    source, worker = recovery_worker(factory)
+    if failure == "ambiguous":
+        source.issue_details.return_value = IssueDetails()
+    if failure == "mismatch":
+        source.series_details.return_value = SeriesHit(
+            id=70, slug="unrelated", title="Other", overview=SeriesOverview(genres="Crime")
+        )
+    key = await start(factory, worker)
+    await worker.tick()
+    if failure == "changed":
+        async with factory.begin() as db:
+            link = await db.scalar(select(IssueExternalIdentity))
+            link.revision += 1
+    await worker.tick()
+    assert source.series_details.await_count == int(failure == "mismatch")
+    async with factory() as db:
+        assert (await db.get(UtilityJob, key)).skipped_items == 1
+        assert not await db.scalar(select(SeriesProviderObservation))
+        assert not await db.scalar(select(SeriesExternalIdentity.resource_url))
+
+
+async def test_recover_cached_route_only_after_canonical_check(identity_probe_db, reader):
+    _, factory, _ = identity_probe_db
+    sid = await seed(factory, 70, None)
+    await seed(factory, 72)
+    source, worker = recovery_worker(factory)
+    await LocgStore(factory).save_search(
+        "Monthly", SeriesPage(items=(SeriesHit(id=70, title="Monthly", slug="monthly"),), total=1)
+    )
+    async with factory() as db:
+        preview = (await overview.plan(db)).addresses_only()
+        assert len(preview.pending) == preview.requests == 1
+        assert not await db.scalar(
+            select(SeriesExternalIdentity.resource_url).where(
+                SeriesExternalIdentity.series_id == sid
+            )
+        )
+    await worker.enqueue(preview.token, "operator", addresses_only=True)
+    await worker.tick()
+    source.issue_details.assert_not_awaited()
+    source.series_details.assert_awaited_once_with(70, "monthly")
+    async with factory() as db:
+        assert (
+            await db.scalar(
+                select(SeriesExternalIdentity.resource_url).where(
+                    SeriesExternalIdentity.series_id == sid
+                )
+            )
+            == "https://leagueofcomicgeeks.com/comics/series/70/monthly"
+        )
+        assert len((await overview.plan(db)).pending) == 1
+
+
 async def test_grouped_edition_cache_and_restart(identity_probe_db, reader):
     _, factory, _ = identity_probe_db
     for number in (71, 72):
@@ -120,10 +346,33 @@ async def test_grouped_edition_cache_and_restart(identity_probe_db, reader):
         assert not (await overview.plan(db)).pending
 
 
+async def test_recheck_temporary_reservation_without_sending_early(identity_probe_db, reader):
+    _, factory, _ = identity_probe_db
+    await missing_parent(factory)
+    source, worker = recovery_worker(factory)
+    expires = datetime.now(UTC) + timedelta(seconds=90)
+    limits = SimpleNamespace(hold=None, active_until=expires, next_available=expires)
+    worker.reader.store.diagnostics = AsyncMock(return_value=limits)
+    await start(factory, worker)
+    assert await worker.tick() == overview.MIN_INTERVAL
+    async with factory.begin() as db:
+        job = await overview.latest(db, active=True)
+        checkpoint = overview.Checkpoint.model_validate_json(job.config)
+        checkpoint.resume_at = datetime.now(UTC) - timedelta(seconds=1)
+        job.config = checkpoint.model_dump_json()
+    limits.active_until = None
+    limits.next_available = datetime.now(UTC) + timedelta(seconds=10)
+    assert 0 < await worker.tick() <= 10
+    source.issue_details.assert_not_awaited()
+    source.series_details.assert_not_awaited()
+
+
 async def test_wait_hold_and_stale_link(identity_probe_db, reader):
     _, factory, _ = identity_probe_db
     await seed(factory, 70)
-    limits = SimpleNamespace(hold=None, next_available=datetime.now(UTC) + timedelta(minutes=10))
+    limits = SimpleNamespace(
+        hold=None, active_until=None, next_available=datetime.now(UTC) + timedelta(minutes=10)
+    )
     reader.store = SimpleNamespace(
         diagnostics=AsyncMock(return_value=limits), now=lambda: datetime.now(UTC)
     )

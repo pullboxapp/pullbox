@@ -1360,13 +1360,14 @@ async def retrieve_overviews(
     request: Request,
     user: InteractiveOperatorUser,
     preview_token: Annotated[str, Form(pattern=r"^[a-f0-9]{64}$")],
+    addresses_only: Annotated[bool, Form()] = False,
 ) -> Response:
     worker = getattr(request.app.state, "locg_overviews", None)
     if not locg_cache_enabled() or worker is None:
         raise HTTPException(404)
     url = _OVERVIEWS
     try:
-        await worker.enqueue(preview_token, user.username)
+        await worker.enqueue(preview_token, user.username, addresses_only=addresses_only)
     except ValueError:
         url += "?changed=1"
     if request.headers.get("HX-Request"):

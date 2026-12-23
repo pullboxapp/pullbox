@@ -1320,12 +1320,16 @@ class LocgDiscovery:
         cache_only: bool = False,
         cursor: str | None = None,
         linked: Publication | None = None,
+        linked_only: bool = False,
     ) -> CheckedIssue | CatalogProgress | None:
         """An explicit fetch may read one missing catalog page and one exact issue."""
         async with self._lane.turn():
-            if isinstance(linked, EditionDetail):
+            if linked_only or isinstance(linked, EditionDetail):
+                # Address recovery must never fall back to walking a catalog.
                 if (
-                    linked.parent_id != parent.id
+                    not isinstance(linked, (EditionDetail, LinkedPublication))
+                    or (isinstance(linked, EditionDetail) and linked.parent_id != parent.id)
+                    or not linked.slug
                     or str(linked.id) != external_id
                     or not linked.matches_issue(number)
                     or cursor

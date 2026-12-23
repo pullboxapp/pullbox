@@ -50,7 +50,7 @@ async def _read(db: AsyncSession, edition: Edition) -> Parent | None:
 
 
 async def remember_address(db: AsyncSession, edition: Edition, slug: str) -> None:
-    if (row := await _read(db, edition)) and _SLUG.fullmatch(slug):
+    if (row := await _read(db, edition)) and not row.slug and _SLUG.fullmatch(slug):
         row.slug = slug
 
 

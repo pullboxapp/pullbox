@@ -12,7 +12,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind
 from pullbox.core.publication import normalize, publication_choices
-from pullbox.models.metadata_identity import IssueExternalIdentity, IssueProviderObservation
+from pullbox.models.metadata_identity import (
+    IssueExternalIdentity,
+    IssueProviderObservation,
+    SeriesExternalIdentity,
+)
 from pullbox.providers.metadata.locg import (
     CatalogPreviewError,
     CatalogProgress,
@@ -40,7 +44,11 @@ from pullbox.services.issue_metadata_editor import (
     display_editor_value,
     structured_rows,
 )
-from pullbox.services.locg_addresses import linked_address, remember_addresses
+from pullbox.services.locg_addresses import (
+    linked_address,
+    remember_addresses,
+    remember_series_address,
+)
 from pullbox.services.locg_cache import DETAIL_TTL
 from pullbox.services.locg_editions import Edition
 from pullbox.services.locg_releases import base_release, release_choices
@@ -440,6 +448,19 @@ class LocgEditor:
                 and link.external_id == self.external_id
                 and link.revision == self.binding.revision
             ):
+                if not self.edition and detail.parent_slug and self.binding.parent_id is not None:
+                    parent = await session.get(SeriesExternalIdentity, self.binding.parent_id)
+                    if (
+                        parent
+                        and parent.revision == self.binding.parent_revision
+                        and not parent.resource_url
+                    ):
+                        await remember_series_address(
+                            session,
+                            parent.series_id,
+                            self.parent.model_copy(update={"slug": detail.parent_slug}),
+                            missing_only=True,
+                        )
                 await record_locg_issue(
                     session,
                     link,

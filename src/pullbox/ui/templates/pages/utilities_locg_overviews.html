@@ -37,6 +37,10 @@
         <p class="text-sm text-pb-text">{{ preview.retained }} already saved &middot; {{ preview.pending|length }} missing Overviews &middot; Up to {{ preview.requests }} LOCG page requests</p>
         <p class="text-sm text-pb-text-sec">Books with the same parent share one lookup. Cached comparisons are checked first. The run waits automatically for request limits.</p>
         {% if preview.pending %}
+          {% set recovery = preview.addresses_only() %}
+          {% if recovery.pending %}
+            <p class="text-sm text-pb-text-sec">{{ recovery.pending|length }} parent addresses need verification. Pullbox checks a linked issue only when the series address is missing, then verifies the parent page before saving the address.</p>
+          {% endif %}
           <details>
             <summary class="cursor-pointer text-sm text-pb-interactive">Review series to check</summary>
             <ul class="mt-2 max-h-64 space-y-1 overflow-auto text-sm">
@@ -45,16 +49,25 @@
                   {% for target in batch.targets %}
                     <a class="text-pb-interactive hover:underline" href="/series/{{ target.series }}">{{ preview.titles[target.series] }}</a>{{ ", " if not loop.last }}
                   {% endfor %}
-                  {% if not batch.slug %}(cached){% endif %}
+                  {% if batch.witness and not batch.slug %}(check issue, then series){% elif batch.verify_address %}(verify address){% elif not batch.slug %}(cached){% endif %}
                 </li>
               {% endfor %}
             </ul>
           </details>
           {% if available %}
+            <div class="flex flex-wrap items-center gap-3">
             <form method="post" action="{{ url }}" hx-post="{{ url }}" hx-disabled-elt="find button">
               <input type="hidden" name="preview_token" value="{{ preview.token }}">
               <button type="submit" class="btn-primary btn-sm">Retrieve missing Overviews</button>
             </form>
+            {% if recovery.pending %}
+              <form method="post" action="{{ url }}" hx-post="{{ url }}" hx-disabled-elt="find button">
+                <input type="hidden" name="preview_token" value="{{ recovery.token }}">
+                <input type="hidden" name="addresses_only" value="true">
+                <button type="submit" class="btn-ghost btn-sm">Recover addresses only ({{ recovery.requests }} requests max)</button>
+              </form>
+            {% endif %}
+            </div>
           {% else %}
             <p class="text-sm text-pb-text-sec">Enable LOCG in Metadata settings to retrieve missing Overviews.</p>
           {% endif %}

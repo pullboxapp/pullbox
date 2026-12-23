@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from pullbox.core.metadata_proxy import locg_enabled
 from pullbox.providers.metadata.locg import (
     CatalogPreviewError,
+    CheckedIssue,
     LocgDeniedError,
     LocgDiscovery,
     LocgPausedError,
@@ -83,13 +84,15 @@ class OverviewQueue:
             with suppress(asyncio.CancelledError):
                 await self._task
 
-    async def enqueue(self, token: str, username: str) -> str:
+    async def enqueue(self, token: str, username: str, *, addresses_only: bool = False) -> str:
         if not locg_enabled() or not self.reader:
             raise ValueError("Enable LOCG in Metadata settings first.")
         async with self._lock, self.factory.begin() as db:
             if await latest(db, active=True):
                 raise ValueError("An Overview run is already active.")
             preview = await plan(db)
+            if addresses_only:
+                preview = preview.addresses_only()
             if not preview.pending or token != preview.token:
                 raise ValueError("The available Overviews changed. Review the updated list.")
             now = datetime.now(UTC).isoformat()
@@ -189,7 +192,7 @@ class OverviewQueue:
         if not group.missing:
             return await self._checkpoint(key, batch)
         profile = group.cached(tuple(group.missing))
-        if not profile and batch.slug:
+        if not profile and (batch.slug or batch.witness):
             if store := self.reader.store:
                 usage = await store.diagnostics()
                 if usage.hold:
@@ -199,9 +202,32 @@ class OverviewQueue:
             if resume_at and resume_at > now:
                 return (resume_at - now).total_seconds()
             if store and (when := usage.next_available) and when > (clock := store.now()):
-                return await self._checkpoint(key, batch, delay=(when - clock).total_seconds())
+                delay = (when - clock).total_seconds()
+                # Another request's crash lease usually clears well before expiry.
+                # Recheck the ledger, never shorten the provider's actual cooldown.
+                if when == usage.active_until:
+                    delay = min(delay, MIN_INTERVAL)
+                return await self._checkpoint(key, batch, delay=delay)
             try:
                 async with asyncio.timeout(MIN_INTERVAL + 20):
+                    if not batch.slug:
+                        candidate = group.candidate
+                        if not candidate:
+                            return await self._checkpoint(key, batch)
+                        slug = candidate.cached_slug
+                        if not slug:
+                            checked = await self.reader.editor_issue(
+                                candidate.parent,
+                                candidate.proof.number,
+                                candidate.proof.external_id,
+                                candidate.binding,
+                                revalidate=True,
+                                linked=candidate.publication,
+                                linked_only=True,
+                            )
+                            if isinstance(checked, CheckedIssue):
+                                slug = checked.observation[1].parent_slug
+                        return await self._checkpoint(key, batch, discovered=slug)
                     profile = await self.reader.editor_series(
                         "", batch.parent, remote=True, revalidate=False, slug=batch.slug
                     )
@@ -228,6 +254,7 @@ class OverviewQueue:
         batch: Batch,
         *,
         profile: Profile | None = None,
+        discovered: str | None = None,
         pause: str | None = None,
         delay: float | None = None,
     ) -> float | None:
@@ -249,6 +276,11 @@ class OverviewQueue:
                 work.resume_at = datetime.now(UTC) + timedelta(seconds=delay)
                 await _project(db, job, work, "Waiting for LOCG request limits.")
                 return delay
+            if discovered:
+                # Keep the candidate private until the canonical parent page agrees.
+                work.pending[0] = Batch.model_validate({**batch.model_dump(), "slug": discovered})
+                await _project(db, job, work, f"Checking the LOCG series page for {batch.parent}.")
+                return 0
             count = await save(db, batch, profile) if profile else 0
             work.pending.pop(0)
             job.completed_items = (job.completed_items or 0) + int(count > 0)
@@ -258,7 +290,14 @@ class OverviewQueue:
             message = (
                 f"LOCG {batch.parent}: saved {count} of {len(batch.targets)} series comparisons."
             )
-            if warning:
+            if warning and batch.witness and not batch.slug:
+                message += (
+                    f" Could not confirm the parent address from issue"
+                    f" {batch.witness.external_id}. Check the issue link."
+                )
+            elif warning and batch.verify_address:
+                message += " The series page or current links could not verify the address."
+            elif warning:
                 message += " Link changed, already cached or no verified Overview."
             if not work.pending:
                 job.state = JobState.COMPLETED
