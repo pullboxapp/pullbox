@@ -1,6 +1,7 @@
 """Bounded issue label lists and their format-specific separators."""
 
 from typing import Annotated, Literal
+from unicodedata import normalize
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
@@ -26,6 +27,25 @@ type IssueTextList = Annotated[
     Field(min_length=1, max_length=128),
     AfterValidator(_distinct_lines),
 ]
+
+
+_KEYWORDS: TypeAdapter[tuple[str, ...]] = TypeAdapter(IssueTextList)
+
+
+def normalize_keywords(value: object) -> tuple[str, ...]:
+    """Normalize library choices without rewriting raw provider labels or personal tags."""
+    if isinstance(value, str):
+        value = value.replace("\r\n", "\n").split("\n")
+    if not isinstance(value, (tuple, list)):
+        raise ValueError("Expected one keyword per line")
+    names = []
+    for label in value:
+        if not isinstance(label, str) or not label.replace("\u00a0", " ").isprintable():
+            raise ValueError("Expected printable keywords")
+        name = " ".join(normalize("NFC", label).split())
+        # Don't title-case acronyms, proper names, or punctuation inside a label.
+        names.append(name[:1].upper() + name[1:] if name.islower() else name)
+    return _KEYWORDS.validate_python(names)
 
 
 MAX_ISSUE_CHARACTERS = 512

@@ -114,7 +114,7 @@ async def test_issue_publication_details_persist_without_importing_personal_or_e
             assert issue.values.indicia_publisher == "Print House"
             assert issue.values.cover_brands == ("Skyline",)
             assert issue.values.publication_frequency == "Monthly"
-            assert issue.values.keywords == ("mystery", "blue, gray")
+            assert issue.values.keywords == ("Mystery", "Blue, gray")
             assert not issue.values.notes and not issue.values.prices and not issue.values.upc
             origins = {o.field: o for o in issue.baseline.origins}
             assert origins["keywords"].managed_source == Source.GCD_LOCAL

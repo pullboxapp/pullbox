@@ -525,15 +525,15 @@ def assemble_metadata(
                     and value == existing
                 ):
                     break
-                # A standalone book can inherit a parent's genres without owning
+                # A standalone book can inherit a parent's labels without owning
                 # its series identity, including on a Metron-only refresh.
-                parent_genres = (
+                parent_labels = (
                     verified_edition_parent
                     and kind is MetadataEntityKind.SERIES
-                    and field == "genres"
+                    and field in {"genres", "keywords"}
                 )
                 may_replace = replace_managed and priority.may_replace(
-                    source, prior, locg_linked=IdentityNamespace.LOCG in verified or parent_genres
+                    source, prior, locg_linked=IdentityNamespace.LOCG in verified or parent_labels
                 )
                 if missing_metadata_value(existing) or may_replace:
                     if (

@@ -136,11 +136,13 @@ def library_read(
     rating = member.values.content_rating
     score = accepted_rating(member.baseline)
     from pullbox.services.genre_inheritance import inherited_genres
+    from pullbox.services.label_inheritance import inherited_keywords
 
     genres = inherited_genres(state)
+    keywords = inherited_keywords(state)
     defaults = {
         "genres": genres.names if genres else None,
-        "keywords": state.series.values.keywords,
+        "keywords": keywords.names if keywords else None,
         "imprint": state.series_imprint,
     }
     options = {**ISSUE_PUBLICATION_OPTIONS, **COLOR_OPTIONS, **STOCK_OPTIONS}
@@ -209,6 +211,7 @@ def library_read(
         comicinfo_colors={flag.value: color.value for flag, color in FLAG_COLORS.items()},
         publication_notes=notes,
         inherited_genre_source=genres.source if genres else None,
+        inherited_keyword_source=keywords.source if keywords else None,
         inherited_values={
             key: display_editor_value(default)
             for key, default in defaults.items()

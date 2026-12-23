@@ -140,6 +140,30 @@ async def test_one_choice_per_series_file_for_each_editor_field(managed_series):
     assert sidecar.read_bytes() == before
 
 
+async def test_locking_legacy_keywords_keeps_the_saved_spelling(managed_series):
+    from pullbox.services.metadata_assembly import supplement
+    from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
+
+    factory, sid, _, folder, _ = managed_series
+    async with factory.begin() as db:
+        initial = await prepare_series_editor(db, sid, SeriesMetadataEditorReview())
+        snapshot = supplement(initial.snapshot, {"keywords": ("monsters",)}, datetime.now(UTC))
+        revision = (await read_series_refresh_state(db, sid)).series.baseline_revision
+        await save_metadata_baselines(db, [MetadataBaselineWrite(sid, snapshot, revision)])
+    await save(
+        factory,
+        sid,
+        SeriesMetadataEditorReview.model_validate(
+            {"mode": "library_only", "edits": {"keywords": {"action": "library"}}}
+        ),
+    )
+    async with factory() as db:
+        saved = (await read_series_refresh_state(db, sid)).series
+        assert saved.values.keywords == ("monsters",)
+        assert any(o.field == "keywords" and o.user_override for o in saved.baseline.origins)
+    assert not (folder / "series.json").exists()
+
+
 async def test_series_labels_keep_gcd_provenance_only_for_the_selected_list(managed_series):
     from pullbox.core.metadata_identity_state import IdentityVerificationState
     from pullbox.schemas.metadata_sources import ComparisonSource, SourceStatus

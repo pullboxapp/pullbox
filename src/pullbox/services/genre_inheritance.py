@@ -1,19 +1,13 @@
-"""Read verified story evidence separately from explicit issue and series labels."""
+"""Project inherited genres for the editor and verified archive synchronization."""
 
 from __future__ import annotations
 
 import asyncio
-from collections import defaultdict
-from itertools import batched
 from typing import TYPE_CHECKING
 
-from sqlalchemy import and_, select
-
 from pullbox.core.genres import normalize_genres
-from pullbox.core.metadata_identity import IdentityNamespace, MetadataSource
-from pullbox.models import IssueContent, IssueLabelName
-from pullbox.models.content_attribution import ContentLabel
-from pullbox.schemas.metadata_labels import GenreProjection, selectable_labels
+from pullbox.schemas.metadata_labels import GenreProjection
+from pullbox.services.label_inheritance import can_inherit
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,90 +15,12 @@ if TYPE_CHECKING:
     from pullbox.core.archive_metadata import ArchiveMetadataFiles
     from pullbox.services.archive_metadata_binding import ArchiveMetadataTarget
     from pullbox.services.archive_metadata_publication import ArchivePublicationPlan
-    from pullbox.services.metadata_series_refresh_state import (
-        RefreshEntityState,
-        SeriesRefreshState,
-    )
-
-
-async def story_consensus(
-    session: AsyncSession, parent: RefreshEntityState, issues: list[RefreshEntityState]
-) -> dict[int, tuple[str, ...]]:
-    # Only GCD currently supplies indexed story genres. Local/API index the same stories.
-    if parent.values.genres:
-        return {}
-    series_id = next(
-        (r.external_id for r in parent.identities if r.namespace == IdentityNamespace.GCD), None
-    )
-    if not series_id:
-        return {}
-    verified = {
-        issue.local_id: ref.external_id
-        for issue in issues
-        if not issue.values.genres
-        for ref in issue.identities
-        if ref.namespace == IdentityNamespace.GCD
-    }
-    result = {}
-    for chunk in batched(verified, 400):
-        query = (
-            select(
-                IssueContent.issue_id,
-                IssueContent.issue_external_id,
-                IssueContent.external_id,
-                IssueContent.id,
-                IssueLabelName.name,
-            )
-            .outerjoin(
-                ContentLabel,
-                and_(ContentLabel.content_id == IssueContent.id, ContentLabel.kind == "genres"),
-            )
-            .outerjoin(IssueLabelName, IssueLabelName.id == ContentLabel.label_id)
-            .where(
-                IssueContent.issue_id.in_(chunk),
-                IssueContent.series_external_id == series_id,
-                IssueContent.source.in_(
-                    (MetadataSource.GCD_LOCAL.value, MetadataSource.GCD_API_V2.value)
-                ),
-                IssueContent.content_kind == "story",
-            )
-            .order_by(IssueContent.sequence_number, IssueContent.id, ContentLabel.position)
-        )
-        rows: dict[int, dict[str, dict[int, list[str]]]] = defaultdict(
-            lambda: defaultdict(lambda: defaultdict(list))
-        )
-        for iid, linked_issue, external, row, name in await session.execute(query):
-            if linked_issue != verified[iid]:
-                continue
-            names = rows[iid][external][row]
-            if name:
-                names.append(name)
-        for iid, stories in rows.items():
-            if not all(any(s.values()) for s in stories.values()):
-                continue
-            candidates = [
-                normalize_genres(labels)
-                for story in stories.values()
-                for labels in story.values()
-                if labels
-            ]
-            if len({frozenset(labels) for labels in candidates}) == 1 and selectable_labels(
-                candidates[0]
-            ):
-                result[iid] = candidates[0]
-    return result
+    from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
 
 
 def inherited_genres(state: SeriesRefreshState) -> GenreProjection | None:
     member = state.issues[0]
-    if (
-        member.values.genres
-        or "genres" in member.overrides
-        or (
-            member.baseline
-            and any(o.field == "genres" and o.user_override for o in member.baseline.origins)
-        )
-    ):
+    if not can_inherit(member, "genres"):
         return None
     if state.series.values.genres:
         return GenreProjection(source="series", names=normalize_genres(state.series.values.genres))

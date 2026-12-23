@@ -60,7 +60,7 @@
       <p class="{{ helper_type }} flex flex-wrap gap-x-3" :class="field.input_type === 'titles' && 'px-2 pb-2'">
         <span x-text="'Saved source: ' + (field.current_source_label || 'None')"></span>
         {% if prefix == "issue" and not structured %}
-        <span x-show="field.inherited && !drafts[field.key]?.value && !locked(field)" x-text="field.inherited ? 'Inherited from ' + (field.inheritedFrom || 'series') + ': ' + field.inherited.split('\n').join(', ') : ''"></span>
+        <span x-show="field.inherited && !drafts[field.key]?.value && !locked(field)" x-text="field.inherited ? 'Inherited from ' + (field.inheritedFrom || 'series') + ': ' + field.inherited.split('\n').join(field.key === 'keywords' ? '; ' : ', ') : ''"></span>
         {% endif %}
         <span x-show="drafts[field.key]?.selectionLabel" x-text="drafts[field.key]?.selectionLabel ? 'Selected source: ' + drafts[field.key].selectionLabel : ''"></span>
       </p>

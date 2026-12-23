@@ -4,6 +4,7 @@ from contextlib import suppress
 
 from pullbox.core.catalog_page_count import parse_catalog_pages
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
+from pullbox.schemas.metadata_labels import normalize_keywords
 from pullbox.schemas.metadata_snapshot import MetadataValues
 from pullbox.schemas.metadata_sources import ProviderIssueRead, ProviderSeriesRead
 
@@ -72,7 +73,11 @@ def publication_values(
         ):
             continue
         try:
-            result[key] = getattr(MetadataValues.model_validate({key: value}), key)
+            result[key] = (
+                normalize_keywords(value)
+                if key == "keywords"
+                else getattr(MetadataValues.model_validate({key: value}), key)
+            )
         except ValueError:
             # A malformed optional choice must not discard an otherwise verified record.
             continue

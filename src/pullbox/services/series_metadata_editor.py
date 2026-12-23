@@ -35,6 +35,7 @@ from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueType
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.models.series import SeriesStatus, SeriesType
+from pullbox.schemas.metadata_labels import normalize_keywords
 from pullbox.schemas.metadata_snapshot import (
     FieldOrigin,
     MetadataSnapshot,
@@ -243,6 +244,14 @@ def _library_snapshot(state: SeriesRefreshState, now: datetime) -> MetadataSnaps
 
 def _validated(field: str, value: object) -> object:
     label = FIELDS[field][0]
+    if field == "keywords" and value is not None:
+        try:
+            return normalize_keywords(value)
+        except ValueError:
+            raise ValueError(
+                "Enter up to 128 distinct keywords with up to 255 printable characters each. "
+                f"{_FIELD_HELP[field]}"
+            ) from None
     if isinstance(value, str):
         if not value.strip() or any(ord(c) < 32 and c not in "\n\r\t" for c in value):
             raise ValueError(f"Enter a valid {label.lower()}.")
@@ -538,7 +547,12 @@ async def prepare_series_editor(
                         f"{label} has no value in that saved source. Leave it unchanged "
                         "or clear it explicitly if the field is optional."
                     )
-                values[field] = _validated(field, selected)
+                # Protecting a saved list isn't an edit to a legacy spelling.
+                values[field] = (
+                    selected
+                    if field == "keywords" and edit.action == "library"
+                    else _validated(field, selected)
+                )
             protected_value = edit.action != "reset" and edit.protect_from_refresh is not False
             copied_from = None
             if edit.selection:

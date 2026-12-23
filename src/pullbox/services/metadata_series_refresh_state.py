@@ -121,6 +121,8 @@ class RefreshEntityState:
     gcd_edition: ReviewedEdition | None = None
     file_page_counts: tuple[int | None, ...] = ()
     story_genres: tuple[str, ...] = ()
+    # Library-only context must not invalidate existing file synchronization evidence.
+    story_keywords: tuple[str, ...] = field(default=(), compare=False, metadata={"exclude": True})
 
     @property
     def identities(self) -> tuple[ExternalIdentityRef, ...]:
@@ -588,14 +590,14 @@ async def read_series_refresh_state(
                 file_page_counts=file_page_counts,
             )
         )
-    from pullbox.services.genre_inheritance import story_consensus
+    from pullbox.services.label_inheritance import story_consensus
 
     consensus = await story_consensus(session, parent, issues)
     return SeriesRefreshState(
         parent,
         tuple(
-            replace(member, story_genres=consensus[member.local_id])
-            if member.local_id in consensus
+            replace(member, story_genres=story.genres, story_keywords=story.keywords)
+            if (story := consensus.get(member.local_id))
             else member
             for member in issues
         ),

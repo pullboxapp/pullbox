@@ -29,6 +29,8 @@ def test_unowned_issue_edits_use_the_shared_controls_without_file_access(
             json={
                 "revision": "a" * 64,
                 "values": {"title": "Saved title"},
+                "inherited_values": {"keywords": "Monsters\nNew York, NY"},
+                "inherited_keyword_source": "stories",
                 "source_labels": {"title": "Custom"},
                 "protected_fields": ["title"],
             }
@@ -41,6 +43,14 @@ def test_unowned_issue_edits_use_the_shared_controls_without_file_access(
     trigger.click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     expect(dialog.get_by_text("Library and comic file")).to_have_count(0)
+    inherited = dialog.get_by_text("Inherited from stories: Monsters; New York, NY", exact=True)
+    expect(inherited).to_be_visible()
+    keywords = dialog.get_by_label("New Keywords", exact=True)
+    expect(keywords).to_have_value("")
+    keywords.fill("History")
+    expect(inherited).not_to_be_visible()
+    dialog.get_by_role("button", name="Undo Keywords value change").click()
+    expect(inherited).to_be_visible()
     title = dialog.get_by_label("New Title", exact=True)
     expect(title).to_be_disabled()
     expect(dialog.get_by_text("Saved source: Custom")).to_be_visible()

@@ -87,6 +87,7 @@ from pullbox.schemas.metadata_labels import (
     LABEL_XML_PATHS,
     MAX_ISSUE_CHARACTERS,
     METRON_TITLE_LISTS,
+    normalize_keywords,
     selectable_labels,
 )
 from pullbox.schemas.metadata_snapshot import (
@@ -395,6 +396,7 @@ def issue_edit_source(
 def issue_library_revision(state: SeriesRefreshState) -> str:
     """Bind a draft to the saved issue, including edits made outside the editor."""
     from pullbox.services.genre_inheritance import inherited_genres
+    from pullbox.services.label_inheritance import inherited_keywords
 
     member = state.issues[0]
     payload = (
@@ -408,11 +410,11 @@ def issue_library_revision(state: SeriesRefreshState) -> str:
         [(ref.namespace, ref.external_id, status, rev) for ref, status, rev in member.claims],
     )
     genres = inherited_genres(state)
-    return hashlib.sha256(
-        json.dumps(
-            (*payload, genres.source, genres.names) if genres else payload, sort_keys=True
-        ).encode()
-    ).hexdigest()
+    keywords = inherited_keywords(state)
+    revision = (*payload, genres.source, genres.names) if genres else payload
+    if keywords:
+        revision = (*revision, "keywords", keywords.source, keywords.names)
+    return hashlib.sha256(json.dumps(revision, sort_keys=True).encode()).hexdigest()
 
 
 def custom_issue_value(field: str, text: str) -> object:
@@ -493,8 +495,8 @@ def custom_issue_value(field: str, text: str) -> object:
             ) from None
     if field == "keywords":
         try:
-            return MetadataValues(keywords=tuple(text.split("\n"))).keywords
-        except ValidationError:
+            return normalize_keywords(text)
+        except ValueError:
             raise IssueMetadataEditError(
                 "Enter up to 128 distinct keywords, one per line. "
                 "Use up to 255 printable characters per keyword."
