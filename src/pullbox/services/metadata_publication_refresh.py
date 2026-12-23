@@ -16,7 +16,6 @@ SERIES_PUBLICATION = frozenset(
         "dimensions",
         "paper_stock",
         "binding",
-        "publication_frequency",
         "publication_notes",
         "year_start_uncertain",
         "year_end_uncertain",

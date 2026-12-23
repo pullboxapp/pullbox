@@ -59,6 +59,7 @@ from pullbox.core.publication_colors import (
     interior_color,
 )
 from pullbox.core.publication_dimensions import normalize_dimensions
+from pullbox.core.publication_frequency import normalize_frequency
 from pullbox.core.publication_stock import STOCK_OPTIONS, stock_choice
 from pullbox.schemas.issue_metadata_editor import (
     EDITOR_XML_FIELDS,
@@ -481,7 +482,9 @@ def custom_issue_value(field: str, text: str) -> object:
             ) from None
     if field == "publication_frequency":
         try:
-            return MetadataValues(publication_frequency=text).publication_frequency
+            return MetadataValues(
+                publication_frequency=normalize_frequency(text)
+            ).publication_frequency
         except ValidationError:
             raise IssueMetadataEditError(
                 "Enter a publication frequency of up to 255 printable characters on one line."

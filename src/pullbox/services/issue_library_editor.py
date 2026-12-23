@@ -24,6 +24,7 @@ from pullbox.core.publication_colors import (
     series_color_hints,
 )
 from pullbox.core.publication_dimensions import NAMED_SIZES, normalize_dimensions
+from pullbox.core.publication_frequency import FREQUENCY_OPTIONS, normalize_frequency
 from pullbox.core.publication_stock import STOCK_OPTIONS, series_stock_hints, stock_choice
 from pullbox.models import Issue, Series
 from pullbox.schemas.issue_metadata_editor import (
@@ -146,6 +147,8 @@ def library_read(
         "imprint": state.series_imprint,
     }
     options = {**ISSUE_PUBLICATION_OPTIONS, **COLOR_OPTIONS, **STOCK_OPTIONS}
+    options["publication_frequency"] = {name: name for name in FREQUENCY_OPTIONS}
+    values["publication_frequency"] = normalize_frequency(values["publication_frequency"])
     options["dimensions"] = {name: name for name in NAMED_SIZES}
     values["dimensions"] = normalize_dimensions(member.values.dimensions) or values["dimensions"]
     size_hint = normalize_dimensions(state.series.values.dimensions)

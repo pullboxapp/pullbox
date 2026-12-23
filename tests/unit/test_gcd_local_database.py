@@ -187,7 +187,8 @@ async def test_local_gcd_catalog_pages_preserve_precision_and_uncertainty(
 @pytest.mark.parametrize(
     ("frequency", "flag", "expected"),
     [
-        ("monthly", 0, "monthly"),
+        ("monthly", 0, "Monthly"),
+        ("monthly except in March", 0, "monthly except in March"),
         ("Eight times a year", 0, "Eight times a year"),
         ("monthly", 1, None),
         ("", 0, None),

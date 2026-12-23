@@ -93,24 +93,27 @@
                     disabled_expression="busy || locked(field) || field.read_only === true") }}</div>
               </template>
               {% if prefix == "issue" and not structured %}
-              <template x-if="field.input_type === 'dimensions'">
+              <template x-if="field.input_type === 'preset'">
                 <div class="space-y-2">
-                  {{ dropdown_select(name="issue-editor-size", trigger_id="issue-editor-value-dimensions",
-                      local_model="drafts.dimensions.sizeChoice", options_expression="sizeOptions(field)",
-                      search_label="Search options", local_on_change="selectSize(field)",
+                  {{ dropdown_select(name="issue-editor-preset", trigger_id_expression="'issue-editor-value-' + field.key",
+                      local_model="drafts[field.key].preset", options_expression="presetOptions(field)",
+                      search_label="Search options", local_on_change="selectPreset(field)",
                       disabled_expression="busy || locked(field) || field.read_only === true") }}
-                  <template x-if="drafts.dimensions.sizeChoice === 'custom'">
+                  <template x-if="drafts[field.key].preset === 'custom'">
                     <div class="{{ helper_type }}">
-                      <label for="issue-measurements">Width and height</label>
-                      <input id="issue-measurements" class="input-pb mt-1 w-full" type="text" maxlength="255"
-                             x-model="drafts.dimensions.value" placeholder="6 5/8 x 10 3/16 in" aria-describedby="issue-measurements-units">
-                      <span id="issue-measurements-units">Use in, cm or mm. Decimals and fractions are supported.</span>
+                      <label :for="field.customId" x-text="field.key === 'dimensions' ? 'Width and height' : 'Printed frequency'"></label>
+                      <input :id="field.customId" class="input-pb mt-1 w-full" type="text" maxlength="255"
+                             x-model="drafts[field.key].value" :placeholder="field.key === 'dimensions' ? '6 5/8 x 10 3/16 in' : 'Monthly except July'"
+                             :aria-describedby="field.key === 'dimensions' ? 'issue-measurements-units' : null">
+                      <template x-if="field.key === 'dimensions'">
+                        <span id="issue-measurements-units">Use in, cm or mm. Decimals and fractions are supported.</span>
+                      </template>
                     </div>
                   </template>
                 </div>
               </template>
               {% endif %}
-              <template x-if="field.options.length && !['series.language', 'series.country'].includes(field.key) && !['publication', 'dimensions'].includes(field.input_type)">
+              <template x-if="field.options.length && !['series.language', 'series.country'].includes(field.key) && !['publication', 'preset'].includes(field.input_type)">
                 <div>{{ dropdown_select(name=prefix ~ "-editor-value", trigger_id_expression="'" ~ prefix ~ "-editor-value-' + field.key", local_model="drafts[field.key].value", options_expression="valueOptions(field)", local_on_change="directEdit(field)", disabled_expression="busy || locked(field) || field.read_only === true") }}</div>
               </template>
               <template x-if="field.key === 'genres' || field.key === 'series.genres'">

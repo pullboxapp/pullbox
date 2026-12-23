@@ -17,6 +17,7 @@ from pullbox.core.metadata_identity import (
 )
 from pullbox.core.metadata_proxy import locg_enabled
 from pullbox.core.publication import PUBLICATION_FIELDS
+from pullbox.core.publication_frequency import normalize_frequency
 from pullbox.core.publisher_names import PublisherNames
 from pullbox.core.publisher_relationships import is_brand_label, is_imprint_label
 from pullbox.core.series_codes import SERIES_CODES
@@ -251,6 +252,8 @@ def _candidate_values(
     }
     if isinstance(candidate, ProviderIssueRead) and candidate.content_rating:
         values["content_rating"] = ContentRating(label=candidate.content_rating)
+    if isinstance(candidate, ProviderIssueRead) and candidate.publication_frequency:
+        values["publication_frequency"] = normalize_frequency(candidate.publication_frequency)
     if fields and isinstance(candidate, (ProviderSeriesRead, ProviderIssueRead)):
         values.update(publication_values(candidate, fields))
     if isinstance(candidate, (ProviderSeriesRead, ProviderStoryArcRead)) and candidate.publisher:

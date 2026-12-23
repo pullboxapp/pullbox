@@ -876,12 +876,24 @@ def test_issue_imprint_and_frequency_save_separately(authed_page, seeded_server)
     edit.click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     imprint = dialog.get_by_label("New Imprint", exact=True)
-    frequency = dialog.get_by_label("New Publication frequency", exact=True)
+    frequency = dialog.get_by_role("button", name="New Publication frequency", exact=True)
+    wording = dialog.get_by_label("Printed frequency", exact=True)
     exceptions = dialog.get_by_role("button", name="Series overrides", exact=True)
-    expect(frequency).to_be_hidden()
+    physical = dialog.get_by_role("button", name="Physical publication details", exact=True)
     exceptions.click()
+    expect(dialog.get_by_label("New Publication frequency", exact=True)).to_have_count(0)
     imprint.fill("Night Line")
-    frequency.fill("Monthly except July")
+    physical.click()
+    frequency.click()
+    search = page.get_by_role("searchbox", name="Search options")
+    search.fill("Month")
+    page.get_by_role("option", name="Monthly", exact=True).click()
+    expect(frequency).to_have_text("Monthly")
+    frequency.click()
+    page.get_by_role("option", name="Custom wording", exact=True).click()
+    expect(wording).to_be_focused()
+    expect(dialog.get_by_role("button", name="Save changes")).to_be_disabled()
+    wording.fill("Monthly except July")
     lock = dialog.get_by_role("button", name="Protect Imprint from refresh")
     lock.click()
     dialog.get_by_role("button", name="Save changes").click()
@@ -890,11 +902,25 @@ def test_issue_imprint_and_frequency_save_separately(authed_page, seeded_server)
     exceptions.click()
     expect(imprint).to_have_value("Night Line")
     expect(imprint).to_be_disabled()
-    expect(frequency).to_have_value("Monthly except July")
+    physical.click()
+    expect(frequency).to_have_text("Custom wording")
+    expect(wording).to_have_value("Monthly except July")
     expect(frequency).to_be_enabled()
+    frequency.click()
+    page.get_by_role("option", name="Quarterly", exact=True).click()
+    expect(wording).to_have_count(0)
+    dialog.get_by_role("button", name="Undo Publication frequency value change").click()
+    expect(wording).to_have_value("Monthly except July")
+    protect = dialog.get_by_role("button", name="Protect Publication frequency from refresh")
+    protect.click()
+    expect(frequency).to_be_disabled()
+    expect(wording).to_be_disabled()
+    protect.click()
     lock.click()
     imprint.clear()
-    frequency.clear()
+    frequency.click()
+    page.get_by_role("option", name="No value", exact=True).click()
+    expect(wording).to_have_count(0)
     dialog.get_by_role("button", name="Save changes").click()
     expect(dialog).not_to_be_visible()
 
@@ -1285,8 +1311,9 @@ def test_publication_date_only_saves_to_library_and_preserves_both_dates(
     }
 
 
+@pytest.mark.parametrize("frequency", ["Monthly", "monthly except semi-monthly in July and August"])
 def test_issue_edition_choices_label_only_edition_fields_and_sign_the_selection(
-    authed_page, seeded_server
+    authed_page, seeded_server, frequency
 ):
     page = authed_page
     label = "GCD Local (Direct Edition)"
@@ -1305,7 +1332,7 @@ def test_issue_edition_choices_label_only_edition_fields_and_sign_the_selection(
                             "upc": "75960605963804111",
                             "content_rating": "Parental Advisory",
                             "indicia_publisher": "Marvel Publishing Inc.",
-                            "publication_frequency": "monthly",
+                            "publication_frequency": frequency,
                             "cover_brands": "Marvel [in horizontal box]",
                             "keywords": "New York, NY",
                             "variant_name": "Direct Edition",
@@ -1329,18 +1356,24 @@ def test_issue_edition_choices_label_only_edition_fields_and_sign_the_selection(
     page.route(
         "**/issues/2/metadata-editor/library",
         lambda route: route.fulfill(
-            json={"revision": "a" * 64, "values": {}, "source_labels": {}, "protected_fields": []}
+            json={
+                "revision": "a" * 64,
+                "values": {},
+                "source_labels": {},
+                "protected_fields": [],
+                "publication_options": {"publication_frequency": {"Monthly": "Monthly"}},
+            }
         ),
     )
     page.goto(f"{seeded_server}/issues/2")
     page.get_by_role("button", name="Edit metadata", exact=True).click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
-    dialog.get_by_role("button", name="Series overrides", exact=True).click()
+    dialog.get_by_role("button", name="Physical publication details", exact=True).click()
     expect(dialog.get_by_role("button", name="Compare Variant name sources")).to_have_count(0)
     for name, prefix, value in (
         ("Content rating", "GCD Local", "Parental Advisory"),
         ("Indicia publisher", "GCD Local", "Marvel Publishing Inc."),
-        ("Publication frequency", "GCD Local", "monthly"),
+        ("Publication frequency", "GCD Local", frequency),
         ("Cover brands", "GCD Local", "Marvel [in horizontal box]"),
         ("Keywords", "GCD Local", "New York, NY"),
         ("UPC", label, "75960605963804111"),
@@ -1350,7 +1383,13 @@ def test_issue_edition_choices_label_only_edition_fields_and_sign_the_selection(
         option = dialog.get_by_role("menuitem", name=f"{prefix}: {value}", exact=True)
         expect(option).to_be_visible()
         option.click()
-        expect(dialog.get_by_label(f"New {name}", exact=True)).to_have_value(value)
+        control = dialog.get_by_label(f"New {name}", exact=True)
+        if name == "Publication frequency":
+            expect(control).to_have_text(value if value == "Monthly" else "Custom wording")
+            if value != "Monthly":
+                expect(dialog.get_by_label("Printed frequency", exact=True)).to_have_value(value)
+        else:
+            expect(control).to_have_value(value)
     dialog.get_by_label("New UPC", exact=True).fill("036000291452")
     with page.expect_request(
         lambda req: req.method == "PATCH" and req.url.endswith("/metadata-editor/library")
@@ -1359,6 +1398,7 @@ def test_issue_edition_choices_label_only_edition_fields_and_sign_the_selection(
     edits = sent.value.post_data_json["edits"]
     assert edits["prices"]["selection"] == {"source": "gcd_local", "proof": proof}
     assert edits["indicia_publisher"]["selection"] == {"source": "gcd_local", "proof": "e" * 64}
+    assert edits["publication_frequency"]["value"] == frequency
     assert edits["publication_frequency"]["selection"] == {"source": "gcd_local", "proof": "a" * 64}
     assert edits["cover_brands"]["selection"] == {"source": "gcd_local", "proof": "f" * 64}
     assert edits["keywords"]["selection"] == {"source": "gcd_local", "proof": "7" * 64}

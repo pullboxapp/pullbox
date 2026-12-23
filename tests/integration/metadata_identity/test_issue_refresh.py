@@ -96,7 +96,7 @@ async def test_issue_publication_details_persist_without_importing_personal_or_e
         page_count_choice="31.5?",
         indicia_publisher="Print House",
         cover_brands=("Skyline",),
-        publication_frequency="Monthly",
+        publication_frequency="once a month",
         notes_choice="Provider notes",
         keyword_choices=("mystery", "blue, gray"),
         edition_choices=EditionChoices(upc="75960621641300111", prices="4.99 USD"),
@@ -118,6 +118,7 @@ async def test_issue_publication_details_persist_without_importing_personal_or_e
             assert not issue.values.notes and not issue.values.prices and not issue.values.upc
             origins = {o.field: o for o in issue.baseline.origins}
             assert origins["keywords"].managed_source == Source.GCD_LOCAL
+            assert origins["publication_frequency"].managed_source == Source.GCD_LOCAL
 
 
 @pytest.mark.parametrize(

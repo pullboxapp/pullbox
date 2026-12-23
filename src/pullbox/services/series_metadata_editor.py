@@ -93,6 +93,7 @@ _NON_EDITABLE = frozenset(
         "archive_format",
         "series_type",
         "color",
+        "publication_frequency",
         *(ISSUE_PUBLICATION_OPTIONS.keys() - {"distribution"}),
         *PHYSICAL_LABELS,
     }

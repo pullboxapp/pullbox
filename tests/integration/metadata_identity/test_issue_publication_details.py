@@ -190,7 +190,7 @@ async def test_verified_fields_survive_refresh_and_clear_independently(
     choices = {
         "notes": ROW["notes"],
         "indicia_publisher": "Marvel Publishing Inc.",
-        "publication_frequency": "monthly",
+        "publication_frequency": "Monthly",
         "cover_brands": "Marvel [in horizontal box]\nB, Inc.",
         "keywords": "Signed\nNew York, NY",
     }

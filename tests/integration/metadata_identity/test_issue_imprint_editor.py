@@ -75,12 +75,16 @@ async def test_imprint_frequency_library_save_clear_and_file_safety(identity_pro
             await session.flush()
             series = await session.get(Series, binding.series.local_id)
             series.publisher_id = publisher.id
+            series.publication_frequency = "Legacy series schedule"
             sibling = Issue(series_id=series.id, issue_number=51)
             session.add(sibling)
             await session.flush()
             sibling_id = sibling.id
         for key in (issue_id, sibling_id):
             current = await read(factory, key)
+            assert not current.values["publication_frequency"]
+            assert "publication_frequency" not in current.inherited_values
+            assert "Every other month" in current.publication_options["publication_frequency"]
             async with factory.begin() as session:
                 await save_issue_library(
                     session,
@@ -89,7 +93,7 @@ async def test_imprint_frequency_library_save_clear_and_file_safety(identity_pro
                         current,
                         imprint=imprint,
                         publication_frequency=dict(
-                            source="custom", value="Every other month", protect=False
+                            source="custom", value="Every 2 months", protect=False
                         ),
                     ),
                 )
@@ -112,8 +116,24 @@ async def test_imprint_frequency_library_save_clear_and_file_safety(identity_pro
                 == 1
             )
             await save_issue_library(
-                session, issue_id, review(stored, imprint=dict(source="clear", protect=True))
+                session,
+                issue_id,
+                review(
+                    stored,
+                    imprint=dict(source="clear", protect=True),
+                    publication_frequency=dict(source="clear", protect=True),
+                ),
             )
+        cleared = await read(factory, issue_id)
+        assert not cleared.values["publication_frequency"]
+        assert "publication_frequency" in cleared.protected_fields
+        assert "publication_frequency" not in cleared.inherited_values
+        async with factory() as session:
+            series = await session.get(Series, binding.series.local_id)
+            assert series.publication_frequency == "Legacy series schedule"
+            assert (
+                await session.get(Issue, sibling_id)
+            ).publication_frequency == "Every other month"
         assert (await read(factory, sibling_id)).values["imprint"] == "Night Line"
         assert (await read(factory, issue_id)).values["imprint"] == ""
         assert (path.read_bytes(), path.stat().st_mtime_ns) == original
@@ -134,7 +154,7 @@ def test_imprint_frequency_choices_are_explicit_issue_details_only():
     assert _values(metron_normalization.issue_detail(exact))["imprint"] == "Night Line"
     assert "imprint" not in _values(metron_normalization.issue(exact))
     gcd = {**row, "indicia_frequency": "monthly"}
-    assert _values(gcd_api_normalization.issue_detail(gcd))["publication_frequency"] == "monthly"
+    assert _values(gcd_api_normalization.issue_detail(gcd))["publication_frequency"] == "Monthly"
     assert "publication_frequency" not in _values(gcd_api_normalization.issue(gcd))
 
 

@@ -1323,8 +1323,6 @@ def test_series_publication_inputs_and_certainty(authed_page, seeded_server):
     for label, value in (
         ("Publisher", "Example Press"),
         ("Imprint", "Night Line"),
-        ("Country", "US"),
-        ("Publication frequency", "Monthly"),
         ("Publication notes", "First run.\n\nSecond run."),
         ("Start year", "1985"),
         ("End year", "1996"),
@@ -1341,18 +1339,21 @@ def test_series_publication_inputs_and_certainty(authed_page, seeded_server):
         select.click()
         page.get_by_role("option", name=value, exact=True).click()
         expect(select).to_contain_text(value)
-    frequency = dialog.get_by_label("New Publication frequency", exact=True)
-    dialog.get_by_role(
-        "button", name="Protect Publication frequency from refresh", exact=True
-    ).click()
-    expect(frequency).to_be_disabled()
+    expect(dialog.get_by_text("Publication frequency", exact=True)).to_have_count(0)
+    country = dialog.get_by_role("button", name="New Country", exact=True)
+    country.click()
+    page.get_by_role("searchbox", name="Search countries").fill("US")
+    page.get_by_role("option", name="US - United States", exact=True).click()
+    dialog.get_by_role("button", name="Protect Country from refresh", exact=True).click()
+    expect(country).to_be_disabled()
     dialog.get_by_role("button", name="Save changes", exact=True).click()
     expect(dialog.get_by_role("alert")).to_have_text("Test write captured.")
     edits = writes[0]["edits"]
     assert edits["year_start_uncertain"]["value"] == "Exact"
     assert edits["year_end_uncertain"]["value"] == "Approximate"
     assert edits["publication_notes"]["value"] == "First run.\n\nSecond run."
-    assert edits["publication_frequency"].get("protect_from_refresh", True)
+    assert edits["country"].get("protect_from_refresh", True)
+    assert "publication_frequency" not in edits
 
 
 @pytest.mark.usefixtures("sync_disabled")
