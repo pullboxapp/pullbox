@@ -108,7 +108,10 @@ def verified_dollar_price(
 def locg_choices(detail: IssueDetails) -> dict[str, str]:
     """Validate each choice independently. A bare dollar sign is not a currency code."""
     values = publication_choices(
-        label=detail.edition_format, binding=detail.edition_format, construction=detail.cover_type
+        issue=True,
+        label=detail.edition_format,
+        binding=detail.edition_format,
+        construction=detail.cover_type,
     )
     if detail.credits:
         values["credits"] = display_editor_value(detail.credits)

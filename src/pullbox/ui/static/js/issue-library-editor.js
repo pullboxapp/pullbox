@@ -54,6 +54,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
     {key: "distribution", label: "Distribution", input_type: "publication", seriesOverride: true,
       reason: "Leave unset to follow the series. Lock an empty value to prevent inheritance."},
     {key: "publication_type", label: "Publication type", input_type: "publication", physical: true},
+    {key: "issue_designation", label: "Issue designation", input_type: "publication", physical: true},
     {key: "publication_edition", label: "Edition", input_type: "publication", physical: true},
     {key: "volume_designation", label: "Volume designation", input_type: "publication", physical: true,
       reason: "The label on this book. Both volume fields lock together."},

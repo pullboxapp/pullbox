@@ -1074,7 +1074,7 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
     size_lock.click()
     for name, value in values.items():
         dialog.get_by_label("New " + name, exact=True).fill(value)
-    materials = {"Paper stock": "Glossy", "Cover type": "Foil"}
+    materials = {"Paper stock": "Glossy", "Cover type": "Foil", "Issue designation": "Annual"}
     for name, value in materials.items():
         dialog.get_by_role("button", name="New " + name, exact=True).click()
         page.get_by_role("searchbox", name="Search options").fill(value[:4])

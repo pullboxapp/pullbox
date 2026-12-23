@@ -30,6 +30,71 @@ def request(**edits):
     return SeriesMetadataEditorReview.model_validate({"edits": edits})
 
 
+@pytest.mark.parametrize(
+    ("series_type", "issue_type", "expected"),
+    [
+        (SeriesType.STANDARD, IssueType.ISSUE, "regular"),
+        (SeriesType.ANNUAL, IssueType.ANNUAL, "annual"),
+        (SeriesType.ANNUAL, IssueType.ISSUE, "annual"),
+        (SeriesType.SPECIAL, IssueType.ISSUE, "special"),
+        (SeriesType.STANDARD, IssueType.SPECIAL, "special"),
+        (SeriesType.VOLUME, IssueType.ISSUE, ""),
+        (SeriesType.TPB, IssueType.ISSUE, ""),
+        (SeriesType.ONE_SHOT, IssueType.ISSUE, ""),
+        (SeriesType.STANDARD, IssueType.TPB, ""),
+    ],
+)
+async def test_designation_maps_tracking_without_reclassifying_books(
+    managed_series, series_type, issue_type, expected
+):
+    factory, sid, _, _, _ = managed_series
+    async with factory.begin() as db:
+        (await db.get(Series, sid)).series_type = series_type
+        issue = await db.scalar(select(Issue).where(Issue.series_id == sid))
+        issue.issue_type = issue_type
+        iid = issue.id
+    async with factory() as db:
+        form = await read_issue_library(db, iid)
+        assert form.values["issue_designation"] == expected
+        assert form.publication_options["issue_designation"] == {
+            "regular": "Regular",
+            "annual": "Annual",
+            "special": "Special",
+        }
+
+
+async def test_designation_is_an_issue_only_override_including_protected_blanks(managed_series):
+    factory, sid, _, _, comic = managed_series
+    before = comic.read_bytes()
+    assert "issue_designation" not in await fields(factory, sid)
+    async with factory() as db:
+        issue = await db.scalar(select(Issue).where(Issue.series_id == sid))
+        iid, original = issue.id, (issue.issue_type, issue.issue_number)
+    for edit, expected in [
+        ({"source": "custom", "value": "annual", "protect": True}, "annual"),
+        ({"source": "clear", "protect": True}, ""),
+    ]:
+        async with factory.begin() as db:
+            form = await read_issue_library(db, iid)
+            await save_issue_library(
+                db,
+                iid,
+                IssueMetadataEditorReview.model_validate(
+                    {
+                        "library_revision": form.revision,
+                        "edits": {"issue_designation": edit},
+                    }
+                ),
+            )
+        async with factory() as db:
+            result = await read_issue_library(db, iid)
+            assert result.values["issue_designation"] == expected
+            assert "issue_designation" in result.protected_fields
+            issue = await db.get(Issue, iid)
+            assert (issue.issue_type, issue.issue_number) == original
+    assert comic.read_bytes() == before
+
+
 async def test_series_color_is_evidence_not_an_issue_edit(managed_series):
     factory, sid, _, _, comic = managed_series
     before = comic.read_bytes()
@@ -96,7 +161,9 @@ async def test_editor_can_override_physical_details_without_changing_tracking_ty
         assert form.values["publication_binding"] == "hardcover"
         assert set(form.publication_options) == {
             "publication_type",
+            "issue_designation",
             "publication_edition",
+            "publication_frequency",
             "publication_binding",
             "construction",
             "cover_color",

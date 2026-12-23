@@ -54,6 +54,14 @@ _TYPES = {
     "ashcan edition": "ashcan",
     "magazine": "magazine",
 }
+_DESIGNATIONS = {
+    "regular": "regular",
+    "regular issue": "regular",
+    "annual": "annual",
+    "annual issue": "annual",
+    "special": "special",
+    "special issue": "special",
+}
 _DISTRIBUTION = {
     "print": "print",
     "digital": "digital_only",
@@ -121,6 +129,7 @@ PUBLICATION_FIELDS = {
     "volume_designation": "volume_designation",
     "volume_number": "volume_number",
     "publication_type": "publication_type",
+    "issue_designation": "issue_designation",
     "publishing_format": "publishing_format",
     "publication_edition": "edition_types",
     "publication_binding": "binding",
@@ -151,6 +160,9 @@ PUBLICATION_OPTIONS = {
 
 
 VOLUME_PAIR = ("volume_designation", "volume_number")
+PUBLICATION_OPTIONS["issue_designation"] = {
+    key: publication_label(key) for key in _DESIGNATIONS.values()
+}
 PUBLICATION_OPTIONS["volume_designation"] = {
     key: publication_label(key) for key in ("volume", "book", "part")
 }
@@ -203,7 +215,7 @@ def _clean(value: str | None) -> str:
 def comicvine_label(title: str | None) -> str | None:
     """Only explicit format labels or leading book ordinals, never story prose."""
     text = _clean(title)
-    if _SUFFIX.fullmatch(text):
+    if _SUFFIX.fullmatch(text) or text in _DESIGNATIONS:
         return text
     prefix = text.partition(":")[0].strip()
     return prefix if _ORDINAL.fullmatch(prefix) and not prefix.startswith("part ") else None
@@ -211,11 +223,13 @@ def comicvine_label(title: str | None) -> str | None:
 
 def _tokens(title: str | None) -> tuple[list[str], str | None, int | None]:
     text = _clean(title)
+    if text in _DESIGNATIONS:
+        return [text], None, None
     labels: list[str] = []
     ordinal = None
     number = None
-    if re.search(r"\bannual(?: \d{4})? #\d+$", text):
-        return ["annual"], None, None
+    if match := re.search(r"\b(annual|special)(?: \d{4})? #\d+$", text):
+        return [match[1]], None, None
     if "#" in text or "/" in text:
         return [], None, None
     for _ in range(6):
@@ -285,7 +299,7 @@ def _publication_type(
         return None
     if publication in _TYPES:
         return _TYPES[publication]
-    if not binding and "comic" in tags and designation == "regular":
+    if not binding and "comic" in tags and designation:
         return "single_issue"
     return None
 
@@ -309,9 +323,7 @@ def normalize(
         dict.fromkeys(_DISTRIBUTION[k] for k in [*tags, _clean(publication)] if k in _DISTRIBUTION)
     )
     form = next((_FORMATS[k] for k in tags if k in _FORMATS), None)
-    designation = next((k for k in tags if k in {"annual", "special", "regular"}), None)
-    if not designation and ("regular issue" in tags or ("comic" in tags and "#" in (title or ""))):
-        designation = "regular"
+    designation = next((_DESIGNATIONS[k] for k in tags if k in _DESIGNATIONS), None)
     physical = _clean(binding)
     materials = (
         binding_options(physical)
@@ -319,6 +331,15 @@ def normalize(
         or binding_options(" ".join(k for k in tags if k in _BINDINGS))
     )
     cover = next(iter(materials)) if len(materials) == 1 else None
+    if (
+        not designation
+        and "comic" in tags
+        and re.search(r"#\d+$", title or "")
+        and not cover
+        and not editions
+        and form != "one_shot"
+    ):
+        designation = "regular"
     builds = {_CONSTRUCTION[k] for k in _TECHNIQUE.findall(physical)}
     builds.update(_CONSTRUCTION[k] for k in [*tags, _clean(construction)] if k in _CONSTRUCTION)
     technique = next(iter(builds)) if len(builds) == 1 else None
@@ -363,7 +384,8 @@ def publication_choices(*, issue: bool = False, **labels: str | None) -> dict[st
     return {
         field: value
         for field in PUBLICATION_FIELDS
-        if (issue or field not in VOLUME_PAIR) and (value := publication_choice(facts, field))
+        if (issue or field not in (*VOLUME_PAIR, "issue_designation"))
+        and (value := publication_choice(facts, field))
     }
 
 

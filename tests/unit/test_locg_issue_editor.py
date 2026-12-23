@@ -111,6 +111,14 @@ def test_exact_detail_candidates():
     }
 
 
+def test_issue_designation_uses_the_publication_label_not_a_story_title():
+    from pullbox.services.locg_issue_editor import locg_choices
+
+    parsed = detail("").model_copy(update={"edition_format": "Annual"})
+    assert locg_choices(parsed)["issue_designation"] == "annual"
+    assert "issue_designation" not in locg_choices(detail(""))
+
+
 def test_case_bound_is_construction_not_a_second_cover_type_choice():
     from pullbox.services.locg_issue_editor import locg_choices
 

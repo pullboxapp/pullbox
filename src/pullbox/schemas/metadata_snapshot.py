@@ -215,6 +215,7 @@ class MetadataValues(BaseModel):
     binding: str | None = Field(default=None, max_length=255, exclude_if=lambda v: v is None)
     publication_binding: str | None = Field(default=None, exclude_if=lambda v: v is None)
     publication_type: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    issue_designation: str | None = Field(default=None, exclude_if=lambda v: v is None)
     publication_edition: str | None = Field(default=None, exclude_if=lambda v: v is None)
     distribution: str | None = Field(default=None, exclude_if=lambda v: v is None)
     volume_designation: str | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -311,6 +312,7 @@ class MetadataValues(BaseModel):
         "construction",
         "publishing_format",
         "publication_type",
+        "issue_designation",
         "publication_edition",
     )
     @classmethod

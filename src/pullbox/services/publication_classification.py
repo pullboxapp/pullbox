@@ -424,6 +424,25 @@ class _Resolved:
             self.sources[key] = "legacy"
             self.inherited.discard(key)
 
+    def legacy_designation(self, issue_type: str | None, series_type: str) -> None:
+        # Generic issue records also exist in book, one-shot and dedicated annual runs.
+        if "issue_designation" in self.values:
+            return
+        kind = series_type if issue_type == "issue" else issue_type
+        if kind in {"annual", "special"}:
+            value = kind
+        elif (
+            kind == "standard"
+            and self.values.get("publication_type") == "single_issue"
+            and self.values.get("publishing_format") != "one_shot"
+            and not any(self.values.get(k) for k in ("binding", "edition_types", "volume_number"))
+        ):
+            value = "regular"
+        else:
+            return
+        self.values["issue_designation"] = value
+        self.sources["issue_designation"] = "legacy"
+
     def read(self) -> PublicationRead:
         return PublicationRead.model_validate(
             {
@@ -489,4 +508,5 @@ async def classification(
         )
         if editor:
             result.legacy_defaults(issue_type, issue=True)
+            result.legacy_designation(issue_type, series.series_type)
     return result.read()

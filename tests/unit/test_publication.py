@@ -4,9 +4,45 @@ import pytest
 
 from pullbox.core.import_file_edition import saved_publication
 from pullbox.core.import_publication import publication_hint
-from pullbox.core.publication import comicvine_label, normalize
+from pullbox.core.publication import comicvine_label, normalize, publication_choices
 from pullbox.models.issue import IssueType
 from pullbox.services.import_placement_edition import disagreement, resolve_publication
+
+
+@pytest.mark.parametrize(
+    ("title", "label", "expected"),
+    [
+        ("Hero #3", "Comic", "regular"),
+        ("Hero 2025 Annual #1", "Comic", "annual"),
+        ("Absolute Batman: Ark M Special #1", "Comic", "special"),
+        (None, "Annual Issue", "annual"),
+        (None, "Special Issue", "special"),
+        (None, "Regular Issue", "regular"),
+        ("Hero Special Edition #1", "Hardcover", None),
+        ("Hero #1", "One-Shot", None),
+        ("Hero #1", None, None),
+        ("Hero #1: A Special Day", None, None),
+    ],
+)
+def test_designation_is_a_whole_issue_label_not_a_series_edit(title, label, expected):
+    choices = publication_choices(issue=True, title=title, label=label)
+    assert choices.get("issue_designation") == expected
+    assert "issue_designation" not in publication_choices(title=title, label=label)
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("Regular Issue", "regular"),
+        ("Annual Issue", "annual"),
+        ("Special Issue", "special"),
+        ("The Last Annual", None),
+        ("A Special Issue", None),
+    ],
+)
+def test_comicvine_designation_requires_a_complete_label(name, expected):
+    values = publication_choices(issue=True, title=comicvine_label(name))
+    assert values.get("issue_designation") == expected
 
 
 @pytest.mark.parametrize(
