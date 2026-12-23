@@ -87,7 +87,7 @@ async def test_one_choice_per_series_file_for_each_editor_field(managed_series):
                 "name": "Public title",
                 "sort_title": "Public sorting title",
                 "Publisher": "Earlier publisher",
-                "metadata": {"publisher": "Current publisher"},
+                "metadata": {"publisher": "Current publisher", "Country": "UK"},
                 "Genres": ["Fantasy", "Noir"],
                 "Keywords": ["New York, NY", "Dark"],
                 "year": 2020,
@@ -121,7 +121,7 @@ async def test_one_choice_per_series_file_for_each_editor_field(managed_series):
         "imprint": [],
         "genres": ["Fantasy\nNoir"],
         "keywords": ["New York, NY\nDark"],
-        "country": [],
+        "country": ["GB"],
         "publication_frequency": [],
         "publication_notes": [],
         "year_start_uncertain": [],
@@ -138,6 +138,32 @@ async def test_one_choice_per_series_file_for_each_editor_field(managed_series):
         "publication_titles": ["Le Port (fr)"],
     }
     assert sidecar.read_bytes() == before
+
+
+async def test_historical_country_can_be_protected_but_not_assigned_as_new(managed_series):
+    factory, sid, _, folder, _ = managed_series
+    async with factory.begin() as db:
+        series = await db.get(Series, sid)
+        series.country = "YU"
+    async with factory() as db:
+        editor = await prepare_series_editor(
+            db, sid, SeriesMetadataEditorReview(mode="library_only")
+        )
+    field = next(f for f in editor.preview.editor_fields if f.key == "series.country")
+    assert field.current == field.proposed == "YU"
+    assert all(o.value != "YU" for o in field.options)
+    await save(
+        factory,
+        sid,
+        SeriesMetadataEditorReview.model_validate(
+            {"mode": "library_only", "edits": {"country": {"action": "library"}}}
+        ),
+    )
+    async with factory() as db:
+        saved = (await read_series_refresh_state(db, sid)).series
+        assert saved.values.country == "YU"
+        assert any(o.field == "country" and o.user_override for o in saved.baseline.origins)
+    assert not (folder / "series.json").exists()
 
 
 async def test_locking_legacy_keywords_keeps_the_saved_spelling(managed_series):
@@ -400,7 +426,9 @@ async def test_series_publication_facts_round_trip_without_changing_issues(manag
         "binding": "saddle-stitched",
         "publication_notes": "First run.\n\nContinued under another title.",
     }
-    values = dict(fields, year_start=1985, year_end=1996, publisher="DC", description="Plot")
+    values = dict(
+        fields, country="USA", year_start=1985, year_end=1996, publisher="DC", description="Plot"
+    )
     sidecar = folder / "series.json"
     sidecar.write_text(json.dumps({"comicid": 42, "custom": 7, "metadata": {"Color": "old"}}))
     before = comic.read_bytes()
@@ -425,6 +453,7 @@ async def test_series_publication_facts_round_trip_without_changing_issues(manag
         editor = await prepare_series_editor(session, series_id, SeriesMetadataEditorReview())
     data = json.loads(sidecar.read_text())
     assert data["custom"] == 7 and data["metadata"]["Color"] == "color"
+    assert data["metadata"]["country"] == "US"
     assert data["metadata"]["year_start_uncertain"] is False
     assert data["metadata"]["year_end_uncertain"] is True
     assert data["metadata"]["publication_notes"] == fields["publication_notes"]

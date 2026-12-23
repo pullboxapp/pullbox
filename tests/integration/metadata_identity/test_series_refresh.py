@@ -234,7 +234,7 @@ async def test_series_refresh_cascades_publication_choices_and_labels(identity_p
     data.series.genres = ("Science Fiction", "Adventure")
     data.series.publication_choices = {
         "imprint": "Imprint",
-        "country": "US",
+        "country": "United States",
         "binding": "Saddle-stitched",
         "dimensions": "17 cm",
         "paper_stock": "Glossy",

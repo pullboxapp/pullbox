@@ -1398,6 +1398,34 @@ def test_series_publication_pickers_are_searchable(authed_page, seeded_server):
 
 
 @pytest.mark.usefixtures("sync_disabled")
+def test_series_country_search_keeps_language_separate_and_sends_alpha2(authed_page, seeded_server):
+    page = authed_page
+    writes = _capture_write(page)
+    dialog = _open(page, seeded_server)
+    language = dialog.get_by_role("button", name="New Language", exact=True)
+    original = language.inner_text()
+    trigger = dialog.get_by_role("button", name="New Country", exact=True)
+    search = page.get_by_role("searchbox", name="Search countries")
+    trigger.click(timeout=4000)
+    search.fill("USA")
+    expect(page.get_by_role("option", name="US - United States", exact=True)).to_be_enabled()
+    search.fill("United States")
+    page.get_by_role("option", name="US - United States", exact=True).click()
+    expect(trigger).to_have_text("US - United States")
+    trigger.click()
+    search.fill("UK")
+    expect(page.get_by_role("option", name="GB - United Kingdom", exact=True)).to_be_enabled()
+    search.fill("GB")
+    page.get_by_role("option", name="GB - United Kingdom", exact=True).click()
+    expect(trigger).to_have_text("GB - United Kingdom")
+    expect(language).to_have_text(original)
+    dialog.get_by_role("button", name="Save changes", exact=True).click()
+    expect(dialog.get_by_role("alert")).to_have_text("Test write captured.")
+    assert set(writes[0]["edits"]) == {"country"}
+    assert writes[0]["edits"]["country"]["value"] == "GB"
+
+
+@pytest.mark.usefixtures("sync_disabled")
 def test_series_language_dropdown_sends_only_the_two_letter_code(authed_page, seeded_server):
     page = authed_page
     writes = _capture_write(page)

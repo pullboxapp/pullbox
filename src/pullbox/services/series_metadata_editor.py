@@ -14,8 +14,9 @@ from sqlalchemy import JSON, Text, cast, select, type_coerce
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
+from pullbox.core.countries import COUNTRY_ALIASES, COUNTRY_OPTIONS
 from pullbox.core.genres import normalize_genres
-from pullbox.core.languages import LANGUAGE_OPTIONS, language_code
+from pullbox.core.languages import LANGUAGE_OPTIONS
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.core.metadata_plain_text import plain_description
@@ -29,6 +30,7 @@ from pullbox.core.publication import (
     publication_choices,
     publication_label,
 )
+from pullbox.core.series_codes import SERIES_CODES
 from pullbox.core.series_sidecar import read_series_sidecar, render_series_sidecar
 from pullbox.core.source_sidecars import parse_source_sidecar
 from pullbox.models import Issue, Series
@@ -121,7 +123,7 @@ FIELDS = {
     "volume": ("Series volume", "text"),
     "volume_count": ("Total volumes", "number"),
     "language": ("Language", "select"),
-    "country": ("Country", "text"),
+    "country": ("Country", "select"),
     "publication_frequency": ("Publication frequency", "text"),
     "color": ("Color", "text"),
     "dimensions": ("Dimensions", "text"),
@@ -259,10 +261,10 @@ def _validated(field: str, value: object) -> object:
             value = value.strip()
     if value is None and field in REQUIRED:
         raise ValueError(f"{label} cannot be cleared.")
-    if field == "language" and value is not None:
-        if isinstance(value, str) and (code := language_code(value)):
+    if field in SERIES_CODES and value is not None:
+        if isinstance(value, str) and (code := SERIES_CODES[field](value)):
             return code
-        raise ValueError("Choose a single supported language or clear the field.")
+        raise ValueError(f"Choose a single supported {field} or clear the field.")
     try:
         if field in _YEAR_FLAGS and isinstance(value, str) and value in _CERTAINTY:
             value = _CERTAINTY[value]
@@ -473,8 +475,8 @@ async def prepare_series_editor(
     fields = []
     for field, (label, input_type) in FIELDS.items():
         current = getattr(state.series.values, field)
-        if field == "language":
-            current = language_code(current) or current
+        if field in SERIES_CODES:
+            current = SERIES_CODES[field](current) or current
         if field == "description" and field not in state.series.overrides:
             current = plain_description(state.series.baseline, state.series.values.description)
         previous = origins.get(field)
@@ -547,10 +549,10 @@ async def prepare_series_editor(
                         f"{label} has no value in that saved source. Leave it unchanged "
                         "or clear it explicitly if the field is optional."
                     )
-                # Protecting a saved list isn't an edit to a legacy spelling.
+                # Protecting a saved value isn't an edit to a legacy spelling.
                 values[field] = (
                     selected
-                    if field == "keywords" and edit.action == "library"
+                    if field in {"keywords", "country"} and edit.action == "library"
                     else _validated(field, selected)
                 )
             protected_value = edit.action != "reset" and edit.protect_from_refresh is not False
@@ -594,8 +596,8 @@ async def prepare_series_editor(
         proposed_value = values.get(field)
         if field in PUBLICATION_FIELDS and field not in edited_fields:
             proposed_value = current
-        if field == "language" and isinstance(proposed_value, str):
-            proposed_value = language_code(proposed_value) or proposed_value
+        if field in SERIES_CODES and isinstance(proposed_value, str):
+            proposed_value = SERIES_CODES[field](proposed_value) or proposed_value
         if field == "description" and field not in edited_fields:
             proposed_value = plain_description(snapshot, snapshot.values.description)
         if field == "imprint" and state.series_imprint:
@@ -624,6 +626,13 @@ async def prepare_series_editor(
                     for code, name in LANGUAGE_OPTIONS
                 ]
                 if field == "language"
+                else [
+                    SeriesMetadataEditorOption(
+                        value=code, label=name, aliases=COUNTRY_ALIASES[code]
+                    )
+                    for code, name in COUNTRY_OPTIONS
+                ]
+                if field == "country"
                 else [
                     SeriesMetadataEditorOption(value=code, label=name)
                     for code, name in PUBLICATION_OPTIONS[field].items()

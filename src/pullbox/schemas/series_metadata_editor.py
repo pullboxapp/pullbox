@@ -101,6 +101,7 @@ class SeriesMetadataEditorSource(BaseModel):
 class SeriesMetadataEditorOption(BaseModel):
     value: str
     label: str
+    aliases: tuple[str, ...] = Field(default=(), exclude_if=lambda v: not v)
 
 
 class SeriesMetadataEditorField(BaseModel):

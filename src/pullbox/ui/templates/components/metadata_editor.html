@@ -79,6 +79,12 @@
                     search_label="Search languages", local_on_change="directEdit(field)",
                     disabled_expression="busy || locked(field) || field.read_only === true") }}</div>
               </template>
+              <template x-if="field.key === 'series.country' && field.options.length">
+                <div>{{ dropdown_select(name="series-editor-country", trigger_id_expression="'series-editor-value-' + field.key",
+                    local_model="drafts[field.key].value", options_expression="countryOptions(field)",
+                    search_label="Search countries", pick_suggestions="countryOptions(field, $event.target.value)",
+                    local_on_change="directEdit(field)", disabled_expression="busy || locked(field) || field.read_only === true") }}</div>
+              </template>
               {% endif %}
               <template x-if="field.input_type === 'publication' && field.options.length">
                 <div>{{ dropdown_select(name=prefix ~ "-editor-publication", trigger_id_expression="'" ~ prefix ~ "-editor-value-' + field.key",
@@ -104,7 +110,7 @@
                 </div>
               </template>
               {% endif %}
-              <template x-if="field.options.length && field.key !== 'series.language' && !['publication', 'dimensions'].includes(field.input_type)">
+              <template x-if="field.options.length && !['series.language', 'series.country'].includes(field.key) && !['publication', 'dimensions'].includes(field.input_type)">
                 <div>{{ dropdown_select(name=prefix ~ "-editor-value", trigger_id_expression="'" ~ prefix ~ "-editor-value-' + field.key", local_model="drafts[field.key].value", options_expression="valueOptions(field)", local_on_change="directEdit(field)", disabled_expression="busy || locked(field) || field.read_only === true") }}</div>
               </template>
               <template x-if="field.key === 'genres' || field.key === 'series.genres'">

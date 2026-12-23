@@ -3,6 +3,7 @@
 from contextlib import suppress
 
 from pullbox.core.catalog_page_count import parse_catalog_pages
+from pullbox.core.countries import country_code
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
 from pullbox.schemas.metadata_labels import normalize_keywords
 from pullbox.schemas.metadata_snapshot import MetadataValues
@@ -64,13 +65,17 @@ def publication_values(
             with suppress(ValueError):
                 choices["page_count"] = parse_catalog_pages(row.page_count_choice)
     choices["keywords"] = row.keyword_choices
-    result = {}
+    result: dict[str, object] = {}
     for key, value in choices.items():
         if key not in fields or value is None:
             continue
         if isinstance(value, str) and (
             not value.strip() or any(ord(c) < 32 and c not in "\n\r\t" for c in value)
         ):
+            continue
+        if key == "country":
+            if code := country_code(value):
+                result[key] = code
             continue
         try:
             result[key] = (

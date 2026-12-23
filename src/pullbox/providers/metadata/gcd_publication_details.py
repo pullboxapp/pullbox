@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Literal
 
 from sqlalchemy import case, column, func, literal_column, select, table, true
 
+from pullbox.core.countries import country_code
 from pullbox.core.issue_notes import safe_notes_prose
 from pullbox.core.issue_publication_date import parse_publication_date
 from pullbox.core.publisher_relationships import PAIRS, CatalogPublisher
@@ -203,9 +204,8 @@ def series_choices(row: dict[str, object]) -> dict[str, str | bool]:
     for key in _PHYSICAL:
         if label := _name(row.get(key)):
             choices[key] = label
-    country = _name(row.get("country"))
-    if country and country.isascii() and country.isalpha() and len(country) == 2:
-        choices["country"] = country.upper()
+    if country := country_code(row.get("country")):
+        choices["country"] = country
     notes = row.get("notes")
     if isinstance(notes, str) and notes.strip() and len(notes) <= 20000:
         choices["publication_notes"] = notes.replace("\r\n", "\n").replace("\r", "\n")

@@ -56,6 +56,17 @@ function seriesMetadataEditor(seriesId, sync = {}) {
     languageOptions(field) {
       return this.valueOptions({ ...field, options: this.titleLanguages(field.current) });
     },
+    countryOptions(field, query = "") {
+      const options = this.valueOptions(field).map(option => ({...option, disabled: Boolean(option.disabled)}));
+      if (field.current && !options.some(option => option.value === field.current)) {
+        options.splice(1, 0, {value: field.current, label: field.current, disabled: false});
+      }
+      const term = query.trim().toLowerCase();
+      if (!term) return options;
+      const matches = options.filter(option => option.value.toLowerCase() === term ||
+        option.aliases?.some(alias => alias.toLowerCase() === term));
+      return matches.length ? matches : options.filter(option => option.label.toLowerCase().includes(term));
+    },
     titleLabel(field) {
       const count = this.drafts[field.key].value.filter(row => row.name.trim()).length;
       return count ? field.label + " (" + count + ")" : field.label;
@@ -91,7 +102,7 @@ function seriesMetadataEditor(seriesId, sync = {}) {
       if (files.some(file => file.value !== field.current) && this.mode !== "library_only") {
         choices.push({ key: "library", label: "Library", value: field.current, titles: field.title_draft, library: true });
       }
-      if (name === "language" || field.input_type === "publication") {
+      if (name === "language" || name === "country" || field.input_type === "publication") {
         for (const choice of choices) {
           choice.displayValue = field.options.find(option => option.value === choice.value)?.label;
         }

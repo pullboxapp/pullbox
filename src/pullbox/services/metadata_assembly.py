@@ -19,6 +19,7 @@ from pullbox.core.metadata_proxy import locg_enabled
 from pullbox.core.publication import PUBLICATION_FIELDS
 from pullbox.core.publisher_names import PublisherNames
 from pullbox.core.publisher_relationships import is_brand_label, is_imprint_label
+from pullbox.core.series_codes import SERIES_CODES
 from pullbox.schemas.metadata_issue_prices import equivalent_prices
 from pullbox.schemas.metadata_labels import selectable_labels
 from pullbox.schemas.metadata_snapshot import (
@@ -159,10 +160,12 @@ def supplement(
     values = snapshot.values.model_dump()
     origins = {o.field: o for o in snapshot.origins}
     for field, value in fields.items():
-        if field == "language" and snapshot.entity_kind == MetadataEntityKind.SERIES:
-            if snapshot.values.language and not language_code(snapshot.values.language):
+        if field in SERIES_CODES and snapshot.entity_kind == MetadataEntityKind.SERIES:
+            normalize = SERIES_CODES[field]
+            saved = getattr(snapshot.values, field)
+            if saved and not normalize(saved):
                 continue
-            value = language_code(value) if isinstance(value, str) else None
+            value = normalize(value) if isinstance(value, str) else None
         if _brand_choice(origins.get("publisher"), snapshot.values.publisher, field, value):
             continue
         if missing_metadata_value(value) or not eligible(snapshot, field, policies, source=source):
@@ -410,9 +413,10 @@ def assemble_metadata(
         domain = field_domain(kind, field)
         prior = origins.get(field)
         edited = previous is not None and existing != getattr(previous.values, field)
-        if kind is MetadataEntityKind.SERIES and field == "language":
-            code = language_code(current.language)
-            if code and previous and code == language_code(previous.values.language):
+        if kind is MetadataEntityKind.SERIES and field in SERIES_CODES:
+            normalize = SERIES_CODES[field]
+            code = normalize(existing)
+            if code and previous and code == normalize(getattr(previous.values, field)):
                 edited = False
             if (
                 code
@@ -426,9 +430,9 @@ def assemble_metadata(
         chosen = prior or FieldOrigin(field=field, domain=domain, observed_at=now)
         if (
             kind == MetadataEntityKind.SERIES
-            and field == "language"
-            and current.language
-            and not language_code(current.language)
+            and field in SERIES_CODES
+            and existing
+            and not SERIES_CODES[field](existing)
             and not protected
         ):
             assembled.append(chosen)

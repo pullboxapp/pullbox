@@ -10,9 +10,9 @@ from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any
 from urllib.parse import urlsplit
 
-from pullbox.core.languages import language_code
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
 from pullbox.core.metadata_plain_text import plain_description_snapshot
+from pullbox.core.series_codes import SERIES_CODES
 from pullbox.core.source_sidecars import parse_source_sidecar
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
 
@@ -104,14 +104,16 @@ def read_compiled_series_evidence(payload: bytes) -> tuple[dict[str, Any], Metad
             in {IdentityNamespace.COMICVINE, IdentityNamespace.METRON, IdentityNamespace.GCD}
         ],
         "problems": [],
-    }, _language_values(snapshot.values)
+    }, _normalized_codes(snapshot.values)
 
 
-def _language_values(values: MetadataValues) -> MetadataValues:
-    code = language_code(values.language)
-    if code and code != values.language:
-        return values.model_copy(update={"language": code})
-    return values
+def _normalized_codes(values: MetadataValues) -> MetadataValues:
+    updates = {}
+    for field, normalize in SERIES_CODES.items():
+        current = getattr(values, field)
+        if (code := normalize(current)) and code != current:
+            updates[field] = code
+    return values.model_copy(update=updates) if updates else values
 
 
 def series_sidecar_is_current(existing: bytes | None, rendered: bytes) -> bool:
@@ -291,9 +293,9 @@ def render_series_sidecar(
             "Existing series.json identifies a different series. Review the match first."
         )
     snapshot = plain_description_snapshot(snapshot)
-    snapshot = snapshot.model_copy(update={"values": _language_values(snapshot.values)})
+    snapshot = snapshot.model_copy(update={"values": _normalized_codes(snapshot.values)})
     if refresh_baseline:
-        refresh_baseline = _language_values(refresh_baseline)
+        refresh_baseline = _normalized_codes(refresh_baseline)
     prior = data.get("pullbox")
     if prior is not None:
         if not isinstance(prior, dict) or prior.get("schema_version") != 1:
@@ -328,7 +330,7 @@ def render_series_sidecar(
             old = plain_description_snapshot(
                 snapshot.model_copy(update={"values": refresh_baseline})
             )
-            prior_values = _language_values(previous.values)
+            prior_values = _normalized_codes(previous.values)
             for field in type(previous.values).model_fields:
                 saved = getattr(prior_values, field)
                 if saved is not None and saved not in (
@@ -380,17 +382,19 @@ def render_series_sidecar(
     }
     # Only reconcile equivalent public spellings. A real disagreement on refresh
     # requires review, and an unrelated editor save must not replace it.
-    if "language" not in edited_fields and (code := language_code(values.language)):
+    for field, normalize in SERIES_CODES.items():
+        if field in edited_fields or not (code := normalize(getattr(values, field))):
+            continue
         conflicting = any(
-            not isinstance(raw, str) or language_code(raw) != code
+            not isinstance(raw, str) or normalize(raw) != code
             for layer in layers
             for key, raw in layer.items()
-            if key.casefold() == "language" and raw not in (None, "")
+            if key.casefold() == field and raw not in (None, "")
         )
         if conflicting and refresh_baseline:
             raise ValueError(_REFRESH_CONFLICT)
         if not conflicting:
-            edited_fields = edited_fields | {"language"}
+            edited_fields = edited_fields | {field}
     for field in edited_fields & editable_aliases.keys():
         field_value = getattr(values, field)
         fields[field] = list(field_value) if isinstance(field_value, tuple) else field_value

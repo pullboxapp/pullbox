@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from pullbox.core.countries import country_code
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind
 from pullbox.core.publication import normalize, publication_choices
@@ -85,8 +86,7 @@ def verified_dollar_price(
     """Only the verified US printing can supply the missing currency on a dollar price."""
     if not detail.price or not _DOLLAR_PRICE.fullmatch(detail.price):
         return None
-    market = (state.series.values.country or "").strip().upper()
-    if market not in {"US", "USA", "UNITED STATES", "UNITED STATES OF AMERICA"}:
+    if country_code(state.series.values.country) != "US":
         return None
     member = state.issues[0]
     if member.gcd_edition or any(

@@ -17,6 +17,7 @@ from pullbox.core.metadata_identity import (
 )
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.core.publication import publication_choices
+from pullbox.core.series_codes import SERIES_CODES
 from pullbox.models import Series
 from pullbox.models.metadata_identity import SeriesExternalIdentity as Link
 from pullbox.models.metadata_identity import SeriesProviderObservation as Observation
@@ -86,11 +87,11 @@ def _retained_values(
     values.update(
         publication_choices(binding=values.get("binding"), publishing=values.get("archive_format"))
     )
-    if "language" in values:
+    for field in SERIES_CODES.keys() & values.keys():
         try:
-            values["language"] = _display(_validated("language", values["language"]))
+            values[field] = _display(_validated(field, values[field]))
         except ValueError:
-            del values["language"]
+            del values[field]
     return values
 
 
