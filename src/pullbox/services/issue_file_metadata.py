@@ -126,6 +126,7 @@ if TYPE_CHECKING:
         IssueMetadataEditorField,
         IssueMetadataEditorReview,
     )
+    from pullbox.schemas.metadata_issue_arcs import ArcProjection
     from pullbox.schemas.metadata_labels import GenreProjection
     from pullbox.schemas.metadata_snapshot import MetadataSnapshot
     from pullbox.schemas.publication import PublicationRead
@@ -472,6 +473,7 @@ class PreparedFileMetadata:
     equivalent_format_change: tuple[str, str] | None = None
     preserve_genre_variants: bool = False
     genre_projection: GenreProjection | None = None
+    arc_projection: ArcProjection | None = None
     comicinfo_corrections: frozenset[str] = frozenset()
     equivalent_alias_changes: frozenset[str] = frozenset()
     verified_id_additions_only: bool = False
@@ -625,6 +627,20 @@ async def prepare_file_metadata(
         archive = None
         publisher_change = None
         genre_projection = None
+        arc_projection = None
+        if (
+            (propagation_fields is not None or automatic_pair or managed)
+            and not (editor and "story_arcs" in editor.edits)
+            and not choices
+        ):
+            from pullbox.services.arc_inheritance import file_arcs
+
+            arc_projection = await file_arcs(
+                session,
+                target,
+                files,
+                sync=propagation_fields is None or "story_arcs" in propagation_fields,
+            )
         if (
             (propagation_fields is not None or automatic_pair or managed)
             and not (editor and "genres" in editor.edits)
@@ -654,7 +670,12 @@ async def prepare_file_metadata(
             try:
                 try:
                     prepared = await asyncio.to_thread(
-                        prepare_projection, target, files, propagation_fields, genre_projection
+                        prepare_projection,
+                        target,
+                        files,
+                        propagation_fields,
+                        genre_projection,
+                        arc_projection,
                     )
                 except ArchiveMetadataRenderError as exc:
                     if exc.code != "library_value_conflict" or exc.field == "xml.AgeRating":
@@ -666,7 +687,12 @@ async def prepare_file_metadata(
                         raise
                     approved = propagation_fields.union(REPLACEMENTS[key] for key in proven)
                     prepared = await asyncio.to_thread(
-                        prepare_projection, target, files, approved, genre_projection
+                        prepare_projection,
+                        target,
+                        files,
+                        approved,
+                        genre_projection,
+                        arc_projection,
                     )
                     prepared = replace(prepared, managed_replacements=proven)
                 # Let identity verification and unsafe XML take precedence over count review.
@@ -720,6 +746,7 @@ async def prepare_file_metadata(
                 editor,
                 publisher_change=publisher_change,
                 genre_projection=genre_projection,
+                arc_projection=arc_projection,
                 publication=publication,
                 previous_count=previous_count,
                 automatic_pair=automatic_pair,
@@ -808,6 +835,7 @@ async def prepare_file_metadata(
                 editor,
                 publisher_change=publisher_change,
                 genre_projection=genre_projection,
+                arc_projection=arc_projection,
                 publication=publication,
                 previous_count=previous_count,
                 automatic_pair=automatic_pair,
@@ -824,6 +852,7 @@ async def prepare_file_metadata(
         prepared = replace(
             prepared,
             genre_projection=genre_projection,
+            arc_projection=arc_projection,
             approved_resource_limit=approved_resource_limit,
             previous_catalog_count=previous_count,
             legacy_artist_projection=files.legacy_artist_projection,
@@ -994,6 +1023,7 @@ def review_metadata_pair(
     publication: PublicationRead | None = None,
     preserve_genre_variants: bool = False,
     genre_projection: GenreProjection | None = None,
+    arc_projection: ArcProjection | None = None,
     publisher_id_removal: PublisherIdRemoval | None = None,
     fill_rating: bool = False,
     sync_conflicts: frozenset[str] = frozenset(),
@@ -1162,6 +1192,7 @@ def review_metadata_pair(
             shared_choices=shared_choices,
             preserve_genre_variants=preserve_genre_variants,
             genre_projection=genre_projection,
+            arc_projection=arc_projection,
             reviewed_xml_fields=reviewed_xml_fields,
             publisher_id_removal=publisher_id_removal,
         )
@@ -1269,6 +1300,8 @@ _EDITOR_XML_PATHS = {
     "ComicInfo/AlternateSeries[1]": "alternate_series",
     "ComicInfo/SeriesGroup[1]": "series_groups",
     "ComicInfo/Genre[1]": "genres",
+    "ComicInfo/StoryArc[1]": "story_arcs",
+    "ComicInfo/StoryArcNumber[1]": "story_arcs",
     "ComicInfo/Tags[1]": "tags",
     "ComicInfo/Characters[1]": "characters",
     "ComicInfo/Teams[1]": "teams",
@@ -1326,6 +1359,8 @@ def _only_requested_changes(
 def xml_changes_match(requested: set[str], changes: list[FileMetadataChange]) -> bool:
     for change in changes:
         field = _EDITOR_XML_PATHS.get(change.field)
+        if re.fullmatch(r"MetronInfo/Arcs\[1\]/Arc\[\d+\]/(?:Name|Number)\[1\]", change.field):
+            field = "story_arcs"
         if re.fullmatch(r"MetronInfo/Genres\[1\]/Genre\[\d+\]", change.field):
             field = "genres"
         if re.fullmatch(r"MetronInfo/Tags\[1\]/Tag\[\d+\]", change.field):
@@ -1488,6 +1523,7 @@ def _prepare(
     automatic_pair: bool = False,
     paired_date: bool = False,
     genre_projection: GenreProjection | None = None,
+    arc_projection: ArcProjection | None = None,
     repairs: frozenset[str] = frozenset(),
     publisher_change: PublisherIdRemoval | None = None,
     publication: PublicationRead | None = None,
@@ -1624,6 +1660,7 @@ def _prepare(
             publication=publication,
             preserve_genre_variants=preserve_genre_variants,
             genre_projection=genre_projection,
+            arc_projection=arc_projection,
             publisher_id_removal=removal,
             corrections=corrections,
             fill_rating=fill_gaps,
@@ -1986,6 +2023,7 @@ async def write_file_metadata(
             shared_choices=prepared.shared_choices,
             preserve_genre_variants=prepared.preserve_genre_variants,
             genre_projection=prepared.genre_projection,
+            arc_projection=prepared.arc_projection,
             reviewed_xml_fields=repair_fields(prepared.comicinfo_corrections)
             | (editor.reviewed_xml_fields if editor else frozenset()),
             legacy_artist_projection=prepared.legacy_artist_projection,
@@ -2005,6 +2043,7 @@ async def write_file_metadata(
                 issue,
                 preserve_genre_variants=prepared.preserve_genre_variants,
                 genre_projection=prepared.genre_projection,
+                arc_projection=prepared.arc_projection,
                 propagation_fields=propagation_fields,
                 previous_catalog_count=prepared.previous_catalog_count,
                 legacy_artist_projection=prepared.legacy_artist_projection,

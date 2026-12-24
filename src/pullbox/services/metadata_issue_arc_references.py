@@ -2,14 +2,55 @@
 
 from itertools import batched
 
-from sqlalchemy import delete, insert, select
+from sqlalchemy import delete, func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.models import IssueArcReference
-from pullbox.schemas.metadata_issue_arcs import IssueArcEntry
+from pullbox.models.story_arc import (
+    IssueStoryArc,
+    StoryArc,
+    StoryArcLifecycle,
+    StoryArcResolutionState,
+)
+from pullbox.schemas.metadata_issue_arcs import IssueArcEntry, TrackedChapter
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
+from pullbox.services.story_arc_membership_policy import order_review_filter
 
 type ArcReferences = tuple[IssueArcEntry, ...]
+
+
+async def read_tracked_chapters(
+    session: AsyncSession, issue_ids: list[int]
+) -> dict[int, list[TrackedChapter]]:
+    # Count the entire reading list, including chapters without local files. Arc
+    # folder synchronization is optional and independent of confirmed membership.
+    member = IssueStoryArc
+    total = (
+        select(func.count(member.id))
+        .where(member.story_arc_id == StoryArc.id)
+        .correlate(StoryArc)
+        .scalar_subquery()
+    )
+    results: dict[int, list[TrackedChapter]] = {}
+    for chunk in batched(issue_ids, 500):
+        query = (
+            select(member.issue_id, StoryArc.id, StoryArc.name, member.sequence_number, total)
+            .join(StoryArc, member.story_arc_id == StoryArc.id)
+            .where(
+                member.issue_id.in_(chunk),
+                StoryArc.lifecycle == StoryArcLifecycle.ACTIVE,
+                member.resolution_state == StoryArcResolutionState.RESOLVED,
+                ~order_review_filter(),
+                member.sequence_number > 0,
+            )
+            .order_by(member.issue_id, StoryArc.id, member.sequence_number)
+        )
+        for owner, arc_id, name, position, count in await session.execute(query):
+            if owner is not None:
+                results.setdefault(owner, []).append(
+                    TrackedChapter(arc_id=arc_id, name=name, position=position, total=count)
+                )
+    return results
 
 
 def accepted_arc_references(snapshot: MetadataSnapshot | None) -> ArcReferences:

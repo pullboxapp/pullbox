@@ -41,7 +41,7 @@ from pullbox.core.metadata_xml import MetadataXmlError, parse_metadata_xml
 from pullbox.core.metroninfo_schema import metron_credit_roles, validate_metroninfo_xml
 from pullbox.schemas.issue_file_metadata import PublisherIdRemoval, SharedXmlChoices
 from pullbox.schemas.issue_metadata_editor import EditorXmlField
-from pullbox.schemas.metadata_issue_arcs import comicinfo_arcs
+from pullbox.schemas.metadata_issue_arcs import ArcProjection, comicinfo_arcs
 from pullbox.schemas.metadata_issue_prices import project_prices, xml_prices_match
 from pullbox.schemas.metadata_labels import LABEL_XML_PATHS, METRON_TITLE_LISTS, GenreProjection
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
@@ -111,6 +111,7 @@ def render_archive_metadata(
     shared_choices: SharedXmlChoices | None = None,
     preserve_genre_variants: bool = False,
     genre_projection: GenreProjection | None = None,
+    arc_projection: ArcProjection | None = None,
     reviewed_xml_fields: frozenset[EditorXmlField] = frozenset(),
     propagation_fields: frozenset[str] | None = None,
     identity_only: bool = False,
@@ -149,6 +150,7 @@ def render_archive_metadata(
             propagation_fields,
             preserve_file_language=True,
             genre_projection=genre_projection,
+            arc_projection=arc_projection,
         )
     from pullbox.core.metadata_plain_text import plain_description_snapshot
     from pullbox.services.archive_series_metadata import archive_render_series
@@ -377,7 +379,11 @@ def render_archive_metadata(
         ):
             raise ArchiveMetadataRenderError("label_override_changed", ci_path)
     arcs = issue.values.story_arcs or ()
-    if "story_arcs" in reviewed_xml_fields:
+    if arc_projection:
+        from pullbox.services.arc_inheritance import project_arcs
+
+        project_arcs(ci, mi, arc_projection)
+    elif "story_arcs" in reviewed_xml_fields:
         apply_reviewed_arcs(ci, mi, arcs)
     elif "story_arcs" in protected and (
         (editor_arc_value(ci, comicinfo=True) or ()) != comicinfo_arcs(arcs)

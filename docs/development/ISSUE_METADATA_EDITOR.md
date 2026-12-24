@@ -5,7 +5,7 @@
 Choose **Metadata Sources > Edit metadata** on an issue, even before acquiring
 a file. The library is always the editing target. Edit the title, alternative issue number,
 final order cutoff,
-crossover details, series groups, genres, tags, keywords,
+story arcs, series groups, genres, tags, keywords,
 collection title, black and white, manga, manga volume, main character or team,
 summary, summary type, notes, review, cover date,
 publication date, store date, catalog page count, content rating, imprint,
@@ -116,14 +116,15 @@ when the type is unknown. The choice, its source and its lock are separate
 from the Summary text. Changing only this choice updates the library,
 not ComicInfo.xml, MetronInfo.xml or series.json.
 
-**Crossover series**, **Crossover position** and **Crossover total** describe a
-second series or event. For example, an issue can be number 41 in its series,
-have the alternative number 0150-X and be 003-B in an 18-part crossover.
-The position preserves leading zeros and suffixes. A blank total removes the
-value, -1 means unknown, and 0 remains zero. Each field can be copied from
-ComicInfo.xml, edited or protected separately. A file save changes only the
-corresponding AlternateSeries, AlternateNumber or AlternateCount tag. It does
-not link a series, update Story Arc membership or change reading order.
+**Story arcs**, below **Appearances**, shows confirmed chapters from active
+reading lists when the issue has no saved list or protected blank. The total
+counts chapters in the tracked arc, not downloaded files. A chapter awaiting
+identity or reading-order review is not inherited. Editing the issue's list
+only changes descriptive metadata. Manage membership and order on Story Arcs.
+
+Existing crossover labels appear here for reference. A compatible name and
+optional positive number can be copied into the list. Pullbox does not infer
+membership from those labels or convert positions like 003-B to 3.
 
 **Series groups** are labels for this issue, not links to other series or arcs.
 Type one group per line or choose the list in ComicInfo.xml. The list keeps
@@ -675,7 +676,7 @@ or a stale link does not produce an issue shortcut.
 | Cover artwork URL | Artwork | Existing renderer projection | Existing renderer projection | Protected; artwork workflow |
 | Series title, sort title, publisher, summary, dates, type, archive format, status, count, volume, language, artwork | Series-wide catalog values | Existing series projection | Existing series projection | Read-only; no changes to siblings |
 | Issue imprint | Single-line name, up to 255 characters | Imprint | Publisher/Imprint | Choose a Metron issue imprint, an existing XML value or a manual label. Requires a series publisher. Renaming does not transfer an XML ID or change sibling issues. |
-| Embedded story arcs | Up to 128 unique arc names and optional positive positions | StoryArc and StoryArcNumber | Arcs/Arc/Name and Number | Edit names and positions together. Retained names keep their IDs. Does not create tracked arcs, change memberships, or reorder a reading list. |
+| Story arcs | Up to 128 unique arc names and optional positive positions | StoryArc and StoryArcNumber | Arcs/Arc/Name and Number | Edit names and positions together. Retained names keep their IDs. Does not create tracked arcs, change memberships, or reorder a reading list. |
 
 To add a creator to a book with identified Metron credits, keep the existing
 names and roles and add a new `Name | Role` line under **Creator credits**.
@@ -725,11 +726,14 @@ distinction for this issue even if only one story remains or the list is
 cleared. It does not approve a different ComicInfo issue title, change the
 pages, or qualify a story-only extract as complete.
 
-**Embedded story arcs** are descriptive tags on this issue, not tracked
+**Story arcs** are descriptive tags on this issue, not tracked
 reading lists. For example, an issue can be chapter 14 of one arc and have
 no known position in another. The library retains the order of the names
 and each optional position independently. Locking or clearing this field
-does not change any tracked chapters.
+does not change any tracked chapters. When file synchronization is enabled,
+inherited chapters can fill empty arc tags in both documents. Pullbox updates
+an inherited list only when it can verify its earlier write and the file has
+not changed. Existing independent arc tags are not silently replaced.
 
 ComicInfo uses one comma-separated list of arc names and one of positions. If
 any position is unknown, Pullbox writes the names but omits the ComicInfo
@@ -851,11 +855,10 @@ series** describe the book's [ComicInfo crossover grouping](https://anansi-proje
 **Alternative issue number** can come from Metron, a parenthesized GCD number,
 manual input or MetronInfo.xml. File synchronization uses MetronInfo's
 AlternativeNumber; ComicInfo.xml has no equivalent. The
-same issue can be 003-b in a crossover and 0150-X in MetronInfo. Select each
-field separately. Neither number changes the tracked issue, series, filename
-or reading order. Clearing the total removes the tag; -1 means
-unknown and 0 is distinct from both. A malformed legacy total can be corrected
-or cleared without having to replace it during unrelated edits.
+same issue can be 003-b in a crossover and 0150-X in MetronInfo. Neither
+number changes the tracked issue, series, filename or reading order. The
+editor preserves the original crossover fields, including the distinction
+between a missing total, -1 (unknown) and 0.
 
 Writing the comic requires one independently bound, managed CBZ/ZIP. Missing,
 referenced/read-only, actively importing and ambiguous files retain the existing

@@ -278,6 +278,8 @@ class IssueNumberResolution(BaseModel):
 
 
 class IssueLibraryRead(BaseModel):
+    arc_totals: dict[str, int] = Field(default_factory=dict)
+    inherited_arcs: bool = False
     number_conflict: IssueNumberConflict | None = None
     comicinfo_colors: dict[str, str] = Field(default_factory=dict)
     publication_options: dict[str, dict[str, str]] = Field(default_factory=dict)

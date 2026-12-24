@@ -163,7 +163,7 @@ EDITABLE_FIELDS = {
     "age_rating": ("Age rating", "text"),
     "community_rating": ("Community rating", "text"),
     "imprint": ("Imprint", "text"),
-    "story_arcs": ("Embedded story arcs", "arcs"),
+    "story_arcs": ("Story arcs", "arcs"),
     **{name: (name.capitalize(), "textarea") for name in LABEL_XML_PATHS},
 }
 
@@ -413,6 +413,8 @@ def issue_library_revision(state: SeriesRefreshState) -> str:
     genres = inherited_genres(state)
     keywords = inherited_keywords(state)
     revision = (*payload, genres.source, genres.names) if genres else payload
+    if member.tracked_chapters:
+        revision = (*revision, [c.model_dump() for c in member.tracked_chapters])
     if keywords:
         revision = (*revision, "keywords", keywords.source, keywords.names)
     return hashlib.sha256(json.dumps(revision, sort_keys=True).encode()).hexdigest()

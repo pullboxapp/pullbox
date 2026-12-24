@@ -121,7 +121,7 @@ async def exercise(page, library, sql, db):
             await dialog.get_by_role("button", name="Add arc entry").click()
         await dialog.get_by_label(f"Arc name {index}", exact=True).fill(entry["name"])
         await dialog.get_by_label(f"Arc position {index}", exact=True).fill(str(entry["position"]))
-    await dialog.get_by_role("button", name="Protect Embedded story arcs from refresh").click()
+    await dialog.get_by_role("button", name="Protect Story arcs from refresh").click()
     for label, (_, _, names) in ISSUE_LISTS.items():
         await dialog.get_by_label(f"New {label}", exact=True).fill("\n".join(names))
         await dialog.get_by_role("button", name=f"Protect {label} from refresh").click()

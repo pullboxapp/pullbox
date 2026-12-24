@@ -31,6 +31,25 @@ type IssueArcList = Annotated[
 ARC_LIST: TypeAdapter[tuple[IssueArcEntry, ...]] = TypeAdapter(IssueArcList)
 
 
+class TrackedChapter(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    arc_id: int
+    name: str
+    position: int
+    total: int
+
+
+class ArcProjection(BaseModel):
+    """File-only evidence. Never persist an inherited list as a manual issue edit."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    entries: IssueArcList | tuple[()]
+    previous: IssueArcList | tuple[()] = ()
+    inherited: bool
+
+
 def comicinfo_arcs(entries: tuple[IssueArcEntry, ...]) -> tuple[IssueArcEntry, ...]:
     if all(e.position is not None for e in entries):
         return entries

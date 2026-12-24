@@ -40,6 +40,7 @@ from pullbox.schemas.metadata_snapshot import (
     MetadataValues,
 )
 from pullbox.schemas.publication import PublicationRead
+from pullbox.services.arc_inheritance import inherited_arcs
 from pullbox.services.issue_metadata_editor import (
     apply_library_field,
     display_editor_value,
@@ -130,6 +131,10 @@ def library_read(
         field: display_editor_value(getattr(member.values, field)) for field in ISSUE_EDITOR_FIELDS
     }
     values["description"] = plain_description(member.baseline, member.values.description) or ""
+    arcs = inherited_arcs(member)
+    if arcs:
+        values["story_arcs"] = display_editor_value(arcs)
+        sources["story_arcs"] = "Tracked story arcs"
     values["interior_color"] = (
         interior_color(member.values.interior_color, member.values.black_and_white) or ""
     )
@@ -213,6 +218,8 @@ def library_read(
     if cover_build and "cover_type" in locked:
         locked.remove("cover_type")
     return IssueLibraryRead(
+        inherited_arcs=bool(arcs),
+        arc_totals={c.name: c.total for c in member.tracked_chapters} if arcs else {},
         number_conflict=IssueNumberConflict(
             alternative=member.values.alternative_number,
             legacy=member.values.legacy_number,
@@ -247,7 +254,11 @@ def library_read(
         structured={
             key: rows
             for key in STRUCTURED_ISSUE_FIELDS
-            if (rows := structured_rows(getattr(member.values, key)))
+            if (
+                rows := structured_rows(
+                    arcs if key == "story_arcs" and arcs else getattr(member.values, key)
+                )
+            )
         },
         protected_fields=locked,
         source_labels={

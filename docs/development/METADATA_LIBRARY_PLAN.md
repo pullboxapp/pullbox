@@ -489,8 +489,8 @@ Migration `d7f89abc1234` projects individually accepted ComicInfo values into
 nullable `issues.alternate_series`, `issues.alternate_number` and
 `issues.alternate_count`. Keep positions as text. Preserve zero, unknown
 (-1) and missing totals separately. Never infer these values from Metron's
-`alternative_number`, the tracked issue number or a reading list. Editing
-these fields cannot change membership, acquisition or reading order.
+`alternative_number`, the tracked issue number or a reading list. The issue
+editor presents these as legacy sources under Story arcs, not separate inputs.
 
 ### M2 issue series groups
 
@@ -550,6 +550,11 @@ position remains unknown. Preserve the list's provenance and refresh lock
 in the baseline, including a protected clear. Do not infer a provider ID,
 create a tracked Story Arc, or change chapter order from a name. The upgrade
 does not open archives or copy unreviewed file observations.
+
+When no issue-specific list or protected clear exists, derive the displayed
+list from confirmed active memberships. Keep that projection out of
+`issue_arc_references` and bind it to the reviewed file write. Never treat
+matching names in an existing archive as evidence of a previous managed write.
 
 ### M2 issue story and reprint titles
 

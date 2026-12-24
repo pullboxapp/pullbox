@@ -23,6 +23,7 @@ from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication, PublicationState
 from pullbox.schemas.archive_publication_owner import ImportArchiveOwner
 from pullbox.schemas.issue_unlink import UnlinkIntent
+from pullbox.schemas.metadata_issue_arcs import ArcProjection
 from pullbox.schemas.metadata_labels import GenreProjection
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.services.archive_metadata_binding import (
@@ -74,6 +75,7 @@ class ArchivePublicationPlan(BaseModel):
     unlink: UnlinkIntent | None = Field(default=None, exclude_if=lambda v: v is None)
     propagation_fields: frozenset[str] | None = None
     genre_projection: GenreProjection | None = Field(default=None, exclude_if=lambda v: v is None)
+    arc_projection: ArcProjection | None = Field(default=None, exclude_if=lambda v: v is None)
     previous_catalog_count: int | None = Field(default=None, gt=0, exclude_if=lambda v: v is None)
     file_page_count: int | None = Field(
         default=None, gt=0, strict=True, exclude_if=lambda v: v is None
@@ -272,6 +274,7 @@ async def prepare_archive_publication(
     preserve_genre_variants: bool = False,
     unlink: UnlinkIntent | None = None,
     genre_projection: GenreProjection | None = None,
+    arc_projection: ArcProjection | None = None,
 ) -> ArchivePublicationPlan:
     """Hash verified evidence outside DB sessions; change only the private stage mode."""
     return await _file_work(
@@ -288,6 +291,7 @@ async def prepare_archive_publication(
             preserve_genre_variants,
             unlink,
             genre_projection,
+            arc_projection,
         )
     )
 
@@ -305,6 +309,7 @@ def _prepare(
     preserve_genre_variants: bool = False,
     unlink: UnlinkIntent | None = None,
     genre_projection: GenreProjection | None = None,
+    arc_projection: ArcProjection | None = None,
 ) -> ArchivePublicationPlan:
     _check_cancelled(stop)
     bound = target.binding.metadata
@@ -357,6 +362,7 @@ def _prepare(
                 files,
                 propagation_fields=propagation_fields,
                 genre_projection=genre_projection,
+                arc_projection=arc_projection,
                 preserve_genre_variants=preserve_genre_variants,
             )
         if pair.comicinfo != files.comicinfo.payload or pair.metroninfo != files.metroninfo.payload:
@@ -373,6 +379,7 @@ def _prepare(
                 original,
                 propagation_fields=propagation_fields,
                 genre_projection=genre_projection,
+                arc_projection=arc_projection,
             )
             if expected != pair:
                 raise ArchivePublicationError("snapshot_disagrees")
@@ -397,6 +404,7 @@ def _prepare(
         issue=issue,
         propagation_fields=propagation_fields,
         genre_projection=genre_projection,
+        arc_projection=arc_projection,
         previous_catalog_count=previous_catalog_count,
         legacy_artist_projection=legacy_artist_projection,
         identity_only=identity_only,
@@ -603,6 +611,10 @@ async def publish_archive_publication(
             from pullbox.services.genre_inheritance import require_genre_proof
 
             await require_genre_proof(session, plan)
+        if plan.arc_projection:
+            from pullbox.services.arc_inheritance import require_arc_proof
+
+            await require_arc_proof(session, plan)
         updates = plan.issue_roster_updates
         if plan.propagation_fields:
             from pullbox.services.series_metadata_propagation_rendering import REPLACEMENTS

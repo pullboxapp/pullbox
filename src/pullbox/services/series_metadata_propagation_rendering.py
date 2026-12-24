@@ -15,6 +15,7 @@ from pullbox.core.featured_names import APPEARANCE_GROUP
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_xml import MetadataXmlError, parse_metadata_xml
 from pullbox.core.metroninfo_schema import validate_metroninfo_xml
+from pullbox.schemas.metadata_issue_arcs import ArcProjection
 from pullbox.schemas.metadata_labels import LABEL_XML_PATHS, GenreProjection
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.schemas.series_publication_titles import MAX_PUBLICATION_TITLES, SeriesPublicationTitle
@@ -53,7 +54,7 @@ FIELDS = {
     "publication_titles": "Alternate publication titles",
 }
 # Full refresh may fill gaps or advance proven provider lists. Manual projections must not.
-REFRESH_ISSUE_FIELDS = frozenset({"content_rating", *APPEARANCE_GROUP})
+REFRESH_ISSUE_FIELDS = frozenset({"content_rating", "story_arcs", *APPEARANCE_GROUP})
 REFRESH_FIELDS = frozenset(FIELDS).union(REFRESH_ISSUE_FIELDS)
 REPLACEMENTS = {key: f"replace_{key}" for key in APPEARANCE_GROUP}
 INTERNAL_FIELDS = frozenset({"issue_count", *REFRESH_ISSUE_FIELDS, *REPLACEMENTS.values()})
@@ -122,6 +123,7 @@ def render_series_propagation(
     *,
     preserve_file_language: bool = False,
     genre_projection: GenreProjection | None = None,
+    arc_projection: ArcProjection | None = None,
 ) -> RenderedArchiveMetadata:
     # Internal refresh projections are not selectable series fields.
     selected = fields - INTERNAL_FIELDS
@@ -163,6 +165,10 @@ def render_series_propagation(
     ci, mi = preserved_roots(files)
     if genre_projection and "genres" in fields:
         project_genres(ci, mi, genre_projection)
+    if arc_projection and "story_arcs" in fields:
+        from pullbox.services.arc_inheritance import project_arcs
+
+        project_arcs(ci, mi, arc_projection)
     if "content_rating" in fields:
         rating_state = rating_sync_state(ci, mi, issue)
         if rating_state == "conflict":

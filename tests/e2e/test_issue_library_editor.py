@@ -490,25 +490,31 @@ def test_embedded_arcs_reopen_with_optional_positions_and_lock(authed_page, seed
     page.goto(f"{seeded_server}/issues/2")
     edit = page.get_by_role("button", name="Edit metadata", exact=True)
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
-    extra = dialog.get_by_role("button", name="Additional file fields", exact=True)
     edit.click()
-    extra.click()
+    expect(dialog.get_by_label("New Crossover series", exact=True)).to_have_count(0)
+    expect(dialog.get_by_label("New Crossover position", exact=True)).to_have_count(0)
+    expect(dialog.get_by_label("New Crossover total", exact=True)).to_have_count(0)
     first = dialog.get_by_label("Arc name 1", exact=True)
     first.fill("Main event")
     dialog.get_by_label("Arc position 1", exact=True).fill("14")
     dialog.get_by_role("button", name="Add arc entry", exact=True).click()
     second = dialog.get_by_label("Arc name 2", exact=True)
     second.fill("Side story")
-    dialog.get_by_role("button", name="Protect Embedded story arcs from refresh").click()
+    dialog.get_by_role("button", name="Protect Story arcs from refresh").click()
     dialog.get_by_role("button", name="Save changes", exact=True).click()
     expect(dialog).to_be_hidden()
     edit.click()
-    extra.click()
     expect(first).to_have_value("Main event")
     expect(first).to_be_disabled()
     expect(dialog.get_by_label("Arc position 1", exact=True)).to_have_value("14")
     expect(second).to_have_value("Side story")
     expect(dialog.get_by_label("Arc position 2", exact=True)).to_have_value("")
+    # Both browsers use this seeded issue.
+    dialog.get_by_role("button", name="Protect Story arcs from refresh").click()
+    dialog.get_by_role("button", name="Remove arc 2", exact=True).click()
+    dialog.get_by_role("button", name="Remove arc 1", exact=True).click()
+    dialog.get_by_role("button", name="Save changes", exact=True).click()
+    expect(dialog).to_be_hidden()
 
 
 def test_issue_verified_pages_are_separate_from_custom_links(authed_page, seeded_server):
@@ -725,45 +731,68 @@ def test_library_series_groups_keep_order_and_lock_without_a_file(authed_page, s
     expect(groups).to_have_value("")
 
 
-def test_library_crossover_is_independent_of_alternative_issue_number(authed_page, seeded_server):
+@pytest.mark.parametrize("legacy_position", ["003-B", "3"])
+def test_story_arcs_inherit_confirmed_chapters_without_crossover_controls(
+    authed_page, seeded_server, legacy_position
+):
     page = authed_page
+    errors, saves = [], []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+
+    def library(route):
+        if route.request.method == "PATCH":
+            saves.append(route.request.post_data_json)
+        route.fulfill(
+            json={
+                "revision": "a" * 64,
+                "source_labels": {"story_arcs": "Tracked story arcs"},
+                "protected_fields": [],
+                "inherited_arcs": True,
+                "arc_totals": {"Seven The Hard Way": 5},
+                "structured": {"story_arcs": [{"name": "Seven The Hard Way", "position": 1}]},
+                "values": {
+                    "story_arcs": "Seven The Hard Way (position 1)",
+                    "alternative_number": "0150-X",
+                    "alternate_series": "Event",
+                    "alternate_number": legacy_position,
+                    "alternate_count": "18",
+                },
+            }
+        )
+
+    page.route("**/issues/2/metadata-editor/library", library)
     page.goto(f"{seeded_server}/issues/2")
-    edit = page.get_by_role("button", name="Edit metadata", exact=True)
-    edit.click()
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
-    alternative = dialog.get_by_label("New Alternative issue number", exact=True)
-    series = dialog.get_by_label("New Crossover series", exact=True)
-    position = dialog.get_by_label("New Crossover position", exact=True)
-    total = dialog.get_by_label("New Crossover total", exact=True)
-    save = dialog.get_by_role("button", name="Save changes")
-    alternative.fill("0150-X")
-    series.fill("Example event")
-    position.fill("003-B")
-    lock = dialog.get_by_role("button", name="Protect Crossover position from refresh")
-    lock.click()
-    total.fill("-2")
-    save.click()
-    expect(dialog.get_by_text("Enter a whole number from 0", exact=False)).to_be_visible()
-    total.fill("-1")
-    save.click()
-    expect(dialog).not_to_be_visible()
-    edit.click()
-    expect(series).to_have_value("Example event")
-    expect(position).to_have_value("003-B")
-    expect(position).to_be_disabled()
-    expect(total).to_have_value("-1")
-    expect(alternative).to_have_value("0150-X")
-    lock.click()
-    total.fill("0")
-    save.click()
-    expect(dialog).not_to_be_visible()
-    edit.click()
-    expect(total).to_have_value("0")
-    expect(position).to_be_enabled()
-    for field in (series, position, total, alternative):
-        field.clear()
-    save.click()
-    expect(dialog).not_to_be_visible()
+    expect(dialog.get_by_label("Arc name 1", exact=True)).to_have_value("Seven The Hard Way")
+    expect(dialog.get_by_label("Arc position 1", exact=True)).to_have_value("1")
+    expect(dialog.get_by_text("of 5", exact=True)).to_be_visible()
+    expect(
+        dialog.get_by_text(f"Library crossover (preserved): Event #{legacy_position} of 18")
+    ).to_be_visible()
+    compare = dialog.get_by_role("button", name="Compare Story arcs sources")
+    if legacy_position == "3":
+        compare.click()
+        dialog.get_by_role("menuitem", name="Library crossover: Event #3 of 18").click()
+        expect(dialog.get_by_label("Arc name 1", exact=True)).to_have_value("Event")
+        expect(dialog.get_by_label("Arc position 1", exact=True)).to_have_value("3")
+        expect(dialog.get_by_text("of 5", exact=True)).to_be_hidden()
+    else:
+        expect(compare).to_have_count(0)
+    expect(dialog.get_by_label("New Alternative issue number", exact=True)).to_have_value("0150-X")
+    dialog.get_by_role("button", name="Protect Story arcs from refresh").click()
+    dialog.get_by_role("button", name="Save changes", exact=True).click()
+    expect(dialog).to_be_hidden()
+    assert saves[0]["edits"] == {
+        "story_arcs": {
+            "source": "custom",
+            "value": [{"name": "Event", "position": 3}]
+            if legacy_position == "3"
+            else [{"name": "Seven The Hard Way", "position": 1}],
+            "protect": True,
+        }
+    }
+    assert not errors
 
 
 def test_alternative_issue_number_keeps_suffix_and_zeros(authed_page, seeded_server):

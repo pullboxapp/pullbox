@@ -46,6 +46,179 @@ async def stored_arcs(factory, issue):
         ).all()
 
 
+async def tracked_arc(factory, issue, name="Seven The Hard Way", *, position=1, **flags):
+    from pullbox.models.story_arc import StoryArcResolutionState
+
+    async with factory.begin() as session:
+        arc = StoryArc(name=name, normalized_name=name.casefold())
+        session.add(arc)
+        await session.flush()
+        other_position = 2 if position == 1 else 1
+        session.add_all(
+            [
+                IssueStoryArc(
+                    story_arc_id=arc.id,
+                    issue_id=issue,
+                    sequence_number=position,
+                    source_ordinal=position,
+                    resolution_state=StoryArcResolutionState.RESOLVED,
+                    **flags,
+                ),
+                IssueStoryArc(
+                    story_arc_id=arc.id,
+                    sequence_number=other_position,
+                    source_ordinal=other_position,
+                ),
+            ]
+        )
+        return arc.id
+
+
+async def test_confirmed_chapters_are_dynamic_but_issue_edits_are_descriptive(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    _, issue, _ = await seed(factory)
+    await tracked_arc(factory, issue)
+    await tracked_arc(factory, issue, "Pending", evidence={"catalog_review_required": True})
+    saved = await read(factory, issue)
+    assert saved.structured["story_arcs"] == [{"name": "Seven The Hard Way", "position": 1}]
+    assert saved.arc_totals == {"Seven The Hard Way": 2}
+    assert await stored_arcs(factory, issue) == []
+    async with factory.begin() as session:
+        edited = await save_issue_library(
+            session,
+            issue,
+            review(
+                saved,
+                story_arcs=dict(
+                    source="custom", value=[{"name": "My notes", "position": 4}], protect=False
+                ),
+            ),
+        )
+    assert edited.structured["story_arcs"] == [{"name": "My notes", "position": 4}]
+    async with factory.begin() as session:
+        cleared = await save_issue_library(
+            session, issue, review(edited, story_arcs=dict(source="clear", protect=True))
+        )
+        assert "story_arcs" not in cleared.structured
+        assert (
+            await session.scalars(
+                select(IssueStoryArc.sequence_number).where(IssueStoryArc.issue_id == issue)
+            )
+        ).all() == [1, 1]
+
+
+async def test_sync_tracked_arc_to_both_files_and_update_only_own_projection(
+    identity_probe_db, tmp_path
+):
+    from pullbox.models.config import SystemConfig
+    from pullbox.services.metadata_sync import pair_review_reason
+
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as session:
+        session.add(SystemConfig(key="metadata_sync_comics", value="true"))
+    async with prepared(factory, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        arc_id = await tracked_arc(factory, issue)
+        await tracked_arc(factory, issue, "Another event", position=2)
+        for name in ("Seven The Hard Way", "Updated arc"):
+            async with factory() as session:
+                previewed = await prepare_file_metadata(session, issue, automatic_pair=True)
+            assert previewed.preview.ready
+            assert not pair_review_reason(previewed), previewed.preview.changes
+            assert previewed.arc_projection.entries[0].name == name
+            await write_file_metadata(
+                factory,
+                issue,
+                previewed.preview.review_key,
+                uuid4(),
+                limit=1000000,
+                check_control=no_control,
+                progress=no_progress,
+                automatic_pair=True,
+            )
+            with ZipFile(path) as archive:
+                ci = ET.fromstring(archive.read("ComicInfo.xml"))
+                mi = ET.fromstring(archive.read("MetronInfo.xml"))
+            assert ci.findtext("StoryArc") == f"{name}, Another event"
+            assert ci.findtext("StoryArcNumber") == "1, 2"
+            assert [
+                (node.findtext("Name"), node.findtext("Number")) for node in mi.findall("Arcs/Arc")
+            ] == [(name, "1"), ("Another event", "2")]
+            assert ci.find("AlternateSeries") is None
+            assert not await stored_arcs(factory, issue)
+            async with factory.begin() as session:
+                arc = await session.get(StoryArc, arc_id)
+                arc.name = "Updated arc"
+
+
+async def test_series_projection_keeps_crossover_and_rechecks_chapters(identity_probe_db, tmp_path):
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        legacy = (
+            "<AlternateSeries>Old event</AlternateSeries>"
+            "<AlternateNumber>003-B</AlternateNumber><AlternateCount>18</AlternateCount>"
+        )
+        await source(factory, plan, path, "", "", ci_extra=legacy)
+        arc_id = await tracked_arc(factory, issue)
+        before = path.read_bytes()
+        fields = frozenset({"genres", "story_arcs"})
+        async with factory() as session:
+            previewed = await prepare_file_metadata(session, issue, propagation_fields=fields)
+        assert previewed.arc_projection.inherited
+        async with factory.begin() as session:
+            arc = await session.get(StoryArc, arc_id)
+            arc.name = "New reading list title"
+
+        async def publish(key):
+            await write_file_metadata(
+                factory,
+                issue,
+                key,
+                uuid4(),
+                limit=1000000,
+                check_control=no_control,
+                progress=no_progress,
+                propagation_fields=fields,
+            )
+
+        with pytest.raises(ArchivePublicationError, match="approval_changed"):
+            await publish(previewed.preview.review_key)
+        assert path.read_bytes() == before
+        async with factory() as session:
+            updated = await prepare_file_metadata(session, issue, propagation_fields=fields)
+        await publish(updated.preview.review_key)
+        with ZipFile(path) as archive:
+            ci = ET.fromstring(archive.read("ComicInfo.xml"))
+            mi = ET.fromstring(archive.read("MetronInfo.xml"))
+        assert ci.findtext("StoryArc") == mi.findtext("Arcs/Arc/Name") == "New reading list title"
+        assert ci.findtext("AlternateSeries") == "Old event"
+        assert ci.findtext("AlternateNumber") == "003-B"
+        assert ci.findtext("AlternateCount") == "18"
+        assert not await stored_arcs(factory, issue)
+
+
+async def test_never_adopt_unverified_native_arc_tags(identity_probe_db, tmp_path):
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        await tracked_arc(factory, issue)
+        await source(
+            factory,
+            plan,
+            path,
+            "",
+            "",
+            ci_extra="<StoryArc>Original</StoryArc>",
+            mi_extra='<Arcs><Arc id="4"><Name>Original</Name></Arc></Arcs>',
+        )
+        async with factory() as session:
+            synced = await prepare_file_metadata(session, issue, automatic_pair=True)
+        assert not synced.arc_projection
+        assert not any("Arc" in change.field for change in synced.preview.changes)
+        assert not await stored_arcs(factory, issue)
+
+
 async def test_embedded_arc_order_is_not_the_chapter_position(identity_probe_db):
     _, factory, _ = identity_probe_db
     series, issue, data = await seed(factory)

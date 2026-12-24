@@ -26,6 +26,7 @@ from pullbox.models.metadata_identity import (
 )
 from pullbox.models.publisher import Imprint, Publisher
 from pullbox.models.series import IssueCatalogState
+from pullbox.schemas.metadata_issue_arcs import TrackedChapter
 from pullbox.schemas.metadata_issue_links import ProviderIssueLink
 from pullbox.schemas.metadata_snapshot import ContentRating, MetadataSnapshot, MetadataValues
 from pullbox.schemas.metadata_sources import CatalogExcludedIssue, SourcePolicyRead
@@ -55,6 +56,7 @@ from pullbox.services.metadata_issue_appearances import accepted_appearances, re
 from pullbox.services.metadata_issue_arc_references import (
     accepted_arc_references,
     read_arc_references,
+    read_tracked_chapters,
 )
 from pullbox.services.metadata_issue_labels import (
     LABEL_FIELDS,
@@ -122,6 +124,7 @@ class RefreshEntityState:
     gcd_edition: ReviewedEdition | None = None
     file_page_counts: tuple[int | None, ...] = ()
     story_genres: tuple[str, ...] = ()
+    tracked_chapters: tuple[TrackedChapter, ...] = ()
     # Library-only context must not invalidate existing file synchronization evidence.
     story_keywords: tuple[str, ...] = field(default=(), compare=False, metadata={"exclude": True})
 
@@ -426,6 +429,7 @@ async def read_series_refresh_state(
     member_ids = [issue.id for issue, _, _, _ in members]
     references = await read_references(session, member_ids)
     arc_references = await read_arc_references(session, member_ids)
+    chapters = await read_tracked_chapters(session, member_ids)
     title_entries = await read_title_entries(session, member_ids)
     ratings = await read_ratings(session, member_ids)
     # Connection-test timestamps do not affect authority. Everything that can
@@ -590,6 +594,7 @@ async def read_series_refresh_state(
                 linked_codes=codes,
                 gcd_edition=gcd_edition,
                 file_page_counts=file_page_counts,
+                tracked_chapters=tuple(chapters.get(issue.id, ())),
             )
         )
     from pullbox.services.label_inheritance import story_consensus

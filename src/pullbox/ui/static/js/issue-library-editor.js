@@ -14,12 +14,6 @@ function issueLibraryEditor(id, managed, sync = {}) {
     {key: "title", label: "Title", input_type: "text", max_length: 500},
     {key: "alternative_number", label: "Alternative issue number", input_type: "text", max_length: 255,
       reason: "A secondary issue number, including legacy numbering across series relaunches."},
-    {key: "alternate_series", label: "Crossover series", input_type: "text", max_length: 255,
-      reason: "A second series or event. This does not move the issue or change a story arc."},
-    {key: "alternate_number", label: "Crossover position", input_type: "text", max_length: 255,
-      reason: "The issue's place in the crossover, such as 003-B."},
-    {key: "alternate_count", label: "Crossover total", input_type: "text",
-      reason: "Number of issues in the crossover. Use -1 for unknown or leave blank to clear."},
     {key: "series_groups", label: "Series groups", input_type: "textarea", max_length: 32767,
       reason: "One group per line, without commas. These labels do not change the issue's series or story arcs."},
     {key: "genres", label: "Genres", input_type: "textarea", max_length: 32767},
@@ -96,6 +90,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
     lineList("locations", "Locations"),
     {key: "universes", label: "Universes", input_type: "universes", row: "universe"},
   ];
+  const arcs = {key: "story_arcs", label: "Story arcs", input_type: "arcs", row: "arc",
+    reason: "Editing these labels does not change tracked chapters or reading order."};
   const references = {key: "web_links", label: "Reference links", input_type: "links", row: "link"};
   const additional = [
     {key: "scan_information", label: "Scan information", input_type: "textarea"},
@@ -103,8 +99,6 @@ function issueLibraryEditor(id, managed, sync = {}) {
       reason: "Enter a score from 0 to 5 with up to two decimal places."},
     lineList("story_titles", "Story titles"),
     lineList("reprints", "Reprints"),
-    {key: "story_arcs", label: "Embedded story arcs", input_type: "arcs", row: "arc",
-      reason: "These entries do not change your library reading order."},
   ];
   const appearanceKeys = new Set(appearances.map(field => field.key));
   const extraKeys = new Set(additional.map(field => field.key));
@@ -564,14 +558,14 @@ function issueLibraryEditor(id, managed, sync = {}) {
     },
     fields() {
       if (!this.original) return [];
-      const fields = [...definitions, ...appearances, references, ...additional];
+      const fields = [...definitions, ...appearances, arcs, references, ...additional];
       const xmlFields = new Map((this.file?.editor_fields || []).map(row => [row.key, row]));
       return fields.filter(field => !["publication", "preset"].includes(field.input_type)
         || this.original.publication_options?.[field.key]).map(field => {
         const row = xmlFields.get(field.xmlKey || "issue." + field.key);
         const isExtra = extraKeys.has(field.key);
         const appearance = appearanceKeys.has(field.key);
-        const reviewed = isExtra || appearance || field.row === "link" || field.key === "interior_color";
+        const reviewed = isExtra || appearance || !!field.row || field.key === "interior_color";
         const inFile = this.mode === "file" && row;
         const values = this.original.flag_choices?.[field.key];
         const current = this.original.values[field.key] ?? "";
@@ -602,6 +596,26 @@ function issueLibraryEditor(id, managed, sync = {}) {
       if (key !== "community_rating" || !count || !label) return label;
       return label + " (" + count + (count === 1 ? " vote)" : " votes)");
     },
+    chapterTotal(entry) {
+      const saved = this.original?.structured?.story_arcs?.find(row =>
+        row.name === entry.name && String(row.position) === entry.position);
+      return saved && this.original.arc_totals?.[entry.name];
+    },
+    crossoverLabels() {
+      const library = this.original?.values || {};
+      const embedded = key => this.file?.editor_fields?.find(row => row.key === "issue." + key)
+        ?.options?.find(option => option.source === "ComicInfo.xml" && option.selectable !== false)?.value;
+      const labels = [];
+      for (const [source, read] of [["Library", key => library[key]], ["ComicInfo.xml", embedded]]) {
+        const name = read("alternate_series"), number = read("alternate_number"), total = read("alternate_count");
+        if (!name && !number && !total) continue;
+        const label = [name, number && "#" + number, total && total !== "-1" && "of " + total].filter(Boolean).join(" ");
+        if (!label || labels.some(item => item.label === label)) continue;
+        const compatible = name && !name.includes(",") && (!number || /^[1-9][0-9]{0,9}$/.test(number));
+        labels.push({source, label, rows: compatible ? [{name, position: number ? Number(number) : null}] : null});
+      }
+      return labels;
+    },
     choices(field) {
       const row = this.file?.editor_fields?.find(item => item.key === (field.xmlKey || "issue." + field.key));
       const choices = this.providerChoices(field.key).filter(option => !field.row || option.rows?.length);
@@ -628,6 +642,12 @@ function issueLibraryEditor(id, managed, sync = {}) {
             selection: option.proof ? {source: option.source, proof: option.proof,
               ...(option.rating_count != null ? {rating_count: option.rating_count} : {})} : null,
           });
+        }
+      }
+      if (field.key === "story_arcs") {
+        for (const {source, label, rows} of this.crossoverLabels()) {
+          if (rows) choices.push({key: "crossover:" + source, label: source + " crossover", rows,
+            displayValue: label, value: label});
         }
       }
       if (field.key === "main_character_or_team") {
@@ -683,6 +703,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
         const protect = this.locked(field);
         let source = draft.source;
         if (source === "unchanged") source = !protect ? "reset" : field.current ? "library" : "clear";
+        if (field.key === "story_arcs" && this.original.inherited_arcs && source === "library" && protect)
+          source = "custom";
         edits[field.key] = field.key === "gtin" && this.projectingBarcode() ? {source} : {source, protect};
         if (field.row === "link" && draft.provider !== (this.original.primary_provider || null))
           edits.web_links.primary_provider = draft.provider || "auto";

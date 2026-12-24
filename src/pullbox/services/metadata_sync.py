@@ -219,6 +219,8 @@ def proven_count_change(prepared: PreparedFileMetadata, change: FileMetadataChan
 
 
 def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataChange) -> bool:
+    if prepared.arc_projection and xml_changes_match({"story_arcs"}, [change]):
+        return True
     if prepared.genre_projection and xml_changes_match({"genres"}, [change]):
         return True
     if prepared.managed_replacements and xml_changes_match(
@@ -546,7 +548,11 @@ async def queue_issue_refresh(
             refreshed_fields=tuple(sorted(fields)),
         )
     else:
-        if not opened.verified_reference_fields and not opened.genre_projection:
+        if (
+            not opened.verified_reference_fields
+            and not opened.genre_projection
+            and not opened.arc_projection
+        ):
             return "review"
         review = ManagedIssueReview(
             library_revision=revision,
@@ -564,7 +570,9 @@ async def queue_issue_refresh(
         or not plan.changes
         or len(plan.changes) >= 200
         or not xml_changes_match(
-            fields | ({"genres"} if prepared.genre_projection else set()),
+            fields
+            | ({"genres"} if prepared.genre_projection else set())
+            | ({"story_arcs"} if prepared.arc_projection else set()),
             [c for c in plan.changes if c.field not in prepared.verified_reference_fields],
         )
     ):

@@ -9,6 +9,7 @@ from pullbox.core.archive_metadata import ArchiveMetadataFiles
 from pullbox.core.featured_names import APPEARANCE_GROUP
 from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.schemas.issue_file_metadata import FileMetadataChange, FileMetadataPreview
+from pullbox.schemas.metadata_issue_arcs import ArcProjection
 from pullbox.schemas.metadata_labels import GenreProjection
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.services.archive_metadata_binding import ArchiveMetadataTarget
@@ -41,6 +42,8 @@ def stable_propagation_evidence(value: RefreshEntityState | ArchiveMetadataTarge
         entity["overrides"] = sorted(entity["overrides"])
         if not entity.get("story_genres"):
             entity.pop("story_genres", None)
+        if not entity.get("tracked_chapters"):
+            entity.pop("tracked_chapters", None)
     return json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
 
 
@@ -62,6 +65,7 @@ def prepare_projection(
     files: ArchiveMetadataFiles,
     fields: frozenset[str],
     genre_projection: GenreProjection | None = None,
+    arc_projection: ArcProjection | None = None,
 ) -> PreparedFileMetadata:
     bound = target.binding.file_metadata
     protected = (
@@ -76,6 +80,7 @@ def prepare_projection(
             "publication_titles",
             "content_rating",
             "genres",
+            "story_arcs",
             *APPEARANCE_GROUP,
         }
     ) | ({"series_type", "archive_format"} if "format" in fields else set())
@@ -98,7 +103,12 @@ def prepare_projection(
     series = canonical_snapshot(bound.series, MetadataEntityKind.SERIES)
     issue = canonical_snapshot(bound.issues[0], MetadataEntityKind.ISSUE)
     pair = render_archive_metadata(
-        series, issue, files, propagation_fields=fields, genre_projection=genre_projection
+        series,
+        issue,
+        files,
+        propagation_fields=fields,
+        genre_projection=genre_projection,
+        arc_projection=arc_projection,
     )
     changes: list[FileMetadataChange] = []
     aliases: frozenset[str] = frozenset()

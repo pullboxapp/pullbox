@@ -61,9 +61,17 @@
         <label class="field-label">Position (optional)
           <input class="input-pb w-24" type="text" inputmode="numeric" maxlength="10" :aria-label="'Arc position ' + (index + 1)" x-model="entry.position"{% if not unified %} @input="choicesDirty = true"{% endif %} :disabled="busy">
         </label>
+        {% if unified %}
+        <span class="self-end pb-2 text-sm text-pb-text-sec" x-show="chapterTotal(entry)" x-text="chapterTotal(entry) ? 'of ' + chapterTotal(entry) : ''"></span>
+        {% endif %}
         <button type="button" class="btn-ghost btn-sm" :aria-label="'Remove arc ' + (index + 1)" :disabled="busy" @click="{{ entries }}.splice(index, 1); {{ change }}">Remove</button>
       </div>
     </template>
     <button type="button" class="btn-ghost btn-sm" :disabled="busy || {{ entries }}.length >= 128" @click="{{ entries }}.push(arcRow()); {{ change }}">Add arc entry</button>
+    {% if unified %}
+    <template x-for="item in crossoverLabels()" :key="item.source">
+      <p class="text-sm text-pb-text-sec break-words" x-text="item.source + ' crossover (preserved): ' + item.label"></p>
+    </template>
+    {% endif %}
   </div>
 </template>
