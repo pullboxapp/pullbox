@@ -32,6 +32,8 @@ from pullbox.schemas.issue_metadata_editor import (
     STRUCTURED_ISSUE_FIELDS,
     IssueLibraryRead,
     IssueMetadataEditorReview,
+    IssueNumberConflict,
+    IssueNumberResolution,
 )
 from pullbox.schemas.metadata_snapshot import (
     MetadataSnapshot,
@@ -45,6 +47,7 @@ from pullbox.services.issue_metadata_editor import (
     issue_library_revision,
     structured_rows,
 )
+from pullbox.services.issue_number_consolidation import can_transfer, consolidate, pending
 from pullbox.services.issue_reference_pages import with_reference_pages
 from pullbox.services.metadata_assembly import assemble_metadata
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
@@ -210,6 +213,17 @@ def library_read(
     if cover_build and "cover_type" in locked:
         locked.remove("cover_type")
     return IssueLibraryRead(
+        number_conflict=IssueNumberConflict(
+            alternative=member.values.alternative_number,
+            legacy=member.values.legacy_number,
+            alternative_locked="alternative_number" in locked,
+            legacy_locked=any(
+                o.field == "legacy_number" and o.user_override for o in snapshot.origins
+            ),
+            legacy_selectable=can_transfer(member.values.legacy_number),
+        )
+        if pending(member.values, member.baseline)
+        else None,
         publication_options=options,
         comicinfo_colors={flag.value: color.value for flag, color in FLAG_COLORS.items()},
         publication_notes=notes,
@@ -243,9 +257,9 @@ def library_read(
 
 
 async def save_issue_library(
-    session: AsyncSession, issue_id: int, review: IssueMetadataEditorReview
+    session: AsyncSession, issue_id: int, review: IssueMetadataEditorReview | IssueNumberResolution
 ) -> IssueLibraryRead:
-    if (
+    if isinstance(review, IssueMetadataEditorReview) and (
         not review.edits
         or not review.library_revision
         or any(
@@ -260,6 +274,23 @@ async def save_issue_library(
             raise ValueError("This issue changed. Reopen the editor to see the latest values.")
         member = state.issues[0]
         snapshot = _snapshot(state)
+        conflict = pending(member.values, member.baseline)
+        if isinstance(review, IssueNumberResolution):
+            if not conflict:
+                raise ValueError("There are no competing issue numbers to resolve.")
+            resolved, baseline = consolidate(member.values, snapshot, review.number_choice)
+            assert baseline is not None
+            issue = await session.get(Issue, issue_id)
+            assert issue is not None
+            issue.alternative_number = resolved.alternative_number
+            issue.legacy_number = None
+            await save_metadata_baselines(
+                session, [MetadataBaselineWrite(issue_id, baseline, member.baseline_revision)]
+            )
+            await session.flush()
+            return await read_issue_library(session, issue_id)
+        if conflict:
+            raise ValueError("Choose which alternative issue number to keep before editing.")
         origins = {o.field: o for o in snapshot.origins}
         values = member.values.model_dump()
         values["content_rating"] = edited_content_rating(state, review, origins)

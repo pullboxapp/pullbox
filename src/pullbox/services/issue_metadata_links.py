@@ -57,6 +57,7 @@ from pullbox.services.gcd_unnumbered import (
     recheck_standalone_issue,
     verify_standalone_issue,
 )
+from pullbox.services.issue_number_consolidation import pending
 from pullbox.services.metadata_assembly import assemble_metadata
 from pullbox.services.metadata_discovery import MetadataSourceRegistry, describe_source_policies
 from pullbox.services.metadata_enrichment import fill_linked_metadata
@@ -265,6 +266,7 @@ async def read_issue_links(
         else {}
     )
     return IssueLinksRead(
+        number_conflict=pending(issue.values, issue.baseline),
         can_link_locg_edition=locg_enabled
         and not syncing
         and state.series.edition_target == issue_id,

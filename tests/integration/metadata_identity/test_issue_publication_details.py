@@ -13,7 +13,7 @@ from pullbox.providers.metadata import gcd_api_normalization
 from pullbox.schemas.metadata_sources import MetadataFetch, SourceStatus
 from pullbox.services import issue_editor_sources
 from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
-from pullbox.services.issue_library_editor import save_issue_library
+from pullbox.services.issue_library_editor import read_issue_library, save_issue_library
 from pullbox.services.issue_metadata_editor import IssueMetadataEditError, custom_issue_value
 from pullbox.services.metadata_issue_refresh import refresh_issue_from_sources
 from tests.integration.metadata_identity.test_archive_metadata_publication import prepared
@@ -312,13 +312,16 @@ async def test_metron_issue_imprint_keeps_its_saved_source(identity_probe_db):
 
 @pytest.mark.parametrize(
     "field, raw, hint",
-    [("legacy_number", value, "legacy number") for value in (" 1", "1\n2", "A" * 256)]
+    [
+        ("alternative_number", value, "alternative issue number")
+        for value in (" 1", "1\n2", "A" * 256)
+    ]
     + [
         ("foc_date", value, "cutoff")
         for value in ("2025-02-29", "2026-04", "20260302", "0", "2026-03-02T00:00:00")
     ],
 )
-def test_legacy_number_and_cutoff_validation(field, raw, hint):
+def test_alternative_number_and_cutoff_validation(field, raw, hint):
     with pytest.raises(IssueMetadataEditError, match=hint):
         custom_issue_value(field, raw)
 
@@ -366,11 +369,11 @@ async def test_summary_type_is_an_independent_protected_library_choice(identity_
     assert cleared.values["description"] == current.values["description"]
 
 
-async def test_legacy_number_and_cutoff_are_independent_library_facts(identity_probe_db):
+async def test_alternative_number_and_cutoff_are_independent_library_facts(identity_probe_db):
     _, factory, _ = identity_probe_db
     issue_id, _ = await seed_gcd_link(factory)
-    old = await read(factory, issue_id)
     async with factory.begin() as session:
+        old = await read_issue_library(session, issue_id)
         issue = await session.get(Issue, issue_id)
         identity = issue.issue_number, issue.issue_number_text, issue.status
         saved = await save_issue_library(
@@ -378,29 +381,32 @@ async def test_legacy_number_and_cutoff_are_independent_library_facts(identity_p
             issue_id,
             review(
                 old,
-                legacy_number=dict(source="custom", value="007-B", protect=True),
+                alternative_number=dict(source="custom", value="007-B", protect=True),
                 foc_date=dict(source="custom", value="2024-02-29", protect=False),
             ),
         )
-    assert saved.values["legacy_number"] == "007-B" and saved.values["foc_date"] == "2024-02-29"
-    assert saved.source_labels["legacy_number"] == saved.source_labels["foc_date"] == "Custom"
-    assert "legacy_number" in saved.protected_fields and "foc_date" not in saved.protected_fields
+    assert (
+        saved.values["alternative_number"] == "007-B" and saved.values["foc_date"] == "2024-02-29"
+    )
+    assert saved.source_labels["alternative_number"] == saved.source_labels["foc_date"] == "Custom"
+    assert (
+        "alternative_number" in saved.protected_fields and "foc_date" not in saved.protected_fields
+    )
     async with factory.begin() as session:
         issue = await session.get(Issue, issue_id)
-        assert issue.legacy_number == "007-B" and issue.foc_date == date(2024, 2, 29)
+        assert issue.alternative_number == "007-B" and issue.foc_date == date(2024, 2, 29)
         assert (issue.issue_number, issue.issue_number_text, issue.status) == identity
-        assert all(
-            saved.values[k] == v
-            for k, v in old.values.items()
-            if k not in ("legacy_number", "foc_date")
-        )
+        other = old.values.keys() - {"alternative_number", "foc_date"}
+        assert {k: saved.values[k] for k in other} == {k: old.values[k] for k in other}
         await save_issue_library(
             session, issue_id, review(saved, foc_date=dict(source="clear", protect=True))
         )
     with pytest.raises(ValueError, match="changed"):
         async with factory.begin() as session:
             await save_issue_library(
-                session, issue_id, review(saved, legacy_number=dict(source="clear", protect=True))
+                session,
+                issue_id,
+                review(saved, alternative_number=dict(source="clear", protect=True)),
             )
     async with factory() as session:
         await refresh_issue_from_sources(
@@ -413,9 +419,9 @@ async def test_legacy_number_and_cutoff_are_independent_library_facts(identity_p
         )
         await session.commit()
     current = await read(factory, issue_id)
-    assert current.values["legacy_number"] == "007-B"
+    assert current.values["alternative_number"] == "007-B"
     assert not current.values["foc_date"]
-    assert {"legacy_number", "foc_date"} <= set(current.protected_fields)
+    assert {"alternative_number", "foc_date"} <= set(current.protected_fields)
 
 
 async def test_mixed_xml_write_keeps_issue_publication_details_in_library(
@@ -431,7 +437,7 @@ async def test_mixed_xml_write_keeps_issue_publication_details_in_library(
             "publication_frequency": "Quarterly except October",
             "cover_brands": "Logo A\nLogo B",
             "keywords": "Library keyword\nNew York, NY",
-            "legacy_number": "007-B",
+            "alternative_number": "007-B",
             "foc_date": "2024-02-29",
             "description_kind": "solicitation",
         }
@@ -462,7 +468,9 @@ async def test_mixed_xml_write_keeps_issue_publication_details_in_library(
                 data = archive.read(name)
                 assert b"Quarterly except October" not in data
                 assert b"Library keyword" not in data
-                assert b"007-B" not in data and b"2024-02-29" not in data
+                assert (b"007-B" in data) == (
+                    name == "MetronInfo.xml"
+                ) and b"2024-02-29" not in data
                 assert b"solicitation" not in data
                 assert (
                     b"New title" in data and b"Printed Corp." not in data and b"Logo A" not in data

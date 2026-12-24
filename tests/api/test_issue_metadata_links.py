@@ -366,6 +366,34 @@ async def test_issue_review_rechecks_authority_before_confirmation(
         )
 
 
+async def test_library_number_review_only_accepts_the_saved_choices(
+    authenticated_client, issue_target, sec_db
+):
+    async with sec_db.begin() as session:
+        issue = await session.get(Issue, issue_target)
+        issue.alternative_number = "100"
+        issue.legacy_number = "0100-B"
+        issue.alternate_number = "03"
+    client = authenticated_client
+    endpoint = f"/api/v1/issues/{issue_target}/metadata-editor/library"
+    headers = csrf(client)
+    response = (await client.get(endpoint)).json()
+    assert response["number_conflict"]["legacy"] == "0100-B"
+    assert "legacy_number" not in response["values"]
+    body = {"library_revision": response["revision"], "number_choice": "legacy"}
+    forged = {**body, "edits": {"title": {"source": "clear", "protect": True}}}
+    assert (await client.patch(endpoint, json=forged, headers=headers)).status_code == 422
+    saved = await client.patch(endpoint, json=body, headers=headers)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["number_conflict"] is None
+    assert (await client.patch(endpoint, json=body, headers=headers)).status_code == 409
+    async with sec_db() as session:
+        issue = await session.get(Issue, issue_target)
+        assert issue.legacy_number is None and issue.alternative_number == "0100-B"
+        assert issue.alternate_number == "03" and issue.issue_number_text == "50-X"
+        assert issue.title == "My manual title"
+
+
 async def test_library_editor_without_a_file_explicit_locks_stale_edits_and_refresh(
     authenticated_client, issue_target, sec_db
 ):

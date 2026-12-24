@@ -14,7 +14,23 @@
   {% call(slot) editor_dialog("issue", "Edit issue metadata", subtitle, close_disabled="saving") %}
     {% if slot == "body" %}
       <p class="{{ helper_type }}" role="status" x-show="busy && !original">Loading saved metadata...</p>
-      <div x-show="original && screen === 'editor'" class="space-y-4">
+      <template x-if="original?.number_conflict">
+        <fieldset class="min-w-0 rounded-lg border border-pb-warning px-4 pb-4 pt-2 space-y-3" :disabled="busy">
+          <legend class="px-1 text-sm font-medium text-pb-warning">Resolve alternative issue number</legend>
+          <p class="{{ helper_type }}">The library now uses one field for both numbers. Keep one value and its refresh lock. Saving removes the other value without changing the tracked issue number, crossover position or comic file.</p>
+          {% for key, label in [("alternative", "Alternative issue number"), ("legacy", "Previous legacy number")] %}
+          <label class="flex items-start gap-2 cursor-pointer {{ label_type }}">
+            <input type="radio" class="checkbox-pb !rounded-full shrink-0 mt-1" name="keep-number" value="{{ key }}" x-model="numberChoice"{% if key == 'legacy' %} :disabled="!original.number_conflict.legacy_selectable"{% endif %}>
+            <span class="min-w-0 break-words">{{ label }}:
+              <strong x-text="original.number_conflict.{{ key }} ?? 'Empty'"></strong>
+              <span class="{{ helper_type }}" x-show="original.number_conflict.{{ key }}_locked">(protected)</span>
+            </span>
+          </label>
+          {% endfor %}
+          <p class="{{ helper_type }}" x-show="!original.number_conflict.legacy_selectable">This legacy value cannot be written safely to MetronInfo.xml. Record it separately before removing it.</p>
+        </fieldset>
+      </template>
+      <div x-show="original && !original.number_conflict && screen === 'editor'" class="space-y-4">
         {% if can_edit_file_metadata %}
         <fieldset class="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-lg border border-pb-border px-4 pb-3 pt-1" :disabled="busy">
           <legend class="{{ label_type }} px-1">File synchronization</legend>

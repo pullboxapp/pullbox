@@ -4,7 +4,7 @@
 
 Choose **Metadata Sources > Edit metadata** on an issue, even before acquiring
 a file. The library is always the editing target. Edit the title, alternative issue number,
-legacy number, final order cutoff,
+final order cutoff,
 crossover details, series groups, genres, tags, keywords,
 collection title, black and white, manga, manga volume, main character or team,
 summary, summary type, notes, review, cover date,
@@ -130,15 +130,18 @@ Type one group per line or choose the list in ComicInfo.xml. The list keeps
 its order and has one saved source and one refresh lock. A file save writes
 the list to ComicInfo's SeriesGroup tag, leaving Metron's collection title alone.
 
-**Legacy number** is the numbering continued across series relaunches.
-Enter the printed label, including leading zeroes or letters. This library-only
-value does not replace the tracked number, alternative number or crossover
-position and never controls issue matching, sorting or file naming.
+**Alternative issue number** includes legacy numbering across series relaunches.
+Enter the printed label, including leading zeroes or letters. The tracked issue
+number and crossover position stay separate. Existing legacy numbers move here
+when the field is empty and unlocked. Identical labels retain either lock.
+If the saved labels disagree, including a protected blank, **Metadata Sources**
+flags the issue. Open **Edit metadata** and choose which label and lock to keep.
+That decision updates the library only. The comic stays untouched during review.
 
 **Final order cutoff** is the date when retailers must finalize orders.
 It is separate from the cover, publication and store dates. It does not
-schedule a download. Both fields have independent locks and can be left
-empty. Neither is inferred from release summaries or written into XML.
+schedule a download. The cutoff can be left empty, has its own lock and
+is not inferred from release summaries or written into XML.
 
 **Genres** and **Tags** each have their own ordered list, source and lock.
 Enter one label per line without commas or choose a list from ComicInfo.xml
@@ -845,12 +848,12 @@ preview asks which ComicInfo value to keep rather than silently restoring it.
 
 **Alternate series**, **Number in alternate series**, and **Total in alternate
 series** describe the book's [ComicInfo crossover grouping](https://anansi-project.github.io/docs/comicinfo/documentation#alternateseries--alternatenumber--alternatecount).
-**Alternative issue number** is a separate library field. Type a label, select
-it from a linked Metron issue or copy it from MetronInfo.xml. Only a reviewed
-file save can update MetronInfo.xml; ComicInfo.xml has no equivalent. The
+**Alternative issue number** can come from Metron, a parenthesized GCD number,
+manual input or MetronInfo.xml. File synchronization uses MetronInfo's
+AlternativeNumber; ComicInfo.xml has no equivalent. The
 same issue can be 003-b in a crossover and 0150-X in MetronInfo. Select each
-field separately. Neither number changes the tracked issue, series, provider
-match, filename, or reading order. Clearing the total removes the tag; -1 means
+field separately. Neither number changes the tracked issue, series, filename
+or reading order. Clearing the total removes the tag; -1 means
 unknown and 0 is distinct from both. A malformed legacy total can be corrected
 or cleared without having to replace it during unrelated edits.
 

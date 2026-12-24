@@ -742,6 +742,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
 
         restore_recovery_task.add_done_callback(_cleanup_restore_recovery_task)
     else:
+        from pullbox.services.issue_number_consolidation import backfill as backfill_issue_numbers
         from pullbox.services.locg_edition_parents import backfill as backfill_edition_parents
         from pullbox.services.variant_registry import backfill as backfill_variants
         from pullbox.tasks.cover_backfill_task import backfill_series_covers
@@ -763,6 +764,9 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         parent_task = asyncio.create_task(backfill_edition_parents(get_session_factory()))
         _startup_background_tasks.add(parent_task)
         parent_task.add_done_callback(_cleanup_startup_task)
+        number_task = asyncio.create_task(backfill_issue_numbers(get_session_factory()))
+        _startup_background_tasks.add(number_task)
+        number_task.add_done_callback(_cleanup_startup_task)
 
     from pullbox.services.whats_new_refresh_queue import refresh_whats_new_cache_if_needed
 

@@ -504,6 +504,7 @@ function metadataEntityLinks(kind, localId) {
     locgReview: [], locgReviewOpen: false, locgReviewStart: 0,
     locgPage: 0, candidate: null, searched: false, resultSource: "", editionMatch: null,
     generation: 0, disposed: false, linking: false, refreshingIssue: false, syncReview: false,
+    numberConflict: false,
     canRefresh: false, syncing: false,
     init: async function () {
       await this.load();
@@ -545,6 +546,7 @@ function metadataEntityLinks(kind, localId) {
         if (this.disposed || read !== this.readGeneration) return;
         var returnFocus = retryButton && document.activeElement === retryButton;
         this.current = data.current;
+        this.numberConflict = !!data.number_conflict;
         this.identities = data.identities;
         this.sources = data.sources;
         if (this.readSync) void this.readSync();

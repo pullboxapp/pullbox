@@ -34,7 +34,7 @@ unknown, zero, approximate and not applicable. Keep exact identifiers as text.
 | --- | --- |
 | Series | Title, sort title, description, publisher, imprint, start/end year and uncertainty, volume, total volumes, publication status, series type, archive/publication format, language, country, frequency, color, dimensions, paper stock, binding, publication notes, cover artwork. Preserve status overrides. Keep provider-declared counts separate from the accepted issue catalog. |
 | Series relationships | Ordered localized publication titles (name and language), search aliases, genres, keywords, related series and relation type. A matching alias is not a translated title. |
-| Issue | Exact number and existing numeric sort key, title, description, description kind (including solicitation), issue type, alternative number, legacy numbering, cover date, store/on-sale date, final order cutoff, publication date text/precision/uncertainty, catalog page count and certainty, age/content classification, imprint override, indicia publisher, brand, format override, collection title, manga volume, manga/reading direction, black-and-white flag, main character or team, notes, review, artwork. |
+| Issue | Exact number and existing numeric sort key, title, description, description kind (including solicitation), issue type, alternative number (including legacy numbering), cover date, store/on-sale date, final order cutoff, publication date text/precision/uncertainty, catalog page count and certainty, age/content classification, imprint override, indicia publisher, brand, format override, collection title, manga volume, manga/reading direction, black-and-white flag, main character or team, notes, review, artwork. |
 | Issue relationships | Creator roles, characters, teams, locations, genres, universes and designations, tags, keywords, ordered reference links and primary flag, series groups, crossover series/number/count, descriptive arc names/positions, story-title list, reprints, editions and source-specific community ratings. ComicInfo AlternateNumber is a crossover position, not MetronInfo AlternativeNumber or the tracked issue number. |
 | Edition or printing | Parent issue, variant name, cover type, printing, base edition reference, format, artwork, provider references, identifier scheme and literal (ISBN, UPC, GTIN, supplement, distributor SKU), normalized lookup value, price amount, currency, country and original representation. A cover alone is not proof of the owned printing. |
 | Ratings | Separate provider, score, scale, vote count if known, observation time and selected score for export. Content classification is not a community score. A manual rating must not inherit provider votes. |
@@ -443,10 +443,12 @@ document's identity markers. Series and arc descriptions are unaffected.
 ### M2 alternative issue number
 
 Migration `z3b45678def0` adds nullable `issues.alternative_number` and projects
-previously accepted MetronInfo corrections. Exact Metron issue details can offer
-`alt_number` for selection. Preserve letters and leading zeroes. Do not infer
-legacy numbering, use this value for matching or sorting, or copy the ComicInfo
-crossover position. The existing issue number and file paths remain unchanged.
+previously accepted MetronInfo corrections. Metron's `alt_number`, GCD's
+parenthesized number and MetronInfo's `AlternativeNumber` share this field.
+Keep letters and leading zeroes. Numeric discrepancies can disqualify a provider
+match after checking the parent and primary number; the secondary label alone
+never proves identity. Keep ComicInfo's crossover position, the tracked issue
+number, sorting and file paths independent.
 
 ### Series volume, total volumes and language
 
@@ -581,12 +583,13 @@ values on the user's behalf.
 
 ### M2 issue legacy numbering and final order cutoff
 
-Migration `n738456bcdef` adds nullable `issues.legacy_number` and
-`issues.foc_date` without backfilling. Keep the printed legacy number as
-text, not an identity or sort key. Store the retailer cutoff as a calendar
-date, not a timestamp, release date or scheduling rule. Both are library-only
-with independent provenance and locks. The current What's New summary
-provides neither. Do not substitute an alternative number or a store date.
+Migration `n738456bcdef` added `issues.legacy_number` and `issues.foc_date`.
+The legacy column now only holds unresolved older data. Startup transfers
+safe labels and locks to `alternative_number` with the saved baseline. The
+same projection is available before backfill completes. Conflicting labels
+or protected blanks require an explicit, revision-checked library decision.
+Store the retailer cutoff separately as a library-only calendar date, not
+a timestamp, release date or scheduling rule.
 
 ### M2 edition labels
 

@@ -25,6 +25,7 @@ from pullbox.schemas.issue_metadata_editor import (
     IssueLibraryRead,
     IssueMetadataEditorApproval,
     IssueMetadataEditorReview,
+    IssueNumberResolution,
     ManagedIssueReview,
 )
 from pullbox.schemas.issue_metadata_links import (
@@ -404,7 +405,7 @@ async def read_editor_library(
 @router.patch("/{issue_id}/metadata-editor/library")
 async def update_editor_library(
     issue_id: LocalId,
-    body: IssueMetadataEditorReview,
+    body: IssueMetadataEditorReview | IssueNumberResolution,
     session: DbSession,
     _user: InteractiveOperatorUser,
 ) -> IssueLibraryRead:

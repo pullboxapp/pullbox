@@ -88,7 +88,6 @@ type EditableIssueField = Literal[
     "publication_frequency",
     "cover_brands",
     "keywords",
-    "legacy_number",
     "foc_date",
     "variant_name",
     "cover_type",
@@ -195,7 +194,6 @@ LIBRARY_ONLY_FIELDS = (
     "cover_brands",
     "publication_frequency",
     "keywords",
-    "legacy_number",
     "foc_date",
     "variant_name",
     "cover_type",
@@ -264,7 +262,23 @@ ISSUE_EDITOR_FIELDS = (
 )
 
 
+class IssueNumberConflict(BaseModel):
+    alternative: str | None
+    legacy: str | None
+    alternative_locked: bool
+    legacy_locked: bool
+    legacy_selectable: bool
+
+
+class IssueNumberResolution(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    library_revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    number_choice: Literal["alternative", "legacy"]
+
+
 class IssueLibraryRead(BaseModel):
+    number_conflict: IssueNumberConflict | None = None
     comicinfo_colors: dict[str, str] = Field(default_factory=dict)
     publication_options: dict[str, dict[str, str]] = Field(default_factory=dict)
     publication_notes: dict[str, str] = Field(default_factory=dict)

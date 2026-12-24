@@ -61,7 +61,6 @@ def _values(profile: ProviderIssueRead) -> dict[str, str]:
         if field in {
             "description_kind",
             "series_groups",
-            "legacy_number",
             "foc_date",
             "cover_type",
             "printing",

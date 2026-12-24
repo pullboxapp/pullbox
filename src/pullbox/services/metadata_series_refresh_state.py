@@ -37,6 +37,7 @@ from pullbox.services.gcd_unnumbered import (
     edition_witnesses,
     reviewed_edition,
 )
+from pullbox.services.issue_number_consolidation import consolidate
 from pullbox.services.issue_reference_pages import issue_pages
 from pullbox.services.issue_upc_matching import EditionCode, linked_codes
 from pullbox.services.metadata_baselines import (
@@ -572,10 +573,11 @@ async def read_series_refresh_state(
                     if status is IdentityVerificationState.VERIFIED
                 },
             )
+        projected, previous = consolidate(MetadataValues.model_validate(issue_values), previous)
         issues.append(
             RefreshEntityState(
                 issue.id,
-                MetadataValues.model_validate(issue_values),
+                projected,
                 previous,
                 issue_revision or 0,
                 tuple(issue_claims.get(issue.id, ())),

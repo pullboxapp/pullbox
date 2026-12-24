@@ -13,9 +13,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
   const definitions = [
     {key: "title", label: "Title", input_type: "text", max_length: 500},
     {key: "alternative_number", label: "Alternative issue number", input_type: "text", max_length: 255,
-      reason: "Another number printed on this issue. It does not change the tracked number or crossover position."},
-    {key: "legacy_number", label: "Legacy number", input_type: "text", max_length: 255,
-      reason: "Library only. The numbering continued across relaunches. This does not change the tracked issue number."},
+      reason: "A secondary issue number, including legacy numbering across series relaunches."},
     {key: "alternate_series", label: "Crossover series", input_type: "text", max_length: 255,
       reason: "A second series or event. This does not move the issue or change a story arc."},
     {key: "alternate_number", label: "Crossover position", input_type: "text", max_length: 255,
@@ -266,11 +264,13 @@ function issueLibraryEditor(id, managed, sync = {}) {
       return Array.isArray(labels) ? labels : null;
     },
     original: null, saving: false, stale: false, mode: "library", file: null,
+    numberChoice: "",
     copyPreview: null, copyChoices: {},
     seriesChoices: {}, physicalOpen: false, overridesOpen: false, additionalOpen: false, showIds: false, removePublisherId: false,
     fileBusy: false, fileError: "", preview: null, review: null, choicesDirty: false,
     destroy() { this.disposed = true; this.generation++; this.sourceGeneration++; },
     resetDraft() {
+      this.numberChoice = "";
       this.original = null; this.drafts = {}; this.error = ""; this.stale = false;
       this.file = null; this.fileBusy = false; this.fileError = ""; this.mode = managed && sync.comics ? "file" : "library";
       this.preview = null; this.review = null;
@@ -404,6 +404,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
         && this.drafts[this.conflictField(row)] && this.conflictOptions(row).length);
     },
     changeStatus() {
+      if (this.original?.number_conflict)
+        return this.numberChoice ? "Only the library will change." : "Choose which number to keep.";
       if (this.comparingCopies()) {
         const missing = this.missingCopies().map(row => this.copyLabel(row.field));
         return missing.length ? "The following fields require resolution: " + missing.join(", ") + "."
@@ -653,6 +655,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       return !!Object.keys(this.copyChoices).length || this.editorDirty();
     },
     editorDirty() {
+      if (this.original?.number_conflict) return !!this.numberChoice;
       return !!this.fileChoiceCount() || this.changes().some(field =>
         !this.drafts[field.key].autoFilled || this.locked(field) !== field.overridden);
     },
@@ -661,6 +664,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
       return text.endsWith("?") || /\.\d*[1-9]/.test(text);
     },
     canSave() {
+      if (this.original?.number_conflict)
+        return !!this.numberChoice && !this.busy && !this.stale && !this.confirmingDiscard;
       if (this.comparingCopies()) return !this.busy && !this.confirmingDiscard && !this.missingCopies().length;
       if (this.mode === "file" && this.file?.provider_ids?.length) return false;
       return !this.busy && !this.stale && !this.confirmingDiscard && !this.drafts.prices?.pricePrompt
@@ -670,6 +675,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
         && !this.changes().some(field => this.drafts[field.key].badNumber);
     },
     payload() {
+      if (this.original?.number_conflict)
+        return {library_revision: this.original.revision, number_choice: this.numberChoice};
       const edits = {};
       for (const field of this.changes()) {
         const draft = this.drafts[field.key];
@@ -721,6 +728,10 @@ function issueLibraryEditor(id, managed, sync = {}) {
         if (generation !== this.generation) return;
         this.original = data;
         this.drafts = Object.fromEntries(this.fields().map(field => [field.key, this.initialDraft(field)]));
+        if (data.number_conflict) {
+          this.mode = "library";
+          return;
+        }
         this.loadSources();
         if (managed) this.loadFile(data.revision);
       } catch (error) {
@@ -808,7 +819,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       this.busy = true; this.error = "";
       this.saving = this.mode === "library" || (!body.comicinfo_merge && !body.sync_file && !body.series_choices && Object.keys(body.edits).every(key =>
         ["description_kind", "publication_date", "indicia_publisher", "cover_brands", "publication_frequency",
-          "keywords", "legacy_number", "foc_date", "cover_type", "dimensions", "paper_stock",
+          "keywords", "foc_date", "cover_type", "dimensions", "paper_stock",
           "volume_number", "distributor_sku"].includes(key) || (key !== "interior_color" && Object.hasOwn(this.original.publication_options || {}, key))
         || (key === "page_count" && this.libraryOnlyPages())));
       const generation = this.generation;

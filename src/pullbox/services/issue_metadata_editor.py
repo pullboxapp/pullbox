@@ -194,8 +194,8 @@ FIELD_HELP = {
     "Letters and leading zeros are preserved.",
     "alternate_count": "ComicInfo.xml only. Number of books in the alternate series. "
     "Use -1 for unknown, or Clear value to remove the tag.",
-    "alternative_number": "MetronInfo.xml only. Another number for this issue, not its "
-    "position in a crossover. The tracked issue number stays the same.",
+    "alternative_number": "A secondary issue number, including legacy numbering across "
+    "series relaunches. Only MetronInfo.xml has an equivalent field.",
     "main_character_or_team": "ComicInfo.xml only. One featured name, not a cast list.",
     "series_groups": "ComicInfo.xml only. One group per line. Changing these labels "
     "does not move the issue or change its tracked series.",
@@ -463,13 +463,8 @@ def custom_issue_value(field: str, text: str) -> object:
                 return choice
             raise IssueMetadataEditError(f"Choose a recognized {field.replace('_', ' ')}.")
         return label_value
-    if field == "legacy_number":
-        try:
-            return MetadataValues(legacy_number=text).legacy_number
-        except ValidationError:
-            raise IssueMetadataEditError(
-                "Enter a legacy number of up to 255 printable characters on one line."
-            ) from None
+    if field == "alternative_number" and (not text or text.strip() != text):
+        raise IssueMetadataEditError("Enter an alternative issue number without outer spaces.")
     if field == "foc_date":
         try:
             cutoff = date.fromisoformat(text)

@@ -18,6 +18,7 @@
       <button type="button" class="btn-primary btn-sm" @click="refreshIssueMetadata()" :disabled="loading || linksUnavailable || refreshingIssue || !canRefresh">Refresh metadata</button>
     {% endif %}
   {% endcall %}
+  <p class="text-sm text-pb-warning" role="status" x-cloak x-show="numberConflict">Two saved numbers disagree. Choose which to keep in Edit metadata.</p>
   {% with entity = "issue" %}{% include "partials/provider_unlink.html" %}{% endwith %}
   {% if can_edit_file_metadata %}
     {% include "partials/issue_file_metadata.html" %}

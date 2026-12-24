@@ -427,6 +427,8 @@ def file_metadata_error(exc: BaseException) -> str:
         return (
             "The registered comic file is unavailable. Restore or reconcile it, then preview again."
         )
+    if code == "issue_number_review":
+        return "Choose the alternative issue number in Edit metadata before syncing this comic."
     if code == "propagation_publication_review":
         return PROPAGATION_REVIEW_MESSAGE
     if code in {"publication_busy", "publication_review"}:
@@ -516,6 +518,11 @@ async def prepare_file_metadata(
     binding = await read_archive_metadata_binding(
         session, file_id, expected_issue_id=issue_id, allow_conversion_source=True
     )
+    from pullbox.services.issue_number_consolidation import pending
+
+    member = binding.metadata.issues[0]
+    if pending(member.values, member.baseline):
+        raise ArchiveMetadataRenderError("issue_number_review")
     publication = None
     if editor:
         from pullbox.services.issue_library_editor import publication_for_locks

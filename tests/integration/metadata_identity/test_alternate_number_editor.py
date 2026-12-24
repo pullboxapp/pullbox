@@ -5,9 +5,11 @@ from sqlalchemy import select
 
 from pullbox.models import Issue
 from pullbox.providers.metadata import metron_normalization
+from pullbox.schemas.issue_metadata_editor import IssueNumberResolution
 from pullbox.services.issue_editor_sources import _values
 from pullbox.services.issue_library_editor import save_issue_library
 from pullbox.services.issue_metadata_editor import IssueMetadataEditError
+from pullbox.services.issue_number_consolidation import backfill
 from tests.integration.metadata_identity.test_archive_metadata_publication import prepared
 from tests.integration.metadata_identity.test_comicinfo_text_editor import documents
 from tests.integration.metadata_identity.test_issue_content_rating import read, review
@@ -16,6 +18,176 @@ from tests.integration.metadata_identity.test_issue_tag_editor import preview, s
 from tests.integration.metadata_identity.test_series_adoption import (
     configured_sources,  # noqa: F401
 )
+
+
+async def _old_numbers(factory, current, legacy, *, protect=False, legacy_lock=True):
+    from pullbox.core.metadata_identity import MetadataSource
+    from pullbox.models.metadata_baseline import IssueMetadataBaseline
+    from pullbox.schemas.metadata_snapshot import MetadataSnapshot
+    from tests.integration.metadata_identity.test_series_refresh import seed
+
+    _, issue_id, bundle = await seed(factory)
+    initial = await read(factory, issue_id)
+    async with factory.begin() as session:
+        await save_issue_library(
+            session,
+            issue_id,
+            review(
+                initial,
+                alternative_number=dict(source="custom", value=current, protect=protect)
+                if current
+                else dict(source="clear", protect=protect),
+                alternate_number=dict(source="custom", value="005-C", protect=False),
+            ),
+        )
+        row = await session.scalar(select(IssueMetadataBaseline).filter_by(issue_id=issue_id))
+        issue = await session.get(Issue, issue_id)
+        issue.legacy_number = legacy
+        old = MetadataSnapshot.model_validate_json(row.snapshot_json)
+        origin = next(o for o in old.origins if o.field == "alternative_number")
+        older = origin.model_copy(
+            update={
+                "field": "legacy_number",
+                "user_override": legacy_lock,
+                "provider_managed": not legacy_lock,
+            }
+        )
+        origins = {o.field: o for o in old.origins}
+        if current and current == legacy:
+            origins["alternative_number"] = origin.model_copy(
+                update={"source": MetadataSource.METRON_API, "provider_managed": False}
+            )
+        old = old.model_copy(
+            update={
+                "values": old.values.model_copy(update={"legacy_number": legacy}),
+                "origins": (*origins.values(), older),
+            }
+        )
+        row.snapshot_json = old.model_dump_json()
+    return issue_id, bundle.issues[0]
+
+
+@pytest.mark.parametrize(
+    "current,legacy,locked",
+    [(None, "007-B", False), (None, "007-B", True), ("007-B", "007-B", True), (None, None, True)],
+)
+async def test_consolidation_keeps_the_exact_label_and_stronger_lock(
+    identity_probe_db, current, legacy, locked
+):
+    _, factory, _ = identity_probe_db
+    issue_id, _ = await _old_numbers(factory, current, legacy, legacy_lock=locked)
+    before = await read(factory, issue_id)
+    assert "legacy_number" not in before.values
+    assert before.values["alternative_number"] == (legacy or "")
+
+    assert await backfill(factory) == 1
+    saved = await read(factory, issue_id)
+    assert saved.values["alternative_number"] == (legacy or "")
+    assert ("alternative_number" in saved.protected_fields) == locked
+    if current:
+        assert saved.source_labels["alternative_number"] == "Metron"
+    assert saved.values["alternate_number"] == "005-C"
+    assert saved.number_conflict is None
+    assert await backfill(factory) == 0
+    assert (await read(factory, issue_id)).revision == saved.revision
+    async with factory() as session:
+        issue = await session.get(Issue, issue_id)
+        assert issue.legacy_number is None and issue.alternative_number == legacy
+
+
+@pytest.mark.parametrize(
+    "current,legacy,keep",
+    [("688", "0688", "legacy"), (None, "007-B", "alternative"), ("0150-X", None, "legacy")],
+)
+async def test_conflict_needs_a_current_explicit_choice(identity_probe_db, current, legacy, keep):
+    _, factory, _ = identity_probe_db
+    issue_id, _ = await _old_numbers(factory, current, legacy, protect=True)
+    before = await read(factory, issue_id)
+    assert before.number_conflict.legacy == legacy
+
+    assert await backfill(factory) == 0
+    with pytest.raises(ValueError, match="number"):
+        async with factory.begin() as session:
+            await save_issue_library(
+                session,
+                issue_id,
+                review(
+                    before, alternative_number=dict(source="custom", value="999", protect=False)
+                ),
+            )
+    resolution = IssueNumberResolution(library_revision=before.revision, number_choice=keep)
+    async with factory.begin() as session:
+        saved = await save_issue_library(session, issue_id, resolution)
+    assert saved.number_conflict is None
+    assert saved.values["alternative_number"] == ((legacy if keep == "legacy" else current) or "")
+    assert saved.values["alternate_number"] == "005-C"
+    assert "alternative_number" in saved.protected_fields
+    with pytest.raises(ValueError, match="changed"):
+        async with factory.begin() as session:
+            await save_issue_library(session, issue_id, resolution)
+
+
+async def test_refresh_preserves_competing_numbers_and_card_warning(identity_probe_db):
+    from pullbox.services.issue_metadata_links import read_issue_links
+    from pullbox.services.metadata_issue_refresh import refresh_issue_from_sources
+    from tests.integration.metadata_identity.test_issue_refresh import IssueAdapter, reader
+
+    _, factory, _ = identity_probe_db
+    issue_id, ref = await _old_numbers(factory, "15", "0150-X")
+    profile = metron_normalization.issue_detail(
+        {
+            "id": ref.external_id,
+            "series": {"id": ref.series_external_id},
+            "number": ref.issue_number_text,
+            "alt_number": "333",
+        }
+    )
+    async with factory() as session:
+        await refresh_issue_from_sources(
+            session, issue_id, gcd_api_enabled=False, registry=reader(IssueAdapter(profile))
+        )
+        await session.commit()
+    async with factory() as session:
+        links = await read_issue_links(session, issue_id, gcd_api_enabled=False)
+        assert links.number_conflict
+        issue = await session.get(Issue, issue_id)
+        assert (issue.alternative_number, issue.legacy_number) == ("15", "0150-X")
+    saved = await read(factory, issue_id)
+    assert saved.number_conflict.legacy_locked and not saved.number_conflict.alternative_locked
+
+
+async def test_file_sync_waits_for_number_review(identity_probe_db, tmp_path):
+    from pullbox.services.archive_metadata_preservation import ArchiveMetadataRenderError
+    from pullbox.services.issue_file_metadata import prepare_file_metadata
+
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path) as (path, _, plan):
+        issue_id = plan.target.binding.metadata.issues[0].local_id
+        before = path.read_bytes()
+        async with factory.begin() as session:
+            issue = await session.get(Issue, issue_id)
+            issue.alternative_number = "12"
+            issue.legacy_number = "13"
+        async with factory() as session:
+            with pytest.raises(ArchiveMetadataRenderError, match="issue_number_review"):
+                await prepare_file_metadata(session, issue_id, automatic_pair=True)
+        assert path.read_bytes() == before
+
+
+async def test_unsafe_legacy_label_is_retained_not_copied_to_xml(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    issue_id, _ = await _old_numbers(factory, None, "[cvdb123]")
+    assert await backfill(factory) == 0
+    saved = await read(factory, issue_id)
+    assert not saved.number_conflict.legacy_selectable
+    with pytest.raises(ValueError, match="legacy number"):
+        async with factory.begin() as session:
+            await save_issue_library(
+                session,
+                issue_id,
+                IssueNumberResolution(library_revision=saved.revision, number_choice="legacy"),
+            )
+    assert (await read(factory, issue_id)).number_conflict.legacy == "[cvdb123]"
 
 
 async def test_library_alternative_refreshes_until_locked_and_keeps_exact_number(identity_probe_db):

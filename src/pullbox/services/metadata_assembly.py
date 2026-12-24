@@ -431,6 +431,13 @@ def assemble_metadata(
             edited = not equivalent_prices(current.prices, previous.values.prices)
         protected = field in overrides or edited or (prior is not None and prior.user_override)
         chosen = prior or FieldOrigin(field=field, domain=domain, observed_at=now)
+        if field == "alternative_number" and kind is MetadataEntityKind.ISSUE:
+            # A pending choice, including a protected blank, is not a provider gap.
+            legacy = origins.get("legacy_number")
+            if current.legacy_number is not None or (legacy and legacy.user_override):
+                if prior or existing is not None:
+                    assembled.append(chosen)
+                continue
         if (
             kind == MetadataEntityKind.SERIES
             and field in SERIES_CODES

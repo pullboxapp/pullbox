@@ -1214,18 +1214,68 @@ def test_library_only_edit_uses_library_save_even_for_a_comic_with_a_file(
     assert actions == [("PATCH", "library")]
 
 
-def test_legacy_number_and_cutoff_reopen_with_independent_locks(authed_page, seeded_server):
+def test_alternative_number_conflict_requires_an_explicit_library_choice(
+    authed_page, seeded_server
+):
+    page = authed_page
+    saves, other, errors = [], [], []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+
+    def library(route):
+        if route.request.method == "PATCH":
+            saves.append(route.request.post_data_json)
+        route.fulfill(
+            json={
+                "revision": "a" * 64,
+                "values": {"alternative_number": "688"},
+                "source_labels": {},
+                "protected_fields": [],
+                "number_conflict": {
+                    "alternative": "688",
+                    "legacy": "0688",
+                    "alternative_locked": False,
+                    "legacy_locked": True,
+                    "legacy_selectable": True,
+                },
+            }
+        )
+
+    page.on(
+        "request",
+        lambda r: (
+            other.append(r.url)
+            if "/metadata-editor/" in r.url and not r.url.endswith("/library")
+            else None
+        ),
+    )
+    page.route("**/issues/1/metadata-editor/library", library)
+    page.goto(f"{seeded_server}/issues/1")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    expect(dialog.get_by_role("radio", name="Alternative issue number: 688")).to_be_visible()
+    expect(dialog.get_by_label("New Alternative issue number", exact=True)).to_be_hidden()
+    save = dialog.get_by_role("button", name="Save changes")
+    expect(save).to_be_disabled()
+    dialog.get_by_role("radio", name="Previous legacy number: 0688 (protected)").check()
+    save.click()
+    expect(dialog).to_be_hidden()
+    assert saves == [{"library_revision": "a" * 64, "number_choice": "legacy"}]
+    assert not errors and not other
+
+
+def test_alternative_number_and_cutoff_reopen_with_independent_locks(authed_page, seeded_server):
     page = authed_page
     page.goto(f"{seeded_server}/issues/2")
     edit = page.get_by_role("button", name="Edit metadata", exact=True)
     edit.click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
-    number = dialog.get_by_label("New Legacy number", exact=True)
+    number = dialog.get_by_label("New Alternative issue number", exact=True)
+    expect(dialog.get_by_label("New Legacy number", exact=True)).to_have_count(0)
     cutoff = dialog.get_by_label("New Final order cutoff", exact=True)
     expect(cutoff).to_have_attribute("type", "date")
     number.fill("007-B")
     cutoff.fill("2024-02-29")
-    dialog.get_by_role("button", name="Protect Legacy number from refresh").click()
+    dialog.get_by_role("button", name="Protect Alternative issue number from refresh").click()
     save = dialog.get_by_role("button", name="Save changes")
     save.click()
     expect(dialog).to_be_hidden()
@@ -1235,7 +1285,7 @@ def test_legacy_number_and_cutoff_reopen_with_independent_locks(authed_page, see
     expect(cutoff).to_have_value("2024-02-29")
     cutoff.clear()
     dialog.get_by_role("button", name="Protect Final order cutoff from refresh").click()
-    dialog.get_by_role("button", name="Protect Legacy number from refresh").click()
+    dialog.get_by_role("button", name="Protect Alternative issue number from refresh").click()
     number.clear()
     save.click()
     expect(dialog).to_be_hidden()
