@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import select, text
 
 from pullbox.models import Issue, IssueExternalIdentity, LibraryFile, Series, SeriesExternalIdentity
+from pullbox.schemas.issue_metadata_editor import ManagedIssueReview
 from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
 from pullbox.services.issue_library_editor import save_issue_library
 from pullbox.services.issue_metadata_editor import IssueMetadataEditError
@@ -21,6 +22,53 @@ from tests.integration.metadata_identity.test_issue_tag_editor import preview, s
 from tests.integration.metadata_identity.test_series_adoption import (
     configured_sources,  # noqa: F401
 )
+
+
+async def test_hidden_series_groups_preserve_independent_values_on_issue_save(
+    identity_probe_db, tmp_path
+):
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        await source(factory, plan, path, "", "", ci_extra="<SeriesGroup>File group</SeriesGroup>")
+        initial = await read(factory, issue)
+        async with factory.begin() as session:
+            saved = await save_issue_library(
+                session,
+                issue,
+                review(
+                    initial,
+                    series_groups=dict(source="custom", value="Library group", protect=True),
+                ),
+            )
+        draft = ManagedIssueReview.model_validate(
+            {
+                "library_revision": saved.revision,
+                "edits": {
+                    "collection_title": {"source": "custom", "value": "Book", "protect": False}
+                },
+            }
+        )
+        async with factory() as session:
+            report = (await prepare_file_metadata(session, issue, editor=draft)).preview
+        assert report.ready, report.conflicts
+        assert not any("SeriesGroup" in change.field for change in report.changes)
+        await write_file_metadata(
+            factory,
+            issue,
+            report.review_key,
+            uuid4(),
+            limit=1000000,
+            check_control=no_control,
+            progress=no_progress,
+            editor=draft,
+        )
+        ci, mi = documents(path)
+        assert ci.findtext("SeriesGroup") == "File group"
+        assert mi.findtext("CollectionTitle") == "Book"
+        after = await read(factory, issue)
+        assert after.values["series_groups"] == "Library group"
+        assert "series_groups" in after.protected_fields
 
 
 async def test_library_series_groups_copy_reorder_and_clear(identity_probe_db, tmp_path):

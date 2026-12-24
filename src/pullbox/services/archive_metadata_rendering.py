@@ -424,6 +424,9 @@ def _render_comicinfo_fields(
     for field, tag in COMICINFO_ONLY_TAGS.items():
         if field not in protected:
             continue
+        if field == "series_groups" and field not in reviewed:
+            # A historical library lock is not permission to change the file's grouping.
+            continue
         try:
             raw = ci.findtext(tag)
             existing = embedded_comicinfo_value(field, raw)

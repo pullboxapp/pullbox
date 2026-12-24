@@ -5,7 +5,7 @@
 Choose **Metadata Sources > Edit metadata** on an issue, even before acquiring
 a file. The library is always the editing target. Edit the title, alternative issue number,
 final order cutoff,
-story arcs, series groups, genres, tags, keywords,
+story arcs, genres, tags, keywords,
 collection title, black and white, manga, manga volume, main character or team,
 summary, summary type, notes, review, cover date,
 publication date, store date, catalog page count, content rating, imprint,
@@ -126,10 +126,9 @@ Existing crossover labels appear here for reference. A compatible name and
 optional positive number can be copied into the list. Pullbox does not infer
 membership from those labels or convert positions like 003-B to 3.
 
-**Series groups** are labels for this issue, not links to other series or arcs.
-Type one group per line or choose the list in ComicInfo.xml. The list keeps
-its order and has one saved source and one refresh lock. A file save writes
-the list to ComicInfo's SeriesGroup tag, leaving Metron's collection title alone.
+**Series groups** are no longer shown in the Issue editor. Existing library
+values and ComicInfo.xml's SeriesGroup tag are preserved independently. They
+do not become Story arcs or change MetronInfo.xml's CollectionTitle.
 
 **Alternative issue number** includes legacy numbering across series relaunches.
 Enter the printed label, including leading zeroes or letters. The tracked issue
@@ -648,7 +647,6 @@ or a stale link does not produce an issue shortcut.
 | Summary | Bounded text | Summary | Summary | Editable |
 | Review, scan information | Separate multiline text fields, up to 20,000 characters each | Review, ScanInformation | No native equivalent | Choose a library or ComicInfo value, enter text, or explicitly clear. Neither field changes the summary, Notes, or MetronInfo. |
 | Main character or team | One printable name, up to 255 characters | MainCharacterOrTeam | No native equivalent | A comma can be part of the name. Does not change the character/team lists or their IDs. |
-| Series groups | Up to 128 distinct group names, one per line, up to 255 characters each | SeriesGroup, comma-separated | No native equivalent | Labels for this issue; order is preserved. Does not change the tracked series, file path, story arcs, or Metron collection title. |
 | Alternate series, number in alternate series | Single-line text, up to 255 characters each | AlternateSeries, AlternateNumber | No native equivalent | Crossover grouping and position; neither changes the tracked series or issue. |
 | Total in alternate series | Whole number from 0 to 2147483647, or -1 for unknown | AlternateCount | No native equivalent | Descriptive only; does not add issues or change the parent series count. |
 | Alternative issue number | Single-line text, up to 255 characters | No native equivalent | AlternativeNumber | Kept separate from the crossover position. Both number fields preserve letters and leading zeros. |

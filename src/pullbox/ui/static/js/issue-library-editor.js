@@ -14,8 +14,6 @@ function issueLibraryEditor(id, managed, sync = {}) {
     {key: "title", label: "Title", input_type: "text", max_length: 500},
     {key: "alternative_number", label: "Alternative issue number", input_type: "text", max_length: 255,
       reason: "A secondary issue number, including legacy numbering across series relaunches."},
-    {key: "series_groups", label: "Series groups", input_type: "textarea", max_length: 32767,
-      reason: "One group per line, without commas. These labels do not change the issue's series or story arcs."},
     {key: "genres", label: "Genres", input_type: "textarea", max_length: 32767},
     {key: "tags", label: "Tags", input_type: "textarea", max_length: 32767,
       reason: "One tag per line, without commas."},

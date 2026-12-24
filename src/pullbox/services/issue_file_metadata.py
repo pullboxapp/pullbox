@@ -1126,6 +1126,9 @@ def review_metadata_pair(
         if editor_field in reviewed_xml_fields:
             shared_conflicts = [c for c in shared_conflicts if c.key != key]
             continue
+        if editor_field == "series_groups" and isinstance(editor, ManagedIssueReview):
+            # The issue editor has no choice to make for this preserved ComicInfo tag.
+            continue
         row = next(f for f in editor_fields if f.key == f"issue.{editor_field}")
         if (
             row.reset_only

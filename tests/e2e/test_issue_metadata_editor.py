@@ -666,10 +666,8 @@ def test_editor_select_preview_apply_and_validation_retention(
     tags = dialog.get_by_label("New Tags", exact=True)
     expect(tags).to_have_value("City\nNight")
     tags.fill("City\nHarbor")
-    copy("Series groups", "ComicInfo.xml")
-    groups = dialog.get_by_label("New Series groups", exact=True)
-    expect(groups).to_have_value("Gotham\nClassics")
-    groups.fill("Classics\nGotham & Beyond")
+    expect(dialog.get_by_label("New Series groups", exact=True)).to_have_count(0)
+    expect(dialog.get_by_role("button", name="Compare Series groups sources")).to_have_count(0)
     expect(dialog.get_by_role("button", name="Use Metron ISBN", exact=True)).to_have_count(0)
     dialog.get_by_role("button", name="Use Metron UPC", exact=True).click()
     expect(dialog.get_by_label("Primary link 1", exact=True)).to_be_checked()
@@ -742,7 +740,6 @@ def test_editor_select_preview_apply_and_validation_retention(
                 {"name": "Elsewhere, too", "designation": None},
             ],
         },
-        "series_groups": {"source": "custom", "value": "Classics\nGotham & Beyond"},
         "manga": {"source": "custom", "value": "YesAndRightToLeft"},
         "community_rating": {"source": "custom", "value": "0"},
         "notes": {"source": "custom", "value": "Scan note"},
