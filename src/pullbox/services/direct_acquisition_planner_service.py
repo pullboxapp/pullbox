@@ -14,6 +14,7 @@ from sqlalchemy.orm import selectinload
 
 from pullbox.core.exceptions import ValidationError
 from pullbox.core.issue_numbers import normalize_issue_number_text
+from pullbox.core.issue_title import VOLUME_RANGE_RE, VOLUME_RANGE_VALUE_RE
 from pullbox.core.log_sanitizer import sanitize_log_string
 from pullbox.core.name_matcher import NameMatcher
 from pullbox.core.partial_issue import is_story_extract
@@ -1050,6 +1051,13 @@ def _allows_title_only_coverage(
     artifacts: Sequence[DirectArtifact],
 ) -> bool:
     if not artifacts or len(_requested_coverage(attempt)) != 1:
+        return False
+    snapshot = attempt.candidate_snapshot or {}
+    parsed = snapshot.get("parsed")
+    if VOLUME_RANGE_RE.search(str(snapshot.get("raw_title") or "")) or (
+        isinstance(parsed, dict)
+        and VOLUME_RANGE_VALUE_RE.fullmatch(str(parsed.get("volume") or ""))
+    ):
         return False
     if any(
         artifact.route is not DirectArtifactRoute.DIRECT_ARTIFACT

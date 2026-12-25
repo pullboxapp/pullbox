@@ -208,6 +208,64 @@ async def _seed_search_rows(
         }
 
 
+async def test_legacy_binding_only_target_needs_verified_catalog_edition(db_factory, monkeypatch):
+    from pullbox.core.metadata_identity import (
+        IdentityEvidenceKind,
+        IdentityNamespace,
+        MetadataSource,
+    )
+    from pullbox.core.metadata_identity_state import IdentityVerificationState
+    from pullbox.core.publisher_relationships import CatalogPublisher
+    from pullbox.models.metadata_identity import SeriesExternalIdentity
+    from pullbox.services import search_targets
+    from pullbox.services.search_matching import matching_type
+
+    ids = await _seed_search_rows(db_factory)
+    async with db_factory() as session:
+        series = await session.get(Series, ids["monitored_series_id"])
+        issue = await session.get(Issue, ids["wanted_issue_id"])
+        series.title = "House of M Companion Omnibus"
+        issue.issue_type = IssueType.HC
+        link = SeriesExternalIdentity(
+            series_id=series.id,
+            identity_namespace=IdentityNamespace.COMICVINE,
+            external_id="101",
+            verification_state=IdentityVerificationState.VERIFIED,
+            evidence_kind=IdentityEvidenceKind.USER_SELECTION,
+        )
+        session.add(link)
+        await session.commit()
+        catalog = {101: CatalogPublisher(series.title, 2025, 2, "Marvel Comics")}
+        reader = SimpleNamespace(available=True, series_publishers=AsyncMock(return_value=catalog))
+        policy = SimpleNamespace(
+            source=MetadataSource.COMICVINE_LOCAL, enabled=True, configuration_status=None
+        )
+        monkeypatch.setattr(search_targets, "get_catalog_reader", lambda: reader)
+        monkeypatch.setattr(
+            search_targets, "read_source_policies", AsyncMock(return_value=[policy])
+        )
+
+        async def load():
+            return await load_issue_search_target(session, issue.id)
+
+        target = await load()
+        assert target.issue_type == IssueType.HC
+        assert matching_type(target) == target.discovery_type == IssueType.OMNIBUS
+        assert target.publication.sources["edition_types"] == "comicvine_local"
+        reader.series_publishers.assert_awaited_once_with([101])
+        catalog[101] = CatalogPublisher("House of M Omnibus", 2025, 2, "Marvel Comics")
+        assert matching_type(await load()) == IssueType.HC
+        catalog[101] = CatalogPublisher(series.title, 2024, 2, "Marvel Comics")
+        assert matching_type(await load()) == IssueType.HC
+        catalog[101] = CatalogPublisher(series.title, 2025, 2, "Marvel Comics")
+        policy.enabled = False
+        assert matching_type(await load()) == IssueType.HC
+        policy.enabled = True
+        link.verification_state = IdentityVerificationState.STALE
+        await session.commit()
+        assert matching_type(await load()) == IssueType.HC
+
+
 @pytest.mark.asyncio
 async def test_load_issue_and_wanted_targets_filter_and_shape(
     db_factory: async_sessionmaker[AsyncSession],

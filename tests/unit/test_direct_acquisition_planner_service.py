@@ -550,6 +550,33 @@ async def test_planning_accepts_matching_volume_only_coverage_for_collection(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("artifact_volume", ["1-3", None])
+async def test_volume_set_does_not_prove_coverage_of_a_single_book(
+    session: AsyncSession, artifact_volume: str | None
+) -> None:
+    attempt = await session.get(DirectAcquisitionAttempt, 1)
+    assert attempt is not None
+    attempt.requested_coverage = {"issue_numbers": ["3"], "issue_type": "hc", "volume": "3"}
+    attempt.candidate_snapshot = {
+        "raw_title": "Planner Series Vol. 1-3",
+        "parsed": {"volume": "1-3"},
+        "semantic_decision": {"is_match": True, "series_similarity": 1.0},
+    }
+    response = _response()
+    response.artifacts[0].coverage = DirectArtifactCoverage(volume=artifact_volume)
+    await session.flush()
+    with pytest.raises(DirectAcquisitionPlanningError) as failure:
+        await plan_direct_acquisition(
+            session,
+            acquisition_id=1,
+            provider_client_factory=lambda **_kwargs: _ResolveClient(response),
+            provider_secret_loader=lambda _config: _provider_material(),
+            now=lambda: NOW,
+        )
+    assert failure.value.code == "artifact_coverage_unverified"
+
+
+@pytest.mark.asyncio
 async def test_planning_persists_selected_contiguous_pack_coverage(
     session: AsyncSession,
 ) -> None:

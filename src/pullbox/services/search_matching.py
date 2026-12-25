@@ -252,6 +252,7 @@ def compare_release(
 
     conflicts = set(p.conflicts) & {
         "binding",
+        "edition_types",
         "publication_type",
         "publishing_format",
         "volume_number",
@@ -271,15 +272,17 @@ def compare_release(
             if label:
                 facts.append(publication_hint(label, label=True).facts)
                 bindings.update(binding_options(label))
-    if (
-        p.binding
-        and bindings
-        and (p.sources.get("binding") != "legacy" or kind in {IssueType.HC, IssueType.TPB})
-    ):
-        e.compatible_binding = all(_binding_agrees(p.binding, b) for b in bindings)
+    # A verified edition can refine an HC/TPB target without erasing its binding.
+    binding = p.binding
+    if p.sources.get("binding") == "legacy" and kind not in {IssueType.HC, IssueType.TPB}:
+        binding = None
+    if p.edition_types and p.sources.get("binding") in {None, "legacy"} and not binding:
+        binding = {IssueType.HC: "hardcover", IssueType.TPB: "trade_paperback"}.get(t.issue_type)
+    if binding and bindings:
+        e.compatible_binding = all(_binding_agrees(binding, b) for b in bindings)
         if not e.compatible_binding:
             found = ", ".join(sorted(b.replace("_", " ") for b in bindings))
-            e.review = f"Binding differs: expected {p.binding.replace('_', ' ')}, found {found}."
+            e.review = f"Binding differs: expected {binding.replace('_', ' ')}, found {found}."
     expected = _EDITIONS.intersection(p.edition_types)
     if p.sources.get("edition_types") == "legacy" and kind != t.issue_type:
         expected.clear()

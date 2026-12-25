@@ -316,6 +316,98 @@ def test_full_identifiers_only_corroborate_an_existing_match():
     assert _check(t, "Daredevil #1 (2026) [UPC 03600029145200121]").review_reason
 
 
+@pytest.mark.parametrize(
+    "facts",
+    [
+        {"sources": {"edition_types": "library"}},
+        {"edition_types": ("deluxe",)},
+        {"conflicts": ("edition_types",)},
+        {"issue_designation": "annual"},
+        {"publication_type": "single_issue"},
+    ],
+)
+def test_catalog_does_not_replace_a_decision_or_disputed_edition(facts):
+    from pullbox.services.search_targets import _with_catalog_edition
+
+    target = replace(
+        _book(), series_title="House of M Omnibus", publication=PublicationRead(**facts)
+    )
+    assert _with_catalog_edition(target, target.series_title, target.series_year) is target
+
+
+def test_verified_omnibus_still_needs_correct_binding_and_companion():
+    from pullbox.services.search_targets import _with_catalog_edition
+
+    target = IssueSearchTarget(
+        1,
+        1,
+        "House of M Omnibus",
+        1,
+        IssueType.HC,
+        series_year=2023,
+        series_issue_count=1,
+        publication=PublicationRead(binding="hardcover", sources={"binding": "legacy"}),
+    )
+    target = _with_catalog_edition(target, target.series_title, target.series_year)
+    correct = _check(target, "House of M Omnibus (2023)")
+    assert correct.confidence is MatchConfidence.HIGH and not correct.review_reason
+    assert _check(target, "House of M Omnibus TPB (2023)").review_reason
+    assert _check(target, "House of M Companion Omnibus (2023)").review_reason
+
+
+def _direct_range(target, title, volume="1-3", issues=()):
+    candidate = DirectCandidate(
+        provider_candidate_id="set",
+        source_reference="test",
+        raw_title=title,
+        display_title=title,
+        provider_confidence=1,
+        parsed=DirectParsedCandidate(
+            series_title=target.series_title, volume=volume, issue_numbers=list(issues)
+        ),
+    )
+    return _validate_direct_candidate(
+        ReleaseValidator(), release=_release(title), candidate=candidate, target=target
+    )
+
+
+@pytest.mark.parametrize("number", [1, 2, 3])
+def test_volume_range_is_review_only_even_for_last_volume(number):
+    target = replace(
+        _book(binding="trade_paperback"),
+        series_title="Essential Judge Dredd: Tour of Duty",
+        series_year=2024,
+        series_issue_count=3,
+        issue_type=IssueType.ISSUE,
+        issue_number=number,
+    )
+    title = "Essential Judge Dredd \u2013 Tour of Duty Vol. 1 \u2013 3 (2023-2025)"
+    result = _direct_range(target, title)
+    assert result.is_match and "volume" in result.review_reason.lower()
+    assert result.release.title == title
+    assert result.parsed.issue_number is None and result.parsed.volume == "1-3"
+    assert not should_auto_grab(
+        result.confidence, target.issue_type, {"issue": "low", "tpb": "low"}, validation=result
+    )
+    stale = _direct_range(target, title, "1", ("3",))
+    assert not stale.is_match or stale.review_reason
+
+
+def test_volume_range_needs_exact_collection_and_in_range_volume():
+    title = "The Joker Death of the Family Vols. 1-3 (2013)"
+    target = _book(binding="trade_paperback")
+    assert _direct_range(target, title).is_match
+    assert _direct_range(target, title.replace("(2013)", "(TPB) (2013)")).is_match
+    assert not _direct_range(replace(target, issue_number=4), title).is_match
+    assert not _direct_range(target, title.replace("Joker", "Batman")).is_match
+    assert not _direct_range(target, title.replace("2013", "1990")).is_match
+    assert not _direct_range(target, title.replace("1-3", "3-1"), "3-1").is_match
+    regular = replace(
+        target, issue_type=IssueType.ISSUE, publication=PublicationRead(), issue_number=3
+    )
+    assert not _direct_range(regular, title).is_match
+
+
 @pytest.mark.parametrize("publisher,confidence", [("DC", "high"), ("Marvel", "medium")])
 def test_direct_publisher_alias_and_structured_edition(publisher, confidence):
     t = replace(_book(binding="hardcover"), publisher="DC Comics")

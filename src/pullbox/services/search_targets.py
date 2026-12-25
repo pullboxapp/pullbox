@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -15,7 +15,8 @@ from pullbox.core.issue_barcodes import barcode_gtin, exact_cover_code
 from pullbox.core.issue_numbers import format_issue_number, normalize_issue_number_text
 from pullbox.core.issue_title import collection_title_number
 from pullbox.core.languages import language_code
-from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
+from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
+from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.core.name_matcher import NameMatcher
 from pullbox.core.publication import PUBLICATION_FIELDS, comicvine_label, normalize
 from pullbox.core.publisher_names import PublisherNames
@@ -26,6 +27,7 @@ from pullbox.models.download import DownloadHistory, DownloadState
 from pullbox.models.issue import Issue, IssueStatus, IssueType
 from pullbox.models.issue_edition import IssueEdition, IssueEditionIdentifier
 from pullbox.models.library import LibraryFile
+from pullbox.models.metadata_identity import SeriesExternalIdentity
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import Series, SeriesType
@@ -36,7 +38,10 @@ from pullbox.models.story_arc import (
     StoryArcResolutionState,
 )
 from pullbox.schemas.publication import PublicationRead
+from pullbox.services.catalog.contract import CatalogError
+from pullbox.services.catalog.reader import get_catalog_reader
 from pullbox.services.metadata_baselines import load_metadata_baselines
+from pullbox.services.metadata_sources import read_source_policies
 from pullbox.services.publication_classification import PublicationTarget, classifications
 from pullbox.services.publisher_registry import publisher_names
 
@@ -92,7 +97,7 @@ class IssueSearchTarget:
             ("original_graphic_novel", IssueType.OGN),
             ("deluxe", IssueType.DELUXE),
         ):
-            if edition in p.edition_types:
+            if edition in p.edition_types and "edition_types" not in p.conflicts:
                 return kind
         if p.publication_type == "graphic_novel" and "publication_type" not in p.conflicts:
             return IssueType.GN
@@ -481,6 +486,86 @@ async def _ambiguous_issue_ids(session: AsyncSession, rows: Sequence[Any]) -> se
     return ambiguous
 
 
+def _missing_edition(target: IssueSearchTarget) -> bool:
+    p = target.publication
+    return (
+        target.issue_type in {IssueType.HC, IssueType.TPB, IssueType.VOLUME}
+        and bool(target.series_year)
+        and not p.edition_types
+        and "edition_types" not in p.sources
+        and not {"publication_type", "issue_designation", "edition_types", "binding"}.intersection(
+            p.conflicts
+        )
+        and not p.issue_designation
+        and (
+            p.publication_type in (None, "collected_edition")
+            or p.sources.get("publication_type") == "legacy"
+        )
+        and len(normalize(title=target.series_title).edition_types) == 1
+    )
+
+
+def _with_catalog_edition(
+    target: IssueSearchTarget, title: str, year: int | None
+) -> IssueSearchTarget:
+    """Supplement a verified legacy link, never classify from the release or binding alone."""
+    if (
+        not _missing_edition(target)
+        or target.series_year != year
+        or title.strip().casefold() != target.series_title.strip().casefold()
+    ):
+        return target
+    editions = normalize(title=title).edition_types
+    if len(editions) != 1 or editions[0] not in {
+        "omnibus",
+        "compendium",
+        "original_graphic_novel",
+        "deluxe",
+    }:
+        return target
+    p = target.publication
+    return replace(
+        target,
+        publication=p.model_copy(
+            update={
+                "edition_types": editions,
+                "sources": {**p.sources, "edition_types": MetadataSource.COMICVINE_LOCAL.value},
+                "inherited": (*p.inherited, "edition_types"),
+            }
+        ),
+    )
+
+
+async def _catalog_editions(session: AsyncSession, targets: list[IssueSearchTarget]) -> None:
+    """Batch exact volume IDs for older links without a saved publication observation."""
+    ids = {t.series_id for t in targets if _missing_edition(t)}
+    if not ids:
+        return
+    rows = await session.execute(
+        select(SeriesExternalIdentity.series_id, SeriesExternalIdentity.external_id).where(
+            SeriesExternalIdentity.series_id.in_(ids),
+            SeriesExternalIdentity.identity_namespace == IdentityNamespace.COMICVINE,
+            SeriesExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
+        )
+    )
+    links = {sid: int(cv) for sid, cv in rows if re.fullmatch(r"[1-9][0-9]{0,17}", cv)}
+    if not links or not any(
+        p.source == MetadataSource.COMICVINE_LOCAL and p.enabled and not p.configuration_status
+        for p in await read_source_policies(session)
+    ):
+        return
+    reader = get_catalog_reader()
+    try:
+        if not reader.available:
+            return
+        catalog = await reader.series_publishers(list(links.values()))
+    except CatalogError:
+        return
+    for index, target in enumerate(targets):
+        if row := catalog.get(links.get(target.series_id, 0)):
+            targets[index] = _with_catalog_edition(target, row.title, row.year)
+
+
 async def search_targets_from_rows(
     session: AsyncSession, rows: Sequence[Any]
 ) -> list[IssueSearchTarget]:
@@ -489,6 +574,7 @@ async def search_targets_from_rows(
     ambiguous = await _ambiguous_issue_ids(session, rows)
     for start in range(0, len(rows), 100):
         page = rows[start : start + 100]
+        page_targets: list[IssueSearchTarget] = []
         ids = {r.issue_id for r in page}
         baselines = await load_metadata_baselines(session, MetadataEntityKind.ISSUE, ids)
         owners = await _number_owners(session, {r.series_id for r in page if r.alternative_number})
@@ -546,11 +632,13 @@ async def search_targets_from_rows(
                         for o in origins
                     )
                 )
-            result.append(
+            page_targets.append(
                 _target_from_row(
                     r, f, verified, codes.get(r.issue_id, {}), aliases, r.issue_id in ambiguous
                 )
             )
+        await _catalog_editions(session, page_targets)
+        result.extend(page_targets)
     return result
 
 

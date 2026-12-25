@@ -4,6 +4,14 @@ from __future__ import annotations
 
 import re
 
+# The bounds name books, not issue coverage. Exclude year spans such as "Vol. 2 - 1968-1969".
+VOLUME_RANGE_RE = re.compile(
+    r"\bvol(?:ume)?s?\.?\s*([0-9]{1,3})\s*[-\u2013\u2014]\s*"
+    r"(?:vol(?:ume)?s?\.?\s*)?([0-9]{1,3})\b(?!\.\d)",
+    re.I,
+)
+VOLUME_RANGE_VALUE_RE = re.compile(r"\d+-\d+")
+
 _COLLECTION_PREFIX_RE = re.compile(
     r"^(?P<label>vol(?:ume)?|book|part)\.?\s*#?(?P<number>\d+(?:\.\d+)?)"
     r"\s*(?::|[-\u2013\u2014])?\s*(?P<subtitle>.*)$",

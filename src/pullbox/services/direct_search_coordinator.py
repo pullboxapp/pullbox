@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import re
 import time
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -15,7 +16,7 @@ import structlog
 from sqlalchemy import select
 
 from pullbox.core.acquisition import AcquisitionProtocol
-from pullbox.core.issue_title import collection_title_number
+from pullbox.core.issue_title import VOLUME_RANGE_RE, VOLUME_RANGE_VALUE_RE
 from pullbox.core.log_sanitizer import sanitize_log_mapping, sanitize_log_string
 from pullbox.core.name_matcher import NameMatcher
 from pullbox.core.type_semantics import TypeFamily, issue_type_family
@@ -26,6 +27,7 @@ from pullbox.models.direct_acquisition import (
     DirectProviderState,
 )
 from pullbox.models.issue import IssueType
+from pullbox.models.library import MatchConfidence
 from pullbox.providers.base import ReleaseResult
 from pullbox.providers.direct.client import DirectProviderClient, DirectProviderClientError
 from pullbox.providers.direct.contract import (
@@ -485,6 +487,56 @@ async def _search_provider(
     return matched, rejected, None
 
 
+_SET_SUFFIX = re.compile(
+    r"(?P<format>\((?:TPB|HC|GN|OGN|Omnibus|Compendium)\))?\s*"
+    r"(?:\((?P<start>\d{4})(?:\s*[-\u2013\u2014]\s*(?P<end>\d{4}))?\))?",
+    re.I,
+)
+
+
+def _volume_member(
+    title: str, span: re.Match[str], candidate: DirectCandidate, target: IssueSearchTarget
+) -> str | None:
+    """Only a simple, exact collection set can suggest a book for manual review."""
+    first, last = map(int, span.groups())
+    number = target.discovery_volume
+    base = title[: span.start()].strip()
+    suffix = title[span.end() :].strip()
+    if (
+        issue_type_family(matching_type(target)) is not TypeFamily.COLLECTION
+        or not number
+        or not re.fullmatch(r"[0-9]{1,3}", number)
+        or not 0 < first < last
+        or last - first >= 100
+        or not first <= int(number) <= last
+        or {"volume_number", "volume_designation"}.intersection(target.publication.conflicts)
+        or candidate.parsed.volume != f"{first}-{last}"
+        or candidate.parsed.issue_numbers
+        or "#" in base
+        or NameMatcher.normalize(base)
+        not in {
+            NameMatcher.normalize(name)
+            for name in (target.series_title, *(target.alternate_names or []))
+        }
+    ):
+        return None
+    labels = _SET_SUFFIX.fullmatch(suffix)
+    if not labels:
+        return None
+    if labels["start"]:
+        start = int(labels["start"])
+        end = int(labels["end"] or labels["start"])
+        known = target.matching_year_context.publication_years or (
+            (target.series_year,) if target.series_year else ()
+        )
+        if start > end or (known and not any(start <= year <= end for year in known)):
+            return None
+        if labels["end"]:
+            # A span does not supply a publication year for any individual volume.
+            suffix = labels["format"] or ""
+    return f"{base} Vol. {number} {suffix}".strip()
+
+
 def _validate_direct_candidate(
     validator: ReleaseValidator,
     *,
@@ -518,6 +570,41 @@ def _validate_direct_candidate(
         )
 
     accepted, declined = validate(release)
+    # A legacy provider may report the last volume as an issue. Check the raw
+    # label before accepting even an apparently exact match at that endpoint.
+    span = VOLUME_RANGE_RE.search(release.title)
+    if span or VOLUME_RANGE_VALUE_RE.fullmatch(candidate.parsed.volume or ""):
+        original = (accepted or declined)[0]
+        parsed = replace(
+            original.parsed,
+            issue_number=None,
+            issue_number_text=None,
+            volume=candidate.parsed.volume,
+            is_pack=True,
+            pack_range=None,
+        )
+        member = _volume_member(release.title, span, candidate, target) if span else None
+        if member:
+            matches, failures = validate(replace(release, title=member))
+            if matches:
+                return replace(
+                    matches[0],
+                    parsed=parsed,
+                    release=release,
+                    confidence=MatchConfidence.LOW,
+                    review_reason="Volume range. Verify the individual book before downloading.",
+                )
+            return replace(failures[0], parsed=parsed, release=release)
+        return replace(
+            original,
+            parsed=parsed,
+            is_match=False,
+            issue_match=False,
+            confidence=MatchConfidence.LOW,
+            review_reason=None,
+            rejection_code="volume_range_mismatch",
+            rejection_reason="Volume range does not verify the requested book.",
+        )
     if accepted:
         return _check_single_issue_year(accepted[0], candidate, target, validator.year_tolerance)
     validation = declined[0]
@@ -703,9 +790,9 @@ def _build_intent(target: IssueSearchTarget) -> DirectSearchIntent:
 
 def _target_volume(target: IssueSearchTarget) -> str | None:
     """Map collection issue numbering onto provider volume coverage."""
-    if issue_type_family(target.issue_type) is not TypeFamily.COLLECTION:
+    if issue_type_family(matching_type(target)) is not TypeFamily.COLLECTION:
         return None
-    return collection_title_number(target.issue_title) or target.effective_issue_number_text
+    return target.discovery_volume
 
 
 def _candidate_release(
