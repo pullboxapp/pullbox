@@ -214,16 +214,16 @@ async def test_genre_edit_preserves_ids_by_field_and_requires_fresh_review(
 
 
 @pytest.mark.parametrize(
-    "field,ci_tag,parent,child",
+    "field,ci_tag,parent,child,allows_comma",
     [
-        ("genres", "Genre", "Genres", "Genre"),
-        ("characters", "Characters", "Characters", "Character"),
-        ("teams", "Teams", "Teams", "Team"),
-        ("locations", "Locations", "Locations", "Location"),
+        ("genres", "Genre", "Genres", "Genre", False),
+        ("characters", "Characters", "Characters", "Character", True),
+        ("teams", "Teams", "Teams", "Team", False),
+        ("locations", "Locations", "Locations", "Location", False),
     ],
 )
 async def test_list_selection_never_splits_or_guesses_an_id(
-    identity_probe_db, tmp_path, field, ci_tag, parent, child
+    identity_probe_db, tmp_path, field, ci_tag, parent, child, allows_comma
 ):
     _, factory, _ = identity_probe_db
     async with prepared(factory, tmp_path) as (path, _, plan):
@@ -244,9 +244,10 @@ async def test_list_selection_never_splits_or_guesses_an_id(
         original = path.read_bytes()
         report = await preview(factory, issue)
         row = next(f for f in report.editor_fields if f.key == f"issue.{field}")
-        assert not report.ready and any(
-            o.value == "Crime, Noir" and not o.selectable for o in row.options
-        )
+        assert not report.ready
+        option = next(o for o in row.options if o.source == "MetronInfo.xml")
+        assert option.value == "Crime, Noir"
+        assert option.selectable is allows_comma
         choice = {field: {"source": "ComicInfo.xml"}}
         assert (await preview(factory, issue, choice)).ready
         assert path.read_bytes() == original
@@ -274,6 +275,44 @@ async def test_list_selection_never_splits_or_guesses_an_id(
             assert mi.find("Tags/Tag").get("id") == "30"
             assert ET.fromstring(archive.read("ComicInfo.xml")).findtext(ci_tag) == "Keep, Mystery"
             assert archive.read("page.jpg") == b"page bytes"
+
+
+async def test_character_with_comma_keeps_one_name_and_id_after_file_review(
+    identity_probe_db, tmp_path
+):
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        await source(
+            factory,
+            plan,
+            path,
+            "",
+            "",
+            ci_extra="<Characters>Lois Lane, Brainiac 419,732</Characters>",
+            mi_extra="<Characters><Character>Lois Lane</Character>"
+            '<Character id="3">Brainiac 419,732</Character></Characters>',
+        )
+        report = await preview(factory, issue)
+        row = next(f for f in report.editor_fields if f.key == "issue.characters")
+        assert row.differs and not report.ready
+        options = {o.source: o.value for o in row.options if o.selectable}
+        assert options["ComicInfo.xml"] == "Lois Lane\nBrainiac 419\n732"
+        assert options["MetronInfo.xml"] == "Lois Lane\nBrainiac 419,732"
+
+        assert await edit(factory, issue, {"characters": {"source": "MetronInfo.xml"}}) == "written"
+        with ZipFile(path) as archive:
+            ci = ET.fromstring(archive.read("ComicInfo.xml"))
+            mi = ET.fromstring(archive.read("MetronInfo.xml"))
+            assert ci.findtext("Characters") == 'Lois Lane, "Brainiac 419,732"'
+            assert [(n.text, n.get("id")) for n in mi.findall("Characters/Character")] == [
+                ("Lois Lane", None),
+                ("Brainiac 419,732", "3"),
+            ]
+            assert archive.read("page.jpg") == b"page bytes"
+        reopened = await preview(factory, issue)
+        row = next(f for f in reopened.editor_fields if f.key == "issue.characters")
+        assert row.current == "Lois Lane\nBrainiac 419,732" and not row.differs
 
 
 async def test_edit_tags_keeps_existing_ids_and_reopens_the_saved_selection(
