@@ -25,10 +25,6 @@
       <template x-if="identity.state !== 'verified' || !identity.page_url">
         <span x-text="label(identity.namespace) + ' ' + identity.external_id"></span>
       </template>
-      <template x-if="identity.state === 'verified' && identity.edition_page_url">
-        <a class="text-pb-accent underline" :href="identity.edition_page_url" target="_blank" rel="noopener noreferrer"
-           x-text="'Edition ' + identity.edition_external_id"></a>
-      </template>
       <span class="pill" :class="identity.state === 'verified' ? 'pill-success' : 'pill-warning'"
             x-text="identity.state === 'verified' ? 'Linked' : 'Needs review'"></span>
       {% if unlink %}

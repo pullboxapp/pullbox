@@ -81,7 +81,7 @@ def test_locg_refresh_buttons(authed_page, seeded_server, monkeypatch):
             return series.id, first.id
 
     sid, iid = seeded_server.run_on_server(seed())
-    reader = AsyncMock()
+    reader = AsyncMock(spacing_remaining=30)
     reader.catalog.side_effect = [
         CatalogPage(
             series_id=42,

@@ -222,9 +222,10 @@ def test_link_standalone_book_and_preview_publication_unlink(
     expect(card.get_by_role("link", name="LOCG 42", exact=True)).to_have_attribute(
         "href", "https://leagueofcomicgeeks.com/comics/series/42/marvel-weddings"
     )
-    expect(
-        card.get_by_role("link", name=f"Edition {publication_id}", exact=True)
-    ).to_have_attribute("href", url)
+    expect(card.locator(f'a[href="{url}"]')).to_have_count(0)
+    expect(card.locator("[data-provider-row]").filter(has_text="LOCG 42")).not_to_contain_text(
+        str(publication_id)
+    )
     card.get_by_role("button", name="Unlink LOCG 42").click()
     unlink = page.get_by_role("dialog", name="Unlink series provider")
     expect(unlink).to_contain_text("No comic file.")
@@ -351,7 +352,7 @@ def test_series_link_reports_matches_and_only_refreshes_the_linked_issue(
             )
 
     seeded_server.run_on_server(date_first_issue())
-    reader = AsyncMock()
+    reader = AsyncMock(spacing_remaining=15)
     reader.issue_details.return_value = IssueDetails(description="Issue one")
     parent = SeriesHit(id=43, title="Batman Beyond", year=2015, issue_count=2)
     reader.series.return_value = reader.standard_series.return_value = SeriesPage(
@@ -432,7 +433,7 @@ def test_series_link_reports_matches_and_only_refreshes_the_linked_issue(
 def test_link_locg_series_then_issue(authed_page, seeded_server, monkeypatch):
     from pullbox.ui import series_routes
 
-    reader = AsyncMock()
+    reader = AsyncMock(spacing_remaining=22)
     reader.standard_series.return_value = SeriesPage(
         items=(SeriesHit(id=42, title="Batman", year=2016, issue_count=265),), total=1
     )

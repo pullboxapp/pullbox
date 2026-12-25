@@ -29,8 +29,8 @@ and does not modify XML, sidecars, filenames or legacy types.
 
 ## Standalone LOCG editions
 
-The series card shows the LOCG parent ID separately from the chosen edition.
-The issue and its references retain the exact publication ID. Multiple books can
+The series card shows only the LOCG parent ID and links to the series page.
+The issue card links to the exact edition using its publication ID. Multiple books can
 reference one parent without claiming its catalog, adding sibling issues or
 changing a library folder. Unlinking targets only the selected publication.
 
