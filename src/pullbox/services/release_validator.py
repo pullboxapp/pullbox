@@ -21,6 +21,7 @@ from pullbox.models.library import MatchConfidence
 from pullbox.services.search_matching import (
     ReleaseEvidence,
     compare_release,
+    identity_review_reason,
     matching_type,
     special_review_series,
 )
@@ -579,8 +580,18 @@ class ReleaseValidator:
             )
 
         year_matched = decision.match_diagnostics.get("year_match")
+        title_match = str(decision.match_diagnostics.get("match_type", "none"))
+        review_reason = evidence.review or identity_review_reason(
+            metadata,
+            wanted_series,
+            wanted_issue_type,
+            wanted_issue_title,
+            decision.match_method,
+            title_match,
+            evidence.identifier,
+        )
         confidence = decision.confidence
-        if evidence.review:
+        if review_reason:
             confidence = MatchConfidence.LOW
         elif evidence.publisher_mismatch:
             confidence = _lower_confidence(confidence)
@@ -609,11 +620,11 @@ class ReleaseValidator:
             release=result,
             rejection_reason=None,
             series_similarity=float(decision.match_diagnostics.get("series_similarity", 0.0)),
-            match_type=str(decision.match_diagnostics.get("match_type", "none")),
+            match_type=title_match,
             issue_match=True,
             year_match=year_matched,
             issue_type_match=not evidence.review,
-            review_reason=evidence.review,
+            review_reason=review_reason,
             matching_type=wanted_issue_type if target else None,
             number_basis="alternative"
             if evidence.alternative

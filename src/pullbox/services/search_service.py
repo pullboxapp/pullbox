@@ -119,14 +119,10 @@ SearchAttempts = _search_issue_runner.SearchAttempts
 
 
 def has_fast_match(outcome: IssueSearchOutcome) -> bool:
-    """An unlabeled single is a review candidate, not a reason to stop seeking the Special."""
+    """Keep weak suggestions, but let Deep look for a confirmed match first."""
 
     def sufficient(v: ValidationResult) -> bool:
-        return not (
-            v.review_reason
-            and v.matching_type == IssueType.SPECIAL
-            and v.parsed.issue_type == IssueType.ISSUE
-        )
+        return _search_scoring.match_evidence_rank(v.confidence, v.review_reason) == 0
 
     return any(sufficient(v) for v in outcome.matched) or bool(
         outcome.direct_outcome

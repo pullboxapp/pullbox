@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from pullbox.api.v1.issues import build_interactive_results
+from pullbox.core.acquisition import AcquisitionProtocol
 from pullbox.models.issue import IssueType
 from pullbox.models.library import MatchConfidence
 from pullbox.providers.base import ReleaseResult
@@ -15,6 +16,8 @@ from pullbox.services.direct_search_coordinator import _validate_direct_candidat
 from pullbox.services.release_validator import ReleaseValidator
 from pullbox.services.search_acquisition_router import route_search_acquisition
 from pullbox.services.search_evaluation import _select_best_validation, build_search_details
+from pullbox.services.search_runtime import should_auto_grab
+from pullbox.services.search_service import SearchService, has_fast_match
 from pullbox.services.search_targets import IssueSearchOutcome, IssueSearchTarget
 
 
@@ -49,9 +52,122 @@ def _check(t, title):
         wanted_year=t.search_year,
         year_context=t.year_context,
         wanted_series_issue_count=t.series_issue_count,
+        alternate_names=t.alternate_names,
         target=t,
     )
     return (good + bad)[0]
+
+
+@pytest.mark.parametrize(
+    "series,number,year,release",
+    [
+        ("X-Men", 4, 2013, "Wolverine &amp; The X-Men 004 (2012) (Digital)"),
+        ("Batwoman", 10, 2026, "Batman 010 (2026)"),
+        ("Star Trek: The Last Starship", 3, 2025, "Star Trek #3 (2025)"),
+        ("Moon Knight", 1, 2021, "Moon Knight - Infinity Comic Primer 001 (2021)"),
+        ("Moon Knight", 1, 2021, "Moon Knight"),
+        ("Wolverine", 1, 2020, "Wolverine (2020)"),
+        ("The Punisher", 12, 2026, "The Punisher v6 012"),
+        ("Grimm Tales of Terror", 13, 2026, "Grimm Tales of Terror v4 #13"),
+    ],
+)
+def test_weak_identity_needs_review_even_at_low(series, number, year, release):
+    t = IssueSearchTarget(1, 1, series, number, IssueType.ISSUE, series_year=year)
+    result = _check(t, release)
+    assert result.is_match and result.review_reason
+    assert not should_auto_grab(
+        result.confidence, t.issue_type, {"issue": "low"}, validation=result
+    )
+    outcome = IssueSearchOutcome(t, "fast", 1, [], [], [result], [], None, None, {}, 0)
+    assert not has_fast_match(outcome)
+
+
+@pytest.mark.parametrize(
+    "series,kind,year,release",
+    [
+        (
+            "Absolute Batman 2025 Annual",
+            IssueType.ANNUAL,
+            2025,
+            "Absolute Batman 2025 Annual 001 [2025]",
+        ),
+        (
+            "Energon Universe 2026 Special",
+            IssueType.SPECIAL,
+            2026,
+            "Energon Universe Special 001 (2026)",
+        ),
+        (
+            "The Wicked + The Divine",
+            IssueType.ISSUE,
+            2014,
+            "The.Wicked.+.The.Divine.001.2014.digital.Minutemen-Spaztastic",
+        ),
+    ],
+)
+def test_release_labels_do_not_count_as_a_different_series(series, kind, year, release):
+    t = IssueSearchTarget(1, 1, series, 1, kind, series_year=year)
+    result = _check(t, release)
+    assert result.is_match and not result.review_reason
+
+
+@pytest.mark.parametrize(
+    "series,kind,year,aliases,release",
+    [
+        (
+            "The Long Halloween",
+            IssueType.TPB,
+            1998,
+            ["Batman - The Long Halloween"],
+            "Batman - The Long Halloween TPB (1998)",
+        ),
+        (
+            "Gargoyles x Fantastic Four",
+            IssueType.ONE_SHOT,
+            2025,
+            [],
+            "Gargoyles x Fantastic Four [2025] [One-Shot]",
+        ),
+    ],
+)
+def test_numberless_standalone_needs_exact_year_type_and_singleton(
+    series, kind, year, aliases, release
+):
+    t = IssueSearchTarget(
+        1, 1, series, 1, kind, series_year=year, alternate_names=aliases, series_issue_count=1
+    )
+    result = _check(t, release)
+    assert result.is_match and not result.review_reason
+    assert result.confidence is MatchConfidence.HIGH
+    for other in (
+        replace(t, series_year=year + 1),
+        replace(t, series_issue_count=2),
+        replace(t, series_issue_count=None),
+    ):
+        assert _check(other, release).confidence is not MatchConfidence.HIGH
+
+
+def test_wrong_year_does_not_stop_deep_or_outrank_correct_run():
+    t = IssueSearchTarget(1, 1, "Wolverine", 1, IssueType.ISSUE, series_year=2020)
+    weak = _check(t, "Wolverine 001 (2003)")
+    exact = _check(t, "Wolverine 001 (2020)")
+    outcome = IssueSearchOutcome(t, "fast", 1, [], [], [weak], [], None, None, {}, 0)
+    assert weak.is_match and not has_fast_match(outcome)
+    assert has_fast_match(replace(outcome, matched=[weak, exact]))
+    exact = replace(exact, release=replace(exact.release, protocol=AcquisitionProtocol.TORRENT))
+    assert _select_best_validation([weak, exact], source_priority=["usenet", "torrent"]) is exact
+    rows, _ = build_interactive_results([weak, exact], [], {}, ["usenet", "torrent"])
+    assert rows[0].title == exact.release.title
+    assert (
+        SearchService.evaluate_results(
+            [weak.release, exact.release],
+            wanted_series=t.series_title,
+            wanted_issue=t.issue_number,
+            wanted_year=t.search_year,
+            source_priority=["usenet", "torrent"],
+        )
+        == exact.release
+    )
 
 
 async def test_verified_binding_wins_but_wrong_binding_needs_review_even_at_low():

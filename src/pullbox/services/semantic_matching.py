@@ -323,6 +323,16 @@ class SemanticMatchEngine:
 
             wanted_is_collection = issue_type_family(wanted_issue_type) == TypeFamily.COLLECTION
             issue_omitted_ok = effective_issue is None and wanted_issue == 1.0
+            explicit_single = issue_omitted_ok and _is_explicit_single_match(
+                metadata=metadata,
+                wanted_issue_type=wanted_issue_type,
+                wanted_series_issue_count=wanted_series_issue_count,
+                compatibility_mode=compatibility.mode,
+                title_match_type=match_result.match_type,
+                search=self._policy.name == "search",
+                wanted_year=wanted_year,
+                year_context=year_context,
+            )
             subtitle_corroboration_required = (
                 self._policy.require_volume_subtitle_corroboration
                 or collection_title_subtitle(wanted_issue_title) is not None
@@ -359,14 +369,7 @@ class SemanticMatchEngine:
                     match_method = "collection_title_ordinal"
                 elif effective_issue is None:
                     issue_confirmed = True
-                    if _is_explicit_single_collection_match(
-                        metadata=metadata,
-                        wanted_issue=wanted_issue,
-                        wanted_issue_type=wanted_issue_type,
-                        wanted_series_issue_count=wanted_series_issue_count,
-                        compatibility_mode=compatibility.mode,
-                        title_match_type=match_result.match_type,
-                    ):
+                    if explicit_single:
                         match_method = "explicit_single_collection"
                     else:
                         issue_check_skipped = True
@@ -422,8 +425,10 @@ class SemanticMatchEngine:
                         return subtitle_check
             elif issue_omitted_ok and _allows_implicit_issue_one(metadata):
                 issue_confirmed = True
-                issue_check_skipped = True
-                match_method = "implicit_issue_one"
+                issue_check_skipped = not explicit_single
+                match_method = (
+                    "explicit_single_one_shot" if explicit_single else "implicit_issue_one"
+                )
             elif wanted_issue == 1.0 and embedded_issue_number_title_match(
                 source_series_name=metadata.series_name,
                 original_title=metadata.original_title,
@@ -818,25 +823,41 @@ def _explicit_collection_ordinal_matches(
     )
 
 
-def _is_explicit_single_collection_match(
+def _is_explicit_single_match(
     *,
     metadata: SourceMetadata,
-    wanted_issue: float,
     wanted_issue_type: IssueType,
     wanted_series_issue_count: int | None,
     compatibility_mode: str,
     title_match_type: str,
+    search: bool,
+    wanted_year: int | None,
+    year_context: ReleaseYearContext | None,
 ) -> bool:
-    """Trust a numberless collection when its explicit identity is otherwise exact."""
-    return (
-        wanted_issue == 1.0
-        and wanted_series_issue_count == 1
-        and issue_type_family(wanted_issue_type) == TypeFamily.COLLECTION
-        and metadata.issue_type == wanted_issue_type
-        and metadata.signals.get("issue_type") == MetadataSignal.RELEASE_TITLE
-        and compatibility_mode == "exact"
-        and title_match_type == "exact"
+    """An explicit standalone label can stand in for #1, never a regular issue."""
+    if (
+        wanted_series_issue_count != 1
+        or metadata.issue_type != wanted_issue_type
+        or metadata.signals.get("issue_type") != MetadataSignal.RELEASE_TITLE
+        or compatibility_mode != "exact"
+        or title_match_type not in {"exact", "alternate"}
+    ):
+        return False
+    collection = issue_type_family(wanted_issue_type) == TypeFamily.COLLECTION
+    if collection and title_match_type == "exact":
+        return True
+    # Only search can extend the existing collection rule to aliases and one-shots.
+    if not search or not (collection or wanted_issue_type == IssueType.ONE_SHOT):
+        return False
+    date = match_release_year(
+        metadata.year,
+        wanted_year=wanted_year,
+        volume_year=metadata.parsed_release.volume_year if metadata.parsed_release else None,
+        context=year_context,
+        issue_type=wanted_issue_type,
+        tolerance=0,
     )
+    return metadata.year is not None and date.matches is True and not date.weak
 
 
 def _has_volume_subtitle_hint(metadata: SourceMetadata) -> bool:

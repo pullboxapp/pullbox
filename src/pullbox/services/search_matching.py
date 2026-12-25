@@ -132,6 +132,63 @@ def _alternative_matches(t: IssueSearchTarget, m: SourceMetadata) -> bool:
     )
 
 
+def _dotted_series(m: SourceMetadata) -> str | None:
+    """A dotted release can leave scanner credits attached to the parsed series."""
+    if not m.issue_number_text or not m.issue_number_text.isdecimal() or not m.year:
+        return None
+    suffix = re.search(
+        rf"\.0*{m.issue_number_text}(?:\.of\.\d+)?(?:\.([a-z]+))?\.{m.year}\.(?:webrip|digital)\b",
+        m.original_title,
+        re.I,
+    )
+    if not suffix or (suffix[1] and key(suffix[1]) not in BUILTINS):
+        return None
+    return m.original_title[: suffix.start()].replace(".", " ").strip()
+
+
+def identity_review_reason(
+    m: SourceMetadata,
+    series: str,
+    kind: IssueType,
+    issue_title: str | None,
+    match_method: str,
+    title_match: str,
+    identifier: str | None,
+) -> str | None:
+    """Similarity can find a candidate but cannot establish a distinct series identity."""
+    if kind == IssueType.ISSUE and match_method == "implicit_issue_one":
+        return "No issue number in the release. Verify that this is issue #1."
+    if kind == IssueType.ISSUE and m.volume and not m.year and not identifier:
+        return "The release specifies a volume but no year. Verify the series run."
+    if title_match in {"exact", "alternate"}:
+        return None
+
+    expected = NameMatcher.normalize(series)
+    actual = NameMatcher.normalize(m.series_name or "")
+    if title_match == "token_set":
+        # Moving an article is harmless; changing word order or multiplicity is not.
+        articles = {"the", "a", "an"}
+        if [w for w in actual.split() if w not in articles] == [
+            w for w in expected.split() if w not in articles
+        ]:
+            return None
+    if m.issue_type == kind and kind in {IssueType.SPECIAL, IssueType.ANNUAL}:
+        labels = {kind.value}
+        if kind == IssueType.SPECIAL:
+            labels.add("special edition")
+        if m.year:
+            labels.update({f"{m.year} {kind.value}", f"{kind.value} {m.year}"})
+        if any(expected == f"{actual} {label}" for label in labels):
+            return None
+    if m.issue_number is not None:
+        if issue_title and actual == NameMatcher.normalize(f"{series} {issue_title}"):
+            return None
+        dotted = _dotted_series(m)
+        if dotted and NameMatcher.normalize(dotted) == expected:
+            return None
+    return "The series title is only a partial or similar match. Verify the full series title."
+
+
 def special_review_series(
     m: SourceMetadata,
     series: str,
@@ -161,14 +218,7 @@ def special_review_series(
 
     base = without_repeated_event(series.strip())
     base = re.sub(r"\s+special(?: edition)?$", "", base, flags=re.I).rstrip(" :-")
-    # Dotted filenames can leave part of a multi-word scan group in the parsed name.
-    name = m.series_name
-    if m.issue_number_text.isdecimal():
-        suffix = re.search(
-            rf"\.0*{m.issue_number_text}\.{m.year}\.(?:webrip|digital)\b", m.original_title, re.I
-        )
-        if suffix:
-            name = m.original_title[: suffix.start()]
+    name = _dotted_series(m) or m.series_name
     return name if base and NameMatcher.normalize(name) == NameMatcher.normalize(base) else None
 
 

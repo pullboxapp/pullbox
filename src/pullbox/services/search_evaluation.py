@@ -12,6 +12,7 @@ from pullbox.services.release_validator import ReleaseValidator, ValidationResul
 from pullbox.services.search_scoring import (
     DEFAULT_MAX_SIZE_MB,
     DEFAULT_MIN_SIZE_MB,
+    match_evidence_rank,
     normalize_source_priority,
     score_release,
 )
@@ -78,6 +79,11 @@ def _score_validation_result(
     return (quality * quality_weight) + (bonus * confidence_blend)
 
 
+def _validation_order(item: tuple[int, float, ValidationResult]) -> tuple[int, int, float]:
+    source_rank, score, validation = item
+    return match_evidence_rank(validation.confidence, validation.review_reason), source_rank, -score
+
+
 def _select_best_validation(
     matched: list[ValidationResult],
     *,
@@ -132,7 +138,7 @@ def _select_best_validation(
     if not scored:
         return None
 
-    scored.sort(key=lambda item: (bool(item[2].review_reason), item[0], -item[1]))
+    scored.sort(key=_validation_order)
     return scored[0][2]
 
 
@@ -463,7 +469,7 @@ def evaluate_results(
                 )
             )
 
-        scored_validations.sort(key=lambda item: (item[0], -item[1]))
+        scored_validations.sort(key=_validation_order)
 
         for rank, (_, score, validation) in enumerate(scored_validations[:5], 1):
             active_logger.debug(

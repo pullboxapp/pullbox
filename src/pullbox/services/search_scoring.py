@@ -35,6 +35,13 @@ _MATCH_CONFIDENCE_RANK = {
 }
 
 
+def match_evidence_rank(confidence: MatchConfidence | str | None, review_reason: str | None) -> int:
+    """Prefer confirmed matches to low confidence hits, then review-only candidates."""
+    if review_reason:
+        return 2
+    return int(confidence == MatchConfidence.LOW)
+
+
 def match_confidence_rank(value: MatchConfidence | str | None) -> int:
     """Return a stable best-first rank for semantic match confidence."""
     normalized = value.value if isinstance(value, MatchConfidence) else value

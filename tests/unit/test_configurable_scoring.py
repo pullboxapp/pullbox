@@ -10,6 +10,7 @@ Run:
 import pytest
 
 from pullbox.core.name_matcher import NameMatcher
+from pullbox.core.source_metadata import SourceMetadataExtractor
 from pullbox.models.library import MatchConfidence
 from pullbox.services.release_validator import ReleaseValidator
 from pullbox.services.search_service import SearchService, score_release
@@ -392,31 +393,31 @@ class TestValidatorFuzzyThresholds:
         if len(validated) > 0:
             assert validated[0].confidence == MatchConfidence.LOW
 
-    def test_fuzzy_high_affects_confidence_grading(self) -> None:
-        """Adjusting fuzzy_high_threshold changes confidence assignment."""
-        # "Daredevl" vs "Daredevil" similarity ~0.88
-        # With default 0.85 high threshold → MEDIUM confidence (fuzzy high + year)
-        default = ReleaseValidator()
-        results = [make_release("Daredevl 005 [2024] [Digital]")]
-        v_default = default.validate_results(
-            results,
+    @pytest.mark.parametrize(
+        "threshold,expected", [(None, MatchConfidence.MEDIUM), (0.95, MatchConfidence.LOW)]
+    )
+    def test_fuzzy_grading_cannot_bypass_series_review(
+        self, threshold: float | None, expected: MatchConfidence
+    ) -> None:
+        """The fuzzy threshold grades similarity, not a release's series identity."""
+        validator = ReleaseValidator(fuzzy_high_threshold=threshold)
+        title = "Daredevl 005 [2024] [Digital]"
+        decision = validator._engine.match_against_issue(
+            metadata=SourceMetadataExtractor().from_release_title(title),
             wanted_series="Daredevil",
             wanted_issue=5.0,
             wanted_year=2024,
         )
-        if len(v_default) > 0:
-            assert v_default[0].confidence == MatchConfidence.MEDIUM
+        assert decision.is_match and decision.confidence == expected
 
-        # With 0.95 high threshold → 0.88 is below high → LOW confidence
-        strict = ReleaseValidator(fuzzy_high_threshold=0.95)
-        v_strict = strict.validate_results(
-            results,
+        (result,) = validator.validate_results(
+            [make_release(title)],
             wanted_series="Daredevil",
             wanted_issue=5.0,
             wanted_year=2024,
         )
-        if len(v_strict) > 0:
-            assert v_strict[0].confidence == MatchConfidence.LOW
+        assert result.confidence == MatchConfidence.LOW
+        assert result.match_type == "fuzzy" and result.review_reason
 
 
 class TestEvaluateResultsWithThresholds:

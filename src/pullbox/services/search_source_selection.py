@@ -12,6 +12,7 @@ from pullbox.services.search_scoring import (
     DEFAULT_MIN_SIZE_MB,
     DIRECT_PROVIDER_NEUTRAL_PRIORITY,
     match_confidence_rank,
+    match_evidence_rank,
     normalize_source_priority,
     series_scoring_options,
 )
@@ -270,10 +271,11 @@ def rank_search_sources(
         if selected is None:
             break
         selected_item = next(item for item in remaining if item[1] is selected)
+        evidence_rank = match_evidence_rank(selected.confidence, selected.review_reason)
         compatible = [
             item
             for item in remaining
-            if bool(item[1].review_reason) == bool(selected.review_reason)
+            if match_evidence_rank(item[1].confidence, item[1].review_reason) == evidence_rank
         ]
         if selected_item[2] is not None:
             preferred_direct = _preferred_direct_candidate(compatible)

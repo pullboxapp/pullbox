@@ -91,6 +91,7 @@ from pullbox.services.search_acquisition_router import route_search_acquisition
 from pullbox.services.search_scoring import (
     DIRECT_PROVIDER_NEUTRAL_PRIORITY,
     match_confidence_rank,
+    match_evidence_rank,
     normalize_source_priority,
     series_scoring_options,
 )
@@ -371,7 +372,7 @@ def sort_interactive_results_by_source_priority[
     items: Sequence[InteractiveResultT],
     source_priority: list[str] | None,
 ) -> list[InteractiveResultT]:
-    """Stable-sort combined indexer and direct rows by protocol preference."""
+    """Respect protocol preference within each level of identity evidence."""
     normalized = normalize_source_priority(source_priority)
     priority_map = (
         {source: index for index, source in enumerate(normalized)} if normalized is not None else {}
@@ -384,15 +385,21 @@ def sort_interactive_results_by_source_priority[
 
     def _rank(
         item: SearchResultItem | RejectedResultItem,
-    ) -> tuple[int, int, float, float, int]:
+    ) -> tuple[int, int, int, float, float, int]:
         score = getattr(item, "quality_score", None)
+        evidence = (
+            match_evidence_rank(item.confidence, item.match_details.review_reason)
+            if isinstance(item, SearchResultItem)
+            else 0
+        )
         source_rank = priority_map.get(_source(item), 0)
         if item.source_kind != "direct" or normalized is None:
-            return source_rank, 0, 0.0, -float(score) if score is not None else 0.0, 0
+            return evidence, source_rank, 0, 0.0, -float(score) if score is not None else 0.0, 0
         similarity = (
             item.match_details.series_similarity if isinstance(item, SearchResultItem) else 0.0
         )
         return (
+            evidence,
             source_rank,
             match_confidence_rank(item.confidence),
             -similarity,
