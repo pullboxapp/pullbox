@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from pullbox.services.search_evaluation import DEFAULT_MIN_SCORE
+from pullbox.services.search_query_helpers import _dedupe_release_results, query_key
 from pullbox.services.search_scoring import (
     DEFAULT_MAX_SIZE_MB,
     DEFAULT_MIN_SIZE_MB,
@@ -53,6 +55,26 @@ if TYPE_CHECKING:
     ]
 
 
+@dataclass
+class SearchAttempts:
+    """One target's query history, scoped to one manual or automated search."""
+
+    terms: set[str] = field(default_factory=set)
+    results: list[ReleaseResult] = field(default_factory=list)
+    provenance: dict[str, str] = field(default_factory=dict)
+    diagnostics: list[dict[str, object]] = field(default_factory=list)
+    passes: int = 0
+
+    def untried(self, queries: list[SearchQuery]) -> list[SearchQuery]:
+        fresh = []
+        for query in queries:
+            key = query_key(query)
+            if key and key not in self.terms:
+                fresh.append(query)
+                self.terms.add(key)
+        return fresh
+
+
 async def search_issue_target(
     session: AsyncSession,
     target: IssueSearchTarget,
@@ -64,6 +86,7 @@ async def search_issue_target(
     source_priority: list[str] | None = None,
     auto_fallback: bool = False,
     force_generic: bool = False,
+    attempts: SearchAttempts | None = None,
     raw_results_override: list[ReleaseResult] | None = None,
     query_count_override: int | None = None,
     used_fallback_override: bool = False,
@@ -89,58 +112,72 @@ async def search_issue_target(
     resolved_eval_kwargs = series_scoring_options(eval_kwargs or {}, target.language)
     resolved_validator_kwargs: ValidatorKwargs = validator_kwargs or {}
 
+    history = attempts if attempts is not None else SearchAttempts()
+    validator = validator_factory(**resolved_validator_kwargs)
+
+    async def collect(queries: list[SearchQuery]) -> bool:
+        fresh = history.untried(queries)
+        if not fresh:
+            return False
+        if run_query_batch_with_provenance_func is not None:
+            rows, provenance, diagnostics = await run_query_batch_with_provenance_func(
+                fresh, indexer_configs=indexer_configs
+            )
+            for key, label in provenance.items():
+                history.provenance.setdefault(key, label)
+            history.diagnostics.extend(diagnostics)
+        else:
+            rows = await run_query_batch_func(fresh, indexer_configs=indexer_configs)
+        # The batch already merged its own releases. Only merge across passes.
+        if rows:
+            history.results = (
+                _dedupe_release_results([*history.results, *rows]) if history.results else rows
+            )
+        history.passes += 1
+        return True
+
+    def validate(
+        rows: list[ReleaseResult], *, generic: bool
+    ) -> tuple[list[ValidationResult], list[ValidationResult]]:
+        return validator.validate_all_results(
+            rows,
+            target=target,
+            generic_fallback=generic,
+            wanted_series=target.series_title,
+            wanted_issue=target.issue_number,
+            wanted_issue_number_text=target.effective_issue_number_text,
+            wanted_year=target.search_year,
+            year_context=target.year_context,
+            wanted_issue_type=target.issue_type,
+            alternate_names=target.alternate_names,
+            wanted_issue_title=target.issue_title,
+            wanted_series_issue_count=target.series_issue_count,
+        )
+
+    def ordered(rows: list[ReleaseResult]) -> list[ReleaseResult]:
+        return sort_by_source_priority_func(rows, source_priority) if source_priority else rows
+
+    checked = None
     if raw_results_override is not None:
-        raw_results = raw_results_override
+        raw_results = ordered(raw_results_override)
         query_count = 1 if query_count_override is None else query_count_override
         used_fallback = used_fallback_override
-        query_provenance: dict[str, str] = {}
-        query_diagnostics: list[dict[str, object]] = []
     else:
-        queries = build_issue_queries_func(target, mode=mode, force_generic=force_generic)
-        query_count = len(queries)
-        if run_query_batch_with_provenance_func is not None:
-            (
-                raw_results,
-                query_provenance,
-                query_diagnostics,
-            ) = await run_query_batch_with_provenance_func(
-                queries,
-                indexer_configs=indexer_configs,
-            )
-        else:
-            raw_results = await run_query_batch_func(
-                queries,
-                indexer_configs=indexer_configs,
-            )
-            query_provenance = {}
-            query_diagnostics = []
+        await collect(build_issue_queries_func(target, mode=mode, force_generic=force_generic))
+        raw_results = ordered(history.results)
         used_fallback = False
-
-        if mode == "deep" and auto_fallback and not force_generic and not raw_results:
-            fallback_queries = build_fallback_queries_func(target)
-            if fallback_queries:
-                used_fallback = True
-                query_count += len(fallback_queries)
-                if run_query_batch_with_provenance_func is not None:
-                    (
-                        fallback_results,
-                        fallback_provenance,
-                        fallback_diagnostics,
-                    ) = await run_query_batch_with_provenance_func(
-                        fallback_queries,
-                        indexer_configs=indexer_configs,
-                    )
-                    raw_results = fallback_results
-                    query_provenance.update(fallback_provenance)
-                    query_diagnostics.extend(fallback_diagnostics)
-                else:
-                    raw_results = await run_query_batch_func(
-                        fallback_queries,
-                        indexer_configs=indexer_configs,
-                    )
-
-    if source_priority:
-        raw_results = sort_by_source_priority_func(raw_results, source_priority)
+        if mode == "deep" and auto_fallback and not force_generic:
+            fallback = build_fallback_queries_func(target)
+            # Decide before opening a blocklist read transaction across provider I/O.
+            # Never widen a search merely because the user blocklisted a match.
+            if any(query_key(q) not in history.terms for q in fallback):
+                if raw_results:
+                    checked = validate(raw_results, generic=False)
+                if checked is None or not checked[0]:
+                    used_fallback = await collect(fallback)
+                    raw_results = ordered(history.results)
+                    checked = None
+        query_count = len(history.terms)
 
     if session_lock is None:
         filtered_results = await filter_results_func(session, raw_results)
@@ -148,21 +185,10 @@ async def search_issue_target(
         async with session_lock:
             filtered_results = await filter_results_func(session, raw_results)
 
-    validator = validator_factory(**resolved_validator_kwargs)
-    matched, rejected = validator.validate_all_results(
-        filtered_results,
-        target=target,
-        generic_fallback=used_fallback or force_generic,
-        wanted_series=target.series_title,
-        wanted_issue=target.issue_number,
-        wanted_issue_number_text=target.effective_issue_number_text,
-        wanted_year=target.search_year,
-        year_context=target.year_context,
-        wanted_issue_type=target.issue_type,
-        alternate_names=target.alternate_names,
-        wanted_issue_title=target.issue_title,
-        wanted_series_issue_count=target.series_issue_count,
-    )
+    if checked is not None and filtered_results == raw_results:
+        matched, rejected = checked
+    else:
+        matched, rejected = validate(filtered_results, generic=used_fallback or force_generic)
     log_type_detection_func(
         matched,
         rejected,
@@ -194,9 +220,9 @@ async def search_issue_target(
         matched,
         rejected,
         search_time_ms=elapsed_ms,
-        search_passes=2 if used_fallback else 1,
-        query_provenance=query_provenance,
-        query_diagnostics=query_diagnostics,
+        search_passes=max(1, history.passes),
+        query_provenance=history.provenance,
+        query_diagnostics=history.diagnostics.copy(),
     )
     search_details["results_count"] = len(raw_results)
     search_details["filtered_results_count"] = len(filtered_results)

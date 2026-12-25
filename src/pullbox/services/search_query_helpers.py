@@ -139,6 +139,28 @@ def _sanitize_query(query: str) -> str:
     return re.sub(r"\s{2,}", " ", cleaned).strip()
 
 
+def query_key(query: SearchQuery) -> str:
+    """Compare rendered terms, including numbers supplied separately by Fast."""
+    text = query.series_title
+    if query.issue_number is not None:
+        text += f" {format_issue_number(query.issue_number)}"
+    return _sanitize_query(text).casefold()
+
+
+def _dated_title(title: str) -> bool:
+    # Only explicit publication dates, not numbers in names such as 2000 AD.
+    year = r"(?:19|20)\d{2}"
+    return bool(
+        re.search(
+            rf"\b{year}\s+(?:annual|special|edition)\b|"
+            rf"\b(?:annual|special|edition|free comic book day|fcbd)\s+{year}\b|"
+            rf"\({year}\)",
+            title,
+            re.IGNORECASE,
+        )
+    )
+
+
 def _standard_issue_query_variants(
     series_title: str,
     issue_number: float | None,
@@ -263,7 +285,7 @@ def _legacy_queries(
         if plain not in query_strings:
             query_strings.append(plain)
 
-    if not force_generic:
+    if not force_generic and not _dated_title(target.series_title):
         for year in target.discovery_years:
             _append_unique(query_strings, _sanitize_query(f"{target.series_title} {year}"))
 
@@ -324,7 +346,52 @@ def _publication_terms(target: IssueSearchTarget) -> list[str]:
     if target.discovery_type == IssueType.GN:
         terms.append(_qualified(title, "GN", volume or number))
     if target.series_issue_count == 1 and (volume or target.discovery_type == IssueType.ONE_SHOT):
-        terms.append(f"{title} {target.discovery_year}" if target.discovery_year else title)
+        year = target.discovery_year
+        terms.append(f"{title} {year}" if year and not _dated_title(title) else title)
+    return terms
+
+
+def _deep_discovery_terms(target: IssueSearchTarget) -> list[str]:
+    """Only change the search wording; leave the validator's identity intact."""
+    title = target.series_title.strip()
+    shorter = re.sub(r"^(?:the|an?)\s+", "", title, flags=re.IGNORECASE)
+    # Only trim a repeated event name, e.g. "Batman: ... Batman Day Special Edition".
+    # "Judgment Day Special Edition" must not turn into "Judgment".
+    if target.discovery_type == IssueType.SPECIAL:
+        event = re.fullmatch(r"([\w-]+)\b(.+?)\s+\1 Day Special Edition", shorter, re.IGNORECASE)
+        if event:
+            shorter = (event[1] + event[2]).rstrip(" :-\u2013\u2014")
+
+    terms: list[str] = []
+    number = target.effective_issue_number_text
+    volume = target.discovery_volume
+    if shorter and shorter != title:
+        if issue_type_family(target.discovery_type) == TypeFamily.COLLECTION:
+            terms.append(shorter)
+        else:
+            if target.discovery_type == IssueType.ANNUAL:
+                shorter = _qualified(shorter, "Annual", "").strip()
+            terms.append(f"{shorter} {number}")
+            if re.fullmatch(r"[0-9]{1,2}", number):
+                terms.append(f"{shorter} {number.zfill(3)}")
+
+    # A standalone hardcover's placeholder #1 isn't evidence of a volume.
+    numbered = (
+        target.issue_type == IssueType.VOLUME
+        or target.publication.volume_number
+        or (target.discovery_type == IssueType.TPB and target.series_issue_count != 1)
+        or (target.series_issue_count or 0) > 1
+    )
+    if (
+        numbered
+        and volume
+        and re.fullmatch(r"[0-9]+", volume)
+        and re.fullmatch(r"[0-9]+", number)
+        and not {"volume_number", "volume_designation"}.intersection(target.publication.conflicts)
+    ):
+        stem = shorter or title
+        padded = volume.zfill(2)
+        terms.extend([f"{stem} v{padded}", f"{stem} Vol {padded}"])
     return terms
 
 
@@ -343,10 +410,7 @@ def build_issue_queries(
     limit = 6 if mode == "fast" else 12
 
     def add(query: SearchQuery) -> None:
-        key = query.series_title
-        if query.issue_number is not None:
-            key += f" {format_issue_number(query.issue_number)}"
-        key = _sanitize_query(key).casefold()
+        key = query_key(query)
         if key and key not in seen and len(result) < limit:
             result.append(query)
             seen.add(key)
@@ -371,6 +435,8 @@ def build_issue_queries(
             hint(f"{target.series_title} {alternative}")
         for alias in target.search_aliases[:2]:
             hint(f"{alias} {number}")
+        for term in _deep_discovery_terms(target):
+            hint(term)
     return result
 
 

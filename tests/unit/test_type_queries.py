@@ -170,13 +170,16 @@ class TestSearchForIssueTypeQueries:
         with patch("pullbox.services.search_service.load_issue_search_target", return_value=target):
             await svc.search_for_issue(mock_session, 1)
 
-        # TPB should produce 4 query variations (TPB, Vol, plain, plain+year)
-        assert len(queries_seen) == 4
         titles = [q.series_title for q in queries_seen]
-        assert "Batman TPB 3" in titles
-        assert "Batman Vol 3" in titles
-        assert "Batman" in titles
-        assert "Batman 2020" in titles
+        assert len(titles) == len(set(titles))
+        assert set(titles) == {
+            "Batman TPB 3",
+            "Batman Vol 3",
+            "Batman",
+            "Batman 2020",
+            "Batman v03",
+            "Batman Vol 03",
+        }
 
     @pytest.mark.asyncio
     async def test_standard_type_single_query(self) -> None:
@@ -256,7 +259,6 @@ class TestSearchForIssueTypeQueries:
         ) -> list[ReleaseResult]:
             nonlocal call_count
             call_count += 1
-            # Both queries return the same release
             return [dupe_release]
 
         svc._search_indexers = multi_search  # type: ignore[assignment]
@@ -276,6 +278,5 @@ class TestSearchForIssueTypeQueries:
         with patch("pullbox.services.search_service.load_issue_search_target", return_value=target):
             results = await svc.search_for_issue(mock_session, 1)
 
-        # Four queries were made (TPB, Vol, plain, plain+year), but duplicate filtered out
-        assert call_count == 4
-        assert len(results) == 1
+        assert call_count == 6
+        assert results == [dupe_release]

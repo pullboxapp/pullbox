@@ -115,6 +115,7 @@ SearchRuntime = _search_runtime.SearchRuntime
 ReleaseResult = _provider_base.ReleaseResult
 SearchQuery = _provider_base.SearchQuery
 IssueSearchOutcome = _search_targets.IssueSearchOutcome
+SearchAttempts = _search_issue_runner.SearchAttempts
 
 
 def build_search_details(
@@ -458,6 +459,7 @@ class SearchService:
         source_priority: list[str] | None = None,
         auto_fallback: bool = False,
         force_generic: bool = False,
+        attempts: SearchAttempts | None = None,
         session_lock: asyncio.Lock | None = None,
     ) -> IssueSearchOutcome:
         """Run the shared issue-search pipeline for one target."""
@@ -505,6 +507,7 @@ class SearchService:
             auto_fallback=auto_fallback,
             force_generic=force_generic,
             raw_results_override=raw_results_override,
+            attempts=attempts,
             query_count_override=query_count_override,
             used_fallback_override=used_fallback_override,
             build_issue_queries_func=self._build_issue_queries,
@@ -583,10 +586,12 @@ class SearchService:
         the exact pass does not validate a match.
         """
 
+        attempts = SearchAttempts()
         fast_outcome = await self.search_issue_target(
             session,
             target,
             mode="fast",
+            attempts=attempts,
             indexer_configs=indexer_configs,
             eval_kwargs=eval_kwargs,
             validator_kwargs=validator_kwargs,
@@ -605,6 +610,7 @@ class SearchService:
             session,
             target,
             mode="deep",
+            attempts=attempts,
             indexer_configs=indexer_configs,
             eval_kwargs=eval_kwargs,
             validator_kwargs=validator_kwargs,

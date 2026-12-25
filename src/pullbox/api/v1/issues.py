@@ -98,6 +98,7 @@ from pullbox.services.search_service import (
     DEFAULT_TYPE_THRESHOLDS,
     IssueSearchOutcome,
     IssueSearchTarget,
+    SearchAttempts,
     SearchRuntime,
     SearchService,
     build_search_runtime,
@@ -481,10 +482,12 @@ async def _run_issue_search(
         ignore_indexer_backoff=True,
         direct_providers=runtime.direct_providers,
     )
+    attempts = SearchAttempts()
     outcome = await search_svc.search_issue_target(
         session,
         target,
         mode="fast",
+        attempts=attempts,
         indexer_configs=runtime.indexer_configs,
         eval_kwargs=runtime.eval_kwargs,
         validator_kwargs=runtime.validator_kwargs,
@@ -504,6 +507,7 @@ async def _run_issue_search(
             session,
             target,
             mode="deep",
+            attempts=attempts,
             indexer_configs=runtime.indexer_configs,
             eval_kwargs=runtime.eval_kwargs,
             validator_kwargs=runtime.validator_kwargs,

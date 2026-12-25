@@ -524,6 +524,134 @@ async def test_global_wanted_targets_resume_after_cursor(
     assert [target.issue_id for target in targets] == [second_issue.id, third_issue.id]
 
 
+@pytest.mark.parametrize(
+    ("title", "kind", "number", "expected"),
+    [
+        ("The Immortal Thor Annual", IssueType.ANNUAL, 1, "Immortal Thor Annual 001"),
+        ("An Unusual Tale", IssueType.ISSUE, 2, "Unusual Tale 002"),
+        ("A Small Town", IssueType.ISSUE, 3, "Small Town 003"),
+        (
+            "Batman: The Long Halloween - The Last Halloween Batman Day Special Edition",
+            IssueType.SPECIAL,
+            0,
+            "Batman The Long Halloween - The Last Halloween 000",
+        ),
+        ("Monstress", IssueType.TPB, 1, "Monstress v01"),
+        ("The Ultimates by Deniz Camp", IssueType.VOLUME, 4, "Ultimates by Deniz Camp Vol 04"),
+    ],
+)
+def test_deep_search_adds_bounded_title_and_volume_variants(title, kind, number, expected):
+    target = _make_target(
+        series_title=title, issue_type=kind, issue_number=number, issue_title=None
+    )
+    service = SearchService(ProviderRegistry())
+    fast = service._build_issue_queries(target, mode="fast")
+    deep = service._build_issue_queries(target, mode="deep")
+    assert len(fast) <= 6 and len(deep) <= 12
+    assert expected not in {q.series_title for q in fast}
+    assert expected in {q.series_title for q in deep}
+    assert target.series_title == title
+
+
+def test_discovery_does_not_add_a_second_year_or_erase_identity_tokens():
+    service = SearchService(ProviderRegistry())
+    annual = _make_target(
+        series_title="Batman/Superman: World's Finest 2024 Annual",
+        issue_type=IssueType.ANNUAL,
+        series_year=2022,
+        release_year=2024,
+        issue_title=None,
+    )
+    for mode in ("fast", "deep"):
+        titles = [q.series_title for q in service._build_issue_queries(annual, mode=mode)]
+        assert all(t.count("2024") == 1 and "2022" not in t for t in titles)
+    special = replace(annual, series_title="The Event Special Edition", issue_number_text="1AU")
+    titles = [q.series_title for q in service._build_issue_queries(special, mode="deep")]
+    assert "Event Special Edition Annual 1AU" in titles
+    assert not any(t.endswith(" 001") or t == "Event 1AU" for t in titles)
+    volume = replace(annual, series_title="2000 AD", issue_type=IssueType.ISSUE)
+    assert "2000 AD 2022" in {
+        q.series_title for q in service._build_issue_queries(volume, mode="deep")
+    }
+
+
+def test_promotional_suffix_repeats_the_event_not_an_edition_identifier():
+    target = _make_target(
+        series_title="Superman: The Anniversary Superman Day Special Edition",
+        issue_number=0,
+        issue_type=IssueType.SPECIAL,
+        issue_title=None,
+    )
+    service = SearchService(ProviderRegistry())
+    terms = [q.series_title for q in service._build_issue_queries(target, mode="deep")]
+    assert "Superman The Anniversary 000" in terms
+    assert "Superman The Anniversary Superman Day Special Edition 000" in terms
+    other = replace(target, series_title="Judgment Day Special Edition")
+    assert not any(
+        q.series_title == "Judgment 000" for q in service._build_issue_queries(other, mode="deep")
+    )
+
+
+async def test_rejected_results_trigger_unique_review_only_fallback(db_factory, monkeypatch):
+    service = SearchService(ProviderRegistry(), ignore_indexer_backoff=True)
+    target = _make_target()
+    wrong = _make_release("Absolute Superman 014 (2025)")
+    correct = _make_release("Absolute Superman 001 (2025)")
+    sent = []
+
+    async def search(query, **kwargs):
+        sent.append(query.series_title)
+        return [correct] if query.series_title == "Absolute Superman" else [wrong]
+
+    monkeypatch.setattr(service, "_search_indexers", search)
+    async with db_factory() as session:
+        for _ in range(2):
+            sent.clear()
+            outcome = await service.search_issue_target_quick_first(session, target)
+            assert outcome.used_fallback
+            assert sent[-1] == "Absolute Superman"
+            assert len(set(sent)) == len(sent) == outcome.query_count
+            assert [v.release for v in outcome.rejected] == [wrong]
+            assert [v.release for v in outcome.matched] == [correct]
+            assert outcome.matched[0].review_reason
+            assert outcome.search_details["search_passes"] == 3
+            assert [d["query"] for d in outcome.search_details["query_diagnostics"]] == sent
+
+
+async def test_successful_deep_pass_validates_once_and_skips_fallback(db_factory, monkeypatch):
+    service = SearchService(ProviderRegistry())
+    release = _make_release("Absolute Superman 001 (2025)")
+    batch = AsyncMock(return_value=([release], {}, []))
+    monkeypatch.setattr(service, "_run_query_batch_with_provenance", batch)
+    validator = search_service.ReleaseValidator()
+    spy = MagicMock(wraps=validator)
+    monkeypatch.setattr(search_service, "ReleaseValidator", lambda **kwargs: spy)
+    async with db_factory() as session:
+        outcome = await service.search_issue_target(
+            session,
+            _make_target(),
+            mode="deep",
+            auto_fallback=True,
+            source_priority=["usenet", "torrent"],
+        )
+    assert outcome.matched and not outcome.used_fallback
+    batch.assert_awaited_once()
+    spy.validate_all_results.assert_called_once()
+
+
+async def test_empty_collection_does_not_resend_plain_title_as_fallback(db_factory, monkeypatch):
+    service = SearchService(ProviderRegistry(), ignore_indexer_backoff=True)
+    target = _make_target(series_title="Monstress", issue_type=IssueType.TPB, issue_title=None)
+    search = AsyncMock(return_value=[])
+    monkeypatch.setattr(service, "_search_indexers", search)
+    async with db_factory() as session:
+        outcome = await service.search_issue_target_quick_first(session, target)
+    sent = [call.args[0].series_title for call in search.await_args_list]
+    assert "Monstress" in sent
+    assert len(sent) == len(set(sent)) == outcome.query_count
+    assert not outcome.used_fallback
+
+
 def test_issue_query_builders_cover_fast_deep_and_fallback_variants() -> None:
     service = SearchService(ProviderRegistry())
     standard_target = _make_target(

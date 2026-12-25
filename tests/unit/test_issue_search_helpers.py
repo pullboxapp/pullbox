@@ -314,6 +314,46 @@ async def test_run_issue_search_releases_transactions_between_manual_search_pass
     assert transaction_open_when_search_started == [False, False]
 
 
+async def test_manual_issue_search_sends_each_term_once_and_keeps_rejections(
+    db_factory, monkeypatch
+):
+    issue_id = await _create_issue(db_factory)
+    runtime = SearchRuntime(
+        registry=ProviderRegistry(),
+        indexer_configs={},
+        source_priority=None,
+        eval_kwargs={},
+        validator_kwargs={},
+        type_thresholds={"issue": "high"},
+        failure_threshold=3,
+    )
+    monkeypatch.setattr(issues_api, "build_search_runtime", AsyncMock(return_value=runtime))
+    sent = []
+
+    async def query_indexers(self, query, **kwargs):
+        sent.append(query.series_title)
+        if query.series_title == "Absolute Superman":
+            return [_make_release()]
+        if query.series_title.endswith(" 9"):
+            return [_make_release("Absolute Superman 014")]
+        return [_make_release("Absolute Superman 015")]
+
+    monkeypatch.setattr(issues_api.SearchService, "_search_indexers", query_indexers)
+    async with db_factory() as session:
+        bundle = await issues_api._run_issue_search(
+            session, issue_id, include_download_clients=False
+        )
+    outcome = bundle.outcome
+    assert outcome.used_fallback
+    assert len(sent) == len(set(sent)) == outcome.query_count
+    assert {v.release.title for v in outcome.rejected} == {
+        "Absolute Superman 014",
+        "Absolute Superman 015",
+    }
+    assert len(bundle.matched_items) == 1
+    assert not bundle.matched_items[0].auto_grabbable
+
+
 @pytest.mark.asyncio
 async def test_run_issue_search_uses_fast_manual_search_when_it_finds_matches(
     db_factory: async_sessionmaker[AsyncSession],
