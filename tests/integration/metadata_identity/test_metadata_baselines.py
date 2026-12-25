@@ -4,7 +4,7 @@ import asyncio
 from datetime import UTC, datetime
 
 import pytest
-from sqlalchemy import delete, select, update
+from sqlalchemy import Select, Table, delete, event, select, update
 
 from pullbox.core.metadata_identity import ExternalIdentityRef
 from pullbox.core.metadata_identity import IdentityNamespace as Namespace
@@ -80,6 +80,36 @@ async def test_baseline_survives_new_sessions_and_database_connections(identity_
     async with factory() as session:
         saved = await load_metadata_baseline(session, kind, local_id)
         assert saved is not None and saved.snapshot == value and saved.revision == 1
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [
+        (Kind.SERIES, {"series"}),
+        (Kind.ISSUE, {"series", "issues"}),
+        (Kind.STORY_ARC, {"story_arcs"}),
+    ],
+)
+async def test_baseline_reads_only_target_entities_and_issue_parents(
+    identity_probe_db, kind, expected
+):
+    engine, factory, _ = identity_probe_db
+    local_id = await seed(factory, kind)
+    reads = set()
+
+    def record(_conn, statement, *_rest):
+        if isinstance(statement, Select):
+            reads.update(t.name for t in statement.get_final_froms() if isinstance(t, Table))
+
+    event.listen(engine.sync_engine, "before_execute", record)
+    try:
+        async with factory.begin() as session:
+            await save_metadata_baselines(
+                session, [MetadataBaselineWrite(local_id, snapshot(kind))]
+            )
+    finally:
+        event.remove(engine.sync_engine, "before_execute", record)
+    assert reads & {"series", "issues", "story_arcs"} == expected
 
 
 async def test_baseline_write_does_not_commit_entity_changes(identity_probe_db):

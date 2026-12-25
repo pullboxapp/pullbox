@@ -503,13 +503,21 @@ async def test_last_cancel_drains_request_and_does_not_store(identity_probe_db):
         await asyncio.gather(running, return_exceptions=True)
 
 
+async def _cap_cache_at_two_responses(factory, monkeypatch):
+    from pullbox.services import metadata_cache_policy as policy
+
+    # Freeze the budget after two real responses, including any legacy row already present.
+    async with factory() as session:
+        rows = (await session.execute(select(Entry.cache_kind, policy.entry_bytes(session)))).all()
+    assert sum(kind == policy.READ_KIND for kind, _ in rows) == 2
+    budget = sum(size for _, size in rows)
+    monkeypatch.setattr(policy, "capacity", lambda: budget)
+
+
 async def test_hits_preserve_recent_responses_without_extending_freshness(
     identity_probe_db, monkeypatch
 ):
-    from pullbox.services import metadata_cache_policy as policy
-
     _, factory, _ = identity_probe_db
-    monkeypatch.setattr(policy, "capacity", lambda: 2500)
     start = now = datetime.now(UTC)
     cache = MetadataReadCache(factory, now=lambda: now)
 
@@ -518,6 +526,8 @@ async def test_hits_preserve_recent_responses_without_extending_freshness(
 
     for revision in (1, 2, 1, 3):
         await read(cache, load, revision=revision)
+        if revision == 2:
+            await _cap_cache_at_two_responses(factory, monkeypatch)
         now += timedelta(seconds=1)
     async with factory() as session:
         kept = {e.request["revision"]: e.fetched_at for e in await session.scalars(select(Entry))}
@@ -527,10 +537,7 @@ async def test_hits_preserve_recent_responses_without_extending_freshness(
 async def test_storage_limits_do_not_evict_legacy_cache_or_save_oversized_entries(
     identity_probe_db, monkeypatch
 ):
-    from pullbox.services import metadata_cache_policy as cache_module
-
     _, factory, _ = identity_probe_db
-    monkeypatch.setattr(cache_module, "capacity", lambda: 2500)
     now = datetime.now(UTC)
     async with factory.begin() as session:
         session.add(
@@ -552,6 +559,8 @@ async def test_storage_limits_do_not_evict_legacy_cache_or_save_oversized_entrie
 
     for revision in range(1, 5):
         await read(cache, load, revision=revision)
+        if revision == 2:
+            await _cap_cache_at_two_responses(factory, monkeypatch)
         now += timedelta(seconds=1)
     async with factory() as session:
         entries = list(await session.scalars(select(Entry)))

@@ -162,27 +162,29 @@ async def save_metadata_baselines(
     return tuple(by_key[(item.snapshot.entity_kind, item.local_id)] for item in writes)
 
 
+async def _issue_parents(session: AsyncSession, issue_ids: set[int]) -> dict[int, int]:
+    if not issue_ids:
+        return {}
+    rows = await session.execute(select(Issue.id, Issue.series_id).where(Issue.id.in_(issue_ids)))
+    return dict(rows.tuples().all())
+
+
 async def _lock_targets(session: AsyncSession, writes: Sequence[MetadataBaselineWrite]) -> None:
     ids = {
         kind: {item.local_id for item in writes if item.snapshot.entity_kind is kind}
         for kind in MetadataEntityKind
     }
-    parents = dict(
-        (
-            await session.execute(
-                select(Issue.id, Issue.series_id).where(Issue.id.in_(ids[MetadataEntityKind.ISSUE]))
-            )
-        )
-        .tuples()
-        .all()
-    )
+    issue_ids = ids[MetadataEntityKind.ISSUE]
+    parents = await _issue_parents(session, issue_ids)
     series_ids = ids[MetadataEntityKind.SERIES] | set(parents.values())
     # Match identity writers: arcs, series parents, then issues, each in ID order.
     for kind, targets in (
         (MetadataEntityKind.STORY_ARC, ids[MetadataEntityKind.STORY_ARC]),
         (MetadataEntityKind.SERIES, series_ids),
-        (MetadataEntityKind.ISSUE, ids[MetadataEntityKind.ISSUE]),
+        (MetadataEntityKind.ISSUE, issue_ids),
     ):
+        if not targets:
+            continue
         model, _, _ = _MODELS[kind]
         found = set(
             await session.scalars(
@@ -191,12 +193,7 @@ async def _lock_targets(session: AsyncSession, writes: Sequence[MetadataBaseline
         )
         if found != targets:
             raise MetadataBaselineConflictError("Metadata target no longer exists.")
-    actual = dict(
-        (await session.execute(select(Issue.id, Issue.series_id).where(Issue.id.in_(parents))))
-        .tuples()
-        .all()
-    )
-    if actual != parents:
+    if await _issue_parents(session, issue_ids) != parents:
         raise MetadataBaselineConflictError("Issue parent changed. Reload before retrying.")
     release_proofs = [
         (parents[item.local_id], origin.passive_release.locg_series_id)
