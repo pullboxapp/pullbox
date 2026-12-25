@@ -38,7 +38,7 @@ def _message(progress: SeriesSyncStatus) -> str:
     if progress.phase == "finished":
         if progress.review:
             return f"Issues to review: {progress.review}. Open the series for details."
-        if progress.notices or progress.locg_access:
+        if progress.matches or progress.notices or progress.locg_access:
             return "Completed with notices. Open the series for details."
         return "Issue checks complete." + (" File checks queued." if progress.files_queued else "")
     if progress.paused:
@@ -108,6 +108,7 @@ async def project_sync(
     job.warning_count = (
         progress.review
         + len(progress.notices)
+        + len(progress.matches)
         + int(bool(progress.locg_access))
         + int(bool(progress.pause_error))
     )

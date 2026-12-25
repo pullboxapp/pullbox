@@ -35,6 +35,7 @@ from pullbox.schemas.metadata_sources import (
     SourceOutcome,
     SourceStatus,
 )
+from pullbox.schemas.series_metadata_links import ProviderMatch
 from pullbox.services import locg_catalog_refresh, locg_edition_parents, locg_series_editor
 from pullbox.services.cover_files import publish_provider_cover
 from pullbox.services.cover_resolver import resolve_covers_dir
@@ -143,7 +144,7 @@ class SeriesCatalogRefresh:
     outcomes: tuple[SourceOutcome, ...] = ()
     notices: tuple[str, ...] = ()
     locg_linked_count: int = 0
-    locg_reviews: tuple[locg_catalog_refresh.PendingMatch, ...] = ()
+    matches: tuple[ProviderMatch, ...] = ()
 
 
 def _series_refresh_notices(
@@ -217,7 +218,8 @@ async def source_series_refresh_transaction(
             stepwise=stepwise,
         )
         cover_url = result.series.cover_url
-        yield result
+        # Synchronous API clients still consume plain notices rather than job status.
+        yield replace(result, notices=result.notices + _unverified_notices(result.matches))
         await session.commit()
     except BaseException:
         await session.rollback()
@@ -695,7 +697,7 @@ async def refresh_series_catalog_from_sources(
                     f"{_unnumbered_label(projected.issues[0])} Open #1 and choose Link provider "
                     "to review the existing match."
                 )
-            deferred: list[ProviderIssueRead] = []
+            deferred: list[ProviderMatch] = []
             result = await _apply(
                 session,
                 current,
@@ -773,7 +775,8 @@ async def refresh_series_catalog_from_sources(
         return replace(
             result,
             outcomes=outcomes,
-            notices=notices + _unverified_notices(deferred) + result.notices,
+            notices=notices + result.notices,
+            matches=(*deferred, *result.matches),
             locg_linked_count=len(locg_linked),
         )
     except SeriesRefreshError:
@@ -848,18 +851,13 @@ def _older_gcd_fallback(
     )
 
 
-def _unverified_notices(rows: list[ProviderIssueRead]) -> tuple[str, ...]:
-    if not rows:
-        return ()
-    notices = [
-        f"Issue #{row.issue_number_text} was not linked to {SOURCE_LABELS[row.source]} "
-        f"issue ID {row.external_id}. No shared issue ID was available. Open the issue and choose "
-        "Link provider under Metadata Sources to compare them."
-        for row in rows[:3]
-    ]
-    if len(rows) > 3:
-        notices.append(f"{len(rows) - 3} more provider matches could not be verified.")
-    return tuple(notices)
+def _unverified_notices(rows: tuple[ProviderMatch, ...]) -> tuple[str, ...]:
+    return tuple(
+        f"Issue #{row.number} was not linked to "
+        f"{'LOCG' if row.source == 'locg' else SOURCE_LABELS[row.source]} "
+        f"issue ID {row.external_id}. Open the issue and choose Link provider to compare them."
+        for row in rows
+    )
 
 
 def _unnumbered_label(row: ProviderIssueRead) -> str:
@@ -1234,7 +1232,7 @@ async def _apply(
     *,
     replace_managed: bool,
     release_facts: tuple[IssueReleaseFacts, ...] = (),
-    deferred_matches: list[ProviderIssueRead] | None = None,
+    deferred_matches: list[ProviderMatch] | None = None,
     link_metron_ids: bool = False,
     supplemental: locg_catalog_refresh.Catalog | None = None,
     locg_excluded: frozenset[int] = frozenset(),
@@ -1269,7 +1267,6 @@ async def _apply(
             replace_managed=replace_managed,
             release_facts=release_facts,
         )
-    notices: tuple[str, ...] = ()
     reviews: tuple[locg_catalog_refresh.PendingMatch, ...] = ()
     if supplemental:
         if bundles:
@@ -1283,8 +1280,6 @@ async def _apply(
             locg_excluded,
             replace_managed=replace_managed,
         )
-        if reviews:
-            notices = (locg_catalog_refresh.review_notice([n for _, n, _ in reviews]),)
         created += additional
     series.issue_count = len(state.issues) + len(created)
     # Only a fresh catalog covering the entire library can establish missing
@@ -1326,4 +1321,11 @@ async def _apply(
     await save_metadata_baselines(
         session, [MetadataBaselineWrite(series.id, snapshot, state.series.baseline_revision)]
     )
-    return SeriesCatalogRefresh(series, created, notices=notices, locg_reviews=reviews)
+    return SeriesCatalogRefresh(
+        series,
+        created,
+        matches=tuple(
+            ProviderMatch(issue_id=iid, number=n, source="locg", external_id=eid)
+            for iid, n, eid in reviews
+        ),
+    )

@@ -148,6 +148,21 @@ Do not fetch every issue to fill a sparse catalog, initiate a second refresh
 or rewrite comics just because a provider was linked. Scheduled refresh and
 missing-value enrichment do not opt into this automatic linking step.
 
+### Reviewing issue matches after a series refresh
+
+Keep every unresolved catalog candidate with the background job, including
+the local issue, designation, provider and external issue ID. A match is not
+a failed lookup: **Review matches** opens a paged list on the series, not a
+retry. Loading this list never contacts a provider. Reviewing a candidate
+uses the usual issue link preview and requires explicit confirmation.
+
+Check the saved series parent and current issue links when reading completed
+jobs. Local and API sources share the same provider identity. An exact verified
+link clears the candidate; a different ID needs review and is never replaced
+by this workflow. Keep unrelated notices. Older truncated messages may be
+reconstructed from a complete matching local GCD catalog; otherwise ask for
+another refresh rather than guessing the missing IDs.
+
 ### Series and issue artwork
 
 Store the full available image under the configured covers root by series

@@ -104,6 +104,21 @@ class LookupFailure(BaseModel):
     retryable: bool = False
 
 
+class ProviderMatch(BaseModel):
+    """A catalog candidate, never authorization to link by number."""
+
+    issue_id: int
+    number: str
+    source: MetadataSource | Literal["locg"]
+    external_id: str | None = None  # Old LOCG notices recorded only the number.
+    parent_id: str | None = None
+    linked_id: str | None = None
+
+    @property
+    def namespace(self) -> str:
+        return "locg" if self.source == "locg" else self.source.identity_namespace
+
+
 class SeriesSyncStatus(BaseModel):
     run_id: str
     phase: Literal["catalog", "issues", "files", "finished", "cancelled", "failed"]
@@ -123,6 +138,7 @@ class SeriesSyncStatus(BaseModel):
     locg_unreleased: int = 0
     locg_examples: list[str] = Field(default_factory=list)
     notices: list[str] = Field(default_factory=list)
+    matches: list[ProviderMatch] = Field(default_factory=list)
     files_queued: bool = False
     covers_queued: int = 0
     catalog_updated: bool = False

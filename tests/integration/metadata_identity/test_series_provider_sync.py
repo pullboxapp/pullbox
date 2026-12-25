@@ -187,9 +187,9 @@ async def test_only_resolved_locg_reviews_disappear_from_completed_status(
         sync._save(row, work)
     async with factory.begin() as db:
         result = await sync.status(db, sid)
-        assert result.notices == [
-            "Unrelated provider warning.",
-            "LOCG: 1 unconfirmed (#2). Use Link provider on each issue to review.",
+        assert result.notices == ["Unrelated provider warning."]
+        assert [(m.source, m.number, m.external_id, m.linked_id) for m in result.matches] == [
+            ("locg", "2", None if legacy else "5002", "9999")
         ]
         second = await db.scalar(
             select(IssueExternalIdentity).where(IssueExternalIdentity.issue_id == members[1].id)
@@ -198,7 +198,142 @@ async def test_only_resolved_locg_reviews_disappear_from_completed_status(
     async with factory() as db:
         result = await sync.status(db, sid)
         assert result.notices == ["Unrelated provider warning."]
+        assert not result.matches
         assert (await sync._row(db, sid)).payload["progress"]["notices"][1].startswith("LOCG: 2")
+
+
+@pytest.mark.parametrize(
+    ("source", "namespace"),
+    [
+        ("metron_api", "metron"),
+        ("comicvine_local", "comicvine"),
+        ("comicvine_api", "comicvine"),
+        ("gcd_api_v2", "gcd"),
+        ("gcd_local", "gcd"),
+    ],
+)
+async def test_catalog_matches_require_the_same_parent_issue_and_verified_id(
+    identity_probe_db, source, namespace
+):
+    from pullbox.schemas.series_metadata_links import ProviderMatch
+    from pullbox.services import series_provider_sync as sync
+
+    _, factory, _ = identity_probe_db
+    sid, _ = await superman(factory, 2)
+    attrs = dict(verification_state="verified", evidence_kind="user_selection")
+    async with factory.begin() as db:
+        if namespace != "metron":
+            db.add(
+                SeriesExternalIdentity(
+                    series_id=sid, identity_namespace=namespace, external_id="42", **attrs
+                )
+            )
+            await db.flush()
+        members = await library_members(db, sid)
+        await sync.enqueue(db, sid, "test", linked=False, before=None)
+        await db.flush()
+        row = await sync._row(db, sid)
+        work = sync._Work.model_validate(row.payload)
+        work.progress.phase = "finished"
+        work.notice("Other warning")
+        work.progress.matches = [
+            ProviderMatch(issue_id=m.id, number=m.number, source=source, external_id=str(100 + i))
+            for i, m in enumerate(members)
+        ]
+        sync._save(row, work)
+        db.add(
+            IssueExternalIdentity(
+                issue_id=members[0].id, identity_namespace=namespace, external_id="100", **attrs
+            )
+        )
+        db.add(
+            IssueExternalIdentity(
+                issue_id=members[1].id, identity_namespace=namespace, external_id="200", **attrs
+            )
+        )
+    async with factory.begin() as db:
+        progress = await sync.status(db, sid)
+        assert progress.notices == ["Other warning"]
+        assert [(r.number, r.external_id, r.linked_id) for r in progress.matches] == [
+            ("2", "101", "200")
+        ]
+        assert len((await sync._row(db, sid)).payload["progress"]["matches"]) == 2
+        parent = await db.scalar(
+            select(SeriesExternalIdentity).where(
+                SeriesExternalIdentity.identity_namespace == namespace
+            )
+        )
+        parent.external_id = "43"
+    async with factory() as db:
+        assert not (await sync.status(db, sid)).matches
+
+
+async def test_old_truncated_notices_recover_gcd_candidates_without_refresh(
+    identity_probe_db, monkeypatch
+):
+    from pullbox.services import series_provider_sync as sync
+    from pullbox.services import series_sync_notices as notices
+
+    _, factory, _ = identity_probe_db
+    sid, _ = await superman(factory, 7)
+    attrs = dict(verification_state="verified", evidence_kind="user_selection")
+    catalog = {str(n): str(100 + n) for n in range(1, 8)}
+
+    async def local_only(db, parent):
+        assert parent == "44"
+        return catalog
+
+    monkeypatch.setattr(notices, "_local_gcd_numbers", local_only)
+    async with factory.begin() as db:
+        db.add(
+            SeriesExternalIdentity(
+                series_id=sid, identity_namespace="gcd", external_id="44", **attrs
+            )
+        )
+        await db.flush()
+        members = await library_members(db, sid)
+        await sync.enqueue(db, sid, "test", linked=False, before=None)
+        await db.flush()
+        row = await sync._row(db, sid)
+        work = sync._Work.model_validate(row.payload)
+        work.progress.phase = "finished"
+        for n, label in [(1, "Metron"), (2, "GCD Local"), (3, "GCD Local")]:
+            work.notice(
+                f"Issue #{n} was not linked to {label} issue ID {100 + n}. "
+                "No shared issue ID was available. Open the issue and choose "
+                "Link provider under Metadata Sources to compare them."
+            )
+            db.add(
+                IssueExternalIdentity(
+                    issue_id=members[n - 1].id,
+                    identity_namespace="metron" if n == 1 else "gcd",
+                    external_id=str(100 + n),
+                    **attrs,
+                )
+            )
+        db.add(
+            IssueExternalIdentity(
+                issue_id=members[0].id, identity_namespace="gcd", external_id="101", **attrs
+            )
+        )
+        work.notice("4 more provider matches could not be verified.")
+        sync._save(row, work)
+    async with factory.begin() as db:
+        result = await sync.status(db, sid)
+        assert not result.notices
+        assert [(m.issue_id, m.number, m.external_id) for m in result.matches] == [
+            (m.id, m.number, catalog[m.number]) for m in members[3:]
+        ]
+        db.add(
+            IssueExternalIdentity(
+                issue_id=members[3].id, identity_namespace="gcd", external_id="104", **attrs
+            )
+        )
+    async with factory() as db:
+        assert len((await sync.status(db, sid)).matches) == 3
+        catalog["2"] = "999"
+        stale = await sync.status(db, sid)
+        assert not stale.matches and "Refresh metadata" in stale.notices[0]
 
 
 async def test_completed_standalone_notice_tracks_the_current_verified_issue(identity_probe_db):
@@ -576,8 +711,12 @@ async def test_cancel_during_lookup_rolls_back_result_and_quota_wait_preserves_c
 
 
 async def test_large_unverified_overlap_keeps_verified_issue_and_defers_unproven_numbers(
-    identity_probe_db,
+    identity_probe_db, monkeypatch
 ):
+    from unittest.mock import AsyncMock
+
+    from pullbox.services import series_provider_sync as sync
+
     _, factory, _ = identity_probe_db
     sid, data = await superman(factory, 28, age=25)
     async with factory.begin() as db:
@@ -592,15 +731,36 @@ async def test_large_unverified_overlap_keeps_verified_issue_and_defers_unproven
             )
         )
     adapter = RefreshAdapter(data)
-    async with factory() as db:
+
+    async def catalog(db, series_id, **kwargs):
         result = await refresh_series_catalog_from_sources(
-            db, sid, registry=refresh_registry(adapter), defer_unverified=True, link_metron_ids=True
+            db, series_id, registry=refresh_registry(adapter), **kwargs
         )
         assert not result.created_issue_ids
-        assert result.notices and "24 more" in result.notices[-1]
-        await db.commit()
+        assert not result.notices
+        return result
+
+    monkeypatch.setattr(sync, "refresh_series_catalog_from_sources", catalog)
+    queue = sync.SeriesSyncQueue(factory, AsyncMock(), AsyncMock(), None)
+    async with factory.begin() as db:
+        await sync.enqueue(db, sid, "test", linked=False, before=None, include_catalog=True)
+    await queue.step(sid)
+    async with factory.begin() as db:
+        row = await sync._row(db, sid)
+        work = sync._Work.model_validate(row.payload)
+        assert work.progress.phase == "issues" and len(work.progress.matches) == 27
+        work.progress.phase = "finished"
+        sync._save(row, work)
+    async with factory() as db:
+        result = await sync.status(db, sid)
+        assert len(result.notices) == 1 and "LOCG is disabled" in result.notices[0]
+        assert all(m.parent_id == "42" for m in result.matches)
         issues = list(await db.scalars(select(Issue).order_by(Issue.id)))
         assert len(issues) == 28 and issues[0].store_date
+        assert [(m.issue_id, m.number, m.external_id) for m in result.matches] == [
+            (i.id, i.issue_number_text, r.external_id)
+            for i, r in zip(issues[1:], data.issues[1:], strict=True)
+        ]
         assert all(i.store_date is None for i in issues[1:])
         assert len(list(await db.scalars(select(IssueExternalIdentity)))) == 29
     assert not any(call[0] == "issue" for call in adapter.calls)

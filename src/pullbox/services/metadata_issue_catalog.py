@@ -14,7 +14,7 @@ from pullbox.core.metadata_identity import (
 )
 from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueStatus
-from pullbox.schemas.metadata_sources import ProviderIssueRead
+from pullbox.schemas.series_metadata_links import ProviderMatch
 from pullbox.services.metadata_assembly import assemble_metadata
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_credits import write_issue_credits
@@ -56,7 +56,7 @@ async def apply_issue_batch(
     preserve_issue_number: bool = False,
     replace_managed: bool = False,
     release_facts: tuple[IssueReleaseFacts, ...] = (),
-    deferred_matches: list[ProviderIssueRead] | None = None,
+    deferred_matches: list[ProviderMatch] | None = None,
     linked_siblings: bool = False,
 ) -> tuple[int, ...]:
     """Apply to a locked, revalidated read set; return exactly the created IDs.
@@ -108,7 +108,7 @@ async def apply_issue_batch(
     by_number = {item.values.issue_number_text: item for item in state.issues}
     unlinked = await unlinked_issue_ids(session, state.series.local_id)
     prepared = []
-    unproven: list[ProviderIssueRead] = []
+    unproven = []
     release_by_issue = {item.local_id: item for item in release_facts}
     for metadata, (number, text) in zip(batch.issues, numbers, strict=True):
         identity = ExternalIdentityRef(
@@ -166,6 +166,14 @@ async def apply_issue_batch(
                     # A number collision cannot undo independently verified siblings.
                     # Never assemble values, create a duplicate or record an ID from this row.
                     unproven.append(metadata)
+                    deferred_matches.append(
+                        ProviderMatch(
+                            issue_id=local.local_id,
+                            number=text,
+                            source=source,
+                            external_id=metadata.external_id,
+                        )
+                    )
                     continue
                 raise IssueCatalogConflictError(
                     f"A matching number alone cannot confirm issue #{text}. Open it and choose "
@@ -211,8 +219,6 @@ async def apply_issue_batch(
         raise IssueCatalogConflictError("The combined catalog exceeds the 10,000 issue limit.")
     if new_metadata or unproven:
         await _require_unowned_issues(session, replace(batch, issues=(*new_metadata, *unproven)))
-    if deferred_matches is not None:
-        deferred_matches.extend(unproven)
     series = await session.get(Series, state.series.local_id)
     if series is None:
         raise IssueCatalogConflictError("The series no longer exists.")

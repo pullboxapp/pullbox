@@ -69,6 +69,23 @@ async def search(client, query="Swamp Thing"):
     )
 
 
+async def test_old_match_recovery_uses_only_complete_local_issue_sets(
+    authenticated_client, sec_db, tmp_path
+):
+    from pullbox.services.series_sync_notices import _local_gcd_numbers
+
+    path = gcd_dump(tmp_path / "gcd.db")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE gcd_issue SET number = '14' WHERE id = 12")
+    assert (await activate(authenticated_client, path)).status_code == 200
+    async with sec_db() as session:
+        found = await _local_gcd_numbers(session, "2999")
+        assert set(found.values()) == {"10", "11", "12"}
+        assert not await _local_gcd_numbers(session, "3000")
+        path.unlink()
+        assert not await _local_gcd_numbers(session, "2999")
+
+
 @pytest.mark.parametrize(
     ("singleton", "description"),
     [(0, "one-shot"), (1, ""), (1, "ongoing"), (1, "graphic novel"), (1, "collected edition")],

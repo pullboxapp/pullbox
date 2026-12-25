@@ -397,6 +397,144 @@ def test_provider_review_search_pagination_and_confirmation(
     assert not errors
 
 
+def test_series_match_review_uses_issue_preview_and_rechecks_links(authed_page, seeded_server):
+    page = authed_page
+    page.set_viewport_size({"width": 390, "height": 740})
+    matches = [
+        {"issue_id": n, "number": str(n), "source": "gcd_local", "external_id": str(700 + n)}
+        for n in range(1, 23)
+    ]
+    state = {"run_id": "c" * 32, "phase": "finished", "matches": matches, "notices": []}
+    page.route("**/api/v1/series/1/metadata-sync", lambda route: route.fulfill(json=state))
+    base = "**/api/v1/issues/22/metadata-links"
+    current = {"issue_id": 22, "series_id": 1, "series_title": "Example", "issue_number_text": "22"}
+    source = {"source": "gcd_local", "label": "GCD Local", "series_external_id": "50"}
+    page.route(
+        base,
+        lambda route: route.fulfill(
+            json={"current": current, "sources": [source], "identities": []}
+        ),
+    )
+    posts = []
+
+    def preview(route):
+        posts.append(route.request.post_data_json)
+        route.fulfill(
+            json={
+                "current": current,
+                "source_revision": 1,
+                "candidate": {
+                    **source,
+                    "identity_namespace": "gcd",
+                    "external_id": "722",
+                    "issue_number_text": "22",
+                    "title": "The Other Side",
+                },
+                "review": {"event_id": 9, "review_revision": 2, "fingerprint": "b" * 64},
+            }
+        )
+
+    def confirm(route):
+        posts.append(route.request.post_data_json)
+        matches.pop()
+        route.fulfill(json={"filled_fields": 0})
+
+    page.route(base + "/preview", preview)
+    page.route(base + "/confirm", confirm)
+    SeriesDetailPage(page, seeded_server).goto(1)
+    panel = page.get_by_test_id("series-sync-status")
+    trigger = panel.get_by_role("button", name="Review matches")
+    trigger.click()
+    dialog = page.get_by_role("dialog", name="Review matches")
+    expect(dialog).to_be_visible()
+    expect(dialog.get_by_text("GCD Local · 701", exact=True)).to_be_visible()
+    assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert_no_axe_violations(page, name="series-match-mobile", include=["#series-match-review"])
+    dialog.get_by_role("button", name="Next").click()
+    assert not posts
+    dialog.get_by_role("button", name="Review issue #22", exact=False).click()
+    expect(dialog).to_contain_text("The Other Side")
+    assert_no_axe_violations(page, name="series-match-preview", include=["#series-match-review"])
+    assert posts == [{"source": "gcd_local", "external_id": "722"}]
+    dialog.get_by_role("button", name="Link this issue").click()
+    expect(panel).to_contain_text("21 provider matches need review")
+    expect(dialog.get_by_text("GCD Local · 722", exact=True)).to_have_count(0)
+    assert len(posts) == 2 and posts[1]["fingerprint"] == "b" * 64
+    page.keyboard.press("Escape")
+    expect(dialog).not_to_be_visible()
+    expect(trigger).to_be_focused()
+    matches.clear()
+    page.reload()
+    expect(panel).to_be_hidden()
+
+
+def test_last_provider_match_clears_without_dismissing_other_warnings(authed_page, seeded_server):
+    page = authed_page
+    match = {
+        "issue_id": 8,
+        "number": "8",
+        "source": "metron_api",
+        "external_id": "805",
+        "parent_id": "50",
+    }
+    state = {
+        "run_id": "e" * 32,
+        "phase": "finished",
+        "matches": [match],
+        "notices": ["GCD API: check settings."],
+    }
+    page.route("**/api/v1/series/1/metadata-sync", lambda route: route.fulfill(json=state))
+    base = "**/api/v1/issues/8/metadata-links"
+    current = {"series_id": 1, "series_title": "Example", "issue_number_text": "8"}
+    source = {"source": "metron_api", "label": "Metron", "series_external_id": "51"}
+    page.route(
+        base,
+        lambda route: route.fulfill(
+            json={"current": current, "sources": [source], "identities": []}
+        ),
+    )
+    page.route(
+        base + "/preview",
+        lambda route: route.fulfill(
+            json={
+                "current": current,
+                "source_revision": 1,
+                "candidate": {
+                    **source,
+                    "identity_namespace": "metron",
+                    "external_id": "805",
+                    "issue_number_text": "8",
+                    "title": "A Match",
+                },
+                "review": {"event_id": 9, "review_revision": 2, "fingerprint": "a" * 64},
+            }
+        ),
+    )
+
+    def confirm(route):
+        state["matches"] = []
+        route.fulfill(json={"filled_fields": 0})
+
+    page.route(base + "/confirm", confirm)
+    SeriesDetailPage(page, seeded_server).goto(1)
+    panel = page.get_by_test_id("series-sync-status")
+    trigger = panel.get_by_role("button", name="Review matches")
+    trigger.click()
+    dialog = page.get_by_role("dialog", name="Review matches")
+    review = dialog.get_by_role("button", name="Review issue #8", exact=False)
+    review.click()
+    expect(dialog.get_by_role("alert")).to_contain_text("changed or is unavailable")
+    expect(dialog.get_by_role("button", name="Link this issue")).to_be_hidden()
+    dialog.get_by_role("button", name="Back to matches").click()
+    expect(review).to_be_focused()
+    source["series_external_id"] = "50"
+    review.click()
+    dialog.get_by_role("button", name="Link this issue").click()
+    expect(dialog).to_be_hidden()
+    expect(trigger).to_be_hidden()
+    expect(panel).to_contain_text("GCD API: check settings.")
+
+
 def test_series_sync_retry_failed_lookups(authed_page, seeded_server):
     page = authed_page
     status = {

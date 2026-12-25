@@ -43,16 +43,115 @@ function locgCatalogControls() {
   };
 }
 
+function seriesMatchReview(seriesId) {
+  const labels = {
+    comicvine_api: "Comic Vine API", comicvine_local: "Comic Vine Local",
+    metron_api: "Metron", gcd_api_v2: "GCD API", gcd_local: "GCD Local", locg: "LOCG",
+  };
+  return {
+    selectedMatch: null, matchSaving: false, matchStart: 0, matchTrigger: null,
+    matchRows() {
+      return this.seriesRun?.matches || [];
+    },
+    matchSummary() {
+      const count = this.matchRows().length;
+      return count + (count === 1 ? " provider match needs review." : " provider matches need review.");
+    },
+    matchLabel(row) {
+      return labels[row.source] + (row.external_id ? " · " + row.external_id : "");
+    },
+    matchReason(row) {
+      if (row.linked_id) return "Already linked to ID " + row.linked_id + ". Check the current link before replacing it.";
+      if (!row.external_id) return "The earlier refresh did not save the provider ID. Compare the issue in Link provider.";
+      if (row.source === "locg") return "The LOCG catalog did not provide enough evidence to confirm this issue.";
+      return "The number matches, but no shared issue ID confirmed the match.";
+    },
+    openMatches() {
+      this.matchStart = 0;
+      this.$refs.matchesDialog.showModal();
+      this.$refs.matchesTitle.focus();
+    },
+    closeMatches() {
+      if (this.matchSaving) return;
+      this.selectedMatch = this.matchTrigger = null;
+      this.$refs.matchesDialog.close();
+      if (!this.matchRows().length) this.$refs.linkProvider?.focus();
+    },
+    matchPage(offset) {
+      const last = Math.floor(Math.max(0, this.matchRows().length - 1) / 20) * 20;
+      this.matchStart = Math.max(0, Math.min(last, offset));
+      this.$refs.matchesBody.scrollTop = 0;
+    },
+    backToMatches() {
+      if (this.matchSaving) return;
+      this.selectedMatch = null;
+      this.$nextTick(() => {
+        const target = this.matchTrigger?.isConnected ? this.matchTrigger : this.$refs.matchesTitle;
+        target?.focus({preventScroll: true});
+        this.matchTrigger = null;
+      });
+    },
+    matchPicker() {
+      const owner = this;
+      const row = owner.selectedMatch;
+      const picker = issueMetadataLinks(row.issue_id);
+      return {
+        ...picker,
+        // The nested issue controller must not inherit the series status loader.
+        readSync: null,
+        async init() {
+          await this.load();
+          if (this.disposed || !owner.selectedMatch) return;
+          const alternate = {
+            gcd_local: "gcd_api_v2", gcd_api_v2: "gcd_local",
+            comicvine_local: "comicvine_api", comicvine_api: "comicvine_local",
+          }[row.source];
+          const provider = this.sources.find(item => item.source === row.source)
+            || this.sources.find(item => item.source === alternate);
+          if (this.linksUnavailable || !provider || this.current.series_id !== seriesId ||
+              this.current.issue_number_text !== row.number ||
+              (row.parent_id && provider.series_external_id !== row.parent_id)) {
+            this.error = "The issue or provider link changed or is unavailable. Open the issue to check its links.";
+            return;
+          }
+          this.source = provider.source;
+          await this.preview({source: this.source, external_id: row.external_id});
+          if (!this.disposed) this.$refs.reviewHeading?.focus();
+        },
+        async saveMatch() {
+          if (owner.matchSaving) return;
+          owner.matchSaving = true;
+          try { await this.confirm(); }
+          finally { owner.matchSaving = false; }
+        },
+        async afterLinked(result) {
+          await owner.readSync();
+          if (owner.disposed) return;
+          owner.matchSaving = false;
+          owner.matchTrigger = null;
+          owner.backToMatches();
+          if (owner.syncUnavailable || !owner.matchRows().length) owner.closeMatches();
+          else owner.matchPage(owner.matchStart);
+          if (result.fill_skipped) owner.linkWarning = this.linkOutcome(result);
+          else owner.feedback.show("Issue #" + row.number + " linked to " + labels[row.source] + ".");
+          window.dispatchEvent(new CustomEvent("series-link-enriched", {detail: seriesId}));
+        },
+      };
+    },
+  };
+}
+
 function seriesMetadataLinks(seriesId) {
   const key = "pullbox.locg.catalog." + seriesId;
   return {
     ...metadataEntityLinks("series", seriesId),
+    ...seriesMatchReview(seriesId),
     continuingLinks: false,
     seriesRun: null, syncBusy: false, syncUnavailable: false, syncRead: 0, syncTimer: null,
     syncReading: false,
     syncVisibilityChanged() {
       clearTimeout(this.syncTimer);
-      if (!document.hidden && !this.syncReading && this.syncActive()) {
+      if (!document.hidden && !this.syncReading && (this.syncActive() || this.matchRows().length)) {
         void this.readSync();
       }
     },
@@ -63,7 +162,7 @@ function seriesMetadataLinks(seriesId) {
       const run = this.seriesRun;
       if (this.syncActive()) return !!(run.paused && (run.pause_error || run.locg_access));
       return !!run && (run.phase === "failed" || run.can_retry || run.failures?.length ||
-        run.review || run.locg_access || run.locg_unreleased || run.notices?.length);
+        run.review || run.locg_access || run.locg_unreleased || run.notices?.length || run.matches?.length);
     },
     syncFailureLabel(item) {
       return "#" + item.number + " · " + item.provider + ": " + item.message;
@@ -116,6 +215,10 @@ function seriesMetadataLinks(seriesId) {
         const fresh = this.refreshSyncQueued;
         if (fresh) this.refreshSyncQueued = false;
         this.seriesRun = state;
+        if (this.$refs.matchesDialog?.open && !this.selectedMatch) {
+          if (!this.matchRows().length || this.syncActive()) this.closeMatches();
+          else this.matchPage(this.matchStart);
+        }
         this.syncUnavailable = false;
         if (updated && (active || fresh)) {
           window.dispatchEvent(new CustomEvent("series-catalog-complete", {detail: seriesId}));
@@ -900,7 +1003,7 @@ function metadataEntityLinks(kind, localId) {
           ...(issueMode && this.needsEditionConfirmation() ? { confirm_edition: true } : {}),
         });
         if (this.disposed) return;
-        if (this.afterLinked) { await this.afterLinked(); return; }
+        if (this.afterLinked) { await this.afterLinked(result); return; }
         if (result.sync_queued) {
           this.refreshSyncQueued = true;
           this.refreshSourceNotices = [];

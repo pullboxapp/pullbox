@@ -73,6 +73,10 @@
     <p class="text-pb-text-sec" x-show="seriesRun?.locg_unreleased" x-text="locgDeferredLabel()"></p>
     <p role="status" class="text-pb-warning" x-show="seriesRun?.paused && seriesRun?.pause_error"
        x-text="seriesRun?.pause_error"></p>
+    <div class="flex flex-wrap items-center gap-2" x-show="!syncActive() && matchRows().length && !syncUnavailable">
+      <p role="status" class="font-semibold text-pb-warning" x-text="matchSummary()"></p>
+      <button type="button" class="btn-ghost btn-sm" aria-haspopup="dialog" @click="openMatches()">Review matches</button>
+    </div>
     <div role="status" class="space-y-1" x-show="!syncActive() && seriesRun?.notices?.length">
       <template x-if="seriesRun?.phase === 'finished' && seriesRun.notices?.length">
         <p class="font-semibold text-pb-warning">Series partially refreshed.</p>
@@ -83,6 +87,7 @@
       <a class="mr-3 text-pb-accent underline" :href="link.href" x-text="link.label"></a>
     </template>
   </div>
+  {% include "partials/series_match_review.html" %}
   {% include "partials/series_metadata_propagation.html" %}
   {% include "partials/series_sidecar.html" %}
   {% include "partials/metadata_links_read_error.html" %}

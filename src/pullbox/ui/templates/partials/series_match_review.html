@@ -1,0 +1,51 @@
+{% from "components/provider_link_dialog.html" import dialog_panel, provider_body %}
+<dialog id="series-match-review" x-ref="matchesDialog" aria-labelledby="series-match-title" hx-boost="false"
+        class="m-auto max-w-full bg-transparent p-0 text-pb-text" style="width: min(92vw, 48rem)"
+        @cancel.prevent="closeMatches()" @click.self="closeMatches()">
+  {% call dialog_panel("series-match-title", "Review matches", "closeMatches()", "matchSaving",
+                       title_attrs={"x-ref":"matchesTitle"}) %}
+    <div x-show="!selectedMatch" x-ref="matchesBody" class="modal-body space-y-3 p-5 text-sm">
+      <p class="text-pb-text-sec" x-text="matchSummary()"></p>
+      <template x-for="row in matchRows().slice(matchStart, matchStart + 20)"
+                :key="row.issue_id + ':' + row.source + ':' + row.external_id">
+        <article class="flex flex-wrap items-center gap-3 rounded-lg border border-pb-border p-3">
+          <div class="min-w-0 flex-1 space-y-1 break-words">
+            <a class="font-semibold text-pb-accent underline" :href="'/issues/' + row.issue_id"
+               x-text="'Issue #' + row.number"></a>
+            <p class="font-medium" x-text="matchLabel(row)"></p>
+            <p class="text-pb-text-sec" x-text="matchReason(row)"></p>
+          </div>
+          <template x-if="row.external_id && !row.linked_id">
+            <button type="button" class="btn-ghost btn-sm" :aria-label="'Review issue #' + row.number + ' with ' + matchLabel(row)"
+                    @click="matchTrigger = $el; selectedMatch = row; $refs.matchesTitle.focus()">Review</button>
+          </template>
+          <template x-if="!row.external_id || row.linked_id">
+            <a class="btn-ghost btn-sm" :href="'/issues/' + row.issue_id + (row.linked_id ? '' : '#link-provider=locg')">Open issue</a>
+          </template>
+        </article>
+      </template>
+    </div>
+    <footer x-show="!selectedMatch" class="modal-footer">
+      <div class="mr-auto flex flex-wrap items-center gap-2" x-show="matchRows().length > 20">
+        <button type="button" class="btn-ghost btn-sm" @click="matchPage(matchStart - 20)" :disabled="!matchStart">Previous</button>
+        <span class="text-sm text-pb-text-sec" x-text="(1 + matchStart / 20) + ' / ' + Math.ceil(matchRows().length / 20)"></span>
+        <button type="button" class="btn-ghost btn-sm" @click="matchPage(matchStart + 20)" :disabled="matchStart + 20 >= matchRows().length">Next</button>
+      </div>
+      <button type="button" class="btn-ghost btn-sm" @click="closeMatches()">Close</button>
+    </footer>
+    <template x-if="selectedMatch">
+      <div class="flex min-h-0 flex-1 flex-col" x-data="matchPicker()">
+        {% call provider_body("series-match-loading", "loading || busy", "loading ? 'Checking issue links' : linkStatus") %}
+          <p role="alert" class="text-sm text-pb-error" x-show="error" x-text="error"></p>
+          <a x-show="error" class="btn-ghost btn-sm" :href="'/issues/' + selectedMatch?.issue_id">Open issue</a>
+          {% with sync_match_review=true %}{% include "partials/issue_provider_comparison.html" %}{% endwith %}
+        {% endcall %}
+        <footer class="modal-footer">
+          <button type="button" class="btn-ghost btn-sm" :disabled="matchSaving" @click="backToMatches()">Back to matches</button>
+          <button type="button" class="btn-primary btn-sm" x-show="candidate" :disabled="busy || !candidate || !!conflict()"
+                  @click="saveMatch()" x-text="needsEditionConfirmation() ? 'Confirm GCD edition' : 'Link this issue'"></button>
+        </footer>
+      </div>
+    </template>
+  {% endcall %}
+</dialog>

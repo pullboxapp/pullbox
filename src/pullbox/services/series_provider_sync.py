@@ -259,6 +259,13 @@ async def guard_issue_unlink(
                 changed |= target.sources != prior
         targets[:] = [t for t in targets if t.issue_id != iid or t.sources]
     progress = work.progress
+    previous = len(progress.matches)
+    progress.matches = [
+        item
+        for item in progress.matches
+        if item.issue_id != iid or item.namespace not in namespaces
+    ]
+    changed |= previous != len(progress.matches)
     original = progress.failures
     progress.failures = [
         f for f in progress.failures if f.issue_id != iid or f.provider not in labels
@@ -737,8 +744,12 @@ class SeriesSyncQueue:
         else:
             for message in result.notices:
                 work.notice(message)
+            # Retries may cover only one provider. Keep the other catalogs' candidates.
+            work.progress.matches = [
+                item for item in work.progress.matches if scope and item.namespace not in scope
+            ] + list(result.matches)
             if scope is None or "locg" in scope:
-                work.locg_reviews = list(result.locg_reviews)
+                work.locg_reviews.clear()
             work.progress.catalog_updated = True
             work.progress.locg_linked_count += result.locg_linked_count
             work.parents = await verified_parents(db, sid)
