@@ -5,10 +5,10 @@ from uuid import uuid4
 import pytest
 
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataSource
-from pullbox.models import Issue
+from pullbox.models import Issue, Series
 from pullbox.schemas.metadata_sources import ProviderIssueRead
 from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
-from pullbox.services.issue_library_editor import save_issue_library
+from pullbox.services.issue_library_editor import issue_editor_state, save_issue_library
 from pullbox.services.issue_metadata_editor import IssueMetadataEditError
 from pullbox.services.metadata_issue_refresh import refresh_issue_from_sources
 from tests.integration.metadata_identity.test_archive_metadata_publication import prepared
@@ -26,14 +26,15 @@ from tests.integration.metadata_identity.test_series_adoption import (
 )
 
 
-async def write_color(factory, issue, key, value):
+async def write_color(factory, issue, key, value, *, pin=False):
     draft = review(
         await read(factory, issue),
         **{
             key: dict(
                 source="custom" if value else "clear",
                 value=value,
-                protect=False,
+                protect=pin,
+                pin_inherited=pin,
             )
         },
     )
@@ -50,6 +51,32 @@ async def write_color(factory, issue, key, value):
         progress=no_progress,
         editor=draft,
     )
+
+
+async def test_inherited_interior_projects_only_when_pinned_and_keeps_its_source(
+    identity_probe_db, tmp_path
+):
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        sid = plan.target.binding.metadata.series.local_id
+        await source(factory, plan, path, "", "")
+        async with factory.begin() as session:
+            (await session.get(Series, sid)).color = "color cover; grayscale interiors"
+        initial = await read(factory, issue)
+        assert initial.inherited_codes["interior_color"] == "grayscale"
+        await write_color(factory, issue, "cover_color", "two_color")
+        assert documents(path)[0].find("BlackAndWhite") is None
+        await write_color(factory, issue, "interior_color", "grayscale", pin=True)
+        saved = await read(factory, issue)
+        assert saved.values["interior_color"] == "grayscale"
+        assert saved.source_labels["interior_color"] == "Series"
+        assert "interior_color" in saved.protected_fields
+        assert documents(path)[0].findtext("BlackAndWhite") == "Yes"
+        async with factory() as session:
+            member = (await issue_editor_state(session, issue)).issues[0]
+            origins = {o.field: o for o in member.baseline.origins}
+            assert origins["black_and_white"].pinned_from == "series"
 
 
 async def test_issue_colors_persist_and_project_only_the_interior(identity_probe_db, tmp_path):

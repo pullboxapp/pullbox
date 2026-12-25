@@ -8,6 +8,9 @@ from pullbox.core.publication import (
     PUBLICATION_FIELDS,
     publication_choice,
 )
+from pullbox.core.publication_colors import series_color_defaults
+from pullbox.core.publication_dimensions import normalize_dimensions
+from pullbox.core.publication_stock import series_stock_defaults
 from pullbox.schemas.metadata_sources import EditorSource
 from pullbox.schemas.publication import PublicationRead
 from pullbox.services.genre_inheritance import inherited_genres
@@ -44,6 +47,15 @@ def issue_defaults(
         if baseline
         else {}
     )
+    series = state.series.values
+    if member.values.black_and_white is not None or "black_and_white" in protected:
+        protected.add("interior_color")
+    for key, palette in series_color_defaults(series.color).items():
+        result[key] = IssueDefault(palette, "series", series_sources.get("color"))
+    for key, material in series_stock_defaults(series.paper_stock).items():
+        result[key] = IssueDefault(material, "series", series_sources.get("paper_stock"))
+    if size := normalize_dimensions(series.dimensions):
+        result["dimensions"] = IssueDefault(size, "series", series_sources.get("dimensions"))
     if state.series_imprint:
         result["imprint"] = IssueDefault(
             state.series_imprint, "series", series_sources.get("imprint")

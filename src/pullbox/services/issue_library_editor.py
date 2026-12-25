@@ -21,11 +21,10 @@ from pullbox.core.publication_colors import (
     FLAG_COLORS,
     comicinfo_flag,
     interior_color,
-    series_color_hints,
 )
 from pullbox.core.publication_dimensions import NAMED_SIZES, normalize_dimensions
 from pullbox.core.publication_frequency import FREQUENCY_OPTIONS, normalize_frequency
-from pullbox.core.publication_stock import STOCK_OPTIONS, series_stock_hints, stock_choice
+from pullbox.core.publication_stock import STOCK_OPTIONS, stock_choice
 from pullbox.models import Issue, Series
 from pullbox.schemas.issue_metadata_editor import (
     ISSUE_EDITOR_FIELDS,
@@ -146,16 +145,18 @@ def library_read(
     rating = member.values.content_rating
     score = accepted_rating(member.baseline)
     inherited = issue_defaults(state, publication)
-    defaults = {key: entry.value for key, entry in inherited.items()}
-    codes: dict[str, str] = {}
     options = {**ISSUE_PUBLICATION_OPTIONS, **COLOR_OPTIONS, **STOCK_OPTIONS}
+    codes = {key: entry.value for key, entry in inherited.items() if key in options}
+    defaults = {
+        key: options[key][entry.value] if key in codes else entry.value
+        for key, entry in inherited.items()
+    }
     options["publication_frequency"] = {name: name for name in FREQUENCY_OPTIONS}
     values["publication_frequency"] = normalize_frequency(values["publication_frequency"])
     options["dimensions"] = {name: name for name in NAMED_SIZES}
     values["dimensions"] = normalize_dimensions(member.values.dimensions) or values["dimensions"]
-    size_hint = normalize_dimensions(state.series.values.dimensions)
-    if size_hint and not values["dimensions"] and "dimensions" not in locked:
-        options["dimensions"][size_hint] = size_hint
+    if size := defaults.get("dimensions"):
+        options["dimensions"][size] = size
     cover_build = normalize(construction=member.values.cover_type).construction
     if cover_build:
         values["cover_type"] = ""
@@ -165,21 +166,12 @@ def library_read(
             if values[key] not in options[key]:
                 # Keep an unrecognized saved description on this issue only.
                 options[key] = {**options[key], raw: raw}
-    suggestions = {
-        **series_color_hints(state.series.values.color),
-        **series_stock_hints(state.series.values.paper_stock),
-        "dimensions": size_hint,
-    }
-    notes = {
-        key: f"Series suggests: {label.rstrip('.')}."
-        for key, label in suggestions.items()
-        if label and not values[key] and key not in locked
-    }
+    notes: dict[str, str] = {}
     if publication:
         values["volume_number"] = publication_choice(publication, "volume_number") or ""
         if source := publication_source(publication, "volume_number"):
             sources.setdefault("volume_number", source)
-        for key, labels in ISSUE_PUBLICATION_OPTIONS.items():
+        for key in ISSUE_PUBLICATION_OPTIONS:
             fact = PUBLICATION_FIELDS[key]
             value = publication_choice(publication, key)
             if key == "distribution" and len(publication.distribution) > 1:
@@ -194,9 +186,6 @@ def library_read(
                     + ". Choosing one overrides this list."
                 )
             if fact in publication.inherited:
-                if key in inherited and value:
-                    defaults[key] = labels[value]
-                    codes[key] = value
                 continue
             values[key] = value or ""
             if label := publication_source(publication, key):

@@ -8,6 +8,8 @@ from pullbox.core.comicinfo_text import FLAG_CHOICES
 from pullbox.core.issue_summary import SummaryType
 from pullbox.core.metadata_identity import IdentityNamespace
 from pullbox.core.publication import INHERITABLE_PUBLICATION_FIELDS
+from pullbox.core.publication_colors import COLOR_OPTIONS
+from pullbox.core.publication_stock import STOCK_OPTIONS
 from pullbox.schemas.metadata_issue_arcs import IssueArcEntry, IssueArcList
 from pullbox.schemas.metadata_issue_links import IssueWebLink, IssueWebLinks, ProviderIssueLink
 from pullbox.schemas.metadata_issue_prices import IssuePriceEntry, IssuePriceList
@@ -415,6 +417,9 @@ class IssueMetadataEditorReview(BaseModel):
         for field, edit in self.edits.items():
             if edit.pin_inherited and field not in {
                 *INHERITABLE_PUBLICATION_FIELDS,
+                *COLOR_OPTIONS,
+                *STOCK_OPTIONS,
+                "dimensions",
                 "imprint",
                 "genres",
                 "keywords",

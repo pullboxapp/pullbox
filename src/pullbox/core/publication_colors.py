@@ -1,9 +1,10 @@
-"""Issue colors, their lossy ComicInfo representation and historical series hints."""
+"""Issue colors, their lossy ComicInfo representation and scoped series defaults."""
 
 import re
 from enum import StrEnum
 
 from pullbox.core.comicinfo_text import ColorFlag
+from pullbox.core.publication_scopes import scoped_defaults
 
 
 class PublicationColor(StrEnum):
@@ -71,15 +72,14 @@ _LABELS = {
 }
 
 
-def series_color_hints(description: str | None) -> dict[str, str]:
+def series_color_defaults(description: str | None) -> dict[str, str]:
     """Scope explicit statements; an unqualified series label never describes a cover."""
     text = (description or "").casefold().replace("colour", "color").replace("grey", "gray")
     text = " ".join(text.replace("-", " ").replace("&", " and ").split())
-    candidates: dict[str, set[str]] = {}
     text = re.sub(r"\bcovers? with (?=.+ interiors?$)", "cover; ", text)
-    for part in re.split(r"[;,]", text):
-        match = re.fullmatch(r"(.+?) (cover|interior)s?", part.strip())
-        name, scope = match.groups() if match else (part.strip(), "interior")
-        if color := _LABELS.get(name):
-            candidates.setdefault(f"{scope}_color", set()).add(COLOR_LABELS[color])
-    return {key: next(iter(labels)) for key, labels in candidates.items() if len(labels) == 1}
+    return scoped_defaults(
+        (part.strip() for part in re.split(r"[;,]", text)),
+        "cover_color",
+        "interior_color",
+        lambda _, part: _LABELS.get(re.sub(r" (cover|interior)s?$", "", part)),
+    )

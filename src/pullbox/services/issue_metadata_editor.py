@@ -1093,18 +1093,23 @@ def prepare_issue_editor(
                 raise ArchiveMetadataRenderError("choices_changed", field)
             locked = edit.source != "reset" if edit.protect is None else edit.protect
             pin = _pinned_default(metadata, publication, field, edit)
+            if field == "black_and_white" and color_edit:
+                # ComicInfo's flag is a projection, not an independent source choice.
+                palette = origins["interior_color"]
+                pinned_from, copied_from = palette.pinned_from, palette.copied_from
+            else:
+                pinned_from = pin.scope if pin else None
+                copied_from = (
+                    pin.source if pin else issue_edit_source(metadata, field, edit, previous)
+                )
             origins[field] = FieldOrigin(
                 field=field,
                 domain=field_domain(issue.entity_kind, field),
                 observed_at=_edit_observed_at(field, edit, previous),
                 user_override=locked,
                 provider_managed=not locked,
-                pinned_from=pin.scope if pin else None,
-                copied_from=pin.source
-                if pin
-                else origins["interior_color"].copied_from
-                if field == "black_and_white" and color_edit
-                else issue_edit_source(metadata, field, edit, previous),
+                pinned_from=pinned_from,
+                copied_from=copied_from,
                 rating_count=_selected_votes(field, edit, previous, file_votes),
                 resource_ids=_selected_ids(edit, previous),
             )

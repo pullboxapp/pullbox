@@ -799,6 +799,64 @@ def test_issue_notes_save_and_lock_without_changing_summary(authed_page, seeded_
     expect(dialog).not_to_be_visible()
 
 
+def test_inherited_physical_details_show_normal_choices_and_lock_independently(
+    authed_page, seeded_server
+):
+    from pullbox.database import get_session_factory
+    from pullbox.models import Issue, Series
+
+    async def seed():
+        async with get_session_factory().begin() as db:
+            series = Series(
+                title="Physical defaults",
+                sort_title="Physical defaults",
+                color="Color cover; black and white interior",
+                paper_stock="glossy cover; matte paper interiors",
+                dimensions='6.88" x 10.44"',
+            )
+            db.add(series)
+            await db.flush()
+            issue = Issue(series_id=series.id, issue_number=1)
+            db.add(issue)
+            await db.flush()
+            return issue.id
+
+    iid = seeded_server.run_on_server(seed())
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/{iid}")
+    edit = page.get_by_role("button", name="Edit metadata", exact=True)
+    edit.click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    physical = dialog.get_by_role("button", name="Physical publication details")
+    physical.click()
+    save = dialog.get_by_role("button", name="Save changes")
+    expect(save).to_be_disabled()
+    for name, value in (
+        ("Cover color", "Full Color"),
+        ("Interior color", "Black and White"),
+        ("Cover type", "Glossy"),
+        ("Paper stock", "Matte"),
+        ("Dimensions", "6.88 x 10.44 in"),
+    ):
+        expect(dialog.get_by_role("button", name=f"New {name}", exact=True)).to_have_text(value)
+        expect(
+            dialog.get_by_role("group", name=name, exact=True).get_by_text(
+                "Saved source: Series", exact=True
+            )
+        ).to_be_visible()
+    expect(dialog.get_by_text("Series suggests:", exact=False)).to_have_count(0)
+    dialog.get_by_role("button", name="Protect Interior color from refresh").click()
+    save.click()
+    expect(dialog).to_be_hidden()
+    edit.click()
+    physical.click()
+    interior = dialog.get_by_role("button", name="New Interior color", exact=True)
+    expect(interior).to_be_disabled()
+    expect(interior).to_have_text("Black and White")
+    expect(dialog.get_by_role("button", name="New Cover color", exact=True)).to_be_enabled()
+    expect(save).to_be_disabled()
+
+
 def test_inherited_imprint_tracks_the_saved_issue_lock(authed_page, seeded_server):
     from pullbox.database import get_session_factory
     from pullbox.models import Imprint, Issue, Publisher, Series

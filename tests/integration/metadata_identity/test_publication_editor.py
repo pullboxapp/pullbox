@@ -105,8 +105,11 @@ async def test_series_color_is_evidence_not_an_issue_edit(managed_series):
     assert "color" not in await fields(factory, sid)
     async with factory.begin() as db:
         form = await read_issue_library(db, iid)
-        assert form.publication_notes["cover_color"] == "Series suggests: Full Color."
-        assert form.publication_notes["interior_color"] == "Series suggests: Black and White."
+        assert form.inherited_values["cover_color"] == "Full Color"
+        assert form.inherited_values["interior_color"] == "Black and White"
+        assert form.inherited_codes["cover_color"] == "full_color"
+        assert form.inherited_codes["interior_color"] == "black_and_white"
+        assert not {"cover_color", "interior_color"} & form.publication_notes.keys()
         assert form.values["cover_color"] == form.values["interior_color"] == ""
         saved = await save_issue_library(
             db,
@@ -118,11 +121,84 @@ async def test_series_color_is_evidence_not_an_issue_edit(managed_series):
                 }
             ),
         )
-        assert "interior_color" not in saved.publication_notes
+        assert "interior_color" not in saved.inherited_values
         assert "interior_color" in saved.protected_fields
-        assert "cover_color" in saved.publication_notes
+        assert "cover_color" in saved.inherited_values
         assert (await db.get(Series, sid)).color == "Color Cover; Black and White Interior"
     assert comic.read_bytes() == before
+
+
+async def test_physical_defaults_are_live_until_pinned_and_rechecked_on_save(managed_series):
+    from tests.integration.metadata_identity.test_issue_content_rating import review
+
+    factory, sid, _, _, comic = managed_series
+    before = comic.read_bytes()
+    expected = {
+        "cover_color": "full_color",
+        "interior_color": "black_and_white",
+        "cover_type": "Glossy",
+        "paper_stock": "Matte",
+        "dimensions": "6.88 x 10.44 in",
+    }
+    async with factory.begin() as db:
+        series = await db.get(Series, sid)
+        series.color = "Color Cover; Black and White Interior"
+        series.paper_stock = "glossy cover; matte paper interiors"
+        series.dimensions = '6.88" x 10.44"'
+        iid = await db.scalar(select(Issue.id).where(Issue.series_id == sid))
+    async with factory.begin() as db:
+        form = await read_issue_library(db, iid)
+        assert all(not form.values[k] and form.source_labels[k] == "Series" for k in expected)
+        assert {
+            k: form.inherited_codes.get(k, form.inherited_values[k]) for k in expected
+        } == expected
+        pins = review(
+            form,
+            **{
+                k: {"source": "custom", "value": v, "protect": True, "pin_inherited": True}
+                for k, v in expected.items()
+            },
+        )
+        (await db.get(Series, sid)).dimensions = "Digest"
+    with pytest.raises(ValueError, match="changed"):
+        async with factory.begin() as db:
+            await save_issue_library(db, iid, pins)
+    async with factory.begin() as db:
+        assert (await read_issue_library(db, iid)).inherited_values["dimensions"] == "Digest"
+        (await db.get(Series, sid)).dimensions = '6.88" x 10.44"'
+    async with factory.begin() as db:
+        await save_issue_library(db, iid, pins)
+    async with factory.begin() as db:
+        series = await db.get(Series, sid)
+        series.color, series.paper_stock, series.dimensions = "color", "Bond", "Digest"
+    async with factory.begin() as db:
+        saved = await read_issue_library(db, iid)
+        assert {k: saved.values[k] for k in expected} == expected
+        assert all(saved.source_labels[k] == "Series" for k in expected)
+        assert expected.keys() <= set(saved.protected_fields)
+        assert not saved.inherited_values.keys() & expected.keys()
+        cleared = await save_issue_library(
+            db, iid, review(saved, **{k: {"source": "clear", "protect": True} for k in expected})
+        )
+        assert all(not cleared.values[k] for k in expected)
+        assert not cleared.inherited_values.keys() & expected.keys()
+    assert comic.read_bytes() == before
+
+
+async def test_legacy_issue_color_flag_takes_precedence_over_series_color(managed_series):
+    from pullbox.core.comicinfo_text import ColorFlag
+
+    factory, sid, *_ = managed_series
+    async with factory.begin() as db:
+        (await db.get(Series, sid)).color = "Color Cover; Color Interior"
+        issue = await db.scalar(select(Issue).where(Issue.series_id == sid))
+        iid = issue.id
+        issue.black_and_white = ColorFlag.YES
+    async with factory.begin() as db:
+        form = await read_issue_library(db, iid)
+        assert form.values["interior_color"] == "black_and_white"
+        assert "interior_color" not in form.inherited_values
+        assert form.inherited_codes["cover_color"] == "full_color"
 
 
 async def test_editor_can_override_physical_details_without_changing_tracking_types(managed_series):
@@ -370,8 +446,8 @@ async def test_issue_dimensions_and_stock_do_not_change_the_run_or_another_copy(
         sibling_id = sibling.id
     async with factory.begin() as db:
         form = await read_issue_library(db, iid)
-        assert form.publication_notes["dimensions"] == "Series suggests: Standard US."
-        assert form.publication_notes["paper_stock"] == "Series suggests: Glossy."
+        assert form.inherited_values["dimensions"] == "Standard US"
+        assert form.inherited_values["paper_stock"] == "Glossy"
         assert not form.values["dimensions"] and not form.values["paper_stock"]
         await save_issue_library(
             db,
@@ -390,11 +466,11 @@ async def test_issue_dimensions_and_stock_do_not_change_the_run_or_another_copy(
         form = await read_issue_library(db, iid)
         assert form.values["dimensions"] == "6 x 9 in"
         assert {"paper_stock", "dimensions"} <= set(form.protected_fields)
-        assert "paper_stock" not in form.publication_notes
+        assert "paper_stock" not in form.inherited_values
         assert form.values["paper_stock"] == ""
         other = await read_issue_library(db, sibling_id)
         assert other.values["dimensions"] == other.values["paper_stock"] == ""
-        assert other.publication_notes["dimensions"] == "Series suggests: Standard US."
+        assert other.inherited_values["dimensions"] == "Standard US"
         parent = await db.get(Series, sid)
         assert (parent.dimensions, parent.paper_stock) == ("Standard US", "Glossy")
     assert comic.read_bytes() == before
@@ -420,7 +496,7 @@ async def test_issue_dimensions_standardize_without_assigning_series_evidence(
     async with factory.begin() as db:
         form = await read_issue_library(db, iid)
         assert form.values["dimensions"] == ""
-        assert form.publication_notes["dimensions"] == f"Series suggests: {expected}."
+        assert form.inherited_values["dimensions"] == expected
         assert expected in form.publication_options["dimensions"]
         assert "Digest" in form.publication_options["dimensions"]
         await save_issue_library(
@@ -437,7 +513,7 @@ async def test_issue_dimensions_standardize_without_assigning_series_evidence(
         form = await read_issue_library(db, iid)
         assert form.values["dimensions"] == expected
         assert "dimensions" in form.protected_fields
-        assert "dimensions" not in form.publication_notes
+        assert "dimensions" not in form.inherited_values
         assert (await db.get(Series, sid)).dimensions == raw
         cleared = await save_issue_library(
             db,
@@ -450,7 +526,7 @@ async def test_issue_dimensions_standardize_without_assigning_series_evidence(
             ),
         )
         assert not cleared.values["dimensions"]
-        assert "dimensions" not in cleared.publication_notes
+        assert "dimensions" not in cleared.inherited_values
     assert comic.read_bytes() == before
 
 
@@ -466,7 +542,7 @@ async def test_legacy_size_survives_unrelated_edits_and_mixed_series_is_not_a_pr
         parent.dimensions = "Digest (#1-2); magazine size (#3)"
         iid = await db.scalar(select(Issue.id).where(Issue.series_id == sid))
         form = await read_issue_library(db, iid)
-        assert "dimensions" not in form.publication_notes
+        assert "dimensions" not in form.inherited_values
         assert parent.dimensions not in form.publication_options["dimensions"]
         # Simulate the old free-text editor.
         with monkeypatch.context() as patch:
@@ -502,7 +578,7 @@ async def test_legacy_size_survives_unrelated_edits_and_mixed_series_is_not_a_pr
         assert "dimensions" in saved.protected_fields
 
 
-async def test_cover_and_interior_suggestions_are_independent_issue_choices(managed_series):
+async def test_cover_and_interior_defaults_are_independent_issue_choices(managed_series):
     factory, sid, _, _, comic = managed_series
     before = comic.read_bytes()
     raw = "glossy cover; matte paper interiors"
@@ -512,8 +588,8 @@ async def test_cover_and_interior_suggestions_are_independent_issue_choices(mana
         iid = await db.scalar(select(Issue.id).where(Issue.series_id == sid))
     async with factory.begin() as db:
         form = await read_issue_library(db, iid)
-        assert form.publication_notes["cover_type"] == "Series suggests: Glossy."
-        assert form.publication_notes["paper_stock"] == "Series suggests: Matte."
+        assert form.inherited_values["cover_type"] == "Glossy"
+        assert form.inherited_values["paper_stock"] == "Matte"
         assert form.values["cover_type"] == form.values["paper_stock"] == ""
         await save_issue_library(
             db,
@@ -542,7 +618,7 @@ async def test_cover_and_interior_suggestions_are_independent_issue_choices(mana
         assert form.values["paper_stock"] == "Bond"
         assert "cover_type" in form.protected_fields
         assert "paper_stock" not in form.protected_fields
-        assert not {"paper_stock", "cover_type"} & form.publication_notes.keys()
+        assert not {"paper_stock", "cover_type"} & form.inherited_values.keys()
         assert (await db.get(Series, sid)).paper_stock == raw
     assert comic.read_bytes() == before
 

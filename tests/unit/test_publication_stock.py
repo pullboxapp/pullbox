@@ -2,7 +2,7 @@
 
 import pytest
 
-from pullbox.core.publication_stock import STOCK_OPTIONS, series_stock_hints, stock_choice
+from pullbox.core.publication_stock import STOCK_OPTIONS, series_stock_defaults, stock_choice
 
 
 @pytest.mark.parametrize(
@@ -24,14 +24,22 @@ from pullbox.core.publication_stock import STOCK_OPTIONS, series_stock_hints, st
         ),
         ("cardstock cover; glossy interior; matte interior", "Cardstock", None),
         ("glossy cover; unknown paper", "Glossy", None),
+        ("glossy; unknown interiors", None, None),
+        ("glossy covers; matte interiors; varies by printing", None, None),
+        ("glossy cover; foil variant cover; newsprint", None, "Newsprint"),
+        ("glossy cover [matte cover]; newsprint", None, "Newsprint"),
+        ("variant only [foil cover]; glossy interiors", None, "Glossy"),
+        ("matte [glossy]", None, None),
+        ("papier glacé [glossy interiors]", None, "Glossy"),
+        ("Unknown", None, None),
         ("glossy or matte covers", None, None),
         ("Foil", None, None),
         ("Case Bound", None, None),
         (None, None, None),
     ],
 )
-def test_series_hints_are_scoped_and_unambiguous(raw, cover, interior):
-    assert series_stock_hints(raw) == {
+def test_series_defaults_are_scoped_and_unambiguous(raw, cover, interior):
+    assert series_stock_defaults(raw) == {
         field: value for field, value in (("cover_type", cover), ("paper_stock", interior)) if value
     }
 

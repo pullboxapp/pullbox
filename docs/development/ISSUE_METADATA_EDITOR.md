@@ -37,6 +37,16 @@ options. A list of multiple editions or distributions is not a single choice.
 Imprints must belong to the series publisher. Genres and Keywords can use
 verified story consensus when the series has no list.
 
+**Cover color**, **Interior color**, **Cover type**, **Paper stock** and
+**Dimensions** follow the same rules only when the series description is
+unambiguous. Unqualified color or paper describes the interior, never the
+cover. For example, "Glossy cover; matte paper interiors" supplies both
+fields. Conflicting cover finishes leave the cover unset without discarding
+clear interior evidence. Dimensions must be a recognized size or a complete
+measurement with units. An existing ComicInfo BlackAndWhite value takes
+precedence over a series color. An inherited palette alone does not write a
+flag to the comic; saving a locked palette makes it an issue value.
+
 Opening the editor or saving an unrelated change does not copy a default
 into the issue. Lock the displayed value to keep it on this issue even if
 the source changes later. Clear an override and save unlocked to follow the
