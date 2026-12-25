@@ -1,4 +1,4 @@
-"""Phase B: Scoring algorithm tests using real-world NZBGeek metadata.
+"""Scoring algorithm tests using real-world NZBGeek and Prowlarr metadata.
 
 Validates size distribution, file count, age scoring, grab count,
 category validation, and score ranking against the expanded fixture.
@@ -9,14 +9,16 @@ Run:
 
 from __future__ import annotations
 
-import pytest
+from dataclasses import replace
 
 from pullbox.services.search_service import (
     _score_age,
     _score_category,
     _score_grabs,
     _score_size,
+    score_release,
 )
+from tests.conftest import make_release
 
 _MB = 1024 * 1024
 
@@ -77,32 +79,26 @@ class TestSizeDistribution:
 
 
 class TestFileCountValidation:
-    """NZB file counts should correlate with release type."""
+    """Check NZBGeek separately: torrent file counts have a different distribution."""
 
-    def test_majority_single_file(
+    def test_nzb_file_counts(
         self,
         nzbgeek_issue_results: list[dict],
     ) -> None:
-        """90% of individual issues should have ≤3 files."""
+        """An omitted file count must not penalize a single issue."""
+        assert len(nzbgeek_issue_results) > 100
+        if all(r["files"] is None for r in nzbgeek_issue_results):
+            release = make_release("Saga 024 (2014)")
+            assert score_release(release) == score_release(replace(release, file_count=1))
+            return
         with_files = [
             r for r in nzbgeek_issue_results if r.get("files") is not None and r["files"] > 0
         ]
-        if len(with_files) < 50:
-            pytest.skip("Insufficient file count data in fixture")
+        assert len(with_files) >= 50
         low_files = sum(1 for r in with_files if r["files"] <= 3)
         rate = low_files / len(with_files)
         assert rate >= 0.85, f"Only {rate:.1%} have ≤3 files ({low_files}/{len(with_files)})"
 
-    def test_high_file_count_is_rare(
-        self,
-        nzbgeek_issue_results: list[dict],
-    ) -> None:
-        """Less than 5% of results have >10 files (likely packs)."""
-        with_files = [
-            r for r in nzbgeek_issue_results if r.get("files") is not None and r["files"] > 0
-        ]
-        if len(with_files) < 50:
-            pytest.skip("Insufficient file count data")
         high = sum(1 for r in with_files if r["files"] > 10)
         rate = high / len(with_files)
         assert rate < 0.05, f"{rate:.1%} have >10 files ({high}/{len(with_files)})"
@@ -156,25 +152,28 @@ class TestGrabCountDistribution:
         self,
         nzbgeek_issue_results: list[dict],
     ) -> None:
-        """Dataset results have the grabs field (may be None if API doesn't provide it)."""
+        """NZBGeek's missing grab counts must not turn into popularity evidence."""
         assert len(nzbgeek_issue_results) > 100
-        # NZBGeek may not return grabs — verify the field exists in the schema
-        assert "grabs" in nzbgeek_issue_results[0]
+        assert all(r["grabs"] is None for r in nzbgeek_issue_results)
 
     def test_grab_range(
         self,
-        nzbgeek_issue_results: list[dict],
+        prowlarr_issue_results: list[dict],
     ) -> None:
-        """Grab counts span a meaningful range."""
+        """Actual Usenet grab counts influence ranking only when enabled."""
         grabs = [
             r["grabs"]
-            for r in nzbgeek_issue_results
-            if r.get("grabs") is not None and r["grabs"] > 0
+            for r in prowlarr_issue_results
+            if r["protocol"] == "usenet" and r["grabs"] is not None
         ]
-        if len(grabs) < 50:
-            pytest.skip("Insufficient grab data")
+        assert sum(g > 0 for g in grabs) >= 50
         assert max(grabs) >= 20, f"Max grabs only {max(grabs)}"
         assert min(grabs) >= 0
+        release = make_release("Saga 024 (2014)")
+        low = replace(release, grabs=min(grabs))
+        high = replace(release, grabs=max(grabs))
+        assert score_release(low) == score_release(high)
+        assert score_release(low, grabs_weight=10) < score_release(high, grabs_weight=10)
 
     def test_grab_none_handled_gracefully(self) -> None:
         """Grab count of None should not crash scoring functions."""

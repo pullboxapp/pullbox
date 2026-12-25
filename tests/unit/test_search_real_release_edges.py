@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -29,6 +30,7 @@ def _release_from_nzbgeek(row: dict[str, object]) -> ReleaseResult:
         seeders=None,
         leechers=None,
         grabs=int(row["grabs"]) if row.get("grabs") is not None else None,
+        file_count=int(row["files"]) if row.get("files") is not None else None,
         is_torrent=False,
         category=str(row.get("category") or ""),
         published_at=None,
@@ -52,10 +54,30 @@ def _release_from_prowlarr(row: dict[str, object]) -> ReleaseResult:
         seeders=int(row["seeders"]) if row.get("seeders") is not None else None,
         leechers=int(row["leechers"]) if row.get("leechers") is not None else None,
         grabs=int(row["grabs"]) if row.get("grabs") is not None else None,
+        file_count=int(row["files"]) if row.get("files") is not None else None,
         is_torrent=row.get("protocol") == "torrent",
         category=category,
         published_at=None,
     )
+
+
+def test_captured_file_counts_reach_scoring(prowlarr_issue_results: list[dict]) -> None:
+    """Use real torrent counts but hold title and other ranking inputs constant."""
+    rows = {
+        row["files"]: row
+        for row in prowlarr_issue_results
+        if row["protocol"] == "torrent" and row.get("files")
+    }
+    assert {1, 5, 6} <= rows.keys() and max(rows) > 10
+    single = replace(_release_from_prowlarr(rows[1]), title="Saga 024 (2014)")
+    baseline = score_release(single)
+    for count in (1, 5, 6, max(rows)):
+        observed = _release_from_prowlarr(rows[count])
+        assert observed.file_count == count
+        release = replace(single, file_count=observed.file_count)
+        assert score_release(release) == pytest.approx(baseline - (20 if count > 5 else 0))
+        pack = replace(release, title="Saga Pack (2014)")
+        assert score_release(pack) == pytest.approx(baseline - 20)
 
 
 def _absolute_wonder_woman_019(rows: list[dict[str, object]]) -> dict[str, object]:

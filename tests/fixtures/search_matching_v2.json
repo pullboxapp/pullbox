@@ -1,0 +1,851 @@
+{
+  "version": 2,
+  "status": "approved",
+  "policy": {
+    "mode": "automatic",
+    "thresholds": {
+      "issue": "medium",
+      "annual": "high",
+      "special": "high",
+      "one_shot": "high",
+      "tpb": "high",
+      "hc": "high",
+      "volume": "high",
+      "gn": "high",
+      "ogn": "high",
+      "deluxe": "high",
+      "omnibus": "high",
+      "compendium": "high"
+    },
+    "assumptions": [
+      "Each decision is independent. The issue is eligible, the source is ready, and there are no existing downloads or reviews.",
+      "Use default ignored phrases, neutral size and equal quality above the score floor. Threshold overrides merge with the defaults.",
+      "Publication facts are verified unless marked otherwise. Target data and identifiers are test inputs, not catalog assertions.",
+      "Origins identify zero-based April capture rows for title and protocol only. Buckets are not expected decisions.",
+      "Manual searches never initiate a download on their own. Ranking compares eligible exact hits; neither candidate is rejected."
+    ]
+  },
+  "groups": [
+    {
+      "target": {
+        "series_title": "Absolute Superman",
+        "issue_number": 18,
+        "series_year": 2024,
+        "issue_type": "issue",
+        "release_year": 2026
+      },
+      "cases": [
+        {
+          "id": "serial-date",
+          "title": "Absolute Superman 018 [2026] [Digital] [Pyrate-DCP]",
+          "source": "usenet",
+          "origin": "nzbgeek:issue_results:96",
+          "expected": "automatic_download",
+          "why": "The release year is the issue year, not the series start year."
+        },
+        {
+          "id": "wrong-number",
+          "title": "Absolute Superman 017 [2026] [Digital] [Pyrate-DCP]",
+          "source": "usenet",
+          "origin": "nzbgeek:issue_results:99",
+          "expected": "rejection",
+          "why": "The release is for the previous issue."
+        },
+        {
+          "id": "generic-indexer",
+          "title": "Absolute Superman 018 [2026] [Digital] [Pyrate-DCP]",
+          "source": "usenet",
+          "origin": "nzbgeek:issue_results:96",
+          "used_fallback": true,
+          "expected": "intervention",
+          "why": "The same hit from generic indexer fallback needs review."
+        },
+        {
+          "id": "independent-direct",
+          "title": "Absolute Superman #18 (2026)",
+          "source": "direct",
+          "origin": "synthetic",
+          "used_fallback": true,
+          "expected": "automatic_download",
+          "why": "An independent exact direct hit is not an indexer fallback."
+        },
+        {
+          "id": "independent-dc",
+          "title": "Absolute Superman 018 (2026).cbz",
+          "source": "dc",
+          "origin": "synthetic",
+          "used_fallback": true,
+          "expected": "automatic_download",
+          "why": "The indexer fallback flag does not downgrade an independent AirDC++ hit."
+        }
+      ]
+    },
+    {
+      "target": {
+        "series_title": "Absolute Superman",
+        "issue_number": 1,
+        "series_year": 2024,
+        "issue_type": "issue"
+      },
+      "cases": [
+        {
+          "id": "preview",
+          "title": "Absolute Superman 001 (2024) (All In Access Preview Edition) (digital-Empire)",
+          "source": "usenet",
+          "origin": "prowlarr:issue_results:110",
+          "expected": "rejection",
+          "why": "An issue number in a preview is not the complete issue."
+        },
+        {
+          "id": "noir",
+          "title": "Absolute Superman Noir Edition 001 (2024) (Rafa Sandoval Foil Variant) (Digital) (MikeNY76-Empire)",
+          "source": "usenet",
+          "origin": "prowlarr:issue_results:106",
+          "expected": "rejection",
+          "why": "The default ignored phrases exclude this edition."
+        }
+      ]
+    },
+    {
+      "target": {
+        "series_title": "Saga",
+        "issue_number": 24,
+        "series_year": 2012,
+        "issue_type": "issue",
+        "release_year": 2014
+      },
+      "cases": [
+        {
+          "id": "torrent-single",
+          "title": "Saga 024 (2014) (Digital) (Zone-Empire).cbr",
+          "source": "torrent",
+          "origin": "prowlarr:issue_results:952",
+          "expected": "automatic_download",
+          "why": "The torrent names the right series, issue and year."
+        },
+        {
+          "id": "torrent-pack",
+          "title": "Saga (001 - 023) (2012 - Ongoing) (Digital) (Zone-Empire)",
+          "source": "torrent",
+          "origin": "prowlarr:issue_results:951",
+          "expected": "rejection",
+          "why": "The range ends before the requested issue."
+        }
+      ]
+    },
+    {
+      "target": {
+        "series_title": "Hellblazer",
+        "issue_number": 1,
+        "series_year": 1988,
+        "issue_type": "issue",
+        "release_year": 1989,
+        "publication": {
+          "issue_designation": "annual",
+          "sources": {
+            "issue_designation": "gcd_local"
+          }
+        }
+      },
+      "cases": [
+        {
+          "id": "verified-annual",
+          "title": "Hellblazer Annual 001 [1989] [digital] [Marika-Empire]",
+          "source": "usenet",
+          "origin": "nzbgeek:non_issue_results:463",
+          "expected": "automatic_download",
+          "why": "Verified Annual takes precedence over legacy issue tracking."
+        }
+      ]
+    },
+    {
+      "target": {
+        "series_title": "Hellblazer",
+        "issue_number": 1,
+        "series_year": 1988,
+        "issue_type": "annual",
+        "release_year": 1989,
+        "publication": {
+          "issue_designation": "regular",
+          "sources": {
+            "issue_designation": "library"
+          }
+        }
+      },
+      "cases": [
+        {
+          "id": "regular-override",
+          "title": "Hellblazer Annual 001 [1989] [digital] [Marika-Empire]",
+          "source": "usenet",
+          "origin": "nzbgeek:non_issue_results:463",
+          "expected": "rejection",
+          "why": "A saved Regular designation rules out the annual despite the legacy type."
+        }
+      ]
+    },
+    {
+      "target": {
+        "series_title": "The Long Halloween",
+        "issue_number": 1,
+        "series_year": 1998,
+        "issue_type": "tpb",
+        "series_issue_count": 1,
+        "alternate_names": [
+          "Batman - The Long Halloween"
+        ],
+        "publication": {
+          "publication_type": "collected_edition",
+          "binding": "trade_paperback"
+        }
+      },
+      "cases": [
+        {
+          "id": "tpb-alias",
+          "title": "Batman - The Long Halloween TPB (1998)",
+          "source": "usenet",
+          "origin": "prowlarr:non_issue_results:237",
+          "expected": "automatic_download",
+          "why": "A known series alias and matching standalone paperback identify the book."
+        }
+      ]
+    },
+    {
+      "target": {
+        "series_title": "Gargoyles x Fantastic Four",
+        "issue_number": 1,
+        "series_year": 2025,
+        "issue_type": "one_shot",
+        "series_issue_count": 1,
+        "publication": {
+          "publishing_format": "one_shot"
+        }
+      },
+      "cases": [
+        {
+          "id": "standalone",
+          "title": "Gargoyles x Fantastic Four [2025] [One-Shot] [Dynamite Entertainment] [Digital-HD] [LeDuch]",
+          "source": "usenet",
+          "origin": "nzbgeek:issue_results:1354",
+          "expected": "automatic_download",
+          "why": "The one-shot is explicit, with matching title and year and no sibling issues."
+        }
+      ]
+    },
+    {
+      "target": {
+        "series_title": "Daredevil",
+        "issue_number": 1,
+        "series_year": 2026,
+        "issue_type": "issue",
+        "alternative_number": "688",
+        "verified_alternative": true
+      },
+      "cases": [
+        {
+          "id": "alternate-exact",
+          "title": "Daredevil #688 (2026)",
+          "source": "usenet",
+          "origin": "synthetic",
+          "expected": "automatic_download",
+          "why": "A verified, unique alternative number agrees on exact series and year."
+        },
+        {
+          "id": "alternate-undated",
+          "title": "Daredevil #688",
+          "source": "usenet",
+          "origin": "synthetic",
+          "expected": "rejection",
+          "why": "No year corroborates this alternative number."
+        },
+        {
+          "id": "alternate-tolerance",
+          "title": "Daredevil #688 (2025)",
+          "source": "usenet",
+          "origin": "synthetic",
+          "expected": "rejection",
+          "why": "Alternative numbers require an exact year even within normal tolerance."
+        },
+        {
+          "id": "alternate-suffix",
+          "title": "Daredevil #688A (2026)",
+          "source": "usenet",
+          "origin": "synthetic",
+          "expected": "rejection",
+          "why": "The suffix is part of the number."
+        },
+        {
+          "id": "alternate-pack",
+          "title": "Daredevil #688-690 (2026)",
+          "source": "usenet",
+          "origin": "synthetic",
+          "expected": "rejection",
+          "why": "A range is not an exact alternative number."
+        }
+      ]
+    },
+    {
+      "target": {
+        "series_title": "Daredevil",
+        "issue_number": 1,
+        "series_year": 2026,
+        "issue_type": "issue",
+        "alternative_number": "688",
+        "verified_alternative": false
+      },
+      "cases": [
+        {
+          "id": "unverified-number",
+          "title": "Daredevil #688 (2026)",
+          "source": "usenet",
+          "origin": "synthetic",
+          "expected": "rejection",
+          "why": "An unverified alternative cannot stand in for the canonical number."
+        }
+      ]
+    },
+    {
+      "target": {
+        "series_title": "Daredevil",
+        "issue_number": 1,
+        "series_year": 2026,
+        "issue_type": "issue",
+        "upc": "03600029145200111",
+        "isbn": "9780306406157"
+      },
+      "cases": [
+        {
+          "id": "full-upc",
+          "title": "Daredevil #1 [UPC 036000291452 00111]",
+          "source": "usenet",
+          "origin": "synthetic",
+          "thresholds": {
+            "issue": "high"
+          },
+          "expected": "automatic_download",
+          "why": "An exact full UPC corroborates the undated series and issue."
+        },
+        {
+          "id": "partial-upc",
+          "title": "Daredevil #1 [UPC 036000291452]",
+          "source": "usenet",
+          "origin": "synthetic",
+          "thresholds": {
+            "issue": "high"
+          },
+          "expected": "intervention",
+          "why": "The shared prefix adds no evidence. This undated hit falls short of High."
+        },
+        {
+          "id": "conflicting-upc",
+          "title": "Daredevil #1 (2026) [UPC 03600029145200121]",
+          "source": "usenet",
+          "origin": "synthetic",
+          "thresholds": {
+            "issue": "low"
+          },
+          "expected": "intervention",
+          "why": "A different full UPC requires review even at Low."
+        },
+        {
+          "id": "isbn-equivalence",
+          "title": "Daredevil #1 [ISBN 0-306-40615-2]",
+          "source": "usenet",
+          "origin": "synthetic",
+          "thresholds": {
+            "issue": "high"
+          },
+          "expected": "automatic_download",
+          "why": "An equivalent ISBN-10 corroborates the undated hit against ISBN-13."
+        },
+        {
+          "id": "invalid-isbn",
+          "title": "Daredevil #1 [ISBN 9780306406156]",
+          "source": "usenet",
+          "origin": "synthetic",
+          "thresholds": {
+            "issue": "high"
+          },
+          "expected": "intervention",
+          "why": "A bad check digit cannot elevate an undated hit to High."
+        },
+        {
+          "id": "wrong-series-upc",
+          "title": "Batman #1 (2026) [UPC 03600029145200111]",
+          "source": "usenet",
+          "origin": "synthetic",
+          "expected": "rejection",
+          "why": "The same UPC cannot override a different series."
+        },
+        {
+          "id": "wrong-number-isbn",
+          "title": "Daredevil #2 (2026) [ISBN 0-306-40615-2]",
+          "source": "usenet",
+          "origin": "synthetic",
+          "expected": "rejection",
+          "why": "The same ISBN cannot override a different issue."
+        }
+      ]
+    },
+    {
+      "target": {
+        "series_title": "The Joker: Death of the Family",
+        "issue_number": 1,
+        "series_year": 2013,
+        "issue_type": "tpb",
+        "series_issue_count": 1,
+        "publisher": "DC Comics",
+        "publication": {
+          "publication_type": "collected_edition",
+          "binding": "hardcover",
+          "sources": {
+            "binding": "library"
+          }
+        }
+      },
+      "cases": [
+        {
+          "id": "verified-hc",
+          "title": "The Joker Death of the Family HC 01 (2013)",
+          "source": "usenet",
+          "origin": "synthetic",
+          "expected": "automatic_download",
+          "why": "The explicit hardcover matches, despite the legacy TPB type."
+        },
+        {
+          "id": "other-binding",
+          "title": "The Joker Death of the Family TPB 01 (2013)",
+          "source": "usenet",
+          "origin": "synthetic",
+          "thresholds": {
+            "tpb": "low",
+            "hc": "low"
+          },
+          "expected": "intervention",
+          "why": "The paperback is independently ownable. Never substitute it automatically."
+        },
+        {
+          "id": "legacy-never",
+          "title": "The Joker Death of the Family HC 01 (2013)",
+          "source": "usenet",
+          "origin": "synthetic",
+          "thresholds": {
+            "tpb": "never"
+          },
+          "expected": "intervention",
+          "why": "The stricter saved rule for the legacy tracking type still applies."
+        },
+        {
+          "id": "current-never",
+          "title": "The Joker Death of the Family HC 01 (2013)",
+          "source": "usenet",
+          "origin": "synthetic",
+          "thresholds": {
+            "hc": "never"
+          },
+          "expected": "intervention",
+          "why": "Never on the verified type still allows manual review."
+        },
+        {
+          "id": "publisher-alias",
+          "title": "The Joker Death of the Family HC 01 (2013)",
+          "source": "direct",
+          "origin": "synthetic",
+          "parsed": {
+            "publisher": "DC"
+          },
+          "expected": "automatic_download",
+          "why": "The direct source reports a known alias of DC Comics."
+        },
+        {
+          "id": "publisher-disagrees",
+          "title": "The Joker Death of the Family HC 01 (2013)",
+          "source": "direct",
+          "origin": "synthetic",
+          "parsed": {
+            "publisher": "Marvel"
+          },
+          "expected": "intervention",
+          "why": "A contradictory publisher puts this book below High."
+        }
+      ]
+    },
+    {
+      "target": {
+        "series_title": "The Joker: Death of the Family",
+        "issue_number": 1,
+        "series_year": 2013,
+        "issue_type": "tpb",
+        "series_issue_count": 1,
+        "publisher": "DC Comics",
+        "publication": {
+          "publication_type": "collected_edition",
+          "binding": "hardcover",
+          "sources": {
+            "binding": "metron"
+          },
+          "conflicts": [
+            "binding"
+          ]
+        }
+      },
+      "cases": [
+        {
+          "id": "disputed-binding",
+          "title": "The Joker Death of the Family HC 01 (2013)",
+          "source": "usenet",
+          "origin": "synthetic",
+          "expected": "intervention",
+          "why": "Conflicting binding evidence cannot justify an automatic download."
+        }
+      ]
+    },
+    {
+      "target": {
+        "series_title": "Death Metal",
+        "issue_number": 1,
+        "series_year": 2024,
+        "issue_type": "hc",
+        "series_issue_count": 1,
+        "publication": {
+          "binding": "hardcover",
+          "edition_types": [
+            "omnibus"
+          ]
+        }
+      },
+      "cases": [
+        {
+          "id": "compound-edition",
+          "title": "Death Metal Omnibus HC 01 (2024)",
+          "source": "usenet",
+          "origin": "synthetic",
+          "expected": "automatic_download",
+          "why": "Omnibus and hardcover describe independent matching attributes."
+        },
+        {
+          "id": "wrong-edition",
+          "title": "Death Metal Compendium HC 01 (2024)",
+          "source": "usenet",
+          "origin": "synthetic",
+          "expected": "rejection",
+          "why": "A compendium is not the requested omnibus even in the same binding."
+        }
+      ]
+    },
+    {
+      "target": {
+        "series_title": "Judge Dredd",
+        "issue_number": 1,
+        "series_year": 2024,
+        "issue_type": "issue",
+        "series_issue_count": 3,
+        "publication": {
+          "publication_type": "collected_edition",
+          "binding": "trade_paperback",
+          "volume_number": 2
+        }
+      },
+      "cases": [
+        {
+          "id": "verified-volume",
+          "title": "Judge Dredd TPB 02 (2024)",
+          "source": "usenet",
+          "origin": "synthetic",
+          "expected": "automatic_download",
+          "why": "The verified printed volume takes precedence over the tracking slot."
+        },
+        {
+          "id": "wrong-volume",
+          "title": "Judge Dredd TPB 01 (2024)",
+          "source": "usenet",
+          "origin": "synthetic",
+          "expected": "rejection",
+          "why": "The slot number cannot override the verified volume."
+        },
+        {
+          "id": "issue-not-book",
+          "title": "Judge Dredd #2 (2024)",
+          "source": "usenet",
+          "origin": "synthetic",
+          "expected": "rejection",
+          "why": "Single issue 2 is not paperback volume 2."
+        }
+      ]
+    },
+    {
+      "target": {
+        "series_title": "Superman Red & Blue",
+        "issue_number": 1,
+        "series_year": 2025,
+        "issue_type": "special",
+        "publication": {
+          "issue_designation": "special"
+        }
+      },
+      "cases": [
+        {
+          "id": "special",
+          "title": "Superman Red &amp; Blue 2025 Special 001 [2025] [Webrip] [The Last Kryptonian-DCP]",
+          "source": "usenet",
+          "origin": "prowlarr:non_issue_results:102",
+          "expected": "automatic_download",
+          "why": "An encoded ampersand does not change the special's identity."
+        }
+      ]
+    },
+    {
+      "target": {
+        "series_title": "Bowling with Corpses",
+        "issue_number": 1,
+        "series_year": 2024,
+        "issue_type": "gn",
+        "series_issue_count": 1,
+        "publication": {
+          "publication_type": "graphic_novel",
+          "publishing_format": "one_shot",
+          "binding": "hardcover"
+        }
+      },
+      "cases": [
+        {
+          "id": "graphic-novel",
+          "title": "Bowling with Corpses HC 01 (2024)",
+          "source": "usenet",
+          "origin": "synthetic",
+          "expected": "automatic_download",
+          "why": "A one-shot publication schedule does not turn a hardcover graphic novel into a serial."
+        }
+      ]
+    },
+    {
+      "target": {
+        "series_title": "North Harbor",
+        "issue_number": 1,
+        "series_year": 2024,
+        "issue_type": "ogn",
+        "series_issue_count": 1,
+        "publication": {
+          "publication_type": "graphic_novel",
+          "edition_types": [
+            "original_graphic_novel"
+          ]
+        }
+      },
+      "cases": [
+        {
+          "id": "original-novel",
+          "title": "North Harbor OGN 01 (2024)",
+          "source": "usenet",
+          "origin": "synthetic",
+          "expected": "automatic_download",
+          "why": "The original graphic novel is explicitly identified."
+        }
+      ]
+    },
+    {
+      "target": {
+        "series_title": "North Harbor",
+        "issue_number": 1,
+        "series_year": 2024,
+        "issue_type": "deluxe",
+        "publication": {
+          "edition_types": [
+            "deluxe"
+          ]
+        }
+      },
+      "cases": [
+        {
+          "id": "deluxe",
+          "title": "North Harbor Deluxe Edition 01 (2024)",
+          "source": "usenet",
+          "origin": "synthetic",
+          "expected": "automatic_download",
+          "why": "The deluxe edition has a matching ordinal and year."
+        }
+      ]
+    },
+    {
+      "target": {
+        "series_title": "North Harbor",
+        "issue_number": 1,
+        "series_year": 2024,
+        "issue_type": "compendium",
+        "publication": {
+          "edition_types": [
+            "compendium"
+          ]
+        }
+      },
+      "cases": [
+        {
+          "id": "compendium",
+          "title": "North Harbor Compendium 01 (2024)",
+          "source": "usenet",
+          "origin": "synthetic",
+          "expected": "automatic_download",
+          "why": "The compendium is named explicitly."
+        }
+      ]
+    },
+    {
+      "target": {
+        "series_title": "North Harbor",
+        "issue_number": 2,
+        "series_year": 2024,
+        "issue_type": "volume",
+        "publication": {
+          "publication_type": "collected_edition",
+          "volume_number": 2
+        }
+      },
+      "cases": [
+        {
+          "id": "volume",
+          "title": "North Harbor Vol. 2 (2024)",
+          "source": "usenet",
+          "origin": "synthetic",
+          "expected": "automatic_download",
+          "why": "An explicit volume matches without inventing a binding."
+        }
+      ]
+    },
+    {
+      "target": {
+        "series_title": "North Harbor",
+        "issue_number": 1,
+        "series_year": 2024,
+        "issue_type": "omnibus",
+        "publication": {
+          "edition_types": [
+            "omnibus"
+          ]
+        }
+      },
+      "cases": [
+        {
+          "id": "omnibus-never",
+          "title": "North Harbor Omnibus 01 (2024)",
+          "source": "usenet",
+          "origin": "synthetic",
+          "thresholds": {
+            "omnibus": "never"
+          },
+          "expected": "intervention",
+          "why": "A matching omnibus still respects the user's Never threshold."
+        }
+      ]
+    }
+  ],
+  "ranking_base": {
+    "target": {
+      "series_title": "Saga",
+      "issue_number": 24,
+      "series_year": 2012,
+      "issue_type": "issue",
+      "release_year": 2014
+    },
+    "title": "Saga #24 (2014)"
+  },
+  "ranking": [
+    {
+      "id": "series-language",
+      "series_language": "fr",
+      "settings": {
+        "preferred_language": "en",
+        "search_prefer_series_language": true
+      },
+      "candidates": {
+        "english": {
+          "source": "direct",
+          "language": "en"
+        },
+        "french": {
+          "source": "direct",
+          "language": "fr"
+        }
+      },
+      "preferred": "french",
+      "why": "The series language takes priority when enabled."
+    },
+    {
+      "id": "global-language",
+      "series_language": "fr",
+      "settings": {
+        "preferred_language": "en",
+        "search_prefer_series_language": false
+      },
+      "candidates": {
+        "english": {
+          "source": "direct",
+          "language": "en"
+        },
+        "french": {
+          "source": "direct",
+          "language": "fr"
+        }
+      },
+      "preferred": "english",
+      "why": "Opting out restores the global preference."
+    },
+    {
+      "id": "unknown-language",
+      "series_language": null,
+      "settings": {
+        "preferred_language": "en",
+        "search_prefer_series_language": true
+      },
+      "candidates": {
+        "english": {
+          "source": "direct",
+          "language": "en"
+        },
+        "french": {
+          "source": "direct",
+          "language": "fr"
+        }
+      },
+      "preferred": "english",
+      "why": "Missing series language falls back to the global setting."
+    },
+    {
+      "id": "pack-boundary",
+      "settings": {
+        "max_file_count": 5,
+        "score_penalty_pack": -20
+      },
+      "candidates": {
+        "six": {
+          "source": "torrent",
+          "file_count": 6
+        },
+        "five": {
+          "source": "torrent",
+          "file_count": 5
+        }
+      },
+      "preferred": "five",
+      "why": "Only the count above the limit incurs a penalty. Neither proves issue coverage."
+    },
+    {
+      "id": "source-order",
+      "settings": {
+        "source_priority": [
+          "torrent",
+          "usenet",
+          "direct"
+        ]
+      },
+      "candidates": {
+        "usenet": {
+          "source": "usenet"
+        },
+        "torrent": {
+          "source": "torrent"
+        }
+      },
+      "preferred": "torrent",
+      "why": "The configured source order breaks a quality tie across lanes."
+    }
+  ]
+}
