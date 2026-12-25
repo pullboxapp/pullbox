@@ -736,7 +736,8 @@ async def test_issue_search_routes_log_no_runtime_and_runtime_results(
         issue_title="Issue #9",
         series_year=2025,
     )
-    outcome = _outcome(target, release=release)
+    # The indexer-only pick is not necessarily the winner in the combined results.
+    outcome = _outcome(target, release=release, confidence=MatchConfidence.MEDIUM)
     no_runtime = _bundle(issue_id, runtime=None, outcome=None)
     runtime_bundle = _bundle(
         issue_id,
@@ -765,6 +766,8 @@ async def test_issue_search_routes_log_no_runtime_and_runtime_results(
         interactive = await issues_api.get_search_results(issue_id, object(), session)
         assert interactive.search_log_id is not None
         assert interactive.matched[0].title == release.title
+        log = await session.get(SearchLog, interactive.search_log_id)
+        assert log is not None and log.best_confidence == interactive.matched[0].confidence
 
 
 @pytest.mark.asyncio

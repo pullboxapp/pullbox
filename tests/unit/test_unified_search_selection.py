@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 
 from pullbox.core.acquisition import AcquisitionProtocol
 from pullbox.models.issue import IssueType
+from pullbox.models.library import MatchConfidence
 from pullbox.providers.base import ReleaseResult
 from pullbox.providers.direct.contract import DirectCandidate, DirectParsedCandidate
 from pullbox.services.airdcpp_search_types import (
@@ -22,6 +23,7 @@ from pullbox.services.direct_search_coordinator import (
     DirectValidatedCandidate,
 )
 from pullbox.services.release_validator import ReleaseValidator
+from pullbox.services.search_service import has_fast_match
 from pullbox.services.search_source_selection import rank_search_sources, select_search_source
 from pullbox.services.search_targets import IssueSearchOutcome, IssueSearchTarget
 
@@ -461,6 +463,53 @@ def test_direct_semantic_confidence_precedes_provider_priority() -> None:
     )
 
     assert ranked[0].direct_result is exact_annas
+
+
+def test_eligibility_honors_user_thresholds_and_keeps_priority_among_peers() -> None:
+    index = _release("Batman 001 (2016)", "Index", is_torrent=False)
+    direct = _direct_result(_release("Batman 001 (2016) (Digital).cbz", "Direct"))
+    outcome = _outcome(index, direct)
+    medium = replace(outcome.matched[0], confidence=MatchConfidence.MEDIUM)
+    outcome = replace(outcome, matched=[medium], best_validation=medium)
+    priority = ["usenet", "direct", "torrent"]
+    assert rank_search_sources(outcome, {}, source_priority=priority)[0].source_kind == "indexer"
+    strict = {"issue": "high"}
+    ranked = rank_search_sources(outcome, {}, source_priority=priority, type_thresholds=strict)
+    assert [r.source_kind for r in ranked] == ["direct", "indexer"]
+    generic = replace(outcome, used_fallback=True)
+    assert rank_search_sources(generic, {}, source_priority=priority)[0].source_kind == "direct"
+    assert not has_fast_match(outcome, type_thresholds={"issue": "never"})
+    fast = replace(outcome, direct_outcome=None)
+    assert has_fast_match(fast)
+    assert not has_fast_match(fast, type_thresholds=strict)
+    assert not has_fast_match(replace(fast, used_fallback=True))
+
+
+def test_fast_match_requires_score_and_resolved_publication_threshold() -> None:
+    hit = _release("Batman 001 (2016)", "Index")
+    outcome = _indexer_only_outcome(hit)
+    assert not has_fast_match(outcome, eval_kwargs={"min_score": 101})
+    assert not has_fast_match(_outcome(hit, None), eval_kwargs={"min_score": 101})
+    medium = replace(
+        outcome.matched[0], confidence=MatchConfidence.MEDIUM, matching_type=IssueType.TPB
+    )
+    assert not has_fast_match(replace(outcome, matched=[medium]))
+    review = replace(outcome.matched[0], review_reason="Check this run")
+    assert not has_fast_match(replace(outcome, matched=[review]))
+
+
+def test_indexer_only_eligibility_precedes_cached_source_priority() -> None:
+    first = _release("Batman 001 (2016)", "Index", is_torrent=False)
+    second = _release("Batman 001 (2016) (Digital).cbz", "Torrent")
+    outcome = _indexer_only_outcome(first, second)
+    medium = replace(outcome.matched[0], confidence=MatchConfidence.MEDIUM)
+    outcome = replace(
+        outcome, matched=[medium, outcome.matched[1]], best_validation=medium, best_release=first
+    )
+    ranked = rank_search_sources(
+        outcome, {}, source_priority=["usenet", "torrent"], type_thresholds={"issue": "high"}
+    )
+    assert [r.release for r in ranked] == [second, first]
 
 
 def test_indexer_only_selection_preserves_precomputed_winner() -> None:

@@ -153,6 +153,7 @@ async def route_search_acquisition(
         outcome,
         eval_kwargs,
         source_priority=source_priority,
+        type_thresholds=type_thresholds,
     )
     if not ranked:
         return SearchAcquisitionRoutingResult(0, 0, "no_match", None, None)

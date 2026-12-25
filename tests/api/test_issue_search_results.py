@@ -443,6 +443,28 @@ def test_interactive_results_respect_direct_source_priority() -> None:
     assert [item.source_kind for item in ordered] == ["direct", "indexer"]
 
 
+def test_interactive_eligibility_precedes_protocol_preference() -> None:
+    from dataclasses import replace
+
+    from pullbox.api.v1.issues import build_interactive_results
+
+    release = _make_release("Batman 001 (2016)", is_torrent=False)
+    validation = ReleaseValidator().validate_all_results(
+        [release], wanted_series="Batman", wanted_issue=1, wanted_year=2016
+    )[0][0]
+    medium = replace(validation, confidence=MatchConfidence.MEDIUM)
+    torrent = _make_release("Batman 001 (2016) (Digital).cbz", is_torrent=True)
+    high = replace(validation, confidence=MatchConfidence.HIGH, release=torrent)
+    rows, _ = build_interactive_results(
+        [medium, high],
+        [],
+        {},
+        source_priority=["usenet", "torrent"],
+        type_thresholds={"issue": "high"},
+    )
+    assert [row.auto_grabbable for row in rows] == [True, False]
+
+
 def test_interactive_direct_results_prefer_quality_before_provider_priority() -> None:
     from pullbox.api.v1.issues import (
         build_interactive_results,

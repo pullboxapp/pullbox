@@ -1437,6 +1437,7 @@ class TestSettingsRouteContracts:
             assert "Lower scores remain visible in manual searches." in response.text
             assert "Size alone does not reject a release." in response.text
             assert "0% = quality only, 100% = confidence only." in response.text
+            assert "no result qualifies for automatic download" in response.text
             assert "only through a generic fallback require review." in response.text
             assert (
                 "Matches exclude a release unless the phrase is in the series title."

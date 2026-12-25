@@ -7,6 +7,7 @@ from itertools import groupby
 from typing import TYPE_CHECKING, Literal
 
 from pullbox.services.search_evaluation import DEFAULT_MIN_SCORE, _select_best_validation
+from pullbox.services.search_runtime import DEFAULT_TYPE_THRESHOLDS, should_auto_grab
 from pullbox.services.search_scoring import (
     DEFAULT_MAX_SIZE_MB,
     DEFAULT_MIN_SIZE_MB,
@@ -50,12 +51,14 @@ def select_search_source(
     eval_kwargs: SearchEvalKwargs,
     *,
     source_priority: list[str] | None = None,
+    type_thresholds: dict[str, str] | None = None,
 ) -> SearchSourceSelection | None:
     """Rank indexer and direct matches with the existing deterministic scorer."""
     ranked = rank_search_sources(
         outcome,
         eval_kwargs,
         source_priority=source_priority,
+        type_thresholds=type_thresholds,
         limit=1,
     )
     return ranked[0] if ranked else None
@@ -66,12 +69,21 @@ def rank_search_sources(
     eval_kwargs: SearchEvalKwargs,
     *,
     source_priority: list[str] | None = None,
+    type_thresholds: dict[str, str] | None = None,
+    eligible_only: bool = False,
     limit: int | None = None,
 ) -> tuple[SearchSourceSelection, ...]:
-    """Return fallback candidates by repeatedly applying the existing scorer."""
+    """Rank eligible releases before review suggestions, preserving policy within each tier."""
     if limit is not None and limit <= 0:
         return ()
     eval_kwargs = series_scoring_options(eval_kwargs, outcome.target.language)
+    thresholds = DEFAULT_TYPE_THRESHOLDS if type_thresholds is None else type_thresholds
+
+    def eligible(validation: ValidationResult, *, indexer: bool) -> bool:
+        # Generic indexer fallback must not downgrade independent direct or DC hits.
+        return not (indexer and outcome.used_fallback) and should_auto_grab(
+            validation.confidence, outcome.target.issue_type, thresholds, validation=validation
+        )
 
     direct_matches = (
         tuple(
@@ -86,13 +98,18 @@ def rank_search_sources(
     ranked: list[SearchSourceSelection] = []
     indexer_matches = outcome.matched
     if (
-        not direct_matches
+        not eligible_only
+        and not direct_matches
         and not dc_matches
         and outcome.best_validation is not None
         and outcome.best_release is not None
+        and (
+            eligible(outcome.best_validation, indexer=True)
+            or not any(eligible(v, indexer=True) for v in indexer_matches)
+        )
     ):
-        # Search evaluation already selected this winner. Preserve that result
-        # instead of scoring it a second time solely to build a fallback list.
+        # Reuse the scored winner only within its tier. Fast checks the score
+        # floor itself, even when handed a previously selected indexer result.
         ranked.append(
             SearchSourceSelection(
                 source_kind="indexer",
@@ -265,11 +282,22 @@ def rank_search_sources(
                 return next(item for item in peers if item[1] is selected)
         return None
 
-    remaining = list(candidates)
-    while remaining and (limit is None or len(ranked) < limit):
+    # Keep the tiers separate through direct-provider and DC tie-breaking too.
+    remaining = []
+    review = []
+    for item in candidates:
+        if eligible(item[1], indexer=item[2] is None and item[3] is None):
+            remaining.append(item)
+        elif not eligible_only:
+            review.append(item)
+    while (remaining or review) and (limit is None or len(ranked) < limit):
+        if not remaining:
+            remaining, review = review, []
         selected = _select([item[1] for item in remaining])
         if selected is None:
-            break
+            # No candidate in this tier clears the score floor.
+            remaining.clear()
+            continue
         selected_item = next(item for item in remaining if item[1] is selected)
         evidence_rank = match_evidence_rank(selected.confidence, selected.review_reason)
         compatible = [

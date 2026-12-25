@@ -6,17 +6,27 @@ import asyncio
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
+
+import pytest
 
 from pullbox.models.direct_acquisition import DirectResolverKind
 from pullbox.models.issue import IssueType
+from pullbox.models.library import MatchConfidence
 from pullbox.providers.base import ProviderRegistry, ReleaseResult
+from pullbox.providers.direct.contract import DirectCandidate, DirectParsedCandidate
 from pullbox.services.blocklist_service import BlocklistService
 from pullbox.services.direct_resolver_service import ResolverAttemptProgress
 from pullbox.services.direct_search_coordinator import (
     DirectSearchOutcome,
     DirectSearchProvider,
+    DirectValidatedCandidate,
+    _candidate_release,
+    _validate_direct_candidate,
 )
+from pullbox.services.release_validator import ReleaseValidator
 from pullbox.services.search_service import SearchService
+from pullbox.services.search_source_selection import rank_search_sources
 from pullbox.services.search_targets import IssueSearchTarget
 
 if TYPE_CHECKING:
@@ -104,6 +114,111 @@ async def test_quick_first_deep_fallback_searches_direct_provider_only_once(
     assert indexer_calls == 3
     assert direct_calls == 1
     assert outcome.direct_outcome is not None
+
+
+@pytest.mark.parametrize(
+    ("series", "kind", "number", "subtitle", "year", "indexed", "expected"),
+    [
+        (
+            "Immortal Thor",
+            IssueType.VOLUME,
+            2,
+            "All Trials Are One",
+            2024,
+            "Immortal.Thor.v02-All.Trials.Are.One.2024.Digital.Shan-Empire",
+            "indexer",
+        ),
+        (
+            "Monstress",
+            IssueType.TPB,
+            1,
+            "Awakening",
+            2016,
+            "Monstress v01 - Awakening (2016) (digital) (dargh-Empire)",
+            "direct",
+        ),
+    ],
+)
+async def test_collection_search_prefers_eligible_winner_before_source_priority(
+    db_session: AsyncSession,
+    series: str,
+    kind: IssueType,
+    number: int,
+    subtitle: str,
+    year: int,
+    indexed: str,
+    expected: str,
+) -> None:
+    target = IssueSearchTarget(
+        issue_id=72,
+        series_id=18,
+        series_title=series,
+        issue_number=number,
+        issue_type=kind,
+        release_year=year,
+        issue_title=f"Vol. {number}: {subtitle}" if kind == IssueType.VOLUME else None,
+        series_year=year if kind == IssueType.VOLUME else None,
+    )
+    provider = _provider()
+    title = f"{series} Vol. {number} \u2013 {subtitle} (TPB) ({year})"
+    candidate = DirectCandidate(
+        provider_candidate_id="collected",
+        source_reference="https://getcomics.org/post",
+        display_title=title,
+        raw_title=title,
+        provider_confidence=0.98,
+        parsed=DirectParsedCandidate(
+            series_title=f"{series} \u2013 {subtitle}",
+            volume=str(number),
+            year=year,
+            format="tpb",
+            language="en",
+            issue_numbers=[],
+        ),
+    )
+    release = _candidate_release(provider, candidate)
+    validation = _validate_direct_candidate(
+        ReleaseValidator(), release=release, candidate=candidate, target=target
+    )
+    assert validation.is_match and not validation.review_reason
+    direct = DirectValidatedCandidate(
+        provider=provider, candidate=candidate, release=release, validation=validation
+    )
+    run_direct = AsyncMock(return_value=DirectSearchOutcome((direct,), (), (), 1, 2))
+    usenet = ReleaseResult(
+        title=indexed,
+        indexer_name="Index",
+        download_url="https://example.test/volume",
+        size_bytes=150_000_000,
+        age_days=1,
+        seeders=None,
+        leechers=None,
+        grabs=10,
+        is_torrent=False,
+        category="7030",
+    )
+    # Thor's indexer result only appears in Deep. For Monstress both sources
+    # compete in the same pass, with the review-only indexer preferred by policy.
+    batches = [([usenet], {}, [])]
+    if expected == "indexer":
+        batches.insert(0, ([], {}, []))
+    service = SearchService(
+        ProviderRegistry(), direct_providers=(provider,), direct_search_func=run_direct
+    )
+    service._run_query_batch_with_provenance = AsyncMock(side_effect=batches)
+    priority = ["dc", "usenet", "direct", "torrent"]
+    outcome = await service.search_issue_target_quick_first(
+        db_session, target, source_priority=priority
+    )
+    run_direct.assert_awaited_once()
+    assert outcome.mode == ("deep" if expected == "indexer" else "fast")
+    ranked = rank_search_sources(outcome, {}, source_priority=priority)
+    assert ranked[0].source_kind == expected
+    assert [r.validation.confidence for r in ranked] == [
+        MatchConfidence.HIGH,
+        MatchConfidence.MEDIUM,
+    ]
+    assert ranked[1].validation.review_reason is None
 
 
 async def test_collection_quick_first_does_not_stop_on_standard_issue_false_positive(

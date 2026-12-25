@@ -30,6 +30,7 @@ from pullbox.services.release_validator import (
     ReleaseValidator,
     ValidationResult,
 )
+from pullbox.services.search_source_selection import rank_search_sources
 from pullbox.services.search_statistics import SearchStats as SearchStats
 from pullbox.services.search_statistics import get_search_stats as get_search_stats
 from pullbox.services.search_targets import (
@@ -118,15 +119,17 @@ IssueSearchOutcome = _search_targets.IssueSearchOutcome
 SearchAttempts = _search_issue_runner.SearchAttempts
 
 
-def has_fast_match(outcome: IssueSearchOutcome) -> bool:
-    """Keep weak suggestions, but let Deep look for a confirmed match first."""
-
-    def sufficient(v: ValidationResult) -> bool:
-        return _search_scoring.match_evidence_rank(v.confidence, v.review_reason) == 0
-
-    return any(sufficient(v) for v in outcome.matched) or bool(
-        outcome.direct_outcome
-        and any(sufficient(v.validation) for v in outcome.direct_outcome.matched)
+def has_fast_match(
+    outcome: IssueSearchOutcome,
+    *,
+    eval_kwargs: SearchEvalKwargs | None = None,
+    type_thresholds: dict[str, str] | None = None,
+) -> bool:
+    """Only stop Fast when a candidate clears both acquisition and score thresholds."""
+    return bool(
+        rank_search_sources(
+            outcome, eval_kwargs or {}, type_thresholds=type_thresholds, eligible_only=True, limit=1
+        )
     )
 
 
@@ -592,6 +595,7 @@ class SearchService:
         eval_kwargs: SearchEvalKwargs | None = None,
         validator_kwargs: ValidatorKwargs | None = None,
         source_priority: list[str] | None = None,
+        type_thresholds: dict[str, str] | None = None,
         enable_deep_fallback: bool = True,
         session_lock: asyncio.Lock | None = None,
     ) -> IssueSearchOutcome:
@@ -599,7 +603,7 @@ class SearchService:
 
         This keeps automated bulk searches aligned with issue-scoped manual search:
         try the exact fast path first, then fall back to deep search only when
-        the exact pass does not validate a match.
+        the exact pass has no eligible winner.
         """
 
         attempts = SearchAttempts()
@@ -614,7 +618,9 @@ class SearchService:
             source_priority=source_priority,
             session_lock=session_lock,
         )
-        if not enable_deep_fallback or has_fast_match(fast_outcome):
+        if not enable_deep_fallback or has_fast_match(
+            fast_outcome, eval_kwargs=eval_kwargs, type_thresholds=type_thresholds
+        ):
             fast_outcome.search_details["search_strategy"] = (
                 "quick_first" if fast_outcome.matched else "quick_first_single_pass"
             )
@@ -646,6 +652,7 @@ class SearchService:
         eval_kwargs: SearchEvalKwargs | None = None,
         validator_kwargs: ValidatorKwargs | None = None,
         source_priority: list[str] | None = None,
+        type_thresholds: dict[str, str] | None = None,
         enable_deep_fallback: bool = True,
         concurrency: int = DEFAULT_WANTED_SEARCH_CONCURRENCY,
         on_outcome: _search_targets.SearchOutcomeCallback | None = None,
@@ -673,6 +680,7 @@ class SearchService:
                 eval_kwargs=eval_kwargs,
                 validator_kwargs=validator_kwargs,
                 source_priority=source_priority,
+                type_thresholds=type_thresholds,
                 enable_deep_fallback=enable_deep_fallback,
                 session_lock=session_lock,
             )

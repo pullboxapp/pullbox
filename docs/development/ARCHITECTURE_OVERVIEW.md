@@ -812,9 +812,9 @@ Search and acquisition are coordinated through several focused service modules:
   series, issue-number, or issue-type mismatches. Search diagnostics record the
   date-evidence basis. Bare four-digit issues require a known series prefix so
   numeric titles such as `Marvel 1602` remain intact.
-- `search_scoring.py` and `search_evaluation.py` rank acceptable releases. The
-  configured Search Priority orders the `usenet`, `torrent`, and `direct`
-  source lanes. Within each lane, the deterministic quality score includes the
+- `search_scoring.py` and `search_evaluation.py` rank acceptable releases.
+  Within each eligibility and evidence tier, Search Priority orders the
+  Usenet, torrent, direct and AirDC++ sources. The quality score includes the
   individual indexer or direct-provider priority; lower numeric priority is
   preferred.
 - `download_service.py` sends selected releases to a configured download
@@ -836,7 +836,7 @@ Wanted issue or manual search
   -> Search enabled indexers
   -> Parse release titles
   -> Validate against series, issue, year, and type
-  -> Order accepted results by source lane, then score within each lane
+  -> Rank eligible results before review suggestions, then apply source preferences
   -> Grab the selected result, falling through on an expected queue failure
   -> Monitor download
   -> Process completed files
@@ -862,6 +862,11 @@ Wanted issue or manual search
 
 - Search behavior is intentionally split into smaller modules so parsing,
   validation, scoring, indexing, and orchestration can be tested separately.
+- With Two-Pass Search enabled, Fast stops only when a result clears both the
+  minimum score and the publication's automatic download rules. Deep retains
+  earlier results and reuses the direct lookup. Manual results and automatic
+  fallback order put eligible candidates ahead of review suggestions without
+  relaxing the checks at acquisition time.
 - Publication matching uses the verified classification and the configured
   confidence threshold. A stricter custom rule for the original tracking type
   still applies. Generic indexer fallback matches require review, not every

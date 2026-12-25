@@ -458,12 +458,14 @@ async def _persist_series_search_outcome(
         primary_outcome,
         runtime.eval_kwargs,
         source_priority=runtime.source_priority,
+        type_thresholds=runtime.type_thresholds,
     )
     fallback_selection = (
         select_search_source(
             fallback_outcome,
             runtime.eval_kwargs,
             source_priority=runtime.source_priority,
+            type_thresholds=runtime.type_thresholds,
         )
         if fallback_outcome is not None
         else None
@@ -526,6 +528,7 @@ async def _persist_series_search_outcome(
                 selected_outcome,
                 runtime.eval_kwargs,
                 source_priority=runtime.source_priority,
+                type_thresholds=runtime.type_thresholds,
             )
             if selected is None:
                 raise RuntimeError("Selected indexer result was not found.")
@@ -1155,6 +1158,7 @@ async def search_series_issues(
                             eval_kwargs=runtime.eval_kwargs,
                             validator_kwargs=runtime.validator_kwargs,
                             source_priority=runtime.source_priority,
+                            type_thresholds=runtime.type_thresholds,
                             enable_deep_fallback=runtime.two_pass_enabled,
                             concurrency=DEFAULT_WANTED_SEARCH_CONCURRENCY,
                             on_outcome=_process_outcome,
@@ -1422,6 +1426,7 @@ async def search_wanted() -> TaskExecutionResult:
                     eval_kwargs=runtime.eval_kwargs,
                     validator_kwargs=runtime.validator_kwargs,
                     source_priority=runtime.source_priority,
+                    type_thresholds=runtime.type_thresholds,
                     enable_deep_fallback=runtime.two_pass_enabled,
                     concurrency=DEFAULT_WANTED_SEARCH_CONCURRENCY,
                     on_outcome=_process_outcome,

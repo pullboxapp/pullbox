@@ -372,7 +372,7 @@ def sort_interactive_results_by_source_priority[
     items: Sequence[InteractiveResultT],
     source_priority: list[str] | None,
 ) -> list[InteractiveResultT]:
-    """Respect protocol preference within each level of identity evidence."""
+    """Respect protocol preference within each eligibility and evidence tier."""
     normalized = normalize_source_priority(source_priority)
     priority_map = (
         {source: index for index, source in enumerate(normalized)} if normalized is not None else {}
@@ -385,8 +385,9 @@ def sort_interactive_results_by_source_priority[
 
     def _rank(
         item: SearchResultItem | RejectedResultItem,
-    ) -> tuple[int, int, int, float, float, int]:
+    ) -> tuple[bool, int, int, int, float, float, int]:
         score = getattr(item, "quality_score", None)
+        review_only = isinstance(item, SearchResultItem) and not item.auto_grabbable
         evidence = (
             match_evidence_rank(item.confidence, item.match_details.review_reason)
             if isinstance(item, SearchResultItem)
@@ -394,11 +395,20 @@ def sort_interactive_results_by_source_priority[
         )
         source_rank = priority_map.get(_source(item), 0)
         if item.source_kind != "direct" or normalized is None:
-            return evidence, source_rank, 0, 0.0, -float(score) if score is not None else 0.0, 0
+            return (
+                review_only,
+                evidence,
+                source_rank,
+                0,
+                0.0,
+                -float(score) if score is not None else 0.0,
+                0,
+            )
         similarity = (
             item.match_details.series_similarity if isinstance(item, SearchResultItem) else 0.0
         )
         return (
+            review_only,
             evidence,
             source_rank,
             match_confidence_rank(item.confidence),
@@ -504,7 +514,9 @@ async def _run_issue_search(
     # Blocklist filtering/config reads can open a transaction after the indexer
     # call. Release it before any deep fallback work or UI response building.
     await session.commit()
-    if not runtime.two_pass_enabled or has_fast_match(outcome):
+    if not runtime.two_pass_enabled or has_fast_match(
+        outcome, eval_kwargs=runtime.eval_kwargs, type_thresholds=runtime.type_thresholds
+    ):
         outcome.search_details["search_strategy"] = (
             "quick_first" if outcome.matched else "quick_first_single_pass"
         )
@@ -712,6 +724,18 @@ async def update_issue(
 # ── Actions ───────────────────────────────────────────────────────────
 
 
+async def _record_manual_search(session: DbSession, bundle: _IssueSearchBundle) -> SearchLog:
+    """Record the displayed winner after direct discoveries join the indexer results."""
+    search_log = _build_issue_search_log(bundle)
+    session.add(search_log)
+    await session.flush()
+    await _persist_direct_bundle_results(session, bundle, search_log_id=search_log.id)
+    if bundle.matched_items:
+        search_log.best_confidence = bundle.matched_items[0].confidence
+    await session.commit()
+    return search_log
+
+
 @router.post("/{issue_id}/search", status_code=200)
 async def search_issue(
     issue_id: int,
@@ -731,11 +755,7 @@ async def search_issue(
     if bundle.runtime is None:
         return {"issue_id": issue_id, "results": [], "error": "no indexers configured"}
 
-    search_log = _build_issue_search_log(bundle)
-    session.add(search_log)
-    await session.flush()
-    await _persist_direct_bundle_results(session, bundle, search_log_id=search_log.id)
-    await session.commit()
+    await _record_manual_search(session, bundle)
 
     logger.info("issue_manual_search", issue_id=issue_id, results=len(bundle.matched_items))
     return {
@@ -780,11 +800,7 @@ async def get_search_results(
             search_log_id=None,
         )
 
-    search_log = _build_issue_search_log(bundle)
-    session.add(search_log)
-    await session.flush()
-    await _persist_direct_bundle_results(session, bundle, search_log_id=search_log.id)
-    await session.commit()
+    search_log = await _record_manual_search(session, bundle)
 
     logger.info(
         "issue_interactive_search",
@@ -1180,6 +1196,7 @@ async def download_issue(
         bundle.outcome,
         bundle.runtime.eval_kwargs,
         source_priority=bundle.runtime.source_priority,
+        type_thresholds=bundle.runtime.type_thresholds,
     )
     if selection is None:
         session.add(
