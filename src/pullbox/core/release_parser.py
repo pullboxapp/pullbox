@@ -17,6 +17,7 @@ from __future__ import annotations
 import html
 import re
 from dataclasses import dataclass
+from datetime import date
 
 from pullbox.core.issue_numbers import parse_issue_number_text
 from pullbox.core.name_matcher import NameMatcher
@@ -145,10 +146,19 @@ _YEAR_PAREN_RE = re.compile(r"\((\d{4})\)")
 _ISSUE_HASH_RE = re.compile(r"#([+-]?\d+(?:\.\d+)?(?:-?[A-Za-z]+)?)")
 
 # Issue publication date at the end of a filename, after an explicit issue number.
-_PAREN_ISSUE_DATE_SUFFIX_RE = re.compile(
-    r"\(\s*(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
+_MONTH_NAME = (
+    r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
     r"Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
-    r"\s+(?:19|20)[0-9]{2}\s*\)$",
+)
+_PAREN_ISSUE_DATE_SUFFIX_RE = re.compile(
+    rf"\(\s*{_MONTH_NAME}\s+(?:19|20)[0-9]{{2}}\s*\)$", re.IGNORECASE
+)
+_PUBLICATION_DATE_TAG = re.compile(
+    r"(?:(?P<bracket>\[)|\()\s*(?:"
+    r"(?P<year>(?:19|20)[0-9]{2})(?P<sep>[-/])(?P<month>[0-9]{2})"
+    r"(?:(?P=sep)(?P<day>[0-9]{2}))?"
+    rf"|{_MONTH_NAME}\s+(?P<named_year>(?:19|20)[0-9]{{2}})"
+    r")\s*(?(bracket)\]|\))",
     re.IGNORECASE,
 )
 
@@ -365,6 +375,34 @@ def anniversary_ordinal(title: str) -> str | None:
     """Return the edition ordinal as it appeared in older filename issue signals."""
     match = _ANNIVERSARY_ORDINAL_RE.search(title)
     return match.group().upper() if match else None
+
+
+def split_search_publication_date(title: str) -> tuple[str, int | None, bool]:
+    """Remove whole date tags before hyphenated scanner names are parsed.
+
+    Search uses a cover date as issue evidence. Local import must not use it
+    to infer a series start year. Ranges and unbracketed numbers are untouched.
+    """
+    if "[" not in title and "(" not in title:
+        return title, None, False
+    years: set[int] = set()
+    invalid = False
+
+    def take_date(tag: re.Match[str]) -> str:
+        nonlocal invalid
+        if tag["named_year"]:
+            years.add(int(tag["named_year"]))
+        else:
+            try:
+                stamp = date(int(tag["year"]), int(tag["month"]), int(tag["day"] or 1))
+            except ValueError:
+                invalid = True
+            else:
+                years.add(stamp.year)
+        return " "
+
+    cleaned = _PUBLICATION_DATE_TAG.sub(take_date, title)
+    return cleaned, next(iter(years)) if len(years) == 1 else None, invalid or len(years) > 1
 
 
 def parse_release_title(

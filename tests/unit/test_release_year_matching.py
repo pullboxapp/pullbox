@@ -8,8 +8,91 @@ import pytest
 from pullbox.models.issue import IssueType
 from pullbox.models.library import MatchConfidence
 from pullbox.services.release_validator import ReleaseValidator
+from pullbox.services.search_runtime import should_auto_grab
 from pullbox.services.search_targets import IssueSearchTarget
 from tests.conftest import make_release
+
+
+def _punisher(*titles, **kwargs):
+    target = _target(
+        series_title="The Punisher",
+        issue_number=12,
+        series_year=2026,
+        release_year=2027,
+        store_year=2026,
+        **kwargs,
+    )
+    matched, _ = ReleaseValidator().validate_all_results(
+        [make_release(title) for title in titles],
+        target=target,
+        wanted_series=target.series_title,
+        wanted_issue=target.issue_number,
+    )
+    return {item.release.title: item for item in matched}
+
+
+@pytest.mark.parametrize(
+    "stamp",
+    ["[2023-07]", "(2023-07)", "[2023-07-15]", "(2023/07/15)", "[July 2023]", "(Jul 2023)"],
+)
+def test_publication_dates_are_not_scanners_or_issue_numbers(stamp):
+    title = f"Punisher 012 {stamp} [c2c] [SHELL-HEAD]"
+    result = _punisher(title)[title]
+    assert result.parsed.original_title == title
+    assert result.parsed.scan_group == "SHELL-HEAD"
+    assert result.parsed.issue_number_text == "12"
+    assert result.parsed.year == 2023
+    assert result.year_match is False and result.year_match_basis == "publication_year_mismatch"
+    assert result.review_reason
+    assert not should_auto_grab(
+        result.confidence, IssueType.ISSUE, {"issue": "low"}, validation=result
+    )
+
+
+def test_publication_date_preserves_explicit_series_identity_and_valid_calendar():
+    valid = "Punisher v2026 #12 [2028-02-29]"
+    other_run = "Punisher v2010 #12 [2027-01]"
+    bad_day = "Punisher #12 [2027-02-29]"
+    bad_month = "Punisher #12 (2027-13)"
+    conflict = "Punisher #12 [2027-01] (2023-01)"
+    hits = _punisher(valid, other_run, bad_day, bad_month, conflict)
+    assert hits[valid].parsed.year == 2028 and hits[valid].parsed.volume_year == 2026
+    assert hits[valid].confidence == MatchConfidence.HIGH and not hits[valid].review_reason
+    assert hits[other_run].year_match_basis == "explicit_series_year_mismatch"
+    for title in (bad_day, bad_month, conflict):
+        assert hits[title].review_reason
+        assert hits[title].parsed.issue_number_text == "12"
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+def test_other_run_blocks_undated_hits_without_blocking_verified_matches(reverse):
+    titles = [
+        "Punisher 012",
+        "The Punisher 012 [2023-07]",
+        "Punisher #12 (2027)",
+        "Punisher v2026 #12",
+        "Punisher #12 [UPC 036000291452 00111]",
+    ]
+    hits = _punisher(*(titles[::-1] if reverse else titles), upc="03600029145200111")
+    assert "run" in hits[titles[0]].review_reason.lower()
+    for title in titles[2:]:
+        assert not hits[title].review_reason and hits[title].confidence == MatchConfidence.HIGH
+    for item in _punisher(*titles[:2]).values():
+        assert not should_auto_grab(
+            item.confidence, IssueType.ISSUE, {"issue": "medium"}, validation=item
+        )
+
+
+def test_different_issues_subtitles_or_store_and_cover_years_do_not_prove_other_runs():
+    hit = _punisher(
+        "Punisher 012",
+        "Punisher 012 (2026)",
+        "Punisher 012 (2027)",
+        "Punisher 013 (2002)",
+        "Punisher War Journal 012 (2002)",
+        "Punisher Annual 012 (2002)",
+    )["Punisher 012"]
+    assert hit.confidence == MatchConfidence.MEDIUM and not hit.review_reason
 
 
 def _target(**changes):

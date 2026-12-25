@@ -639,6 +639,59 @@ async def test_duplicates_prefer_plausible_sizes_within_and_across_passes(
         assert rerun.raw_results == [better]
 
 
+@pytest.mark.parametrize(
+    ("year", "number", "kind", "ambiguous"),
+    [
+        (2002, "10", IssueType.ISSUE, True),
+        (2025, "10", IssueType.ISSUE, False),
+        (2002, "10A", IssueType.ISSUE, False),
+        (2002, "10", IssueType.ANNUAL, False),
+    ],
+)
+async def test_library_run_requires_an_overlapping_exact_issue(
+    db_factory, year, number, kind, ambiguous
+):
+    ids = await _seed_search_rows(db_factory)
+    async with db_factory() as session:
+        peer = await session.get(Issue, ids["stale_issue_id"])
+        series = await session.get(Series, peer.series_id)
+        series.year_start = year
+        series.alternate_names = ["Absolute Superman"]
+        peer.issue_number = 10
+        peer.issue_number_text = number
+        peer.issue_type = kind
+        await session.flush()
+        target = await load_issue_search_target(session, ids["skipped_issue_id"])
+        assert target.multiple_series_runs is ambiguous
+
+
+async def test_other_library_run_keeps_undated_fast_hit_for_review_and_continues(
+    db_factory, monkeypatch
+):
+    ids = await _seed_search_rows(db_factory)
+    service = SearchService(ProviderRegistry())
+    async with db_factory() as session:
+        other = await session.get(Issue, ids["stale_issue_id"])
+        assert other is not None
+        series = await session.get(Series, other.series_id)
+        assert series is not None
+        series.title = "The Absolute Superman"
+        series.year_start = 2002
+        other.issue_number = 10
+        other.issue_number_text = "10"
+        await session.commit()
+        target = await load_issue_search_target(session, ids["skipped_issue_id"])
+        assert target is not None
+        unknown = _make_release("Absolute Superman 010")
+        correct = _make_release("Absolute Superman 010 (2025)")
+        batch = AsyncMock(side_effect=[([unknown], {}, []), ([correct], {}, [])])
+        monkeypatch.setattr(service, "_run_query_batch_with_provenance", batch)
+        outcome = await service.search_issue_target_quick_first(session, target)
+    assert outcome.best_release == correct
+    assert [v.release for v in outcome.matched if v.review_reason] == [unknown]
+    assert batch.await_count == 2
+
+
 async def test_review_only_special_does_not_hide_labeled_deep_match(db_factory, monkeypatch):
     service = SearchService(ProviderRegistry())
     target = _make_target(

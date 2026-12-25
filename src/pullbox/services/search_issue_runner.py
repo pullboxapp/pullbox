@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
-from pullbox.services.search_evaluation import DEFAULT_MIN_SCORE
+from pullbox.models.issue import IssueType
+from pullbox.services.release_validator import competing_runs, review_undated_run
+from pullbox.services.search_evaluation import (
+    DEFAULT_MIN_SCORE,
+    build_search_details,
+    release_provenance_key,
+)
 from pullbox.services.search_matching import matching_type
 from pullbox.services.search_query_helpers import _dedupe_release_results, query_key
 from pullbox.services.search_scoring import (
@@ -24,8 +30,8 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from pullbox.models.indexer import IndexerConfig
-    from pullbox.models.issue import IssueType
     from pullbox.providers.base import ReleaseResult, SearchQuery
+    from pullbox.services.direct_search_coordinator import DirectValidatedCandidate
     from pullbox.services.release_validator import ReleaseValidator, ValidationResult
     from pullbox.services.search_targets import IssueSearchTarget
     from pullbox.services.search_types import IssueSearchMode, SearchEvalKwargs, ValidatorKwargs
@@ -54,6 +60,72 @@ if TYPE_CHECKING:
         [list[ValidationResult], list[ValidationResult], IssueType, str, float],
         None,
     ]
+
+
+def review_combined_runs(outcome: IssueSearchOutcome) -> IssueSearchOutcome:
+    """Recheck run ambiguity after separately validated sources are joined."""
+    if matching_type(outcome.target) != IssueType.ISSUE:
+        return outcome
+    direct, dc = outcome.direct_outcome, outcome.dc_outcome
+    evidence = list(outcome.matched)
+    if direct:
+        for item in direct.matched:
+            evidence.extend(v.validation for v in (item, *item.alternate_results))
+        evidence.extend(
+            v.validation
+            for v in direct.rejected
+            if v.validation.rejection_code == "direct_issue_year_mismatch"
+        )
+    if dc:
+        evidence.extend(v.validation for v in dc.matched)
+    if not outcome.target.multiple_series_runs and not competing_runs(
+        evidence, outcome.target.series_year
+    ):
+        return outcome
+
+    def check_direct(item: DirectValidatedCandidate) -> DirectValidatedCandidate:
+        return replace(
+            item,
+            validation=review_undated_run(item.validation),
+            alternate_results=tuple(check_direct(v) for v in item.alternate_results),
+        )
+
+    if direct:
+        direct = replace(direct, matched=tuple(check_direct(v) for v in direct.matched))
+    if dc:
+        dc = replace(
+            dc,
+            matched=tuple(
+                replace(v, validation=review_undated_run(v.validation)) for v in dc.matched
+            ),
+        )
+    matched = [review_undated_run(v) for v in outcome.matched]
+    if matched == outcome.matched:
+        return replace(outcome, direct_outcome=direct, dc_outcome=dc)
+
+    # Rebuild only the affected diagnostics, preserving query provenance.
+    previous = outcome.search_details.get("matched")
+    provenance = {
+        release_provenance_key(hit.release): row["query"]
+        for hit, row in zip(matched, previous if isinstance(previous, list) else [], strict=False)
+        if isinstance(row, dict) and "query" in row
+    }
+    matched.sort(key=lambda hit: bool(hit.review_reason))
+    refreshed = build_search_details(matched, [], query_provenance=provenance)
+    details = outcome.search_details.copy()
+    for key in ("best_match", "matched", "confidence_breakdown"):
+        details[key] = refreshed[key]
+
+    # Invalidate the indexer-only winner so unified ranking scores it again.
+    return replace(
+        outcome,
+        matched=matched,
+        search_details=details,
+        best_validation=None,
+        best_release=None,
+        direct_outcome=direct,
+        dc_outcome=dc,
+    )
 
 
 @dataclass

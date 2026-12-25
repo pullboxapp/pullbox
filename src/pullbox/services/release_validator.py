@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from pullbox.core.release_parser import ParsedRelease
+from pullbox.core.release_parser import ParsedRelease, split_search_publication_date
 from pullbox.core.search_preferences import DEFAULT_IGNORED_PHRASES
 from pullbox.core.source_metadata import SourceMetadataExtractor
 from pullbox.models.issue import IssueType
@@ -32,6 +32,8 @@ from pullbox.services.semantic_matching import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from pullbox.core.release_year_matching import ReleaseYearContext
     from pullbox.providers.base import ReleaseResult
     from pullbox.providers.direct.contract import DirectCandidate
@@ -76,6 +78,44 @@ class ValidationResult:
     release_language: str | None = None
     number_basis: str | None = None
     identifier_match: str | None = None
+
+
+def competing_runs(matches: Iterable[ValidationResult], series_year: int | None) -> bool:
+    """Only comparable single issues can establish a competing run."""
+    years: set[int] = set()
+    runs: set[int] = set()
+    for hit in matches:
+        parsed = hit.parsed
+        if (
+            hit.match_type not in {"exact", "alternate"}
+            or not hit.issue_type_match
+            or hit.number_basis
+            or parsed.issue_type != IssueType.ISSUE
+            or parsed.issue_number is None
+            or parsed.is_pack
+        ):
+            continue
+        if parsed.volume_year:
+            runs.add(parsed.volume_year)
+            if series_year and parsed.volume_year != series_year:
+                return True
+        if parsed.year and parsed.year != series_year:
+            if hit.year_match is False:
+                return True
+            years.add(parsed.year)
+    # Even without a dated target, distinguish different runs from adjacent
+    # Store/cover years. A series start tag is not an issue publication date.
+    return len(runs) > 1 or (len(years) > 1 and max(years) - min(years) > 1)
+
+
+def review_undated_run(hit: ValidationResult) -> ValidationResult:
+    if hit.review_reason or hit.parsed.year or hit.year_match is True or hit.identifier_match:
+        return hit
+    return replace(
+        hit,
+        review_reason="Multiple series runs share this issue number. Verify the run first.",
+        confidence=MatchConfidence.LOW,
+    )
 
 
 # Confidence sort order for descending sort
@@ -317,6 +357,10 @@ class ReleaseValidator:
                     parsed_type=str(vr.parsed.issue_type),
                 )
 
+        if wanted_issue_type == IssueType.ISSUE and competing_runs(
+            validated, year_context.series_year if year_context else wanted_year
+        ):
+            validated = [review_undated_run(v) for v in validated]
         # Sort by confidence (HIGH first)
         validated.sort(key=lambda v: _CONFIDENCE_ORDER.get(v.confidence, 99))
 
@@ -401,6 +445,11 @@ class ReleaseValidator:
             else:
                 rejected.append(vr)
 
+        if wanted_issue_type == IssueType.ISSUE and (
+            (target and target.multiple_series_runs)
+            or competing_runs(matched, year_context.series_year if year_context else wanted_year)
+        ):
+            matched = [review_undated_run(v) for v in matched]
         # Sort matched by confidence (HIGH first)
         matched.sort(key=lambda v: (bool(v.review_reason), _CONFIDENCE_ORDER.get(v.confidence, 99)))
 
@@ -429,12 +478,24 @@ class ReleaseValidator:
         direct: DirectCandidate | None = None,
     ) -> ValidationResult:
         """Run the validation pipeline on a single result."""
+        title, publication_year, date_conflict = split_search_publication_date(result.title)
         metadata = self._extractor.from_release_title(
-            result.title, expected_series=(wanted_series, *(alternate_names or []))
+            title, expected_series=(wanted_series, *(alternate_names or []))
         )
         parsed = metadata.parsed_release
         if parsed is None:
             return self._reject(result, "Failed to parse release title")
+        if title != result.title:
+            # A separate bare year may describe the run. Never overwrite an explicit vYYYY.
+            if publication_year and parsed.year and parsed.year != publication_year:
+                series_year = year_context.series_year if year_context else wanted_year
+                date_conflict |= parsed.year != series_year
+            parsed = replace(
+                parsed, original_title=result.title, year=publication_year or parsed.year
+            )
+            metadata = replace(
+                metadata, original_title=result.title, parsed_release=parsed, year=parsed.year
+            )
 
         # Step 1½a: Reject non-comic content based on title tags
         # Titles explicitly tagged as non-comic media should be rejected before
@@ -580,15 +641,24 @@ class ReleaseValidator:
             )
 
         year_matched = decision.match_diagnostics.get("year_match")
+        date_review = None
+        if date_conflict:
+            date_review = "Invalid or conflicting publication dates. Verify the issue date."
+        elif publication_year and year_matched is False:
+            date_review = "The release date or series run differs. Verify the edition."
         title_match = str(decision.match_diagnostics.get("match_type", "none"))
-        review_reason = evidence.review or identity_review_reason(
-            metadata,
-            wanted_series,
-            wanted_issue_type,
-            wanted_issue_title,
-            decision.match_method,
-            title_match,
-            evidence.identifier,
+        review_reason = (
+            evidence.review
+            or date_review
+            or identity_review_reason(
+                metadata,
+                wanted_series,
+                wanted_issue_type,
+                wanted_issue_title,
+                decision.match_method,
+                title_match,
+                evidence.identifier,
+            )
         )
         confidence = decision.confidence
         if review_reason:

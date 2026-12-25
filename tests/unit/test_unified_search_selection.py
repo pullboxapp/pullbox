@@ -190,6 +190,44 @@ def _indexer_only_outcome(*releases: ReleaseResult) -> IssueSearchOutcome:
     )
 
 
+def test_competing_runs_across_search_sources_require_review_before_ranking() -> None:
+    from pullbox.services.search_evaluation import build_search_details, release_provenance_key
+    from pullbox.services.search_issue_runner import review_combined_runs
+    from pullbox.services.search_service import has_fast_match
+
+    undated = _release("Batman 001", "Indexer")
+    direct = _direct_result(undated)
+    older = _direct_result(_release("Batman 001 [2003-07]", "Direct"))
+    # Direct search can reject a different publication year before combining sources.
+    older = replace(
+        older,
+        validation=replace(
+            older.validation, is_match=False, rejection_code="direct_issue_year_mismatch"
+        ),
+    )
+    out = _outcome(undated, replace(direct, alternate_results=(direct,)))
+    out.search_details.update(
+        build_search_details(
+            out.matched, [], query_provenance={release_provenance_key(undated): "Batman 001"}
+        )
+    )
+    assert out.direct_outcome and has_fast_match(out)
+    dc = DcSearchOutcome((_dc_result(undated),), (), (), 1, 1, 0, 1, False)
+    merged = review_combined_runs(
+        replace(out, direct_outcome=replace(out.direct_outcome, rejected=(older,)), dc_outcome=dc)
+    )
+    assert not has_fast_match(merged)
+    assert merged.direct_outcome and merged.dc_outcome
+    assert merged.direct_outcome.matched[0].alternate_results[0].validation.review_reason
+    assert merged.dc_outcome.matched[0].validation.review_reason
+    assert merged.matched[0].review_reason
+    assert merged.search_details["best_match"]["reason_summary"] == merged.matched[0].review_reason
+    assert merged.search_details["matched"][0]["query"] == "Batman 001"
+    assert merged.search_details["confidence_breakdown"] == {"low": 1}
+    assert all(item.validation.review_reason for item in rank_search_sources(merged, {}))
+    assert has_fast_match(out)
+
+
 def test_direct_candidate_can_win_using_existing_search_score() -> None:
     indexer = _release("Batman 001.cbz", "Indexer", size=25_000_000)
     direct = _direct_result(_release("Batman 001 (2016) (Digital).cbz", "GetComics"))

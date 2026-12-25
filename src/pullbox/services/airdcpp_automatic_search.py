@@ -10,6 +10,7 @@ from pullbox.composition.airdcpp import (
     get_airdcpp_supervisor_registry,
     load_airdcpp_search_clients,
 )
+from pullbox.services.search_issue_runner import review_combined_runs
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -58,4 +59,4 @@ async def attach_automatic_airdcpp_search(
             "dc_partial": dc_outcome.partial,
         }
     )
-    return replace(outcome, dc_outcome=dc_outcome, search_details=details)
+    return review_combined_runs(replace(outcome, dc_outcome=dc_outcome, search_details=details))

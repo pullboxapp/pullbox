@@ -16,6 +16,7 @@ from pullbox.core.issue_numbers import format_issue_number, normalize_issue_numb
 from pullbox.core.issue_title import collection_title_number
 from pullbox.core.languages import language_code
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
+from pullbox.core.name_matcher import NameMatcher
 from pullbox.core.publication import PUBLICATION_FIELDS, comicvine_label, normalize
 from pullbox.core.publisher_names import PublisherNames
 from pullbox.core.release_year_matching import ReleaseYearContext
@@ -27,7 +28,7 @@ from pullbox.models.issue_edition import IssueEdition, IssueEditionIdentifier
 from pullbox.models.library import LibraryFile
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.models.publisher import Publisher
-from pullbox.models.series import Series
+from pullbox.models.series import Series, SeriesType
 from pullbox.models.story_arc import (
     IssueStoryArc,
     StoryArc,
@@ -77,6 +78,7 @@ class IssueSearchTarget:
     verified_alternative: bool = False
     isbn: str | None = None
     upc: str | None = None
+    multiple_series_runs: bool = False
 
     @property
     def discovery_type(self) -> IssueType:
@@ -426,11 +428,65 @@ async def _number_owners(
     return owners
 
 
+async def _ambiguous_issue_ids(session: AsyncSession, rows: Sequence[Any]) -> set[int]:
+    """Find the same regular issue in another run, including unmonitored series.
+
+    Compare normalized names once per series, then check issue numbers only
+    on overlapping runs. Never fetch the complete issue catalog per target.
+    """
+    names: dict[str, set[int]] = {}
+    targets: dict[int, dict[str, int]] = {}
+    years: dict[int, int] = {}
+    for row in rows:
+        if row.issue_type != IssueType.ISSUE or not _provider_year(row.series_year):
+            continue
+        sid = row.series_id
+        if sid not in targets:
+            years[sid] = row.series_year
+            for title in (row.series_title, *(row.alternate_names or [])):
+                if name := NameMatcher.normalize(title):
+                    names.setdefault(name, set()).add(sid)
+        # Issue.issue_number_text is canonical and preserves suffixes such as 10A.
+        number = row.issue_number_text or format_issue_number(row.issue_number)
+        targets.setdefault(sid, {})[number] = row.issue_id
+    if not targets:
+        return set()
+
+    peers: dict[int, set[int]] = {}
+    catalog = await session.execute(
+        select(Series.id, Series.title, Series.alternate_names, Series.year_start).where(
+            Series.series_type == SeriesType.STANDARD, Series.year_start.between(1800, 2200)
+        )
+    )
+    for sid, title, aliases, year in catalog:
+        for label in (title, *(aliases or [])):
+            for wanted in names.get(NameMatcher.normalize(label), set()):
+                if wanted != sid and years[wanted] != year:
+                    peers.setdefault(sid, set()).add(wanted)
+
+    ambiguous: set[int] = set()
+    series_ids = list(peers)
+    for start in range(0, len(series_ids), 500):
+        issues = await session.execute(
+            select(Issue.series_id, Issue.issue_number_text, Issue.issue_number).where(
+                Issue.series_id.in_(series_ids[start : start + 500]),
+                Issue.issue_type == IssueType.ISSUE,
+            )
+        )
+        for sid, text, numeric in issues:
+            key = text or format_issue_number(numeric)
+            for wanted in peers[sid]:
+                if key in targets[wanted]:
+                    ambiguous.add(targets[wanted][key])
+    return ambiguous
+
+
 async def search_targets_from_rows(
     session: AsyncSession, rows: Sequence[Any]
 ) -> list[IssueSearchTarget]:
     result: list[IssueSearchTarget] = []
     aliases = await publisher_names(session) if rows else PublisherNames()
+    ambiguous = await _ambiguous_issue_ids(session, rows)
     for start in range(0, len(rows), 100):
         page = rows[start : start + 100]
         ids = {r.issue_id for r in page}
@@ -490,7 +546,11 @@ async def search_targets_from_rows(
                         for o in origins
                     )
                 )
-            result.append(_target_from_row(r, f, verified, codes.get(r.issue_id, {}), aliases))
+            result.append(
+                _target_from_row(
+                    r, f, verified, codes.get(r.issue_id, {}), aliases, r.issue_id in ambiguous
+                )
+            )
     return result
 
 
@@ -500,6 +560,7 @@ def _target_from_row(
     verified: bool,
     codes: dict[str, str],
     aliases: PublisherNames,
+    multiple_series_runs: bool = False,
 ) -> IssueSearchTarget:
     """Build a search target from a SQLAlchemy row with the expected labels."""
     release_date = getattr(row, "release_date", None) or getattr(row, "store_date", None)
@@ -538,6 +599,7 @@ def _target_from_row(
         verified_alternative=verified and bool(alternative),
         isbn=codes.get("isbn"),
         upc=codes.get("upc"),
+        multiple_series_runs=multiple_series_runs,
         publisher=row.publisher,
         publisher_names=aliases,
         language=language_code(row.language),

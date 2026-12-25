@@ -556,7 +556,9 @@ class SearchService:
                 ),
             )
         indexer_outcome.search_details["direct_search"] = _direct_search_diagnostics(direct_outcome)
-        return replace(indexer_outcome, direct_outcome=direct_outcome)
+        return _search_issue_runner.review_combined_runs(
+            replace(indexer_outcome, direct_outcome=direct_outcome)
+        )
 
     async def _search_direct_safely(
         self,
