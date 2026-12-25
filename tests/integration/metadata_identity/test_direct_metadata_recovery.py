@@ -889,7 +889,7 @@ async def test_recovery_offers_editor_for_an_unrenderable_arc_list(identity_prob
                 ET.fromstring(archive.read("MetronInfo.xml")).findtext("GTIN/UPC")
                 == "036000291452-00311"
             )
-            assert (price.get("country"), price.text) == ("CA", "0")
+            assert (price.get("country"), price.text) == ("CA", "0.00")
             assert ET.fromstring(archive.read("ComicInfo.xml")).find("Prices") is None
             assert (
                 ET.fromstring(archive.read("MetronInfo.xml")).findtext("Stories/Story")
