@@ -2180,22 +2180,37 @@ async def test_series_sync_rate_spacing_is_not_request_time(
     book, series_run, sec_db, monkeypatch, authenticated_client, timeout
 ):
     import asyncio
+    from datetime import UTC, datetime, timedelta
 
-    from pullbox.services import locg_refresh
+    from pullbox.services import locg_budget
     from pullbox.services.locg_cache import LocgStore
 
-    store = LocgStore(sec_db)
+    now = datetime.now(UTC)
+    store = LocgStore(sec_db, now=lambda: now)
     reader, sid, _ = book
-    reserving = asyncio.Event()
-    monkeypatch.setattr(locg_refresh, "DETAIL_TIMEOUT", 0.25)
-    monkeypatch.setattr("pullbox.services.locg_budget.metadata_interval", lambda: 0.45)
+    waiting = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hold_spacing(delay):
+        nonlocal now
+        waiting.set()
+        await release.wait()
+        now += timedelta(seconds=delay)
+
+    monkeypatch.setattr(locg_budget, "wait_for_spacing", hold_spacing)
 
     async def slow_slot(*args):
-        await store.finish(await store.reserve("Catalog"), 200)
-        reserving.set()
+        interval = await store.finish(await store.reserve("Catalog"), 200)
+        budget, _ = locg_budget._detail.get()
+        deadline = budget.when()
         started = await store.reserve("Issue details")
         try:
-            await asyncio.sleep(1 if timeout else 0.05)
+            # Check the exact allowance without racing SQLite against a short wall clock.
+            assert budget.when() == deadline + interval
+            if timeout:
+                # Expire the real timeout only at the simulated provider I/O boundary.
+                budget.reschedule(asyncio.get_running_loop().time())
+                await asyncio.sleep(0)
         finally:
             await store.finish(started, None if timeout else 200)
         return IssueDetails(page_count=32)
@@ -2203,13 +2218,9 @@ async def test_series_sync_rate_spacing_is_not_request_time(
     reader.issue_details.side_effect = slow_slot
     task = asyncio.create_task(series_run())
     url = f"/api/v1/series/{sid}/metadata-sync"
-    await asyncio.wait_for(reserving.wait(), 5)
     try:
-        for _ in range(12):
-            state = (await authenticated_client.get(url)).json()
-            if state["waiting"]:
-                break
-            await asyncio.sleep(0.01)
+        await asyncio.wait_for(waiting.wait(), 5)
+        state = (await authenticated_client.get(url)).json()
         assert state["waiting"] and "spacing" in state["wait_reason"]
         assert not state["failures"]
         items = (await authenticated_client.get("/api/v1/activity")).json()["operations"]
@@ -2217,6 +2228,7 @@ async def test_series_sync_rate_spacing_is_not_request_time(
         assert item["message"] == "Waiting for LOCG request spacing"
         assert item["detail_snapshot"]["resume_at"]
     finally:
+        release.set()
         progress = await task
     assert not progress.waiting and progress.wait_reason is None
     items = (await authenticated_client.get("/api/v1/activity")).json()["operations"]

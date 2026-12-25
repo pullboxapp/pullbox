@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
+import structlog
 
 from pullbox.core import metadata_proxy
 from pullbox.models import Series
@@ -22,6 +23,11 @@ from tests.unit.test_locg_reader import proxy as proxy
 @pytest.fixture
 def artwork(library, proxy, monkeypatch, tmp_path):
     factory, sid, iid, folder = library
+    # An earlier API test may have reconfigured logging after the reader bound its logger.
+    monkeypatch.setattr(
+        "pullbox.providers.metadata.locg_reader.logger",
+        structlog.wrap_logger(None, cache_logger_on_first_use=False),
+    )
     clock = [datetime.now(UTC)]
     store = LocgStore(factory, now=lambda: clock[0])
     requests = []
