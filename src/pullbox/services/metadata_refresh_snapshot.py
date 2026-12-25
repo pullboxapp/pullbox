@@ -23,6 +23,7 @@ from pullbox.schemas.metadata_sources import (
     SourceOutcome,
     SourceStatus,
 )
+from pullbox.services.gcd_edition_fallback import MissingEditionEvidenceError
 from pullbox.services.gcd_unnumbered import (
     EditionWitness,
     ReviewedEdition,
@@ -203,12 +204,57 @@ async def fetch_metadata_snapshot(
             )
         return candidate
 
+    async def verify(candidate: ProviderIssueRead, *, cache_only: bool) -> bool:
+        namespace = candidate.identity_namespace
+        if candidate.external_id != known.get(namespace) or not any(
+            parent.namespace == namespace and parent.external_id == candidate.series_external_id
+            for parent in parent_identities
+        ):
+            raise MetadataAssemblyError("The GCD issue or its parent changed. Review the link.")
+        try:
+            await verify_standalone_issue(
+                reader,
+                candidate,
+                current.issue_number_text if current else None,
+                reviewed_issue_year,
+                store_date=current.store_date if current else None,
+                witnesses=edition_witnesses,
+                approved=gcd_edition,
+                cache_only=cache_only,
+            )
+        except MissingEditionEvidenceError as exc:
+            outcomes[candidate.source] = SourceOutcome(
+                source=candidate.source,
+                status=exc.status,
+                retry_after_seconds=exc.retry_after_seconds,
+            )
+            return False
+        return True
+
+    def project(candidate: ProviderIssueRead) -> ProviderIssueRead:
+        nonlocal requested_fields
+        # [nn] identifies the edition, not a number to transfer to the library.
+        requested_fields = requested_fields - {"issue_number_text"}
+        needed.discard("issue_number_text")
+        unnumbered[candidate.source] = candidate
+        return candidate.model_copy(update={"issue_number_text": "1"})
+
     # A freshly fetched catalog may already include this exact descriptive row.
     # Validate it through the same assembler, but still consult higher priorities.
     for initial_candidate in initial_candidates:
+        if isinstance(initial_candidate, ProviderIssueRead) and is_gcd_unnumbered(
+            initial_candidate
+        ):
+            if (
+                not reviewed_issue_year
+                or gcd_edition
+                or not await verify(initial_candidate, cache_only=True)
+            ):
+                continue
+            initial_candidate = project(initial_candidate)
         candidates.append(await checked(initial_candidate))
     snapshot = assemble(local=True)
-    for candidate in initial_candidates:
+    for candidate in candidates:
         remaining.discard(candidate.source)
         outcomes[candidate.source] = SourceOutcome(source=candidate.source, status=SourceStatus.OK)
 
@@ -295,15 +341,8 @@ async def fetch_metadata_snapshot(
                     and isinstance(candidate, ProviderIssueRead)
                     and needs_edition_check(candidate, gcd_edition)
                 ):
-                    await verify_standalone_issue(
-                        reader,
-                        candidate,
-                        current.issue_number_text if current else None,
-                        reviewed_issue_year,
-                        store_date=current.store_date if current else None,
-                        witnesses=edition_witnesses,
-                        approved=gcd_edition,
-                    )
+                    if not await verify(candidate, cache_only=False):
+                        continue
                     if gcd_edition:
                         # A reviewed link can intentionally point at a different printing.
                         # Keep this record for identity and catalog purposes, but don't
@@ -320,11 +359,7 @@ async def fetch_metadata_snapshot(
                             }
                         )
                     if is_gcd_unnumbered(candidate):
-                        # GCD supplied no number: never attribute the local #1 to the provider.
-                        requested_fields = requested_fields - {"issue_number_text"}
-                        needed.discard("issue_number_text")
-                        unnumbered[source] = candidate
-                        candidate = candidate.model_copy(update={"issue_number_text": "1"})
+                        candidate = project(candidate)
                 candidates.append(await checked(candidate))
                 snapshot = assemble(local=True)
     return MetadataRefreshSnapshot(

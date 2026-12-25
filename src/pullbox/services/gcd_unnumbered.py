@@ -23,6 +23,12 @@ from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.schemas.metadata_sources import ProviderIssueRead, ProviderSeriesRead
 from pullbox.schemas.series_metadata_links import EditionComparison, EditionFacts
 from pullbox.services import editor_observations, locg_editions
+from pullbox.services.gcd_edition_fallback import (
+    API,
+    api_parent,
+    local_can_verify,
+    verify_api_edition,
+)
 from pullbox.services.issue_upc_matching import EditionCode, edition_codes
 from pullbox.services.metadata_discovery import MetadataSourceError, MetadataSourceRegistry
 
@@ -229,7 +235,14 @@ def _catalog(registry: MetadataSourceRegistry) -> GcdLocalSource:
     raise ValueError("To verify an unnumbered issue, enable a validated GCD Local catalog.")
 
 
-def proof_token(registry: MetadataSourceRegistry) -> str | None:
+def proof_token(
+    registry: MetadataSourceRegistry, candidate: ProviderIssueRead | None = None
+) -> str | None:
+    if candidate and candidate.source is API and candidate._gcd_api_proof:
+        if registry._unavailable(API):
+            return None
+        revision = registry.runtime[API].policy.revision
+        return f"api:{revision}:{candidate._gcd_api_proof}:{proof_token(registry)}"
     local = registry.runtime.get(MetadataSource.GCD_LOCAL)
     if not local or not local.gcd_snapshot or registry._unavailable(MetadataSource.GCD_LOCAL):
         return None
@@ -318,9 +331,19 @@ async def automatic_unnumbered_problem(
         return "Another linked provider identifies a different GCD issue."
     if candidate.gcd_store_date_unverified:
         return "The GCD Store date is uncertain or invalid."
-    if not proof_token(registry):
+    catalog = _catalog(registry) if proof_token(registry) else None
+    if candidate.source is API and not await local_can_verify(catalog, candidate):
+        if not sale or candidate.store_date != sale:
+            return "Automatic matching requires the same exact Store date on GCD and library #1."
+        if _conflicting_codes(member.values, candidate, candidate, member.linked_codes):
+            return "The edition identifiers (ISBN or barcode) disagree."
+        try:
+            verify_api_edition(profile, candidate, year, sale)
+        except ValueError as exc:
+            return str(exc)
+        return None
+    if not catalog:
         return "Enable a validated GCD Local catalog in Metadata settings to verify this edition."
-    catalog = _catalog(registry)
     try:
         if sale and candidate.store_date:
             if sale != candidate.store_date:
@@ -667,6 +690,7 @@ async def recheck_standalone_issue(
     registry: MetadataSourceRegistry,
     series_id: int,
     issue_id: int,
+    candidate: ProviderIssueRead | None = None,
 ) -> None:
     if await session.scalar(
         select(Issue.id).where(Issue.series_id == series_id, Issue.id != issue_id).limit(1)
@@ -675,6 +699,10 @@ async def recheck_standalone_issue(
             "This library series contains other issues. Review the series link "
             "before matching an unnumbered issue."
         )
+    if candidate and candidate.source is API and candidate._gcd_api_proof:
+        if proof_token(registry) and await local_can_verify(_catalog(registry), candidate):
+            raise ValueError("GCD Local is available again. Recheck the edition before saving.")
+        return
     try:
         await _catalog(registry).cache_token()
     except MetadataSourceError as exc:
@@ -768,13 +796,53 @@ async def verify_standalone_issue(
     witnesses: tuple[EditionWitness, ...] = (),
     review: "SeriesRefreshState | None" = None,
     approved: ReviewedEdition | None = None,
+    parent: ProviderSeriesRead | None = None,
+    cache_only: bool = False,
 ) -> EditionWitness | ReviewedEdition | None:
-    catalog = _catalog(registry)
+    candidate._gcd_api_proof = None
+    catalog = _catalog(registry) if proof_token(registry) else None
     unnumbered = is_gcd_unnumbered(candidate)
     numbered = (
         candidate.identity_namespace is IdentityNamespace.GCD and candidate.issue_number_text == "1"
     )
     if (unnumbered or numbered) and local_number == "1" and series_year is not None:
+        if candidate.source is API and not await local_can_verify(catalog, candidate):
+            if not unnumbered and not approved:
+                raise ValueError("Review the GCD edition and Store dates before linking.")
+            if any(w.gcd_id and w.gcd_id != candidate.external_id for w in witnesses):
+                raise ValueError("Another linked provider identifies a different GCD issue.")
+            if review and _conflicting_codes(
+                review.issues[0].values, candidate, candidate, review.issues[0].linked_codes
+            ):
+                raise ValueError("The edition identifiers (ISBN or barcode) disagree.")
+            profile = parent or await api_parent(
+                registry, candidate.series_external_id, cache_only=cache_only
+            )
+            if approved and (
+                approved.parent != profile.external_id
+                or approved.issue != candidate.external_id
+                or approved.numbered != numbered
+                or approved.sale
+                != (
+                    str(candidate.store_date)
+                    if candidate.store_date
+                    else candidate.gcd_store_date_partial
+                )
+                or not profile.edition_catalog
+                or approved.binding != _binding(profile.edition_catalog.binding)
+            ):
+                raise ValueError(
+                    "The reviewed GCD edition changed. Check the printing and issue link."
+                )
+            verify_api_edition(
+                profile,
+                candidate,
+                approved.year if approved else series_year,
+                None if approved else store_date,
+            )
+            return approved
+        if not catalog:
+            raise ValueError("To verify an unnumbered issue, enable a validated GCD Local catalog.")
         try:
             if approved:
                 current = await _review_base(catalog, candidate)

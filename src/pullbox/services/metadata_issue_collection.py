@@ -47,6 +47,8 @@ async def matches_issue(
     before: SeriesRefreshState,
     source: MetadataSource,
     profile: ProviderIssueRead,
+    *,
+    cache_only: bool = True,
 ) -> bool:
     """Require the same verified issue, parent and designation as the editor."""
     member = before.issues[0]
@@ -70,6 +72,7 @@ async def matches_issue(
                 store_date=member.values.store_date,
                 witnesses=member.witnesses,
                 approved=member.gcd_edition,
+                cache_only=cache_only,
             )
             return True
         return (

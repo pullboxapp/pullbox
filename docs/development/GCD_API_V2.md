@@ -37,7 +37,7 @@ lab qualification recorded under Verification And Manual Test.
   This is not a v2.0 release blocker. An arc detail's `stories[].issue` references
   are not a substitute for a verified issue catalog.
 
-For a reviewed **issue link** (not a Story Arc entry), GCD Local must verify
+For a reviewed **issue link** (not a Story Arc entry), GCD Local normally verifies
 the linked series is a completed standalone publication and the selected
 `[nn]` ID is its only canonical issue. The library must contain only #1.
 This works across formats, including omnibuses, without assigning a number
@@ -45,10 +45,24 @@ to GCD or identifying the owned printing. If the series start years differ,
 the saved Store date must exactly match a confirmed GCD Local on-sale date
 in GCD's publication year. A cover year or a variant date alone cannot qualify.
 The same proof applies to GCD API choices, issue refresh and editor comparisons.
-Series refresh also requires an existing verified link to that exact issue.
-It uses #1 for comparison only, without changing the cached GCD designation,
+If Local is unavailable or lacks the parent, the enabled GCD API can prove
+the same edition. The exact parent must be a completed standalone publication
+with matching start, end and issue years, one issue and exactly that ID in
+the unfiltered active list. The issue must identify the same parent, base
+printing and first volume. A filtered issue list alone is insufficient.
+A contradictory local record cannot be overruled by the API. A new automatic
+link also needs a matching complete Store date and the usual corroboration,
+ownership and prior-unlink checks. An already reviewed date exception is
+valid only for the same saved printing.
+
+Series refresh uses #1 for comparison only, without changing the cached GCD designation,
 attributing the number to GCD or creating an issue from an unnumbered row.
 Changing the Store date invalidates an outstanding unnumbered preview.
+Link confirmation rechecks the preview against cached evidence without
+remote requests. In a combined GCD search, paging stays on the source that
+returned the first results. Local-only utilities never initiate API traffic.
+For linked arcs, only the same GCD arc ID with complete membership can
+substitute for an unavailable local catalog.
 
 With the flag enabled, Metadata settings offers a masked GCD API token field,
 explicit enable/disable, token removal, and revision-checked saves. Credentials

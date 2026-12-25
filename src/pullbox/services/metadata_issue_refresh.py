@@ -18,6 +18,7 @@ from pullbox.providers.metadata.locg import LocgDeniedError, LocgDiscovery, Locg
 from pullbox.schemas.issue_metadata_links import PRICE_REVIEW_NOTICE, IssueRefreshRead
 from pullbox.schemas.metadata_sources import ProviderIssueRead, SourceStatus
 from pullbox.services import gcd_variants, locg_refresh
+from pullbox.services.gcd_edition_fallback import LOCAL_MISSES
 from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, recheck_standalone_issue
 from pullbox.services.locg_budget import DetailTiming, access_kind
 from pullbox.services.metadata_assembly import fill_issue_title
@@ -163,9 +164,16 @@ async def refresh_issue_from_sources(
         ) from exc
     # The snapshot assembler has already checked the linked issue and parent IDs.
     # A newer API record can legitimately be absent from the installed dump.
-    api_found = any(
+    api_accounted = any(
         isinstance(item, ProviderIssueRead) and item.source is MetadataSource.GCD_API_V2
         for item in fetched.candidates
+    ) or (
+        series_sync
+        and defer is not None
+        and any(
+            outcome.source is MetadataSource.GCD_API_V2 and ProviderWaitError.from_source(outcome)
+            for outcome in fetched.outcomes
+        )
     )
     failures = [
         item
@@ -176,9 +184,9 @@ async def refresh_issue_from_sources(
             SourceStatus.NOT_QUERIED,
         }
         and not (
-            api_found
+            api_accounted
             and item.source is MetadataSource.GCD_LOCAL
-            and item.status is SourceStatus.NOT_FOUND
+            and item.status in LOCAL_MISSES
         )
         and (
             (only_sources is not None and not scoped_link)
@@ -318,8 +326,9 @@ async def refresh_issue_from_sources(
                 "Issue metadata, identities or source settings changed. Retry the refresh; "
                 "no metadata was changed.",
             )
-        if any(is_gcd_unnumbered(item) for item in catalogs):
-            await recheck_standalone_issue(session, registry, series_id, issue_id)
+        for item in catalogs:
+            if is_gcd_unnumbered(item):
+                await recheck_standalone_issue(session, registry, series_id, issue_id, item)
         rechecked_facts = await read_series_release_facts(
             session, current.series.identities, now=datetime.now(UTC), lock=True
         )

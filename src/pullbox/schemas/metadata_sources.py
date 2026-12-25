@@ -4,7 +4,15 @@ import enum
 from datetime import date, datetime
 from typing import Annotated, ClassVar, Literal, Self
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    SecretStr,
+    model_validator,
+)
 
 from pullbox.core.edition_evidence import EditionPrinting, GcdEditionSeries
 from pullbox.core.featured_names import MAX_NAMES, CastKind, FeaturedNames
@@ -577,6 +585,8 @@ class ProviderIssueRead(BaseModel):
     )
     edition_choices: EditionChoices | None = Field(default=None, exclude_if=lambda v: v is None)
     edition_printing: EditionPrinting | None = Field(default=None, exclude=True)
+    # Only the verifier can attach a proof. Never accept one from JSON or the cache.
+    _gcd_api_proof: str | None = PrivateAttr(default=None)
     credits: MetadataCredits | None = None
     source: MetadataSource
     identity_namespace: IdentityNamespace

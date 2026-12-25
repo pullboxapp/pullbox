@@ -45,6 +45,7 @@ from pullbox.services import (
     series_editor_sources,
 )
 from pullbox.services.catalog.reader import get_catalog_reader
+from pullbox.services.gcd_edition_fallback import local_can_verify, verify_api_edition
 from pullbox.services.gcd_local_activation import active_snapshot
 from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, reviewed_edition
 from pullbox.services.metadata_discovery import MetadataSourceError
@@ -543,6 +544,7 @@ async def collect(
 
 
 async def _printing_number_matches(
+    db: AsyncSession,
     profile: ProviderIssueRead,
     series: Series,
     issue: Issue,
@@ -556,8 +558,7 @@ async def _printing_number_matches(
     # Never equate [nn] with #1 globally. The linked catalog must prove this exact book.
     sale = issue.store_date
     if (
-        not catalogs.gcd
-        or not series.year_start
+        not series.year_start
         or series.year_start_uncertain
         or data.sole_issue_id != issue.id
         or issue.id in data.reviewed
@@ -570,11 +571,31 @@ async def _printing_number_matches(
     ):
         return False
     try:
+        if profile.source == Source.GCD_API_V2 and not await local_can_verify(
+            catalogs.gcd, profile
+        ):
+            api = next((p for p in catalogs.api if p.source == profile.source), None)
+            if not api:
+                return False
+            parent = await metadata_read_cache.retained_detail(
+                db,
+                api.source,
+                api.revision,
+                profile.series_external_id,
+                SourceCapability.SERIES_DETAILS,
+                MetadataFetch[ProviderSeriesRead],
+            )
+            if not parent:
+                return False
+            verify_api_edition(parent, profile, series.year_start, sale)
+            return True
+        if not catalogs.gcd:
+            return False
         exact = await catalogs.gcd.unnumbered_issue_id(
             profile.series_external_id, series.year_start, store_date=sale, automatic=True
         )
     except (ValueError, MetadataSourceError, OSError, TimeoutError):
-        catalogs.notices.add("GCD Local could not verify a standalone printing.")
+        catalogs.notices.add("GCD could not verify a standalone printing.")
         return False
     return exact == profile.external_id
 
@@ -634,7 +655,7 @@ async def verified_printing(
             and profile.identity_namespace == ns
             and profile.external_id == external
             and profile.series_external_id == data.links[ns][1]
-            and await _printing_number_matches(profile, series, issue, snapshot, data, catalogs)
+            and await _printing_number_matches(db, profile, series, issue, snapshot, data, catalogs)
             and all(
                 ref.entity_kind == Kind.ISSUE
                 and (

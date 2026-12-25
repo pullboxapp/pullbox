@@ -20,7 +20,7 @@ from pullbox.schemas.metadata_sources import MetadataFetch, SourceCapability, So
 from pullbox.services.issue_metadata_links import read_issue_links
 from pullbox.services.metadata_baselines import load_metadata_baseline
 from pullbox.services.metadata_credits import read_issue_credits
-from pullbox.services.metadata_discovery import MetadataSourceRegistry
+from pullbox.services.metadata_discovery import MetadataSourceError, MetadataSourceRegistry
 from pullbox.services.metadata_issue_refresh import refresh_issue_from_sources
 from tests.integration.metadata_identity.test_series_adoption import (
     configured_sources,  # noqa: F401
@@ -46,6 +46,8 @@ class IssueAdapter(ReadAdapter):
             await self.wait.wait()
         if self.status is SourceStatus.TIMEOUT:
             raise TimeoutError
+        if self.status in (SourceStatus.UNAVAILABLE, SourceStatus.INVALID_CONFIG):
+            raise MetadataSourceError(self.status)
         return MetadataFetch(
             status=self.status, data=self.data if self.status is SourceStatus.OK else None
         )
@@ -577,7 +579,11 @@ async def seed_gcd_link(factory):
     "local_status,api_status,expect_local",
     [
         (SourceStatus.NOT_FOUND, SourceStatus.OK, False),
-        (SourceStatus.TIMEOUT, SourceStatus.OK, True),
+        (SourceStatus.TIMEOUT, SourceStatus.OK, False),
+        (SourceStatus.UNAVAILABLE, SourceStatus.OK, False),
+        (SourceStatus.INVALID_CONFIG, SourceStatus.OK, False),
+        (SourceStatus.UNAVAILABLE, SourceStatus.UNAVAILABLE, False),
+        (SourceStatus.UNAVAILABLE, SourceStatus.NOT_FOUND, True),
         (SourceStatus.NOT_FOUND, SourceStatus.NOT_FOUND, True),
     ],
 )
@@ -603,6 +609,7 @@ async def test_gcd_local_miss_only_clears_for_verified_api_detail(
 
     local = adapter(Source.GCD_LOCAL, local_status)
     api = adapter(Source.GCD_API_V2, api_status)
+    waits = {}
     async with factory() as db:
         result = await refresh_issue_from_sources(
             db,
@@ -610,7 +617,9 @@ async def test_gcd_local_miss_only_clears_for_verified_api_detail(
             gcd_api_enabled=True,
             series_sync=True,
             registry=reader(IssueAdapter(profile), local, api, gcd_api_enabled=True),
+            defer=waits,
         )
+        assert set(waits) == ({"gcd_api_v2"} if api_status is SourceStatus.UNAVAILABLE else set())
         assert local.calls == api.calls == [("issue", "9000")]
         assert (Source.GCD_LOCAL in [o.source for o in result.outcomes]) == expect_local
         assert any("GCD Local:" in msg for msg in result.notices) == expect_local

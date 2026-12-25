@@ -35,7 +35,12 @@ from pullbox.schemas.metadata_sources import (
 )
 from pullbox.services import locg_enrichment
 from pullbox.services.character_registry import index_issue_cast, issue_credits
-from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, recheck_standalone_issue
+from pullbox.services.gcd_edition_fallback import LOCAL_MISSES, MissingEditionEvidenceError
+from pullbox.services.gcd_unnumbered import (
+    is_gcd_unnumbered,
+    recheck_standalone_issue,
+    verify_standalone_issue,
+)
 from pullbox.services.metadata_assembly import assemble_metadata, missing_metadata_value
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_credits import write_issue_credits
@@ -225,7 +230,7 @@ class RecordPreview:
     proposals: tuple[Proposal, ...] = ()
     notice: str = ""
     write: MetadataBaselineWrite | None = None
-    unnumbered: bool = False
+    unnumbered: ProviderIssueRead | None = None
     link_options: tuple[LinkOption, ...] = ()
     identity_conflict: bool = False
     match_review: MatchReview | None = None
@@ -311,6 +316,8 @@ class EnrichmentPreview:
             if record.write:
                 snapshot = record.write.snapshot
                 evidence.update(snapshot.values.model_dump_json().encode())
+                if record.unnumbered and record.unnumbered._gcd_api_proof:
+                    evidence.update(record.unnumbered._gcd_api_proof.encode())
                 evidence.update(json.dumps([(p.key, p.source) for p in record.proposals]).encode())
                 # The same display names can represent different provider resources.
                 for origin in snapshot.origins:
@@ -466,7 +473,11 @@ def _missing_link_review(
 
 
 async def _cached_details(
-    reader: MetadataSourceRegistry, record: RefreshEntityState, parent: RefreshEntityState | None
+    reader: MetadataSourceRegistry,
+    record: RefreshEntityState,
+    parent: RefreshEntityState | None,
+    *,
+    only_issue: bool,
 ) -> list[ProviderSeriesRead | ProviderIssueRead]:
     cache = reader.read_cache
     candidates: list[ProviderSeriesRead | ProviderIssueRead] = []
@@ -483,8 +494,9 @@ async def _cached_details(
         revision = runtime.policy.revision
         if parent:
             issue = await cache.peek_issue(source, revision, ids[namespace])
-            # Only the local GCD path may prove an unnumbered match or fill a rating.
-            if issue and not is_gcd_unnumbered(issue[1]):
+            if issue and is_gcd_unnumbered(issue[1]) and (not only_issue or record.gcd_edition):
+                continue
+            if issue:
                 candidates.append(issue[1].model_copy(update={"content_rating": None}))
         else:
             series = await cache.peek_series(source, revision, ids[namespace])
@@ -532,7 +544,11 @@ async def _preview_record(
     links = {ref.namespace for ref in record.identities}
     if parent:
         links.intersection_update(ref.namespace for ref in parent.identities)
-    cached = await _cached_details(reader, record, parent) if missing != {"content_rating"} else []
+    cached = (
+        await _cached_details(reader, record, parent, only_issue=only_issue)
+        if missing != {"content_rating"}
+        else []
+    )
     if (
         not cached
         and not (locg and missing.intersection(locg))
@@ -645,7 +661,14 @@ async def _preview_record(
                     )
                 )
     notices = []
+    api_verified = any(c.source == MetadataSource.GCD_API_V2 for c in fetched.candidates)
     for outcome in fetched.outcomes:
+        if (
+            api_verified
+            and outcome.source == MetadataSource.GCD_LOCAL
+            and outcome.status in LOCAL_MISSES
+        ):
+            continue
         if outcome.status not in {SourceStatus.OK, SourceStatus.NOT_QUERIED}:
             reason = source_access_detail(outcome) or "no matching record"
             notices.append(f"{SOURCE_LABELS[outcome.source]}: {reason}.")
@@ -657,7 +680,14 @@ async def _preview_record(
         tuple(changes),
         " ".join(notices),
         _fill_snapshot(record, snapshot, changes) if changes else None,
-        any(isinstance(c, ProviderIssueRead) and is_gcd_unnumbered(c) for c in fetched.candidates),
+        next(
+            (
+                c
+                for c in fetched.candidates
+                if isinstance(c, ProviderIssueRead) and is_gcd_unnumbered(c)
+            ),
+            None,
+        ),
         _link_options(reader, record, parent, link_gaps.difference(p.key for p in changes)),
         match_review=MatchReview("unmatched", series=parent is None)
         if queried == {SourceStatus.NOT_FOUND}
@@ -832,7 +862,7 @@ async def preview_online_gaps(
     source: MetadataSource,
     revision: int,
 ) -> OnlineGapResult:
-    """Optionally warm one detail entry. Only offline evidence can become a proposal."""
+    """Warm one issue and its parent if needed. Only offline evidence can become a proposal."""
     selected = offline.selection
     if (
         not selected.target
@@ -873,18 +903,54 @@ async def preview_online_gaps(
     if cache is None:
         return OnlineGapResult(offline, unavailable)
     identifier = ids[namespace]
-    if await cache.peek_issue(source, revision, identifier):
+    hit = await cache.peek_issue(source, revision, identifier)
+    if hit and not is_gcd_unnumbered(hit[1]):
         return OnlineGapResult(offline)
 
     gcd_enabled = source == MetadataSource.GCD_API_V2
     runtime = await load_source_runtime(
-        session, gcd_api_enabled=gcd_enabled, sources=frozenset({source})
+        session,
+        gcd_api_enabled=gcd_enabled,
+        sources=frozenset({source, MetadataSource.GCD_LOCAL})
+        if gcd_enabled
+        else frozenset({source}),
     )
     await session.rollback()
-    if not runtime or runtime[0].policy.revision != revision:
-        return OnlineGapResult(offline, changed)
     reader = MetadataSourceRegistry(runtime, read_cache=cache, gcd_api_enabled=gcd_enabled)
+    if source not in reader.runtime or reader.runtime[source].policy.revision != revision:
+        return OnlineGapResult(offline, changed)
     result = await reader.issue(source, identifier)
+    if result.data and (
+        result.data.series_external_id != parents[namespace]
+        or (is_gcd_unnumbered(result.data) and (selected.total != 1 or issue.gcd_edition))
+    ):
+        return OnlineGapResult(
+            offline,
+            f"{label}: review the provider issue and series links.",
+            match_review=MatchReview("check_match"),
+        )
+    if result.data and is_gcd_unnumbered(result.data):
+        try:
+            await verify_standalone_issue(
+                reader,
+                result.data,
+                issue.values.issue_number_text,
+                parent.values.year_start,
+                store_date=issue.values.store_date,
+                witnesses=issue.witnesses,
+            )
+        except MissingEditionEvidenceError as exc:
+            result = result.model_copy(
+                update={
+                    "status": exc.status,
+                    "data": None,
+                    "retry_after_seconds": exc.retry_after_seconds,
+                }
+            )
+        except ValueError:
+            return OnlineGapResult(
+                offline, f"{label}: review the edition.", match_review=MatchReview("check_match")
+            )
     if result.status != SourceStatus.OK or result.data is None:
         reason = source_access_detail(
             SourceOutcome(
@@ -904,12 +970,6 @@ async def preview_online_gaps(
             f"{label}: {reason or 'no matching issue'}.",
             due,
             MatchReview("unmatched") if result.status == SourceStatus.NOT_FOUND else None,
-        )
-    if is_gcd_unnumbered(result.data) or result.data.series_external_id != parents[namespace]:
-        return OnlineGapResult(
-            offline,
-            f"{label}: review the provider issue and series links.",
-            match_review=MatchReview("check_match"),
         )
     if not await cache.peek_issue(source, revision, identifier):
         return OnlineGapResult(offline, unavailable)
@@ -1065,7 +1125,9 @@ async def _save_records(
                         session, gcd_api_enabled=False, sources=EnrichmentCatalog.GCD.sources
                     )
                 )
-                await recheck_standalone_issue(session, reader, series.id, write.local_id)
+                await recheck_standalone_issue(
+                    session, reader, series.id, write.local_id, record.unnumbered
+                )
             _fill_issue(issues[write.local_id], write.snapshot, fields)
             if "credits" in fields:
                 credits[write.local_id] = write.snapshot.values.credits

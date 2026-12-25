@@ -383,7 +383,7 @@ async def preview_issue_link(
             witnesses=context.witnesses,
             review=state,
         )
-        proof = proof_token(registry)
+        proof = proof_token(registry, candidate)
     if any(
         cross.entity_kind is not MetadataEntityKind.ISSUE
         or any(
@@ -423,11 +423,13 @@ async def preview_issue_link(
             updated.runtime[query.source].policy.revision != revision
             or updated._unavailable(query.source, capability=SourceCapability.ISSUE_DETAILS)
             or context != await _context(session, issue_id, query.source)
-            or (proof is not None and proof != proof_token(updated))
+            or (proof is not None and proof != proof_token(updated, candidate))
         ):
             raise ValueError("The issue or source settings changed. Preview the match again.")
         if proof is not None:
-            await recheck_standalone_issue(session, updated, context.current.series_id, issue_id)
+            await recheck_standalone_issue(
+                session, updated, context.current.series_id, issue_id, candidate
+            )
         identity = ExternalIdentityRef(
             query.source.identity_namespace, MetadataEntityKind.ISSUE, query.external_id
         )
@@ -527,6 +529,7 @@ async def _retained_detail(
                 store_date=context.store_date,
                 witnesses=context.witnesses,
                 review=state,
+                cache_only=True,
             )
             return detail, support
         return detail, None
@@ -571,7 +574,7 @@ async def confirm_issue_link(
         )
         unnumbered = False
         if not digest_matches and source.identity_namespace is IdentityNamespace.GCD:
-            proof = proof_token(registry)
+            proof = proof_token(registry, detail)
             digest_matches = proof is not None and digest == _revision(
                 current,
                 source,
@@ -616,7 +619,7 @@ async def confirm_issue_link(
                 )
             if digest_matches:
                 await recheck_standalone_issue(
-                    session, registry, current.current.series_id, issue_id
+                    session, registry, current.current.series_id, issue_id, detail
                 )
                 unnumbered = True
         if (

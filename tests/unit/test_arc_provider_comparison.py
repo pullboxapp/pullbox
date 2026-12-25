@@ -18,16 +18,46 @@ async def test_rejected_local_dump_still_allows_independently_linked_source(monk
         ArcCatalogSelection(source=source, external_id="42", source_revision=3)
         for source in (Source.GCD_LOCAL, Source.GCD_API_V2, Source.METRON_API)
     ]
+    read = AsyncMock(
+        side_effect=[
+            GcdLocalRevalidationError(3),
+            StoryArcSourceError(SourceStatus.UNAVAILABLE),
+            preview,
+        ]
+    )
+    monkeypatch.setattr("pullbox.services.story_arc_linked_sources.fetch_current_arc_catalog", read)
+    assert await fetch_first(None, options, origin=Source.GCD_LOCAL) == (
+        preview,
+        [Source.GCD_LOCAL, Source.GCD_API_V2],
+    )
+    assert [call.args[1].source for call in read.await_args_list] == [
+        Source.GCD_LOCAL,
+        Source.GCD_API_V2,
+        Source.METRON_API,
+    ]
+
+
+async def test_rejected_local_dump_allows_only_the_same_gcd_arc(monkeypatch):
+    from dataclasses import replace
+
+    preview = replace(await fetch(CatalogAdapter(2)), source=Source.GCD_API_V2)
+    options = [
+        ArcCatalogSelection(source=source, external_id="42", source_revision=3)
+        for source in (Source.GCD_LOCAL, Source.GCD_API_V2)
+    ]
     read = AsyncMock(side_effect=[GcdLocalRevalidationError(3), preview])
     monkeypatch.setattr("pullbox.services.story_arc_linked_sources.fetch_current_arc_catalog", read)
     assert await fetch_first(None, options, origin=Source.GCD_LOCAL) == (
         preview,
         [Source.GCD_LOCAL],
     )
-    assert [call.args[1].source for call in read.await_args_list] == [
-        Source.GCD_LOCAL,
-        Source.METRON_API,
-    ]
+    read.side_effect = [GcdLocalRevalidationError(3)]
+    with pytest.raises(StoryArcCatalogError):
+        await fetch_first(
+            None,
+            [options[0], options[1].model_copy(update={"external_id": "43"})],
+            origin=Source.GCD_LOCAL,
+        )
 
 
 @pytest.mark.parametrize("api_fails_identity", [False, True])

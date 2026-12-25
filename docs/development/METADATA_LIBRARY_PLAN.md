@@ -864,8 +864,10 @@ Apply, pause, resume and Preview again. Older jobs use both local catalogs.
 unexpired Comic Vine, Metron and GCD API detail responses for the current
 configuration revision of enabled, configured providers. Respect the GCD API
 feature flag. Require verified native and parent links, matching designations
-and configured field priority. Never treat a cached unnumbered GCD issue as
-standalone proof. Automatic content ratings still require GCD Local.
+and configured field priority. A cached unnumbered GCD issue alone cannot
+prove a standalone. When Local is unavailable, require both the exact cached
+parent and issue to pass the shared standalone checks. Automatic content
+ratings in enrichment still require GCD Local.
 
 Mark cached sources in the preview and receipt, but save ordinary provider
 provenance. Estimates count distinct eligible links, not cache hits. Recheck

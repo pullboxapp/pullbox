@@ -228,7 +228,7 @@ async def compare_issue_sources(
     }
 
     async def matches(source: MetadataSource, profile: ProviderIssueRead) -> bool:
-        return await matches_issue(reader, before, source, profile)
+        return await matches_issue(reader, before, source, profile, cache_only=not remote)
 
     started = datetime.now(UTC)
     fetched: list[tuple[ProviderIssueRead, datetime]] = []
@@ -328,8 +328,11 @@ async def compare_issue_sources(
         else ()
     )
     await recheck()
-    if any(is_gcd_unnumbered(profile) for profile in catalogs):
-        await recheck_standalone_issue(session, reader, before.series.local_id, issue_id)
+    for catalog in catalogs:
+        if is_gcd_unnumbered(catalog):
+            await recheck_standalone_issue(
+                session, reader, before.series.local_id, issue_id, catalog
+            )
     from pullbox.services.issue_reference_pages import remember_metron_pages
 
     await remember_metron_pages(session, ((issue_id, profile) for profile, _ in fetched))

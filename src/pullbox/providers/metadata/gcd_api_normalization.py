@@ -115,6 +115,8 @@ def series(value: object, *, detail: bool = True) -> ProviderSeriesRead:
             str(active[0])
             if isinstance(active, list)
             and len(active) == 1
+            and row.get("is_current", False) is False
+            and row.get("is_singleton", True) is True
             and type(active[0]) is int
             and active[0] > 0
             else None,

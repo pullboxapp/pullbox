@@ -175,13 +175,14 @@ async def fetch_first(
 ) -> tuple[StoryArcCatalogPreview, list[MetadataSource]]:
     skipped: list[MetadataSource] = []
     revalidation: GcdLocalRevalidationError | None = None
+    rejected_id: str | None = None
     last_failure: StoryArcCatalogError | None = None
     for option in options:
-        # A rejected offline catalog must not silently switch its own identity to the API.
+        # Local and API share GCD IDs. Never substitute a different arc.
         if (
-            revalidation
-            and origin is MetadataSource.GCD_LOCAL
+            rejected_id
             and option.source is MetadataSource.GCD_API_V2
+            and option.external_id != rejected_id
         ):
             continue
         try:
@@ -207,6 +208,7 @@ async def fetch_first(
         except StoryArcCatalogError as exc:
             if isinstance(exc, GcdLocalRevalidationError):
                 revalidation = exc
+                rejected_id = option.external_id
             if exc.code not in {"incomplete_membership", "source_timeout", "source_unavailable"}:
                 raise
             last_failure = exc

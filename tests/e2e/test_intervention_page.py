@@ -24,7 +24,7 @@ class TestInterventionPage:
             (["gcd_local", "metron_api"], "gcd_local", "Link series", False, "local_hit"),
             (["gcd_local", "metron_api"], "gcd_api_v2", "Link series", False, "api_hit"),
             (["gcd_local"], "gcd_local", "Link GCD series", True, "shorter"),
-            (["gcd_local"], "gcd_local", "Link GCD series", True, "local_error"),
+            (["gcd_local"], "gcd_api_v2", "Link GCD series", True, "local_error"),
             (["gcd_local"], "gcd_api_v2", "Link GCD series", True, "api_error"),
             (["gcd_local"], "gcd_local", "Link GCD series", True, "collection"),
             (
@@ -251,14 +251,12 @@ class TestInterventionPage:
                 ).to_be_visible()
             search_button = picker.get_by_role("button", name="Search provider")
             search_button.click()
-            if gcd_case in {"local_error", "api_error"}:
+            if gcd_case == "api_error":
                 expect(picker.get_by_role("alert")).to_be_visible()
                 expect(
                     picker.get_by_role("button", name=f"Search for {shorter}", exact=True)
                 ).not_to_be_visible()
-                assert searches == [("gcd_local", library_title)] + (
-                    [("gcd_api_v2", library_title)] if gcd_case == "api_error" else []
-                )
+                assert searches == [("gcd_local", library_title), ("gcd_api_v2", library_title)]
                 searches_before_retry = len(searches)
                 search_button.click()
             else:

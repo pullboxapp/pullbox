@@ -1832,6 +1832,9 @@ async def _stub_api(
     edition_pages="36.000",
     edition_binding="Trade Paperback",
     sale_uncertain=False,
+    series_facts=None,
+    issue_facts=None,
+    throttled=False,
 ):
     import httpx
 
@@ -1851,6 +1854,8 @@ async def _stub_api(
     assert saved.status_code == 200, saved.text
 
     def handle(request):
+        if throttled:
+            return httpx.Response(429, headers={"Retry-After": "90"})
         if catalog and request.url.path == f"/api/v2/series/{parent}/":
             profile = dict(
                 series_row(parent),
@@ -1865,7 +1870,7 @@ async def _stub_api(
                     publisher={"id": 2, "name": "TKO Studios"},
                     binding=edition_binding,
                 )
-            return httpx.Response(200, json=profile)
+            return httpx.Response(200, json={**profile, **(series_facts or {})})
         row = issue_row(identifier, "[nn]")
         if edition:
             row["key_date"] = "2019-00-00"
@@ -1876,12 +1881,264 @@ async def _stub_api(
             row["on_sale_date_uncertain"] = True
         if catalog and sale:
             row["key_date"] = sale
+        row.update(issue_facts or {})
         if catalog and request.url.path == "/api/v2/issues/":
             return httpx.Response(200, json={"count": 1, "next": None, "results": [row]})
         assert request.url.path == f"/api/v2/issues/{identifier}/"
         return httpx.Response(200, json=row)
 
     monkeypatch.setattr(sources, "GcdApiV2Source", lambda credential: source(handle))
+
+
+async def test_missing_dump_defers_only_api_when_throttled(
+    authenticated_client, sec_app, sec_db, monkeypatch, civil_war, tmp_path
+):
+    from pullbox.services.series_sync_waits import ProviderWaitError
+
+    (tmp_path / "gcd.db").unlink()
+    await _stub_api(authenticated_client, sec_app, monkeypatch, 300965, 18798, throttled=True)
+    async with sec_db() as session:
+        sid = (await session.get(Issue, civil_war)).series_id
+        registry = MetadataSourceRegistry(
+            await load_source_runtime(session, gcd_api_enabled=True), gcd_api_enabled=True
+        )
+        waits = {}
+        with pytest.raises(ProviderWaitError):
+            await refresh_series_catalog_from_sources(
+                session, sid, registry=registry, defer_unverified=True, catalog_waits=waits
+            )
+        assert set(waits) == {"gcd_api_v2"}
+        assert waits["gcd_api_v2"].seconds >= 90
+        assert await session.scalar(select(IssueExternalIdentity)) is None
+
+
+@pytest.mark.parametrize("linked", [True, False])
+async def test_missing_dump_api_standalone_refresh(
+    authenticated_client, sec_app, sec_db, monkeypatch, civil_war, tmp_path, linked
+):
+    (tmp_path / "gcd.db").unlink()
+    await _stub_api(
+        authenticated_client,
+        sec_app,
+        monkeypatch,
+        300965,
+        18798,
+        "2006-04-01",
+        catalog=True,
+        series_facts={"publishing_format": "one-shot"},
+        issue_facts={"volume": None},
+    )
+    async with sec_db.begin() as session:
+        issue = await session.get(Issue, civil_war)
+        issue.store_date = date(2006, 4, 1)
+        sid = issue.series_id
+        if linked:
+            session.add(
+                IssueExternalIdentity(
+                    issue_id=civil_war,
+                    identity_namespace="gcd",
+                    external_id="300965",
+                    verification_state="verified",
+                    evidence_kind="user_selection",
+                )
+            )
+    async with sec_db.begin() as session:
+        registry = MetadataSourceRegistry(
+            await load_source_runtime(session, gcd_api_enabled=True), gcd_api_enabled=True
+        )
+    async with sec_db() as session:
+        result = await refresh_series_catalog_from_sources(
+            session, sid, registry=registry, defer_unverified=True
+        )
+        assert not result.notices and not result.created_issue_ids
+        assert (await session.scalars(select(IssueExternalIdentity))).one().external_id == "300965"
+        assert (await session.get(Issue, civil_war)).issue_number_text == "1"
+        await session.commit()
+    response = await authenticated_client.post(
+        f"/api/v1/issues/{civil_war}/refresh-metadata", headers=csrf(authenticated_client)
+    )
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.parametrize(
+    ("profile", "issue", "valid"),
+    [
+        ({}, {}, True),
+        ({"active_issue_ids": [300966]}, {}, False),
+        ({"active_issue_ids": [300965, 300966]}, {}, False),
+        ({"publishing_format": "ongoing"}, {}, False),
+        ({"is_current": True}, {}, False),
+        ({"is_singleton": False}, {}, False),
+        ({"year_began_uncertain": True}, {}, False),
+        ({"active_issue_ids": []}, {}, False),
+        ({"year_began": 2005}, {}, False),
+        ({}, {"variant_of": 300966}, False),
+        ({}, {"series": {"id": 18799}}, False),
+        ({}, {"volume": 2}, False),
+    ],
+)
+async def test_missing_dump_api_standalone_link(
+    authenticated_client, sec_app, sec_db, monkeypatch, civil_war, tmp_path, profile, issue, valid
+):
+    (tmp_path / "gcd.db").unlink()
+    client = authenticated_client
+    await _stub_api(
+        client,
+        sec_app,
+        monkeypatch,
+        300965,
+        18798,
+        "2006-04-01",
+        catalog=True,
+        series_facts={"publishing_format": "graphic novel", **profile},
+        issue_facts={"volume": None, **issue},
+    )
+    base = f"/api/v1/issues/{civil_war}/metadata-links"
+    result = await client.post(
+        base + "/preview",
+        json={"source": "gcd_api_v2", "external_id": "300965"},
+        headers=csrf(client),
+    )
+    if not valid:
+        assert result.status_code == 409, result.text
+        return
+    assert result.status_code == 200, result.text
+    confirmed = await client.post(
+        base + "/confirm", json=confirmation(result.json()), headers=csrf(client)
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    async with sec_db() as session:
+        assert (await session.scalar(select(IssueExternalIdentity))).external_id == "300965"
+
+
+async def test_missing_dump_confirmation_rechecks_cached_parent(
+    authenticated_client, sec_app, sec_db, monkeypatch, civil_war, tmp_path
+):
+    (tmp_path / "gcd.db").unlink()
+    client = authenticated_client
+    await _stub_api(
+        client,
+        sec_app,
+        monkeypatch,
+        300965,
+        18798,
+        "2006-04-01",
+        catalog=True,
+        series_facts={"publishing_format": "graphic novel"},
+        issue_facts={"volume": None},
+    )
+    base = f"/api/v1/issues/{civil_war}/metadata-links"
+    result = await client.post(
+        base + "/preview",
+        json={"source": "gcd_api_v2", "external_id": "300965"},
+        headers=csrf(client),
+    )
+    assert result.status_code == 200, result.text
+    async with sec_db.begin() as session:
+        entries = await session.scalars(select(MetadataProviderCacheEntry))
+        parent = next(e for e in entries if "edition_catalog" in e.payload.get("data", {}))
+        data = parent.payload["data"]
+        parent.payload = {
+            **parent.payload,
+            "data": {**data, "edition_catalog": {**data["edition_catalog"], "member_id": "300966"}},
+        }
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("Confirmation cannot fetch a new parent")
+
+    monkeypatch.setattr(MetadataSourceRegistry, "series", forbidden)
+    confirmed = await client.post(
+        base + "/confirm", json=confirmation(result.json()), headers=csrf(client)
+    )
+    assert confirmed.status_code == 409
+    async with sec_db() as session:
+        assert await session.scalar(select(IssueExternalIdentity)) is None
+
+
+@pytest.mark.parametrize(
+    "civil_war", ["ambiguous", "wrong_year", "current", "not_singleton"], indirect=True
+)
+async def test_readable_local_disagreement_cannot_be_bypassed_by_api(
+    authenticated_client, sec_app, monkeypatch, civil_war
+):
+    client = authenticated_client
+    await _stub_api(
+        client,
+        sec_app,
+        monkeypatch,
+        300965,
+        18798,
+        "2006-04-01",
+        catalog=True,
+        series_facts={"publishing_format": "one-shot"},
+        issue_facts={"volume": None},
+    )
+    result = await client.post(
+        f"/api/v1/issues/{civil_war}/metadata-links/preview",
+        json={"source": "gcd_api_v2", "external_id": "300965"},
+        headers=csrf(client),
+    )
+    assert result.status_code == 409, result.text
+
+
+async def test_missing_dump_api_cached_enrichment(
+    authenticated_client, sec_app, sec_db, monkeypatch, civil_war, tmp_path
+):
+    from pullbox.config import get_settings
+    from pullbox.core.metadata_identity import MetadataSource
+    from pullbox.services import metadata_enrichment as service
+    from pullbox.services.issue_editor_sources import compare_issue_sources
+
+    (tmp_path / "gcd.db").unlink()
+    settings = get_settings().model_copy(update={"metadata_gcd_api_v2_enabled": True})
+    monkeypatch.setattr(service, "get_settings", lambda: settings)
+    await _stub_api(
+        authenticated_client,
+        sec_app,
+        monkeypatch,
+        300965,
+        18798,
+        "2006-04-01",
+        catalog=True,
+        series_facts={"publishing_format": "one-shot"},
+        issue_facts={"volume": None},
+    )
+    async with sec_db.begin() as session:
+        sid = (await session.get(Issue, civil_war)).series_id
+        session.add(
+            IssueExternalIdentity(
+                issue_id=civil_war,
+                identity_namespace="gcd",
+                external_id="300965",
+                verification_state="verified",
+                evidence_kind="user_selection",
+            )
+        )
+    api = MetadataSource.GCD_API_V2
+    async with sec_db() as session:
+        preview = await service.preview_series_enrichment(
+            session, sid, catalog=service.EnrichmentCatalog.LOCAL_CACHED, target=civil_war
+        )
+        assert not preview.proposal_count
+        revision = next(p.revision for p in preview.selection.state.policies if p.source == api)
+        online = await service.preview_online_gaps(session, preview, api, revision)
+        assert online.match_review is None, online.notice
+        assert any(p.key == "page_count" for p in online.preview.records[0].proposals)
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("Cached evidence must not make a network request")
+
+    monkeypatch.setattr(MetadataSourceRegistry, "series", forbidden)
+    async with sec_db() as session:
+        editor = await compare_issue_sources(session, civil_war, remote=False, gcd_api_enabled=True)
+        assert any(row.source == api and row.status == "ok" for row in editor.sources)
+    async with sec_db() as session:
+        preview = await service.preview_series_enrichment(
+            session, sid, catalog=service.EnrichmentCatalog.LOCAL_CACHED, target=civil_war
+        )
+        await service.save_reviewed_enrichment(session, preview)
+        issue = await session.get(Issue, civil_war)
+        assert (issue.page_count, issue.issue_number_text) == (36, "1")
 
 
 @pytest.mark.parametrize("changed_date", [False, True])

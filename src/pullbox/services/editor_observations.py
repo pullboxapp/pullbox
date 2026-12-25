@@ -1,6 +1,6 @@
 """Last verified API comparisons. These are choices, never refresh inputs."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -201,6 +201,13 @@ async def remember(
         and (title := single_story_title(detail.indexed_contents))
     ):
         values["story_title_choice"] = title
+    if (
+        isinstance(detail, ProviderIssueRead)
+        and detail.source == MetadataSource.GCD_API_V2
+        and detail.issue_number_text == "[nn]"
+        and detail.edition_printing
+    ):
+        values["edition_printing"] = asdict(detail.edition_printing)
     await store(session, table, link, detail.source.value, values, started)
 
 

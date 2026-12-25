@@ -9,8 +9,9 @@ from tests.e2e.pages.provider_link import assert_metadata_card_layout, click_wit
 pytestmark = pytest.mark.e2e
 
 
+@pytest.mark.parametrize("missing_dump", [False, True])
 def test_gcd_link_shows_the_complete_designation_beside_the_library_number(
-    authed_page, seeded_server
+    authed_page, seeded_server, missing_dump
 ):
     page = authed_page
     base = "**/api/v1/issues/1/metadata-links"
@@ -22,7 +23,7 @@ def test_gcd_link_shows_the_complete_designation_beside_the_library_number(
     }
     provider = {"source": "gcd_local", "label": "GCD Local", "series_external_id": "234245"}
     row = {
-        "source": "gcd_local",
+        "source": "gcd_api_v2" if missing_dump else "gcd_local",
         "identity_namespace": "gcd",
         "external_id": "2825108",
         "issue_number_text": "1",
@@ -37,19 +38,20 @@ def test_gcd_link_shows_the_complete_designation_beside_the_library_number(
             json={
                 "current": current,
                 "identities": [],
-                "sources": [provider],
+                "sources": [provider, {**provider, "source": "gcd_api_v2", "label": "GCD API"}],
             }
         ),
     )
-    page.route(
-        base + "/candidates",
-        lambda route: route.fulfill(
-            json={
-                "status": "ok",
-                "data": {"results": [row, cover]},
-            }
-        ),
-    )
+    reads = []
+
+    def candidates(route):
+        reads.append(route.request.post_data_json["source"])
+        if missing_dump and reads[-1] == "gcd_local":
+            route.fulfill(json={"status": "unavailable", "data": None})
+        else:
+            route.fulfill(json={"status": "ok", "data": {"results": [row, cover]}})
+
+    page.route(base + "/candidates", candidates)
     page.route(
         base + "/preview",
         lambda route: route.fulfill(
@@ -71,6 +73,7 @@ def test_gcd_link_shows_the_complete_designation_beside_the_library_number(
         "Loading provider issues",
     )
     expect(dialog.get_by_test_id("issue-link-results")).to_contain_text("#1 (688) [Rose Besch]")
+    assert reads == (["gcd_local", "gcd_api_v2"] if missing_dump else ["gcd_local"])
     click_with_spinner(
         dialog,
         dialog.get_by_role("button", name="Review issue 1 (688)", exact=True),

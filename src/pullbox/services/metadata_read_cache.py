@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 import json
 import weakref
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from itertools import batched
 from typing import TYPE_CHECKING
@@ -47,12 +47,45 @@ def has_creator_snapshot(issue: ProviderIssueRead) -> bool:
     return "creator_credits" in issue.model_fields_set
 
 
+def _needs_gcd_facts(data: object) -> bool:
+    if isinstance(data, MetadataPage):
+        return any(_needs_gcd_facts(item) for item in data.results)
+    if isinstance(data, ProviderSeriesRead):
+        return data.issue_count == 1 and data.edition_catalog is None
+    return (
+        isinstance(data, ProviderIssueRead)
+        and data.issue_number_text == "[nn]"
+        and data.edition_printing is None
+    )
+
+
 def _cache_payload[T](result: MetadataFetch[T], *, cache_hit: bool = False) -> bytes:
-    # Catalog facts are private to issue reads, not API responses or editor snapshots.
+    # Restore private edition evidence only in the internal source cache.
     issue = result.data
-    if not isinstance(issue, ProviderIssueRead):
+    if isinstance(issue, MetadataPage):
+        rows = [
+            (i, row.edition_printing)
+            for i, row in enumerate(issue.results)
+            if isinstance(row, ProviderIssueRead)
+            and row.source is MetadataSource.GCD_API_V2
+            and row.edition_printing
+            and row.issue_number_text == "[nn]"
+        ]
+        if not rows:
+            return result.model_dump_json().encode()
+        payload = result.model_dump(mode="json")
+        for i, printing in rows:
+            payload["data"]["results"][i]["edition_printing"] = asdict(printing)
+    elif (
+        isinstance(issue, ProviderSeriesRead)
+        and issue.source is MetadataSource.GCD_API_V2
+        and issue.edition_catalog
+    ):
+        payload = result.model_dump(mode="json")
+        payload["data"]["edition_catalog"] = asdict(issue.edition_catalog)
+    elif not isinstance(issue, ProviderIssueRead):
         return result.model_dump_json().encode()
-    if issue.source in _COVER_SOURCES:
+    elif issue.source in _COVER_SOURCES:
         # Empty distinguishes a complete read from old data.
         payload = result.model_dump(mode="json")
         if not cache_hit or has_creator_snapshot(issue):
@@ -62,16 +95,21 @@ def _cache_payload[T](result: MetadataFetch[T], *, cache_hit: bool = False) -> b
         payload["data"]["alternate_covers"] = [
             cover.model_dump(mode="json", exclude_none=True) for cover in issue.alternate_covers
         ]
-    elif issue.source is MetadataSource.GCD_API_V2 and issue.indexed_contents:
+    elif issue.source is MetadataSource.GCD_API_V2:
         payload = result.model_dump(mode="json")
-        payload["data"]["indexed_contents"] = [
-            {
-                **entry.model_dump(mode="json"),
-                "credits": [c.model_dump(mode="json", exclude_none=True) for c in entry.credits],
-                "genres": list(entry.genres),
-            }
-            for entry in issue.indexed_contents
-        ]
+        if issue.edition_printing:
+            payload["data"]["edition_printing"] = asdict(issue.edition_printing)
+        if issue.indexed_contents:
+            payload["data"]["indexed_contents"] = [
+                {
+                    **entry.model_dump(mode="json"),
+                    "credits": [
+                        c.model_dump(mode="json", exclude_none=True) for c in entry.credits
+                    ],
+                    "genres": list(entry.genres),
+                }
+                for entry in issue.indexed_contents
+            ]
     else:
         return result.model_dump_json().encode()
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
@@ -495,6 +533,13 @@ class MetadataReadCache:
             and isinstance(cached.data, ProviderIssueRead)
             and not has_creator_snapshot(cached.data)
             and (self.require_creator_snapshot or revalidate)
+        ):
+            cached = None
+        # A 304 cannot restore the base-printing evidence missing from older caches.
+        if (
+            cached is not None
+            and source is MetadataSource.GCD_API_V2
+            and _needs_gcd_facts(cached.data)
         ):
             cached = None
         if cached is not None and stored is not None and not revalidate:

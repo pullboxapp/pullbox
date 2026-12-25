@@ -38,6 +38,7 @@ from pullbox.schemas.metadata_sources import (
 from pullbox.services import locg_catalog_refresh, locg_edition_parents, locg_series_editor
 from pullbox.services.cover_files import publish_provider_cover
 from pullbox.services.cover_resolver import resolve_covers_dir
+from pullbox.services.gcd_edition_fallback import LOCAL_MISSES, MissingEditionEvidenceError
 from pullbox.services.gcd_unnumbered import (
     edition_date_warning,
     is_gcd_unnumbered,
@@ -401,6 +402,22 @@ async def refresh_series_catalog_from_sources(
             bundles, unavailable = await _catalogs(
                 registry, before, profiles, failed, members, only_providers=only_providers
             )
+            local_failure = failed.get(MetadataSource.GCD_LOCAL)
+            api_failure = failed.get(MetadataSource.GCD_API_V2)
+            if (
+                local_failure
+                and local_failure.status in LOCAL_MISSES
+                and (
+                    any(b.series.source is MetadataSource.GCD_API_V2 for b in bundles)
+                    or (
+                        catalog_waits is not None
+                        and api_failure
+                        and ProviderWaitError.from_source(api_failure)
+                    )
+                )
+            ):
+                failed.pop(MetadataSource.GCD_LOCAL)
+                profiles.pop(MetadataSource.GCD_LOCAL, None)
             older_gcd = _older_gcd_fallback(before, bundles, failed)
             if older_gcd:
                 # Do not apply a stale profile, use it to link issues, or advance its checkpoint.
@@ -703,7 +720,7 @@ async def refresh_series_catalog_from_sources(
             if projected:
                 try:
                     await recheck_standalone_issue(
-                        session, registry, series_id, before.issues[0].local_id
+                        session, registry, series_id, before.issues[0].local_id, projected.issues[0]
                     )
                 except ValueError as exc:
                     raise SeriesRefreshError(
@@ -967,7 +984,10 @@ async def _standalone_catalog(
             store_date=member.store_date,
             witnesses=state.issues[0].witnesses,
             approved=state.issues[0].gcd_edition,
+            parent=bundle.series,
         )
+    except MissingEditionEvidenceError:
+        raise
     except ValueError as exc:
         raise SeriesRefreshError(f"{label} {exc}") from exc
     return project_standalone(bundle) if is_gcd_unnumbered(row) else bundle
@@ -1055,6 +1075,11 @@ async def _catalogs(
             if needs_anchor and not corroborated_ids(members, bundle):
                 return None
             return bundle
+        except MissingEditionEvidenceError as exc:
+            profiles.pop(source, None)
+            failed[source] = SourceOutcome(
+                source=source, status=exc.status, retry_after_seconds=exc.retry_after_seconds
+            )
         except SeriesCatalogCountError:
             # Changing page totals cannot establish completeness. Another eligible
             # source must still pass every catalog and identity check.
