@@ -85,6 +85,7 @@ async def test_series_link_pauses_and_resumes_after_restart_without_partial_matc
     from pullbox.services.locg_cache import LocgStore
 
     reader, series, _ = target
+    reader.spacing_remaining = 18
     first, _ = await prepare(sec_db)
     await seed_releases(sec_db, release())
     client = authenticated_client
@@ -97,6 +98,7 @@ async def test_series_link_pauses_and_resumes_after_restart_without_partial_matc
     )
     assert result.status_code == 200
     progress = result.json()["catalog_progress"]
+    assert progress["wait_seconds"] == 18
     assert (progress["checked"], progress["total"], progress["parent_id"]) == (2, 3, "42")
     reader.catalog.assert_awaited_once_with(42, 0)
     async with sec_db() as db:

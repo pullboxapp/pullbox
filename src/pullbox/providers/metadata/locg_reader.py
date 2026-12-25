@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import math
 import os
 import re
 import ssl
@@ -55,9 +56,13 @@ from pullbox.providers.metadata.locg import (
 from pullbox.providers.metadata.search_thumbnail import ThumbnailCache, read_thumbnail
 from pullbox.schemas.metadata_credits import MAX_CREDITS, MetadataCredits, parse_credits
 from pullbox.schemas.metadata_issue_universes import IssueUniverseList, universe_choices
-from pullbox.services.locg_budget import ARTWORK_INTERVAL, ArtworkDeferredError, Operation
+from pullbox.services.locg_budget import (
+    ARTWORK_INTERVAL,
+    ArtworkDeferredError,
+    Operation,
+    metadata_interval,
+)
 from pullbox.services.locg_budget import HOURLY_LIMIT as _HOURLY_LIMIT
-from pullbox.services.locg_budget import MIN_INTERVAL as _MIN_INTERVAL
 from pullbox.services.locg_cache import LocgStore
 
 if TYPE_CHECKING:
@@ -1146,6 +1151,10 @@ class LocgPreviewReader:
             tuple[datetime, int | None, float, bool, locg_artwork.ArtworkRequest] | None
         ) = None
 
+    @property
+    def spacing_remaining(self) -> int:
+        return max(0, math.ceil(self._next - self._clock()))
+
     async def aclose(self) -> None:
         async with self._lock:
             await self._session.aclose()
@@ -1506,10 +1515,9 @@ class LocgPreviewReader:
                     "LOCG did not return the expected response. Live lookups stopped."
                 ) from None
             finally:
-                self._next = self._clock() + _MIN_INTERVAL
                 try:
                     if self._store and started:
-                        await self._store.finish(
+                        interval = await self._store.finish(
                             started,
                             status,
                             pause=pause,
@@ -1518,6 +1526,9 @@ class LocgPreviewReader:
                         )
                         # The shared hold now gates every reader until operator acknowledgement.
                         self._stopped = False
+                    else:
+                        interval = metadata_interval()
+                    self._next = self._clock() + interval
                 except CatalogPreviewError:
                     self._stopped = True
                     raise

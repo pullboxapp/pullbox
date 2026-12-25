@@ -345,6 +345,7 @@ async def test_verified_index_survives_repeat_refresh_without_changing_ownership
 
 
 def pages(reader):
+    reader.spacing_remaining = 24
     reader.catalog.side_effect = [
         CatalogPage(
             series_id=178012,
@@ -515,6 +516,7 @@ async def test_refresh_resumes_catalog_before_refreshing_metadata(
     result = await authenticated_client.post(url, headers=headers)
     assert result.status_code == 202
     progress = result.json()["catalog_progress"]
+    assert progress["wait_seconds"] == 24
     assert (progress["checked"], progress["total"], progress["parent_id"]) == (2, 4, "178012")
     reader.catalog.assert_awaited_once_with(178012, 0)
     reader.series.assert_not_awaited()
@@ -2164,7 +2166,7 @@ async def test_series_sync_rate_spacing_is_not_request_time(
     reader, sid, _ = book
     reserving = asyncio.Event()
     monkeypatch.setattr(locg_refresh, "DETAIL_TIMEOUT", 0.25)
-    monkeypatch.setattr("pullbox.services.locg_budget.MIN_INTERVAL", 0.45)
+    monkeypatch.setattr("pullbox.services.locg_budget.metadata_interval", lambda: 0.45)
 
     async def slow_slot(*args):
         await store.finish(await store.reserve("Catalog"), 200)

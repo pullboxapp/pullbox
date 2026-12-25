@@ -30,7 +30,7 @@ from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
 from pullbox.schemas.metadata_sources import SourcePolicyRead
 from pullbox.services import locg_series_editor
 from pullbox.services.locg_addresses import remember_addresses, remember_series_address
-from pullbox.services.locg_budget import MIN_INTERVAL
+from pullbox.services.locg_budget import MAX_INTERVAL
 from pullbox.services.locg_editions import collected_series, remember_volumes, volume_type
 from pullbox.services.locg_issue_linking import catalog_request
 from pullbox.services.locg_refresh import eligible, supplement
@@ -235,7 +235,7 @@ async def fetch_profile(
     if cache_first and context.cached and str(context.cached[1].id) == parent_id:
         return context.cached, None
     try:
-        async with asyncio.timeout(MIN_INTERVAL + 20):
+        async with asyncio.timeout(MAX_INTERVAL + 20):
             hit = await reader.editor_series(
                 title,
                 parent_id,

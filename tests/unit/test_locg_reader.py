@@ -258,6 +258,8 @@ def proxy(monkeypatch):
 def transport(monkeypatch, proxy):
     curl = pytest.importorskip("curl_cffi.requests")
     pytest.importorskip("selectolax.parser")
+    # Exercise the longest allowed wait unless a test supplies its own sequence.
+    monkeypatch.setattr("pullbox.services.locg_budget.randint", lambda low, high: high)
     factory = Mock()
     client = AsyncMock()
     factory.return_value = client
@@ -314,14 +316,16 @@ async def test_group_then_scoped_page_are_paced_proxied_and_cached(transport, pr
     from curl_cffi import CurlOpt
 
     factory, get = transport
+    draw = Mock(side_effect=[15, 22])
+    monkeypatch.setattr("pullbox.services.locg_budget.randint", draw)
     wait = AsyncMock()
     monkeypatch.setattr(asyncio, "sleep", wait)
-    reader = LocgPreviewReader()
+    reader = LocgPreviewReader(clock=lambda: 0)
     discovery = LocgDiscovery(reader)
     get.side_effect = response(titles())
 
     async def switch(delay):
-        assert 29 < delay <= 30
+        assert delay == 15
         get.side_effect = response(editions())
 
     wait.side_effect = switch
@@ -334,6 +338,8 @@ async def test_group_then_scoped_page_are_paced_proxied_and_cached(transport, pr
     assert page.more and page.total == 50
     assert [row.format_label for row in page.items] == ["Annual", "Omnibus", None]
     assert await discovery.search("BOOK") == result
+    assert draw.call_count == 2
+    assert reader.spacing_remaining == 22
     wait.assert_awaited_once()
     assert get.await_count == 2
     assert [dict(call.kwargs["params"])["series_id"] for call in get.await_args_list] == ["0", "42"]

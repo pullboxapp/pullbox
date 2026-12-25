@@ -129,10 +129,11 @@ Series metadata refresh checks verified LOCG issue details regardless of Store
 date. Upcoming issues follow the same cache, request limits and access holds
 as published issues.
 
-LOCG uses one shared metadata request at a time, at least 30 seconds after
-the previous response, and a rolling limit of 100 attempts per hour. Static
+LOCG uses one shared metadata request at a time. After each live attempt,
+choose a random delay of 15 to 30 seconds and persist the next request time.
+Cache hits do not change it. The rolling limit remains 100 attempts per hour. Static
 covers and search thumbnails share one separate download slot with at least
-two seconds between responses and new requests. Add Series, Link provider
+five seconds between responses and new requests. Add Series, Link provider
 and series refresh can pause between catalog pages. Reuse cached pages of
 the same generation, and stop on errors or a provider hold. Only complete,
 validated catalogs can authorize an add, issue matching or a series update.

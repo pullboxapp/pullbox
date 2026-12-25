@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from random import randint
 from typing import TYPE_CHECKING, ClassVar, Literal
 from uuid import uuid4
 
@@ -19,9 +20,6 @@ from sqlalchemy.exc import SQLAlchemyError
 from pullbox.core import metadata_cache_metrics as metrics
 from pullbox.core.metadata_scheduling import queue_wait
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
-from pullbox.providers.metadata.locg import (
-    MIN_INTERVAL as MIN_INTERVAL,
-)
 from pullbox.providers.metadata.locg import (
     CatalogPreviewError,
     LocgDeniedError,
@@ -39,11 +37,18 @@ if TYPE_CHECKING:
     from pullbox.schemas.series_metadata_links import LocgAccess
 
 HOURLY_LIMIT = 100
+MIN_INTERVAL = 15
+MAX_INTERVAL = 30
 ARTWORK_INTERVAL = 5
 _LEDGER = "locg-budget-v1"
 type Operation = Literal[
     "Search", "Catalog", "Issue details", "Series details", "Editions", "Issue counts"
 ]
+
+
+def metadata_interval() -> int:
+    """Draw once per completed attempt, never while checking the shared deadline."""
+    return randint(MIN_INTERVAL, MAX_INTERVAL)
 
 
 @dataclass
@@ -70,7 +75,7 @@ async def detail_timeout(seconds: float, timing: DetailTiming) -> AsyncIterator[
 
         @contextmanager
         def waiting() -> Iterator[None]:
-            # Another series may be in its own 30-second spacing wait. Only
+            # Another series may be in its own spacing wait. Only
             # suspend this lookup's timer until it takes the discovery lock.
             deadline = budget.when()
             queued = asyncio.get_running_loop().time()
@@ -372,7 +377,7 @@ class LocgLedger(_Ledger[Budget]):
                 await asyncio.sleep(delay)
                 continue
             budget, timing = trace
-            if delay > MIN_INTERVAL:
+            if delay > MAX_INTERVAL:
                 raise LocgPausedError(delay)
             if (deadline := budget.when()) is not None:
                 budget.reschedule(deadline + delay)
@@ -392,7 +397,7 @@ class LocgLedger(_Ledger[Budget]):
         pause: float = 0,
         hold: bool = False,
         challenge_confirmed: bool | None = None,
-    ) -> None:
+    ) -> int:
         if trace := _detail.get():
             trace[1].status = status
         async with self._locked() as data:
@@ -403,10 +408,12 @@ class LocgLedger(_Ledger[Budget]):
             if current or hold:
                 data.last_status = status
                 data.challenge_confirmed = challenge_confirmed if status == 403 else None
-            data.next_send = now + timedelta(seconds=MIN_INTERVAL)
+            interval = metadata_interval()
+            data.next_send = now + timedelta(seconds=interval)
             if status == 200:
                 data.last_success = now
             if pause:
                 data.paused_until = max(data.paused_until or now, now + timedelta(seconds=pause))
             if hold:
                 data.hold = uuid4().hex
+        return interval

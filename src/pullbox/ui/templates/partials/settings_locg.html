@@ -54,7 +54,7 @@
       <div class="p-5">{% call inline_alert(tone="warning") %}{{ locg_error }}{% endcall %}</div>
     {% elif locg_usage is defined %}
       {% call settings_row(label="Metadata requests", title_tag="span",
-          help="One request at a time, at least " ~ locg_min_interval ~ " seconds apart. Changing the route does not reset limits or clear a pause.") %}
+          help="One request at a time, with a random delay of " ~ locg_min_interval ~ " to " ~ locg_max_interval ~ " seconds after each request. Changing the route does not reset limits or clear a pause.") %}
         <div class="w-full max-w-xl space-y-1 text-sm text-pb-text-sec">
           <p x-show="!saved.enabled" x-cloak>Live lookups off</p>
           <p x-show="saved.enabled && !route" x-cloak class="text-pb-warning">Check the saved network settings before making live requests.</p>

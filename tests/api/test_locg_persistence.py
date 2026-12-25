@@ -4,7 +4,7 @@ import asyncio
 import os
 import sys
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 from sqlalchemy import select
@@ -545,10 +545,14 @@ async def test_oversize_detail_counts_once_without_stopping_the_next_issue(
 
 async def test_restart_preserves_limit_and_spacing(sec_db, transport, monkeypatch):
     now = datetime.now(UTC)
+    intervals = [15, 22, 30] * 34
+    draw = Mock(side_effect=intervals)
+    monkeypatch.setattr("pullbox.services.locg_budget.randint", draw)
+    waits = []
 
     async def advance(seconds):
         nonlocal now
-        assert 29.99 <= seconds <= 30.01
+        waits.append(seconds)
         now += timedelta(seconds=seconds)
 
     monkeypatch.setattr(asyncio, "sleep", advance)
@@ -561,10 +565,12 @@ async def test_restart_preserves_limit_and_spacing(sec_db, transport, monkeypatc
     start = now
     for _ in range(100):
         await reader().series("Book")
-    assert now - start == timedelta(seconds=99 * 30)
+    assert waits == intervals[:99]
+    assert now - start == timedelta(seconds=sum(intervals[:99]))
     with pytest.raises(LocgPausedError, match="hourly"):
         await reader().series("Book")
     assert get.await_count == 100
+    assert draw.call_args_list == [call(15, 30)] * 100
     now = start + timedelta(hours=1, seconds=1)
     await reader().series("Book")
     assert get.await_count == 101

@@ -20,7 +20,7 @@ from pullbox.providers.metadata.locg import (
     LocgPausedError,
     LocgProxyError,
 )
-from pullbox.services.locg_budget import MIN_INTERVAL
+from pullbox.services.locg_budget import MAX_INTERVAL, MIN_INTERVAL
 from pullbox.services.locg_overview_plan import Batch, Group, Profile, current, plan, save
 from pullbox.services.utility_operation_progress import project_utility_operation_progress
 from pullbox.utilities.models import JobState, JobType, UtilityJob, UtilityJobLog
@@ -209,7 +209,7 @@ class OverviewQueue:
                     delay = min(delay, MIN_INTERVAL)
                 return await self._checkpoint(key, batch, delay=delay)
             try:
-                async with asyncio.timeout(MIN_INTERVAL + 20):
+                async with asyncio.timeout(MAX_INTERVAL + 20):
                     if not batch.slug:
                         candidate = group.candidate
                         if not candidate:

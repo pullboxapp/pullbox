@@ -38,7 +38,6 @@ SEARCH_ROW_LIMIT = 1000
 CATALOG_ROW_LIMIT = 1000
 DETAIL_BYTE_LIMIT = 5 * 1024 * 1024
 CATALOG_TTL = timedelta(hours=24)
-MIN_INTERVAL = 30
 _PREVIEW_PAGE_SIZE = 200
 
 _Id = Annotated[int, Field(gt=0, lt=2**63)]
@@ -241,14 +240,16 @@ class LocgDetailTooLargeError(LocgResponseLimitError):
 class CatalogPendingError(Exception):
     """One live page finished. No partial selection may leave discovery."""
 
-    def __init__(self, parent_id: int, checked: int, total: int | None, next_page: int):
+    def __init__(
+        self, parent_id: int, checked: int, total: int | None, next_page: int, wait_seconds: int
+    ):
         super().__init__("LOCG catalog in progress")
         self.progress = {
             "parent_id": str(parent_id),
             "checked": checked,
             "total": total,
             "next_page": next_page,
-            "wait_seconds": MIN_INTERVAL,
+            "wait_seconds": wait_seconds,
         }
 
 
@@ -710,6 +711,9 @@ class _Catalog:
 
 class LocgReader(Protocol):
     """One grouped search or one query scoped to an explicitly identified parent."""
+
+    @property
+    def spacing_remaining(self) -> int: ...
 
     async def aclose(self) -> None: ...
 
@@ -1457,7 +1461,11 @@ class LocgDiscovery:
                         )
                     if not saved and stepwise and current.more:
                         raise CatalogPendingError(
-                            series_id, len(current.ids), current.total, len(current.pages) + 1
+                            series_id,
+                            len(current.ids),
+                            current.total,
+                            len(current.pages) + 1,
+                            self._reader.spacing_remaining,
                         )
                 except (LocgPausedError, LocgDeniedError, LocgProxyError):
                     raise
