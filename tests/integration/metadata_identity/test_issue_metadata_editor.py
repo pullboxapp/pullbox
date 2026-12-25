@@ -176,9 +176,7 @@ async def test_new_xml_evidence_is_not_the_origin_of_a_saved_library_value(
         assert (path.read_bytes(), path.stat().st_mtime_ns) == after
 
 
-async def test_selected_dates_page_count_and_credits_preserve_series_and_pages(
-    identity_probe_db, tmp_path
-):
+async def test_selected_dates_and_credits_preserve_series_and_pages(identity_probe_db, tmp_path):
     _, factory, _ = identity_probe_db
     async with prepared(factory, tmp_path) as (path, _, plan):
         issue_id = plan.target.binding.metadata.issues[0].local_id
@@ -188,7 +186,6 @@ async def test_selected_dates_page_count_and_credits_preserve_series_and_pages(
             {
                 "cover_date": {"source": "custom", "value": "2026-10-14"},
                 "store_date": {"source": "custom", "value": "2026-10-07"},
-                "page_count": {"source": "custom", "value": "32"},
                 "credits": {
                     "source": "custom",
                     "value": "Jane Doe | writer\nJohn Smith | colorist",
@@ -201,7 +198,7 @@ async def test_selected_dates_page_count_and_credits_preserve_series_and_pages(
             issue = await session.get(Issue, issue_id)
             assert issue.release_date == date(2026, 10, 14)
             assert issue.store_date == date(2026, 10, 7)
-            assert issue.page_count == 32
+            assert issue.page_count is None
             assert (await session.scalar(select(Series))).title == "Example"
             assert (await read_issue_credits(session, [issue_id]))[issue_id] == (
                 MetadataCredit(name="Jane Doe", role="writer"),
@@ -209,6 +206,8 @@ async def test_selected_dates_page_count_and_credits_preserve_series_and_pages(
             )
         with ZipFile(path) as archive:
             assert archive.read("page.jpg") == b"page bytes"
+            for name in ("ComicInfo.xml", "MetronInfo.xml"):
+                assert b"<PageCount>1</PageCount>" in archive.read(name)
 
 
 async def test_saved_rating_survives_refresh_and_external_edits_need_new_approval(

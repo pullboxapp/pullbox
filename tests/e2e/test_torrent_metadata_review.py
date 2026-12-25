@@ -31,7 +31,7 @@ def test_review_preserved_torrent_from_issue(authed_page, seeded_server, tmp_pat
         download_id, issue_id, source = await completed_download(
             factory, tmp_path.resolve(), method="hardlink", torrent=True
         )
-        members = write_tagged_download(source, 12)
+        members = write_tagged_download(source, 12, conflicting_title=True)
         before = source.read_bytes()
         await drain(factory)
         async with factory() as session:
@@ -43,19 +43,17 @@ def test_review_preserved_torrent_from_issue(authed_page, seeded_server, tmp_pat
     page = authed_page
     page.goto(f"{seeded_server}/issues/{issue_id}")
     notice = page.get_by_test_id("download-metadata-preserved")
-    expect(notice).to_contain_text(
-        "ComicInfo.xml would have recorded 2 pages; MetronInfo.xml recorded 12."
-    )
+    expect(notice).to_be_visible()
     assert_no_axe_violations(
         page,
         name="download-metadata-preserved",
         include=['[data-testid="issue-library-file-section"]'],
     )
-    apply_page_count_review(page, managed, original, members, notice)
+    apply_title_review(page, managed, original, members, notice)
     assert source.read_bytes() == original
 
 
-def apply_page_count_review(page, managed, original, members, notice):
+def apply_title_review(page, managed, original, members, notice):
     expect(notice).to_contain_text("Edit metadata")
     expect(notice).to_contain_text("review the differences")
     with page.expect_response("**/metadata-editor/preview") as initial:
@@ -65,7 +63,9 @@ def apply_page_count_review(page, managed, original, members, notice):
         ).to_be_visible()
     assert initial.value.ok, initial.value.text()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
-    dialog.get_by_label("New Catalog page count", exact=True).fill("2")
+    dialog.get_by_role("button", name="Compare Title sources", exact=True).click()
+    dialog.get_by_role("menuitem", name="ComicInfo.xml:", exact=False).click()
+    expect(dialog.get_by_label("New Catalog page count", exact=True)).not_to_have_value("12")
     with page.expect_response("**/metadata-editor/preview") as response:
         dialog.get_by_role("button", name="Save changes", exact=True).click()
     assert response.value.ok
@@ -79,6 +79,8 @@ def apply_page_count_review(page, managed, original, members, notice):
     with ZipFile(managed) as archive:
         for name in ("ComicInfo.xml", "MetronInfo.xml"):
             assert ElementTree.fromstring(archive.read(name)).findtext("PageCount") == "2"
+            tag = "Title" if name == "ComicInfo.xml" else "Stories/Story"
+            assert ElementTree.fromstring(archive.read(name)).findtext(tag) == "Archive title"
         for name in ("page-1.jpg", "page-2.jpg"):
             assert archive.read(name) == members[name]
     dialog.get_by_role("button", name="Close", exact=True).click()

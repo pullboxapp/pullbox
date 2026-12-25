@@ -402,8 +402,11 @@ Keep whole counts in `issues.page_count`. For a fraction or an uncertain
 count, store exact thousandths in `page_count_milli` with the uncertainty flag
 and leave the integer projection null. These are alternative representations
 of one library value, with one origin and refresh lock. Older rows need no
-conversion. Only an exact whole count can populate XML PageCount. Never use
-catalog counts as physical reader page counts or story offsets.
+conversion. XML PageCount in both documents comes only from the reader's
+verified length for that file. Never use a catalog count as a reader length
+or story offset, or an archive's length to identify a catalog edition. Retain
+older XML-derived catalog values and their locks, but do not use those values
+as evidence for or against an edition match.
 
 ### M2 indicia publisher and cover brands
 

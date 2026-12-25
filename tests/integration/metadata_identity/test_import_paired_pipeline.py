@@ -191,9 +191,10 @@ async def run_pipeline_import(
             members["ComicInfo.xml"] = members["ComicInfo.xml"].replace(
                 b"</ComicInfo>", f"{fields}</ComicInfo>".encode()
             )
+            story = "Different title" if number == 1 else f"My local title {number}"
             members["MetronInfo.xml"] = (
                 f"<MetronInfo><Series><Name>Example</Name></Series><Number>{number}</Number>"
-                f"<Stories><Story>My local title {number}</Story></Stories>{fields}</MetronInfo>"
+                f"<Stories><Story>{story}</Story></Stories>{fields}</MetronInfo>"
             ).encode()
         if source_format == "pdf":
             pdf_source(path)
@@ -571,7 +572,7 @@ async def _check_legacy_import(factory, service, job_id, originals, in_place):
         review = blocked.diagnostics["comicinfo_enrichment"]
         assert review["status"] == "failed"
         assert review["error"] == "paired_xml_review_required"
-        assert review["page_counts"] == {"proposed_comicinfo": 2, "existing_metroninfo": 12}
+        assert review["requires_paired_writer"] and "page_counts" not in review
         assert review["issue_id"] and review["action_id"]
         assert compatible.diagnostics.get("comicinfo_enrichment", {}).get("status") != "failed"
         assert await count_failed_metadata_writes(session, job_id) == 1

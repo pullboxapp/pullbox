@@ -1636,8 +1636,8 @@ async def test_comicinfo_label_does_not_replace_saved_rating_or_protected_blank(
         assert path.read_bytes() == before
 
 
-@pytest.mark.parametrize("embedded,catalog", [(1, 36), (1, None), (3, 36)])
-async def test_file_page_count_sync_preserves_catalog_and_requires_verified_xml(
+@pytest.mark.parametrize("embedded,catalog", [(1, 36), (1, None), (3, 36), (3, None), (36, 36)])
+async def test_file_page_count_sync_repairs_xml_without_changing_catalog(
     sec_db, tmp_path, refresh, embedded, catalog
 ):
     xml = f"<ComicInfo><Number>50-X</Number><PageCount>{embedded}</PageCount></ComicInfo>"
@@ -1647,19 +1647,11 @@ async def test_file_page_count_sync_preserves_catalog_and_requires_verified_xml(
         async with sec_db.begin() as session:
             session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
             (await session.get(Issue, iid)).page_count = catalog
-        original = path.read_bytes()
         async with sec_db() as session:
             opened = await inspect_issue_sync(session, iid)
-            conflicts = {c.key for c in opened.preview.conflicts if not c.fill_source}
-            assert conflicts == (set() if embedded == 1 else {"issue.page_count"})
+            assert not opened.preview.conflicts
             assert opened.preview.file_page_count == 1
-            if embedded == 1:
-                assert not any(c.key == "issue.page_count" for c in opened.preview.conflicts)
         report = await refresh(sid)
-        if embedded != 1:
-            assert report["counts"] == {"attention": 1}
-            assert path.read_bytes() == original
-            return
         assert report["counts"] == {"written": 1}, report["targets"]
         with ZipFile(path) as archive:
             for name in ("ComicInfo.xml", "MetronInfo.xml"):
@@ -1673,11 +1665,11 @@ async def test_file_page_count_sync_preserves_catalog_and_requires_verified_xml(
         assert (await refresh(sid))["counts"] == {"current": 1}
 
 
-async def test_file_page_count_never_auto_resolves_protected_catalog(sec_db, tmp_path, refresh):
+async def test_file_page_count_sync_is_independent_of_catalog_lock(sec_db, tmp_path, refresh):
     from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
     from pullbox.services.issue_library_editor import library_read, save_issue_library
 
-    xml = "<ComicInfo><Number>50-X</Number><PageCount>1</PageCount></ComicInfo>"
+    xml = "<ComicInfo><Number>50-X</Number><PageCount>36</PageCount></ComicInfo>"
     async with prepared(sec_db, tmp_path, comicinfo=xml) as (path, _, plan):
         sid = plan.target.binding.metadata.series.local_id
         iid = plan.target.binding.metadata.issues[0].local_id
@@ -1697,9 +1689,13 @@ async def test_file_page_count_never_auto_resolves_protected_catalog(sec_db, tmp
                     }
                 ),
             )
-        before = path.read_bytes()
-        assert (await refresh(sid))["counts"] == {"attention": 1}
-        assert path.read_bytes() == before
+        assert (await refresh(sid))["counts"] == {"written": 1}
+        with ZipFile(path) as archive:
+            for name in ("ComicInfo.xml", "MetronInfo.xml"):
+                assert fromstring(archive.read(name)).findtext("PageCount") == "1"
+        async with sec_db() as session:
+            assert (await session.get(Issue, iid)).page_count == 36
+        assert (await refresh(sid))["counts"] == {"current": 1}
 
 
 @pytest.mark.parametrize("language", ["en", "EN", "Fr"])
@@ -1894,7 +1890,7 @@ async def test_refresh_repairs_one_document_only_when_safe(sec_db, tmp_path, ref
                 assert b"A. Creator" in z.read(name)
         async with sec_db() as session:
             issue = await session.get(Issue, iid)
-            assert issue.description == "Existing story" and issue.page_count == 32
+            assert issue.description == "Existing story" and issue.page_count is None
             assert "description" not in (await issue_editor_state(session, iid)).issues[0].overrides
         done = path.read_bytes(), path.stat().st_mtime_ns
         again = await refresh(sid)

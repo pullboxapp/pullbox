@@ -65,7 +65,8 @@ def test_agreement_and_complementary_values_feed_one_shared_view():
     assert result.issue.issue_number_text == "50-X"
     assert result.issue.title == "New Shores" and result.issue.description == "Reader summary"
     assert result.issue.cover_date == date(2020, 6, 1)
-    assert result.issue.store_date == date(2020, 5, 27) and result.issue.page_count == 1200
+    assert result.issue.store_date == date(2020, 5, 27) and result.issue.page_count is None
+    assert result.comicinfo.issue.page_count == 1200
     assert result.issue.credits and result.issue.credits[0].name == "Alex Example"
     assert result.issue.credits[0].role == "writer"
     assert result.comicinfo.publication_date_parts == (2020, 6, None)

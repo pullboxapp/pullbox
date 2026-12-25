@@ -17,8 +17,6 @@ from pullbox.core.archive import ArchiveError
 from pullbox.core.archive_format import archive_format
 from pullbox.core.archive_metadata import (
     MAX_METADATA_BYTES,
-    ArchiveMetadataFiles,
-    MetadataFile,
     read_archive_metadata,
 )
 from pullbox.core.library_file_ownership import (
@@ -166,14 +164,11 @@ def _preview(
     kind = archive_format(source)
     if kind == "pdf" and source.suffix.lower() != ".pdf":
         raise ArchiveError("PDF content requires a PDF source file")
-    files = (
-        ArchiveMetadataFiles(MetadataFile("ComicInfo.xml"), MetadataFile("MetronInfo.xml"))
-        if kind == "pdf"
-        else read_archive_metadata(
-            source,
-            kind,
-            max_solid_scan_bytes=MAX_METADATA_BYTES if kind == "cbz" else plan.limit,
-        )
+    files = read_archive_metadata(
+        source,
+        kind,
+        max_solid_scan_bytes=MAX_METADATA_BYTES if kind == "cbz" else plan.limit,
+        inspect_pages=True,
     )
     archive = reconcile_archive_metadata(
         files,
@@ -188,12 +183,7 @@ def _preview(
         review_metadata_pair(plan.metadata, files, archive, series, issue, primary, choices, editor)
     )
     for conflict in conflicts if editor is None else ():
-        if conflict.key == "issue.page_count":
-            conflict.note = (
-                "Archive page counts can include covers and extras; catalog counts may differ. "
-                "Choose the value for this library copy. The catalog record stays unchanged."
-            )
-        elif conflict.key == "issue.cover_date":
+        if conflict.key == "issue.cover_date":
             conflict.note = (
                 "The file date may describe publication rather than the catalog cover date. "
                 "Pullbox will not guess a missing day or change the store date."

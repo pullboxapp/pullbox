@@ -19,7 +19,6 @@ from pullbox.core.archive import ArchiveError
 from pullbox.core.archive_metadata import (
     MAX_METADATA_BYTES,
     ArchiveMetadataFiles,
-    MetadataFile,
     MetadataReadDiagnostic,
     read_archive_metadata,
 )
@@ -556,16 +555,12 @@ async def prepare_file_metadata(
             limit = max(limit, approved_resource_limit)
     try:
         kind = target.path.suffix.lstrip(".").casefold()
-        files = (
-            ArchiveMetadataFiles(MetadataFile("ComicInfo.xml"), MetadataFile("MetronInfo.xml"))
-            if kind == "pdf"
-            else await asyncio.to_thread(
-                read_archive_metadata,
-                target.path,
-                "cbz" if kind == "zip" else kind,
-                max_solid_scan_bytes=MAX_METADATA_BYTES if kind in {"cbz", "zip"} else limit,
-                inspect_pages=True,
-            )
+        files = await asyncio.to_thread(
+            read_archive_metadata,
+            target.path,
+            "cbz" if kind == "zip" else kind,
+            max_solid_scan_bytes=MAX_METADATA_BYTES if kind in {"cbz", "zip"} else limit,
+            inspect_pages=True,
         )
         if any(
             MetadataReadDiagnostic.UNSAFE_ENTRY in member.diagnostics
@@ -1329,10 +1324,8 @@ _EDITOR_XML_PATHS = {
     "MetronInfo/AlternativeNumber[1]": "alternative_number",
     "MetronInfo/CollectionTitle[1]": "collection_title",
     "MetronInfo/MangaVolume[1]": "manga_volume",
-    "ComicInfo/PageCount[1]": "page_count",
     "ComicInfo/Imprint[1]": "imprint",
     "MetronInfo/Publisher[1]/Imprint[1]": "imprint",
-    "MetronInfo/PageCount[1]": "page_count",
     "ComicInfo/Year[1]": "cover_date",
     "ComicInfo/Month[1]": "cover_date",
     "ComicInfo/Day[1]": "cover_date",
@@ -1345,6 +1338,15 @@ _EDITOR_XML_PATHS = {
     "MetronInfo/GTIN[1]/UPC[1]": "upc",
     **{f"ComicInfo/{role}[1]": "credits" for role in COMICINFO_ROLES},
 }
+
+
+def measured_page_change(change: FileMetadataChange, pages: int | None) -> bool:
+    return (
+        pages is not None
+        and pages > 0
+        and change.field in {"ComicInfo/PageCount[1]", "MetronInfo/PageCount[1]"}
+        and change.after == str(pages)
+    )
 
 
 def _only_requested_changes(
@@ -1787,7 +1789,11 @@ def _prepare(
         )
     changes, equivalent_alias_changes = _xml_changes(files, rendered)
     verified_urls = verified_reference_fields(files, issue, rendered)
-    other_changes = [c for c in changes if c.field not in verified_urls]
+    other_changes = [
+        c
+        for c in changes
+        if c.field not in verified_urls and not measured_page_change(c, files.file_page_count)
+    ]
     confirm_adult = bool(
         effective
         and "age_rating" in effective.edits

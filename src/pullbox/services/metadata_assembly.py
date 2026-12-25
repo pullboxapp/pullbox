@@ -654,9 +654,6 @@ def _archive_values(
                 except ValueError as exc:
                     raise MetadataAssemblyError("Unsupported issue designation.") from exc
                 designations.add(designation.casefold())
-        # A verified XML file length is not evidence of a catalog page count.
-        if archive.verified_file_pages is not None:
-            return archive.issue.model_copy(update={"page_count": None})
         return archive.issue
     if archive.series.language and not language_code(archive.series.language):
         # Keep the raw value for file review without promoting it to the library.

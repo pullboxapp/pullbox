@@ -301,7 +301,11 @@ async def test_publication_title_write_changes_only_the_selected_ready_comic(
         report = await preview()
         assert report["counts"] == {"ready": 2}, [row["reason"] for row in report["targets"]]
         assert all(
-            c["document"] == "MetronInfo.xml" and "/AlternativeNames" in c["field"]
+            (c["document"] == "MetronInfo.xml" and "/AlternativeNames" in c["field"])
+            or (
+                c["field"] in {"ComicInfo/PageCount[1]", "MetronInfo/PageCount[1]"}
+                and c["after"] == "1"
+            )
             for row in report["targets"]
             for c in row["changes"]
         )

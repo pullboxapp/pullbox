@@ -11,7 +11,7 @@ from pullbox.database import get_session_factory
 from pullbox.models import LibraryFile
 from tests.e2e.conftest import _run_async_blocking
 from tests.e2e.test_import_pair_editor_follow_up import seeded_server as seeded_server
-from tests.e2e.test_torrent_metadata_review import apply_page_count_review
+from tests.e2e.test_torrent_metadata_review import apply_title_review
 from tests.integration.metadata_identity.test_manual_import_preserved_pair import (
     tagged_manual_source,
 )
@@ -26,7 +26,7 @@ def test_issue_picker_preserves_both_documents_until_review(
     get_settings.cache_clear()
     factory = get_session_factory()
     issue, source, members = _run_async_blocking(
-        tagged_manual_source(factory, tmp_path, 12, "copy")
+        tagged_manual_source(factory, tmp_path, 12, "copy", conflict=True)
     )
     original = source.read_bytes()
     page = authed_page
@@ -41,9 +41,7 @@ def test_issue_picker_preserves_both_documents_until_review(
     assert started.value.status == 202
     expect(page.get_by_test_id("issue-detail-status-row")).to_contain_text("Owned", timeout=15000)
     notice = page.get_by_test_id("download-metadata-preserved")
-    expect(notice).to_contain_text(
-        "ComicInfo.xml would have recorded 2 pages; MetronInfo.xml recorded 12."
-    )
+    expect(notice).to_be_visible()
 
     async def current_file():
         async with factory() as db:
@@ -53,5 +51,5 @@ def test_issue_picker_preserves_both_documents_until_review(
 
     target = _run_async_blocking(current_file())
     assert not source.samefile(target)
-    apply_page_count_review(page, target, original, members, notice)
+    apply_title_review(page, target, original, members, notice)
     assert source.read_bytes() == original

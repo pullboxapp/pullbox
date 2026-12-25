@@ -34,7 +34,6 @@ from pullbox.services import locg_editions
 from pullbox.services.gcd_unnumbered import (
     EditionWitness,
     ReviewedEdition,
-    edition_file_counts,
     edition_witnesses,
     reviewed_edition,
 )
@@ -122,7 +121,6 @@ class RefreshEntityState:
     witnesses: tuple[EditionWitness, ...] = ()
     linked_codes: tuple[EditionCode, ...] = ()
     gcd_edition: ReviewedEdition | None = None
-    file_page_counts: tuple[int | None, ...] = ()
     story_genres: tuple[str, ...] = ()
     tracked_chapters: tuple[TrackedChapter, ...] = ()
     # Library-only context must not invalidate existing file synchronization evidence.
@@ -546,7 +544,6 @@ async def read_series_refresh_state(
         )
         witnesses: tuple[EditionWitness, ...] = ()
         codes: tuple[EditionCode, ...] = ()
-        file_page_counts: tuple[int | None, ...] = ()
         if (
             len(members) == 1
             and issue.effective_issue_number_text == "1"
@@ -556,7 +553,6 @@ async def read_series_refresh_state(
                 ref.namespace is IdentityNamespace.GCD
                 for ref, _, _ in issue_claims.get(issue.id, ())
             ):
-                file_page_counts = await edition_file_counts(session, issue.id)
                 linked = await linked_codes(
                     session,
                     series_id,
@@ -593,7 +589,6 @@ async def read_series_refresh_state(
                 witnesses=witnesses,
                 linked_codes=codes,
                 gcd_edition=gcd_edition,
-                file_page_counts=file_page_counts,
                 tracked_chapters=tuple(chapters.get(issue.id, ())),
             )
         )

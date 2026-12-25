@@ -34,6 +34,7 @@ from pullbox.schemas.series_metadata_propagation import (
 from pullbox.services.catalog_count_sync import COUNT_PATHS
 from pullbox.services.issue_file_metadata import (
     PreparedFileMetadata,
+    measured_page_change,
     prepare_file_metadata,
     xml_changes_match,
 )
@@ -219,7 +220,9 @@ def proven_count_change(prepared: PreparedFileMetadata, change: FileMetadataChan
     )
 
 
-def _book_title_addition(prepared: PreparedFileMetadata, change: FileMetadataChange) -> bool:
+def _verified_file_projection(prepared: PreparedFileMetadata, change: FileMetadataChange) -> bool:
+    if measured_page_change(change, prepared.preview.file_page_count):
+        return True
     return (
         prepared.target.binding.verified_collection
         and change.field in {"ComicInfo/Title[1]", "MetronInfo/CollectionTitle[1]"}
@@ -230,7 +233,7 @@ def _book_title_addition(prepared: PreparedFileMetadata, change: FileMetadataCha
 
 
 def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataChange) -> bool:
-    if _book_title_addition(prepared, change):
+    if _verified_file_projection(prepared, change):
         return True
     if prepared.arc_projection and xml_changes_match({"story_arcs"}, [change]):
         return True
@@ -573,7 +576,9 @@ async def queue_issue_refresh(
     else:
         if (
             not opened.verified_reference_fields
-            and not any(_book_title_addition(opened, change) for change in opened.preview.changes)
+            and not any(
+                _verified_file_projection(opened, change) for change in opened.preview.changes
+            )
             and not opened.genre_projection
             and not opened.arc_projection
         ):
@@ -601,7 +606,7 @@ async def queue_issue_refresh(
                 c
                 for c in plan.changes
                 if c.field not in prepared.verified_reference_fields
-                and not _book_title_addition(prepared, c)
+                and not _verified_file_projection(prepared, c)
             ],
         )
     ):

@@ -126,7 +126,7 @@ async def tagged_direct_artifact(factory, tmp_path, kind, first_count):
     expected = {}
     if kind == "single":
         attempt_id, artifact_id, issue_id, source = await direct_artifact(factory, tmp_path)
-        members = write_tagged_download(source, first_count)
+        members = write_tagged_download(source, first_count, conflicting_title=first_count == 12)
         expected[issue_id] = (first_count, members, source.read_bytes())
     else:
         attempt_id, artifact_id, ids, source = await seed_two_member_pack(factory, tmp_path)
@@ -136,7 +136,9 @@ async def tagged_direct_artifact(factory, tmp_path, kind, first_count):
                 ids, (5, 6), (first_count, other_count), strict=True
             ):
                 book = io.BytesIO()
-                members = write_tagged_download(book, count, number=str(number))
+                members = write_tagged_download(
+                    book, count, number=str(number), conflicting_title=count == 12
+                )
                 pack.writestr(f"Canonical series #{number}.cbz", book.getvalue())
                 expected[issue_id] = (count, members, book.getvalue())
     return attempt_id, artifact_id, source, expected
@@ -172,10 +174,9 @@ async def test_direct_legacy_import_keeps_existing_pair(
                         "conflicting XML rewrite"
                     )
                     assert Path(file.file_path).read_bytes() == original
-                    assert file.naming_snapshot["download_metadata_preserved"]["page_counts"] == {
-                        "proposed_comicinfo": 2,
-                        "existing_metroninfo": 12,
-                    }
+                    assert file.naming_snapshot["download_metadata_preserved"][
+                        "requires_paired_writer"
+                    ]
                 else:
                     assert "download_metadata_preserved" not in file.naming_snapshot
                     assert (

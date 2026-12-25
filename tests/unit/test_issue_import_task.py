@@ -246,7 +246,7 @@ async def test_run_issue_import_accepts_worker_thread_progress_callbacks(monkeyp
         assert metadata_approval.review_key == "b" * 64
         assert preserve_source is True
         assert reviewed_target == "e" * 64
-        assert metadata_approval.choices == {"issue.page_count": "ComicInfo.xml"}
+        assert metadata_approval.choices == {"issue.title": "ComicInfo.xml"}
         assert comicinfo_progress_callback is not None
 
         def emit_from_worker_thread() -> None:
@@ -299,7 +299,7 @@ async def test_run_issue_import_accepts_worker_thread_progress_callbacks(monkeyp
             "allow_resource_safety_exception": False,
             "metadata_approval": {
                 "review_key": "b" * 64,
-                "choices": {"issue.page_count": "ComicInfo.xml"},
+                "choices": {"issue.title": "ComicInfo.xml"},
             },
         },
     )

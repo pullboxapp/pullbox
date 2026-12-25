@@ -12,7 +12,6 @@ from pullbox.core.archive_metadata_fields import (
     comicinfo_credits_match,
     xml_credits,
 )
-from pullbox.core.catalog_page_count import CatalogPageCount
 from pullbox.core.languages import language_label
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.core.metadata_plain_text import plain_description
@@ -47,7 +46,7 @@ _FIELDS = {
         "series_type",
         "issue_count",
     ),
-    "issue": ("title", "description", "cover_date", "store_date", "page_count", "credits"),
+    "issue": ("title", "description", "cover_date", "store_date", "credits"),
 }
 
 
@@ -348,17 +347,6 @@ def review_metadata_fields(
                 if old is not None:
                     options[cast("FileMetadataSource", source)] = old
             proposed = getattr(snapshot.values, field)
-            if (
-                field == "page_count"
-                and archive.verified_file_pages is not None
-                and field not in current.overrides
-                and not any(o.field == field and o.user_override for o in snapshot.origins)
-            ):
-                continue
-            if isinstance(proposed, CatalogPageCount):
-                embedded = {value for key, value in options.items() if key != "library"}
-                if len(embedded) <= 1:
-                    continue
             if kind == "issue" and field == "title":
                 proposed = archive_issue_title(snapshot.values.title)
             if kind == "issue" and field == "description":
@@ -412,8 +400,6 @@ def review_metadata_fields(
             allowed = {
                 source for source in options if field != "issue_count" or source == "library"
             }
-            if isinstance(options["library"], CatalogPageCount):
-                allowed.discard("library")
             if kind == "series" and field in {"title", "sort_title"}:
                 allowed = {source for source in allowed if options[source]}
             if selected is not None and selected not in allowed:

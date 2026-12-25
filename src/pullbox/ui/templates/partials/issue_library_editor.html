@@ -143,10 +143,10 @@
             <p class="{{ helper_type }}" x-text="'File page count: ' + ((file && !file.converts_to_cbz ? file.file_page_count : {{ issue.library_file.page_count|default(none)|tojson }}) ?? 'Not verified')">File page count: {{ issue.library_file.page_count or 'Not verified' }}</p>
           </template>
           {% endif %}
-          <template x-if="field.key === 'page_count' && libraryOnlyPages()">
+          <template x-if="field.key === 'page_count'">
             <p class="{{ helper_type }}" aria-live="polite">
               <span x-show="drafts.page_count.value.endsWith('?')">Uncertain count.</span>
-              Library only. XML page counts stay unchanged.
+              Catalog page count is library only. Both XML files use the verified file page count.
             </p>
           </template>
           {% if can_edit_file_metadata %}

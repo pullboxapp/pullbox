@@ -14,7 +14,7 @@ from pullbox.models.download import DownloadHistory
 from pullbox.services import direct_acquisition_executor
 from tests.e2e.conftest import _run_async_blocking
 from tests.e2e.test_import_pair_editor_follow_up import seeded_server as seeded_server
-from tests.e2e.test_torrent_metadata_review import apply_page_count_review
+from tests.e2e.test_torrent_metadata_review import apply_title_review
 from tests.integration.metadata_identity.test_direct_pack_writer_boundary import (
     tagged_direct_artifact,
 )
@@ -55,11 +55,9 @@ def test_review_one_member_of_completed_direct_pack(
     notice = page.get_by_test_id("download-metadata-preserved")
     expect(notice).to_have_count(0)
     page.goto(f"{seeded_server}/issues/{issue}")
-    expect(notice).to_contain_text(
-        "ComicInfo.xml would have recorded 2 pages; MetronInfo.xml recorded 12."
-    )
+    expect(notice).to_be_visible()
     _, members, original = expected[issue]
-    apply_page_count_review(page, files[issue], original, members, notice)
+    apply_title_review(page, files[issue], original, members, notice)
     assert (files[sibling].read_bytes(), files[sibling].stat().st_mtime_ns) == before
 
     async def check_history():

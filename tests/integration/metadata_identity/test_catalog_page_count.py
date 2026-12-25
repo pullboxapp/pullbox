@@ -115,7 +115,7 @@ async def test_page_count_selection_and_clear_preserve_precision(
         assert issue.page_count is None
 
 
-@pytest.mark.parametrize("value", ["32.5", "32?", "0.125?"])
+@pytest.mark.parametrize("value", ["32", "32.5", "32?", "0.125?"])
 async def test_special_count_mixed_save_preserves_xml_and_pages(identity_probe_db, tmp_path, value):
     _, factory, _ = identity_probe_db
     xml = "<ComicInfo><Number>50-X</Number><PageCount>30</PageCount></ComicInfo>"
@@ -130,6 +130,7 @@ async def test_special_count_mixed_save_preserves_xml_and_pages(identity_probe_d
         async with factory() as session:
             preview = (await prepare_file_metadata(session, issue_id, editor=request)).preview
         assert preview.ready
+        assert all(field.key != "page_count" for field in preview.editor_fields)
         await write_file_metadata(
             factory,
             issue_id,
@@ -144,8 +145,8 @@ async def test_special_count_mixed_save_preserves_xml_and_pages(identity_probe_d
         assert stored.values["page_count"] == value
         with ZipFile(path) as archive:
             assert archive.read("page.jpg") == b"page bytes"
-            assert b"<PageCount>30</PageCount>" in archive.read("ComicInfo.xml")
-            assert b"<PageCount>" not in archive.read("MetronInfo.xml")
+            for name in ("ComicInfo.xml", "MetronInfo.xml"):
+                assert b"<PageCount>1</PageCount>" in archive.read(name)
             assert b"New title" in archive.read("MetronInfo.xml")
         async with factory() as session:
             assert (await prepare_file_metadata(session, issue_id)).preview.ready

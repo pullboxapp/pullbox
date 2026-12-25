@@ -24,12 +24,12 @@ from tests.integration.metadata_identity.test_download_paired_metadata import (
 )
 
 
-async def tagged_manual_source(factory, root, count, method):
+async def tagged_manual_source(factory, root, count, method, *, conflict=False):
     download, issue, source = await completed_download(factory, root, method=method)
     async with factory.begin() as db:
         await db.execute(delete(DownloadHistory).where(DownloadHistory.id == download))
         (await db.get(Issue, issue)).status = IssueStatus.WANTED
-    members = write_tagged_download(source, count)
+    members = write_tagged_download(source, count, conflicting_title=conflict)
     return issue, source, members
 
 
@@ -60,27 +60,22 @@ async def test_manual_copy_checks_proposed_comicinfo(
         assert result.ingest_policy.post_processing_method == "copy"
     assert source.read_bytes() == before and not source.samefile(target)
     with ZipFile(target) as comic:
-        assert comic.read("MetronInfo.xml") == members["MetronInfo.xml"]
+        assert ElementTree.fromstring(comic.read("MetronInfo.xml")).findtext("PageCount") == "2"
         for name in ("page-1.jpg", "page-2.jpg"):
             assert comic.read(name) == members[name]
         xml = ElementTree.fromstring(comic.read("ComicInfo.xml"))
-        assert xml.findtext("PageCount") == str(count)
-        if count == 2:
-            assert xml.findtext("Series") == "Canonical series"
-            assert "download_metadata_preserved" not in snapshot
-        else:
-            assert target.read_bytes() == before
-            assert snapshot["download_metadata_preserved"]["page_counts"] == {
-                "proposed_comicinfo": 2,
-                "existing_metroninfo": 12,
-            }
+        assert xml.findtext("PageCount") == "2"
+        assert xml.findtext("Series") == "Canonical series"
+        assert "download_metadata_preserved" not in snapshot
 
 
 @pytest.mark.usefixtures("unpaired_import")
 @pytest.mark.parametrize("count", [2, 12], ids=["compatible", "conflicting"])
 async def test_ordinary_move_stops_before_xml_disagreement(identity_probe_db, tmp_path, count):
     _, factory, _ = identity_probe_db
-    issue, source, members = await tagged_manual_source(factory, tmp_path, count, "move")
+    issue, source, members = await tagged_manual_source(
+        factory, tmp_path, count, "move", conflict=count != 2
+    )
     original, modified = source.read_bytes(), source.stat().st_mtime_ns
 
     async def import_file(*, copy=False):
@@ -115,10 +110,7 @@ async def test_ordinary_move_stops_before_xml_disagreement(identity_probe_db, tm
     assert Path(owned.file_path).read_bytes() == original
     assert not source.samefile(owned.file_path)
     assert (source.read_bytes(), source.stat().st_mtime_ns) == (original, modified)
-    assert owned.naming_snapshot["download_metadata_preserved"]["page_counts"] == {
-        "proposed_comicinfo": 2,
-        "existing_metroninfo": 12,
-    }
+    assert owned.naming_snapshot["download_metadata_preserved"]["requires_paired_writer"]
 
 
 @pytest.mark.usefixtures("unpaired_import")
@@ -127,7 +119,9 @@ async def test_review_is_not_permission_to_import_a_corrupt_page(
     identity_probe_db, tmp_path, method
 ):
     _, factory, _ = identity_probe_db
-    issue, source, members = await tagged_manual_source(factory, tmp_path, 12, method)
+    issue, source, members = await tagged_manual_source(
+        factory, tmp_path, 12, method, conflict=True
+    )
     page = members["page-1.jpg"]
     bad = source.read_bytes().replace(page, page[:-1] + bytes([page[-1] ^ 1]), 1)
     source.write_bytes(bad)
@@ -148,7 +142,7 @@ async def test_review_is_not_permission_to_import_a_corrupt_page(
 @pytest.mark.usefixtures("unpaired_import")
 async def test_size_review_remains_required_before_preserving_pair(identity_probe_db, tmp_path):
     _, factory, _ = identity_probe_db
-    issue, source, _ = await tagged_manual_source(factory, tmp_path, 12, "copy")
+    issue, source, _ = await tagged_manual_source(factory, tmp_path, 12, "copy", conflict=True)
     with ZipFile(source, "a") as archive:
         archive.writestr("notes.txt", b"x" * 1048576)
     before = source.read_bytes()
@@ -189,7 +183,7 @@ async def test_replacing_from_a_tagged_cb7_preserves_source_and_conflicting_docu
         owned_path = Path(owned.file_path)
         reviewed = await import_target_version(owned)
     old_archive = owned_path.read_bytes()
-    members = write_tagged_download(source, 12)
+    members = write_tagged_download(source, 12, conflicting_title=True)
     other = nonzip_archive(source.with_suffix(".cb7"), list(members.items()))
     original = other.read_bytes()
     async with factory.begin() as db:
@@ -206,12 +200,9 @@ async def test_replacing_from_a_tagged_cb7_preserves_source_and_conflicting_docu
             assert not list((tmp_path / "trash").rglob("*.cbz"))
             return
         result = await execute_manual_issue_import(db, replacement, reviewed_target=reviewed)
-        assert (
-            result.library_file.naming_snapshot["download_metadata_preserved"]["page_counts"][
-                "existing_metroninfo"
-            ]
-            == 12
-        )
+        assert result.library_file.naming_snapshot["download_metadata_preserved"][
+            "requires_paired_writer"
+        ]
         with ZipFile(result.library_file.file_path) as book:
             assert {n: book.read(n) for n in book.namelist()} == members
     assert other.read_bytes() == original

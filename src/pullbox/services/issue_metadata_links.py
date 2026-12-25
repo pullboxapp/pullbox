@@ -50,6 +50,7 @@ from pullbox.services.gcd_unnumbered import (
     EditionWitness,
     ReviewedEdition,
     compare_edition,
+    edition_catalog_pages,
     is_gcd_unnumbered,
     numbered_edition_conflict,
     proof_token,
@@ -128,9 +129,7 @@ def _context_from_state(state: SeriesRefreshState, source: MetadataSource) -> Is
             alternative_number=issue.values.alternative_number,
             title=issue.values.title,
             cover_date=issue.values.cover_date,
-            page_count=issue.values.page_count
-            if isinstance(issue.values.page_count, int)
-            else None,
+            page_count=edition_catalog_pages(issue.values.page_count, issue.baseline),
         ),
         state.series.values.year_start,
         issue.values.store_date,
@@ -147,7 +146,6 @@ def _context_from_state(state: SeriesRefreshState, source: MetadataSource) -> Is
             issue.values.isbn,
             issue.values.upc,
             issue.values.gtin,
-            issue.file_page_counts,
             issue.linked_codes,
         ),
         issue.witnesses,

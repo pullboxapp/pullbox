@@ -262,7 +262,7 @@ def test_gap_fills_and_explicit_combine(authed_page, seeded_server, credit_issue
             path,
             "",
             "",
-            ci_extra="<PageCount>33</PageCount><Letterer>Chris</Letterer>"
+            ci_extra="<PageCount>33</PageCount><Summary>File summary</Summary><Letterer>Chris</Letterer>"
             + ("" if roles else "<Genre>Thriller</Genre>"),
             mi_extra=""
             if roles
@@ -285,7 +285,7 @@ def test_gap_fills_and_explicit_combine(authed_page, seeded_server, credit_issue
         expect(card.locator(":scope > legend")).to_have_class(re.compile(r"\btext-pb-warning\b"))
         expect(card.locator("summary")).to_have_count(0)
         expect(card.get_by_role("heading", name="Auto reconciled")).to_be_visible()
-        fills = ["Catalog page count from ComicInfo.xml"]
+        fills = ["Summary from ComicInfo.xml"]
         if not roles:
             fills.append("Creator credits from ComicInfo.xml")
         expect(card.get_by_role("listitem")).to_have_text(fills)
@@ -314,9 +314,10 @@ def test_gap_fills_and_explicit_combine(authed_page, seeded_server, credit_issue
             0
         )
         expect(dialog.get_by_role("button", name="All fields", exact=True)).to_have_count(0)
-        expect(dialog.get_by_label("New Catalog page count", exact=True)).to_have_value("33")
+        expect(dialog.get_by_label("New Catalog page count", exact=True)).to_have_value("")
+        expect(dialog.get_by_label("New Summary", exact=True)).to_have_value("File summary")
         more.click()
-        expect(dialog.get_by_label("New Catalog page count", exact=True)).to_have_value("33")
+        expect(dialog.get_by_label("New Summary", exact=True)).to_have_value("File summary")
         expect(dialog.get_by_label("New Creator credits", exact=True)).to_have_value(
             "Chris | designer" if roles else "Chris | letterer"
         )
@@ -329,9 +330,9 @@ def test_gap_fills_and_explicit_combine(authed_page, seeded_server, credit_issue
         save = dialog.get_by_role("button", name="Save changes", exact=True)
         expect(save).to_be_disabled()
         dialog.get_by_role("button", name="Keep changes in library only").click()
-        expect(dialog.get_by_label("New Catalog page count", exact=True)).to_have_value("")
+        expect(dialog.get_by_label("New Summary", exact=True)).to_have_value("")
         dialog.get_by_role("button", name="Review comic file").click()
-        expect(dialog.get_by_label("New Catalog page count", exact=True)).to_have_value("33")
+        expect(dialog.get_by_label("New Summary", exact=True)).to_have_value("File summary")
         expect(combine).not_to_be_checked()
         combine.check()
         expect(status).not_to_contain_text("require resolution")
@@ -355,7 +356,8 @@ def test_gap_fills_and_explicit_combine(authed_page, seeded_server, credit_issue
         with page.expect_response("**/metadata-editor/preview") as preview:
             dialog.get_by_role("button", name="Save changes").click()
         payload = preview.value.request.post_data_json
-        assert payload["edits"]["page_count"]["selection"]["source"] == "ComicInfo.xml"
+        assert payload["edits"]["description"]["selection"]["source"] == "ComicInfo.xml"
+        assert "page_count" not in payload["edits"]
         if not roles:
             assert payload["edits"]["credits"]["selection"]["source"] == "ComicInfo.xml"
             assert payload["edits"]["genres"]["value"] == "Thriller\nHistorical"
@@ -651,7 +653,8 @@ def test_reconciliation_card_visibility(authed_page, seeded_server, credit_issue
             path,
             "",
             "",
-            ci_extra="<PageCount>33</PageCount>" if fill else "",
+            ci_extra="<PageCount>33</PageCount>"
+            + ("<Summary>File summary</Summary>" if fill else ""),
         )
     )
     page = authed_page
@@ -662,7 +665,7 @@ def test_reconciliation_card_visibility(authed_page, seeded_server, credit_issue
     card = dialog.get_by_role("group", name=re.compile("^Resolve metadata differences"))
     if fill:
         expect(card).to_be_visible()
-        expect(card.get_by_role("listitem")).to_have_text(["Catalog page count from ComicInfo.xml"])
+        expect(card.get_by_role("listitem")).to_have_text(["Summary from ComicInfo.xml"])
         expect(card.get_by_text(INSTRUCTIONS)).to_have_count(0)
     else:
         expect(card).to_have_count(0)

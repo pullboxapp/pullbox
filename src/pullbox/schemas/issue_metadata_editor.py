@@ -196,6 +196,7 @@ EDITOR_XML_FIELDS: dict[EditorXmlField, EditorConflictField] = {
 
 
 LIBRARY_ONLY_FIELDS = (
+    "page_count",
     "description_kind",
     "publication_date",
     "indicia_publisher",
@@ -244,7 +245,6 @@ LIBRARY_ISSUE_FIELDS = (
     *LIBRARY_ONLY_FIELDS,
     "imprint",
     "store_date",
-    "page_count",
     "credits",
     "content_rating",
     "isbn",

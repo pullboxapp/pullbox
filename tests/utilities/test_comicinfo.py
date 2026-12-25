@@ -272,7 +272,7 @@ class TestEmbedInCbz:
             assert root.findtext("Publisher") == "DC Comics"
             assert root.findtext("Writer") == "Alan Moore"
             assert root.findtext("Summary") == "Pullbox summary"
-            assert root.findtext("PageCount") == "24"
+            assert root.findtext("PageCount") == "3"
 
     def test_merge_existing_comicinfo_fills_missing_secondary_fields(self, tmp_path: Path) -> None:
         old_xml = (
@@ -298,7 +298,7 @@ class TestEmbedInCbz:
             assert root.findtext("Series") == "Pullbox Series"
             assert root.findtext("Writer") == "Gail Simone"
             assert root.findtext("Summary") == "Pulled from Pullbox"
-            assert root.findtext("PageCount") == "22"
+            assert root.findtext("PageCount") == "3"
 
     def test_case_insensitive_replacement(self, tmp_path: Path) -> None:
         cbz_path = tmp_path / "test.cbz"
@@ -331,6 +331,7 @@ class TestEmbedInCbz:
             "<Number>5</Number>"
             "<Publisher>DC Comics</Publisher>"
             "<Writer>Grant Morrison</Writer>"
+            "<PageCount>3</PageCount>"
             "</ComicInfo>"
         )
         cbz = _create_test_cbz(tmp_path / "noop.cbz", comicinfo=existing_xml)
@@ -355,6 +356,7 @@ class TestEmbedInCbz:
             "<Series>Batman</Series>"
             "<Number>5</Number>"
             "<Publisher>DC Comics</Publisher>"
+            "<PageCount>3</PageCount>"
             "</ComicInfo>"
         )
         cbz = _create_test_cbz(tmp_path / "noop-progress.cbz", comicinfo=existing_xml)

@@ -60,6 +60,7 @@ from pullbox.services.manual_paired_metadata import (
     read_manual_metadata_plan,
 )
 from pullbox.utilities.comicinfo import (
+    ComicInfoOutput,
     PreserveOriginalComicArchiveError,
     materialize_cbz_with_comicinfo,
 )
@@ -108,7 +109,7 @@ class ManualMoveRequiresCopyError(ManualIssueImportError):
 class _ManualTransferReview(ManagedComicInfoReview):
     def render_before_move(
         self, archive: ZipFile, payload: dict[str, Any], path: Path
-    ) -> tuple[str, str, bool] | None:
+    ) -> ComicInfoOutput:
         try:
             return self.render(archive, payload, path)
         except PreserveOriginalComicArchiveError as exc:

@@ -660,11 +660,59 @@ async def _graphic_novel(sec_db, sentient, *, files=(), catalog=None, binding=No
             )
 
 
+@pytest.mark.parametrize(
+    "origin",
+    [
+        {"embedded_documents": ["ComicInfo.xml"]},
+        {"copied_from": "MetronInfo.xml", "user_override": True},
+    ],
+)
+async def test_graphic_novel_legacy_xml_count_cannot_confirm_or_dispute_an_edition(
+    authenticated_client, sec_db, sentient, origin
+):
+    from pullbox.models.metadata_baseline import IssueMetadataBaseline
+    from pullbox.schemas.metadata_snapshot import MetadataSnapshot
+    from pullbox.schemas.series_metadata_links import EditionFacts
+    from pullbox.services.gcd_unnumbered import compare_edition
+
+    await _graphic_novel(sec_db, sentient, catalog=180)
+    baseline = MetadataSnapshot.model_validate(
+        {
+            "entity_kind": "issue",
+            "identities": [],
+            "values": {"page_count": 180},
+            "origins": [
+                {
+                    "field": "page_count",
+                    "domain": "core",
+                    "observed_at": datetime.now(UTC),
+                    **origin,
+                }
+            ],
+        }
+    )
+    async with sec_db.begin() as session:
+        session.add(
+            IssueMetadataBaseline(
+                issue_id=sentient[1], revision=1, snapshot_json=baseline.model_dump_json()
+            )
+        )
+    assert (await _link_series(authenticated_client, sentient[0], "161786"))["linked"] == 0
+    async with sec_db() as session:
+        assert (await session.get(Issue, sentient[1])).page_count == 180
+        comparison = await compare_edition(
+            session,
+            sentient[0],
+            EditionFacts(year=2019, format_label=None, store_date=None, page_count=176),
+        )
+        assert comparison.library.page_count is None and not comparison.warning
+
+
 @pytest.mark.parametrize("api", [False, True])
-async def test_graphic_novel_refresh_uses_file_pages_when_binding_unknown(
+async def test_graphic_novel_refresh_uses_only_catalog_pages_when_binding_unknown(
     authenticated_client, sec_app, sec_db, monkeypatch, sentient, api
 ):
-    await _graphic_novel(sec_db, sentient, files=(180,))
+    await _graphic_novel(sec_db, sentient, files=(151,), catalog=180)
     if api:
         await _stub_api(
             authenticated_client,
@@ -698,7 +746,8 @@ async def test_graphic_novel_refresh_uses_file_pages_when_binding_unknown(
         (None, (180, 170), None, None, 0),
         (None, (None, 180, 190), None, None, 0),
         (None, (180,), 170, None, 0),
-        (None, (170,), 180, None, 0),
+        (None, (170,), 180, None, 1),
+        (None, (180,), None, None, 0),
         (None, (180,), None, "Hardcover", 0),
         ("printing", (180,), None, None, 0),
         ("uncertain_pages", (180,), None, None, 0),

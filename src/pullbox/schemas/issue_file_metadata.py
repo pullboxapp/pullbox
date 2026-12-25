@@ -23,7 +23,6 @@ type FileMetadataField = (
         "issue.description",
         "issue.cover_date",
         "issue.store_date",
-        "issue.page_count",
         "issue.credits",
     ]
     | SharedXmlField

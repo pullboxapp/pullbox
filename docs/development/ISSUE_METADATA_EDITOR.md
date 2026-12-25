@@ -501,16 +501,16 @@ For example, a 36-page catalog entry can have 37 pages in the file. Pullbox
 stores these separately in `issues.page_count` and `library_files.page_count`.
 An unchecked or unreadable file shows **Not verified**, not zero.
 
-During sync of a registered comic, Pullbox checks the archive again. If every
-embedded page count present matches the reader, Pullbox can preserve that
-count in both XML files without changing or filling the catalog count.
-Conflicting XML counts and protected values still require review. This rule
-does not change review of a new file during import.
+When writing comic metadata, Pullbox measures the archive with the reader's
+page rules. Both root XML documents use that count, even when a catalog count
+is missing, different or protected. A stale XML count alone does not require
+review. If the count cannot be verified, existing counts are preserved and
+missing counts stay absent. File lengths and embedded counts never fill the
+catalog or decide an edition match. Series issue totals are independent.
 
 After a download import or an issue-page **Import File** using **Copy**,
 **Library File** explains when Pullbox
-kept both XML documents instead of writing a conflicting ComicInfo.xml. If it
-shows two page counts, review **Catalog page count** in **Edit metadata**. A
+kept both XML documents instead of writing a conflicting ComicInfo.xml. A
 verified full metadata write clears the notice; a partial series edit does not.
 A seeding original stays unchanged. For a direct-download pack, the notice and
 edits apply to the individual issue, not the whole pack. If the editor names an XML document it
@@ -676,7 +676,8 @@ or a stale link does not produce an issue shortcut.
 | Publication frequency | One printable line, up to 255 characters | None | None | Library only. GCD Local and API issue details offer the exact wording, not a calculated series schedule. |
 | Cover prices | Up to 128 country and amount pairs | No native equivalent | Prices/Price and its country attribute | Add, reorder, correct, or remove entries. Country codes can repeat. Zero and decimal precision are preserved; the format has no currency field. |
 | Store date | ISO date | No native equivalent | StoreDate | Editable; does not overwrite the cover date |
-| Catalog page count | 0-1000000, up to three decimal places; append `?` for uncertainty | PageCount | PageCount | Only exact whole counts can be written to XML. A verified file count can differ from the catalog. A fraction or uncertain count (for example `32.5?`) stays in the library. |
+| Catalog page count | 0-1000000, up to three decimal places; append `?` for uncertainty | None | None | Library only, including exact whole counts. |
+| File page count | Read-only reader measurement | PageCount | PageCount | Derived separately for each comic file. |
 | Creator credits | Up to 128 normalized Name / Role entries | Role-specific elements | Credits | An explicit edit can add a distinct creator while preserving identified Metron credits. Removing or relabeling identified entries is blocked. |
 | Content rating | Selected or entered label | AgeRating | AgeRating | Use each format's native spelling as described above. |
 | Community rating | Exact score from 0 to 5, up to two decimal places | CommunityRating | CommunityRating/AverageRating | Zero is a score; clearing removes the rating. Metron's optional RatingCount stays only with the same numeric average. |

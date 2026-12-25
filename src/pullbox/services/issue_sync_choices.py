@@ -292,8 +292,6 @@ def suggest_sync_choices(
         try:
             if not field.current and len(set(values)) == 1 and row.key.startswith("issue."):
                 text = values[0]
-                if key == "page_count" and not text.isdecimal():
-                    continue
                 if _validated(key, text) == text:
                     row.fill_source = (
                         "ComicInfo.xml" if "ComicInfo.xml" in sources else "MetronInfo.xml"

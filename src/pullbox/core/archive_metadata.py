@@ -18,6 +18,7 @@ from pullbox.core.archive import (
     ArchiveError,
     ArchiveMember,
     ArchiveResourceLimitError,
+    inspect_archive_page_count,
     metadata_members,
 )
 from pullbox.core.archive_format import archive_format
@@ -102,6 +103,12 @@ def read_archive_metadata(
         if archive_type == "cbz":
             with zipfile.ZipFile(path, "r") as archive:
                 return read_open_zip_metadata(archive, inspect_pages=inspect_pages)
+        if archive_type == "pdf" and inspect_pages:
+            return ArchiveMetadataFiles(
+                MetadataFile("ComicInfo.xml"),
+                MetadataFile("MetronInfo.xml"),
+                file_page_count=inspect_archive_page_count(path),
+            )
         if archive_type == "cbt":
             with tarfile.open(path, "r:*") as tar:
                 candidates = [
@@ -115,11 +122,13 @@ def read_archive_metadata(
                         raise ArchiveError("Metadata member is unavailable")
                     return stream
 
-                return _read_members(candidates, open_tar, (tarfile.TarError,))
+                return _read_members(
+                    candidates, open_tar, (tarfile.TarError,), inspect_pages=inspect_pages
+                )
         if archive_type == "cbr":
-            return _read_rar(path, max_solid_scan_bytes)
+            return _read_rar(path, max_solid_scan_bytes, inspect_pages=inspect_pages)
         if archive_type == "cb7":
-            return _read_7z(path, max_solid_scan_bytes)
+            return _read_7z(path, max_solid_scan_bytes, inspect_pages=inspect_pages)
     except (
         OSError,
         EOFError,
@@ -196,6 +205,7 @@ def _read_members[T](
     errors: tuple[type[Exception], ...] = (),
     *,
     solid_blocked: bool = False,
+    inspect_pages: bool = False,
 ) -> ArchiveMetadataFiles:
     results = []
     read_errors: tuple[type[Exception], ...] = (
@@ -224,7 +234,9 @@ def _read_members[T](
                 except read_errors:
                     result = _with_error(result, MetadataReadDiagnostic.UNREADABLE)
         results.append(result)
-    return ArchiveMetadataFiles(*results)
+    return ArchiveMetadataFiles(
+        *results, file_page_count=_file_page_count(candidates) if inspect_pages else None
+    )
 
 
 def read_open_zip_metadata(
@@ -254,14 +266,14 @@ def read_open_metadata_members(
         )
         for member in members
     ]
-    files = _read_members(candidates, open_member, (zipfile.BadZipFile,))
-    # Manual import still requires explicit choices before the file is registered.
-    if inspect_pages:
-        return replace(files, file_page_count=_file_page_count(candidates))
-    return files
+    return _read_members(
+        candidates, open_member, (zipfile.BadZipFile,), inspect_pages=inspect_pages
+    )
 
 
-def _read_rar(path: Path, max_solid_scan_bytes: int) -> ArchiveMetadataFiles:
+def _read_rar(
+    path: Path, max_solid_scan_bytes: int, *, inspect_pages: bool
+) -> ArchiveMetadataFiles:
     import rarfile  # type: ignore[import-untyped]
 
     from pullbox.core.rar_backend import configure_rarfile_backend
@@ -283,6 +295,7 @@ def _read_rar(path: Path, max_solid_scan_bytes: int) -> ArchiveMetadataFiles:
                 candidates,
                 lambda member: archive.open(member, "r"),
                 (rarfile.Error,),
+                inspect_pages=inspect_pages,
                 solid_blocked=bool(archive.is_solid())
                 and sum(member.size for member in candidates) > max_solid_scan_bytes,
             )
@@ -335,7 +348,7 @@ class _MetadataFactory(WriterFactory):
         return product
 
 
-def _read_7z(path: Path, max_solid_scan_bytes: int) -> ArchiveMetadataFiles:
+def _read_7z(path: Path, max_solid_scan_bytes: int, *, inspect_pages: bool) -> ArchiveMetadataFiles:
     import py7zr
     from py7zr.exceptions import ArchiveError as SevenZipError
     from py7zr.exceptions import PasswordRequired
@@ -370,8 +383,9 @@ def _read_7z(path: Path, max_solid_scan_bytes: int) -> ArchiveMetadataFiles:
                     else:
                         targets.append(chosen)
                 results.append(result)
+            pages = _file_page_count(candidates) if inspect_pages else None
             if not targets:
-                return ArchiveMetadataFiles(*results)
+                return ArchiveMetadataFiles(*results, file_page_count=pages)
             factory = _MetadataFactory([member.name for member in targets])
             try:
                 archive.extract(
@@ -410,6 +424,6 @@ def _read_7z(path: Path, max_solid_scan_bytes: int) -> ArchiveMetadataFiles:
                     else result
                     for result, (_old, chosen) in zip(results, plans, strict=True)
                 ]
-            return ArchiveMetadataFiles(*results)
+            return ArchiveMetadataFiles(*results, file_page_count=pages)
     except (SevenZipError, PasswordRequired) as exc:
         raise ArchiveError("7z metadata could not be inspected") from exc

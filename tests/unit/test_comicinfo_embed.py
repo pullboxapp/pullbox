@@ -146,7 +146,7 @@ def test_embed_comicinfo_overwrites_expanded_authoritative_fields(
     assert fields["Letterer"] == "New Letterer"
     assert fields["CoverArtist"] == "New Cover Artist"
     assert fields["Editor"] == "New Editor"
-    assert fields["PageCount"] == "24"
+    assert fields["PageCount"] == "1"
     assert fields["Count"] == "10"
     assert fields["Genre"] == "Existing Genre"
     assert fields["Tags"] == "Existing Tags"
@@ -183,7 +183,7 @@ def test_embed_comicinfo_preserves_authoritative_fields_when_pullbox_has_no_valu
 
     assert fields["Summary"] == "Existing summary"
     assert fields["Writer"] == "Existing Writer"
-    assert fields["PageCount"] == "22"
+    assert fields["PageCount"] == "1"
     assert fields["Count"] == "4"
 
 

@@ -122,8 +122,6 @@ def _build_comicinfo_metadata(
             metadata["Title"] = issue.title
         if issue.description:
             metadata["Summary"] = issue.description
-        if issue.page_count is not None:
-            metadata["PageCount"] = issue.page_count
         if isinstance(issue.release_date, date):
             metadata["Year"] = issue.release_date.year
             metadata["Month"] = issue.release_date.month

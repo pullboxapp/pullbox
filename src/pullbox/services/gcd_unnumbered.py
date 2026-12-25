@@ -16,8 +16,10 @@ from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind
 from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueType
 from pullbox.models.library import LibraryFile
+from pullbox.models.metadata_baseline import IssueMetadataBaseline
 from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.providers.metadata.gcd_local import GcdLocalSource
+from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.schemas.metadata_sources import ProviderIssueRead, ProviderSeriesRead
 from pullbox.schemas.series_metadata_links import EditionComparison, EditionFacts
 from pullbox.services import editor_observations, locg_editions
@@ -235,6 +237,26 @@ def proof_token(registry: MetadataSourceRegistry) -> str | None:
     return f"{local.policy.revision}:{snapshot.sha256}:{snapshot.validated_at.isoformat()}"
 
 
+def edition_catalog_pages(value: object, baseline: MetadataSnapshot | None) -> int | None:
+    """Old imports and manual XML selections could store a file length as a catalog value."""
+    if not isinstance(value, int) or value <= 0:
+        return None
+    if (
+        baseline
+        and baseline.values.page_count == value
+        and any(
+            origin.field == "page_count"
+            and (
+                origin.embedded_documents
+                or origin.copied_from in {"ComicInfo.xml", "MetronInfo.xml"}
+            )
+            for origin in baseline.origins
+        )
+    ):
+        return None
+    return value
+
+
 async def edition_file_counts(session: AsyncSession, issue_id: int) -> tuple[int | None, ...]:
     """Two distinct counts suffice to rule out a single unambiguous file count."""
     return tuple(
@@ -423,6 +445,7 @@ def _edition_problem(
         formats.add(_binding(edition_format))
     if series.binding:
         formats.add(_binding(series.binding))
+    catalog_pages = edition_catalog_pages(member.values.page_count, member.baseline)
     if not require_binding and local_binding == "saddle-stitched":
         # GCD Local verified the one-shot designation. Scan pages may include
         # extras, so compare the published count, never a reader's file count.
@@ -431,7 +454,7 @@ def _edition_problem(
             or api_binding not in (None, local_binding)
             or series.issue_count != 1
             or not issue.page_count
-            or member.values.page_count != issue.page_count
+            or catalog_pages != issue.page_count
             or candidate.page_count not in (None, issue.page_count)
             or not issue.gcd_store_date_partial
             or len(issue.gcd_store_date_partial) != 7
@@ -451,9 +474,8 @@ def _edition_problem(
         if series.issue_count not in (None, 1):
             return "The library series count does not indicate a standalone edition."
         pages = issue.page_count
-        counts = {n for n in (*member.file_page_counts, member.values.page_count) if n is not None}
-        if pages is None or pages <= 0 or candidate.page_count != pages or counts != {pages}:
-            return "Library binding is unknown. An exact matching page count is required."
+        if pages is None or pages <= 0 or candidate.page_count != pages or catalog_pages != pages:
+            return "Library binding is unknown. An exact matching catalog page count is required."
     if candidate.edition_printing and candidate.edition_printing.base_printing is False:
         return "GCD identifies a different printing."
     if _conflicting_codes(member.values, issue, candidate, member.linked_codes):
@@ -584,8 +606,10 @@ async def compare_edition(
                 Issue.issue_type,
                 Issue.store_date,
                 Issue.page_count,
+                IssueMetadataBaseline.snapshot_json,
             )
             .join(Issue, Issue.series_id == Series.id)
+            .outerjoin(IssueMetadataBaseline, IssueMetadataBaseline.issue_id == Issue.id)
             .where(Series.id == series_id)
             .limit(2)
         )
@@ -594,11 +618,18 @@ async def compare_edition(
         return None
     book = books[0]
     counts = await edition_file_counts(session, book.id)
+    try:
+        baseline = (
+            MetadataSnapshot.model_validate_json(book.snapshot_json) if book.snapshot_json else None
+        )
+        pages = edition_catalog_pages(book.page_count, baseline)
+    except ValueError:
+        pages = None
     library = EditionFacts(
         year=book.year_start,
         format_label=book.issue_type.display_name or book.series_type.ui_display_name,
         store_date=book.store_date,
-        page_count=book.page_count,
+        page_count=pages,
         file_pages=counts[0] if len(counts) == 1 else None,
     )
     warning = None
@@ -626,11 +657,8 @@ async def compare_edition(
         "paperback",
     }:
         warning = "The formats differ. Check whether this book is the hardcover or paperback."
-    elif provider.page_count and (library.page_count or library.file_pages) not in (
-        None,
-        provider.page_count,
-    ):
-        warning = "Page counts differ. Check the edition before linking."
+    elif provider.page_count and library.page_count not in (None, provider.page_count):
+        warning = "Catalog page counts differ. Check the edition before linking."
     return EditionComparison(library=library, provider=provider, warning=warning)
 
 

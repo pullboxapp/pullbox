@@ -86,12 +86,6 @@ class ArchiveMetadataReconciliation:
     def requires_review(self) -> bool:
         return bool(self.identity_conflicts or self.differences or self.diagnostics)
 
-    @property
-    def verified_file_pages(self) -> int | None:
-        """A shared XML count exists only if the documents do not disagree."""
-        measured = self.files.file_page_count
-        return measured if measured and self.issue.page_count == measured else None
-
 
 def reconcile_archive_metadata(
     files: ArchiveMetadataFiles,
@@ -159,6 +153,9 @@ def _shared_values(
 ) -> MetadataValues:
     values: dict[str, object] = {}
     for name in MetadataValues.model_fields:
+        # XML PageCount describes the archive, never the published edition.
+        if name == "page_count":
+            continue
         left, right = getattr(comic, name), getattr(metron, name)
         if (
             name == "credits"

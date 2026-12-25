@@ -29,7 +29,7 @@ def test_use_document_for_checked_fields_only(authed_page, seeded_server, docume
 
     fields = [
         field("title", "Title", "Library", {"value": "Printed"}, {"value": "Digital"}),
-        field("page_count", "Page count", "", {"value": "0"}, {"value": "28"}),
+        field("notes", "Notes", "", {"value": "Scan notes"}, {"value": "Release notes"}),
         field("review", "Review", "My review", {"value": "Printed review"}, None),
         field(
             "age_rating",
@@ -86,7 +86,7 @@ def test_use_document_for_checked_fields_only(authed_page, seeded_server, docume
     dialog = page.get_by_role("dialog", name="Recover downloaded file")
     shortcut = dialog.get_by_role("button", name="Use " + document, exact=True)
     expect(shortcut).to_be_hidden()
-    for label in ("Title", "Page count", "Age rating", "Review"):
+    for label in ("Title", "Notes", "Age rating", "Review"):
         dialog.get_by_role("checkbox", name="Update " + label, exact=True).check()
     dialog.get_by_role("button", name="Value source for Age rating").click()
     page.get_by_role("option", name="Clear value", exact=True).click()
@@ -112,7 +112,7 @@ def test_use_document_for_checked_fields_only(authed_page, seeded_server, docume
     expect(apply).to_be_enabled()
     assert previews[-1] == {
         "title": {"source": document},
-        "page_count": {"source": document},
+        "notes": {"source": document},
         "age_rating": {"source": "clear"},
         "review": {"source": "ComicInfo.xml" if document == "ComicInfo.xml" else "library"},
     }

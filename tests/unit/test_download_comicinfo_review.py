@@ -7,14 +7,15 @@ from pullbox.utilities.comicinfo import materialize_cbz_with_comicinfo
 
 
 @pytest.mark.parametrize("change", ["destination", "source", "contents"])
-@pytest.mark.parametrize("pages", [1, 12], ids=["compatible", "preserved"])
-def test_pack_member_refuses_changed_paths(tmp_path, change, pages):
+@pytest.mark.parametrize("series", ["Example", "Other"], ids=["compatible", "preserved"])
+def test_pack_member_refuses_changed_paths(tmp_path, change, series):
     source, target = tmp_path / "member.cbz", tmp_path / "library.cbz"
     with ZipFile(source, "w") as book:
-        book.writestr("ComicInfo.xml", f"<ComicInfo><PageCount>{pages}</PageCount></ComicInfo>")
+        book.writestr("ComicInfo.xml", "<ComicInfo><PageCount>12</PageCount></ComicInfo>")
         book.writestr(
             "MetronInfo.xml",
-            f"<MetronInfo><Series><Name>Example</Name></Series><Number>1</Number><PageCount>{pages}</PageCount></MetronInfo>",
+            f"<MetronInfo><Series><Name>{series}</Name></Series>"
+            "<Number>1</Number><PageCount>12</PageCount></MetronInfo>",
         )
         book.writestr("page.jpg", b"original page")
     original = source.read_bytes()
@@ -33,17 +34,19 @@ def test_pack_member_refuses_changed_paths(tmp_path, change, pages):
             else:
                 source.write_bytes(replacement)
 
+    review = ManagedComicInfoReview()
     with pytest.raises(OSError):
         materialize_cbz_with_comicinfo(
             source,
             target,
             {"PageCount": 1, "Series": "Example", "Number": "1"},
             transfer_method="copy",
-            pair_renderer=ManagedComicInfoReview().render,
+            pair_renderer=review.render,
             progress_callback=concurrent_change,
             exclusive_copy=True,
         )
     assert injected
+    assert (review.details is not None) == (series == "Other")
     if change == "destination":
         assert source.read_bytes() == original and target.read_bytes() == replacement
     else:

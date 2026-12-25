@@ -9,7 +9,7 @@ from pullbox.services.import_comicinfo_pair import ImportPairReviewError, render
 from pullbox.utilities.comicinfo import embed_comicinfo_in_cbz, materialize_cbz_with_comicinfo
 
 CI = "<ComicInfo><PageCount>12</PageCount></ComicInfo>"
-MI = "<MetronInfo><PageCount>12</PageCount></MetronInfo>"
+MI = "<MetronInfo><Series><Name>Test</Name></Series><PageCount>12</PageCount></MetronInfo>"
 
 
 @pytest.mark.parametrize("paired", [False, True])
@@ -36,7 +36,7 @@ def test_import_merges_only_matching_legacy_aliases(tmp_path, paired, already_du
         assert root.findtext("Tags") == "Keep me"
         assert archive.read("page.jpg") == b"page"
         if paired:
-            assert archive.read("MetronInfo.xml") == MI.encode()
+            assert fromstring(archive.read("MetronInfo.xml")).findtext("PageCount") == "1"
     assert not embed_comicinfo_in_cbz(source, values, pair_renderer=render_open_import_pair)
 
 
@@ -84,7 +84,7 @@ def test_plain_comicinfo_update_does_not_create_metroninfo(tmp_path):
 @pytest.mark.parametrize(
     "documents",
     [
-        [("ComicInfo.xml", CI), ("tags/METRONINFO.XML", MI)],
+        [("ComicInfo.xml", CI), ("tags/METRONINFO.XML", MI.replace("12", "bad"))],
         [("ComicInfo.xml", CI), ("MetronInfo.xml", "<broken/>")],
         [("ComicInfo.xml", "<broken/>"), ("MetronInfo.xml", MI)],
         [("ComicInfo.xml", CI), ("a/MetronInfo.xml", MI), ("other/MetronInfo.xml", MI)],
@@ -98,7 +98,7 @@ def test_plain_comicinfo_update_does_not_create_metroninfo(tmp_path):
         ],
     ],
     ids=[
-        "page-count",
+        "invalid-page-count",
         "unreadable-metron",
         "unreadable-comicinfo",
         "duplicate",
@@ -128,8 +128,6 @@ def test_conflict_at_write_time_preserves_archive(tmp_path, documents, materiali
         else:
             embed_comicinfo_in_cbz(source, {"PageCount": 1}, pair_renderer=render_open_import_pair)
     expected = {"requires_paired_writer": True}
-    if documents == [("ComicInfo.xml", CI), ("tags/METRONINFO.XML", MI)]:
-        expected["page_counts"] = {"proposed_comicinfo": 1, "existing_metroninfo": 12}
     assert error.value.diagnostics() == expected
     assert source.read_bytes() == before
     assert list(tmp_path.iterdir()) == [source]
@@ -174,8 +172,36 @@ def test_import_uses_root_or_one_fallback_without_removing_originals(
     with ZipFile(destination) as archive:
         ci = fromstring(archive.read("ComicInfo.xml"))
         assert ci.findtext("Notes") == ("Primary" if root else "Scan")
-        assert ci.findtext("PageCount") == "12"
+        assert ci.findtext("PageCount") == "1"
         assert {name: archive.read(name) for name in nested} == nested
         assert archive.read("page.jpg") == b"untouched"
         if paired:
-            assert archive.read("MetronInfo.xml") == MI.encode()
+            assert fromstring(archive.read("MetronInfo.xml")).findtext("PageCount") == "1"
+
+
+@pytest.mark.parametrize("materialize", [False, True])
+@pytest.mark.parametrize("root", [False, True])
+def test_only_stale_metron_count_requires_a_write(tmp_path, materialize, root):
+    source = tmp_path / "source.cbz"
+    mi = MI.replace("</MetronInfo>", "<!--keep--><Notes>Extra</Notes></MetronInfo>").encode()
+    with ZipFile(source, "w") as archive:
+        archive.writestr("pages/1.jpg", b"page")
+        archive.writestr("ComicInfo.xml", CI.replace("12", "1"))
+        archive.writestr("MetronInfo.xml" if root else "tags/METRONINFO.XML", mi)
+    data = {"PageCount": 64}
+    if materialize:
+        dest = tmp_path / "dest.cbz"
+        materialize_cbz_with_comicinfo(
+            source, dest, data, transfer_method="copy", pair_renderer=render_open_import_pair
+        )
+    else:
+        dest = source
+        assert embed_comicinfo_in_cbz(source, data, pair_renderer=render_open_import_pair)
+    with ZipFile(dest) as archive:
+        for name in ("ComicInfo.xml", "MetronInfo.xml"):
+            assert fromstring(archive.read(name)).findtext("PageCount") == "1"
+        assert b"<!--keep-->" in archive.read("MetronInfo.xml")
+        assert fromstring(archive.read("MetronInfo.xml")).findtext("Notes") == "Extra"
+        if not root:
+            assert archive.read("tags/METRONINFO.XML") == mi
+    assert not embed_comicinfo_in_cbz(dest, data, pair_renderer=render_open_import_pair)

@@ -45,23 +45,18 @@ def import_service():
 
 
 @pytest.mark.parametrize("paired_import_writer_setting", [False], indirect=True)
-async def test_background_page_count_conflict_preserves_review_evidence(
-    identity_probe_db, tmp_path
-):
+async def test_background_pair_conflict_preserves_review_evidence(identity_probe_db, tmp_path):
     _, factory, _ = identity_probe_db
     async with owned(factory, tmp_path) as (path, _, _, ids, _):
         before = path.read_bytes()
         service = import_service()
-        service._build_comicinfo_payload_for_issue.side_effect = ImportPairReviewError(
-            page_counts=(2, 12)
-        )
+        service._build_comicinfo_payload_for_issue.side_effect = ImportPairReviewError()
         await service.recover_pending_comicinfo_enrichment(factory)
         async with factory() as session:
             file = await session.get(ImportedFile, ids[1])
             review = file.diagnostics["comicinfo_enrichment"]
             assert review["error"] == "paired_xml_review_required"
             assert review["status"] == "failed" and review["requires_paired_writer"]
-            assert review["page_counts"] == {"proposed_comicinfo": 2, "existing_metroninfo": 12}
         assert path.read_bytes() == before
 
 
@@ -139,11 +134,12 @@ async def test_real_job_uses_batch_fields_without_overwriting_local_metadata(
             )
             assert ci.findtext("Title") == mi.findtext("Stories/Story") == "My local title"
             assert ci.findtext("Writer") == mi.findtext("Credits/Credit/Creator") == "A Writer"
-            assert ci.findtext("PageCount") == mi.findtext("PageCount") == "32"
+            assert ci.findtext("PageCount") == mi.findtext("PageCount") == "1"
             assert archive.read("page.jpg") == b"page bytes"
         async with factory() as session:
             issue = await session.get(Issue, plan.target.binding.metadata.issues[0].local_id)
             assert issue.description == "The missing provider summary"
+            assert issue.page_count == 32
             assert issue.release_date == date(1996, 5, 1)
             assert issue.store_date == date(1996, 4, 17)
             baseline = await session.scalar(select(IssueMetadataBaseline))

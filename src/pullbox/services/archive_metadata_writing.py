@@ -133,9 +133,7 @@ def write_cbz_metadata(
             ),
         ) as source:
             entries = source.entries
-            files = read_open_metadata_members(
-                entries, source.open, inspect_pages=expected_file_pages is not None
-            )
+            files = read_open_metadata_members(entries, source.open, inspect_pages=True)
             if comicinfo_merge is not None:
                 from pullbox.core.archive_metadata import ArchiveMetadataFiles
                 from pullbox.services.issue_comicinfo_copies import reconcile_writer_lists

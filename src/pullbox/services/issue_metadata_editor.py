@@ -159,7 +159,6 @@ EDITABLE_FIELDS = {
     "notes": ("Notes", "textarea"),
     "cover_date": ("Cover date", "date"),
     "store_date": ("Store date", "date"),
-    "page_count": ("Catalog page count", "number"),
     "credits": ("Creator credits", "credits"),
     "age_rating": ("Age rating", "text"),
     "community_rating": ("Community rating", "text"),
@@ -215,7 +214,6 @@ FIELD_HELP = {
     },
     "age_rating": "Only ratings with the same label in both formats are offered. "
     "Clear removes the rating; Unknown writes a rating of Unknown.",
-    "page_count": "Catalog page count does not change the number of comic pages.",
     "imprint": "Changes this issue only. The series publisher stays the same. "
     "A renamed imprint does not inherit the previous imprint's ID.",
     "credits": "One creator per line: Name | Role. To add someone without changing existing "

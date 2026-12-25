@@ -577,7 +577,7 @@ async def test_pdf_download_uses_paired_conversion_without_changing_the_pdf(
         download = await session.get(DownloadHistory, download_id)
         download.downloaded_path = str(source)
         issue = await session.get(Issue, issue_id)
-        issue.page_count = 3
+        issue.page_count = 32
     original = source.read_bytes()
     await drain(factory)
     async with factory() as session:
@@ -596,12 +596,16 @@ async def test_pdf_download_uses_paired_conversion_without_changing_the_pdf(
     assert source.read_bytes() == original
 
 
-def write_tagged_download(source, embedded_count, *, missing_series=False, number="50-X"):
+def write_tagged_download(
+    source, embedded_count, *, missing_series=False, conflicting_title=False, number="50-X"
+):
     fields = f"<Number>{number}</Number><PageCount>{embedded_count}</PageCount>"
     metron_series = "" if missing_series else "<Series><Name>Canonical series</Name></Series>"
+    ci_title = "<Title>Archive title</Title>" if conflicting_title else ""
+    mi_title = "<Stories><Story>Other title</Story></Stories>" if conflicting_title else ""
     members = {
-        "ComicInfo.xml": f"<ComicInfo>{fields}</ComicInfo>".encode(),
-        "MetronInfo.xml": f"<MetronInfo>{metron_series}{fields}</MetronInfo>".encode(),
+        "ComicInfo.xml": f"<ComicInfo>{fields}{ci_title}</ComicInfo>".encode(),
+        "MetronInfo.xml": f"<MetronInfo>{metron_series}{fields}{mi_title}</MetronInfo>".encode(),
     }
     for name, color in (("page-1.jpg", "red"), ("page-2.jpg", "blue")):
         image = io.BytesIO()
@@ -616,7 +620,7 @@ def write_tagged_download(source, embedded_count, *, missing_series=False, numbe
 @pytest.mark.parametrize(
     "embedded_count, missing_series",
     [(2, False), (12, False), (12, True)],
-    ids=["compatible", "needs-review", "invalid-metron"],
+    ids=["compatible", "stale-count", "invalid-metron"],
 )
 async def test_seed_safe_torrent_preserves_existing_xml_pair_with_writer_off(
     identity_probe_db, tmp_path, monkeypatch, embedded_count, missing_series
@@ -648,20 +652,22 @@ async def test_seed_safe_torrent_preserves_existing_xml_pair_with_writer_off(
         )
         with ZipFile(target) as archive:
             assert set(archive.namelist()) == set(members)
-            for name in ("MetronInfo.xml", "page-1.jpg", "page-2.jpg"):
+            for name in ("page-1.jpg", "page-2.jpg"):
                 assert archive.read(name) == members[name]
             comicinfo = archive.read("ComicInfo.xml")
-            if embedded_count == 12:
-                assert comicinfo == members["ComicInfo.xml"], (
-                    "Library copy now has competing XML counts"
-                )
+            if missing_series:
+                assert comicinfo == members["ComicInfo.xml"]
+                assert archive.read("MetronInfo.xml") == members["MetronInfo.xml"]
                 review = file.naming_snapshot["download_metadata_preserved"]
                 assert review["reason"] == "paired_xml_review_required"
-                assert review["page_counts"] == {"proposed_comicinfo": 2, "existing_metroninfo": 12}
             else:
                 assert "download_metadata_preserved" not in file.naming_snapshot
                 assert ElementTree.fromstring(comicinfo).findtext("Series") == "Canonical series"
                 assert ElementTree.fromstring(comicinfo).findtext("PageCount") == "2"
+                assert (
+                    ElementTree.fromstring(archive.read("MetronInfo.xml")).findtext("PageCount")
+                    == "2"
+                )
         if missing_series:
             async with factory() as session:
                 with pytest.raises(ValueError, match="invalid_input") as error:

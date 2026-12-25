@@ -80,11 +80,11 @@ def test_archive_gaps_use_honest_document_provenance_not_provider_or_user_author
     result = assemble(archive, candidates=[candidate()])
     assert result.values.title == "Local title"
     assert result.values.description == "Local summary"
-    assert result.values.page_count == 28
+    assert result.values.page_count is None
     assert origin(result, "title").embedded_documents == ("ComicInfo.xml", "MetronInfo.xml")
     assert origin(result, "description").embedded_documents == ("ComicInfo.xml",)
-    assert origin(result, "page_count").embedded_documents == ("MetronInfo.xml",)
-    for field in ("title", "description", "page_count"):
+    assert all(item.field != "page_count" for item in result.origins)
+    for field in ("title", "description"):
         provenance = origin(result, field)
         assert provenance.source is None and not provenance.user_override
         assert provenance.derivation is None and provenance.source_updated_at is None
@@ -212,7 +212,7 @@ def test_xml_disagreements_remain_unresolved_even_when_a_provider_could_fill_the
         "<Title>First</Title>", "<Stories><Story>Second</Story></Stories><PageCount>24</PageCount>"
     )
     result = assemble(archive, candidates=[candidate()])
-    assert result.values.title is None and result.values.page_count == 24
+    assert result.values.title is None and result.values.page_count is None
     assert "archive:issue:title:disagreement" in result.diagnostics
     later = assemble(previous=result, candidates=[candidate()], replace_managed=True)
     assert later.values.title is None

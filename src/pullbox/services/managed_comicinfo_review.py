@@ -11,6 +11,7 @@ from pullbox.core.library_comicinfo import apply_comicinfo_to_imported_artifact
 from pullbox.models import LibraryFile
 from pullbox.services.import_comicinfo_pair import ImportPairReviewError, render_open_import_pair
 from pullbox.utilities.comicinfo import (
+    ComicInfoOutput,
     ComicInfoProgressCallback,
     PreserveOriginalComicArchiveError,
     materialize_cbz_with_comicinfo,
@@ -23,9 +24,7 @@ class ManagedComicInfoReview:
     validate_members: Callable[[list[ZipInfo]], None] | None = None
     before_publish: Callable[[Path], None] | None = None
 
-    def render(
-        self, archive: ZipFile, payload: dict[str, Any], path: Path
-    ) -> tuple[str, str, bool] | None:
+    def render(self, archive: ZipFile, payload: dict[str, Any], path: Path) -> ComicInfoOutput:
         if self.validate_members is not None:
             self.validate_members(archive.infolist())
         try:

@@ -37,6 +37,7 @@ from pullbox.services.archive_metadata_rendering import (
     RenderedArchiveMetadata,
     _identities,
     _validated_pair,
+    project_file_pages,
     render_issue_pages,
 )
 from pullbox.services.archive_series_metadata import file_series_values, verified_metron_pair
@@ -306,11 +307,12 @@ def render_series_propagation(
     # New discrepancies in the generated pair must still fail validation.
     if any(d.entity == "issue" and d.field == "description" for d in archive.differences):
         raise ArchiveMetadataRenderError("unreconciled_field", "issue.description")
+    pages_changed = project_file_pages(ci, mi, files.file_page_count)
     return _validated_pair(
         ci,
         mi,
         story_baseline=issue,
         legacy_artist_projection=files.legacy_artist_projection,
         verified_collection=files.verified_collection,
-        original_comicinfo=files.comicinfo.payload if titles_only else None,
+        original_comicinfo=files.comicinfo.payload if titles_only and not pages_changed else None,
     )

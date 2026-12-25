@@ -230,11 +230,7 @@ async def build_comicinfo_payload_for_issue(
         "Year": release_date.year if release_date is not None else None,
         "Month": release_date.month if release_date is not None else None,
         "Day": release_date.day if release_date is not None else None,
-        "PageCount": page_count
-        if page_count and page_count > 0
-        else issue.page_count
-        if issue.page_count and issue.page_count > 0
-        else None,
+        "PageCount": page_count if page_count and page_count > 0 else None,
         "Count": series.issue_count if series.issue_count and series.issue_count > 0 else None,
         "Volume": series.year_start,
         **issue_web_fields(issue.comicvine_id, issue.comicvine_url),

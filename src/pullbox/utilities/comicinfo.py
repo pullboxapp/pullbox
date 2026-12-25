@@ -24,7 +24,7 @@ import structlog
 from defusedxml.common import DefusedXmlException
 
 from pullbox.core.archive import metadata_members
-from pullbox.core.archive_metadata import read_open_metadata_members
+from pullbox.core.archive_metadata import ArchiveMetadataFiles, read_open_zip_metadata
 from pullbox.core.archive_metadata_fields import (
     COMICINFO_ALIASES,
     normalize_comicinfo_aliases,
@@ -33,6 +33,7 @@ from pullbox.core.archive_metadata_fields import (
 from pullbox.core.comicinfo_sanitizer import scrub_stale_retailer_value
 from pullbox.core.file_publication import publish_file_without_overwrite
 from pullbox.core.metadata_xml import MetadataXmlError, parse_metadata_xml
+from pullbox.core.metroninfo_schema import validate_metroninfo_xml
 from pullbox.core.xml_security import parse_untrusted_xml
 
 logger = structlog.get_logger(__name__)
@@ -100,9 +101,8 @@ _PULLBOX_AUTHORITATIVE_FIELDS = frozenset(
     }
 )
 ComicInfoProgressCallback = Callable[[str, int, int, str], None]
-ComicInfoPairRenderer = Callable[
-    [zipfile.ZipFile, dict[str, Any], Path], tuple[str, str, bool] | None
-]
+type ComicInfoOutput = tuple[dict[str, bytes], str, bool]
+ComicInfoPairRenderer = Callable[[zipfile.ZipFile, dict[str, Any], Path], ComicInfoOutput]
 _COMICINFO_MATERIALIZE_CHUNK_SIZE = 1024 * 1024
 _RETAILER_SCRUBBED_FIELDS = frozenset({"Web", "Notes"})
 
@@ -326,24 +326,72 @@ def merged_comicinfo_xml_from_existing(
         return generate_comicinfo_xml(data), "replaced_malformed", False
 
 
+def _metron_page_update(payload: bytes | None, pages: int | None) -> bytes | None:
+    """Update only an existing, unambiguous MetronInfo, never a nested original."""
+    if not pages or payload is None:
+        return None
+    root = parse_metadata_xml(payload, root_name="MetronInfo", preserve_misc=True)
+    nodes = root.findall("PageCount")
+    if len(nodes) > 1 or any(n.attrib or len(n) for n in nodes):
+        raise MetadataXmlError("ambiguous_page_count")
+    if nodes and nodes[0].text == str(pages):
+        return None
+    validate_metroninfo_xml(payload)
+    node = nodes[0] if nodes else ET.SubElement(root, "PageCount")
+    node.text = str(pages)
+    output: bytes = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    validate_metroninfo_xml(output)
+    return output
+
+
+def render_comicinfo_documents(
+    files: ArchiveMetadataFiles, data: dict[str, Any], path: Path
+) -> ComicInfoOutput:
+    """Render the exact documents the ZIP writer will replace in one operation."""
+    pages = files.file_page_count
+    xml, mode, unchanged = merged_comicinfo_xml_from_existing(
+        files.comicinfo.payload, {**data, "PageCount": pages}, archive_path=path
+    )
+    documents = {"ComicInfo.xml": xml.encode("utf-8")}
+    # A legacy ComicInfo-only write must not create a second document unless
+    # a MetronInfo already exists. Keep nested source documents untouched.
+    if files.metroninfo.diagnostics:
+        raise MetadataXmlError("ambiguous_metroninfo")
+    if replacement := _metron_page_update(files.metroninfo.payload, pages):
+        documents["MetronInfo.xml"] = replacement
+        unchanged = False
+    return documents, mode, unchanged
+
+
 def _render_open_comicinfo(
     src: zipfile.ZipFile,
     data: dict[str, Any],
     path: Path,
     pair_renderer: ComicInfoPairRenderer | None,
-) -> tuple[str, str, bool]:
-    paired = pair_renderer(src, data, path) if pair_renderer is not None else None
-    xml, mode, unchanged = paired or merge_open_comicinfo(src, data, path)
-    # An unchanged fallback still needs its first root copy.
-    return xml, mode, unchanged and any(n.casefold() == "comicinfo.xml" for n in src.namelist())
+) -> ComicInfoOutput:
+    if pair_renderer is not None:
+        documents, mode, unchanged = pair_renderer(src, data, path)
+    else:
+        files = read_open_zip_metadata(src, inspect_pages=True)
+        documents, mode, unchanged = merge_open_comicinfo(src, data, path, files)
+    return (
+        documents,
+        mode,
+        unchanged and any(n.casefold() == "comicinfo.xml" for n in src.namelist()),
+    )
+
+
+def _retained_entries(src: zipfile.ZipFile, documents: dict[str, bytes]) -> list[zipfile.ZipInfo]:
+    replaced = {name.casefold() for name in documents}
+    return [item for item in src.infolist() if item.filename.casefold() not in replaced]
 
 
 def merge_open_comicinfo(
-    src: zipfile.ZipFile, data: dict[str, Any], path: Path
-) -> tuple[str, str, bool]:
-    """Render a single-document update from the already-open source archive."""
+    src: zipfile.ZipFile, data: dict[str, Any], path: Path, files: ArchiveMetadataFiles
+) -> ComicInfoOutput:
+    """Protect ambiguous or malformed primary copies during legacy updates."""
     members = metadata_members(src.infolist(), "ComicInfo.xml", lambda item: item.filename).all
-    member = read_open_metadata_members(members, src.open).comicinfo
+    member = files.comicinfo
     if member.diagnostics:
         raise ComicInfoAliasConflictError
     if member.payload is not None and (
@@ -355,7 +403,7 @@ def merge_open_comicinfo(
         except MetadataXmlError as exc:
             raise ComicInfoAliasConflictError from exc
     # Keep the original byte order for the shared XML parser's UTF-16 handling.
-    return merged_comicinfo_xml_from_existing(member.payload, data, archive_path=path)
+    return render_comicinfo_documents(files, data, path)
 
 
 def _create_archive_stage(parent: Path, named: Path | None) -> tuple[int, str]:
@@ -409,7 +457,7 @@ def embed_comicinfo_in_cbz(
         raise FileNotFoundError(f"CBZ file not found: {cbz_path}")
 
     with zipfile.ZipFile(cbz_path, "r") as src:
-        xml_content, merge_mode, unchanged = _render_open_comicinfo(
+        documents, merge_mode, unchanged = _render_open_comicinfo(
             src, data, cbz_path, pair_renderer
         )
     if unchanged:
@@ -439,13 +487,9 @@ def embed_comicinfo_in_cbz(
             zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as dst,
         ):
             source_mode = os.fstat(original.fileno()).st_mode
-            if pair_renderer is not None:
-                xml_content, merge_mode, _ = _render_open_comicinfo(
-                    src, data, cbz_path, pair_renderer
-                )
-            entries = [item for item in src.infolist() if item.filename.lower() != "comicinfo.xml"]
-            total_entries = len(entries) + 1
-            # Copy all entries except existing ComicInfo.xml
+            documents, merge_mode, _ = _render_open_comicinfo(src, data, cbz_path, pair_renderer)
+            entries = _retained_entries(src, documents)
+            total_entries = len(entries) + len(documents)
             for index, item in enumerate(entries, start=1):
                 dst.writestr(item, src.read(item))
                 _emit_comicinfo_progress(
@@ -456,8 +500,8 @@ def embed_comicinfo_in_cbz(
                     "entries",
                 )
 
-            # Write the new ComicInfo.xml
-            dst.writestr("ComicInfo.xml", xml_content.encode("utf-8"))
+            for name, payload in documents.items():
+                dst.writestr(name, payload)
             _emit_comicinfo_progress(
                 progress_callback,
                 "rewriting",
@@ -493,10 +537,10 @@ def embed_comicinfo_in_cbz(
 def _write_materialized_members(
     src: zipfile.ZipFile,
     path: Path,
-    xml_content: str,
+    documents: dict[str, bytes],
     progress_callback: ComicInfoProgressCallback | None,
 ) -> None:
-    entries = [item for item in src.infolist() if item.filename.lower() != "comicinfo.xml"]
+    entries = _retained_entries(src, documents)
     total = max(sum(item.file_size for item in entries), 1)
     copied = 0
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as dst:
@@ -512,7 +556,8 @@ def _write_materialized_members(
             )
         _emit_comicinfo_progress(progress_callback, "transferring", total, total, "bytes")
         _emit_comicinfo_progress(progress_callback, "rewriting", 0, 1, "entries")
-        dst.writestr("ComicInfo.xml", xml_content.encode("utf-8"))
+        for name, payload in documents.items():
+            dst.writestr(name, payload)
         _emit_comicinfo_progress(progress_callback, "rewriting", 1, 1, "entries")
 
 
@@ -547,7 +592,7 @@ def materialize_cbz_with_comicinfo(
             source_stat = os.fstat(original.fileno())
             identity = _archive_identity(source_stat) if exclusive_copy else None
             try:
-                xml_content, merge_mode, _ = _render_open_comicinfo(
+                documents, merge_mode, _ = _render_open_comicinfo(
                     src, data, source_path, pair_renderer
                 )
             except PreserveOriginalComicArchiveError:
@@ -576,7 +621,7 @@ def materialize_cbz_with_comicinfo(
                         )
                 merge_mode = "preserved_archive"
             else:
-                _write_materialized_members(src, temp_output_path, xml_content, progress_callback)
+                _write_materialized_members(src, temp_output_path, documents, progress_callback)
 
         preserve_archive_mode(tmp_fd, source_stat.st_mode)
         if before_publish is not None and merge_mode != "preserved_archive":

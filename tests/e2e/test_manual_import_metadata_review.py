@@ -374,7 +374,7 @@ def test_manual_import_reviews_fields_before_start(
     endpoint = "**/api/v1/issues/2/import-file"
 
     def preview(route):
-        selected = route.request.post_data_json.get("choices", {}).get("issue.page_count")
+        selected = route.request.post_data_json.get("choices", {}).get("issue.title")
         route.fulfill(
             headers={"X-Pullbox-Import-Target": "unowned"},
             json={
@@ -383,13 +383,13 @@ def test_manual_import_reviews_fields_before_start(
                 "context_key": "c" * 64,
                 "conflicts": [
                     {
-                        "key": "issue.page_count",
-                        "label": "Issue page count",
+                        "key": "issue.title",
+                        "label": "Issue title",
                         "selected": selected,
-                        "note": "Archive page counts can include covers and extras.",
+                        "note": "Choose the title for the library copy.",
                         "options": [
-                            {"source": "library", "value": "48", "selectable": True},
-                            {"source": "ComicInfo.xml", "value": "54", "selectable": True},
+                            {"source": "library", "value": "Library title", "selectable": True},
+                            {"source": "ComicInfo.xml", "value": "File title", "selectable": True},
                         ],
                     }
                 ],
@@ -418,11 +418,11 @@ def test_manual_import_reviews_fields_before_start(
     page.evaluate("""() => Alpine.$data(document.querySelector('[data-testid="issue-detail-page"]'))
         .applyImportFileSelection({path:'/imports/fixture.cbz', name:'fixture.cbz', size:100})""")
     dialog = page.get_by_test_id("issue-import-modal")
-    expect(dialog.get_by_text("Issue page count", exact=True)).to_be_visible()
+    expect(dialog.get_by_text("Issue title", exact=True)).to_be_visible()
     assert not starts
     button = dialog.get_by_role("button", name="Import reviewed file", exact=True)
     expect(button).to_be_disabled()
-    dialog.get_by_role("radio", name="ComicInfo.xml: 54", exact=True).check()
+    dialog.get_by_role("radio", name="ComicInfo.xml: File title", exact=True).check()
     expect(button).to_be_enabled()
     button.focus()
     page.keyboard.press("Tab")
@@ -441,7 +441,7 @@ def test_manual_import_reviews_fields_before_start(
             "allow_resource_safety_exception": False,
             "metadata_approval": {
                 "review_key": "b" * 64,
-                "choices": {"issue.page_count": "ComicInfo.xml"},
+                "choices": {"issue.title": "ComicInfo.xml"},
             },
         }
     ]
@@ -465,11 +465,11 @@ def test_long_manual_review_scrolls_between_visible_header_and_actions(
             ],
         },
         {
-            "key": "issue.page_count",
-            "label": "Issue page count",
+            "key": "issue.title",
+            "label": "Issue title",
             "options": [
-                {"source": "library", "value": "48", "selectable": True},
-                {"source": "ComicInfo.xml", "value": "54", "selectable": True},
+                {"source": "library", "value": "Library title", "selectable": True},
+                {"source": "ComicInfo.xml", "value": "File title", "selectable": True},
             ],
         },
         {
@@ -514,7 +514,7 @@ def test_long_manual_review_scrolls_between_visible_header_and_actions(
     assert body.evaluate("el => el.scrollHeight > el.clientHeight && el.clientHeight > 40")
     header_before, footer_before = header.bounding_box(), footer.bounding_box()
     modal.get_by_role("radio", name="library: 2025-02-01", exact=True).check()
-    modal.get_by_role("radio", name="ComicInfo.xml: 54", exact=True).check()
+    modal.get_by_role("radio", name="ComicInfo.xml: File title", exact=True).check()
     modal.get_by_role("radio", name="library: Catalog creator 0", exact=False).check()
     assert body.evaluate("el => el.scrollTop > 0")
     assert header.bounding_box() == header_before

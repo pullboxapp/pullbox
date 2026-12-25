@@ -2,6 +2,7 @@
 
 import pytest
 from defusedxml.ElementTree import fromstring
+from pydantic import ValidationError
 
 from pullbox.core.archive_metadata import ArchiveMetadataFiles, MetadataFile
 from pullbox.core.metadata_identity import (
@@ -13,6 +14,7 @@ from pullbox.schemas.issue_file_metadata import (
     FileMetadataChange,
     FileMetadataConflict,
     FileMetadataOption,
+    FileMetadataReview,
 )
 from pullbox.schemas.issue_metadata_editor import (
     IssueMetadataEditorField,
@@ -89,12 +91,16 @@ def suggest(key, left, right=None, *, current="", protected=False, verified=True
     return row
 
 
+def test_embedded_page_count_is_not_a_catalog_choice():
+    with pytest.raises(ValidationError):
+        FileMetadataReview.model_validate({"choices": {"issue.page_count": "ComicInfo.xml"}})
+
+
 @pytest.mark.parametrize(
     ("key", "value"),
     [
         ("description", "A summary"),
         ("cover_date", "2026-01-14"),
-        ("page_count", "30"),
         ("credits", "Alex | writer"),
     ],
 )
@@ -249,7 +255,6 @@ def test_summary_cleanup_only_offered_with_intact_references_and_safe_notes(case
         ("description", "First\n\nSecond", "First Second"),
         ("cover_date", "2026-01-01", "2026-01-14"),
         ("store_date", "2026-01", None),
-        ("page_count", "30?", None),
         ("credits", "Alex | art director", None),
         ("credits", "Alex | art director", "Alex | writer"),
     ],

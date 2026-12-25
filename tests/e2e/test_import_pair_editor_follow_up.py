@@ -100,9 +100,7 @@ def test_manual_edit_clears_import_follow_up(authed_page, seeded_server, tmp_pat
     card = page.get_by_test_id("import-follow-up-archive-metadata")
     card.get_by_role("button", name="Review files").click()
     expect(card.get_by_role("button", name="Retry metadata")).to_have_count(0)
-    expect(card).to_contain_text(
-        "Page count at last comparison: ComicInfo.xml would record 2; MetronInfo.xml recorded 12."
-    )
+    expect(card).not_to_contain_text("Page count at last comparison")
     card.get_by_role("link", name="Open issue").click()
     expect(page.get_by_test_id("issue-detail-page")).to_be_visible()
     detail_lookups = list(lookups)
@@ -112,7 +110,7 @@ def test_manual_edit_clears_import_follow_up(authed_page, seeded_server, tmp_pat
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     dialog.get_by_role("button", name="Compare Title sources", exact=True).click()
     dialog.get_by_role("menuitem", name="ComicInfo.xml:", exact=False).click()
-    dialog.get_by_label("New Catalog page count", exact=True).fill("2")
+    expect(dialog.get_by_label("New Catalog page count", exact=True)).to_have_value("")
     with page.expect_response("**/metadata-editor/preview") as preview:
         dialog.get_by_role("button", name="Save changes", exact=True).click()
     assert preview.value.ok, preview.value.text()
@@ -141,7 +139,7 @@ def test_manual_edit_clears_import_follow_up(authed_page, seeded_server, tmp_pat
 
     async def verify_accounting():
         async with factory() as session:
-            assert (await session.get(Issue, issue_id)).page_count == 2
+            assert (await session.get(Issue, issue_id)).page_count is None
             file = await session.get(ImportedFile, file_id)
             assert file.diagnostics["comicinfo_enrichment"]["status"] == "superseded"
             assert await count_failed_metadata_writes(session, job) == 0

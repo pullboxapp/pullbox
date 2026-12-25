@@ -638,10 +638,6 @@ function issueLibraryEditor(id, managed, sync = {}) {
       return !!this.fileChoiceCount() || this.changes().some(field =>
         !this.drafts[field.key].autoFilled || this.locked(field) !== field.overridden);
     },
-    libraryOnlyPages() {
-      const text = this.drafts.page_count?.value || "";
-      return text.endsWith("?") || /\.\d*[1-9]/.test(text);
-    },
     canSave() {
       if (this.original?.number_conflict)
         return !!this.numberChoice && !this.busy && !this.stale && !this.confirmingDiscard;
@@ -803,9 +799,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
       this.busy = true; this.error = "";
       this.saving = this.mode === "library" || (!body.comicinfo_merge && !body.sync_file && !body.series_choices && Object.keys(body.edits).every(key =>
         ["publication_date", "indicia_publisher", "cover_brands", "publication_frequency",
-          "keywords", "foc_date", "cover_type", "dimensions", "paper_stock",
-          "volume_number", "distributor_sku"].includes(key) || (key !== "interior_color" && Object.hasOwn(this.original.publication_options || {}, key))
-        || (key === "page_count" && this.libraryOnlyPages())));
+          "page_count", "keywords", "foc_date", "cover_type", "dimensions", "paper_stock",
+          "volume_number", "distributor_sku"].includes(key) || (key !== "interior_color" && Object.hasOwn(this.original.publication_options || {}, key))));
       const generation = this.generation;
       const original = this.original;
       try {

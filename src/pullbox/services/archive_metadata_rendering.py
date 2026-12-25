@@ -20,7 +20,6 @@ from pullbox.core.archive_metadata_fields import (
     xml_credits,
 )
 from pullbox.core.archive_metadata_fields import archive_format_label as _format_text
-from pullbox.core.catalog_page_count import CatalogPageCount
 from pullbox.core.comicinfo_text import (
     COMICINFO_ONLY_TAGS,
     FLAG_CHOICES,
@@ -88,7 +87,6 @@ _SERIES_PATHS = {
 _ISSUE_PATHS = {
     "issue_number_text": ("Number", "Number"),
     "description": ("Summary", "Summary"),
-    "page_count": ("PageCount", "PageCount"),
     "store_date": (None, "StoreDate"),
 }
 
@@ -179,21 +177,11 @@ def render_archive_metadata(
     _identities(series, issue, archive)
     if any(item.code != "unmapped_content" for item in archive.diagnostics):
         raise ArchiveMetadataRenderError("invalid_input")
-    # Project only into the XML. The publication journal retains the catalog
-    # snapshot, including its provenance, even when the physical copy differs.
-    pages = archive.verified_file_pages
-    if (
-        archive.comicinfo.issue.page_count is None
-        and archive.metroninfo.issue.page_count is None
-        and isinstance(issue.values.page_count, int)
-    ):
-        pages = files.file_page_count
     title = archive_issue_title(issue.values.title)
-    if pages is not None or title != issue.values.title:
-        projection: dict[str, object] = {"title": title}
-        if pages is not None:
-            projection["page_count"] = pages
-        issue = issue.model_copy(update={"values": issue.values.model_copy(update=projection)})
+    if title != issue.values.title:
+        issue = issue.model_copy(
+            update={"values": issue.values.model_copy(update={"title": title})}
+        )
     ci, mi = preserved_roots(files, allow_price_review="prices" in reviewed_xml_fields)
     issue_ids = archive_issue_identities(issue.identities)
     primary = _primary(issue_ids, archive, primary_identity)
@@ -237,6 +225,7 @@ def render_archive_metadata(
             raise ArchiveMetadataRenderError("approval_changed")
         del publisher.attrib["id"]
     _render_core(series, issue, ci, mi, keep_stories=keep_stories)
+    project_file_pages(ci, mi, files.file_page_count)
     _render_ids(series, issue_ids, ci, mi, primary)
     protected = {o.field for o in issue.origins if o.user_override}
     if not reviewed_xml_fields <= protected:
@@ -575,8 +564,7 @@ def _guard_values(
         ):
             for field in MetadataValues.model_fields:
                 old, new = getattr(existing, field), getattr(snapshot.values, field)
-                if isinstance(new, CatalogPageCount):
-                    # Neither XML format can represent this library-only count.
+                if field == "page_count":
                     continue
                 if old is None:
                     continue
@@ -745,8 +733,6 @@ def _render_core(
     set_text(ci, "Publisher", series.values.publisher)
     for field, (ci_tag, mi_tag) in _ISSUE_PATHS.items():
         value = getattr(issue.values, field)
-        if isinstance(value, CatalogPageCount):
-            continue
         if ci_tag is not None:
             set_text(ci, ci_tag, value)
         set_text(mi, mi_tag, value)
@@ -935,6 +921,18 @@ def _assert_container_replaceable(node: ET.Element, field: str) -> None:
         raise ArchiveMetadataRenderError("resource_metadata_change", field)
     if any(not isinstance(child.tag, str) for child in node.iter()):
         raise ArchiveMetadataRenderError("unsupported_content", field)
+
+
+def project_file_pages(ci: ET.Element, mi: ET.Element, pages: int | None) -> bool:
+    """Project only the verified reader length. Return whether ComicInfo changed."""
+    if pages is None or pages <= 0:
+        return False
+    changed = ci.findtext("PageCount") != str(pages)
+    if changed:
+        set_text(ci, "PageCount", pages)
+    if mi.findtext("PageCount") != str(pages):
+        set_text(mi, "PageCount", pages)
+    return changed
 
 
 def _validated_pair(

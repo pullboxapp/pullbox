@@ -58,7 +58,6 @@ _DISPLAY_FIELDS = frozenset(
         "series.series_type",
         "series.issue_count",
         "issue.title",
-        "issue.page_count",
         "issue.cover_date",
         "issue.store_date",
     }

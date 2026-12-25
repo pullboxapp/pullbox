@@ -10,7 +10,9 @@ from unittest.mock import patch
 
 import py7zr
 import pytest
+from defusedxml.ElementTree import fromstring
 
+from pullbox.core.archive_metadata import read_archive_metadata
 from pullbox.core.exceptions import JobCancelledError
 from pullbox.core.file_safety import FileSafetyError
 from pullbox.services.archive_metadata_rendering import ArchiveMetadataRenderError
@@ -75,6 +77,10 @@ def test_conversion_builds_one_cbz_with_consistent_pair_and_original_pages(tmp_p
         ],
     )
     original = source.read_bytes()
+    preview = read_archive_metadata(
+        source, suffix[1:], max_solid_scan_bytes=1000000, inspect_pages=True
+    )
+    assert preview.file_page_count == 1
     target = tmp_path / "converted.cbz"
     modes = []
     init = zipfile.ZipFile.__init__
@@ -89,6 +95,8 @@ def test_conversion_builds_one_cbz_with_consistent_pair_and_original_pages(tmp_p
     assert source.read_bytes() == original
     assert_pair(target)
     with zipfile.ZipFile(target) as archive:
+        for name in ("ComicInfo.xml", "MetronInfo.xml"):
+            assert fromstring(archive.read(name)).findtext("PageCount") == "1"
         assert archive.read("pages/001.jpg") == b"page bytes" * 10000
         assert archive.read("meta/ComicInfo.xml") == b"<ComicInfo><Number>50-x</Number></ComicInfo>"
         assert set(archive.namelist()) == {

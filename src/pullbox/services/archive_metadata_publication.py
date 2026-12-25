@@ -375,7 +375,7 @@ def _prepare(
             raise ArchivePublicationError("snapshot_disagrees")
         if propagation_fields is not None:
             original = read_archive_metadata(
-                target.path, "cbz", max_solid_scan_bytes=_MAX_PLAN_BYTES
+                target.path, "cbz", max_solid_scan_bytes=_MAX_PLAN_BYTES, inspect_pages=True
             )
             if legacy_artist_projection:
                 original = replace(original, legacy_artist_projection=True)

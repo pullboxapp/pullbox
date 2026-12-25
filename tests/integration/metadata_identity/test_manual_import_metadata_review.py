@@ -45,7 +45,7 @@ async def gargoyle_case(factory, tmp_path, *, embedded_title="Canonical series")
         archive.writestr(
             "ComicInfo.xml",
             f"<ComicInfo><Series>{embedded_title}</Series><Issue>50-X</Issue>"
-            "<writer>Local Writer</writer><PageCount>54</PageCount>"
+            "<writer>Local Writer</writer><PageCount>52</PageCount>"
             "<Notes>Original note [CVDB123]</Notes>"
             "<Year>2024</Year><Month>12</Month></ComicInfo>",
         )
@@ -159,14 +159,13 @@ async def test_manual_review_requires_choices_then_imports_paired_copy(identity_
     review = await preview_manual_import_metadata(plan, source, {})
     assert not review.preview.ready
     conflicts = {item.key: item for item in review.preview.conflicts}
-    assert {"issue.page_count", "issue.cover_date", "issue.credits"} <= conflicts.keys()
+    assert {"issue.cover_date", "issue.credits"} <= conflicts.keys()
     assert [(o.value, o.selectable) for o in conflicts["issue.cover_date"].options] == [
         ("2025-02-01", True),
         ("2024-12-?", False),
     ]
-    assert "archive" in conflicts["issue.page_count"].note.lower()
+    assert "issue.page_count" not in conflicts
     choices = {item.key: "library" for item in review.preview.conflicts}
-    choices["issue.page_count"] = "ComicInfo.xml"
     choices["issue.credits"] = "ComicInfo.xml"
     approved = await preview_manual_import_metadata(plan, source, choices)
     assert approved.preview.ready
@@ -223,7 +222,7 @@ async def test_manual_review_rejects_stale_or_incomplete_approval(
         async with factory.begin() as session:
             (await session.get(Issue, issue_id)).page_count = 49
     elif change == "choices":
-        choices["issue.page_count"] = "ComicInfo.xml"
+        choices["issue.credits"] = "ComicInfo.xml"
     else:
         review, choices = preview, {}
     before = source.read_bytes()
@@ -283,7 +282,6 @@ async def test_editor_replacement_needs_separate_current_file_confirmation(
                     "title": {"source": "custom", "value": "Reviewed replacement"},
                     "credits": {"source": "library"},
                     "cover_date": {"source": "library"},
-                    "page_count": {"source": "library"},
                 }
             },
         }
@@ -355,7 +353,6 @@ async def test_manual_editor_previews_and_applies_only_approved_edits(
         "file_path": str(source),
         "editor": {
             "edits": {
-                "page_count": {"source": "custom", "value": "52"},
                 "credits": {"source": "library"},
                 "cover_date": {"source": "library"},
                 "tags": {"source": "custom", "value": "Noir"},
@@ -401,11 +398,11 @@ async def test_manual_editor_previews_and_applies_only_approved_edits(
         conflict = next(c for c in preview.conflicts if c.key == "series.title")
         assert [option.source for option in conflict.options if option.selectable] == ["library"]
         assert preview.ready and preview.editor_available and preview.editor_fields
-        assert any(change.after == "52" for change in preview.changes)
+        assert any(change.after == "54" for change in preview.changes)
         assert (await session.get(Issue, issue_id)).page_count == 48
         assert await session.scalar(select(LibraryFile)) is None
     if changed:
-        review["editor"]["edits"]["page_count"]["value"] = "51"
+        review["editor"]["edits"]["notes"]["value"] = "Changed notes"
     request = ManualFileImportRequest.model_validate(
         {
             "file_path": str(source),
@@ -436,11 +433,11 @@ async def test_manual_editor_previews_and_applies_only_approved_edits(
             from pullbox.models import Series
 
             assert await session.scalar(select(Series.title)) == "Canonical series"
-            assert (await session.get(Issue, issue_id)).page_count == 52
+            assert (await session.get(Issue, issue_id)).page_count == 48
             with ZipFile(result.library_file.file_path) as archive:
                 ci = ET.fromstring(archive.read("ComicInfo.xml"))
                 mi = ET.fromstring(archive.read("MetronInfo.xml"))
-                assert ci.findtext("PageCount") == mi.findtext("PageCount") == "52"
+                assert ci.findtext("PageCount") == mi.findtext("PageCount") == "54"
                 assert ci.findtext("GTIN") == "9780804429573"
                 assert (
                     ci.findtext("Web")
