@@ -262,19 +262,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
           || this.file?.rating_confirmation || this.preview?.rating_confirmation || this.error);
     },
     comparingCopies() { return this.mode === "file" && !!this.file?.comicinfo_copies; },
-    comparingWriters() {
-      const comparison = this.copyPreview?.comicinfo_copies;
-      return !!comparison && !comparison.nested_path;
-    },
-    copySources() {
-      return this.comparingWriters() ? ["first", "second", "combine"] : ["root", "nested"];
-    },
     copySourceLabel(source) {
-      return {first: "First list", second: "Second list", combine: "Combine", root: "Root", nested: "Nested"}[source];
-    },
-    copyLabel(key) {
-      return ({LanguageISO: "Language", Web: "Web link", PageCount: "Page count", Number: "Issue number",
-        Count: "Issue count", ScanInformation: "Scan information", CoverArtist: "Cover artist"})[key] || key;
+      return {first: "First list", second: "Second list", combine: "Combine"}[source];
     },
     missingCopies() {
       return (this.file?.comicinfo_copies?.conflicts || []).filter(row => !this.copyChoices[row.field]);
@@ -381,7 +370,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       if (this.original?.number_conflict)
         return this.numberChoice ? "Only the library will change." : "Choose which number to keep.";
       if (this.comparingCopies()) {
-        const missing = this.missingCopies().map(row => this.copyLabel(row.field));
+        const missing = this.missingCopies().map(row => row.field);
         return missing.length ? "The following fields require resolution: " + missing.join(", ") + "."
           : "Ready to compare with the library. Nothing has been saved.";
       }

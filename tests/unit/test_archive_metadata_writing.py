@@ -136,13 +136,38 @@ def test_refresh_second_pass_is_noop(tmp_path):
     assert source.stat().st_mtime_ns == before.st_mtime_ns
 
 
-def test_nested_case_insensitive_metadata_becomes_one_root_pair(tmp_path):
-    source = archive(tmp_path / "source.cbz", ("meta/cOMICiNFO.XML", b"<ComicInfo/>"))
+def test_single_nested_fallback_is_copied_to_root_and_preserved(tmp_path):
+    name = "meta/cOMICiNFO.XML"
+    payload = b"<ComicInfo><Notes>Original note</Notes></ComicInfo>"
+    source = archive(tmp_path / "source.cbz", (name, payload))
     target = tmp_path / "target.cbz"
     assert write(source, target)
     assert_pair(target)
     with zipfile.ZipFile(target) as zf:
-        assert zf.namelist() == ["pages/001.jpg", "ComicInfo.xml", "MetronInfo.xml"]
+        assert zf.read(name) == payload
+        assert ET.fromstring(zf.read("ComicInfo.xml")).findtext("Notes").startswith("Original note")
+
+
+def test_refresh_preserves_all_nested_metadata_without_merging_or_rewriting_twice(tmp_path):
+    source = archive(tmp_path / "source.cbz")
+    assert write(source, source, replace_source=True)
+    nested = {
+        "older/ComicInfo.xml": b"<ComicInfo><Notes>Not a fallback</Notes></ComicInfo>",
+        "pages/scan/COMICINFO.XML": b"<broken",
+        r"pages\MetronInfo.xml": b"<MetronInfo><Number>999</Number></MetronInfo>",
+    }
+    with zipfile.ZipFile(source, "a") as zf:
+        for path, payload in nested.items():
+            zf.writestr(path, payload)
+    original = source.read_bytes()
+    assert not write(source, source, replace_source=True)
+    assert source.read_bytes() == original
+    target = tmp_path / "copy.cbz"
+    assert write(source, target)
+    assert_pair(target)
+    with zipfile.ZipFile(target) as zf:
+        assert {path: zf.read(path) for path in nested} == nested
+        assert b"Not a fallback" not in zf.read("ComicInfo.xml")
 
 
 @pytest.mark.parametrize(
@@ -151,7 +176,9 @@ def test_nested_case_insensitive_metadata_becomes_one_root_pair(tmp_path):
         [("ComicInfo.xml", b"<ComicInfo><Notes>[cv_issue_id:99]</Notes></ComicInfo>")],
         [("ComicInfo.xml", b"<ComicInfo><Series>Other series</Series></ComicInfo>")],
         [("MetronInfo.xml", b"<broken")],
-        [("ComicInfo.xml", b"<ComicInfo/>"), ("metadata/ComicInfo.xml", b"<ComicInfo/>")],
+        [("a/ComicInfo.xml", b"<ComicInfo/>"), ("b/ComicInfo.xml", b"<ComicInfo/>")],
+        [("a/MetronInfo.xml", b"<MetronInfo/>"), ("b/MetronInfo.xml", b"<MetronInfo/>")],
+        [("ComicInfo.xml", b"<broken"), ("metadata/ComicInfo.xml", b"<ComicInfo/>")],
     ],
 )
 def test_metadata_conflict_or_unreadable_preserves_original_and_no_target(tmp_path, members):

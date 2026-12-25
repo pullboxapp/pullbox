@@ -90,7 +90,13 @@ def test_conversion_builds_one_cbz_with_consistent_pair_and_original_pages(tmp_p
     assert_pair(target)
     with zipfile.ZipFile(target) as archive:
         assert archive.read("pages/001.jpg") == b"page bytes" * 10000
-        assert set(archive.namelist()) == {"pages/001.jpg", "ComicInfo.xml", "MetronInfo.xml"}
+        assert archive.read("meta/ComicInfo.xml") == b"<ComicInfo><Number>50-x</Number></ComicInfo>"
+        assert set(archive.namelist()) == {
+            "pages/001.jpg",
+            "meta/ComicInfo.xml",
+            "ComicInfo.xml",
+            "MetronInfo.xml",
+        }
     assert set(tmp_path.iterdir()) == {source, target}
 
 

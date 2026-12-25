@@ -43,8 +43,8 @@
           <button type="button" class="btn-ghost btn-sm" x-show="fileError && !fileBusy" @click="fileError = ''; loadFile(original.revision)">Preview again</button>
           <button type="button" class="btn-ghost btn-sm" x-show="fileChoiceCount()" @click="seriesChoices = {}; syncFills()">Clear file choices</button>
           <div class="w-full flex flex-wrap items-center gap-2" x-show="mode === 'file' && copyPreview && !comparingCopies()">
-            <p class="{{ helper_type }}" x-text="comparingWriters() ? 'Review your selection under Creator credits.' : 'Both ComicInfo.xml copies are combined in this draft.'"></p>
-            <button type="button" class="btn-ghost btn-sm" @click="compareAgain()" :disabled="busy || editorDirty()" x-text="comparingWriters() ? 'Compare writers again' : 'Compare copies again'"></button>
+            <p class="{{ helper_type }}">Review your selection under Creator credits.</p>
+            <button type="button" class="btn-ghost btn-sm" @click="compareAgain()" :disabled="busy || editorDirty()">Compare writers again</button>
             <p class="{{ helper_type }}" x-show="editorDirty()">Undo your edits and clear file choices to compare again.</p>
           </div>
           <template x-if="file?.provider_ids?.length">
@@ -74,16 +74,13 @@
         </fieldset>
         <template x-if="comparingCopies()">
           <fieldset class="min-w-0 rounded-lg border border-pb-warning px-4 pb-4 pt-2 space-y-3" :disabled="busy">
-            <legend class="px-1 text-sm font-medium text-pb-warning" x-text="comparingWriters() ? 'Compare writer credits' : 'Compare ComicInfo.xml copies'"></legend>
-            <p x-show="comparingWriters()" class="{{ helper_type }}">ComicInfo.xml lists writers twice. Choose one list or combine both, keeping identical names once. You can edit Creator credits before saving.</p>
-            <p x-show="!comparingWriters()" class="{{ helper_type }} break-all" x-text="'This comic contains ComicInfo.xml at the root and ' + file.comicinfo_copies.nested_path + ' in a folder.'"></p>
-            <p x-show="!comparingWriters()" class="{{ helper_type }}">Matching fields and values found in only one copy are kept. Choose between the differences, then review the result against your library before saving.</p>
-            <p class="{{ label_type }}" x-show="file.comicinfo_copies.additions.length" x-text="'Added from the nested copy: ' + file.comicinfo_copies.additions.map(key => copyLabel(key)).join(', ')"></p>
+            <legend class="px-1 text-sm font-medium text-pb-warning">Compare writer credits</legend>
+            <p class="{{ helper_type }}">ComicInfo.xml lists writers twice. Choose one list or combine both, keeping identical names once. You can edit Creator credits before saving.</p>
             <template x-for="row in file.comicinfo_copies.conflicts" :key="row.field">
               <fieldset class="min-w-0 space-y-2">
-                <legend class="{{ label_type }}" x-text="copyLabel(row.field)"></legend>
-                <div class="grid gap-2" :class="comparingWriters() ? 'md:grid-cols-3' : 'md:grid-cols-2'">
-                  <template x-for="source in copySources()" :key="source">
+                <legend class="{{ label_type }}" x-text="row.field"></legend>
+                <div class="grid gap-2 md:grid-cols-3">
+                  <template x-for="source in ['first', 'second', 'combine']" :key="source">
                     <label class="flex items-start gap-2 rounded-lg border p-3 min-w-0 cursor-pointer"
                            :class="copyChoices[row.field] === source ? 'border-pb-interactive bg-pb-interactive-dim' : 'border-pb-border'">
                       <input type="radio" class="checkbox-pb !rounded-full shrink-0 mt-1" :name="'copy-' + row.field" :value="source" x-model="copyChoices[row.field]">
@@ -212,10 +209,7 @@
         <h3 class="{{ label_type }} break-all" x-text="preview?.file_name"></h3>
         <template x-if="review?.comicinfo_merge">
           <div class="rounded-lg border border-pb-warning p-3 space-y-2">
-            <p class="text-sm text-pb-warning" x-text="comparingWriters() ? 'One Writer field will replace both lists. MetronInfo.xml will use the same credits.' : 'One ComicInfo.xml will replace both copies. The nested copy will be removed and MetronInfo.xml will be synchronized.'"></p>
-            <template x-for="row in comparingWriters() ? [] : copyPreview.comicinfo_copies.conflicts" :key="row.field">
-              <p class="{{ helper_type }} whitespace-pre-wrap break-words" x-text="copyLabel(row.field) + ' (' + copyChoices[row.field] + '): ' + row[copyChoices[row.field]]"></p>
-            </template>
+            <p class="text-sm text-pb-warning">One Writer field will replace both lists. MetronInfo.xml will use the same credits.</p>
           </div>
         </template>
         <p class="text-sm text-pb-warning break-words" role="status" x-show="preview?.credit_removals?.length" x-text="creditWarning()"></p>

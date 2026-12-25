@@ -309,6 +309,7 @@ async def test_ambiguous_nonzip_native_metadata_is_not_auto_matched(
     with zipfile.ZipFile(path) as archive:
         members = [(name, archive.read(name)) for name in archive.namelist()]
     if problem == "duplicate":
+        members[-1] = ("first/MetronInfo.xml", members[-1][1])
         members.append(("nested/MetronInfo.xml", members[-1][1]))
     elif problem == "oversize":
         members[-1] = ("MetronInfo.xml", members[-1][1] + b" " * (2 * 1024 * 1024))

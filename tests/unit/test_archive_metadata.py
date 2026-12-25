@@ -50,7 +50,7 @@ def _archive(path: Path, entries: list[tuple[str, bytes]]) -> Path:
 def test_original_receipt_never_selects_duplicate_or_unsafe_members(tmp_path: Path) -> None:
     for i, members in enumerate(
         [
-            [("ComicInfo.xml", COMICINFO), ("nested/ComicInfo.xml", COMICINFO)],
+            [("ComicInfo.xml", COMICINFO), ("COMICINFO.XML", COMICINFO)],
             [("../ComicInfo.xml", COMICINFO)],
             [("ComicInfo.xml", b"X" * (MAX_METADATA_BYTES + 1))],
         ]
@@ -189,27 +189,67 @@ def test_missing_optional_metadata_is_not_a_failure(tmp_path: Path, suffix: str)
 
 
 @pytest.mark.parametrize("suffix", [".cbz", ".cbt", ".cb7"])
-def test_duplicate_metadata_selects_root_deterministically_and_reports_ambiguity(
+def test_root_metadata_takes_precedence_in_reads_and_original_receipts(
     tmp_path: Path, suffix: str
 ) -> None:
     path = _archive(
         tmp_path / f"issue{suffix}",
         [
             ("nested/MetronInfo.xml", b"other"),
-            ("MetronInfo.xml", METRONINFO),
+            ("older/sub/MetronInfo.xml", b"<broken"),
+            ("mEtRoNiNfO.Xml", METRONINFO),
+            ("legacy/ComicInfo.xml", b"<ComicInfo><Number>99</Number></ComicInfo>"),
             ("ComicInfo.xml", COMICINFO),
         ],
     )
     result = ArchiveReader(path).read_metadata_files()
     assert result.metroninfo.payload == METRONINFO
-    assert result.metroninfo.entry_count == 2
-    assert result.metroninfo.diagnostics == (MetadataReadDiagnostic.DUPLICATE_ENTRIES,)
+    assert result.comicinfo.payload == COMICINFO
+    assert result.metroninfo.entry_count == result.comicinfo.entry_count == 1
+    assert result.metroninfo.diagnostics == result.comicinfo.diagnostics == ()
+    assert original_documents(path) == {
+        "ComicInfo.xml": b64encode(COMICINFO).decode(),
+        "MetronInfo.xml": b64encode(METRONINFO).decode(),
+    }
+
+
+@pytest.mark.parametrize(
+    "paths", [("ComicInfo.xml", "COMICINFO.XML"), ("a/ComicInfo.xml", "b/cOmIcInFo.xml")]
+)
+def test_ambiguous_comicinfo_is_not_used_for_matching(tmp_path, paths):
+    from pullbox.core.comicinfo_reader import read_comicinfo
+
+    path = _archive(tmp_path / "ambiguous.cbz", [(name, COMICINFO) for name in paths])
+    assert ArchiveReader(path).read_comicinfo() is None
+    assert read_comicinfo(path) is None
+    files = ArchiveReader(path).read_metadata_files()
+    assert files.comicinfo.diagnostics == (MetadataReadDiagnostic.DUPLICATE_ENTRIES,)
+
+
+def test_select_each_document_independently_without_opening_ignored_xml(tmp_path):
+    path = _archive(
+        tmp_path / "mixed.cbz",
+        [
+            (r"pages\ComicInfo.xml", COMICINFO),
+            (r"pages\MetronInfo.xml", b"unreadable"),
+            ("METRONINFO.XML", METRONINFO),
+        ],
+    )
+    original = zipfile.ZipFile.open
+    reads = []
+
+    def tracked(archive, member, *args, **kwargs):
+        reads.append(member.filename)
+        return original(archive, member, *args, **kwargs)
+
+    with patch("zipfile.ZipFile.open", tracked):
+        result = ArchiveReader(path).read_metadata_files()
+    assert result.comicinfo.payload == COMICINFO and result.metroninfo.payload == METRONINFO
+    assert reads == [r"pages\ComicInfo.xml", "METRONINFO.XML"]
 
 
 @pytest.mark.parametrize("suffix", [".cbz", ".cbt"])
-def test_exact_duplicate_names_read_first_member_not_backend_last_wins(
-    tmp_path: Path, suffix: str
-) -> None:
+def test_exact_duplicate_names_never_select_by_archive_order(tmp_path: Path, suffix: str) -> None:
     if suffix == ".cbz":
         with pytest.warns(UserWarning, match="Duplicate name"):
             path = _archive(
@@ -222,7 +262,7 @@ def test_exact_duplicate_names_read_first_member_not_backend_last_wins(
             [("MetronInfo.xml", METRONINFO), ("MetronInfo.xml", b"other")],
         )
     result = ArchiveReader(path).read_metadata_files()
-    assert result.metroninfo.payload == METRONINFO
+    assert result.metroninfo.payload is None
     assert MetadataReadDiagnostic.DUPLICATE_ENTRIES in result.metroninfo.diagnostics
 
 
@@ -416,10 +456,7 @@ def test_cb7_exact_duplicate_names_are_reported_without_name_based_overwrite(
     result = ArchiveReader(path).read_metadata_files()
     assert result.comicinfo.payload == COMICINFO
     assert result.metroninfo.payload is None
-    assert result.metroninfo.diagnostics == (
-        MetadataReadDiagnostic.DUPLICATE_ENTRIES,
-        MetadataReadDiagnostic.UNREADABLE,
-    )
+    assert result.metroninfo.diagnostics == (MetadataReadDiagnostic.DUPLICATE_ENTRIES,)
 
 
 @pytest.mark.parametrize("suffix", [".cbz", ".cbt", ".cb7"])

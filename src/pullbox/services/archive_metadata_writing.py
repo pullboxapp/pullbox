@@ -138,11 +138,9 @@ def write_cbz_metadata(
             )
             if comicinfo_merge is not None:
                 from pullbox.core.archive_metadata import ArchiveMetadataFiles
-                from pullbox.services.issue_comicinfo_copies import reconcile_comicinfo_copies
+                from pullbox.services.issue_comicinfo_copies import reconcile_writer_lists
 
-                merged = reconcile_comicinfo_copies(
-                    entries, source.open, files, series, issue, comicinfo_merge
-                )
+                merged = reconcile_writer_lists(entries, files, series, issue, comicinfo_merge)
                 if not isinstance(merged, ArchiveMetadataFiles):
                     raise FileSafetyError("ComicInfo review is incomplete.")
                 files = merged
@@ -277,7 +275,8 @@ def _same_regular_file(path: Path, expected: os.stat_result) -> bool:
 
 
 def _metadata_member(entry: zipfile.ZipInfo) -> bool:
-    return PurePosixPath(entry.filename.replace("\\", "/")).name.casefold() in _METADATA_NAMES
+    # Only root documents are replaced. Nested originals stay in the copy manifest.
+    return entry.filename.casefold() in _METADATA_NAMES
 
 
 def validate_metadata_archive_members(

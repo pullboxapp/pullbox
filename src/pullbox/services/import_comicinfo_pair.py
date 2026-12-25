@@ -64,7 +64,6 @@ def _existing_pair(archive: ZipFile) -> ArchiveMetadataFiles | None:
         files.metroninfo.payload is None
         or files.metroninfo.diagnostics
         or files.comicinfo.diagnostics
-        or (files.comicinfo.entry_count and "comicinfo.xml" not in {n.lower() for n in names})
     ):
         raise ImportPairReviewError
     return files
@@ -78,9 +77,7 @@ def check_import_pair(
     try:
         if existing is not None:
             parse_metadata_xml(existing, root_name="ComicInfo")
-        rendered = merged_comicinfo_xml_from_existing(
-            existing.decode("utf-8") if existing is not None else None, payload, archive_path=path
-        )
+        rendered = merged_comicinfo_xml_from_existing(existing, payload, archive_path=path)
     except (ComicInfoAliasConflictError, MetadataXmlError, UnicodeError) as exc:
         raise ImportPairReviewError from exc
     if rendered[1] == "replaced_malformed":
@@ -116,15 +113,6 @@ def render_open_import_pair(
     pair = _existing_pair(archive)
     if pair is not None:
         return check_import_pair(pair, payload, path)
-    members = [
-        name
-        for name in archive.namelist()
-        if name.replace("\\", "/").rsplit("/", 1)[-1].casefold() == "comicinfo.xml"
-    ]
-    if not members:
-        return None
-    if len(members) != 1 or members[0].casefold() != "comicinfo.xml":
-        raise ImportPairReviewError
     try:
         return merge_open_comicinfo(archive, payload, path)
     except ComicInfoAliasConflictError as exc:

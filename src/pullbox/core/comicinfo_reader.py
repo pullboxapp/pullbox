@@ -16,6 +16,7 @@ from xml.etree import ElementTree
 import structlog
 from defusedxml.common import DefusedXmlException
 
+from pullbox.core.archive import comicinfo_member_name
 from pullbox.core.comicinfo_sanitizer import scrub_stale_retailer_value
 from pullbox.core.rar_backend import configure_rarfile_backend
 from pullbox.core.xml_security import parse_untrusted_xml
@@ -74,9 +75,7 @@ def _read_from_zip(path: Path) -> bytes | None:
     """Read ComicInfo.xml from a ZIP archive."""
     try:
         with zipfile.ZipFile(path, "r") as zf:
-            # Case-insensitive lookup
-            names = {n.lower(): n for n in zf.namelist()}
-            key = names.get("comicinfo.xml")
+            key = comicinfo_member_name(zf.namelist())
             if not key:
                 return None
             with zf.open(key) as f:
@@ -93,8 +92,7 @@ def _read_from_rar(path: Path) -> bytes | None:
 
         configure_rarfile_backend()
         with rarfile.RarFile(str(path), "r") as rf:
-            names: dict[str, str] = {n.lower(): n for n in rf.namelist()}
-            key = names.get("comicinfo.xml")
+            key = comicinfo_member_name(rf.namelist())
             if not key:
                 return None
             with rf.open(key) as f:

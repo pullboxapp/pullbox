@@ -23,6 +23,8 @@ from typing import Any
 import structlog
 from defusedxml.common import DefusedXmlException
 
+from pullbox.core.archive import metadata_members
+from pullbox.core.archive_metadata import read_open_metadata_members
 from pullbox.core.archive_metadata_fields import (
     COMICINFO_ALIASES,
     normalize_comicinfo_aliases,
@@ -193,7 +195,7 @@ def _build_comicinfo_tree(
 
 
 def _parse_existing_comicinfo(
-    xml_content: str,
+    xml_content: bytes | str,
     incoming: dict[str, Any],
 ) -> tuple[dict[str, str], list[ET.Element], bool]:
     """Parse existing ComicInfo.xml into known-field data plus extra nodes."""
@@ -302,7 +304,7 @@ def _serialize_comicinfo_root(root: ET.Element) -> str:
 
 
 def merged_comicinfo_xml_from_existing(
-    existing_xml: str | None,
+    existing_xml: bytes | str | None,
     data: dict[str, Any],
     *,
     archive_path: Path,
@@ -324,35 +326,36 @@ def merged_comicinfo_xml_from_existing(
         return generate_comicinfo_xml(data), "replaced_malformed", False
 
 
-def _find_comicinfo_member(source: zipfile.ZipFile) -> zipfile.ZipInfo | None:
-    for item in source.infolist():
-        if item.filename.lower() == "comicinfo.xml":
-            return item
-    return None
-
-
 def _render_open_comicinfo(
     src: zipfile.ZipFile,
     data: dict[str, Any],
     path: Path,
     pair_renderer: ComicInfoPairRenderer | None,
 ) -> tuple[str, str, bool]:
-    if pair_renderer is not None:
-        paired = pair_renderer(src, data, path)
-        if paired is not None:
-            return paired
-    return merge_open_comicinfo(src, data, path)
+    paired = pair_renderer(src, data, path) if pair_renderer is not None else None
+    xml, mode, unchanged = paired or merge_open_comicinfo(src, data, path)
+    # An unchanged fallback still needs its first root copy.
+    return xml, mode, unchanged and any(n.casefold() == "comicinfo.xml" for n in src.namelist())
 
 
 def merge_open_comicinfo(
     src: zipfile.ZipFile, data: dict[str, Any], path: Path
 ) -> tuple[str, str, bool]:
     """Render a single-document update from the already-open source archive."""
-    member = _find_comicinfo_member(src)
-    existing = (
-        src.read(member.filename).decode("utf-8", errors="replace") if member is not None else None
-    )
-    return merged_comicinfo_xml_from_existing(existing, data, archive_path=path)
+    members = metadata_members(src.infolist(), "ComicInfo.xml", lambda item: item.filename).all
+    member = read_open_metadata_members(members, src.open).comicinfo
+    if member.diagnostics:
+        raise ComicInfoAliasConflictError
+    if member.payload is not None and (
+        len(members) > 1 or members[0].filename.casefold() != "comicinfo.xml"
+    ):
+        # Never regenerate a malformed primary from scratch when another copy exists.
+        try:
+            parse_metadata_xml(member.payload, root_name="ComicInfo")
+        except MetadataXmlError as exc:
+            raise ComicInfoAliasConflictError from exc
+    # Keep the original byte order for the shared XML parser's UTF-16 handling.
+    return merged_comicinfo_xml_from_existing(member.payload, data, archive_path=path)
 
 
 def _create_archive_stage(parent: Path, named: Path | None) -> tuple[int, str]:
@@ -444,7 +447,7 @@ def embed_comicinfo_in_cbz(
             total_entries = len(entries) + 1
             # Copy all entries except existing ComicInfo.xml
             for index, item in enumerate(entries, start=1):
-                dst.writestr(item, src.read(item.filename))
+                dst.writestr(item, src.read(item))
                 _emit_comicinfo_progress(
                     progress_callback,
                     "rewriting",

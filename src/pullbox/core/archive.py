@@ -23,21 +23,46 @@ from pullbox.core.comicinfo import ComicInfoData, parse_comicinfo
 from pullbox.core.rar_backend import RarBackendUnavailableError, configure_rarfile_backend
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
+
     from pullbox.core.archive_metadata import ArchiveMetadataFiles
 
 logger = structlog.get_logger(__name__)
 
 
-def comicinfo_member_sort_key(name: str) -> tuple[int, int, str, str]:
-    """Prefer the canonical root ComicInfo.xml, then the shallowest nested copy."""
-    normalized = name.replace("\\", "/")
-    member = PurePosixPath(normalized)
-    return (
-        0 if len(member.parts) == 1 else 1,
-        len(member.parts),
-        normalized.casefold(),
-        normalized,
-    )
+@dataclass(frozen=True, slots=True)
+class MetadataMembers[T]:
+    """Check every member for safety, but only compare copies at the authoritative level."""
+
+    all: list[T]
+    candidates: list[T]
+
+
+def metadata_members[T](
+    entries: Iterable[T], document: str, filename: Callable[[T], str]
+) -> MetadataMembers[T]:
+    """Prefer root XML independently per format. Never break ties by depth or order."""
+    wanted = document.casefold()
+    matches, roots = [], []
+    for entry in entries:
+        name = filename(entry).replace("\\", "/")
+        if name.rstrip("/").rsplit("/", 1)[-1].casefold() == wanted:
+            matches.append(entry)
+            if "/" not in name:
+                roots.append(entry)
+    return MetadataMembers(matches, roots or matches)
+
+
+def comicinfo_member_name(names: Iterable[str]) -> str | None:
+    """Legacy matching readers must not infer an identity from ambiguous XML."""
+    from pullbox.core.file_safety import has_archive_member_path_traversal
+
+    members = metadata_members(names, "ComicInfo.xml", str)
+    if len(members.candidates) != 1 or any(
+        has_archive_member_path_traversal(name) for name in members.all
+    ):
+        return None
+    return members.candidates[0]
 
 
 class ArchiveError(Exception):
@@ -147,15 +172,7 @@ class ArchiveReader:
         """
         files = entries if entries is not None else self.list_files()
 
-        comicinfo_names = sorted(
-            (
-                name
-                for name in files
-                if PurePosixPath(name.replace("\\", "/")).name.casefold() == "comicinfo.xml"
-            ),
-            key=comicinfo_member_sort_key,
-        )
-        comicinfo_name = comicinfo_names[0] if comicinfo_names else None
+        comicinfo_name = comicinfo_member_name(files)
 
         if comicinfo_name is None:
             return None

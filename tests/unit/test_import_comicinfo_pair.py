@@ -87,9 +87,11 @@ def test_plain_comicinfo_update_does_not_create_metroninfo(tmp_path):
         [("ComicInfo.xml", CI), ("tags/METRONINFO.XML", MI)],
         [("ComicInfo.xml", CI), ("MetronInfo.xml", "<broken/>")],
         [("ComicInfo.xml", "<broken/>"), ("MetronInfo.xml", MI)],
-        [("ComicInfo.xml", CI), ("MetronInfo.xml", MI), ("other/MetronInfo.xml", MI)],
-        [("nested/ComicInfo.xml", CI), ("MetronInfo.xml", MI)],
-        [("nested/ComicInfo.xml", CI), ("ComicInfo.xml", CI)],
+        [("ComicInfo.xml", CI), ("a/MetronInfo.xml", MI), ("other/MetronInfo.xml", MI)],
+        [("nested/ComicInfo.xml", CI), ("other/ComicInfo.xml", CI)],
+        [("COMICINFO.XML", CI), ("ComicInfo.xml", CI)],
+        [("nested/ComicInfo.xml", CI), ("ComicInfo.xml", "<broken")],
+        [("nested/MetronInfo.xml", MI), ("MetronInfo.xml", "<broken")],
         [
             ("ComicInfo.xml", "<ComicInfo><Number>3</Number></ComicInfo>"),
             ("MetronInfo.xml", "<MetronInfo><Number>7</Number></MetronInfo>"),
@@ -102,6 +104,8 @@ def test_plain_comicinfo_update_does_not_create_metroninfo(tmp_path):
         "duplicate",
         "nested",
         "duplicate-comicinfo",
+        "malformed-root-comicinfo",
+        "malformed-root-metroninfo",
         "issue-number",
     ],
 )
@@ -129,3 +133,49 @@ def test_conflict_at_write_time_preserves_archive(tmp_path, documents, materiali
     assert error.value.diagnostics() == expected
     assert source.read_bytes() == before
     assert list(tmp_path.iterdir()) == [source]
+
+
+@pytest.mark.parametrize("materialize", [False, True], ids=["enrich", "place"])
+@pytest.mark.parametrize("paired", [False, True])
+@pytest.mark.parametrize("root", [False, True])
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+def test_import_uses_root_or_one_fallback_without_removing_originals(
+    tmp_path, materialize, paired, root, encoding
+):
+    source, destination = tmp_path / "original.cbz", tmp_path / "placed.cbz"
+    nested = {"pages/ComicInfo.xml": "<ComicInfo><Notes>Scan</Notes></ComicInfo>".encode(encoding)}
+    if paired:
+        nested["pages/MetronInfo.xml"] = b"<broken"
+    with ZipFile(source, "w") as archive:
+        archive.writestr("page.jpg", b"untouched")
+        for name, xml in nested.items():
+            archive.writestr(name, xml)
+        if root:
+            archive.writestr(
+                "COMICINFO.xml", "<ComicInfo><Notes>Primary</Notes></ComicInfo>".encode(encoding)
+            )
+        if paired:
+            archive.writestr("MetronInfo.xml", MI)
+    before = source.read_bytes()
+    if materialize:
+        materialize_cbz_with_comicinfo(
+            source,
+            destination,
+            {"PageCount": 12},
+            transfer_method="copy",
+            pair_renderer=render_open_import_pair,
+        )
+        assert source.read_bytes() == before
+    else:
+        destination = source
+        assert embed_comicinfo_in_cbz(
+            source, {"PageCount": 12}, pair_renderer=render_open_import_pair
+        )
+    with ZipFile(destination) as archive:
+        ci = fromstring(archive.read("ComicInfo.xml"))
+        assert ci.findtext("Notes") == ("Primary" if root else "Scan")
+        assert ci.findtext("PageCount") == "12"
+        assert {name: archive.read(name) for name in nested} == nested
+        assert archive.read("page.jpg") == b"untouched"
+        if paired:
+            assert archive.read("MetronInfo.xml") == MI.encode()

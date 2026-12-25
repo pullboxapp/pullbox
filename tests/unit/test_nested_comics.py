@@ -38,6 +38,16 @@ def wrapper(
 XML = b"<ComicInfo><Series>Batman</Series><Number>01</Number><Custom>keep</Custom></ComicInfo>"
 
 
+def test_inner_comic_keeps_ignored_nested_xml(tmp_path):
+    name = "pages/ComicInfo.xml"
+    path = wrapper(tmp_path, inner=XML, extra=(name, b"<broken"))
+    target = tmp_path / "normalized.cbz"
+    normalize_nested_comic(path, target)
+    with zipfile.ZipFile(target) as archive:
+        assert archive.read("ComicInfo.xml") == XML
+        assert archive.read(name) == b"<broken"
+
+
 def test_identifies_single_comic_and_preserves_source_and_metadata(tmp_path: Path) -> None:
     path = wrapper(tmp_path, outer=XML)
     original = path.read_bytes()

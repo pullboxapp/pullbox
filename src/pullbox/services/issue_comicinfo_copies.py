@@ -1,4 +1,4 @@
-"""Review competing ComicInfo documents or writer lists without choosing by position."""
+"""Review competing writer lists within the authoritative ComicInfo document."""
 
 from __future__ import annotations
 
@@ -8,11 +8,8 @@ from typing import TYPE_CHECKING
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
-from pullbox.core.archive_metadata import (
-    ArchiveMetadataFiles,
-    MetadataFile,
-    read_open_metadata_members,
-)
+from pullbox.core.archive import metadata_members
+from pullbox.core.archive_metadata import ArchiveMetadataFiles, MetadataFile
 from pullbox.core.archive_metadata_fields import normalize_comicinfo_aliases, plain_comicinfo_field
 from pullbox.core.comicinfo_text import comicinfo_text_ids, descriptive_text
 from pullbox.core.file_safety import FileSafetyError
@@ -21,7 +18,6 @@ from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind
 from pullbox.core.metadata_xml import MetadataXmlError, parse_metadata_xml
 from pullbox.schemas.issue_file_metadata import (
     ComicInfoCopies,
-    ComicInfoDifference,
     ComicInfoWriterLists,
     FileMetadataPreview,
 )
@@ -33,9 +29,7 @@ from pullbox.services.archive_metadata_reconciliation import reconcile_archive_m
 from pullbox.services.archive_metadata_rendering import _identities
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
-    from contextlib import AbstractContextManager
-    from typing import IO
+    from collections.abc import Sequence
     from zipfile import ZipInfo
 
     from pullbox.schemas.issue_metadata_editor import ComicInfoMerge, ManagedIssueReview
@@ -131,88 +125,20 @@ def _review_writer_lists(
     return candidates[merge.choices["Writer"]]
 
 
-def reconcile_comicinfo_copies(
+def reconcile_writer_lists(
     entries: Sequence[ZipInfo],
-    open_member: Callable[[ZipInfo], AbstractContextManager[IO[bytes]]],
     files: ArchiveMetadataFiles,
     series: MetadataSnapshot,
     issue: MetadataSnapshot,
     merge: ComicInfoMerge | None,
 ) -> ComicInfoCopies | ArchiveMetadataFiles:
-    """Called on a validated ZIP at preview and again inside the staging worker."""
-    docs = {}
-    for entry in entries:
-        name = entry.filename.replace("\\", "/")
-        if name.rsplit("/", 1)[-1].casefold() != "comicinfo.xml":
-            continue
-        location = "nested" if "/" in name else "root"
-        if (
-            location in docs
-            or entry.is_dir()
-            or any(part in ("", ".", "..") for part in name.split("/"))
-        ):
-            raise ArchiveMetadataRenderError("comicinfo_layout")
-        docs[location] = entry
-    if files.metroninfo.entry_count > 1:
+    """Bind review to the same primary document during preview and staging."""
+    docs = metadata_members(entries, "ComicInfo.xml", lambda entry: entry.filename).candidates
+    if len(docs) != 1 or files.comicinfo.entry_count != 1 or files.metroninfo.entry_count > 1:
         raise ArchiveMetadataRenderError("comicinfo_layout")
-    if len(docs) == files.comicinfo.entry_count == 1:
-        return _review_writer_lists(next(iter(docs.values())), files, series, issue, merge)
-    if set(docs) != {"root", "nested"}:
-        raise ArchiveMetadataRenderError("comicinfo_layout")
-
-    signature = hashlib.sha256()
-    roots = []
-    for source in ("root", "nested"):
-        member = docs[source]
-        single = read_open_metadata_members([member], open_member)
-        roots.append(_checked_root(single, series, issue))
-        signature.update(hashlib.sha256(member.filename.encode()).digest())
-        signature.update(hashlib.sha256(single.comicinfo.payload or b"").digest())
-    signature.update(hashlib.sha256(files.metroninfo.payload or b"").digest())
-    digest = signature.hexdigest()
-    if merge and merge.digest != digest:
+    if merge and set(merge.choices) != {"Writer"}:
         raise ArchiveMetadataRenderError("approval_changed")
-
-    root, nested = roots
-    additions = []
-    conflicts = []
-    for other in nested:
-        current = root.find(other.tag)
-        if current is None:
-            root.append(other)
-            additions.append(other.tag)
-            continue
-        if other.tag == "Pages":
-            if [p.attrib for p in current] != [p.attrib for p in other]:
-                raise ArchiveMetadataRenderError("unsupported_content", "Pages")
-            continue
-        left, right = (current.text or "").strip(), (other.text or "").strip()
-        if left == right or not right:
-            continue
-        if not left:
-            current.text = other.text
-            additions.append(other.tag)
-            continue
-        if other.tag == "Number":
-            # Both numbers have independently matched the exact bound issue.
-            continue
-        conflicts.append(ComicInfoDifference(field=other.tag, root=left, nested=right))
-        if merge and merge.choices.get(other.tag) == "nested":
-            current.text = other.text
-    if merge is None:
-        return ComicInfoCopies(
-            digest=digest,
-            nested_path=docs["nested"].filename,
-            additions=additions,
-            conflicts=conflicts,
-        )
-    if set(merge.choices) != {row.field for row in conflicts} or not set(
-        merge.choices.values()
-    ) <= {"root", "nested"}:
-        raise ArchiveMetadataRenderError("invalid_choice")
-    _verify_text_ids(root, series, issue)
-    payload = ET.tostring(root, encoding="utf-8")
-    return replace(files, comicinfo=MetadataFile("ComicInfo.xml", 1, payload))
+    return _review_writer_lists(docs[0], files, series, issue, merge)
 
 
 def review_copies(
@@ -237,9 +163,7 @@ def review_copies(
             validate_metadata_archive_members(entries, limit, True)
         except FileSafetyError as exc:
             raise ArchiveMetadataRenderError("unsafe_comicinfo_archive") from exc
-        result = reconcile_comicinfo_copies(
-            entries, archive.open, files, series, issue, editor.comicinfo_merge
-        )
+        result = reconcile_writer_lists(entries, files, series, issue, editor.comicinfo_merge)
     if isinstance(result, ArchiveMetadataFiles):
         return result
     if editor.edits or editor.file_revision or editor.series_choices:

@@ -34,18 +34,19 @@ read. Save a value to override the default, even if the value matches the
 series. Lock an empty field to suppress inheritance. Unlocking the empty
 field restores the default. Inheritance alone writes neither XML document.
 
-**Compare ComicInfo.xml copies** appears when a managed CBZ contains one
-copy at the archive root and one in a folder. The draft keeps matching
-fields and fills gaps from either copy. Choose **Root** or **Nested** for
-each difference, then **Continue to editor** to compare the draft with
-the library. No file changes until you approve the final preview. Applying
-the changes replaces both copies with one root ComicInfo.xml and writes
-MetronInfo.xml alongside it. A library-only save leaves both copies intact.
+Pullbox selects ComicInfo.xml and MetronInfo.xml independently, ignoring
+capitalization. A single copy at the archive root takes precedence over all
+copies of that document in folders. Nested copies cannot supply missing
+values, override identifiers or trigger a comparison with the root. Without
+a root copy, Pullbox can read one nested copy as a fallback. Multiple copies
+at the root, or multiple nested copies without a root, require review.
+A malformed primary document never falls back to another copy.
 
-Pullbox verifies both documents, even values you do not select. Unsafe
-paths, conflicting identifiers, unsupported structures and changes since
-preview block consolidation. Automatic refresh, imports and recovery
-do not choose between copies.
+When writing metadata, Pullbox writes the updated documents at the root and
+preserves nested files at their original paths with their original contents.
+The entire archive is still checked for unsafe paths and resource limits.
+Disagreements between the selected documents or with the library still use
+the normal review process. Library-only edits leave the archive untouched.
 
 **Compare writer credits** appears when a managed CBZ has two plain writer
 lists in one ComicInfo.xml, including the older lowercase writer tag.

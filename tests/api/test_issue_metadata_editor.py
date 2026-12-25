@@ -85,7 +85,7 @@ async def test_edit_does_not_merge_people_with_the_same_name(
             assert set(rows) == expected
 
 
-async def test_duplicate_comicinfo_requires_review_even_when_values_agree(
+async def test_primary_comicinfo_needs_no_duplicate_review_and_preserves_nested_copy(
     authenticated_client, sec_db, tmp_path, monkeypatch
 ):
     import pullbox.api.v1.issue_metadata_links as api
@@ -106,14 +106,10 @@ async def test_duplicate_comicinfo_requires_review_even_when_values_agree(
         headers = csrf(client)
         first = await client.post(url + "/preview", json=body, headers=headers)
         assert first.status_code == 200, first.text
-        comparison = first.json()["comicinfo_copies"]
-        assert not comparison["conflicts"] and not comparison["additions"]
-        assert not first.json()["ready"]
-        body["comicinfo_merge"] = {"digest": comparison["digest"], "choices": {}}
-        draft = await client.post(url + "/preview", json=body, headers=headers)
-        body.update(sync_file=True, file_revision=draft.json()["editor_file_revision"])
+        assert "comicinfo_copies" not in first.json()
+        body.update(sync_file=True, file_revision=first.json()["editor_file_revision"])
         preview = await client.post(url + "/preview", json=body, headers=headers)
-        assert preview.status_code == 200 and not preview.json()["editor_direct_save"]
+        assert preview.status_code == 200 and preview.json()["ready"]
         approval = dict(body, review_key=preview.json()["review_key"])
         queued = await client.post(url + "/write", json=approval, headers=headers)
         assert queued.status_code == 202, queued.text
@@ -122,7 +118,7 @@ async def test_duplicate_comicinfo_requires_review_even_when_values_agree(
         report = await client.get(f"/api/v1/issues/{iid}/file-metadata/job")
         assert report.json()["job"]["state"] == "COMPLETED", report.text
         with ZipFile(path) as archive:
-            assert "pages/ComicInfo.xml" not in archive.namelist()
+            assert archive.read("pages/ComicInfo.xml") == f"<ComicInfo>{ROOT}</ComicInfo>".encode()
             assert ET.fromstring(archive.read("ComicInfo.xml")).findtext("Notes") == "Library note"
             assert archive.read("MetronInfo.xml")
         reopened = await client.post(

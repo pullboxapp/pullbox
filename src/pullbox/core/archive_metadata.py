@@ -9,7 +9,6 @@ import threading
 import zipfile
 from base64 import b64encode
 from dataclasses import dataclass, field, replace
-from pathlib import PurePosixPath
 from stat import S_IFMT, S_ISREG
 from typing import IO, TYPE_CHECKING
 
@@ -19,7 +18,7 @@ from pullbox.core.archive import (
     ArchiveError,
     ArchiveMember,
     ArchiveResourceLimitError,
-    comicinfo_member_sort_key,
+    metadata_members,
 )
 from pullbox.core.archive_format import archive_format
 from pullbox.core.file_safety import has_archive_member_path_traversal
@@ -162,27 +161,19 @@ def _file_page_count[T](candidates: Sequence[_Candidate[T]]) -> int | None:
 def _select[T](
     candidates: Sequence[_Candidate[T]], name: str
 ) -> tuple[MetadataFile, _Candidate[T] | None]:
-    matches = sorted(
-        (
-            candidate
-            for candidate in candidates
-            if PurePosixPath(candidate.name.replace("\\", "/")).name.casefold() == name.casefold()
-        ),
-        key=lambda candidate: comicinfo_member_sort_key(candidate.name),
-    )
-    diagnostics = []
+    members = metadata_members(candidates, name, lambda candidate: candidate.name)
+    matches = members.candidates
+    result = MetadataFile(name, len(matches))
+    if any(
+        not item.regular or has_archive_member_path_traversal(item.name) or "\x00" in item.name
+        for item in members.all
+    ):
+        return _with_error(result, MetadataReadDiagnostic.UNSAFE_ENTRY), None
     if len(matches) > 1:
-        diagnostics.append(MetadataReadDiagnostic.DUPLICATE_ENTRIES)
-    result = MetadataFile(name, len(matches), diagnostics=tuple(diagnostics))
+        return _with_error(result, MetadataReadDiagnostic.DUPLICATE_ENTRIES), None
     if not matches:
         return result, None
     chosen = matches[0]
-    if (
-        not chosen.regular
-        or has_archive_member_path_traversal(chosen.name)
-        or "\x00" in chosen.name
-    ):
-        return _with_error(result, MetadataReadDiagnostic.UNSAFE_ENTRY), None
     if (
         chosen.size < 0
         or chosen.size > MAX_METADATA_BYTES

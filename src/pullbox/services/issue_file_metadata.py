@@ -20,6 +20,7 @@ from pullbox.core.archive_metadata import (
     MAX_METADATA_BYTES,
     ArchiveMetadataFiles,
     MetadataFile,
+    MetadataReadDiagnostic,
     read_archive_metadata,
 )
 from pullbox.core.archive_metadata_fields import (
@@ -173,8 +174,8 @@ def file_metadata_error(exc: BaseException) -> str:
         )
     if code == "comicinfo_layout":
         return (
-            "Pullbox can compare one ComicInfo.xml at the top level and one in a folder. "
-            "Check the metadata files in a separate copy, then use Import File. "
+            "Pullbox could not identify a single primary XML file. In a separate copy, "
+            "keep one ComicInfo.xml and one MetronInfo.xml at the top level, then use Import File. "
             "The original comic was not changed."
         )
     if code == "invalid_output" and getattr(exc, "field", "") == "credits":
@@ -566,23 +567,26 @@ async def prepare_file_metadata(
                 inspect_pages=True,
             )
         )
-        if isinstance(editor, ManagedIssueReview) and (
-            editor.comicinfo_merge or (interactive_review and files.comicinfo.entry_count > 1)
+        if any(
+            MetadataReadDiagnostic.UNSAFE_ENTRY in member.diagnostics
+            for member in (files.comicinfo, files.metroninfo)
         ):
+            raise ArchiveMetadataRenderError("unsafe_comicinfo_archive")
+        if files.comicinfo.entry_count > 1 or files.metroninfo.entry_count > 1:
+            raise ArchiveMetadataRenderError("comicinfo_layout")
+        if isinstance(editor, ManagedIssueReview) and editor.comicinfo_merge:
             from pullbox.services.issue_comicinfo_copies import review_copies
 
             if (
                 kind != "cbz"
-                or files.comicinfo.entry_count not in (1, 2)
+                or files.comicinfo.entry_count != 1
                 or automatic_pair
                 or choices
                 or propagation_fields is not None
                 or editor.correct_provider_id
                 or isinstance(editor, RefreshedIssueReview)
             ):
-                raise ArchiveMetadataRenderError(
-                    "approval_changed" if editor.comicinfo_merge else "comicinfo_layout"
-                )
+                raise ArchiveMetadataRenderError("approval_changed")
             result = await asyncio.to_thread(review_copies, target, files, editor, limit)
             await asyncio.to_thread(target.check_unchanged)
             if isinstance(result, PreparedFileMetadata):
@@ -628,6 +632,36 @@ async def prepare_file_metadata(
                 else:
                     count_review = differs
         archive = None
+        # Resolve duplicate writers before inheritance validates the selected XML.
+        if propagation_fields is None:
+            archive = await asyncio.to_thread(
+                reconcile_archive_metadata,
+                files,
+                story_baseline=binding.metadata.issues[0].baseline,
+                import_credits=binding.metadata.issues[0].values.credits,
+                reviewing_stories=editor is not None
+                and "story_titles" in editor.reviewed_xml_fields,
+            )
+            if (
+                interactive_review
+                and kind == "cbz"
+                and not automatic_pair
+                and not choices
+                and isinstance(editor, ManagedIssueReview)
+                and not isinstance(editor, RefreshedIssueReview)
+                and not editor.comicinfo_merge
+                and any(
+                    item.code == "ambiguous_field" and item.locator == "Writer"
+                    for item in archive.comicinfo.diagnostics
+                )
+            ):
+                from pullbox.services.issue_comicinfo_copies import review_copies
+
+                result = await asyncio.to_thread(review_copies, target, files, editor, limit)
+                await asyncio.to_thread(target.check_unchanged)
+                if isinstance(result, PreparedFileMetadata):
+                    return result
+                raise ArchiveMetadataRenderError("approval_changed")
         publisher_change = None
         genre_projection = None
         arc_projection = None
@@ -707,34 +741,7 @@ async def prepare_file_metadata(
                 await revalidate_archive_metadata_binding(session, binding)
                 raise
         else:
-            archive = await asyncio.to_thread(
-                reconcile_archive_metadata,
-                files,
-                story_baseline=binding.metadata.issues[0].baseline,
-                import_credits=binding.metadata.issues[0].values.credits,
-                reviewing_stories=editor is not None
-                and "story_titles" in editor.reviewed_xml_fields,
-            )
-            if (
-                interactive_review
-                and kind == "cbz"
-                and not automatic_pair
-                and not choices
-                and isinstance(editor, ManagedIssueReview)
-                and not isinstance(editor, RefreshedIssueReview)
-                and not editor.comicinfo_merge
-                and any(
-                    item.code == "ambiguous_field" and item.locator == "Writer"
-                    for item in archive.comicinfo.diagnostics
-                )
-            ):
-                from pullbox.services.issue_comicinfo_copies import review_copies
-
-                result = await asyncio.to_thread(review_copies, target, files, editor, limit)
-                await asyncio.to_thread(target.check_unchanged)
-                if isinstance(result, PreparedFileMetadata):
-                    return result
-                raise ArchiveMetadataRenderError("approval_changed")
+            assert archive is not None
             if managed and not isinstance(editor, RefreshedIssueReview):
                 from pullbox.services.publisher_id_review import verified_publisher_change
 

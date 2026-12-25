@@ -170,11 +170,28 @@ def test_run_safety_checks_prefers_canonical_root_comicinfo(tmp_path: Path) -> N
         max_archive_size=2000 * 1024 * 1024,
     ).archives[0]
 
-    assert report.comicinfo_entry_count == 2
+    assert report.comicinfo_entry_count == 1
+    assert report.metadata_files.comicinfo.diagnostics == ()
+    assert "Legacy/ComicInfo.xml" in report.entry_names
     assert report.comicinfo_entry == "ComicInfo.xml"
     assert report.comicinfo is not None
     assert report.comicinfo.series == "Babyteeth"
     assert report.comicinfo.number == "1"
+
+
+def test_zip_inspection_never_reopens_rejected_comicinfo(tmp_path: Path, monkeypatch) -> None:
+    from pullbox.core.file_safety import inspect_zip_archive_safety
+
+    archive = tmp_path / "unsafe.cbz"
+    with zipfile.ZipFile(archive, "w") as payload:
+        payload.writestr("ComicInfo.xml", "<ComicInfo><Number>1</Number></ComicInfo>")
+        payload.writestr("../ComicInfo.xml", b"unsafe")
+
+    monkeypatch.setattr(zipfile.ZipFile, "open", lambda *_: pytest.fail("reopened rejected XML"))
+    report = inspect_zip_archive_safety(archive, block_dangerous=True)
+    assert report.comicinfo is None
+    assert report.comicinfo_error == "comicinfo_unsafe_entry"
+    assert report.traversal_entries == ["../ComicInfo.xml"]
 
 
 def test_run_safety_checks_rejects_dangerous_files_on_disk(tmp_path: Path) -> None:

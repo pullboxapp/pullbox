@@ -1,4 +1,4 @@
-"""Only a bound issue-editor review can consolidate ComicInfo copies or writer lists."""
+"""Primary XML takes precedence; competing writer lists still require review."""
 
 from datetime import UTC, datetime
 from uuid import uuid4
@@ -45,36 +45,21 @@ async def inspect(factory, plan, **values):
     return editor, opened.preview
 
 
-async def test_duplicate_review_preserves_pages_and_only_writes_after_confirmation(
-    identity_probe_db, tmp_path
-):
+async def test_primary_document_needs_no_copy_review_and_survives_sync(identity_probe_db, tmp_path):
     _, factory, _ = identity_probe_db
     async with prepared(factory, tmp_path) as (path, _, plan):
         await copies(factory, plan, path)
         iid = plan.target.binding.metadata.issues[0].local_id
         before = path.read_bytes()
         async with factory() as session:
-            with pytest.raises(ValueError):
-                await prepare_file_metadata(session, iid, automatic_pair=True)
-        _, opened = await inspect(factory, plan)
-        assert not opened.ready
-        comparison = opened.comicinfo_copies
-        assert comparison.nested_path == "pages/ComicInfo.xml"
-        assert comparison.additions == ["LanguageISO"]
-        assert [r.field for r in comparison.conflicts] == ["Notes"]
-        merge = dict(digest=comparison.digest, choices={"Notes": "nested"})
-        for invalid in ({}, {"Notes": "root", "Number": "nested"}, {"Notes": "combine"}):
-            with pytest.raises(ValueError):
-                await inspect(factory, plan, comicinfo_merge=dict(merge, choices=invalid))
-        _, draft = await inspect(factory, plan, comicinfo_merge=merge)
+            automatic = await prepare_file_metadata(session, iid, automatic_pair=True)
+        assert automatic.preview.comicinfo_copies is None
+        _, draft = await inspect(factory, plan)
+        assert draft.comicinfo_copies is None
         editor, approval = await inspect(
-            factory,
-            plan,
-            comicinfo_merge=merge,
-            sync_file=True,
-            file_revision=draft.editor_file_revision,
+            factory, plan, sync_file=True, file_revision=draft.editor_file_revision
         )
-        assert approval.ready and approval.editor_changed and not approval.editor_direct_save
+        assert approval.ready
         assert path.read_bytes() == before
         assert (
             await write_file_metadata(
@@ -90,16 +75,13 @@ async def test_duplicate_review_preserves_pages_and_only_writes_after_confirmati
             == "written"
         )
         with ZipFile(path) as archive:
-            assert sorted(archive.namelist()) == [
-                "ComicInfo.xml",
-                "MetronInfo.xml",
-                "pages/001.jpg",
-                "pages/002.jpg",
-            ]
+            assert (
+                archive.read("pages/ComicInfo.xml") == f"<ComicInfo>{NESTED}</ComicInfo>".encode()
+            )
             assert [archive.read(f"pages/00{i}.jpg") for i in [1, 2]] == [b"page one", b"page two"]
             ci = fromstring(archive.read("ComicInfo.xml"))
-            assert ci.findtext("Notes") == "Scan note"
-            assert ci.findtext("LanguageISO") == "en"
+            assert ci.findtext("Notes") == "Library note"
+            assert ci.findtext("LanguageISO") != "en"
             assert ci.findtext("Number") == "50-X"
             assert fromstring(archive.read("MetronInfo.xml")).findtext("Number") == "50-X"
 
@@ -121,7 +103,7 @@ async def test_repeated_writer_lists_require_a_choice_and_final_review(
 ):
     _, factory, _ = identity_probe_db
     async with prepared(factory, tmp_path) as (path, _, plan):
-        await copies(factory, plan, path, None, WRITERS)
+        await copies(factory, plan, path, NESTED, WRITERS)
         before = path.read_bytes()
         iid = plan.target.binding.metadata.issues[0].local_id
         async with factory() as session:
@@ -178,6 +160,9 @@ async def test_repeated_writer_lists_require_a_choice_and_final_review(
             ci = fromstring(archive.read("ComicInfo.xml"))
             assert [node.text for node in ci.findall("Writer")] == [names]
             assert not ci.findall("writer")
+            assert (
+                archive.read("pages/ComicInfo.xml") == f"<ComicInfo>{NESTED}</ComicInfo>".encode()
+            )
             assert ci.findtext("Notes") == "Library note"
             assert archive.read("pages/001.jpg") == b"page one"
             mi = fromstring(archive.read("MetronInfo.xml"))
@@ -222,21 +207,21 @@ async def test_unsafe_archive_layout_is_a_review_error_not_a_server_failure(
     async with prepared(factory, tmp_path) as (path, _, plan):
         await copies(factory, plan, path, nested_path=nested)
         before = path.read_bytes()
-        with pytest.raises(ValueError, match="unsafe_comicinfo_archive"):
+        code = "unsafe_comicinfo_archive" if nested.startswith("../") else "comicinfo_layout"
+        with pytest.raises(ValueError, match=code):
             await inspect(factory, plan)
         assert path.read_bytes() == before
 
 
-async def test_duplicate_review_binds_even_the_unselected_document(identity_probe_db, tmp_path):
+async def test_retired_duplicate_merge_request_cannot_rewrite_primary(identity_probe_db, tmp_path):
     _, factory, _ = identity_probe_db
     async with prepared(factory, tmp_path) as (path, _, plan):
         await copies(factory, plan, path)
-        _, opened = await inspect(factory, plan)
-        merge = dict(digest=opened.comicinfo_copies.digest, choices={"Notes": "root"})
-        await copies(factory, plan, path, NESTED.replace("Scan note", "Else note"))
         before = path.read_bytes()
         with pytest.raises(ValueError, match="approval_changed"):
-            await inspect(factory, plan, comicinfo_merge=merge)
+            await inspect(
+                factory, plan, comicinfo_merge=dict(digest="a" * 64, choices={"Notes": "nested"})
+            )
         assert path.read_bytes() == before
 
 
@@ -251,11 +236,12 @@ async def test_duplicate_review_binds_even_the_unselected_document(identity_prob
         "<Series>invalid",
     ],
 )
-async def test_unsafe_copies_cannot_be_hidden_by_selection(identity_probe_db, tmp_path, nested):
+async def test_ignored_xml_never_supplies_fields_or_identities(identity_probe_db, tmp_path, nested):
     _, factory, _ = identity_probe_db
     async with prepared(factory, tmp_path) as (path, _, plan):
         await copies(factory, plan, path, nested)
         before = path.read_bytes()
-        with pytest.raises(ValueError):
-            await inspect(factory, plan)
+        _, draft = await inspect(factory, plan)
+        assert draft.comicinfo_copies is None
+        assert not draft.provider_ids
         assert before == path.read_bytes()

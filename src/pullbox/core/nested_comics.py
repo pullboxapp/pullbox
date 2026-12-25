@@ -18,6 +18,7 @@ from xml.etree import ElementTree
 
 from defusedxml.common import DefusedXmlException
 
+from pullbox.core.archive import metadata_members
 from pullbox.core.archive_format import ARCHIVE_SUFFIXES
 from pullbox.core.comicinfo import parse_comicinfo
 from pullbox.core.comicinfo_text import comicinfo_text_ids
@@ -99,12 +100,9 @@ def _copy_member(source: IO[bytes], target: IO[bytes], size: int, budget: _Budge
 
 
 def _xml(source: MetadataArchiveSource, budget: _Budget) -> bytes | None:
-    entries = [
-        entry
-        for entry in source.entries
-        if PurePosixPath(entry.filename.replace("\\", "/")).name.casefold() == "comicinfo.xml"
-        and not entry.is_dir()
-    ]
+    entries = metadata_members(
+        source.entries, "ComicInfo.xml", lambda item: item.filename
+    ).candidates
     if len(entries) > 1:
         raise NestedComicError("ambiguous_metadata")
     if not entries:
@@ -312,11 +310,7 @@ def normalize_nested_comic(
                 created = True
                 with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
                     for index, entry in enumerate(inner.entries, 1):
-                        if (
-                            entry.is_dir()
-                            or PurePosixPath(entry.filename.replace("\\", "/")).name.casefold()
-                            == "comicinfo.xml"
-                        ):
+                        if entry.is_dir() or entry.filename.casefold() == "comicinfo.xml":
                             continue
                         with (
                             inner.open(entry) as incoming,

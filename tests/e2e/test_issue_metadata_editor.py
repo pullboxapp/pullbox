@@ -11,81 +11,36 @@ pytestmark = pytest.mark.e2e
 
 
 @pytest.mark.parametrize("width", [390, 1280])
-def test_review_both_comicinfo_copies_before_editing(authed_page, seeded_server, width):
+def test_primary_metadata_opens_editor_without_copy_comparison(authed_page, seeded_server, width):
     page = authed_page
     page.set_viewport_size({"width": width, "height": 800})
-    errors, previews, writes = [], [], []
-    page.on("pageerror", lambda error: errors.append(error.stack or str(error)))
-    copies = {
-        "digest": "d" * 64,
-        "nested_path": "pages/ComicInfo.xml",
-        "additions": ["Summary", "Writer"],
-        "conflicts": [
-            {"field": "Publisher", "root": "Marvel", "nested": "Marvel Entertainment"},
-            {"field": "PageCount", "root": "383", "nested": "382"},
-        ],
-    }
+    previews = []
 
     def preview(route):
-        body = route.request.post_data_json
-        previews.append(body)
-        data = dict(
-            file_id=1,
-            file_name="Issue.cbz",
-            changes=[],
-            review_key="a" * 64,
-            unchanged=False,
-            editor_fields=[],
-            conflicts=[],
+        previews.append(route.request.post_data_json)
+        route.fulfill(
+            json=dict(
+                file_id=1,
+                file_name="Issue.cbz",
+                changes=[],
+                review_key="a" * 64,
+                unchanged=True,
+                editor_fields=[],
+                conflicts=[],
+                ready=True,
+                editor_file_revision="b" * 64,
+            )
         )
-        if "comicinfo_merge" in body:
-            data.update(ready=True, editor_file_revision="b" * 64, editor_changed=True)
-        else:
-            data.update(ready=False, comicinfo_copies=copies)
-        route.fulfill(json=data)
-
-    def write(route):
-        writes.append(route.request.post_data_json)
-        route.fulfill(status=202, json={"job_id": "copies", "state": "QUEUED"})
 
     page.route("**/issues/1/metadata-editor/preview", preview)
-    page.route("**/issues/1/metadata-editor/write", write)
     page.goto(f"{seeded_server}/issues/1")
-    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    with page.expect_response("**/issues/1/metadata-editor/preview"):
+        page.get_by_role("button", name="Edit metadata", exact=True).click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
-    compare = dialog.get_by_role("group", name="Compare ComicInfo.xml copies")
-    expect(compare).to_be_visible()
-    expect(compare.get_by_text("pages/ComicInfo.xml", exact=False)).to_be_visible()
-    expect(compare.get_by_text("Summary, Writer", exact=False)).to_be_visible()
-    proceed = dialog.get_by_role("button", name="Continue to editor")
-    compare.get_by_role("radio", name="Root Marvel", exact=True).check()
-    expect(proceed).to_be_disabled()
-    compare.get_by_role("radio", name="Root 383", exact=True).check()
-    proceed.click()
-    dialog.get_by_role("button", name="Compare copies again").click()
-    expect(compare.get_by_role("radio", name="Root Marvel", exact=True)).to_be_checked()
-    compare.get_by_role("radio", name="Nested 382", exact=True).check()
-    proceed.click()
     expect(dialog.get_by_label("New Title", exact=True)).to_be_editable()
-    dialog.get_by_role("button", name="Preview file changes").click()
-    expect(dialog.get_by_role("button", name="Apply selected changes")).to_be_enabled()
-    expect(
-        dialog.get_by_text("One ComicInfo.xml will replace both copies.", exact=False)
-    ).to_be_visible()
-    assert not writes
-    assert len(previews) == 4
-    assert previews[1]["comicinfo_merge"]["choices"]["PageCount"] == "root"
-    for body in previews[2:]:
-        assert body["comicinfo_merge"] == dict(
-            digest="d" * 64, choices={"Publisher": "root", "PageCount": "nested"}
-        )
-    assert previews[-1]["file_revision"] == "b" * 64
-    assert previews[-1]["sync_file"]
-    with page.expect_response("**/issues/1/metadata-editor/write"):
-        dialog.get_by_role("button", name="Apply selected changes").click()
-    assert len(writes) == 1
-    assert writes[0]["comicinfo_merge"] == previews[-1]["comicinfo_merge"]
-    assert not errors, "\n".join(errors)
+    expect(dialog.get_by_role("group", name="Compare ComicInfo.xml copies")).to_have_count(0)
+    expect(dialog.get_by_role("button", name="Continue to editor")).not_to_be_visible()
+    assert len(previews) == 1 and "comicinfo_merge" not in previews[0]
 
 
 def test_compare_writer_lists_requires_explicit_choice_and_allows_manual_edits(

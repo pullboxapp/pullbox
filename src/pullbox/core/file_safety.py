@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from pullbox.core.archive import comicinfo_member_sort_key
+from pullbox.core.archive import comicinfo_member_name
 from pullbox.core.archive_format import ARCHIVE_SUFFIXES, archive_format
 from pullbox.core.comicinfo import ComicInfoData, parse_comicinfo
 from pullbox.core.filesystem_scan import iter_supported_files_with_handler
@@ -143,9 +143,6 @@ class FileSafetyInspection:
     """Immutable transient evidence returned for a single-file safety check."""
 
     archives: tuple[ZipArchiveSafetyReport, ...] = ()
-
-
-_MAX_COMICINFO_XML_BYTES = 2 * 1024 * 1024
 
 
 _ARCHIVE_SIZE_MARKERS = (
@@ -455,44 +452,17 @@ def inspect_zip_archive_safety(
                 if block_dangerous and Path(entry_name).suffix.lower() in DANGEROUS_EXTENSIONS:
                     dangerous_entries.append(entry_name)
 
-            comicinfo_entries = sorted(
-                (
-                    entry
-                    for entry in entries
-                    if not entry.is_dir()
-                    and PurePosixPath(entry.filename.replace("\\", "/")).name.lower()
-                    == "comicinfo.xml"
-                ),
-                key=lambda entry: comicinfo_member_sort_key(entry.filename),
-            )
-            comicinfo: ComicInfoData | None = None
-            comicinfo_entry = comicinfo_entries[0].filename if comicinfo_entries else None
-            comicinfo_error: str | None = None
             from pullbox.core.archive_metadata import read_open_metadata_members
 
-            metadata_files = read_open_metadata_members(entries, lambda member: zf.open(member))
-            if comicinfo_entries:
-                comicinfo_member = comicinfo_entries[0]
-                if comicinfo_member.file_size > _MAX_COMICINFO_XML_BYTES:
-                    comicinfo_error = "comicinfo_size_limit"
-                else:
-                    try:
-                        if metadata_files.comicinfo.payload is not None:
-                            xml_bytes = metadata_files.comicinfo.payload
-                        else:
-                            with zf.open(comicinfo_member, "r") as member:
-                                xml_bytes = member.read(_MAX_COMICINFO_XML_BYTES + 1)
-                        if len(xml_bytes) > _MAX_COMICINFO_XML_BYTES:
-                            comicinfo_error = "comicinfo_size_limit"
-                        else:
-                            comicinfo = parse_comicinfo(xml_bytes.decode("utf-8", errors="replace"))
-                    except (OSError, RuntimeError, zipfile.BadZipFile) as exc:
-                        logger.warning(
-                            "archive_comicinfo_inspection_failed",
-                            path=str(archive_path),
-                            error=str(exc),
-                        )
-                        comicinfo_error = "comicinfo_unreadable"
+            metadata_files = read_open_metadata_members(entries, zf.open)
+            member = metadata_files.comicinfo
+            comicinfo_entry = comicinfo_member_name(entry.filename for entry in entries)
+            comicinfo: ComicInfoData | None = None
+            comicinfo_error: str | None = None
+            if member.diagnostics:
+                comicinfo_error = f"comicinfo_{member.diagnostics[0].value}"
+            elif member.payload is not None:
+                comicinfo = parse_comicinfo(member.payload.decode("utf-8", errors="replace"))
     except (zipfile.BadZipFile, zlib.error, OSError) as exc:
         logger.warning(
             "archive_inspection_failed",
@@ -512,7 +482,7 @@ def inspect_zip_archive_safety(
         entry_names=tuple(entry.filename for entry in entries),
         comicinfo=comicinfo,
         comicinfo_entry=comicinfo_entry,
-        comicinfo_entry_count=len(comicinfo_entries),
+        comicinfo_entry_count=member.entry_count,
         comicinfo_error=comicinfo_error,
         metadata_files=metadata_files,
         page_count=len(
