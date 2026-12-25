@@ -380,7 +380,8 @@ async def test_monitor_help_uses_shared_tooltip_and_screen_reader_description(
     response = await authenticated_client.get(f"/story-arcs/{ids['arc']}")
     assert response.status_code == 200
     help_text = (
-        "Monitoring checks for new members and searches missing issues when released. "
+        "Monitoring checks for new members and searches for missing issues "
+        "starting two days before release. "
         "Parent series monitoring stays unchanged."
     )
     control = re.search(

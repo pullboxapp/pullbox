@@ -499,8 +499,10 @@ async def test_search_series_no_wanted_and_started_branches(
     async def fake_search_series_issues(
         _series_id: int,
         *,
+        manual: bool,
         pending_log_ids_by_issue: dict[int, int],
     ) -> None:
+        assert manual
         assert pending_log_ids_by_issue[88] > 0
 
     monkeypatch.setattr(

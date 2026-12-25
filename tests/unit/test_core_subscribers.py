@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
@@ -288,8 +288,19 @@ async def test_load_recent_search_on_add_misses_finds_unsearched_recent_series(
             monitored=True,
             issue_catalog_state=IssueCatalogState.COMPLETE,
         )
-        session.add_all([missed, already_searched])
+        future = Series(
+            title="Next season",
+            sort_title="next season",
+            monitored=True,
+            issue_catalog_state=IssueCatalogState.COMPLETE,
+        )
+        session.add_all([missed, already_searched, future])
         await session.flush()
+        session.add(
+            Issue(
+                series_id=future.id, issue_number=1, status=IssueStatus.WANTED, store_date=date.max
+            )
+        )
         missed_issue = Issue(
             series_id=missed.id,
             issue_number=1.0,

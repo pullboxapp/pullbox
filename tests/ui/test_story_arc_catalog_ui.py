@@ -803,7 +803,7 @@ async def test_manual_arc_search_is_authenticated_csrf_protected_and_active_only
         f"/story-arcs/{arc_id}/search", headers=_csrf(authenticated_client), follow_redirects=False
     )
     assert result.status_code == 303
-    schedule.assert_called_once_with(arc_id)
+    schedule.assert_called_once_with(arc_id, manual=True)
     missing = await authenticated_client.post(
         "/story-arcs/999999/search", headers=_csrf(authenticated_client), follow_redirects=False
     )

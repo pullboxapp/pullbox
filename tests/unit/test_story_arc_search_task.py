@@ -143,20 +143,67 @@ async def test_arc_batch_search_reuses_series_runner_with_exact_members(
     ]
     assert sorted(searched) == [issues[0].id, issues[7].id]
     assert all(call.kwargs["story_arc_id"] == arc.id for call in runner.await_args_list)
+    assert all(not call.kwargs["manual"] for call in runner.await_args_list)
+
+    runner.reset_mock()
+    await story_arc_search_task.search_story_arc_issues(arc.id, manual=True)
+    manual_ids = {i for call in runner.await_args_list for i in call.kwargs["issue_ids"]}
+    assert manual_ids == {issues[0].id, issues[6].id, issues[7].id}
+    assert all(call.kwargs["manual"] for call in runner.await_args_list)
 
 
 async def test_scheduled_arc_search_protects_the_same_files_skips_and_downloads_as_manual(
     db_session,
 ):
     from pullbox.services.search_targets import load_wanted_issue_search_targets
-    from pullbox.services.story_arc_search_targets import load_story_arc_missing_search_targets
+    from pullbox.services.story_arc_search_targets import (
+        arc_target_still_eligible,
+        load_story_arc_missing_search_targets,
+        load_story_arc_search_eligible_counts,
+    )
 
-    arc, _ = await _seed(db_session)
+    arc, issues = await _seed(db_session)
     arc.monitored = True
     await db_session.flush()
-    manual = await load_story_arc_missing_search_targets(db_session, arc.id)
     automatic = await load_wanted_issue_search_targets(db_session, limit=100)
-    assert {target.issue_id for target in automatic} == {target.issue_id for target in manual}
+    eligible = {issues[0].id, issues[7].id}
+    assert {target.issue_id for target in automatic} == eligible
+    manual = await load_story_arc_missing_search_targets(db_session, arc.id, manual=True)
+    assert {target.issue_id for target in manual} == eligible | {issues[6].id}
+    counts = await load_story_arc_search_eligible_counts(db_session, [arc.id])
+    assert counts == {arc.id: len(manual)}
+    future = issues[6]
+    args = (db_session, arc.id, future.series_id, future.id)
+    assert not await arc_target_still_eligible(*args)
+    assert await arc_target_still_eligible(*args, manual=True)
+    future.manual_skip = True
+    await db_session.flush()
+    assert not await arc_target_still_eligible(*args, manual=True)
+
+
+async def test_wanted_series_guards_match_arc_protections(db_session):
+    from pullbox.services.search_targets import (
+        load_series_wanted_search_targets,
+        load_wanted_issue_search_targets,
+    )
+
+    _, issues = await _seed(db_session)
+    for issue in issues[:8]:
+        series = await db_session.get(Series, issue.series_id)
+        series.monitored = True
+        if issue.status == IssueStatus.SKIPPED:
+            issue.status = IssueStatus.WANTED
+    await db_session.flush()
+    scheduled = await load_wanted_issue_search_targets(db_session)
+    assert {t.issue_id for t in scheduled} == {issues[0].id, issues[7].id}
+    for manual in (True, False):
+        targets = [
+            t.issue_id
+            for series_id in {i.series_id for i in issues}
+            for t in await load_series_wanted_search_targets(db_session, series_id, manual=manual)
+        ]
+        expected = {issues[0].id, issues[7].id}
+        assert set(targets) == (expected | {issues[6].id} if manual else expected)
 
 
 @pytest.mark.parametrize(
@@ -324,8 +371,9 @@ async def test_arc_search_pages_are_bounded_and_do_not_chase_new_issues(
     searched: list[int] = []
     page_sizes: list[int] = []
 
-    async def run(_series_id: int, *, story_arc_id: int, issue_ids: list[int]):
+    async def run(_series_id: int, *, story_arc_id: int, issue_ids: list[int], manual: bool):
         assert story_arc_id == arc.id
+        assert not manual
         page_sizes.append(len(issue_ids))
         if not searched:
             late = Issue(series_id=series_id, issue_number=999)
@@ -426,7 +474,8 @@ async def test_repeated_arc_search_launch_is_deduplicated(monkeypatch: pytest.Mo
 
     gate = asyncio.Event()
 
-    async def wait(_arc_id: int) -> dict[str, int]:
+    async def wait(_arc_id: int, *, manual: bool) -> dict[str, int]:
+        assert not manual
         await gate.wait()
         return {"wanted": 0, "sent": 0, "queued": 0}
 

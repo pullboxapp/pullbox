@@ -409,6 +409,7 @@ async def _persist_series_search_outcome(
     download_svc: DownloadService,
     intervention_svc: InterventionService,
     story_arc_id: int | None = None,
+    manual: bool = False,
 ) -> tuple[int, int, int]:
     """Route and persist one completed series-search outcome."""
 
@@ -422,7 +423,7 @@ async def _persist_series_search_outcome(
     async def arc_eligible() -> bool:
         assert story_arc_id is not None
         return await arc_target_still_eligible(
-            session, story_arc_id, target.series_id, target.issue_id
+            session, story_arc_id, target.series_id, target.issue_id, manual=manual
         )
 
     if story_arc_id is not None and not await arc_eligible():
@@ -950,6 +951,7 @@ async def _build_mocked_wanted_outcome(
 async def search_series_issues(
     series_id: int,
     *,
+    manual: bool = False,
     pending_log_ids_by_issue: dict[int, int] | None = None,
     story_arc_id: int | None = None,
     issue_ids: list[int] | None = None,
@@ -1000,10 +1002,10 @@ async def search_series_issues(
                 return {"wanted": 0, "sent": 0, "queued": 0}
 
             targets = (
-                await load_series_wanted_search_targets(session, series_id)
+                await load_series_wanted_search_targets(session, series_id, manual=manual)
                 if story_arc_id is None
                 else await load_story_arc_missing_search_targets(
-                    session, story_arc_id, series_id=series_id, issue_ids=issue_ids
+                    session, story_arc_id, series_id=series_id, issue_ids=issue_ids, manual=manual
                 )
             )
             if not targets:
@@ -1062,7 +1064,7 @@ async def search_series_issues(
                 # Preserve provider health even if downstream routing rolls back.
                 await session.commit()
                 if story_arc_id is not None and not await arc_target_still_eligible(
-                    session, story_arc_id, series_id, issue_id
+                    session, story_arc_id, series_id, issue_id, manual=manual
                 ):
                     pending_id = remaining_pending_log_ids.pop(issue_id, None)
                     if pending_id is not None:
@@ -1083,6 +1085,7 @@ async def search_series_issues(
                     download_svc=download_svc,
                     intervention_svc=intervention_svc,
                     story_arc_id=story_arc_id,
+                    manual=manual,
                 )
                 sent += issue_sent
                 queued += issue_queued

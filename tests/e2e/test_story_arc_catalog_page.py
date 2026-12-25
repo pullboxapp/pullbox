@@ -492,7 +492,8 @@ def test_keyboard_catalog_add_and_refresh_preserve_reviewed_order(
     page.wait_for_load_state("load")
     assert errors == []
     help_text = (
-        "Monitoring checks for new members and searches missing issues when released. "
+        "Monitoring checks for new members and searches for missing issues "
+        "starting two days before release. "
         "Parent series monitoring stays unchanged."
     )
     help_description = page.locator("#story-arc-monitor-help")

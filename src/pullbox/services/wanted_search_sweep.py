@@ -7,11 +7,10 @@ from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal
 
-from sqlalchemy import and_, case, exists, func, select
+from sqlalchemy import case, func, select
 
 from pullbox.models.config import SystemConfig
 from pullbox.models.issue import Issue
-from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.models.search_log import SearchLog
 from pullbox.models.series import Series
 from pullbox.services.search_targets import (
@@ -73,7 +72,7 @@ async def create_wanted_search_sweep(
     now: datetime | None = None,
 ) -> WantedSearchSweepState:
     """Snapshot all currently eligible targets in starvation-resistant order."""
-    issue_ids = await _load_fair_wanted_issue_ids(session)
+    issue_ids = await _load_fair_wanted_issue_ids(session, manual=trigger_type == "manual")
     sweep = WantedSearchSweepState(
         state="running",
         trigger_type=trigger_type,
@@ -156,7 +155,9 @@ async def load_wanted_search_batch(
 ) -> WantedSearchBatch:
     """Load the next bounded batch and identify targets no longer eligible."""
     issue_ids = list(sweep.pending_issue_ids[: max(0, limit)])
-    targets = await load_wanted_issue_search_targets_by_ids(session, issue_ids)
+    targets = await load_wanted_issue_search_targets_by_ids(
+        session, issue_ids, manual=sweep.trigger_type == "manual"
+    )
     eligible_ids = {target.issue_id for target in targets}
     return WantedSearchBatch(
         issue_ids=issue_ids,
@@ -269,7 +270,7 @@ def wanted_search_sweep_view(sweep: WantedSearchSweepState) -> dict[str, object]
     }
 
 
-async def _load_fair_wanted_issue_ids(session: AsyncSession) -> list[int]:
+async def _load_fair_wanted_issue_ids(session: AsyncSession, *, manual: bool) -> list[int]:
     """Order never-searched targets first, then least-recently searched targets."""
     last_searched_at = (
         select(func.max(SearchLog.created_at))
@@ -280,15 +281,7 @@ async def _load_fair_wanted_issue_ids(session: AsyncSession) -> list[int]:
     result = await session.scalars(
         select(Issue.id)
         .join(Series, Series.id == Issue.series_id)
-        .where(
-            wanted_issue_eligibility_filter(),
-            ~exists().where(
-                and_(
-                    PendingMatch.issue_id == Issue.id,
-                    PendingMatch.status == PendingMatchStatus.PENDING,
-                )
-            ),
-        )
+        .where(wanted_issue_eligibility_filter(manual=manual))
         .order_by(
             case((last_searched_at.is_(None), 0), else_=1),
             last_searched_at.asc(),

@@ -874,10 +874,16 @@ Wanted issue or manual search
   Exhausted source handoffs report `source_unavailable`, not `no_results`, with
   safe provider notices. SABnzbd NZB retrieval has a 60-second read timeout and
   90-second total deadline; ordinary client API calls retain their 10-second timeout.
+- Scheduled searches and search-on-add open two calendar days before the
+  Store date in the application timezone. If the Store date is missing, use
+  the cover date; an issue with neither date remains eligible. Explicit issue,
+  series, Story Arc and manually started Search Wanted searches bypass the date
+  restriction. Bulk searches still exclude explicit skips, existing library
+  files, active downloads, downloads awaiting import and pending matches.
 - Search Wanted snapshots every eligible Wanted issue, processes at most 100
   per batch, and resumes the same restart-safe sweep hourly until complete.
   Never-searched issues run first, followed by least-recently searched issues;
-  pending intervention rows are excluded from the snapshot.
+  each batch rechecks eligibility using the original sweep's trigger type.
 - Direct-source quota, authentication, stale-candidate, and temporary-source
   failures do not create intervention rows. Automatic routing continues through
   the remaining candidates already accepted by the unchanged matcher. Semantic

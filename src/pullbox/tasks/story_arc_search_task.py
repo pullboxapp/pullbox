@@ -19,7 +19,7 @@ _PAGE_SIZE = 50
 _running_searches: dict[int, asyncio.Task[dict[str, int]]] = {}
 
 
-async def search_story_arc_issues(story_arc_id: int) -> dict[str, int]:
+async def search_story_arc_issues(story_arc_id: int, *, manual: bool = False) -> dict[str, int]:
     """Search the finite current arc without monitoring any parent series."""
     totals = {"wanted": 0, "sent": 0, "queued": 0}
     factory = get_session_factory()
@@ -34,6 +34,7 @@ async def search_story_arc_issues(story_arc_id: int) -> dict[str, int]:
                 after_issue_id=cursor,
                 ceiling_issue_id=ceiling,
                 limit=_PAGE_SIZE,
+                manual=manual,
             )
         if not targets:
             break
@@ -46,6 +47,7 @@ async def search_story_arc_issues(story_arc_id: int) -> dict[str, int]:
                 series_id,
                 story_arc_id=story_arc_id,
                 issue_ids=issue_ids,
+                manual=manual,
             )
             for name in totals:
                 totals[name] += result[name]
@@ -65,12 +67,12 @@ def _search_finished(story_arc_id: int, task: asyncio.Task[dict[str, int]]) -> N
         logger.exception("story_arc_search_failed", story_arc_id=story_arc_id)
 
 
-def schedule_story_arc_search(story_arc_id: int) -> bool:
+def schedule_story_arc_search(story_arc_id: int, *, manual: bool = False) -> bool:
     """Keep one live explicit search per arc in the application worker."""
     existing = _running_searches.get(story_arc_id)
     if existing is not None and not existing.done():
         return False
-    task = asyncio.create_task(search_story_arc_issues(story_arc_id))
+    task = asyncio.create_task(search_story_arc_issues(story_arc_id, manual=manual))
     _running_searches[story_arc_id] = task
     task.add_done_callback(lambda done: _search_finished(story_arc_id, done))
     return True

@@ -349,6 +349,8 @@ async def load_recent_search_on_add_misses(
     This query limits recovery to fresh additions to avoid surprising users by
     sweeping old monitored libraries on startup.
     """
+    from pullbox.services.search_targets import missing_issue_filter
+
     cutoff = datetime.now(UTC) - timedelta(hours=window_hours)
     issue_for_log = aliased(Issue)
     existing_search = (
@@ -365,6 +367,7 @@ async def load_recent_search_on_add_misses(
             Series.issue_catalog_state == IssueCatalogState.COMPLETE,
             Series.created_at >= cutoff,
             Issue.status == IssueStatus.WANTED,
+            missing_issue_filter(),
             ~existing_search,
         )
         .group_by(Series.id)

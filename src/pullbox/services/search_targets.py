@@ -6,7 +6,7 @@ import asyncio
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 
 from sqlalchemy import Select, and_, exists, func, or_, select
@@ -19,6 +19,7 @@ from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.core.publication import PUBLICATION_FIELDS, comicvine_label, normalize
 from pullbox.core.publisher_names import PublisherNames
 from pullbox.core.release_year_matching import ReleaseYearContext
+from pullbox.core.timezone import get_timezone
 from pullbox.core.type_semantics import TypeFamily, issue_type_family
 from pullbox.models.download import DownloadHistory, DownloadState
 from pullbox.models.issue import Issue, IssueStatus, IssueType
@@ -261,17 +262,18 @@ class IssueSearchOutcome:
 SearchOutcomeCallback = Callable[[IssueSearchOutcome], Awaitable[None]]
 
 
-def arc_issue_release_filter(*, today: date | None = None) -> Any:
-    """Track upcoming members now, but search on/after their publication date.
+def automatic_search_release_filter(*, today: date | None = None) -> Any:
+    """Open automatic searches two calendar days before release in the app timezone.
 
     Store date takes precedence over Comic Vine's later cover date. Undated
     issues remain eligible; a legacy upcoming flag never bypasses this rule.
     """
     publication_date = func.coalesce(Issue.store_date, Issue.release_date)
-    return or_(publication_date.is_(None), publication_date <= (today or date.today()))
+    through = (today or datetime.now(get_timezone()).date()) + timedelta(days=2)
+    return or_(publication_date.is_(None), publication_date <= through)
 
 
-def wanted_issue_eligibility_filter(*, today: date | None = None) -> Any:
+def wanted_issue_eligibility_filter(*, today: date | None = None, manual: bool = False) -> Any:
     """Return the shared series-or-story-arc wanted-search eligibility filter.
 
     Story arcs only widen the existing target gate. A resolved arc member may
@@ -289,22 +291,19 @@ def wanted_issue_eligibility_filter(*, today: date | None = None) -> Any:
         )
     )
     return and_(
-        Issue.manual_skip.is_(False),
+        missing_issue_filter(today=today, manual=manual),
         or_(
             and_(
                 Issue.status == IssueStatus.WANTED,
                 Series.monitored.is_(True),
             ),
-            and_(
-                arc_issue_acquisition_filter(today=today),
-                monitored_story_arc,
-            ),
+            monitored_story_arc,
         ),
     )
 
 
-def arc_issue_acquisition_filter(*, today: date | None = None) -> Any:
-    """One missing-issue contract for manual and scheduled arc searches."""
+def missing_issue_filter(*, today: date | None = None, manual: bool = False) -> Any:
+    """Manual bulk searches bypass only the date, never acquisition safeguards."""
     active_download = exists().where(
         DownloadHistory.issue_id == Issue.id,
         or_(
@@ -326,7 +325,7 @@ def arc_issue_acquisition_filter(*, today: date | None = None) -> Any:
         ),
     )
     return and_(
-        arc_issue_release_filter(today=today),
+        manual or automatic_search_release_filter(today=today),
         Issue.status.in_((IssueStatus.WANTED, IssueStatus.SKIPPED)),
         Issue.manual_skip.is_(False),
         ~exists().where(LibraryFile.issue_id == Issue.id),
@@ -562,12 +561,15 @@ async def load_issue_search_target(
 async def load_series_wanted_search_targets(
     session: AsyncSession,
     series_id: int,
+    *,
+    manual: bool = False,
 ) -> list[IssueSearchTarget]:
     """Load all wanted issue targets for one series."""
     result = await session.execute(
         search_target_statement()
         .where(Issue.series_id == series_id)
         .where(Issue.status == IssueStatus.WANTED)
+        .where(missing_issue_filter(manual=manual))
         .order_by(Issue.issue_number, Issue.issue_number_text, Issue.id)
     )
     return await search_targets_from_rows(session, result.all())
@@ -625,15 +627,7 @@ async def load_wanted_issue_search_targets(
     after: tuple[int, float, int] | None = None,
 ) -> list[IssueSearchTarget]:
     """Load wanted issue targets for the global sweep."""
-    filters = [
-        wanted_issue_eligibility_filter(),
-        ~exists().where(
-            and_(
-                PendingMatch.issue_id == Issue.id,
-                PendingMatch.status == PendingMatchStatus.PENDING,
-            )
-        ),
-    ]
+    filters = [wanted_issue_eligibility_filter()]
     if after is not None:
         series_id, issue_number, issue_id = after
         filters.append(
@@ -660,6 +654,8 @@ async def load_wanted_issue_search_targets(
 async def load_wanted_issue_search_targets_by_ids(
     session: AsyncSession,
     issue_ids: list[int],
+    *,
+    manual: bool = False,
 ) -> list[IssueSearchTarget]:
     """Load still-eligible wanted targets while preserving snapshot order."""
     if not issue_ids:
@@ -667,13 +663,7 @@ async def load_wanted_issue_search_targets_by_ids(
     result = await session.execute(
         search_target_statement().where(
             Issue.id.in_(issue_ids),
-            wanted_issue_eligibility_filter(),
-            ~exists().where(
-                and_(
-                    PendingMatch.issue_id == Issue.id,
-                    PendingMatch.status == PendingMatchStatus.PENDING,
-                )
-            ),
+            wanted_issue_eligibility_filter(manual=manual),
         )
     )
     targets_by_id = {

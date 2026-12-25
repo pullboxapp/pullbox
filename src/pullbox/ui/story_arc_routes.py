@@ -1054,7 +1054,7 @@ async def story_arc_search(
     if arc is None or arc.lifecycle is not StoryArcLifecycle.ACTIVE:
         raise HTTPException(status_code=404, detail="Active story arc not found")
     await session.commit()
-    started = schedule_story_arc_search(story_arc_id)
+    started = schedule_story_arc_search(story_arc_id, manual=True)
     return _redirect(
         request, _detail_url(story_arc_id, notice="search-started" if started else "search-running")
     )

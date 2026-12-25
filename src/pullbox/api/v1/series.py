@@ -597,7 +597,7 @@ async def search_series(
     if not series:
         raise NotFoundError("Series", series_id)
 
-    targets = await load_series_wanted_search_targets(session, series_id)
+    targets = await load_series_wanted_search_targets(session, series_id, manual=True)
     if not targets:
         message = "No wanted issues to search"
         if request.headers.get("HX-Request"):
@@ -643,6 +643,7 @@ async def search_series(
     task = asyncio.create_task(
         search_series_issues(
             series_id,
+            manual=True,
             pending_log_ids_by_issue=pending_log_ids_by_issue,
         )
     )

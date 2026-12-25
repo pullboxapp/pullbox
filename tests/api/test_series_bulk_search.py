@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import os
 import sys
+from datetime import date
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, patch
 
@@ -185,6 +186,10 @@ async def test_search_all_wanted_returns_immediately(
 ) -> None:
     """POST returns task status with issues_to_search count and status='started'."""
     sid = await _create_series_with_issues(_db_factory, wanted=5)
+    async with _db_factory.begin() as session:
+        future = await session.scalar(select(Issue).where(Issue.series_id == sid))
+        assert future is not None
+        future.store_date = date.max
 
     with patch(
         "pullbox.api.v1.series.search_series_issues",
@@ -211,6 +216,7 @@ async def test_search_all_wanted_returns_immediately(
 
     mock_search.assert_called_once()
     assert mock_search.await_args.args == (sid,)
+    assert mock_search.await_args.kwargs["manual"] is True
     assert mock_search.await_args.kwargs["pending_log_ids_by_issue"] == {
         log.issue_id: log.id for log in logs
     }

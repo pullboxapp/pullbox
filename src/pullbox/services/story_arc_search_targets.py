@@ -15,7 +15,7 @@ from pullbox.models.story_arc import (
 )
 from pullbox.services.search_targets import (
     IssueSearchTarget,
-    arc_issue_acquisition_filter,
+    missing_issue_filter,
     search_target_statement,
     search_targets_from_rows,
 )
@@ -51,7 +51,7 @@ async def load_story_arc_search_eligible_counts(
             IssueStoryArc.story_arc_id.in_(story_arc_ids),
             IssueStoryArc.resolution_state == StoryArcResolutionState.RESOLVED,
             StoryArc.lifecycle == StoryArcLifecycle.ACTIVE,
-            arc_issue_acquisition_filter(),
+            missing_issue_filter(manual=True),
         )
         .group_by(IssueStoryArc.story_arc_id)
     )
@@ -69,7 +69,7 @@ def _membership(story_arc_id: int) -> Exists:
 
 
 async def arc_target_still_eligible(
-    session: AsyncSession, story_arc_id: int, series_id: int, issue_id: int
+    session: AsyncSession, story_arc_id: int, series_id: int, issue_id: int, *, manual: bool = False
 ) -> bool:
     """Recheck at handoff without rebuilding a provider query plan."""
     return (
@@ -77,7 +77,7 @@ async def arc_target_still_eligible(
             select(Issue.id).where(
                 Issue.id == issue_id,
                 Issue.series_id == series_id,
-                arc_issue_acquisition_filter(),
+                missing_issue_filter(manual=manual),
                 _membership(story_arc_id),
             )
         )
@@ -94,11 +94,12 @@ async def load_story_arc_missing_search_targets(
     after_issue_id: int = 0,
     ceiling_issue_id: int | None = None,
     limit: int = 100,
+    manual: bool = False,
 ) -> list[IssueSearchTarget]:
     """Search only resolved, missing arc members while preserving explicit skips.
 
     Manual arc searches need not enable whole-series or arc monitoring. They
-    still respect publication dates, existing files, active downloads,
+    still respect existing files, active downloads,
     unresolved memberships, and pending intervention decisions.
     """
     if not 1 <= limit <= 100 or after_issue_id < 0:
@@ -111,7 +112,7 @@ async def load_story_arc_missing_search_targets(
         search_target_statement()
         .where(
             Issue.id > after_issue_id,
-            arc_issue_acquisition_filter(),
+            missing_issue_filter(manual=manual),
             _membership(story_arc_id),
         )
         .order_by(Issue.id)
