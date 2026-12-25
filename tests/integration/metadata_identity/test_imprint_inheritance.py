@@ -77,7 +77,7 @@ async def test_series_default_is_dynamic_not_a_saved_issue_value(imprint_series,
     current = await read(factory, iid)
     assert current.inherited_values["imprint"] == "Vertigo"
     assert current.values["imprint"] == ""
-    assert current.source_labels["imprint"] == "None"
+    assert current.source_labels["imprint"] == "Series"
     async with factory.begin() as db:
         await save_issue_library(
             db, iid, review(current, title=dict(source="custom", value="One", protect=False))
@@ -90,6 +90,26 @@ async def test_series_default_is_dynamic_not_a_saved_issue_value(imprint_series,
         assert state.issues[0].baseline.values.imprint is None
         assert (await db.get(Issue, iid)).imprint_id is None
     assert comic.read_bytes() == before and not (folder / "series.json").exists()
+
+
+async def test_lock_captures_standardized_imprint_without_following_later_changes(imprint_series):
+    factory, sid, iid, _ = imprint_series
+    form = await read(factory, iid)
+    async with factory.begin() as db:
+        await save_issue_library(
+            db,
+            iid,
+            review(
+                form,
+                imprint=dict(source="custom", value="Vertigo", protect=True, pin_inherited=True),
+            ),
+        )
+    await set_imprint(factory, sid, "Black Label")
+    saved = await read(factory, iid)
+    assert saved.values["imprint"] == "Vertigo"
+    assert saved.source_labels["imprint"] == "Series"
+    assert "imprint" in saved.protected_fields
+    assert "imprint" not in saved.inherited_values
 
 
 async def test_explicit_match_and_protected_blank_both_override_inheritance(imprint_series):

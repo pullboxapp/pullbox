@@ -41,6 +41,7 @@ from pullbox.schemas.metadata_snapshot import (
 )
 from pullbox.schemas.publication import PublicationRead
 from pullbox.services.arc_inheritance import inherited_arcs
+from pullbox.services.issue_inheritance import issue_defaults
 from pullbox.services.issue_metadata_editor import (
     apply_library_field,
     display_editor_value,
@@ -111,7 +112,7 @@ async def publication_for_locks(
     # Resolve the same verified projection the editor displayed, not a presumed
     # format from the filename or the old issue type. No provider requests.
     if any(
-        key in PUBLICATION_FIELDS and edit.source in {"library", "reset"}
+        key in PUBLICATION_FIELDS and (edit.source in {"library", "reset"} or edit.pin_inherited)
         for key, edit in review.edits.items()
     ):
         return await _publication(session, state)
@@ -144,16 +145,9 @@ def library_read(
         sources["interior_color"] = sources["black_and_white"]
     rating = member.values.content_rating
     score = accepted_rating(member.baseline)
-    from pullbox.services.genre_inheritance import inherited_genres
-    from pullbox.services.label_inheritance import inherited_keywords
-
-    genres = inherited_genres(state)
-    keywords = inherited_keywords(state)
-    defaults = {
-        "genres": genres.names if genres else None,
-        "keywords": keywords.names if keywords else None,
-        "imprint": state.series_imprint,
-    }
+    inherited = issue_defaults(state, publication)
+    defaults = {key: entry.value for key, entry in inherited.items()}
+    codes: dict[str, str] = {}
     options = {**ISSUE_PUBLICATION_OPTIONS, **COLOR_OPTIONS, **STOCK_OPTIONS}
     options["publication_frequency"] = {name: name for name in FREQUENCY_OPTIONS}
     values["publication_frequency"] = normalize_frequency(values["publication_frequency"])
@@ -192,8 +186,7 @@ def library_read(
                 names = ", ".join(publication_label(item) for item in publication.distribution)
                 if fact in publication.inherited:
                     defaults[key] = names
-                else:
-                    notes[key] = f"Current distribution: {names}. Choosing one overrides this list."
+                notes[key] = f"Current distribution: {names}. Choosing one overrides this list."
             if key == "publication_edition" and len(publication.edition_types) > 1:
                 notes[key] = (
                     "Current editions: "
@@ -201,8 +194,9 @@ def library_read(
                     + ". Choosing one overrides this list."
                 )
             if fact in publication.inherited:
-                if value:
+                if key in inherited and value:
                     defaults[key] = labels[value]
+                    codes[key] = value
                 continue
             values[key] = value or ""
             if label := publication_source(publication, key):
@@ -234,8 +228,9 @@ def library_read(
         publication_options=options,
         comicinfo_colors={flag.value: color.value for flag, color in FLAG_COLORS.items()},
         publication_notes=notes,
-        inherited_genre_source=genres.source if genres else None,
-        inherited_keyword_source=keywords.source if keywords else None,
+        inherited_genre_source=inherited["genres"].scope if "genres" in inherited else None,
+        inherited_keyword_source=inherited["keywords"].scope if "keywords" in inherited else None,
+        inherited_codes=codes,
         inherited_values={
             key: display_editor_value(default)
             for key, default in defaults.items()
@@ -262,7 +257,12 @@ def library_read(
         },
         protected_fields=locked,
         source_labels={
-            key: sources.get(key, "Custom") if value else "None" for key, value in values.items()
+            key: inherited[key].label
+            if key in inherited
+            else sources.get(key, "Custom")
+            if value
+            else "None"
+            for key, value in values.items()
         },
     )
 

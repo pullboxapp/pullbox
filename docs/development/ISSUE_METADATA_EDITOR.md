@@ -27,12 +27,22 @@ to correct the attribution even when the text matches. Typing a correction
 instead saves it as **Custom**. Changing the lock alone preserves the source.
 Library saves reject stale drafts and do not write files.
 
-An empty, unlocked **Imprint** shows **Inherited from series** when the series
-has an imprint belonging to its publisher. The input stays empty because the
-issue has no imprint of its own. A series correction then applies on the next
-read. Save a value to override the default, even if the value matches the
-series. Lock an empty field to suppress inheritance. Unlocking the empty
-field restores the default. Inheritance alone writes neither XML document.
+**Publication type**, **Issue designation**, **Edition**, **Binding**,
+**Construction**, **Distribution**, **Imprint**, **Genres** and **Keywords**
+show the issue value when present. Otherwise, an unlocked field can show a
+series default directly in the control. **Saved source** identifies the
+series and, when known, its provider, for example **Series (GCD Local)**.
+The dropdown contains only standard choices, not a second set of series
+options. A list of multiple editions or distributions is not a single choice.
+Imprints must belong to the series publisher. Genres and Keywords can use
+verified story consensus when the series has no list.
+
+Opening the editor or saving an unrelated change does not copy a default
+into the issue. Lock the displayed value to keep it on this issue even if
+the source changes later. Clear an override and save unlocked to follow the
+default again. To keep a field empty, clear it and lock it before saving.
+Unlocking a protected blank allows inheritance again. Inherited genres retain
+their separate file synchronization safeguards; keywords remain library only.
 
 Pullbox selects ComicInfo.xml and MetronInfo.xml independently, ignoring
 capitalization. A single copy at the archive root takes precedence over all
@@ -145,8 +155,8 @@ custom name. Changing Genres does not change Tags or Keywords.
 
 **Keywords** is a library-only list. Enter one keyword per line, including
 commas within a phrase, or choose a list supplied by the linked GCD issue
-from GCD Local or the API. A story's keywords and another printing's keywords
-are not suggestions for this issue. Choosing or clearing Keywords does not
+from GCD Local or the API. A single conflicting story or another printing
+cannot supply the default. Choosing or clearing Keywords does not
 change Tags, Genres or either XML document.
 
 Use **Title** for the book name on a verified collected edition. A managed

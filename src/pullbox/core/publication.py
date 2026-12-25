@@ -172,6 +172,7 @@ PUBLICATION_OPTIONS["volume_designation"] = {
 ISSUE_PUBLICATION_OPTIONS = {
     key: choices for key, choices in PUBLICATION_OPTIONS.items() if key != "publishing_format"
 }
+INHERITABLE_PUBLICATION_FIELDS = frozenset(ISSUE_PUBLICATION_OPTIONS) - {"volume_designation"}
 PHYSICAL_LABELS = ("dimensions", "paper_stock")
 
 _MINI_SERIES = re.compile(r"\d{1,3} issue (?:mini ?series|limited series)")

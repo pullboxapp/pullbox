@@ -31,7 +31,7 @@ def test_unowned_issue_edits_use_the_shared_controls_without_file_access(
                 "values": {"title": "Saved title"},
                 "inherited_values": {"keywords": "Monsters\nNew York, NY"},
                 "inherited_keyword_source": "stories",
-                "source_labels": {"title": "Custom"},
+                "source_labels": {"title": "Custom", "keywords": "Stories"},
                 "protected_fields": ["title"],
             }
         )
@@ -43,14 +43,12 @@ def test_unowned_issue_edits_use_the_shared_controls_without_file_access(
     trigger.click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     expect(dialog.get_by_text("Library and comic file")).to_have_count(0)
-    inherited = dialog.get_by_text("Inherited from stories: Monsters; New York, NY", exact=True)
-    expect(inherited).to_be_visible()
+    expect(dialog.get_by_text("Saved source: Stories", exact=True)).to_be_visible()
     keywords = dialog.get_by_label("New Keywords", exact=True)
-    expect(keywords).to_have_value("")
+    expect(keywords).to_have_value("Monsters\nNew York, NY")
     keywords.fill("History")
-    expect(inherited).not_to_be_visible()
     dialog.get_by_role("button", name="Undo Keywords value change").click()
-    expect(inherited).to_be_visible()
+    expect(keywords).to_have_value("Monsters\nNew York, NY")
     title = dialog.get_by_label("New Title", exact=True)
     expect(title).to_be_disabled()
     expect(dialog.get_by_text("Saved source: Custom")).to_be_visible()
@@ -261,9 +259,13 @@ def test_library_flags_keep_color_without_manga_choices(authed_page, seeded_serv
     expect(dialog.locator("#issue-editor-value-interior_color")).to_contain_text(
         "Color (unspecified)"
     )
-    with page.expect_request(
-        lambda req: req.method == "PATCH" and req.url.endswith("/metadata-editor/library")
-    ) as sent:
+    # The save reloads the issue. Don't let teardown read the new page mid-navigation.
+    with (
+        page.expect_event("load"),
+        page.expect_request(
+            lambda req: req.method == "PATCH" and req.url.endswith("/metadata-editor/library")
+        ) as sent,
+    ):
         dialog.get_by_role("button", name="Save changes").click()
     assert sent.value.post_data_json["edits"] == {
         "interior_color": {
@@ -812,6 +814,7 @@ def test_inherited_imprint_tracks_the_saved_issue_lock(authed_page, seeded_serve
             series = Series(
                 title="Inheritance",
                 sort_title="Inheritance",
+                binding="squarebound; trade paperback",
                 publisher_id=publisher.id,
                 imprint_id=label.id,
             )
@@ -829,25 +832,46 @@ def test_inherited_imprint_tracks_the_saved_issue_lock(authed_page, seeded_serve
     edit.click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     imprint = dialog.get_by_label("New Imprint", exact=True)
-    inherited = dialog.get_by_text("Inherited from series: Vertigo", exact=True)
+    physical = dialog.get_by_role("button", name="Physical publication details")
+    physical.click()
+    binding = dialog.get_by_role("button", name="New Binding", exact=True)
+    expect(binding).to_have_text("Trade Paperback")
+    expect(dialog.get_by_role("button", name="New Construction", exact=True)).to_have_text(
+        "Squarebound"
+    )
+    expect(
+        dialog.get_by_role("group", name="Binding", exact=True).get_by_text(
+            "Saved source: Series", exact=True
+        )
+    ).to_be_visible()
+    binding.click()
+    expect(page.get_by_role("option", name="Trade Paperback", exact=True)).to_have_count(1)
+    expect(page.get_by_role("option", name="Series: Trade Paperback")).to_have_count(0)
+    page.get_by_role("option", name="Hardcover", exact=True).click()
+    dialog.get_by_role("button", name="Undo Binding value change").click()
+    expect(binding).to_have_text("Trade Paperback")
+    expect(dialog.get_by_role("button", name="Save changes")).to_be_disabled()
+    dialog.get_by_role("button", name="Protect Binding from refresh").click()
+    expect(binding).to_have_text("Trade Paperback")
+    expect(binding).to_be_disabled()
     exceptions = dialog.get_by_role("button", name="Series overrides", exact=True)
     expect(imprint).to_be_hidden()
     exceptions.click()
-    expect(imprint).to_have_value("")
-    expect(inherited).to_be_visible()
+    expect(imprint).to_have_value("Vertigo")
+    expect(dialog.get_by_text("Inherited from series:", exact=False)).to_have_count(0)
     imprint.fill("A different imprint")
-    expect(inherited).not_to_be_visible()
     imprint.clear()
-    expect(inherited).to_be_visible()
     for locked in (True, False):
         dialog.get_by_role("button", name="Protect Imprint from refresh").click()
         dialog.get_by_role("button", name="Save changes").click()
         expect(dialog).not_to_be_visible()
         edit.click()
         exceptions.click()
-        expect(imprint).to_have_value("")
+        expect(imprint).to_have_value("" if locked else "Vertigo")
         expect(imprint).to_be_enabled(enabled=not locked)
-        expect(inherited).to_be_visible(visible=not locked)
+        physical.click()
+        expect(binding).to_have_text("Trade Paperback")
+        expect(binding).to_be_disabled()
 
 
 def test_issue_imprint_and_frequency_save_separately(authed_page, seeded_server):

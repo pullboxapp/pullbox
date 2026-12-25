@@ -315,7 +315,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
         if (draft.source !== "unchanged" || draft.badNumber) continue;
         // A proven formatting repair can restore an existing, untouched Summary.
         const summaryRepair = key === "description" && draft.value === field.current;
-        if ((draft.value || field.current) && !summaryRepair) continue;
+        if ((draft.value || field.current) && !field.inherited && !summaryRepair) continue;
         const choice = this.choices(field).find(item => item.key === row.fill_source);
         if (!choice?.selection?.proof) continue;
         this.directEditFromSource(field, choice);
@@ -537,9 +537,14 @@ function issueLibraryEditor(id, managed, sync = {}) {
         const reviewed = isExtra || appearance || !!field.row || field.key === "interior_color";
         const inFile = this.mode === "file" && row;
         const values = this.original.flag_choices?.[field.key];
-        const current = this.original.values[field.key] ?? "";
+        const saved = this.original.values[field.key] ?? "";
+        const inherited = field.input_type === "publication"
+          ? this.original.inherited_codes?.[field.key] : this.original.inherited_values?.[field.key];
+        const current = saved || inherited || "";
+        const multiple = !current && ["distribution", "publication_edition"].includes(field.key)
+          && this.original.publication_notes?.[field.key];
         return {
-          ...field, appearance, additional: isExtra, editable: true, can_clear: true,
+          ...field, appearance, additional: isExtra, editable: true, can_clear: !multiple,
           requiresFileReview: reviewed,
           read_only: !!(inFile && reviewed && (!row.editable || row.reset_only)),
           reset_only: !!(inFile && row.reset_only),
@@ -550,9 +555,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
             : (values || []).map(value => ({value, label: value})),
           current: field.key === "content_rating" ? this.ratingLabel(current) : current,
           current_source_label: this.savedSourceLabel(field.key),
-          inherited: this.original.inherited_values?.[field.key],
-          inheritedFrom: field.key === "genres" ? this.original.inherited_genre_source
-            : field.key === "keywords" ? this.original.inherited_keyword_source : "series",
+          inherited: !saved && !!inherited,
           overridden: this.original.protected_fields.includes(field.key),
         };
       });
@@ -658,6 +661,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
         const draft = this.drafts[field.key];
         const protect = this.locked(field);
         let source = draft.source;
+        const pin = field.inherited && source === "unchanged" && protect;
+        if (pin) source = "custom";
         if (source === "unchanged") source = !protect ? "reset" : field.current ? "library" : "clear";
         if (field.key === "story_arcs" && this.original.inherited_arcs && source === "library" && protect)
           source = "custom";
@@ -665,6 +670,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
         if (field.row === "link" && draft.provider !== (this.original.primary_provider || null))
           edits.web_links.primary_provider = draft.provider || "auto";
         if (source === "custom") {
+          if (pin) edits[field.key].pin_inherited = true;
           edits[field.key].value = field.row ? this.rowValues(field, draft.value) : String(draft.originalLabel ?? draft.value);
           if (draft.selection) edits[field.key].selection = draft.selection;
         }

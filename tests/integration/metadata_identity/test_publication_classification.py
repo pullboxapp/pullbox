@@ -212,6 +212,9 @@ async def test_issue_overrides_are_scoped_to_verified_edition_and_revision(ident
         assert result.construction == "perfect_bound" and result.volume_number == 1
         assert result.sources["binding"] == "locg" and "binding" not in result.inherited
         form = await read_issue_library(db, first)
+        assert form.values["publication_binding"] == "trade_paperback"
+        assert form.source_labels["publication_binding"] == "LOCG"
+        assert "publication_binding" not in form.inherited_codes
         locked = await save_issue_library(
             db,
             first,
@@ -226,6 +229,9 @@ async def test_issue_overrides_are_scoped_to_verified_edition_and_revision(ident
         assert "construction" not in locked.protected_fields
         sibling = (await _load_issue_response(db, second)).classification
         assert sibling.binding == "hardcover" and "binding" in sibling.inherited
+        sibling_form = await read_issue_library(db, second)
+        assert sibling_form.inherited_codes["publication_binding"] == "hardcover"
+        assert sibling_form.source_labels["publication_binding"] == "Series (Metron)"
         assert sibling.volume_number is None
         assert (await _load_series_response(db, sid)).classification.binding == "hardcover"
         claim.revision += 1
@@ -359,9 +365,64 @@ async def test_clearing_issue_distribution_restores_the_run_default(identity_pro
         )
         assert restored.values["distribution"] == ""
         assert restored.inherited_values["distribution"] == "Print"
+        assert restored.inherited_codes["distribution"] == "print"
+        assert restored.source_labels["distribution"] == "Series (Metron)"
         assert (await _load_issue_response(db, iid)).classification.sources[
             "distribution"
         ] == "metron_api"
+
+
+@pytest.mark.parametrize(
+    ("labels", "codes"),
+    [
+        (
+            "annual; print; single issue",
+            {
+                "issue_designation": "annual",
+                "distribution": "print",
+                "publication_type": "single_issue",
+            },
+        ),
+        (
+            "deluxe edition; trade paperback; squarebound",
+            {
+                "publication_edition": "deluxe",
+                "publication_binding": "trade_paperback",
+                "construction": "squarebound",
+            },
+        ),
+    ],
+)
+async def test_issue_inherits_canonical_provider_codes_without_saving_until_locked(
+    identity_probe_db, labels, codes
+):
+    from tests.integration.metadata_identity.test_issue_content_rating import review
+
+    _, factory, _ = identity_probe_db
+    data = bundle(numbers=("1",))
+    data.series.publishing_format = labels
+    async with factory.begin() as db:
+        sid = (await adopt_source_series_bundle(db, data)).series.id
+        iid = await db.scalar(select(Issue.id).where(Issue.series_id == sid))
+    async with factory.begin() as db:
+        form = await read_issue_library(db, iid)
+        for key, code in codes.items():
+            assert form.inherited_codes[key] == code
+            assert form.inherited_values[key] == form.publication_options[key][code]
+            assert form.source_labels[key] == "Series (Metron)"
+            assert not form.values[key]
+        pins = {
+            key: dict(source="custom", protect=True, value=code, pin_inherited=True)
+            for key, code in codes.items()
+        }
+        await save_issue_library(db, iid, review(form, **pins))
+    async with factory() as db:
+        saved = await read_issue_library(db, iid)
+        for key, code in codes.items():
+            assert key in saved.protected_fields
+            assert key not in saved.inherited_codes
+            assert saved.values[key] == code
+            assert saved.source_labels[key] == "Series (Metron)"
 
 
 async def test_multiple_distribution_labels_survive_an_unrelated_edit(identity_probe_db):
@@ -382,6 +443,8 @@ async def test_multiple_distribution_labels_survive_an_unrelated_edit(identity_p
     async with factory() as db:
         form = await read_issue_library(db, iid)
         assert form.inherited_values["distribution"] == "Giveaway, Promotional"
+        assert "distribution" not in form.inherited_codes
+        assert "Giveaway, Promotional" in form.publication_notes["distribution"]
         assert form.values["distribution"] == ""
 
 

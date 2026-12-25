@@ -255,6 +255,33 @@ async def test_lock_uses_verified_issue_observation_even_without_a_raw_edition(m
             assert result.source_labels[key] == "LOCG"
             assert key in result.protected_fields
 
+        restored = await save_issue_library(
+            db,
+            iid,
+            IssueMetadataEditorReview.model_validate(
+                {
+                    "library_revision": result.revision,
+                    "edits": {"publication_binding": {"source": "clear", "protect": False}},
+                }
+            ),
+        )
+        assert restored.values["publication_binding"] == "hardcover"
+        assert restored.source_labels["publication_binding"] == "LOCG"
+        assert "publication_binding" not in restored.protected_fields
+        relocked = await save_issue_library(
+            db,
+            iid,
+            IssueMetadataEditorReview.model_validate(
+                {
+                    "library_revision": restored.revision,
+                    "edits": {"publication_binding": {"source": "library", "protect": True}},
+                }
+            ),
+        )
+        assert "publication_binding" in relocked.protected_fields
+        assert relocked.values["publication_binding"] == "hardcover"
+        assert relocked.source_labels["publication_binding"] == "LOCG"
+
 
 async def test_publication_controls_split_existing_evidence_and_preserve_xml(managed_series):
     factory, sid, _, folder, comic = managed_series
@@ -687,6 +714,56 @@ async def test_invalid_book_numbers_are_never_saved(managed_series, designation,
                 ),
             )
         assert (await read_issue_library(db, iid)).revision == initial.revision
+
+
+async def test_inherited_binding_uses_standard_code_and_locks_only_the_displayed_value(
+    managed_series,
+):
+    from tests.integration.metadata_identity.test_issue_content_rating import review
+
+    factory, sid, _, _, comic = managed_series
+    before = comic.read_bytes()
+    async with factory.begin() as db:
+        (await db.get(Series, sid)).binding = "squarebound; trade paperback"
+        iid = await db.scalar(select(Issue.id).where(Issue.series_id == sid))
+    async with factory.begin() as db:
+        form = await read_issue_library(db, iid)
+        assert form.inherited_codes["publication_binding"] == "trade_paperback"
+        assert form.inherited_codes["construction"] == "squarebound"
+        assert form.source_labels["publication_binding"] == "Series"
+        assert not form.values["publication_binding"]
+        lock = review(
+            form,
+            publication_binding={
+                "source": "custom",
+                "value": "trade_paperback",
+                "pin_inherited": True,
+                "protect": True,
+            },
+        )
+        (await db.get(Series, sid)).binding = "hardcover"
+    with pytest.raises(ValueError, match="changed"):
+        async with factory.begin() as db:
+            await save_issue_library(db, iid, lock)
+    async with factory.begin() as db:
+        (await db.get(Series, sid)).binding = "squarebound; trade paperback"
+    async with factory.begin() as db:
+        saved = await save_issue_library(db, iid, lock)
+        assert saved.values["publication_binding"] == "trade_paperback"
+        assert saved.source_labels["publication_binding"] == "Series"
+        assert "publication_binding" in saved.protected_fields
+        assert saved.inherited_codes["construction"] == "squarebound"
+    async with factory.begin() as db:
+        (await db.get(Series, sid)).binding = "hardcover"
+    async with factory.begin() as db:
+        form = await read_issue_library(db, iid)
+        assert form.values["publication_binding"] == "trade_paperback"
+        restored = await save_issue_library(
+            db, iid, review(form, publication_binding={"source": "clear", "protect": False})
+        )
+        assert restored.inherited_codes["publication_binding"] == "hardcover"
+        assert not restored.values["publication_binding"]
+    assert comic.read_bytes() == before
 
 
 async def test_issue_binding_and_construction_override_only_the_selected_issue(managed_series):

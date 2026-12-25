@@ -12,6 +12,7 @@ from pullbox.core.import_file_edition import saved_publication
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.core.publication import (
+    INHERITABLE_PUBLICATION_FIELDS,
     PUBLICATION_FIELDS,
     comicvine_label,
     legacy_publication,
@@ -369,6 +370,16 @@ class _Resolved:
                 ):
                     self.values[key], self.sources[key] = self.series_distribution
                     self.inherited.add(key)
+                    continue
+                # Clearing an issue override releases the field to verified evidence.
+                # Never replace a known physical issue value with a blank decision.
+                if (
+                    kind == MetadataEntityKind.ISSUE
+                    and canonical in INHERITABLE_PUBLICATION_FIELDS
+                    and not selected
+                    and not decision.user_override
+                    and self.values.get(key)
+                ):
                     continue
                 if selected or decision.user_override or key not in self.inherited:
                     self.values[key] = (

@@ -12,6 +12,7 @@ from pullbox.services.issue_file_metadata import prepare_file_metadata, write_fi
 from pullbox.services.issue_library_editor import issue_editor_state, library_read
 from pullbox.services.metadata_issue_contents import save_index
 from tests.integration.metadata_identity.test_archive_metadata_publication import prepared
+from tests.integration.metadata_identity.test_issue_content_rating import review
 from tests.integration.metadata_identity.test_issue_metadata_editor import no_control, no_progress
 from tests.integration.metadata_identity.test_issue_tag_editor import source
 
@@ -98,6 +99,7 @@ async def test_story_genres_only_follow_verified_consensus(identity_probe_db, tm
                 return
             assert read.inherited_values["genres"] == "Horror\nScience Fiction"
             assert read.inherited_genre_source == "stories"
+            assert read.source_labels["genres"] == "Stories"
             result = await prepare_file_metadata(
                 session, iid, propagation_fields=frozenset({"genres"})
             )
@@ -122,3 +124,31 @@ async def test_story_genres_only_follow_verified_consensus(identity_probe_db, tm
             ] == ["Horror", "Science Fiction"]
         async with factory() as session:
             assert not (await issue_editor_state(session, iid)).issues[0].values.genres
+            current = library_read(await issue_editor_state(session, iid))
+            pin = review(
+                current,
+                genres={
+                    "source": "custom",
+                    "protect": True,
+                    "pin_inherited": True,
+                    "value": current.inherited_values["genres"],
+                },
+            )
+            preview = (await prepare_file_metadata(session, iid, editor=pin)).preview
+            assert preview.ready
+        await write_file_metadata(
+            factory,
+            iid,
+            preview.review_key,
+            uuid4(),
+            limit=1000000,
+            editor=pin,
+            check_control=no_control,
+            progress=no_progress,
+        )
+        async with factory() as session:
+            saved = library_read(await issue_editor_state(session, iid))
+            assert saved.values["genres"] == current.inherited_values["genres"]
+            assert saved.source_labels["genres"] == "Stories"
+            assert "genres" in saved.protected_fields
+            assert "genres" not in saved.inherited_values

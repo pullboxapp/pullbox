@@ -116,6 +116,7 @@ from pullbox.services.archive_metadata_preservation import (
     preserved_roots,
 )
 from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReconciliation
+from pullbox.services.issue_inheritance import IssueDefault, issue_defaults
 from pullbox.services.metadata_editions import EDITION_LABELS
 from pullbox.services.metadata_editor_origins import (
     choice_proof,
@@ -643,6 +644,23 @@ def custom_issue_value(field: str, text: str) -> object:
         ) from None
 
 
+def _pinned_default(
+    state: SeriesRefreshState,
+    publication: PublicationRead | None,
+    key: str,
+    edit: IssueMetadataEdit,
+) -> IssueDefault | None:
+    if not edit.pin_inherited:
+        return None
+    # Derive attribution from the current verified data, never from a client label.
+    default = issue_defaults(state, publication).get(key)
+    if not default or default.value != edit.value:
+        raise IssueMetadataEditError(
+            "The inherited value changed. Reopen the editor before locking it."
+        )
+    return default
+
+
 def apply_library_field(
     state: SeriesRefreshState,
     key: str,
@@ -665,7 +683,8 @@ def apply_library_field(
             origins["construction"] = previous.model_copy(update={"field": "construction"})
         values[key] = None
         previous = None
-    copied_from = issue_edit_source(state, key, edit, previous)
+    pin = _pinned_default(state, publication, key, edit)
+    copied_from = pin.source if pin else issue_edit_source(state, key, edit, previous)
     if edit.source == "custom" and isinstance(edit.value, str):
         values[key] = custom_issue_value(key, edit.value)
         if key == "prices":
@@ -685,7 +704,9 @@ def apply_library_field(
             values[key] = interior_color(
                 member.values.interior_color, member.values.black_and_white
             )
-        if key in PUBLICATION_FIELDS and key not in origins:
+        if key in PUBLICATION_FIELDS and (
+            key not in origins or (edit.protect and not values.get(key))
+        ):
             fact = PUBLICATION_FIELDS[key]
             if publication and fact not in publication.inherited:
                 values[key] = (
@@ -716,6 +737,7 @@ def apply_library_field(
         user_override=bool(edit.protect),
         provider_managed=not edit.protect,
         copied_from=copied_from,
+        pinned_from=pin.scope if pin else None,
         rating_count=_selected_votes(key, edit, origins.get(key)),
         resource_ids=_selected_ids(edit, origins.get(key)),
     )
@@ -1070,13 +1092,17 @@ def prepare_issue_editor(
             else:
                 raise ArchiveMetadataRenderError("choices_changed", field)
             locked = edit.source != "reset" if edit.protect is None else edit.protect
+            pin = _pinned_default(metadata, publication, field, edit)
             origins[field] = FieldOrigin(
                 field=field,
                 domain=field_domain(issue.entity_kind, field),
                 observed_at=_edit_observed_at(field, edit, previous),
                 user_override=locked,
                 provider_managed=not locked,
-                copied_from=origins["interior_color"].copied_from
+                pinned_from=pin.scope if pin else None,
+                copied_from=pin.source
+                if pin
+                else origins["interior_color"].copied_from
                 if field == "black_and_white" and color_edit
                 else issue_edit_source(metadata, field, edit, previous),
                 rating_count=_selected_votes(field, edit, previous, file_votes),

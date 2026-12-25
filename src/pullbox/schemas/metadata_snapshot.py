@@ -477,6 +477,9 @@ class FieldOrigin(BaseModel):
     publisher_brands: tuple[str, ...] = Field(default=(), max_length=32, exclude_if=lambda v: not v)
     # A manual choice describes where the value came from, not who controls refresh.
     copied_from: EditorSource | None = Field(default=None, exclude_if=lambda value: value is None)
+    pinned_from: Literal["series", "stories"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     rating_count: RatingCount | None = Field(default=None, exclude_if=lambda v: v is None)
     resource_ids: AppearanceIds = Field(default=(), exclude_if=lambda v: not v)
     derivation: Literal["classification", "lifecycle", "catalog", "normalization"] | None = None
@@ -571,6 +574,10 @@ class MetadataSnapshot(BaseModel):
                         or not origin.provider_managed
                         or origin.copied_from is None
                     )
+                )
+                or (
+                    origin.pinned_from is not None
+                    and (self.entity_kind != MetadataEntityKind.ISSUE or not origin.user_override)
                 )
                 or (
                     origin.copied_from is not None

@@ -140,6 +140,7 @@ async def test_verified_story_keywords_are_dynamic_and_never_become_tags(identit
             return
         assert read.inherited_values["keywords"] == "Monsters\nNew York, NY"
         assert read.inherited_keyword_source == "stories"
+        assert read.source_labels["keywords"] == "Stories"
         assert issue_library_revision(before) != issue_library_revision(state)
         assert stable_propagation_evidence(before.issues[0]) == stable_propagation_evidence(
             state.issues[0]

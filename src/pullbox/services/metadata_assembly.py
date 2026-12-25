@@ -450,7 +450,9 @@ def assemble_metadata(
         if protected:
             # Keep an explicit source choice on refresh, not on out-of-editor changes.
             if edited or not (
-                prior and prior.user_override and (prior.copied_from or field == "community_rating")
+                prior
+                and prior.user_override
+                and (prior.copied_from or prior.pinned_from or field == "community_rating")
             ):
                 chosen = FieldOrigin(
                     field=field, domain=domain, observed_at=now, user_override=True

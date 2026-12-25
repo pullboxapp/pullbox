@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, 
 from pullbox.core.comicinfo_text import FLAG_CHOICES
 from pullbox.core.issue_summary import SummaryType
 from pullbox.core.metadata_identity import IdentityNamespace
+from pullbox.core.publication import INHERITABLE_PUBLICATION_FIELDS
 from pullbox.schemas.metadata_issue_arcs import IssueArcEntry, IssueArcList
 from pullbox.schemas.metadata_issue_links import IssueWebLink, IssueWebLinks, ProviderIssueLink
 from pullbox.schemas.metadata_issue_prices import IssuePriceEntry, IssuePriceList
@@ -290,6 +291,7 @@ class IssueLibraryRead(BaseModel):
     publication_options: dict[str, dict[str, str]] = Field(default_factory=dict)
     publication_notes: dict[str, str] = Field(default_factory=dict)
     inherited_values: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    inherited_codes: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
     inherited_genre_source: str | None = Field(default=None, exclude_if=lambda v: v is None)
     inherited_keyword_source: str | None = Field(default=None, exclude_if=lambda v: v is None)
     provider_links: tuple[ProviderIssueLink, ...] = ()
@@ -323,6 +325,7 @@ class IssueMetadataEdit(BaseModel):
 
     # Omission preserves both the legacy protection policy and saved review hashes.
     protect: StrictBool | None = Field(default=None, exclude_if=lambda value: value is None)
+    pin_inherited: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     selection: EditorSelection | None = Field(default=None, exclude_if=lambda v: v is None)
     classification: AgeClassification | Literal["auto"] | None = Field(
         default=None, exclude_if=lambda v: v is None
@@ -342,6 +345,13 @@ class IssueMetadataEdit(BaseModel):
 
     @model_validator(mode="after")
     def explicit_custom_value(self) -> Self:
+        if self.pin_inherited and not (
+            self.source == "custom"
+            and self.protect
+            and isinstance(self.value, str)
+            and self.selection is None
+        ):
+            raise ValueError("Only the displayed inherited value can be locked.")
         if self.selection is not None and (self.source != "custom" or self.protect is None):
             raise ValueError("Only a copied issue value can carry a source selection.")
         if (self.source == "custom") != (self.value is not None):
@@ -403,6 +413,13 @@ class IssueMetadataEditorReview(BaseModel):
         if self.confirmed_rating and "content_rating" not in self.edits:
             raise ValueError("Confirm the mapping only with a content rating edit.")
         for field, edit in self.edits.items():
+            if edit.pin_inherited and field not in {
+                *INHERITABLE_PUBLICATION_FIELDS,
+                "imprint",
+                "genres",
+                "keywords",
+            }:
+                raise ValueError("This field cannot inherit a value.")
             if edit.primary_provider is not None and (field != "web_links" or edit.protect is None):
                 raise ValueError("Choose a verified provider only for issue references.")
             if field in ("content_rating", *LIBRARY_ONLY_FIELDS) and edit.protect is None:

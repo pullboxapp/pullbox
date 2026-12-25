@@ -236,12 +236,21 @@ def retained_source(origin: FieldOrigin | None) -> EditorSource | None:
     return origin.copied_from or origin.source
 
 
+def _source_label(source: EditorSource) -> str:
+    if source == "locg":
+        return "LOCG"
+    return SOURCE_LABELS[source] if isinstance(source, MetadataSource) else source
+
+
+def inherited_source_label(scope: str, source: EditorSource | None) -> str:
+    return scope.title() if not source else f"{scope.title()} ({_source_label(source)})"
+
+
 def origin_label(origin: FieldOrigin) -> str | None:
+    if origin.pinned_from:
+        return inherited_source_label(origin.pinned_from, origin.copied_from)
     if origin.copied_from is not None:
-        source = origin.copied_from
-        if source == "locg":
-            return "LOCG"
-        return SOURCE_LABELS[source] if isinstance(source, MetadataSource) else source
+        return _source_label(origin.copied_from)
     if origin.source is not None:
         return SOURCE_LABELS[origin.source]
     if origin.passive_release is not None:
@@ -277,7 +286,11 @@ def saved_field_sources(state: RefreshEntityState) -> dict[str, str]:
         if (
             missing_metadata_value(current)
             or current != getattr(baseline.values, origin.field)
-            or (origin.field in state.overrides and not origin.copied_from)
+            or (
+                origin.field in state.overrides
+                and not origin.copied_from
+                and not origin.pinned_from
+            )
         ):
             continue
         if label := origin_label(origin):
