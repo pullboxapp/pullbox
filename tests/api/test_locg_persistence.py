@@ -650,7 +650,7 @@ async def test_artwork_resume_only_clears_current_artwork_hold(
     await store.finish(await store.reserve("Search"), 403, hold=True)
     metadata = await store.diagnostics()
     started = await store.artwork.reserve(full=True, check_route=lambda: proxy)
-    await store.artwork.finish(started, 403, pause=1200, valid=False)
+    await store.artwork.finish(started, 401, pause=1200, valid=False)
     artwork = await store.artwork.diagnostics()
 
     async def resume(hold, confirmed=True):

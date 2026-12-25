@@ -226,9 +226,16 @@ catalog shows no matching primary cover, skip that source for the issue
 and representative series image until the catalog changes. Do not use a
 variant in its place or fetch details just to check for artwork.
 After HTTP 429 or a server error, keep repairs pending for at least five
-minutes and respect longer Retry-After delays. HTTP 401 and ambiguous or
-denied 403 responses require artwork access confirmation in Settings >
-Metadata. A 404 or an explicit S3 NoSuchKey for the exact requested image
+minutes and respect longer Retry-After delays. HTTP 401 requires artwork
+access confirmation in Settings > Metadata. After an artwork HTTP 403,
+queued repairs retry automatically after 30 seconds, up to three attempts
+for the same image type and ID. Background Activity counts down the wait.
+After three denials, skip that image; the installation remembers up to 256
+recent failures for 24 hours so shared covers do not restart the cycle.
+Consecutive denials across different images start a five-minute wait that
+doubles on further denials up to one hour. Longer Retry-After delays win.
+A successful response or confirmed missing image ends this backoff.
+A 404 or an explicit S3 NoSuchKey for the exact requested image
 is a missing image, not a global denial. Try the next verified source in
 artwork priority order even when LOCG is unavailable. Neither
 confirmation clears the other request type's hold or shortens a cooldown.

@@ -543,13 +543,10 @@ class CoverQueue:
                 if self.locg:
                     try:
                         usage = await ArtworkLedger(self.factory).diagnostics()
-                        if usage.hold:
-                            gate = ArtworkDeferredError("access")
-                        elif usage.paused_until:
-                            gate = ArtworkDeferredError("cooldown", usage.paused_until)
+                        gate = usage.gate()
                     except CatalogPreviewError:
                         gate = ArtworkDeferredError("history")
-                    if gate is None or gate.reason in {"access", "cooldown"}:
+                    if gate is None or gate.reason in {"access", "cooldown", "artwork_403"}:
                         await self._sync_parked_jobs(gate)
                 wait = await self.drain(gate)
                 delay = None
@@ -578,7 +575,9 @@ class CoverQueue:
                     Entry.cache_kind == _KIND,
                     Entry.request["active"].as_boolean().is_(True),
                     Entry.request["waiting_only"].as_boolean().is_(True),
-                    Entry.payload["wait_reason"].as_string().in_(("access", "cooldown")),
+                    Entry.payload["wait_reason"]
+                    .as_string()
+                    .in_(("access", "cooldown", "artwork_403")),
                 )
                 .with_for_update()
             )

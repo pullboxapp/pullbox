@@ -13625,6 +13625,8 @@ function appShell() {
     activityPageOffset: 0,
     activityPageSize: 20,
     activityPollTimer: null,
+    artworkRetryTimer: null,
+    artworkRetryNow: 0,
     activityExpiryTimer: null,
     activityRequestController: null,
     activityRequestTimer: null,
@@ -13694,6 +13696,7 @@ function appShell() {
 
     pauseActivity: function () {
       this.clearActivityTimer();
+      window.clearTimeout(this.artworkRetryTimer);
       window.clearTimeout(this.activityExpiryTimer);
       window.clearTimeout(this.activityRequestTimer);
       this.activityRefreshQueued = false;
@@ -13742,7 +13745,18 @@ function appShell() {
 
     toggleActivity: function () {
       this.activityOpen = !this.activityOpen;
+      this.tickArtworkRetry();
       if (this.activityOpen) this.refreshActivity();
+    },
+
+    tickArtworkRetry: function () {
+      window.clearTimeout(this.artworkRetryTimer);
+      if (!this.activityOpen || !this.canRefreshActivity()) return;
+      this.artworkRetryNow = Date.now();
+      if (this.activityOperations.some(op => op.phase === "artwork" &&
+          op.detail_snapshot?.wait_reason === "artwork_403" && this.activitySyncDeadline(op))) {
+        this.artworkRetryTimer = window.setTimeout(() => this.tickArtworkRetry(), 1000);
+      }
     },
 
     changeActivityPage: function (direction) {
@@ -13810,6 +13824,7 @@ function appShell() {
           }
           self.activityOperations =
             operations;
+          self.tickArtworkRetry();
           self.activityTotalCount = total;
           self.activityPageOffset = offset;
           self.activityActiveCount = Math.max(
@@ -13888,6 +13903,14 @@ function appShell() {
     },
 
     activitySyncMessage: function (operation) {
+      if (this.activityOpen && operation.phase === "artwork" &&
+          operation.detail_snapshot?.wait_reason === "artwork_403" && this.artworkRetryNow) {
+        const target = this.activitySyncDeadline(operation);
+        if (!target) return operation.message + " · Retry pending";
+        const remaining = Math.ceil((target.getTime() - this.artworkRetryNow) / 1000);
+        const clock = Math.floor(remaining / 60) + ":" + String(remaining % 60).padStart(2, "0");
+        return operation.message + " · Retrying in " + clock;
+      }
       const due = this.activitySyncDeadline(operation);
       if (!due) return operation.message;
       const iso = operation.detail_snapshot.resume_at;

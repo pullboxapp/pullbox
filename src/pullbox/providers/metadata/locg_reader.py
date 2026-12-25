@@ -59,6 +59,7 @@ from pullbox.schemas.metadata_issue_universes import IssueUniverseList, universe
 from pullbox.services.locg_budget import (
     ARTWORK_INTERVAL,
     ArtworkDeferredError,
+    ArtworkUsage,
     Operation,
     metadata_interval,
 )
@@ -1146,7 +1147,7 @@ class LocgPreviewReader:
         self._cover_next = 0.0
         self._cover_lock = asyncio.Lock()
         self._covers_paused_until = 0.0
-        self._covers_denied = False
+        self._cover_usage = ArtworkUsage()
         self._pending_cover_result: (
             tuple[datetime, int | None, float, bool, locg_artwork.ArtworkRequest] | None
         ) = None
@@ -1190,14 +1191,16 @@ class LocgPreviewReader:
     async def creator_portrait(self, creator_id: int) -> bytes | None:
         return await self._artwork(creator_id, full=True, portrait="creator")
 
-    async def _record_cover_result(self) -> None:
+    async def _record_cover_result(self) -> ArtworkUsage:
         # If the ledger was busy, persist the previous response before any new CDN request.
         if self._store and self._pending_cover_result:
             started, status, pause, valid, request = self._pending_cover_result
-            await self._store.artwork.finish(
+            usage = await self._store.artwork.finish(
                 started, status, pause=pause, valid=valid, request=request
             )
             self._pending_cover_result = None
+            return usage
+        return self._cover_usage
 
     async def _artwork(
         self, cover_id: int, *, full: bool, portrait: Literal["character", "creator"] | None = None
@@ -1205,13 +1208,14 @@ class LocgPreviewReader:
         if not 0 < cover_id < 10**18:
             return None
         async with self._cover_lock:
-            if self._covers_denied:
-                raise ArtworkDeferredError("access")
             if not self._store:
+                if self._cover_usage.hold:
+                    raise ArtworkDeferredError("access")
                 remaining = max(self._paused_until, self._covers_paused_until) - self._clock()
                 if remaining > 0:
                     raise ArtworkDeferredError(
-                        "cooldown", datetime.now(UTC) + timedelta(seconds=remaining)
+                        "artwork_403" if self._cover_usage.last_status == 403 else "cooldown",
+                        datetime.now(UTC) + timedelta(seconds=remaining),
                     )
             if (delay := self._cover_next - self._clock()) > 0:
                 await asyncio.sleep(delay)
@@ -1239,8 +1243,26 @@ class LocgPreviewReader:
             root = "https://s3.amazonaws.com/comicgeeks/characters/avatars/medium-"
         elif portrait == "creator":
             root = "https://s3.amazonaws.com/comicgeeks/people/avatars/"
+        kind: locg_artwork.ArtworkKind = (
+            "Character portrait"
+            if portrait == "character"
+            else "Creator portrait"
+            if portrait == "creator"
+            else "Cover"
+            if full
+            else "Thumbnail"
+        )
+        key = f"{kind}:{cover_id}"
         ledger = self._store.artwork if self._store else None
-        started = await ledger.reserve(full=full, check_route=_require_proxy) if ledger else None
+        if ledger:
+            started = await ledger.reserve(full=full, check_route=_require_proxy, key=key)
+            if started is None:
+                return None
+        else:
+            started = None
+            self._cover_usage.trim(datetime.now(UTC))
+            if self._cover_usage.exhausted(key):
+                return None
         status = None
         pause = 0.0
         pixels = None
@@ -1266,7 +1288,9 @@ class LocgPreviewReader:
                 missing = status == 404 or (
                     status == 403 and await locg_artwork.missing_key(response)
                 )
-                if not missing and (status in (401, 403, 429) or status >= 500):
+                if status == 403 and not missing:
+                    pause = retry_after_seconds(response.headers.get("Retry-After"), default=0)
+                elif status in (401, 429) or status >= 500:
                     pause = max(
                         _ARTWORK_COOLDOWN_SECONDS,
                         retry_after_seconds(
@@ -1287,15 +1311,7 @@ class LocgPreviewReader:
                 issue_id=iid,
                 image_id=cover_id,
                 route=route_name,
-                kind=(
-                    "Character portrait"
-                    if portrait == "character"
-                    else "Creator portrait"
-                    if portrait == "creator"
-                    else "Cover"
-                    if full
-                    else "Thumbnail"
-                ),
+                kind=kind,
                 result=(
                     "Missing image"
                     if missing
@@ -1312,20 +1328,28 @@ class LocgPreviewReader:
                     else "Invalid image"
                 ),
             )
-            log = logger.warning if denied or pause else logger.info
-            log("locg_artwork_response", http_status=status, **request.model_dump())
             if ledger and started:
                 self._pending_cover_result = started, status, pause, pixels is not None, request
-                await self._record_cover_result()
+                usage = await self._record_cover_result()
             else:
-                self._covers_denied = denied
+                usage = self._cover_usage
+                now = datetime.now(UTC)
+                usage.paused_until = None
+                usage.record(now, status, pause, pixels is not None, request)
+                pause = (usage.paused_until - now).total_seconds() if usage.paused_until else 0
                 self._covers_paused_until = self._clock() + pause
+            log = logger.warning if denied or pause else logger.info
+            log(
+                "locg_artwork_response",
+                http_status=status,
+                retry_at=usage.paused_until.isoformat() if usage.paused_until else None,
+                **request.model_dump(),
+            )
             self._cover_next = self._clock() + ARTWORK_INTERVAL
-        if denied:
-            raise ArtworkDeferredError("access")
-        if pause:
-            now = ledger.now() if ledger else datetime.now(UTC)
-            raise ArtworkDeferredError("cooldown", now + timedelta(seconds=pause))
+        if request.exhausted:
+            return None
+        if gate := usage.gate():
+            raise gate
         return pixels
 
     async def series(self, query: str, *, offset: int | None = None) -> SeriesPage:

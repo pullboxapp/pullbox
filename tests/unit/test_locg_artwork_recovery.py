@@ -12,7 +12,7 @@ from pullbox.models import Series
 from pullbox.providers.metadata.locg import CatalogPage, CatalogPreviewError, Publication
 from pullbox.providers.metadata.locg_reader import LocgPreviewReader
 from pullbox.services.library_artwork import CoverQueue
-from pullbox.services.locg_budget import ArtworkDeferredError, ArtworkLedger
+from pullbox.services.locg_budget import ArtworkDeferredError, ArtworkLedger, ArtworkUsage
 from pullbox.services.locg_cache import LocgStore
 from tests.unit.test_library_artwork import jpeg
 from tests.unit.test_library_artwork import library as library
@@ -33,7 +33,10 @@ def artwork(library, proxy, monkeypatch, tmp_path):
         return httpx.Response(
             code,
             stream=httpx.ByteStream(jpeg((320, 480)) if "medium-" in requests[-1] else jpeg()),
-            headers={"content-type": "image/jpeg", "Retry-After": "1200"},
+            headers={
+                "content-type": "image/jpeg",
+                **({"Retry-After": "1200"} if code in (429, 503) else {}),
+            },
         )
 
     monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda **kw: httpx.MockTransport(cdn))
@@ -77,12 +80,9 @@ async def test_retry_after_preserves_untried_covers_across_restart(artwork, code
     await reader.aclose()
 
 
-@pytest.mark.parametrize("code", [401, 403])
-async def test_denial_requires_matching_confirmation_and_survives_restart(
-    artwork, code, monkeypatch
-):
+async def test_401_requires_matching_confirmation_and_survives_restart(artwork, monkeypatch):
     store, sid, _, _, restart, clock, requests, replies = artwork
-    replies[0] = code
+    replies[0] = 401
     reader, worker = restart()
     await worker.enqueue(await worker.preview(sid))
     await worker.drain()
@@ -96,7 +96,7 @@ async def test_denial_requires_matching_confirmation_and_survives_restart(
     assert len(requests) == 1
     assert not (await store.diagnostics()).hold
     state = await store.artwork.diagnostics()
-    assert state.hold and state.last_status == code
+    assert state.hold and state.last_status == 401
     monkeypatch.setattr(metadata_proxy, "_locg_enabled", False)
     assert (await worker.drain()).reason == "disabled"
     metadata_proxy.activate_locg(True)
@@ -107,6 +107,118 @@ async def test_denial_requires_matching_confirmation_and_survives_restart(
     await worker.drain()
     assert (await worker.status(sid))["saved"] == 2
     assert len(requests) == 2
+    await reader.aclose()
+
+
+def test_legacy_403_access_hold_becomes_timed_wait_without_shortening_retry_after():
+    now = datetime.now(UTC)
+    until = now + timedelta(minutes=20)
+    usage = ArtworkUsage(hold="a" * 32, last_status=403, paused_until=until)
+    usage.trim(now)
+    assert not usage.hold
+    assert usage.gate().reason == "artwork_403" and usage.gate().until == until
+    usage.trim(until)
+    assert usage.gate() is None
+
+
+async def test_403_without_persistent_store_also_retries_automatically(artwork):
+    _, _, _, _, _, clock, requests, replies = artwork
+    replies[:] = [403, 200]
+    reader = LocgPreviewReader(clock=lambda: clock[0].timestamp())
+    try:
+        for elapsed in (0, 29):
+            clock[0] += timedelta(seconds=elapsed)
+            with pytest.raises(ArtworkDeferredError) as exc:
+                await reader.library_cover(12)
+            assert exc.value.reason == "artwork_403"
+            assert len(requests) == 1
+        clock[0] += timedelta(seconds=1)
+        assert await reader.library_cover(12)
+        assert len(requests) == 2
+    finally:
+        await reader.aclose()
+
+
+async def test_403_retry_survives_restart_and_preserves_spacing(artwork):
+    from sqlalchemy import select
+
+    from pullbox.services.cover_files import clean_jpeg
+    from pullbox.utilities.models import UtilityJob
+
+    store, sid, _, folder, restart, clock, requests, replies = artwork
+    replies[:] = [403, 403, 200]
+    reader, worker = restart()
+    await worker.queue_added(sid)
+    for attempt in (1, 2):
+        wait = await worker.drain()
+        assert wait.reason == "artwork_403"
+        assert wait.until == clock[0] + timedelta(seconds=30)
+        assert not (await store.artwork.diagnostics()).hold
+        status = await worker.status(sid)
+        assert status["pending"] == status["waiting"] == 2
+        assert status["skipped"] == 0
+        async with store.factory() as db:
+            job = (await db.scalars(select(UtilityJob))).one()
+            assert "403" in job.sync_fields["status_message"]
+            assert datetime.fromisoformat(job.sync_fields["resume_at"]) == wait.until
+        await reader.aclose()
+        clock[0] += timedelta(seconds=29)
+        reader, worker = restart()
+        await worker.drain()
+        assert len(requests) == attempt
+        clock[0] += timedelta(seconds=1)
+    await worker.drain()
+    assert (await worker.status(sid))["saved"] == 2
+    assert (folder / "series.jpg").read_bytes() == clean_jpeg(jpeg())
+    assert requests == ["large-7938850.jpg"] * 3
+    usage = await store.artwork.diagnostics()
+    assert usage.next_send == clock[0] + timedelta(seconds=5)
+    assert not usage.paused_until and not usage.hold
+    assert (await store.diagnostics()).total == 0
+    await reader.aclose()
+
+
+async def test_403_exhaustion_skips_shared_asset_without_another_request(artwork):
+    from structlog.testing import capture_logs
+
+    store, sid, _, folder, restart, clock, requests, replies = artwork
+    replies[:] = [403, 403, 403, 200]
+    reader, worker = restart()
+    await worker.queue_added(sid)
+    with capture_logs() as events:
+        for _ in range(3):
+            await worker.drain()
+            clock[0] += timedelta(seconds=30)
+    await reader.aclose()
+    reader, worker = restart()
+    await worker.drain()
+    status = await worker.status(sid)
+    assert status["skipped"] == 2 and not status["pending"]
+    assert len(requests) == 3
+    assert (folder / "series.jpg").read_bytes() == jpeg((156, 240))
+    logged = [e for e in events if e["event"] == "locg_artwork_response"]
+    assert [e["attempt"] for e in logged] == [1, 2, 3]
+    assert logged[-1]["exhausted"] and logged[-1]["image_id"] == 7938850
+    assert not (await store.artwork.diagnostics()).hold
+    assert await reader.library_cover(86)
+    await reader.aclose()
+
+
+async def test_distinct_403s_back_off_then_recover(artwork):
+    store, _, _, _, restart, clock, requests, replies = artwork
+    replies[:] = [403, 403, 403, 200, 403]
+    reader, _ = restart()
+    for image, delay in ((12, 30), (13, 300), (13, 600)):
+        with pytest.raises(ArtworkDeferredError) as exc:
+            await reader.library_cover(image)
+        assert exc.value.until == clock[0] + timedelta(seconds=delay)
+        clock[0] += timedelta(seconds=delay)
+    assert await reader.library_cover(13)
+    clock[0] += timedelta(seconds=5)
+    with pytest.raises(ArtworkDeferredError) as exc:
+        await reader.library_cover(14)
+    assert exc.value.until == clock[0] + timedelta(seconds=30)
+    assert len(requests) == 5 and not (await store.artwork.diagnostics()).hold
     await reader.aclose()
 
 
@@ -157,7 +269,7 @@ async def test_existing_access_hold_is_adopted_once_without_a_request(artwork):
 
     store, sid, _, _, restart, _, requests, _ = artwork
     started = await store.artwork.reserve(full=True, check_route=Mock())
-    await store.artwork.finish(started, 403, pause=900, valid=False)
+    await store.artwork.finish(started, 401, pause=900, valid=False)
     reader, worker = restart()
     async with store.factory.begin() as db:
         from pullbox.models.provider_cache import MetadataProviderCacheEntry
@@ -204,7 +316,7 @@ async def test_confirming_access_during_cooldown_updates_parked_jobs(artwork):
     from pullbox.utilities.models import UtilityJob
 
     store, sid, _, _, restart, _, requests, replies = artwork
-    replies[:] = [403]
+    replies[:] = [401]
     reader, worker = restart()
     await worker.queue_added(sid)
     await worker.drain()
@@ -296,9 +408,12 @@ async def test_missing_artwork_is_scoped_to_exact_parent_and_source(artwork, mon
     await reader.aclose()
 
 
-@pytest.mark.parametrize("status", [401, 403, 429, 503])
-async def test_artwork_cooldown_is_five_minutes_without_shortening_access_hold(
-    artwork, monkeypatch, status
+@pytest.mark.parametrize(
+    ("status", "header", "seconds"),
+    [(401, "12", 300), (403, "12", 30), (403, "1200", 1200), (429, "12", 300), (503, "12", 300)],
+)
+async def test_artwork_cooldown_without_shortening_access_hold(
+    artwork, monkeypatch, status, header, seconds
 ):
     store, _, _, _, restart, clock, _, _ = artwork
     reader, _ = restart()
@@ -306,17 +421,17 @@ async def test_artwork_cooldown_is_five_minutes_without_shortening_access_hold(
         httpx,
         "AsyncHTTPTransport",
         lambda **kw: httpx.MockTransport(
-            lambda request: httpx.Response(status, headers={"Retry-After": "12"})
+            lambda request: httpx.Response(status, headers={"Retry-After": header})
         ),
     )
     with pytest.raises(ArtworkDeferredError):
         await reader.library_cover(7938850)
     usage = await store.artwork.diagnostics()
-    assert usage.paused_until == clock[0] + timedelta(minutes=5)
-    clock[0] += timedelta(minutes=5)
+    assert usage.paused_until == clock[0] + timedelta(seconds=seconds)
+    clock[0] += timedelta(seconds=seconds)
     usage = await store.artwork.diagnostics()
     assert not usage.paused_until
-    assert bool(usage.hold) == (status in (401, 403))
+    assert bool(usage.hold) == (status == 401)
     await reader.aclose()
 
 
@@ -349,7 +464,7 @@ async def test_artwork_denial_requires_exact_missing_key(artwork, monkeypatch, b
         await worker.drain()
     usage = await store.artwork.diagnostics()
     assert usage.last_status == 403 and usage.total == 1
-    assert bool(usage.hold) == (not missing)
+    assert not usage.hold
     assert bool(usage.paused_until) == (not missing)
     assert (await worker.status(sid))["skipped"] == int(missing)
     assert usage.last_request.image_id == 7938850
@@ -389,7 +504,7 @@ async def test_held_artwork_uses_next_verified_provider(artwork, monkeypatch):
     assert state["saved"] == state["waiting"] == 1
     assert not state["skipped"] and (folder / "series.jpg").read_bytes() == jpeg()
     source.assert_awaited_once()
-    assert (await store.artwork.diagnostics()).hold and len(requests) == 1
+    assert (await store.artwork.diagnostics()).paused_until and len(requests) == 1
     await reader.aclose()
 
 
@@ -541,6 +656,6 @@ async def test_denial_write_failure_retries_only_local_record(artwork, monkeypat
     clock[0] += timedelta(minutes=1)
     await worker.drain()
     assert len(requests) == 1
-    assert (await store.artwork.diagnostics()).hold
-    assert (await worker.status(sid))["wait_reason"] == "access"
+    assert not (await store.artwork.diagnostics()).hold
+    assert (await worker.status(sid))["wait_reason"] == "artwork_403"
     await reader.aclose()

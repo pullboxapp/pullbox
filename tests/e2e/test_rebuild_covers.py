@@ -22,7 +22,9 @@ def linked_covers(seeded_server, monkeypatch, tmp_path, request):
     monkeypatch.setattr("pullbox.core.metadata_proxy._locg_enabled", True)
     first = request.node.callspec.params.get("first")
     title = f"Legacy {first}" if first else "Artwork Monthly"
-    offset = {None: 0, "series": 100, "issue": 200, "paused": 300, "disabled": 400}[first]
+    offset = {None: 0, "series": 100, "issue": 200, "paused": 300, "disabled": 400, "retry": 500}[
+        first
+    ]
 
     async def seed():
         factory = get_session_factory()
@@ -90,6 +92,69 @@ def test_disabled_locg_parks_without_polling(
     expect(page.locator("#cover-rebuild").get_by_text("Cancelled", exact=True)).to_be_visible()
 
 
+@pytest.fixture
+def isolated_artwork_history(seeded_server):
+    from sqlalchemy import delete
+
+    from pullbox.models.provider_cache import MetadataProviderCacheEntry
+    from pullbox.services.locg_budget import ArtworkLedger
+
+    async def reset():
+        async with get_session_factory().begin() as db:
+            await db.execute(
+                delete(MetadataProviderCacheEntry).filter_by(
+                    provider_name="locg", cache_kind=ArtworkLedger.kind, cache_key="shared"
+                )
+            )
+
+    seeded_server.run_on_server(reset())
+    yield
+    seeded_server.run_on_server(reset())
+
+
+@pytest.mark.usefixtures("isolated_artwork_history")
+@pytest.mark.parametrize("first", ["retry"])
+def test_artwork_403_shows_a_live_retry_countdown(
+    authed_page, seeded_server, linked_covers, monkeypatch, first
+):
+    from pullbox.api.v1 import locg_links
+    from pullbox.providers.metadata.locg import LocgDiscovery
+    from pullbox.services.locg_budget import ArtworkDeferredError
+    from pullbox.services.locg_cache import LocgStore
+
+    sid, _, fetch = linked_covers
+
+    async def prepare():
+        store = LocgStore(get_session_factory())
+        started = await store.artwork.reserve(full=True, check_route=lambda: None)
+        usage = await store.artwork.finish(started, 403, pause=0, valid=False)
+        return store, usage.paused_until
+
+    store, until = seeded_server.run_on_server(prepare())
+    discovery = LocgDiscovery(AsyncMock(), store=store)
+    monkeypatch.setattr(locg_links, "configured_discovery", lambda request: discovery)
+    fetch.side_effect = ArtworkDeferredError("artwork_403", until)
+    page = authed_page
+    page.goto(f"{seeded_server}/utilities/rebuild-cover-cache?series_id={sid}")
+    page.get_by_role("button", name="Rebuild 2 covers").click()
+    expect(page.get_by_text("2 waiting for LOCG", exact=True)).to_be_visible()
+    page.get_by_test_id("header-activity").locator(":scope > button").click()
+    entry = page.get_by_test_id("header-activity-operation").filter(has_text="Legacy retry")
+    expect(entry).to_contain_text("HTTP 403")
+    timer = entry.get_by_text("Retrying in")
+    expect(timer).to_be_visible()
+    expect(timer).not_to_have_text(timer.inner_text())
+    expect(entry).not_to_contain_text("Resume artwork")
+    page.keyboard.press("Escape")
+    page.get_by_role("button", name="Cancel rebuild").click()
+    expect(page.locator("#cover-rebuild").get_by_text("Cancelled", exact=True)).to_be_visible()
+    page.goto(f"{seeded_server}/settings?tab=metadata")
+    card = page.get_by_test_id("locg-diagnostics")
+    expect(card).to_contain_text("Artwork cooldown ends")
+    expect(card.get_by_role("button", name="Resume artwork")).to_have_count(0)
+
+
+@pytest.mark.usefixtures("isolated_artwork_history")
 @pytest.mark.parametrize("first", ["paused"])
 def test_paused_cover_job_and_separate_usage(
     authed_page, seeded_server, linked_covers, monkeypatch, first
@@ -113,7 +178,7 @@ def test_paused_cover_job_and_separate_usage(
         store = LocgStore(get_session_factory(), now=lambda: now)
         await store.artwork.hit()
         started = await store.artwork.reserve(full=True, check_route=metadata_proxy.locg_proxy)
-        await store.artwork.finish(started, 403, pause=300, valid=False)
+        await store.artwork.finish(started, 401, pause=300, valid=False)
         return store
 
     store = seeded_server.run_on_server(prepare())
@@ -148,9 +213,9 @@ def test_paused_cover_job_and_separate_usage(
     expect(card).to_contain_text("0 of 100")
     expect(card).to_contain_text("1 full-size")
     expect(card).to_contain_text("1 thumbnail cache hit")
-    expect(card).to_contain_text("HTTP 403")
+    expect(card).to_contain_text("HTTP 401")
     expect(card).to_contain_text("at least 5 seconds apart")
-    expect(card).to_contain_text("Artwork access needs confirmation after HTTP 403")
+    expect(card).to_contain_text("Artwork access needs confirmation after HTTP 401")
     expect(card).to_contain_text("Earliest retry after confirmation:")
     expect(card.get_by_test_id("locg-artwork")).not_to_contain_text("Artwork cooldown ends")
     expect(card.get_by_role("button", name="Resume LOCG", exact=True)).to_have_count(0)
@@ -162,7 +227,7 @@ def test_paused_cover_job_and_separate_usage(
     )
     now += timedelta(minutes=5)
     page.reload()
-    expect(card).to_contain_text("Artwork access needs confirmation after HTTP 403")
+    expect(card).to_contain_text("Artwork access needs confirmation after HTTP 401")
     expect(card).not_to_contain_text("Earliest retry after confirmation:")
     expect(resume).to_be_disabled()
     card.get_by_role("checkbox", name="I confirmed artwork access is restored").check()

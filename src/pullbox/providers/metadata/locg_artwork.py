@@ -23,6 +23,7 @@ artwork_target: ContextVar[tuple[int | None, int | None]] = ContextVar(
 )
 
 type RouteLabel = Literal["Direct", "Metadata proxy", "TRAWL", "Upstream proxy", "Unavailable"]
+type ArtworkKind = Literal["Cover", "Thumbnail", "Character portrait", "Creator portrait"]
 
 
 def route_label(route: LocgRoute) -> RouteLabel:
@@ -36,8 +37,10 @@ def route_label(route: LocgRoute) -> RouteLabel:
 class ArtworkRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["Cover", "Thumbnail", "Character portrait", "Creator portrait"]
+    kind: ArtworkKind
     image_id: int = Field(gt=0, lt=10**18)
+    attempt: int = Field(default=1, ge=1, le=3)
+    exhausted: bool = False
     series_id: int | None = Field(default=None, gt=0)
     issue_id: int | None = Field(default=None, gt=0)
     route: RouteLabel

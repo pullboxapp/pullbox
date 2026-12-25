@@ -40,6 +40,9 @@ HOURLY_LIMIT = 100
 MIN_INTERVAL = 15
 MAX_INTERVAL = 30
 ARTWORK_INTERVAL = 5
+ARTWORK_403_RETRY = 30
+ARTWORK_MAX_ATTEMPTS = 3
+_MAX_ARTWORK_FAILURES = 256
 _LEDGER = "locg-budget-v1"
 type Operation = Literal[
     "Search", "Catalog", "Issue details", "Series details", "Editions", "Issue counts"
@@ -186,7 +189,9 @@ class ArtworkDeferredError(Exception):
 
     def __init__(
         self,
-        reason: Literal["cooldown", "access", "metadata", "proxy", "history", "disabled"],
+        reason: Literal[
+            "cooldown", "artwork_403", "access", "metadata", "proxy", "history", "disabled"
+        ],
         until: datetime | None = None,
     ) -> None:
         super().__init__(reason)
@@ -194,9 +199,84 @@ class ArtworkDeferredError(Exception):
         self.until = until
 
 
+class ArtworkFailure(BaseModel):
+    attempts: int = Field(ge=1, le=ARTWORK_MAX_ATTEMPTS)
+    at: AwareDatetime
+
+
 class ArtworkUsage(_Usage):
     thumbnails: int = Field(default=0, ge=0)
     last_request: ArtworkRequest | None = None
+    failures: dict[str, ArtworkFailure] = Field(
+        default_factory=dict, max_length=_MAX_ARTWORK_FAILURES
+    )
+    last_denied: str | None = None
+    backoff: int = Field(default=0, ge=0, le=3600)
+
+    def trim(self, now: datetime) -> None:
+        super().trim(now)
+        # Older versions persisted a manual hold as well as a deadline. Keep
+        # any outstanding deadline, including a longer server Retry-After.
+        if self.hold and self.last_status == 403:
+            self.hold = None
+        self.failures = {
+            key: entry for key, entry in self.failures.items() if entry.at > now - timedelta(days=1)
+        }
+        if self.last_denied not in self.failures:
+            self.last_denied = None
+            self.backoff = 0
+
+    def exhausted(self, key: str) -> bool:
+        failure = self.failures.get(key)
+        return bool(failure and failure.attempts >= ARTWORK_MAX_ATTEMPTS)
+
+    def gate(self) -> ArtworkDeferredError | None:
+        if self.hold:
+            return ArtworkDeferredError("access")
+        if self.paused_until:
+            return ArtworkDeferredError(
+                "artwork_403" if self.last_status == 403 else "cooldown", self.paused_until
+            )
+        return None
+
+    def record(
+        self,
+        now: datetime,
+        status: int | None,
+        pause: float,
+        valid: bool,
+        request: ArtworkRequest | None,
+    ) -> None:
+        self.last_status = status
+        self.last_request = request
+        self.next_send = now + timedelta(seconds=ARTWORK_INTERVAL)
+        if valid:
+            self.last_success = now
+        key = f"{request.kind}:{request.image_id}" if request else ""
+        previous = self.failures.get(key)
+        if request and previous:
+            request.attempt = min(previous.attempts + 1, ARTWORK_MAX_ATTEMPTS)
+        if status == 401:
+            self.hold = uuid4().hex
+        elif status == 403 and not (request and request.result == "Missing image"):
+            if request:
+                if not previous and len(self.failures) >= _MAX_ARTWORK_FAILURES:
+                    oldest = min(self.failures, key=lambda k: self.failures[k].at)
+                    del self.failures[oldest]
+                self.failures[key] = ArtworkFailure(attempts=request.attempt, at=now)
+                request.exhausted = self.exhausted(key)
+                if self.backoff or (self.last_denied and self.last_denied != key):
+                    self.backoff = min(3600, max(300, 2 * self.backoff))
+                self.last_denied = key
+            if not request or not request.exhausted:
+                pause = max(pause, ARTWORK_403_RETRY)
+            pause = max(pause, self.backoff)
+        elif valid or status == 404 or (request and request.result == "Missing image"):
+            self.failures.pop(key, None)
+            self.last_denied = None
+            self.backoff = 0
+        if pause:
+            self.paused_until = max(self.paused_until or now, now + timedelta(seconds=pause))
 
 
 class _Ledger[T: (Budget, ArtworkUsage)]:
@@ -279,12 +359,16 @@ class ArtworkLedger(_Ledger[ArtworkUsage]):
     model = ArtworkUsage
     initial: ClassVar[dict[str, object]] = {}
 
-    async def reserve(self, *, full: bool, check_route: Callable[[], object]) -> datetime:
+    async def reserve(
+        self, *, full: bool, check_route: Callable[[], object], key: str = ""
+    ) -> datetime | None:
         async with self._locked() as data:
             now = self.now()
-            if data.hold:
-                raise ArtworkDeferredError("access")
-            if until := data.paused_until or data.active_until or data.next_send:
+            if data.exhausted(key):
+                return None
+            if gate := data.gate():
+                raise gate
+            if until := data.active_until or data.next_send:
                 raise ArtworkDeferredError("cooldown", until)
             check_route()
             data.total += 1
@@ -305,24 +389,13 @@ class ArtworkLedger(_Ledger[ArtworkUsage]):
         pause: float,
         valid: bool,
         request: ArtworkRequest | None = None,
-    ) -> None:
+    ) -> ArtworkUsage:
         async with self._locked() as data:
             now = self.now()
             if data.last_attempt == started:
                 data.active_until = None
-                data.last_status = status
-                data.last_request = request
-            data.next_send = now + timedelta(seconds=ARTWORK_INTERVAL)
-            if valid:
-                data.last_success = now
-            if pause:
-                data.paused_until = max(data.paused_until or now, now + timedelta(seconds=pause))
-            if status == 401 or (
-                status == 403 and not (request and request.result == "Missing image")
-            ):
-                data.hold = uuid4().hex
-                data.last_status = status
-                data.last_request = request
+            data.record(now, status, pause, valid, request)
+            return data
 
 
 class LocgLedger(_Ledger[Budget]):

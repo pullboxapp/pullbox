@@ -116,6 +116,11 @@
               {% if locg_artwork.last_request %}
                 {% set attempt = locg_artwork.last_request %}
                 <p>{{ attempt.kind }} ID {{ attempt.image_id }} &middot; {{ attempt.route }} &middot; {{ attempt.result }}</p>
+                {% if attempt.exhausted %}
+                  <p>Skipped this image after three HTTP 403 responses. Other images can continue.</p>
+                {% elif locg_artwork.last_status == 403 and attempt.result == 'Access denied' %}
+                  <p>Attempt {{ attempt.attempt }} of 3. No confirmation needed.</p>
+                {% endif %}
                 {% if attempt.series_id %}
                   <p><a class="text-pb-accent underline" href="/series/{{ attempt.series_id }}">Series ID {{ attempt.series_id }}</a>
                   {% if attempt.issue_id %} &middot; <a class="text-pb-accent underline" href="/issues/{{ attempt.issue_id }}">Issue ID {{ attempt.issue_id }}</a>{% endif %}</p>

@@ -66,6 +66,7 @@ def _status(data: dict[str, Any], waiting: str | None) -> tuple[JobState, str]:
                 "then choose Resume artwork."
             ),
             "cooldown": "Waiting for the LOCG artwork cooldown",
+            "artwork_403": "LOCG artwork returned HTTP 403",
             "metadata": "Waiting for LOCG metadata access. Check Settings > Metadata.",
             "disabled": "LOCG is disabled. Check Settings > Metadata.",
             "proxy": "Check the LOCG connection in Settings > Metadata.",
