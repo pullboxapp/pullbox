@@ -655,17 +655,14 @@ def test_editor_select_preview_apply_and_validation_retention(
     dialog.get_by_label("New Title", exact=True).fill("My corrected title")
     expect(dialog.get_by_role("button", name="New File rating", exact=True)).to_have_count(0)
     dialog.get_by_label("New Content rating", exact=True).fill("Teen")
-    dialog.get_by_role("button", name="New Manga", exact=True).click()
-    page.get_by_role("option", name="Yes (right to left)", exact=True).click(timeout=4000)
+    expect(dialog.get_by_role("button", name="New Manga", exact=True)).to_have_count(0)
 
     def copy(label, document):
         dialog.get_by_role("button", name=f"Compare {label} sources", exact=True).click()
         dialog.get_by_role("menuitem", name=document + ":", exact=False).click()
 
-    copy("Tags", "ComicInfo.xml")
-    tags = dialog.get_by_label("New Tags", exact=True)
-    expect(tags).to_have_value("City\nNight")
-    tags.fill("City\nHarbor")
+    expect(dialog.get_by_label("New Tags", exact=True)).to_have_count(0)
+    expect(dialog.get_by_role("button", name="Compare Tags sources")).to_have_count(0)
     expect(dialog.get_by_label("New Series groups", exact=True)).to_have_count(0)
     expect(dialog.get_by_role("button", name="Compare Series groups sources")).to_have_count(0)
     expect(dialog.get_by_role("button", name="Use Metron ISBN", exact=True)).to_have_count(0)
@@ -740,12 +737,10 @@ def test_editor_select_preview_apply_and_validation_retention(
                 {"name": "Elsewhere, too", "designation": None},
             ],
         },
-        "manga": {"source": "custom", "value": "YesAndRightToLeft"},
         "community_rating": {"source": "custom", "value": "0"},
         "notes": {"source": "custom", "value": "Scan note"},
         "title": {"source": "custom", "value": "My corrected title"},
         "content_rating": {"source": "custom", "value": "Teen"},
-        "tags": {"source": "custom", "value": "City\nHarbor"},
         "imprint": {"source": "custom", "value": "Harbor Noir"},
         "story_arcs": {
             "source": "custom",

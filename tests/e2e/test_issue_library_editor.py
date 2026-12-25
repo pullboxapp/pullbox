@@ -99,7 +99,7 @@ def test_unowned_issue_edits_use_the_shared_controls_without_file_access(
 
 
 @pytest.mark.usefixtures("sync_disabled")
-def test_featured_names_are_individual_explicit_choices(authed_page, seeded_server):
+def test_hidden_featured_name_does_not_replace_character_choices(authed_page, seeded_server):
     page = authed_page
     remote = []
 
@@ -166,31 +166,19 @@ def test_featured_names_are_individual_explicit_choices(authed_page, seeded_serv
     page.get_by_role("button", name="Edit metadata", exact=True).click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     field = dialog.get_by_label("New Main character or team", exact=True)
-    compare = dialog.get_by_role("button", name="Compare Main character or team sources")
-    expect(field).to_have_value("")
-    compare.click()
-    expect(dialog.get_by_role("menuitem")).to_have_count(5)
-    expect(dialog.get_by_role("menuitem", name="ComicInfo.xml: Saved lead")).to_be_visible()
-    dialog.get_by_role("menuitem", name="ComicInfo.xml (team): X-Men").click()
-    expect(field).to_have_value("X-Men")
+    expect(dialog.get_by_label("New Characters", exact=True)).to_be_visible()
+    expect(field).to_have_count(0)
     assert not remote
     dialog.get_by_role("button", name="Fetch provider values").click()
     expect(dialog.get_by_text("Provider comparison finished.")).to_be_visible()
-    expect(field).to_have_value("X-Men")
-    compare.click()
-    expect(dialog.get_by_role("menuitem")).to_have_count(6)
-    expect(dialog.get_by_role("menuitem", name="MetronInfo.xml (character): Logan")).to_be_visible()
-    expect(dialog.get_by_role("menuitem", name="GCD Local (appearance): Wolverine")).to_be_visible()
-    dialog.get_by_role("menuitem", name="Metron (character): Wolverine").click()
-    expect(field).to_have_value("Wolverine")
-    field.fill("Logan")
-    expect(dialog.get_by_text("Selected source: Metron (character)")).not_to_be_visible()
-    compare.click()
-    dialog.get_by_role("menuitem", name="GCD Local (appearance): Skaar").click()
+    expect(field).to_have_count(0)
+    expect(
+        dialog.get_by_role("button", name="Compare Main character or team sources")
+    ).to_have_count(0)
     dialog.get_by_role("button", name="Compare Characters sources").click()
     dialog.get_by_role("menuitem", name="Metron: Logan Storm").click()
     expect(dialog.get_by_label("New Characters", exact=True)).to_have_value("Logan\nStorm")
-    expect(field).to_have_value("Skaar")
+    expect(field).to_have_count(0)
     with page.expect_request(
         lambda req: req.method == "PATCH" and req.url.endswith("/metadata-editor/library")
     ) as sent:
@@ -205,17 +193,11 @@ def test_featured_names_are_individual_explicit_choices(authed_page, seeded_serv
             protect=False,
             selection={"source": "metron_api", "proof": "9" * 64, "resource_ids": ["73", "91"]},
         ),
-        "main_character_or_team": {
-            "source": "custom",
-            "value": "Skaar",
-            "protect": False,
-            "selection": {"source": "gcd_local", "proof": "c" * 64},
-        },
     }
     assert remote == [True]
 
 
-def test_unowned_issue_feature_and_review_preserve_summary(authed_page, seeded_server):
+def test_unowned_issue_review_preserves_summary(authed_page, seeded_server):
     page = authed_page
     page.goto(f"{seeded_server}/issues/2")
     edit = page.get_by_role("button", name="Edit metadata", exact=True)
@@ -225,7 +207,8 @@ def test_unowned_issue_feature_and_review_preserve_summary(authed_page, seeded_s
     original = summary.input_value()
     name = dialog.get_by_label("New Main character or team", exact=True)
     review = dialog.get_by_label("New Review", exact=True)
-    name.fill("Robin, the Boy Wonder")
+    expect(name).to_have_count(0)
+    expect(dialog.locator("#issue-editor-value-description_kind")).to_have_count(0)
     review.fill("Fantastic art.\n\nA slow start.")
     lock = dialog.get_by_role("button", name="Protect Review from refresh")
     lock.click()
@@ -233,21 +216,17 @@ def test_unowned_issue_feature_and_review_preserve_summary(authed_page, seeded_s
     expect(dialog).not_to_be_visible()
     edit.click()
     expect(summary).to_have_value(original)
-    expect(name).to_have_value("Robin, the Boy Wonder")
-    expect(name).to_be_enabled()
+    expect(name).to_have_count(0)
     expect(review).to_have_value("Fantastic art.\n\nA slow start.")
     expect(review).to_be_disabled()
     lock.click()
     review.clear()
-    name.clear()
     dialog.get_by_role("button", name="Save changes").click()
     expect(dialog).not_to_be_visible()
 
 
 @pytest.mark.usefixtures("sync_disabled")
-def test_library_flags_display_a_friendly_choice_but_save_the_exact_xml_value(
-    authed_page, seeded_server
-):
+def test_library_flags_keep_color_without_manga_choices(authed_page, seeded_server):
     page = authed_page
     choice = {"source": "ComicInfo.xml", "value": "YesAndRightToLeft", "proof": "b" * 64}
     page.route(
@@ -274,10 +253,8 @@ def test_library_flags_display_a_friendly_choice_but_save_the_exact_xml_value(
     page.goto(f"{seeded_server}/issues/1")
     page.get_by_role("button", name="Edit metadata", exact=True).click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
-    dialog.get_by_role("button", name="Compare Manga sources", exact=True).click()
-    dialog.get_by_role("menuitem", name="ComicInfo.xml: Yes (right to left)").click()
-    expect(dialog.locator("#issue-editor-value-manga")).to_contain_text("Yes (right to left)")
-    expect(dialog.get_by_text("Selected source: ComicInfo.xml", exact=True)).to_be_visible()
+    expect(dialog.get_by_role("button", name="Compare Manga sources")).to_have_count(0)
+    expect(dialog.locator("#issue-editor-value-manga")).to_have_count(0)
     dialog.get_by_role("button", name="Physical publication details").click()
     dialog.get_by_role("button", name="Compare Interior color sources").click()
     dialog.get_by_role("menuitem", name="ComicInfo.xml: Color (unspecified)").click()
@@ -295,48 +272,7 @@ def test_library_flags_display_a_friendly_choice_but_save_the_exact_xml_value(
             "protect": False,
             "selection": {"source": "ComicInfo.xml", "proof": "a" * 64},
         },
-        "manga": {
-            "source": "custom",
-            "value": "YesAndRightToLeft",
-            "protect": False,
-            "selection": {"source": "ComicInfo.xml", "proof": "b" * 64},
-        },
     }
-
-
-def test_summary_type_is_optional_and_does_not_change_summary_text(authed_page, seeded_server):
-    page = authed_page
-    page.goto(f"{seeded_server}/issues/2")
-    edit = page.get_by_role("button", name="Edit metadata", exact=True)
-    edit.click()
-    dialog = page.get_by_role("dialog", name="Edit issue metadata")
-    summary = dialog.get_by_label("New Summary", exact=True)
-    original = summary.input_value()
-    kind = dialog.locator("#issue-editor-value-description_kind")
-    expect(kind).to_contain_text("Choose a value")
-    kind.click()
-    page.get_by_role("option", name="Synopsis", exact=True).click()
-    dialog.get_by_role("button", name="Undo Summary type value change").click()
-    expect(kind).to_contain_text("Choose a value")
-    kind.click()
-    page.get_by_role("option", name="Publisher solicitation", exact=True).click()
-    lock = dialog.get_by_role("button", name="Protect Summary type from refresh", exact=True)
-    lock.click()
-    save = dialog.get_by_role("button", name="Save changes")
-    save.click()
-    expect(dialog).to_be_hidden()
-    edit.click()
-    expect(kind).to_contain_text("Publisher solicitation")
-    expect(kind).to_be_disabled()
-    expect(summary).to_have_value(original)
-    lock.click()
-    kind.click()
-    page.get_by_role("option", name="No value", exact=True).click()
-    save.click()
-    expect(dialog).to_be_hidden()
-    edit.click()
-    expect(kind).to_contain_text("Choose a value")
-    expect(summary).to_have_value(original)
 
 
 def test_library_flags_save_reopen_and_clear_without_a_file(authed_page, seeded_server):
@@ -351,11 +287,7 @@ def test_library_flags_save_reopen_and_clear_without_a_file(authed_page, seeded_
     expect(physical).to_have_attribute("aria-expanded", "false")
     color = dialog.locator("#issue-editor-value-interior_color")
     cover = dialog.locator("#issue-editor-value-cover_color")
-    expect(manga).to_contain_text("Choose a value")
-    manga.click()
-    page.get_by_role("option", name="Yes (right to left)", exact=True).click()
-    lock = dialog.get_by_role("button", name="Protect Manga from refresh", exact=True)
-    lock.click()
+    expect(manga).to_have_count(0)
     physical.click()
     cover.click()
     page.get_by_role("searchbox", name="Search options").fill("full")
@@ -367,16 +299,14 @@ def test_library_flags_save_reopen_and_clear_without_a_file(authed_page, seeded_
     dialog.get_by_role("button", name="Save changes").click()
     expect(dialog).not_to_be_visible()
     edit.click()
-    expect(manga).to_contain_text("Yes (right to left)")
-    expect(manga).to_be_disabled()
+    expect(manga).to_have_count(0)
     expect(physical).to_have_attribute("aria-expanded", "false")
     physical.click()
     expect(color).to_contain_text("Black and White")
     expect(color).to_be_disabled()
     expect(cover).to_contain_text("Full Color")
     protect.click()
-    lock.click()
-    for field in (color, cover, manga):
+    for field in (color, cover):
         field.click()
         page.get_by_role("option", name="No value", exact=True).click()
     dialog.get_by_role("button", name="Save changes").click()
@@ -385,10 +315,10 @@ def test_library_flags_save_reopen_and_clear_without_a_file(authed_page, seeded_
     physical.click()
     expect(color).to_contain_text("Choose a value")
     expect(cover).to_contain_text("Choose a value")
-    expect(manga).to_contain_text("Choose a value")
+    expect(manga).to_have_count(0)
 
 
-def test_unowned_issue_has_one_title_and_independent_manga_volume(authed_page, seeded_server):
+def test_unowned_issue_has_one_title_without_manga_volume(authed_page, seeded_server):
     page = authed_page
     page.goto(f"{seeded_server}/issues/2")
     edit = page.get_by_role("button", name="Edit metadata", exact=True)
@@ -397,20 +327,14 @@ def test_unowned_issue_has_one_title_and_independent_manga_volume(authed_page, s
     title = dialog.get_by_label("New Title", exact=True)
     original = title.input_value()
     expect(dialog.get_by_label("New Collection title", exact=True)).to_have_count(0)
-    volume = dialog.get_by_label("New Manga volume", exact=True)
+    expect(dialog.get_by_label("New Manga volume", exact=True)).to_have_count(0)
     title.fill("Vol. 2: The City & Beyond")
-    volume.fill("007-B")
-    lock = dialog.get_by_role("button", name="Protect Manga volume from refresh")
-    lock.click()
     dialog.get_by_role("button", name="Save changes").click()
     expect(dialog).not_to_be_visible()
     edit.click()
     expect(title).to_have_value("Vol. 2: The City & Beyond")
     expect(title).to_be_enabled()
-    expect(volume).to_have_value("007-B")
-    expect(volume).to_be_disabled()
-    lock.click()
-    volume.clear()
+    expect(dialog.get_by_label("New Manga volume", exact=True)).to_have_count(0)
     title.fill(original)
     dialog.get_by_role("button", name="Save changes").click()
     expect(dialog).not_to_be_visible()
@@ -663,8 +587,7 @@ def test_library_labels_can_be_saved_and_locked_independently(authed_page, seede
     tags = dialog.get_by_label("New Tags", exact=True)
     genres = dialog.get_by_label("New Genres", exact=True)
     keywords = dialog.get_by_label("New Keywords", exact=True)
-    expect(tags).to_be_visible()
-    tags.fill("Noir\nSigned")
+    expect(tags).to_have_count(0)
     for name in ("Crime", "Noir"):
         genres.click()
         page.get_by_role("option", name=name, exact=True).click()
@@ -683,15 +606,10 @@ def test_library_labels_can_be_saved_and_locked_independently(authed_page, seede
     save.click()
     expect(dialog).not_to_be_visible()
     edit.click()
-    expect(tags).to_have_value("Noir\nSigned")
+    expect(tags).to_have_count(0)
     expect(keywords).to_have_value("Noir\nNew York, NY")
     expect(keywords).to_be_disabled()
     expect(genres).to_be_disabled()
-    tags.clear()
-    save.click()
-    expect(dialog).not_to_be_visible()
-    edit.click()
-    expect(tags).to_have_value("")
     for name in ("Crime", "Noir", "Cozy mystery"):
         expect(dialog.get_by_role("button", name=f"Remove {name}", exact=True)).to_be_disabled()
     expect(genres).to_be_disabled()
@@ -709,9 +627,18 @@ def test_library_labels_can_be_saved_and_locked_independently(authed_page, seede
     expect(keywords).to_have_value("")
 
 
-def test_hidden_series_groups_do_not_enter_library_edits(authed_page, seeded_server):
+def test_hidden_issue_fields_do_not_enter_library_edits(authed_page, seeded_server):
     page = authed_page
     saves = []
+    hidden = {
+        "series_groups": "Ultimate Universe Trades\nEvent books",
+        "collection_title": "File edition",
+        "tags": "Signed",
+        "manga": "YesAndRightToLeft",
+        "manga_volume": "007-B",
+        "main_character_or_team": "Robin",
+        "description_kind": "synopsis",
+    }
 
     def library(route):
         if route.request.method == "PATCH":
@@ -720,11 +647,8 @@ def test_hidden_series_groups_do_not_enter_library_edits(authed_page, seeded_ser
             json={
                 "revision": "a" * 64,
                 "source_labels": {"series_groups": "ComicInfo.xml"},
-                "protected_fields": ["series_groups", "collection_title"],
-                "values": {
-                    "series_groups": "Ultimate Universe Trades\nEvent books",
-                    "collection_title": "File edition",
-                },
+                "protected_fields": list(hidden),
+                "values": hidden,
             }
         )
 
@@ -734,9 +658,19 @@ def test_hidden_series_groups_do_not_enter_library_edits(authed_page, seeded_ser
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     title = dialog.get_by_label("New Title", exact=True)
     expect(title).to_be_visible()
-    expect(dialog.get_by_label("New Collection title", exact=True)).to_have_count(0)
-    expect(dialog.get_by_label("New Series groups", exact=True)).to_have_count(0)
-    expect(dialog.get_by_role("button", name="Protect Series groups from refresh")).to_have_count(0)
+    for key in hidden:
+        expect(dialog.locator(f"#issue-editor-value-{key}")).to_have_count(0)
+    for label in (
+        "Tags",
+        "Manga",
+        "Manga volume",
+        "Main character or team",
+        "Summary type",
+        "Collection title",
+        "Series groups",
+    ):
+        expect(dialog.get_by_label("New " + label, exact=True)).to_have_count(0)
+        expect(dialog.get_by_role("button", name=f"Protect {label} from refresh")).to_have_count(0)
     title.fill("Volume 2: All Power to the People")
     dialog.get_by_role("button", name="Save changes", exact=True).click()
     expect(dialog).to_be_hidden()
@@ -1191,7 +1125,6 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
         ("Edition", "Omnibus"),
         ("Construction", "Case Bound"),
         ("Cover color", "Grayscale"),
-        ("Summary type", "Synopsis"),
     ],
 )
 def test_library_only_edit_uses_library_save_even_for_a_comic_with_a_file(
@@ -1208,10 +1141,9 @@ def test_library_only_edit_uses_library_save_even_for_a_comic_with_a_file(
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     expect(dialog.get_by_text("Changes sync to ComicInfo.xml", exact=False)).to_be_visible()
     physical = dialog.get_by_role("button", name="Physical publication details", exact=True)
-    in_group = label not in {"Summary type", "Distributor SKU"}
-    if in_group:
-        physical.click()
     dropdown = label != "Distributor SKU"
+    if dropdown:
+        physical.click()
     field = (
         dialog.get_by_role("button", name=f"New {label}", exact=True)
         if dropdown
@@ -1232,8 +1164,7 @@ def test_library_only_edit_uses_library_save_even_for_a_comic_with_a_file(
     page.on("request", record_action)
     if dropdown:
         field.click()
-        if label != "Summary type":
-            page.get_by_role("searchbox", name="Search options").fill(value[:5])
+        page.get_by_role("searchbox", name="Search options").fill(value[:5])
         page.get_by_role("option", name=value, exact=True).click()
     else:
         field.fill(value)
@@ -1242,7 +1173,7 @@ def test_library_only_edit_uses_library_save_even_for_a_comic_with_a_file(
     expect(dialog).to_be_hidden()
     assert actions == [("PATCH", "library")]
     edit.click()
-    if in_group:
+    if dropdown:
         physical.click()
     if dropdown:
         expect(field).to_contain_text(value)

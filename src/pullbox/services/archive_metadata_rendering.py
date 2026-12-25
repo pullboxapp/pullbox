@@ -40,7 +40,7 @@ from pullbox.core.metadata_identity import (
 from pullbox.core.metadata_xml import MetadataXmlError, parse_metadata_xml
 from pullbox.core.metroninfo_schema import metron_credit_roles, validate_metroninfo_xml
 from pullbox.schemas.issue_file_metadata import PublisherIdRemoval, SharedXmlChoices
-from pullbox.schemas.issue_metadata_editor import EditorXmlField
+from pullbox.schemas.issue_metadata_editor import HIDDEN_ISSUE_XML_FIELDS, EditorXmlField
 from pullbox.schemas.metadata_issue_arcs import ArcProjection, comicinfo_arcs
 from pullbox.schemas.metadata_issue_prices import project_prices, xml_prices_match
 from pullbox.schemas.metadata_labels import LABEL_XML_PATHS, METRON_TITLE_LISTS, GenreProjection
@@ -110,6 +110,7 @@ def render_archive_metadata(
     replace_managed: bool = False,
     shared_choices: SharedXmlChoices | None = None,
     preserve_genre_variants: bool = False,
+    preserve_hidden_fields: bool = False,
     genre_projection: GenreProjection | None = None,
     arc_projection: ArcProjection | None = None,
     reviewed_xml_fields: frozenset[EditorXmlField] = frozenset(),
@@ -240,6 +241,8 @@ def render_archive_metadata(
     protected = {o.field for o in issue.origins if o.user_override}
     if not reviewed_xml_fields <= protected:
         raise ArchiveMetadataRenderError("invalid_choice")
+    if preserve_hidden_fields:
+        protected.difference_update(HIDDEN_ISSUE_XML_FIELDS - reviewed_xml_fields)
     _render_credits(issue, archive, ci, mi, reviewed="credits" in reviewed_xml_fields)
     if "web_links" in protected:
         try:
@@ -404,6 +407,7 @@ def render_archive_metadata(
         ci,
         mi,
         shared_choices,
+        preserve_tags=preserve_hidden_fields and "tags" not in reviewed_xml_fields,
         genre_context=issue if preserve_genre_variants else None,
         content_rating=issue.values.content_rating,
         approved_rating=rating,

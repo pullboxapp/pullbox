@@ -5,9 +5,8 @@
 Choose **Metadata Sources > Edit metadata** on an issue, even before acquiring
 a file. The library is always the editing target. Edit the title, alternative issue number,
 final order cutoff,
-story arcs, genres, tags, keywords,
-black and white, manga, manga volume, main character or team,
-summary, summary type, notes, review, cover date,
+story arcs, genres, keywords, cover and interior colors,
+summary, notes, review, cover date,
 publication date, store date, catalog page count, content rating, imprint,
 indicia publisher, cover brands, publication frequency, creator credits,
 variant name, edition format, cover type, printing, distributor SKU,
@@ -110,11 +109,8 @@ provider IDs. Protected dates, missing evidence and other differences stay
 in review. **Fetch provider values** can refresh missing evidence. A preview
 does not write either document.
 
-**Summary type** is optional. Choose **Synopsis** for a plot summary or
-**Publisher solicitation** for promotional copy. Leave the field blank
-when the type is unknown. The choice, its source and its lock are separate
-from the Summary text. Changing only this choice updates the library,
-not ComicInfo.xml, MetronInfo.xml or series.json.
+**Summary** stays editable. Editing it leaves the saved summary type, its
+source and its refresh lock unchanged.
 
 **Story arcs**, below **Appearances**, shows confirmed chapters from active
 reading lists when the issue has no saved list or protected blank. The total
@@ -143,11 +139,8 @@ It is separate from the cover, publication and store dates. It does not
 schedule a download. The cutoff can be left empty, has its own lock and
 is not inferred from release summaries or written into XML.
 
-**Genres** and **Tags** each have their own ordered list, source and lock.
-Enter one label per line without commas or choose a list from ComicInfo.xml
-or MetronInfo.xml. The same label can be both a tag and a genre. Clearing one
-list does not clear the other. A file save preserves Metron resource IDs only
-for retained labels in the same list.
+**Genres** has its own ordered list, source and lock. Choose a genre or add a
+custom name. Changing Genres does not change Tags or Keywords.
 
 **Keywords** is a library-only list. Enter one keyword per line, including
 commas within a phrase, or choose a list supplied by the linked GCD issue
@@ -164,25 +157,11 @@ Title. A different existing collection label, a protected blank and individual
 Story titles are preserved. A rename follows the saved title only when both
 documents still match it. Series groups and Story arcs remain independent.
 
-**Manga volume** is a separate issue label. Type it directly or select a value
-from MetronInfo.xml on a managed comic. It is not inferred from the series
-volume or issue number and does not change reading direction.
-
-**Black and white** and **Manga** accept **Unknown**, **No** or **Yes**.
-**Manga** also offers **Yes (right to left)**. Choose **No value** to remove
-a saved flag rather than record **Unknown**. You can select a value from
-ComicInfo.xml or set it yourself. A file save writes these fields only to
-ComicInfo.xml. Neither affects Manga volume, page order or reader preferences.
-
-**Main character or team** names one featured character or team without changing
-the cast. The dropdown offers the explicit ComicInfo.xml value first, then
-individual names from verified issue details (Comic Vine API, Metron, GCD
-Local and GCD API) and embedded character or team lists in either XML file.
-GCD's unstructured story lists supply plain names labeled **appearance**, not
-inferred roles. Omit ambiguous rosters and annotated names. Retain each source
-separately; never select the first name automatically or use these suggestions
-to assign characters, teams or a lead during refresh. The Comic Vine local
-catalog has no cast list. No extra provider calls are needed for the suggestions.
+The Issue editor no longer shows **Tags**, **Manga**, **Manga volume**,
+**Main character or team** or **Summary type**. Existing values and locks
+remain in the library. Editing other fields preserves these labels in
+each XML file, even when their tag lists differ. Use **Appearances** for
+Characters and Teams, and **Physical publication details** for Interior color.
 
 **Review** is multiline text, separate from Summary, Notes and ratings.
 Type a review or choose one from ComicInfo.xml. When comic synchronization is enabled,
@@ -392,7 +371,7 @@ which values to keep. **Resolve metadata differences** lists the choices
 at the top. With comic synchronization on, the editor fills eligible empty,
 unprotected fields when the available file values agree. These are draft
 values, not writes. A library-only save leaves untouched suggestions out.
-For compatible credits, genres and tags, **Combine** previews the merged
+For compatible credits and genres, **Combine** previews the merged
 value and is never preselected. Choose it explicitly or edit the field
 below. A combined value is an edit, not a claim that one provider supplied it.
 
@@ -653,15 +632,15 @@ or a stale link does not produce an issue shortcut.
 | Cover brands | Up to 128 distinct names, one per line, up to 255 characters each | None | None | Library only. Keeps the list in the selected order, with a single saved source and lock. Commas are part of a name. |
 | Summary | Bounded text | Summary | Summary | Editable |
 | Review, scan information | Separate multiline text fields, up to 20,000 characters each | Review, ScanInformation | No native equivalent | Choose a library or ComicInfo value, enter text, or explicitly clear. Neither field changes the summary, Notes, or MetronInfo. |
-| Main character or team | One printable name, up to 255 characters | MainCharacterOrTeam | No native equivalent | A comma can be part of the name. Does not change the character/team lists or their IDs. |
+| Main character or team | Preserved | MainCharacterOrTeam | No native equivalent | Independent of Characters and Teams. |
 | Alternate series, number in alternate series | Single-line text, up to 255 characters each | AlternateSeries, AlternateNumber | No native equivalent | Crossover grouping and position; neither changes the tracked series or issue. |
 | Total in alternate series | Whole number from 0 to 2147483647, or -1 for unknown | AlternateCount | No native equivalent | Descriptive only; does not add issues or change the parent series count. |
 | Alternative issue number | Single-line text, up to 255 characters | No native equivalent | AlternativeNumber | Kept separate from the crossover position. Both number fields preserve letters and leading zeros. |
-| Manga volume | One printable line, up to 4096 characters | No native equivalent | MangaVolume | A label such as 007-B; keeps leading zeros and letters. Does not change the series volume, tracked issue number, ComicInfo manga flag, or reading direction. |
+| Manga volume | Preserved | No native equivalent | MangaVolume | Keeps leading zeros and letters. Independent of the series volume. |
 | Reprints | Up to 128 distinct entries, one per line, up to 4096 characters each | No native equivalent | Reprints/Reprint | Commas are part of the label. Exact, unambiguous retained labels keep their IDs when reordered. Renamed and new entries receive no ID. Clearing removes the list, not any comic. |
 | Universes | Up to 128 distinct pairs of name and optional designation, up to 4096 printable characters per value | No native equivalent | Universes/Universe/Name and Designation | Add, reorder, remove, or correct pairs. Two universes can share a name. IDs stay with exact, unambiguous retained pairs and are never copied onto a renamed or redesignated entry. |
 | Black and white | Unknown, No, Yes, or clear | BlackAndWhite | No native equivalent | Clear removes the field; it does not mean No. |
-| Manga | Same choices, plus Yes (right to left) | Manga | No native equivalent | Corrects the book's metadata, not the reader's settings, page order, or Metron's manga volume number. |
+| Manga | Preserved | Manga | No native equivalent | Independent of reader preferences and manga volume. |
 | Notes | Plain text, up to 4096 characters including protected markers | Notes | Notes | Choose the prose from either file, enter text, or clear it. Each document keeps its own trailing identity markers. |
 | Cover date | ISO date | Year/Month/Day | CoverDate | Editable, distinct from store date |
 | Publication date | Printed wording and calendar precision | None | None | Library only. Never substitutes for the cover or on-sale date. |
@@ -672,8 +651,8 @@ or a stale link does not produce an issue shortcut.
 | Creator credits | Up to 128 normalized Name / Role entries | Role-specific elements | Credits | An explicit edit can add a distinct creator while preserving identified Metron credits. Removing or relabeling identified entries is blocked. |
 | Content rating | Selected or entered label | AgeRating | AgeRating | Use each format's native spelling as described above. |
 | Community rating | Exact score from 0 to 5, up to two decimal places | CommunityRating | CommunityRating/AverageRating | Zero is a score; clearing removes the rating. Metron's optional RatingCount stays only with the same numeric average. |
-| Tags | Up to 128 distinct labels, one per line, maximum 255 characters each | Tags, comma-separated | Tags/Tag | Editable; retained labels keep their resource IDs, added labels have no ID |
-| Genres, characters, teams, locations | Same limits as tags, separately per list | Genre, Characters, Teams, Locations | Genres/Genre, Characters/Character, Teams/Team, Locations/Location | Editable; IDs are preserved within the selected list only |
+| Tags | Preserved | Tags, comma-separated | Tags/Tag | The Issue editor leaves each document's tags and resource IDs unchanged. |
+| Genres, characters, teams, locations | Up to 128 distinct labels per list, maximum 255 characters each | Genre, Characters, Teams, Locations | Genres/Genre, Characters/Character, Teams/Team, Locations/Location | Editable; IDs are preserved within the selected list only |
 | Issue number, native provider IDs | Identity | Number/Web | Number/IDs | Protected; use validated provider linking |
 | Reference links | Ordered public HTTP(S) URLs, at most one primary | Web | URLs/URL with optional primary flag | Preview, reorder, correct, select from an XML document or clear. Provider links stay in their own document. |
 | Edition barcodes | Check digit and format | GTIN | GTIN/ISBN, GTIN/UPC | Edit either native identifier independently; explicitly select which one to use in an empty ComicInfo field. Does not change any provider match. |
@@ -834,7 +813,7 @@ Choosing a MetronInfo.xml list copies both parts, not its formatted label.
 Only an explicitly reviewed file write can change the XML; ComicInfo.xml
 has no corresponding universe field.
 
-Genres, characters, teams, locations, and tags preserve the selected order.
+Genres, characters, teams and locations preserve the selected order.
 Characters, teams and locations are queryable library lists even without a
 comic. Selecting a provider list retains its unambiguous typed resource IDs;
 changing only the lock keeps them. Manual replacements and file choices do

@@ -153,6 +153,11 @@ type EditorXmlField = Literal[
     "locations",
     "story_arcs",
 ]
+# The managed Issue editor leaves these file labels alone. Explicit file reviews
+# and recovery still understand them, including older saved requests.
+HIDDEN_ISSUE_XML_FIELDS: frozenset[EditorXmlField] = frozenset(
+    {"series_groups", "collection_title", "tags", "manga", "manga_volume", "main_character_or_team"}
+)
 EDITOR_XML_FIELDS: dict[EditorXmlField, EditorConflictField] = {
     "web_links": "xml.Web",
     "isbn": "xml.ISBN",

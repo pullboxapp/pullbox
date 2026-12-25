@@ -56,6 +56,7 @@ class _StagingRequest(BaseModel):
     metadata_state: SeriesRefreshState | None = None
     shared_choices: SharedXmlChoices | None = None
     preserve_genre_variants: bool = False
+    preserve_hidden_fields: bool = Field(default=False, strict=True)
     genre_projection: GenreProjection | None = None
     arc_projection: ArcProjection | None = None
     reviewed_xml_fields: frozenset[EditorXmlField] = frozenset()
@@ -129,6 +130,7 @@ async def stage_cbz_metadata_interruptible(
     metadata_state: SeriesRefreshState | None = None,
     shared_choices: SharedXmlChoices | None = None,
     preserve_genre_variants: bool = False,
+    preserve_hidden_fields: bool = False,
     genre_projection: GenreProjection | None = None,
     arc_projection: ArcProjection | None = None,
     reviewed_xml_fields: frozenset[EditorXmlField] = frozenset(),
@@ -169,6 +171,7 @@ async def stage_cbz_metadata_interruptible(
         metadata_state=metadata_state,
         shared_choices=shared_choices,
         preserve_genre_variants=preserve_genre_variants,
+        preserve_hidden_fields=preserve_hidden_fields,
         genre_projection=genre_projection,
         arc_projection=arc_projection,
         reviewed_xml_fields=reviewed_xml_fields,
@@ -319,6 +322,7 @@ def worker_stage_metadata(payload: dict[str, Any]) -> dict[str, Any]:
             metadata_state=request.metadata_state,
             shared_choices=request.shared_choices,
             preserve_genre_variants=request.preserve_genre_variants,
+            preserve_hidden_fields=request.preserve_hidden_fields,
             genre_projection=request.genre_projection,
             arc_projection=request.arc_projection,
             reviewed_xml_fields=request.reviewed_xml_fields,

@@ -107,18 +107,6 @@ function seriesMetadataEditor(seriesId, sync = {}) {
           choice.displayValue = field.options.find(option => option.value === choice.value)?.label;
         }
       }
-      if (name === "year_start_uncertain" || name === "year_end_uncertain") {
-        const year = field.key.slice(0, -"_uncertain".length);
-        const draft = String(this.drafts[year]?.value ?? "");
-        if (!draft) return [];
-        const matching = new Set(this.providerChoices(year.slice(7))
-          .filter(option => String(option.value) === draft).map(option => option.key));
-        for (const file of this.fileChoices[year] || []) {
-          if (String(file.value) === draft) matching.add(file.token);
-        }
-        if (this.preview.editor_fields.find(item => item.key === year)?.current === draft) matching.add("library");
-        return choices.filter(option => option.value && matching.has(option.key));
-      }
       return choices.filter(option => option.value != null && option.value !== "");
     },
     editSource(field, draft = this.drafts[field.key]) {

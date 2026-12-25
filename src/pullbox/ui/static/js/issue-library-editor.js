@@ -4,25 +4,13 @@ function issueLibraryEditor(id, managed, sync = {}) {
   const controls = metadataEditorControls(endpoint, "issue");
   const bookFields = ["volume_designation", "volume_number"];
   const xml = issueEditorDraftState("issue-xml-");
-  const valueLabel = (key, value) => {
-    if (key === "description_kind") {
-      return {synopsis: "Synopsis", solicitation: "Publisher solicitation"}[value] ?? value;
-    }
-    return key === "manga" && value === "YesAndRightToLeft" ? "Yes (right to left)" : value;
-  };
   const definitions = [
     {key: "title", label: "Title", input_type: "text", max_length: 500},
     {key: "alternative_number", label: "Alternative issue number", input_type: "text", max_length: 255,
       reason: "A secondary issue number, including legacy numbering across series relaunches."},
     {key: "genres", label: "Genres", input_type: "textarea", max_length: 32767},
-    {key: "tags", label: "Tags", input_type: "textarea", max_length: 32767,
-      reason: "One tag per line, without commas."},
     {key: "keywords", label: "Keywords", input_type: "textarea", max_length: 32767,
       reason: "Library only. Enter one keyword per line. Commas stay part of the keyword."},
-    {key: "manga", label: "Manga", input_type: "select",
-      reason: "Describes this issue. It does not change your reader settings."},
-    {key: "manga_volume", label: "Manga volume", input_type: "text", max_length: 4096,
-      reason: "A label such as 007-B. This does not change the series volume or reading direction."},
     {key: "page_count", label: "Catalog page count", input_type: "text", max_length: 12,
       reason: "Use up to three decimal places. Add ? for an uncertain count, for example 32.5?."},
     {key: "cover_date", label: "Cover date", input_type: "date"},
@@ -67,11 +55,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       reason: "Library only. Enter the distributor's order code for this edition, not the retail barcode."},
     {key: "prices", label: "Cover prices", input_type: "textarea", max_length: 200000,
       reason: "One price per line, such as 3.99 USD or 4.99 CAD. For shared currencies, include the country for MetronInfo.xml, such as FR 4.99 EUR."},
-    {key: "main_character_or_team", label: "Main character or team", input_type: "text", max_length: 255,
-      reason: "Choose a name from the cast or type one. This does not change the cast list."},
     {key: "description", label: "Summary", input_type: "textarea", max_length: 200000},
-    {key: "description_kind", label: "Summary type", input_type: "select",
-      reason: "Library only. Choose Synopsis for a plot summary or Publisher solicitation for promotional copy."},
     {key: "notes", label: "Notes", input_type: "textarea", max_length: 4096,
       reason: "Publication notes, not the story summary. File identity markers stay in their original XML document."},
     {key: "review", label: "Review", input_type: "textarea", max_length: 20000,
@@ -574,7 +558,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
           reason: (inFile && reviewed && (!field.physical || !row.editable) && row.reason) || this.original.publication_notes?.[field.key] || field.reason,
           options: field.input_type === "publication" || field.input_type === "preset"
             ? Object.entries(this.original.publication_options[field.key]).map(([value, label]) => ({value, label}))
-            : (values || []).map(value => ({value, label: valueLabel(field.key, value)})),
+            : (values || []).map(value => ({value, label: value})),
           current: field.key === "content_rating" ? this.ratingLabel(current) : current,
           current_source_label: this.savedSourceLabel(field.key),
           inherited: this.original.inherited_values?.[field.key],
@@ -628,7 +612,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
         if (field.row && !option.rows?.length) continue;
         const value = field.key === "interior_color" ? this.interiorChoice(option) : option.value;
         if (!value) continue;
-        const displayValue = this.original.publication_options?.[field.key]?.[value] || valueLabel(field.key, value);
+        const displayValue = this.original.publication_options?.[field.key]?.[value] || value;
         if (option.source === "library") {
           if (row.differs && this.mode === "file")
             choices.push({key: "library", label: "Library", value, rows: option.rows, library: true, displayValue});
@@ -645,19 +629,6 @@ function issueLibraryEditor(id, managed, sync = {}) {
           if (rows) choices.push({key: "crossover:" + source, label: source + " crossover", rows,
             displayValue: label, value: label});
         }
-      }
-      if (field.key === "main_character_or_team") {
-        const addNames = (items, label) => {
-          for (const {kind, value, selection} of items || []) {
-            choices.push({
-              key: selection.source + ":" + selection.proof,
-              label: (label || selection.source) + " (" + kind + ")",
-              value, selection,
-            });
-          }
-        };
-        for (const provider of this.compared) addNames(provider.featured_choices, provider.label);
-        addNames(row?.featured_choices);
       }
       return choices;
     },
@@ -836,7 +807,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       try { body = this.payload(); } catch (error) { this.error = error.message; return; }
       this.busy = true; this.error = "";
       this.saving = this.mode === "library" || (!body.comicinfo_merge && !body.sync_file && !body.series_choices && Object.keys(body.edits).every(key =>
-        ["description_kind", "publication_date", "indicia_publisher", "cover_brands", "publication_frequency",
+        ["publication_date", "indicia_publisher", "cover_brands", "publication_frequency",
           "keywords", "foc_date", "cover_type", "dimensions", "paper_stock",
           "volume_number", "distributor_sku"].includes(key) || (key !== "interior_color" && Object.hasOwn(this.original.publication_options || {}, key))
         || (key === "page_count" && this.libraryOnlyPages())));

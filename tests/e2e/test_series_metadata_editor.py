@@ -1301,7 +1301,7 @@ def test_series_labels_compared_locked_and_saved_independently(authed_page, seed
 
 
 @pytest.mark.usefixtures("sync_disabled")
-def test_series_publication_inputs_and_certainty(authed_page, seeded_server):
+def test_series_publication_inputs_hide_year_certainty(authed_page, seeded_server):
     page = authed_page
     writes = _capture_write(page)
     page.route(
@@ -1328,17 +1328,10 @@ def test_series_publication_inputs_and_certainty(authed_page, seeded_server):
         ("End year", "1996"),
     ):
         dialog.get_by_label("New " + label, exact=True).fill(value)
-    compare = dialog.get_by_role("button", name="Compare Start year certainty sources", exact=True)
-    expect(compare).to_be_visible()
-    dialog.get_by_label("New Start year", exact=True).fill("1986")
-    expect(compare).to_be_hidden()
-    dialog.get_by_label("New Start year", exact=True).fill("1985")
-    expect(compare).to_be_visible()
-    for label, value in (("Start year certainty", "Exact"), ("End year certainty", "Approximate")):
-        select = dialog.get_by_role("button", name="New " + label, exact=True)
-        select.click()
-        page.get_by_role("option", name=value, exact=True).click()
-        expect(select).to_contain_text(value)
+    for label in ("Start year certainty", "End year certainty"):
+        expect(dialog.get_by_text(label, exact=True)).to_have_count(0)
+        expect(dialog.get_by_role("button", name="New " + label, exact=True)).to_have_count(0)
+        expect(dialog.get_by_role("button", name=f"Compare {label} sources")).to_have_count(0)
     expect(dialog.get_by_text("Publication frequency", exact=True)).to_have_count(0)
     country = dialog.get_by_role("button", name="New Country", exact=True)
     country.click()
@@ -1349,8 +1342,8 @@ def test_series_publication_inputs_and_certainty(authed_page, seeded_server):
     dialog.get_by_role("button", name="Save changes", exact=True).click()
     expect(dialog.get_by_role("alert")).to_have_text("Test write captured.")
     edits = writes[0]["edits"]
-    assert edits["year_start_uncertain"]["value"] == "Exact"
-    assert edits["year_end_uncertain"]["value"] == "Approximate"
+    assert edits["year_start"]["value"] == 1985 and edits["year_end"]["value"] == 1996
+    assert not {"year_start_uncertain", "year_end_uncertain"} & edits.keys()
     assert edits["publication_notes"]["value"] == "First run.\n\nSecond run."
     assert edits["country"].get("protect_from_refresh", True)
     assert "publication_frequency" not in edits

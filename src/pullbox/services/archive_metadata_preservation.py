@@ -808,6 +808,7 @@ def review_preserved_roots(
     choices: SharedXmlChoices,
     *,
     editor: bool = False,
+    preserve_tags: bool = False,
     content_rating: ContentRating | None = None,
     approved_rating: SharedAgeRating | None = None,
     genre_context: MetadataSnapshot | None = None,
@@ -849,6 +850,8 @@ def review_preserved_roots(
         return selected
 
     for field, path in _shared_lists(ci, mi, genre_context):
+        if preserve_tags and field == "Tags":
+            continue
         left = embedded_labels(ci, field)
         right = tuple((n.text or "").strip() for n in mi.findall(path))
         if any(not value or ("," in value and field != "Characters") for value in right):
@@ -959,6 +962,7 @@ def coordinate_preserved_fields(
     mi: ET.Element,
     choices: SharedXmlChoices | None = None,
     *,
+    preserve_tags: bool = False,
     content_rating: ContentRating | None = None,
     approved_rating: SharedAgeRating | None = None,
     genre_context: MetadataSnapshot | None = None,
@@ -968,6 +972,7 @@ def coordinate_preserved_fields(
         ci,
         mi,
         choices or {},
+        preserve_tags=preserve_tags,
         content_rating=content_rating,
         approved_rating=approved_rating,
         genre_context=genre_context,
@@ -975,6 +980,8 @@ def coordinate_preserved_fields(
         if conflict.selected is None:
             raise ArchiveMetadataRenderError("unreconciled_field", conflict.key.split(".")[1])
     for ci_tag, mi_path in _shared_lists(ci, mi, genre_context):
+        if preserve_tags and ci_tag == "Tags":
+            continue
         left = embedded_labels(ci, ci_tag)
         right = tuple((node.text or "").strip() for node in mi.findall(mi_path))
         if any(not value or ("," in value and ci_tag != "Characters") for value in right):

@@ -123,8 +123,6 @@ async def test_one_choice_per_series_file_for_each_editor_field(managed_series):
         "keywords": ["New York, NY\nDark"],
         "country": ["GB"],
         "publication_notes": [],
-        "year_start_uncertain": [],
-        "year_end_uncertain": [],
         "year_start": ["2020"],
         "year_end": [],
         "description": ["Legacy description"],
@@ -137,6 +135,33 @@ async def test_one_choice_per_series_file_for_each_editor_field(managed_series):
         "publication_titles": ["Le Port (fr)"],
     }
     assert sidecar.read_bytes() == before
+
+
+async def test_hidden_year_certainty_follows_the_original_year_only(managed_series):
+    factory, sid, _, folder, _ = managed_series
+
+    async def edit(**edits):
+        plan = await save(factory, sid, SeriesMetadataEditorReview.model_validate({"edits": edits}))
+        async with factory() as session:
+            assert (await run_series_editor_target(session, plan, 0))["outcome"] == "saved"
+        return plan.snapshot.values
+
+    await edit(
+        year_start=dict(action="set", value=1985, protect_from_refresh=False),
+        year_end=dict(action="set", value=1996, protect_from_refresh=False),
+        year_start_uncertain=dict(action="set", value="Exact", protect_from_refresh=False),
+        year_end_uncertain=dict(action="set", value="Approximate", protect_from_refresh=False),
+    )
+    saved = await edit(publication_notes=dict(action="set", value="Unrelated"))
+    assert saved.year_start_uncertain is False and saved.year_end_uncertain is True
+    changed = await edit(year_start=dict(action="set", value=1986))
+    assert changed.year_start_uncertain is None and changed.year_end_uncertain is True
+    cleared = await edit(year_end=dict(action="clear"))
+    assert cleared.year_end is None and cleared.year_end_uncertain is None
+    metadata = json.loads((folder / "series.json").read_text())
+    for key in ("year_start_uncertain", "year_end_uncertain"):
+        assert metadata[key] is None
+        assert metadata["pullbox"]["snapshot"]["values"].get(key) is None
 
 
 async def test_historical_country_can_be_protected_but_not_assigned_as_new(managed_series):

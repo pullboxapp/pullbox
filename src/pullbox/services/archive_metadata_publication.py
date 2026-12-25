@@ -272,6 +272,7 @@ async def prepare_archive_publication(
     legacy_artist_projection: bool = False,
     identity_only: bool = False,
     preserve_genre_variants: bool = False,
+    preserve_hidden_fields: bool = False,
     unlink: UnlinkIntent | None = None,
     genre_projection: GenreProjection | None = None,
     arc_projection: ArcProjection | None = None,
@@ -289,6 +290,7 @@ async def prepare_archive_publication(
             legacy_artist_projection,
             identity_only,
             preserve_genre_variants,
+            preserve_hidden_fields,
             unlink,
             genre_projection,
             arc_projection,
@@ -307,6 +309,7 @@ def _prepare(
     legacy_artist_projection: bool = False,
     identity_only: bool = False,
     preserve_genre_variants: bool = False,
+    preserve_hidden_fields: bool = False,
     unlink: UnlinkIntent | None = None,
     genre_projection: GenreProjection | None = None,
     arc_projection: ArcProjection | None = None,
@@ -366,6 +369,7 @@ def _prepare(
                 genre_projection=genre_projection,
                 arc_projection=arc_projection,
                 preserve_genre_variants=preserve_genre_variants,
+                preserve_hidden_fields=preserve_hidden_fields,
             )
         if pair.comicinfo != files.comicinfo.payload or pair.metroninfo != files.metroninfo.payload:
             raise ArchivePublicationError("snapshot_disagrees")

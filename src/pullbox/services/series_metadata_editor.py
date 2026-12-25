@@ -86,6 +86,8 @@ from pullbox.services.series_sidecar import (
 )
 from pullbox.utilities.models import ItemState, JobState, JobType, UtilityJob, UtilityJobItem
 
+_YEAR_FLAGS = {"year_start_uncertain": "year_start", "year_end_uncertain": "year_end"}
+
 # Keep old API and sidecar fields readable without offering a second editor.
 _NON_EDITABLE = frozenset(
     {
@@ -94,6 +96,7 @@ _NON_EDITABLE = frozenset(
         "series_type",
         "color",
         "publication_frequency",
+        *_YEAR_FLAGS,
         *(ISSUE_PUBLICATION_OPTIONS.keys() - {"distribution"}),
         *PHYSICAL_LABELS,
     }
@@ -143,7 +146,6 @@ _FIELD_HELP = {
     "keywords": "One keyword per line. Commas stay part of the keyword.",
 }
 _CERTAINTY = {"Exact": False, "Approximate": True}
-_YEAR_FLAGS = {"year_start_uncertain": "year_start", "year_end_uncertain": "year_end"}
 REQUIRED = frozenset({"title", "sort_title", "status", "series_type"})
 _PUBLIC_SIDECAR_KEYS = {
     "title": ("name", "title", "series"),
@@ -454,7 +456,7 @@ async def prepare_series_editor(
         except ArchiveMetadataBindingError:
             pass
     facts = await classification(session, series, editor=True)
-    edited_fields = frozenset(
+    edited_fields: frozenset[str] = frozenset(
         key
         for key, edit in review.edits.items()
         if not (
@@ -475,6 +477,18 @@ async def prepare_series_editor(
     )
     fields = []
     for field, (label, input_type) in FIELDS.items():
+        # A certainty belongs to the specific year it described. Changing a lock
+        # or an unrelated field must not discard it, or transfer it to another year.
+        if field in _YEAR_FLAGS and field not in edited_fields:
+            year = _YEAR_FLAGS[field]
+            if (
+                year in edited_fields
+                and values[year] != getattr(state.series.values, year)
+                and values[field] is not None
+            ):
+                values[field] = None
+                origins.pop(field, None)
+                edited_fields = edited_fields | {field}
         current = getattr(state.series.values, field)
         if field in SERIES_CODES:
             current = SERIES_CODES[field](current) or current

@@ -24,13 +24,30 @@ from tests.integration.metadata_identity.test_series_adoption import (
 )
 
 
-async def test_hidden_series_groups_preserve_independent_values_on_issue_save(
+async def test_hidden_issue_fields_preserve_independent_values_on_issue_save(
     identity_probe_db, tmp_path
 ):
     _, factory, _ = identity_probe_db
     async with prepared(factory, tmp_path) as (path, _, plan):
         issue = plan.target.binding.metadata.issues[0].local_id
-        await source(factory, plan, path, "", "", ci_extra="<SeriesGroup>File group</SeriesGroup>")
+        await source(
+            factory,
+            plan,
+            path,
+            "Signed",
+            '<Tag id="72">Original</Tag>',
+            ci_extra="<SeriesGroup>File group</SeriesGroup><Manga>YesAndRightToLeft</Manga>"
+            "<MainCharacterOrTeam>Storm</MainCharacterOrTeam>",
+            mi_extra="<MangaVolume>007-B</MangaVolume>",
+        )
+        hidden = {
+            "series_groups": "Library group",
+            "manga": "No",
+            "manga_volume": "003",
+            "main_character_or_team": "Logan",
+            "tags": "Library",
+            "description_kind": "synopsis",
+        }
         initial = await read(factory, issue)
         async with factory.begin() as session:
             saved = await save_issue_library(
@@ -38,15 +55,16 @@ async def test_hidden_series_groups_preserve_independent_values_on_issue_save(
                 issue,
                 review(
                     initial,
-                    series_groups=dict(source="custom", value="Library group", protect=True),
+                    **{
+                        key: dict(source="custom", value=value, protect=True)
+                        for key, value in hidden.items()
+                    },
                 ),
             )
         draft = ManagedIssueReview.model_validate(
             {
                 "library_revision": saved.revision,
-                "edits": {
-                    "collection_title": {"source": "custom", "value": "Book", "protect": False}
-                },
+                "edits": {"title": {"source": "custom", "value": "Book", "protect": False}},
             }
         )
         async with factory() as session:
@@ -65,10 +83,15 @@ async def test_hidden_series_groups_preserve_independent_values_on_issue_save(
         )
         ci, mi = documents(path)
         assert ci.findtext("SeriesGroup") == "File group"
-        assert mi.findtext("CollectionTitle") == "Book"
+        assert ci.findtext("Title") == "Book"
+        assert ci.findtext("Manga") == "YesAndRightToLeft"
+        assert ci.findtext("MainCharacterOrTeam") == "Storm"
+        assert ci.findtext("Tags") == "Signed"
+        assert mi.findtext("MangaVolume") == "007-B"
+        assert [(n.text, n.get("id")) for n in mi.findall("Tags/Tag")] == [("Original", "72")]
         after = await read(factory, issue)
-        assert after.values["series_groups"] == "Library group"
-        assert "series_groups" in after.protected_fields
+        assert hidden.items() <= after.values.items()
+        assert hidden.keys() <= set(after.protected_fields)
 
 
 async def test_library_series_groups_copy_reorder_and_clear(identity_probe_db, tmp_path):

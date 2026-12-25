@@ -46,6 +46,7 @@ from pullbox.schemas.issue_file_metadata import (
 )
 from pullbox.schemas.issue_metadata_editor import (
     EDITOR_XML_FIELDS,
+    HIDDEN_ISSUE_XML_FIELDS,
     ISSUE_EDITOR_FIELDS,
     LIBRARY_ISSUE_FIELDS,
     ManagedIssueReview,
@@ -1099,6 +1100,7 @@ def review_metadata_pair(
     if editor:
         reviewed_xml_fields |= editor.reviewed_xml_fields
     ci, mi = roots or preserved_roots(files, allow_price_review=editor is not None)
+    preserve_hidden_fields = isinstance(editor, ManagedIssueReview)
     file_rating = comicinfo_only_rating(ci, mi)
     if fill_rating and file_rating is not None:
         issue = fill_content_rating(
@@ -1108,6 +1110,7 @@ def review_metadata_pair(
         ci,
         mi,
         shared_choices,
+        preserve_tags=preserve_hidden_fields and "tags" not in reviewed_xml_fields,
         genre_context=issue if preserve_genre_variants else None,
         editor=editor is not None,
         content_rating=issue.values.content_rating,
@@ -1128,10 +1131,7 @@ def review_metadata_pair(
         if editor_field in reviewed_xml_fields:
             shared_conflicts = [c for c in shared_conflicts if c.key != key]
             continue
-        if editor_field in {"series_groups", "collection_title"} and isinstance(
-            editor, ManagedIssueReview
-        ):
-            # The issue editor has no choice to make for these preserved legacy tags.
+        if preserve_hidden_fields and editor_field in HIDDEN_ISSUE_XML_FIELDS:
             continue
         row = next(f for f in editor_fields if f.key == f"issue.{editor_field}")
         if (
@@ -1198,6 +1198,7 @@ def review_metadata_pair(
             previous_issue=metadata.issues[0].baseline,
             shared_choices=shared_choices,
             preserve_genre_variants=preserve_genre_variants,
+            preserve_hidden_fields=preserve_hidden_fields,
             genre_projection=genre_projection,
             arc_projection=arc_projection,
             reviewed_xml_fields=reviewed_xml_fields,
@@ -2042,6 +2043,7 @@ async def write_file_metadata(
             progress_callback=progress,
             shared_choices=prepared.shared_choices,
             preserve_genre_variants=prepared.preserve_genre_variants,
+            preserve_hidden_fields=isinstance(editor, ManagedIssueReview),
             genre_projection=prepared.genre_projection,
             arc_projection=prepared.arc_projection,
             reviewed_xml_fields=repair_fields(prepared.comicinfo_corrections)
@@ -2063,6 +2065,7 @@ async def write_file_metadata(
                 series,
                 issue,
                 preserve_genre_variants=prepared.preserve_genre_variants,
+                preserve_hidden_fields=isinstance(editor, ManagedIssueReview),
                 genre_projection=prepared.genre_projection,
                 arc_projection=prepared.arc_projection,
                 propagation_fields=propagation_fields,
