@@ -71,7 +71,10 @@ from pullbox.services.search_service import (
     load_wanted_issue_search_targets,
 )
 from pullbox.services.search_source_selection import select_search_source
-from pullbox.services.story_arc_search_targets import load_story_arc_missing_search_targets
+from pullbox.services.story_arc_search_targets import (
+    arc_target_still_eligible,
+    load_story_arc_missing_search_targets,
+)
 from pullbox.services.wanted_search_sweep import (
     WantedSearchSweepState,
     checkpoint_wanted_search_items,
@@ -418,10 +421,8 @@ async def _persist_series_search_outcome(
 
     async def arc_eligible() -> bool:
         assert story_arc_id is not None
-        return bool(
-            await load_story_arc_missing_search_targets(
-                session, story_arc_id, series_id=target.series_id, issue_ids=[target.issue_id]
-            )
+        return await arc_target_still_eligible(
+            session, story_arc_id, target.series_id, target.issue_id
         )
 
     if story_arc_id is not None and not await arc_eligible():
@@ -1060,20 +1061,18 @@ async def search_series_issues(
                 routing_started_at = time.monotonic()
                 # Preserve provider health even if downstream routing rolls back.
                 await session.commit()
-                if story_arc_id is not None:
-                    current = await load_story_arc_missing_search_targets(
-                        session, story_arc_id, series_id=series_id, issue_ids=[issue_id]
-                    )
-                    if not current:
-                        pending_id = remaining_pending_log_ids.pop(issue_id, None)
-                        if pending_id is not None:
-                            await _complete_pending_bulk_search_logs(
-                                session,
-                                {issue_id: pending_id},
-                                action_status="no_longer_eligible",
-                            )
-                        processed_issue_ids.add(issue_id)
-                        return
+                if story_arc_id is not None and not await arc_target_still_eligible(
+                    session, story_arc_id, series_id, issue_id
+                ):
+                    pending_id = remaining_pending_log_ids.pop(issue_id, None)
+                    if pending_id is not None:
+                        await _complete_pending_bulk_search_logs(
+                            session,
+                            {issue_id: pending_id},
+                            action_status="no_longer_eligible",
+                        )
+                    processed_issue_ids.add(issue_id)
+                    return
                 issue_sent, issue_queued, issue_failed = await _persist_series_search_outcome(
                     session,
                     log=log,

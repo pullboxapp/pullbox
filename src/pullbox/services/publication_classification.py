@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from sqlalchemy import String, cast, func, literal, select, union_all
@@ -31,16 +32,18 @@ from pullbox.schemas.metadata_sources import (
 )
 from pullbox.schemas.publication import PublicationFacts, PublicationRead
 from pullbox.services.metadata_assembly import FieldPriority
-from pullbox.services.metadata_baselines import load_metadata_baseline
+from pullbox.services.metadata_baselines import load_metadata_baselines
 from pullbox.services.metadata_sources import read_source_policies
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Sequence
+    from typing import Any
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from pullbox.models.series import Series
     from pullbox.providers.metadata.locg import IssueDetails, Publication, SeriesHit
+    from pullbox.services.metadata_baselines import SavedMetadataBaseline
 
 type Link = SeriesExternalIdentity | IssueExternalIdentity
 
@@ -262,21 +265,28 @@ async def record_locg_issue(
     )
 
 
-async def _observations(session: AsyncSession, local_id: int, *, issue: bool) -> list[Record]:
+async def _observations(
+    session: AsyncSession, local_ids: set[int], *, issue: bool
+) -> dict[int, list[Record]]:
+    if not local_ids:
+        return {}
     owner = IssueExternalIdentity if issue else SeriesExternalIdentity
     key = IssueExternalIdentity.issue_id if issue else SeriesExternalIdentity.series_id
-    return list(
-        await session.scalars(
-            select(Record)
-            .join(owner)
-            .where(
-                key == local_id,
-                owner.verification_state == IdentityVerificationState.VERIFIED,
-                owner.external_id == Record.external_id,
-                owner.revision == Record.identity_revision,
-            )
+    rows = await session.execute(
+        select(key, Record)
+        .select_from(Record)
+        .join(owner)
+        .where(
+            key.in_(local_ids),
+            owner.verification_state == IdentityVerificationState.VERIFIED,
+            owner.external_id == Record.external_id,
+            owner.revision == Record.identity_revision,
         )
     )
+    result: dict[int, list[Record]] = {}
+    for local_id, record in rows:
+        result.setdefault(local_id, []).append(record)
+    return result
 
 
 async def import_publications(
@@ -343,17 +353,15 @@ class _Resolved:
             if issue:
                 self.inherited.discard(key)
 
-    async def physical(
+    def physical(
         self,
-        session: AsyncSession,
-        local_id: int,
+        baseline: SavedMetadataBaseline | None,
         field: str,
         saved: str | None,
         *,
         cover_type: str | None = None,
     ) -> None:
         kind = MetadataEntityKind.SERIES if field == "binding" else MetadataEntityKind.ISSUE
-        baseline = await load_metadata_baseline(session, kind, local_id)
         origins = {o.field: o for o in baseline.snapshot.origins} if baseline else {}
         facts = normalize(binding=saved)
         construction = normalize(construction=cover_type).construction
@@ -471,6 +479,15 @@ class _Resolved:
         )
 
 
+@dataclass(frozen=True)
+class PublicationTarget:
+    series_id: int
+    series_type: str
+    binding: str | None
+    issue_id: int | None = None
+    issue_type: str | None = None
+
+
 async def classification(
     session: AsyncSession,
     series: Series,
@@ -479,21 +496,63 @@ async def classification(
     editor: bool = False,
     issue_type: str | None = None,
 ) -> PublicationRead:
-    result = _Resolved(FieldPriority(await read_source_policies(session)))
-    result.apply(await _observations(session, series.id, issue=False), issue=False)
-    await result.physical(session, series.id, "binding", series.binding)
-    if editor:
-        result.legacy_defaults(series.series_type)
-    if issue_id is not None:
+    target = PublicationTarget(series.id, series.series_type, series.binding, issue_id, issue_type)
+    return (await classifications(session, [target], editor=editor))[0]
+
+
+async def classifications(
+    session: AsyncSession, targets: Sequence[PublicationTarget], *, editor: bool
+) -> list[PublicationRead]:
+    """Resolve a page in input order, with no per-issue queries or provider requests."""
+    if not targets:
+        return []
+    priority = FieldPriority(await read_source_policies(session))
+    series_ids = {t.series_id for t in targets}
+    issue_ids = {t.issue_id for t in targets if t.issue_id is not None}
+    series_rows = await _observations(session, series_ids, issue=False)
+    issue_rows = await _observations(session, issue_ids, issue=True)
+    series_values = await load_metadata_baselines(session, MetadataEntityKind.SERIES, series_ids)
+    issue_values = await load_metadata_baselines(session, MetadataEntityKind.ISSUE, issue_ids)
+    files: dict[int, dict[str, Any]] = {}
+    editions = {}
+    if issue_ids:
+        for iid, snapshot in await session.execute(
+            select(LibraryFile.issue_id, LibraryFile.naming_snapshot)
+            .where(LibraryFile.issue_id.in_(issue_ids))
+            .order_by(LibraryFile.id)
+        ):
+            if iid is not None:
+                files.setdefault(iid, snapshot)
+        for iid, label, cover in await session.execute(
+            select(
+                IssueEdition.issue_id, IssueEdition.edition_format, IssueEdition.cover_type
+            ).where(IssueEdition.issue_id.in_(issue_ids), IssueEdition.edition_key == "library")
+        ):
+            editions[iid] = (label, cover)
+
+    runs: dict[int, _Resolved] = {}
+    results: list[PublicationRead] = []
+    for target in targets:
+        sid, issue_id = target.series_id, target.issue_id
+        if sid not in runs:
+            run = _Resolved(priority)
+            run.apply(series_rows.get(sid, []), issue=False)
+            run.physical(series_values.get(sid), "binding", target.binding)
+            if editor:
+                run.legacy_defaults(target.series_type)
+            runs[sid] = run
+        run = runs[sid]
+        if issue_id is None:
+            results.append(run.read())
+            continue
+        result = _Resolved(priority)
+        result.values = run.values.copy()
+        result.sources = run.sources.copy()
         # A run's volume is not the sequence number of an individual book.
         for key in ("volume_number", "volume_designation"):
             result.values.pop(key, None)
             result.sources.pop(key, None)
-            result.conflicts.discard(key)
         result.inherited.update(result.values)
-        # A disagreement on the series does not invalidate independent issue evidence.
-        series_conflicts = result.conflicts
-        result.conflicts = set()
         # Issue observations and import evidence can both replace the run default.
         # An explicit unlocked clear must still be able to return to it.
         if "distribution" in result.values:
@@ -501,33 +560,19 @@ async def classification(
                 result.values["distribution"],
                 result.sources["distribution"],
             )
-        result.apply(await _observations(session, issue_id, issue=True), issue=True)
-        snapshot = await session.scalar(
-            select(LibraryFile.naming_snapshot).where(LibraryFile.issue_id == issue_id)
-        )
-        if placed := saved_publication(snapshot, issue_id):
+        result.apply(issue_rows.get(issue_id, []), issue=True)
+        if placed := saved_publication(files.get(issue_id), issue_id):
             for key in PublicationFacts.model_fields:
                 value = getattr(placed, key)
                 if value and (key in result.inherited or not result.values.get(key)):
                     result.values[key] = value
                     result.sources[key] = "import"
                     result.inherited.discard(key)
-        edition = (
-            await session.execute(
-                select(IssueEdition.edition_format, IssueEdition.cover_type).where(
-                    IssueEdition.issue_id == issue_id, IssueEdition.edition_key == "library"
-                )
-            )
-        ).one_or_none()
-        await result.physical(
-            session,
-            issue_id,
-            "edition_format",
-            edition.edition_format if edition else None,
-            cover_type=edition.cover_type if edition else None,
-        )
-        result.conflicts.update(series_conflicts & result.inherited)
+        label, cover = editions.get(issue_id, (None, None))
+        result.physical(issue_values.get(issue_id), "edition_format", label, cover_type=cover)
+        result.conflicts.update(run.conflicts & result.inherited)
         if editor:
-            result.legacy_defaults(issue_type, issue=True)
-            result.legacy_designation(issue_type, series.series_type)
-    return result.read()
+            result.legacy_defaults(target.issue_type, issue=True)
+            result.legacy_designation(target.issue_type, target.series_type)
+        results.append(result.read())
+    return results

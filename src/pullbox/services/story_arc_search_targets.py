@@ -4,10 +4,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from sqlalchemy import exists, func, select
+from sqlalchemy import Exists, exists, func, select
 
 from pullbox.models.issue import Issue
-from pullbox.models.series import Series
 from pullbox.models.story_arc import (
     IssueStoryArc,
     StoryArc,
@@ -16,8 +15,9 @@ from pullbox.models.story_arc import (
 )
 from pullbox.services.search_targets import (
     IssueSearchTarget,
-    _target_from_row,
     arc_issue_acquisition_filter,
+    search_target_statement,
+    search_targets_from_rows,
 )
 
 if TYPE_CHECKING:
@@ -58,6 +58,33 @@ async def load_story_arc_search_eligible_counts(
     return {int(story_arc_id): int(count) for story_arc_id, count in result.all()}
 
 
+def _membership(story_arc_id: int) -> Exists:
+    return exists().where(
+        IssueStoryArc.story_arc_id == story_arc_id,
+        IssueStoryArc.issue_id == Issue.id,
+        IssueStoryArc.resolution_state == StoryArcResolutionState.RESOLVED,
+        StoryArc.id == IssueStoryArc.story_arc_id,
+        StoryArc.lifecycle == StoryArcLifecycle.ACTIVE,
+    )
+
+
+async def arc_target_still_eligible(
+    session: AsyncSession, story_arc_id: int, series_id: int, issue_id: int
+) -> bool:
+    """Recheck at handoff without rebuilding a provider query plan."""
+    return (
+        await session.scalar(
+            select(Issue.id).where(
+                Issue.id == issue_id,
+                Issue.series_id == series_id,
+                arc_issue_acquisition_filter(),
+                _membership(story_arc_id),
+            )
+        )
+        is not None
+    )
+
+
 async def load_story_arc_missing_search_targets(
     session: AsyncSession,
     story_arc_id: int,
@@ -80,35 +107,12 @@ async def load_story_arc_missing_search_targets(
         if not issue_ids:
             return []
         raise ValueError("Story Arc search ID batches must not exceed 100")
-    membership = exists().where(
-        IssueStoryArc.story_arc_id == story_arc_id,
-        IssueStoryArc.issue_id == Issue.id,
-        IssueStoryArc.resolution_state == StoryArcResolutionState.RESOLVED,
-        StoryArc.id == IssueStoryArc.story_arc_id,
-        StoryArc.lifecycle == StoryArcLifecycle.ACTIVE,
-    )
     statement = (
-        select(
-            Issue.id.label("issue_id"),
-            Issue.series_id.label("series_id"),
-            Issue.issue_number.label("issue_number"),
-            Issue.issue_number_text.label("issue_number_text"),
-            Issue.issue_type.label("issue_type"),
-            Issue.title.label("issue_title"),
-            Issue.release_date.label("release_date"),
-            Issue.store_date.label("store_date"),
-            Series.title.label("series_title"),
-            Series.year_start.label("series_year"),
-            Series.alternate_names.label("alternate_names"),
-            Series.issue_count.label("series_issue_count"),
-            Series.status.label("series_status"),
-            Series.status_override.label("status_override"),
-        )
-        .join(Series, Series.id == Issue.series_id)
+        search_target_statement()
         .where(
             Issue.id > after_issue_id,
             arc_issue_acquisition_filter(),
-            membership,
+            _membership(story_arc_id),
         )
         .order_by(Issue.id)
         .limit(limit)
@@ -119,4 +123,4 @@ async def load_story_arc_missing_search_targets(
         statement = statement.where(Issue.series_id == series_id)
     if ceiling_issue_id is not None:
         statement = statement.where(Issue.id <= ceiling_issue_id)
-    return [_target_from_row(row) for row in (await session.execute(statement)).all()]
+    return await search_targets_from_rows(session, (await session.execute(statement)).all())

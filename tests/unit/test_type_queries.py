@@ -137,11 +137,11 @@ class TestSearchForIssueTypeQueries:
     @pytest.mark.asyncio
     async def test_nonstandard_type_searches_multiple_queries(self) -> None:
         """Non-standard issue type triggers multiple search queries."""
-        from types import SimpleNamespace
-        from unittest.mock import AsyncMock, MagicMock
+        from unittest.mock import AsyncMock, MagicMock, patch
 
         from pullbox.models.issue import IssueType
         from pullbox.services.search_service import SearchService
+        from pullbox.services.search_targets import IssueSearchTarget
 
         mock_registry = MagicMock()
         svc = SearchService(mock_registry)
@@ -157,8 +157,7 @@ class TestSearchForIssueTypeQueries:
 
         # Mock session with a TPB issue
         mock_session = AsyncMock()
-        mock_result = MagicMock()
-        mock_result.first.return_value = SimpleNamespace(
+        target = IssueSearchTarget(
             issue_id=1,
             series_id=1,
             series_title="Batman",
@@ -168,9 +167,8 @@ class TestSearchForIssueTypeQueries:
             series_year=2020,
             alternate_names=None,
         )
-        mock_session.execute.return_value = mock_result
-
-        await svc.search_for_issue(mock_session, 1)
+        with patch("pullbox.services.search_service.load_issue_search_target", return_value=target):
+            await svc.search_for_issue(mock_session, 1)
 
         # TPB should produce 4 query variations (TPB, Vol, plain, plain+year)
         assert len(queries_seen) == 4
@@ -183,11 +181,11 @@ class TestSearchForIssueTypeQueries:
     @pytest.mark.asyncio
     async def test_standard_type_single_query(self) -> None:
         """Standard ISSUE type still uses a single query."""
-        from types import SimpleNamespace
-        from unittest.mock import AsyncMock, MagicMock
+        from unittest.mock import AsyncMock, MagicMock, patch
 
         from pullbox.models.issue import IssueType
         from pullbox.services.search_service import SearchService
+        from pullbox.services.search_targets import IssueSearchTarget
 
         mock_registry = MagicMock()
         svc = SearchService(mock_registry)
@@ -201,8 +199,7 @@ class TestSearchForIssueTypeQueries:
         svc._search_indexers = tracking_search  # type: ignore[assignment]
 
         mock_session = AsyncMock()
-        mock_result = MagicMock()
-        mock_result.first.return_value = SimpleNamespace(
+        target = IssueSearchTarget(
             issue_id=1,
             series_id=1,
             series_title="Batman",
@@ -212,9 +209,8 @@ class TestSearchForIssueTypeQueries:
             series_year=2020,
             alternate_names=None,
         )
-        mock_session.execute.return_value = mock_result
-
-        await svc.search_for_issue(mock_session, 1)
+        with patch("pullbox.services.search_service.load_issue_search_target", return_value=target):
+            await svc.search_for_issue(mock_session, 1)
 
         # Standard issue: issue-number variants + year-augmented "Batman 2020"
         assert len(queries_seen) == 6
@@ -229,12 +225,12 @@ class TestSearchForIssueTypeQueries:
     @pytest.mark.asyncio
     async def test_deduplicates_results_across_queries(self) -> None:
         """Results from multiple query variations are deduplicated by download_url."""
-        from types import SimpleNamespace
-        from unittest.mock import AsyncMock, MagicMock
+        from unittest.mock import AsyncMock, MagicMock, patch
 
         from pullbox.models.issue import IssueType
         from pullbox.providers.base import ReleaseResult
         from pullbox.services.search_service import SearchService
+        from pullbox.services.search_targets import IssueSearchTarget
 
         mock_registry = MagicMock()
         svc = SearchService(mock_registry)
@@ -266,8 +262,8 @@ class TestSearchForIssueTypeQueries:
         svc._search_indexers = multi_search  # type: ignore[assignment]
 
         mock_session = AsyncMock()
-        mock_result = MagicMock()
-        mock_result.first.return_value = SimpleNamespace(
+        mock_session.execute.return_value = MagicMock()  # Empty blocklist
+        target = IssueSearchTarget(
             issue_id=1,
             series_id=1,
             series_title="Batman",
@@ -277,9 +273,8 @@ class TestSearchForIssueTypeQueries:
             series_year=2020,
             alternate_names=None,
         )
-        mock_session.execute.return_value = mock_result
-
-        results = await svc.search_for_issue(mock_session, 1)
+        with patch("pullbox.services.search_service.load_issue_search_target", return_value=target):
+            results = await svc.search_for_issue(mock_session, 1)
 
         # Four queries were made (TPB, Vol, plain, plain+year), but duplicate filtered out
         assert call_count == 4

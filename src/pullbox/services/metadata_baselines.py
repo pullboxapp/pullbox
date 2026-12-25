@@ -92,24 +92,33 @@ class SavedMetadataBaseline:
 async def load_metadata_baseline(
     session: AsyncSession, kind: MetadataEntityKind, local_id: int
 ) -> SavedMetadataBaseline | None:
+    return (await load_metadata_baselines(session, kind, {local_id})).get(local_id)
+
+
+async def load_metadata_baselines(
+    session: AsyncSession, kind: MetadataEntityKind, local_ids: set[int]
+) -> dict[int, SavedMetadataBaseline]:
+    """Read one bounded batch with the same validation as a detail lookup."""
+    if not local_ids:
+        return {}
     _, model, _ = _MODELS[kind]
     table = Base.metadata.tables[model.__tablename__]
-    row = (
-        (await session.execute(select(table).where(table.c[f"{kind.value}_id"] == local_id)))
-        .mappings()
-        .one_or_none()
+    key = table.c[f"{kind.value}_id"]
+    rows = await session.execute(
+        select(key, table.c.revision, table.c.snapshot_json).where(key.in_(local_ids))
     )
-    if row is None:
-        return None
+    result = {}
     try:
-        snapshot = MetadataSnapshot.model_validate_json(row.snapshot_json)
-        if snapshot.entity_kind is not kind:
-            raise ValueError("Wrong entity kind")
+        for local_id, revision, payload in rows:
+            snapshot = MetadataSnapshot.model_validate_json(payload)
+            if snapshot.entity_kind is not kind:
+                raise ValueError("Wrong entity kind")
+            result[local_id] = SavedMetadataBaseline(local_id, revision, snapshot)
     except (ValueError, ValidationError) as exc:
         raise MetadataBaselineConflictError(
             "Stored metadata baseline is invalid. Review before refreshing."
         ) from exc
-    return SavedMetadataBaseline(local_id, row.revision, snapshot)
+    return result
 
 
 async def save_metadata_baselines(

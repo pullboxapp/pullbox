@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from pullbox.core.issue_numbers import format_issue_number
 from pullbox.core.issue_title import collection_title_fragment, collection_title_subtitle
+from pullbox.core.publication import publication_label
 from pullbox.core.type_semantics import TypeFamily, issue_type_family
 from pullbox.models.issue import IssueType
 from pullbox.providers.base import SearchQuery
@@ -97,7 +98,7 @@ def _collection_query_strings(target: IssueSearchTarget) -> list[str]:
         target.series_title,
         target.issue_number,
         target.issue_type,
-        issue_number_text=target.effective_issue_number_text,
+        issue_number_text=target.discovery_volume or target.effective_issue_number_text,
     ):
         _append_unique(queries, query)
     return queries
@@ -179,9 +180,6 @@ def _build_type_queries(
     """Build search query strings, appending type keywords for non-standard types."""
     keywords = _TYPE_QUERY_KEYWORDS.get(issue_type.value, [])
 
-    def _fmt_issue(num: float) -> str:
-        return format_issue_number(num)
-
     if not keywords:
         return _standard_issue_query_variants(
             series_title,
@@ -190,15 +188,15 @@ def _build_type_queries(
         )
 
     queries: list[str] = []
+    number = issue_number_text or (
+        format_issue_number(issue_number) if issue_number is not None else ""
+    )
     for kw in keywords:
-        query = f"{series_title} {kw}"
-        if issue_number is not None:
-            query += f" {issue_number_text or _fmt_issue(issue_number)}"
-        queries.append(_sanitize_query(query))
+        _append_unique(queries, _sanitize_query(_qualified(series_title, kw, number)))
     return queries
 
 
-def build_issue_queries(
+def _legacy_queries(
     target: IssueSearchTarget,
     *,
     mode: IssueSearchMode,
@@ -210,12 +208,12 @@ def build_issue_queries(
         exact_differs_from_numeric = target.effective_issue_number_text != format_issue_number(
             target.issue_number
         )
-        if issue_type == IssueType.ISSUE and (not force_generic or exact_differs_from_numeric):
+        if exact_differs_from_numeric or (issue_type == IssueType.ISSUE and not force_generic):
             return [
                 SearchQuery(
                     series_title=query_string,
                     issue_number=None,
-                    year=target.series_year,
+                    year=target.discovery_year,
                     issue_type=issue_type.value,
                 )
                 for query_string in _standard_issue_query_variants(
@@ -229,7 +227,7 @@ def build_issue_queries(
                 SearchQuery(
                     series_title=query_string,
                     issue_number=None,
-                    year=target.search_year,
+                    year=target.discovery_year,
                     issue_type=issue_type.value,
                 )
                 for query_string in _collection_query_strings(target)
@@ -238,7 +236,7 @@ def build_issue_queries(
             SearchQuery(
                 series_title=target.series_title,
                 issue_number=target.issue_number,
-                year=target.search_year,
+                year=target.discovery_year,
                 issue_type=issue_type.value,
             )
         ]
@@ -266,9 +264,8 @@ def build_issue_queries(
             query_strings.append(plain)
 
     if not force_generic:
-        for year in (target.search_year, target.series_year):
-            if year:
-                _append_unique(query_strings, _sanitize_query(f"{target.series_title} {year}"))
+        for year in target.discovery_years:
+            _append_unique(query_strings, _sanitize_query(f"{target.series_title} {year}"))
 
     if not force_generic and issue_type in _COLLECTION_TYPES and target.issue_title:
         subtitle = collection_title_subtitle(target.issue_title)
@@ -281,11 +278,100 @@ def build_issue_queries(
         SearchQuery(
             series_title=query_string,
             issue_number=None,
-            year=target.search_year,
+            year=target.discovery_year,
             issue_type=issue_type.value,
         )
         for query_string in query_strings
     ]
+
+
+def _qualified(title: str, keyword: str, number: str) -> str:
+    if re.search(rf"\b{re.escape(keyword)}\b", title, re.IGNORECASE):
+        return f"{title} {number}"
+    return f"{title} {keyword} {number}"
+
+
+def _publication_terms(target: IssueSearchTarget) -> list[str]:
+    """Use distinct hints, not the Cartesian product of formats and names."""
+    p = target.publication
+    title = target.series_title
+    number = target.effective_issue_number_text
+    volume = target.discovery_volume
+    terms = []
+    if target.discovery_type in {IssueType.ANNUAL, IssueType.SPECIAL, IssueType.ONE_SHOT}:
+        terms.append(
+            _qualified(title, target.discovery_type.value.replace("_", " ").title(), number)
+        )
+    if volume and target.issue_title:
+        fragment = collection_title_fragment(target.issue_title)
+        if fragment:
+            terms.append(f"{title} {fragment}")
+    if (
+        p.volume_number
+        and volume
+        and not {"volume_designation", "volume_number"}.intersection(p.conflicts)
+    ):
+        label = {"book": "Book", "part": "Part"}.get(p.volume_designation or "", "Vol")
+        terms.append(_qualified(title, label, volume))
+    if p.binding and "binding" not in p.conflicts:
+        binding = {"hardcover": "HC", "trade_paperback": "TPB", "softcover": "SC"}.get(
+            p.binding, publication_label(p.binding)
+        )
+        terms.append(_qualified(title, binding, volume or number))
+    for edition in p.edition_types:
+        if edition != "standard":
+            terms.append(_qualified(title, publication_label(edition), volume or number))
+    if target.discovery_type == IssueType.GN:
+        terms.append(_qualified(title, "GN", volume or number))
+    if target.series_issue_count == 1 and (volume or target.discovery_type == IssueType.ONE_SHOT):
+        terms.append(f"{title} {target.discovery_year}" if target.discovery_year else title)
+    return terms
+
+
+def build_issue_queries(
+    target: IssueSearchTarget,
+    *,
+    mode: IssueSearchMode,
+    force_generic: bool = False,
+) -> list[SearchQuery]:
+    """Preserve exact searches and bound discovery to six fast or twelve deep terms."""
+    original = _legacy_queries(target, mode=mode, force_generic=force_generic)
+    if force_generic:
+        return original
+    result: list[SearchQuery] = []
+    seen: set[str] = set()
+    limit = 6 if mode == "fast" else 12
+
+    def add(query: SearchQuery) -> None:
+        key = query.series_title
+        if query.issue_number is not None:
+            key += f" {format_issue_number(query.issue_number)}"
+        key = _sanitize_query(key).casefold()
+        if key and key not in seen and len(result) < limit:
+            result.append(query)
+            seen.add(key)
+
+    def hint(term: str) -> None:
+        add(
+            SearchQuery(
+                series_title=_sanitize_query(term),
+                year=target.discovery_year,
+                issue_type=target.discovery_type.value,
+            )
+        )
+
+    for query in original:
+        add(query)
+    for term in _publication_terms(target):
+        hint(term)
+    if mode == "deep":
+        number = target.effective_issue_number_text
+        alternative = (target.alternative_number or "").removeprefix("#")
+        if re.fullmatch(r"[+-]?[0-9]{1,12}(?:\.[0-9]+)?(?:-?[A-Za-z]+)?", alternative):
+            hint(f"{target.series_title} {alternative}")
+        for alias in target.search_aliases[:2]:
+            hint(f"{alias} {number}")
+    return result
 
 
 def build_auto_fallback_queries(target: IssueSearchTarget) -> list[SearchQuery]:
@@ -306,7 +392,7 @@ def build_auto_fallback_queries(target: IssueSearchTarget) -> list[SearchQuery]:
             SearchQuery(
                 series_title=query_string,
                 issue_number=None,
-                year=target.search_year,
+                year=target.discovery_year,
                 issue_type=target.issue_type.value,
             )
             for query_string in generic_queries
@@ -319,7 +405,7 @@ def build_auto_fallback_queries(target: IssueSearchTarget) -> list[SearchQuery]:
                     f"{target.series_title} {target.effective_issue_number_text}"
                 ),
                 issue_number=None,
-                year=target.search_year,
+                year=target.discovery_year,
                 issue_type=target.issue_type.value,
             )
         ]
@@ -328,7 +414,7 @@ def build_auto_fallback_queries(target: IssueSearchTarget) -> list[SearchQuery]:
         SearchQuery(
             series_title=_sanitize_query(target.series_title),
             issue_number=None,
-            year=target.search_year,
+            year=target.discovery_year,
             issue_type=target.issue_type.value,
         )
     ]
