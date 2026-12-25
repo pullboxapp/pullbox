@@ -45,6 +45,7 @@ from pullbox.services.metadata_enrichment import (
     locg_cache_enabled,
     preview_series_enrichment,
 )
+from pullbox.ui.metadata_job_details import metadata_exceptions
 from pullbox.utilities.models import JobState, JobType, UtilityJob
 
 page_router = APIRouter()
@@ -239,6 +240,10 @@ def _utility_history_partial_clause() -> Any:
         UtilityJob.state == JobState.COMPLETED,
         (
             (func.coalesce(UtilityJob.failed_items, 0) > 0)
+            | (
+                UtilityJob.job_type.in_((JobType.SERIES_METADATA_SYNC, JobType.FILE_METADATA))
+                & (func.coalesce(UtilityJob.warning_count, 0) > 0)
+            )
             | (func.coalesce(UtilityJob.error_message, "").like("NEEDS_ATTENTION:%"))
         ),
     )
@@ -291,6 +296,10 @@ def _get_utility_history_order_by(sort: str) -> list[Any]:
 def _utility_history_status_key(job: UtilityJob) -> str:
     if job.state == JobState.COMPLETED and (
         (job.failed_items or 0) > 0
+        or (
+            job.job_type in (JobType.SERIES_METADATA_SYNC, JobType.FILE_METADATA)
+            and job.warning_count
+        )
         or bool(job.error_message and job.error_message.startswith("NEEDS_ATTENTION:"))
     ):
         return "partial"
@@ -1998,7 +2007,7 @@ async def htmx_utilities_tab(
 async def htmx_utility_history_job_detail(
     request: Request,
     job_id: str,
-    user: AuthenticatedUser,
+    user: InteractiveOperatorUser,
     session: DbSession,
 ) -> Response:
     """Render the heavy history job detail panel only when a row is expanded."""
@@ -2008,5 +2017,30 @@ async def htmx_utility_history_job_detail(
     return _templates().TemplateResponse(
         request,
         "partials/utilities_history_job_detail.html",
-        _ctx(request, user, detail_job=_utility_job_payload(job)),
+        _ctx(
+            request,
+            user,
+            detail_job=_utility_job_payload(job),
+            exceptions=await metadata_exceptions(session, job),
+        ),
+    )
+
+
+@htmx_router.get(
+    "/htmx/utilities/jobs/{job_id}/exceptions", response_class=HTMLResponse, include_in_schema=False
+)
+async def htmx_metadata_exceptions(
+    request: Request,
+    job_id: str,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    page: int = Query(1, ge=1, le=100_000),
+) -> Response:
+    job = await session.get(UtilityJob, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Utility job not found")
+    return _templates().TemplateResponse(
+        request,
+        "partials/metadata_job_exceptions.html",
+        _ctx(request, user, exceptions=await metadata_exceptions(session, job, page)),
     )

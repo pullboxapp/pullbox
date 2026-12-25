@@ -1,0 +1,50 @@
+{% if exceptions %}
+<section class="space-y-2 rounded-lg border border-pb-border bg-pb-card p-3 text-sm text-pb-text"
+         data-testid="metadata-job-exceptions" aria-label="Metadata exceptions" hx-boost="false">
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <h3 class="font-semibold">Exceptions recorded during this run</h3>
+    <div class="flex flex-wrap items-center gap-2">
+      {% if exceptions.matches %}
+        <a class="btn-ghost btn-sm" href="/series/{{ exceptions.series_id }}?review_matches={{ exceptions.run_id }}">Review matches</a>
+      {% endif %}
+      {% if exceptions.retry %}
+        <button type="button" class="btn-primary btn-sm" :disabled="retryingJob"
+                @click="retryMetadata({{ exceptions.series_id }}, {{ exceptions.run_id|tojson|forceescape }})">Retry failed lookups</button>
+      {% endif %}
+    </div>
+  </div>
+  <ul class="divide-y divide-pb-border">
+    {% for row in exceptions.rows %}
+      <li class="flex flex-wrap items-center justify-between gap-2 py-2">
+        <div class="min-w-0 flex-1 break-words">
+          <span class="font-medium {{ 'text-pb-error' if row.level == 'ERROR' else 'text-pb-warning' }}">{{ 'Error' if row.level == 'ERROR' else 'Warning' }}:</span>
+          {{ row.message }}
+          {% if row.fields %}
+            <div class="mt-1 text-xs text-pb-text-sec">Fields: {{ row.fields|join(', ') }}</div>
+          {% endif %}
+        </div>
+        {% if row.issue_id %}
+          <a class="btn-ghost btn-sm" href="/issues/{{ row.issue_id }}">Open issue</a>
+        {% elif row.settings %}
+          <a class="btn-ghost btn-sm" href="/settings?tab=metadata">Metadata settings</a>
+        {% elif row.series_id %}
+          <a class="btn-ghost btn-sm" href="/series/{{ row.series_id }}">Open series</a>
+        {% endif %}
+      </li>
+    {% else %}
+      <li class="text-pb-text-sec">No additional exception details were saved for this run.</li>
+    {% endfor %}
+  </ul>
+  {% if exceptions.page > 1 or exceptions.more %}
+    <div class="flex items-center justify-end gap-2" hx-target="closest section" hx-swap="outerHTML">
+      {% if exceptions.page > 1 %}
+        <button type="button" class="btn-ghost btn-sm" hx-get="/htmx/utilities/jobs/{{ exceptions.run_id }}/exceptions?page={{ exceptions.page - 1 }}">Previous exceptions</button>
+      {% endif %}
+      <span class="text-xs text-pb-text-sec">Page {{ exceptions.page }}</span>
+      {% if exceptions.more %}
+        <button type="button" class="btn-ghost btn-sm" hx-get="/htmx/utilities/jobs/{{ exceptions.run_id }}/exceptions?page={{ exceptions.page + 1 }}">Next exceptions</button>
+      {% endif %}
+    </div>
+  {% endif %}
+</section>
+{% endif %}

@@ -46,6 +46,9 @@
           </thead>
           {% for job in history_jobs %}
             {% set job_id_expr = job.id|tojson|forceescape %}
+            {% set refresh = job.job_type == 'series_metadata_sync' and not job.sync_scope %}
+            {% set metadata_job = refresh or job.job_type == 'file_metadata' %}
+            {% set checked = (job.completed_items or 0) + (job.failed_items or 0) + (job.skipped_items or 0) %}
             <tbody
               class="table-body table-row-hover border-b border-pb-border last:border-b-0"
               {% if loop.index0 % 2 == 1 %}style="background-color: var(--pb-table-row-stripe)"{% endif %}
@@ -90,7 +93,7 @@
                   </span>
                 </td>
                 <td class="table-cell table-cell-tight table-cell-right table-cell-muted table-cell-nowrap hidden sm:table-cell">
-                  <span>{{ job.completed_items|default(0, true) }} / {{ job.total_items|default(0, true) }}</span>
+                  <span>{{ checked if metadata_job else (job.completed_items or 0) }} / {{ job.total_items|default(0, true) }}</span>
                 </td>
                 <td class="table-cell table-cell-tight table-cell-right table-cell-muted hidden w-44 xl:w-48 lg:table-cell">
                   <span class="block truncate text-right">{{ job.completed_at_label or "" }}</span>
@@ -99,7 +102,7 @@
                   <div class="flex items-center justify-end gap-1.5">
                     <button
                       type="button"
-                      @click="toggleJob({{ job_id_expr }})"
+                      @click="toggleJob({{ job_id_expr }}, {{ metadata_job|tojson }})"
                       hx-get="/htmx/utilities/jobs/{{ job.id }}/detail"
                       hx-target="#utilities-history-job-detail-{{ job.id }}"
                       hx-swap="innerHTML"
@@ -150,23 +153,23 @@
                   <div class="min-w-0 max-w-full overflow-hidden">
                     <div class="grid grid-cols-4 gap-4 py-2 mb-2">
                       <div class="text-center">
-                        <div class="text-sm font-medium text-pb-text">{{ job.completed_items|default(0, true) }}</div>
-                        <div class="text-[10px] text-pb-text-dim">Completed</div>
+                        <div class="text-sm font-medium text-pb-text">{{ checked if refresh else (job.completed_items or 0) }}</div>
+                        <div class="text-[10px] text-pb-text-dim">{{ 'Checked' if refresh else 'Completed' }}</div>
                       </div>
                       <div class="text-center">
                         <div class="text-sm font-medium {% if job.failed_items|default(0, true) > 0 %}text-pb-error{% else %}text-pb-text{% endif %}">{{ job.failed_items|default(0, true) }}</div>
-                        <div class="text-[10px] text-pb-text-dim">Failed</div>
+                        <div class="text-[10px] text-pb-text-dim">{{ 'Issues with failed lookups' if refresh else 'Failed' }}</div>
                       </div>
                       <div class="text-center">
-                        <div class="text-sm font-medium text-pb-text">{{ job.skipped_items|default(0, true) }}</div>
-                        <div class="text-[10px] text-pb-text-dim">Skipped</div>
+                        <div class="text-sm font-medium text-pb-text">{{ [0, (job.total_items or 0) - checked]|max if refresh else (job.skipped_items or 0) }}</div>
+                        <div class="text-[10px] text-pb-text-dim">{{ 'Not checked' if refresh else 'Skipped' }}</div>
                       </div>
                       <div class="text-center">
                         <div class="text-sm font-medium {% if job.warning_count|default(0, true) > 0 %}text-pb-warning{% else %}text-pb-text{% endif %}">{{ job.warning_count|default(0, true) }}</div>
                         <div class="text-[10px] text-pb-text-dim">Warnings</div>
                       </div>
                     </div>
-                    {% if job.error_message %}
+                    {% if job.error_message and job.error_message != job.status_message|default('') %}
                       <div class="mb-2">
                         <p class="text-xs text-pb-error">{{ job.error_message }}</p>
                       </div>

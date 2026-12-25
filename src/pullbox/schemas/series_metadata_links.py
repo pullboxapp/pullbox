@@ -102,6 +102,7 @@ class LookupFailure(BaseModel):
     code: str
     message: str
     retryable: bool = False
+    external_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ProviderMatch(BaseModel):

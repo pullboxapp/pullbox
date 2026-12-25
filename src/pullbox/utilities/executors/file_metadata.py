@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from pullbox.core.exceptions import JobCancelledError
 from pullbox.core.file_safety import get_archive_size_limit_bytes
+from pullbox.core.log_sanitizer import sanitize_log_string
 from pullbox.schemas.issue_file_metadata import FileMetadataReview
 from pullbox.schemas.issue_metadata_editor import (
     IssueMetadataEditorReview,
@@ -156,6 +157,7 @@ class FileMetadataExecutor(JobExecutor):
                 return ProcessedItem(
                     item_data["id"], ItemResult.COMPLETED, after_state={"library_saved": True}
                 )
+            sidecar_job_id: str | None = None
             try:
                 async with factory() as session:
                     item = await session.get(UtilityJobItem, item_data["id"])
@@ -164,30 +166,47 @@ class FileMetadataExecutor(JobExecutor):
                         raise JobCancelledError(
                             "Sidecar writing stopped; library metadata is saved."
                         )
+                    sidecar_job_id = job.id
                     series_outcome = await run_series_editor_target(
                         session, plan, item_data["target_index"]
                     )
-                return ProcessedItem(
-                    item_data["id"],
-                    ItemResult.COMPLETED
-                    if series_outcome["outcome"] == "saved"
-                    else ItemResult.FAILED,
-                    after_state={"library_saved": True, **series_outcome},
-                    error_message=str(series_outcome["reason"])
-                    if series_outcome["outcome"] == "failed"
-                    else None,
-                )
+                if series_outcome["outcome"] == "saved":
+                    return ProcessedItem(
+                        item_data["id"],
+                        ItemResult.COMPLETED,
+                        after_state={"library_saved": True, **series_outcome},
+                    )
+                reason = str(series_outcome["reason"] or "Check the folder and try again.")
             except (JobCancelledError, asyncio.CancelledError):
                 return ProcessedItem(item_data["id"], ItemResult.CANCELLED)
             except (ValueError, OSError) as exc:
-                return ProcessedItem(
-                    item_data["id"],
-                    ItemResult.FAILED,
-                    after_state={"library_saved": True, "outcome": "failed"},
-                    error_message="Library saved; sidecar is unavailable. Preview again."
+                series_outcome = {"outcome": "failed"}
+                reason = (
+                    "Library saved; sidecar is unavailable. Preview again."
                     if isinstance(exc, OSError)
-                    else str(exc),
+                    else str(exc)
                 )
+            return ProcessedItem(
+                item_data["id"],
+                ItemResult.FAILED,
+                error_message=sanitize_log_string(reason),
+                after_state={"library_saved": True, **series_outcome},
+                log_entries=[
+                    (
+                        "ERROR",
+                        f"series.json was not written. {reason}",
+                        {
+                            "run_id": sidecar_job_id,
+                            "series_id": plan.state.series.local_id,
+                            "phase": "sidecars",
+                            "action": "series",
+                            "error_code": "sidecar_write",
+                            "target_index": item_data["target_index"],
+                            "library_saved": True,
+                        },
+                    )
+                ],
+            )
         async with factory() as session:
             item = await session.get(UtilityJobItem, item_data["id"])
             if item is None:
@@ -313,13 +332,34 @@ class FileMetadataExecutor(JobExecutor):
         except (JobCancelledError, asyncio.CancelledError):
             return ProcessedItem(item_data["id"], ItemResult.CANCELLED)
         except Exception as exc:
-            return ProcessedItem(
+            reason = (
+                str(exc)
+                if isinstance(exc, DirectMetadataRecoveryError)
+                else file_metadata_error(exc)
+            )
+            result = ProcessedItem(
                 item_data["id"],
                 ItemResult.FAILED,
-                error_message=str(exc)
-                if isinstance(exc, DirectMetadataRecoveryError)
-                else file_metadata_error(exc),
+                error_message=sanitize_log_string(reason),
             )
+            if "issue_id" in job_config and "recovery_pending_id" not in job_config:
+                code = getattr(exc, "code", None)
+                result.log_entries.append(
+                    (
+                        "ERROR",
+                        reason,
+                        {
+                            "run_id": job_id,
+                            "issue_id": job_config["issue_id"],
+                            "phase": "files",
+                            "action": "issue",
+                            "error_code": code if isinstance(code, str) else "comic_write",
+                            "error_type": type(exc).__name__,
+                            "retryable": False,
+                        },
+                    )
+                )
+            return result
 
     def rollback_item(
         self,

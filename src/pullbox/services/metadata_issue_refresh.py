@@ -230,7 +230,9 @@ async def refresh_issue_from_sources(
             "The provider changed this issue's exact number. Review the match before retrying; "
             "no metadata was changed.",
         )
-    result = IssueRefreshRead(issue_id=issue_id, outcomes=failures, notices=notices)
+    result = IssueRefreshRead(
+        issue_id=issue_id, outcomes=failures, notices=notices, source_results=fetched.outcomes
+    )
     detail = None
     comparison_only = experimental is not None and not locg_refresh.can_supply_detail(
         fetched.snapshot, before.policies

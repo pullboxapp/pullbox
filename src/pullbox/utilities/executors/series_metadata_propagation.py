@@ -33,6 +33,7 @@ from pullbox.utilities.executors.archive_metadata_staging import ArchiveMetadata
 
 async def _log_sync_attention(
     result: ProcessedItem,
+    job_id: str,
     plan: PropagationPlan,
     target: PropagationTarget,
     context: dict[str, Any],
@@ -93,6 +94,11 @@ async def _log_sync_attention(
         fields = [change["field"] for change in result.after_state["changes"]]
     else:
         code = result.after_state.get("outcome", "metadata_review")
+    size_details = {}
+    if code == "archive_decompressed_size":
+        size_details["limit_bytes"] = context["limit"]
+        if offer := result.after_state.get("size_review"):
+            size_details["expanded_bytes"] = offer["expanded_bytes"]
     links = ", ".join(f"{key}: {value}" for key, value in sorted(provider_ids.items()))
     label = " ".join(target.label.split())
     message = (
@@ -104,6 +110,12 @@ async def _log_sync_attention(
             "WARNING" if result.result == ItemResult.SKIPPED else "ERROR",
             message,
             {
+                "run_id": job_id,
+                "phase": "files",
+                "action": "issue",
+                "reason": reason,
+                "retryable": False,
+                **size_details,
                 "series_id": plan.series_id,
                 "series_title": title,
                 "issue_id": target.issue_id,
@@ -151,7 +163,7 @@ async def process_projection(
             result.warning_message = result.error_message
             result.error_message = None
             result.after_state.update(outcome="attention", reason=result.warning_message)
-        await _log_sync_attention(result, plan, target, context, error)
+        await _log_sync_attention(result, job_id, plan, target, context, error)
     return result
 
 

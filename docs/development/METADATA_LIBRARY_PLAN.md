@@ -163,6 +163,23 @@ by this workflow. Keep unrelated notices. Older truncated messages may be
 reconstructed from a complete matching local GCD catalog; otherwise ask for
 another refresh rather than guessing the missing IDs.
 
+### Diagnosing metadata jobs
+
+**Utilities > Queue** shows the active stage, checked issues and scheduled
+resume time. Open **View exceptions** for a running job or expand a row in
+**Utilities > History** to see the exceptions recorded during that run.
+Provider waits are informational. A catalog stop before the first issue is
+checked is a job failure, not a failure of every issue. Several failed
+lookups on the same checked issue count once in the issue total.
+
+Refreshes, retries and file writes have distinct job IDs. Keep issue and
+provider IDs, reason codes, affected fields and related job IDs in sanitized
+utility logs, not raw provider responses or comic metadata values. History
+retains that evidence for the life of the job. Offer **Review matches** and
+**Retry failed lookups** only for the current eligible run. Resolving a match
+does not rewrite the original log. For older jobs without detailed logs,
+only show information from a retained checkpoint with the same run ID.
+
 ### Series and issue artwork
 
 Store the full available image under the configured covers root by series

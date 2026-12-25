@@ -158,7 +158,11 @@ async def test_file_sync_logs_size_limit_separately_from_identity_conflicts(
                     select(UtilityJobLog).where(UtilityJobLog.item_id.is_not(None))
                 )
             ).one()
-            assert json.loads(log.extra)["error_code"] == "archive_decompressed_size"
+            detail = json.loads(log.extra)
+            assert detail["error_code"] == "archive_decompressed_size"
+            assert detail["phase"] == "files" and detail["action"] == "issue"
+            assert detail["run_id"] == log.job_id
+            assert detail["limit_bytes"] == 6 and detail["expanded_bytes"] > 6
             assert "6 bytes" in log.message and "50-X" in log.message
             assert "size limit" in json.dumps(report["targets"])
 
@@ -425,6 +429,33 @@ async def test_file_sync_logs_review_fields_without_embedded_values(sec_db, tmp_
             ).one()
             assert "Summary" in log.message and "Private" not in log.message + log.extra
             assert json.loads(log.extra)["fields"] == ["issue.description"]
+
+
+async def test_issue_sync_write_failure_logs_the_target_without_the_private_exception(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+    from uuid import uuid4
+
+    from pullbox.utilities.executors import file_metadata
+
+    session = AsyncMock()
+    job_id = uuid4().hex
+    session.get.return_value.job_id = job_id
+    factory = MagicMock()
+    factory.return_value.__aenter__.return_value = session
+    monkeypatch.setattr(
+        file_metadata,
+        "write_file_metadata",
+        AsyncMock(side_effect=OSError("private path and provider details")),
+    )
+    result = await file_metadata.FileMetadataExecutor().process_item_async(
+        {"id": uuid4().hex},
+        {"issue_id": 70, "automatic_pair": True, "review_key": "a" * 64},
+        {"factory": factory, "limit": 2000},
+    )
+    ((level, reason, details),) = result.log_entries
+    assert level == "ERROR" and "private" not in reason + str(details)
+    assert details["action"] == "issue" and details["issue_id"] == 70
+    assert details["phase"] == "files" and details["run_id"] == job_id
 
 
 @pytest.mark.parametrize(

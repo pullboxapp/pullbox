@@ -4,13 +4,14 @@
   x-data="{ job: {{ {"id": detail_job.id, "display_name": detail_job.display_name}|tojson|forceescape }} }"
   class="space-y-3"
 >
+  {% include "partials/metadata_job_exceptions.html" %}
   {{ log_viewer(
     title_expr="job.display_name",
     levels=["DEBUG", "INFO", "WARNING", "ERROR"],
     size_options=[("25", "25"), ("50", "50"), ("100", "100"), ("250", "250")],
     size_value="50",
     size_name="job_log_page_size",
-    size_change="currentPage = 1; expandedIdx = null",
+    size_change="currentPage = 1; expandedIdx = null; if (pagedLogs) _refreshLogs()",
     loading_expr="logViewer.loading",
     entries_expr="displayEntries",
     empty_text_expr="(searchQuery || levelFilter) ? 'No log entries match the current filters.' : 'No log entries yet.'",

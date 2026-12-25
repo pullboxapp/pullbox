@@ -682,6 +682,9 @@ async def test_partial_retry_retains_only_failed_destinations_without_resaving_l
     assert report["partial"] and report["retryable"]
     assert {target["state"] for target in report["targets"]} == {"COMPLETED", "FAILED"}
     assert report["job"]["message"] == "Library changes are saved. 1 file needs a retry."
+    panel = await authenticated_client.get(f"/htmx/utilities/jobs/{receipt['job_id']}/detail")
+    assert f'href="/series/{series_id}"' in panel.text
+    assert "series.json" in panel.text and "Test full disk" not in panel.text
     first_bytes, first_stat = (first / "series.json").read_bytes(), (first / "series.json").stat()
     async with sec_db() as session:
         items = list(

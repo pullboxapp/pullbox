@@ -1,5 +1,6 @@
 """Series sync uses independent catalog evidence, never just a shared number."""
 
+import json
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
@@ -9,6 +10,7 @@ from pullbox.models import Issue, IssueAppearance, IssueUniverse, Series
 from pullbox.models.creator import IssueCreator
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.providers.metadata.locg import CatalogPage, Publication
+from pullbox.schemas.issue_metadata_links import IssueRefreshRead
 from pullbox.schemas.metadata_credits import MetadataCredit
 from pullbox.schemas.metadata_issue_universes import IssueUniverseEntry
 from pullbox.services.locg_cache import LocgStore
@@ -217,6 +219,8 @@ async def test_catalog_matches_require_the_same_parent_issue_and_verified_id(
 ):
     from pullbox.schemas.series_metadata_links import ProviderMatch
     from pullbox.services import series_provider_sync as sync
+    from pullbox.ui.metadata_job_details import metadata_exceptions
+    from pullbox.utilities.models import UtilityJob
 
     _, factory, _ = identity_probe_db
     sid, _ = await superman(factory, 2)
@@ -240,7 +244,7 @@ async def test_catalog_matches_require_the_same_parent_issue_and_verified_id(
             ProviderMatch(issue_id=m.id, number=m.number, source=source, external_id=str(100 + i))
             for i, m in enumerate(members)
         ]
-        sync._save(row, work)
+        await sync._checkpoint(db, row, work)
         db.add(
             IssueExternalIdentity(
                 issue_id=members[0].id, identity_namespace=namespace, external_id="100", **attrs
@@ -258,6 +262,9 @@ async def test_catalog_matches_require_the_same_parent_issue_and_verified_id(
             ("2", "101", "200")
         ]
         assert len((await sync._row(db, sid)).payload["progress"]["matches"]) == 2
+        job = await db.get(UtilityJob, progress.run_id)
+        panel = await metadata_exceptions(db, job)
+        assert panel["matches"] and len(panel["rows"]) == 3
         parent = await db.scalar(
             select(SeriesExternalIdentity).where(
                 SeriesExternalIdentity.identity_namespace == namespace
@@ -266,6 +273,8 @@ async def test_catalog_matches_require_the_same_parent_issue_and_verified_id(
         parent.external_id = "43"
     async with factory() as db:
         assert not (await sync.status(db, sid)).matches
+        archived = await metadata_exceptions(db, await db.get(UtilityJob, progress.run_id))
+        assert not archived["matches"] and archived["rows"] == panel["rows"]
 
 
 async def test_old_truncated_notices_recover_gcd_candidates_without_refresh(
@@ -273,6 +282,8 @@ async def test_old_truncated_notices_recover_gcd_candidates_without_refresh(
 ):
     from pullbox.services import series_provider_sync as sync
     from pullbox.services import series_sync_notices as notices
+    from pullbox.ui.metadata_job_details import metadata_exceptions
+    from pullbox.utilities.models import UtilityJob
 
     _, factory, _ = identity_probe_db
     sid, _ = await superman(factory, 7)
@@ -318,9 +329,18 @@ async def test_old_truncated_notices_recover_gcd_candidates_without_refresh(
         )
         work.notice("4 more provider matches could not be verified.")
         sync._save(row, work)
+        job = await db.get(UtilityJob, work.progress.run_id)
+        job.state = "COMPLETED"
+        job.warning_count = 4
+        job.config = json.dumps(
+            {"series_id": sid, "phase": "finished", "status_message": "Completed with notices."}
+        )
     async with factory.begin() as db:
         result = await sync.status(db, sid)
         assert not result.notices
+        panel = await metadata_exceptions(db, await db.get(UtilityJob, result.run_id))
+        assert panel["matches"] and len(panel["rows"]) == 4
+        assert panel["rows"][-1]["message"] == "4 more provider matches could not be verified."
         assert [(m.issue_id, m.number, m.external_id) for m in result.matches] == [
             (m.id, m.number, catalog[m.number]) for m in members[3:]
         ]
@@ -564,7 +584,7 @@ async def test_user_series_run_resumes_without_repeating_work(
         seen.append(iid)
         if len(seen) == 2:
             raise ValueError("review this provider link")
-        return Mock(notices=[], locg_deferral=None)
+        return IssueRefreshRead(issue_id=iid, outcomes=[])
 
     async def catalog(db, series_id, **kwargs):
         assert kwargs["cache_first"] and series_id == sid
@@ -682,7 +702,7 @@ async def test_cancel_during_lookup_rolls_back_result_and_quota_wait_preserves_c
             await sync.control(other, sid, initial.run_id, "cancel")
         issue = await db.get(Issue, issue_id)
         issue.title = "Cancelled"
-        return Mock(notices=[], locg_deferral=None)
+        return IssueRefreshRead(issue_id=issue_id, outcomes=[])
 
     monkeypatch.setattr(sync, "refresh_issue_from_sources", cancel)
     await queue.step(sid)
@@ -1094,18 +1114,18 @@ async def test_worker_recovers_committed_work_on_start_and_skips_healthy_covers(
     identity_probe_db, monkeypatch
 ):
     import asyncio
-    from unittest.mock import AsyncMock, Mock
+    from unittest.mock import AsyncMock
 
     from pullbox.services import series_provider_sync as sync
 
     _, factory, _ = identity_probe_db
-    sid, _, _ = await seed(factory)
+    sid, iid, _ = await seed(factory)
     async with factory.begin() as db:
         await sync.enqueue(db, sid, "operator", linked=False, before=None)
     artwork = AsyncMock()
     artwork.queue_added.return_value = 0
     manager = AsyncMock()
-    details = AsyncMock(return_value=Mock(notices=[], locg_deferral=None))
+    details = AsyncMock(return_value=IssueRefreshRead(issue_id=iid, outcomes=[]))
     monkeypatch.setattr(sync, "refresh_issue_from_sources", details)
     queue = sync.SeriesSyncQueue(factory, manager, artwork, None)
     queue.start()

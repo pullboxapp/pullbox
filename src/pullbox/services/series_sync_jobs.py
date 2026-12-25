@@ -9,8 +9,9 @@ from typing import TYPE_CHECKING
 from sqlalchemy import select
 
 from pullbox.models.series import Series
+from pullbox.services.series_sync_diagnostics import SyncDiagnostics, clean, log_refresh
 from pullbox.services.utility_operation_progress import project_utility_operation_progress
-from pullbox.utilities.models import JobState, JobType, UtilityJob, UtilityJobLog
+from pullbox.utilities.models import JobState, JobType, UtilityJob
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,13 +35,20 @@ def _message(progress: SeriesSyncStatus) -> str:
     if progress.phase == "cancelled":
         return "Cancelled. Completed changes were kept."
     if progress.phase == "failed":
+        if progress.notices:
+            return progress.notices[-1]
         return "Synchronization stopped. Review the series and its provider links."
     if progress.phase == "finished":
+        parts = [f"{progress.done} of {progress.total} issues checked."]
+        if progress.matches:
+            parts.append(f"Provider matches to review: {len(progress.matches)}.")
         if progress.review:
-            return f"Issues to review: {progress.review}. Open the series for details."
-        if progress.matches or progress.notices or progress.locg_access:
-            return "Completed with notices. Open the series for details."
-        return "Issue checks complete." + (" File checks queued." if progress.files_queued else "")
+            parts.append(f"Issues to review: {progress.review}.")
+        if progress.notices or progress.locg_access or progress.sidecar_outcome == "review":
+            parts.append("Completed with notices.")
+        if progress.files_queued:
+            parts.append("File checks queued.")
+        return " ".join(parts)
     if progress.paused:
         if progress.pause_error:
             return progress.pause_error
@@ -63,6 +71,9 @@ async def project_sync(
     started: bool,
     resume_at: datetime | None,
     wait_provider: str | None,
+    diagnostics: SyncDiagnostics | None = None,
+    previous_matches: set[tuple[object, ...]] | None = None,
+    deferred: set[int] | None = None,
 ) -> None:
     """One job per run, not per issue. Retry runs retain the history of the original."""
     now = datetime.now(UTC).isoformat()
@@ -78,7 +89,7 @@ async def project_sync(
         job = UtilityJob(
             id=progress.run_id,
             job_type=JobType.SERIES_METADATA_SYNC,
-            display_name=f"{label}: {title}"[:200],
+            display_name=clean(f"{label}: {title}")[:200],
             created_by=owner,
             created_at=now,
         )
@@ -86,29 +97,45 @@ async def project_sync(
     elif job.job_type != JobType.SERIES_METADATA_SYNC or job.is_terminal:
         raise ValueError("The metadata job is no longer active.")
 
-    message = _message(progress)
+    summary = diagnostics or SyncDiagnostics()
+    progress = summary.projection(progress)
+    message = clean(_message(progress))
     state = _state(progress, started)
     # A manual pause retains the worker's deadline, but never resumes on its own.
     scheduled = resume_at if state in (JobState.QUEUED, JobState.RUNNING) else None
-    config = json.dumps(
-        {
-            "series_id": sid,
-            "phase": progress.phase,
-            "status_message": message,
-            "resume_at": scheduled.isoformat() if scheduled else None,
-            "wait_provider": wait_provider if scheduled else None,
-        }
-    )
-    changed = job.state != state or job.config != config
-    job.config = config
+    previous = json.loads(job.config or "{}")
+    current = {
+        "series_id": sid,
+        "phase": progress.phase,
+        "status_message": message,
+        "resume_at": scheduled.isoformat() if scheduled else None,
+        "wait_provider": wait_provider if scheduled else None,
+        "match_count": len(progress.matches),
+        "failure_count": len(progress.failures),
+        "notice_count": len(progress.notices),
+        "locg_access": progress.locg_access,
+        "catalog": summary.catalog,
+        "sidecars": progress.sidecar_counts,
+    }
+    job.config = json.dumps(current)
     job.state = state
     job.total_items = progress.total
-    job.completed_items = progress.done
-    job.failed_items = job.skipped_items = 0
+    # A lookup failure is not the same as a candidate needing confirmation.
+    # Count each checked issue at most once, even with several failed providers.
+    failures = {
+        f.issue_id
+        for f in progress.failures
+        if f.retryable or f.code in {"timeout", "unavailable", "invalid_response", "validation"}
+    }
+    job.failed_items = min(progress.done, len(failures - (deferred or set())))
+    job.completed_items = progress.done - job.failed_items
+    job.skipped_items = 0
     job.warning_count = (
-        progress.review
+        (len(progress.failures) or progress.review)
         + len(progress.notices)
+        - int(bool(progress.notices) and progress.phase == "failed")
         + len(progress.matches)
+        + int(progress.sidecar_outcome == "review")
         + int(bool(progress.locg_access))
         + int(bool(progress.pause_error))
     )
@@ -119,8 +146,15 @@ async def project_sync(
         job.completed_at = now
     if state == JobState.FAILED:
         job.error_message = message
-    if changed:
-        level = "ERROR" if state == JobState.FAILED else "WARNING" if job.warning_count else "INFO"
-        db.add(UtilityJobLog(job=job, timestamp=now, level=level, message=message))
+    log_refresh(
+        db,
+        sid,
+        progress,
+        summary,
+        previous,
+        current,
+        failed=job.failed_items,
+        previous_matches=previous_matches,
+    )
     await db.flush()
     await project_utility_operation_progress(db, job)

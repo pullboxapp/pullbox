@@ -90,6 +90,8 @@ PRICE_REVIEW_NOTICE = (
 
 
 class IssueRefreshRead(BaseModel):
+    # Keep successful and fallback outcomes for background job summaries only.
+    source_results: tuple[SourceOutcome, ...] = Field(default=(), exclude=True)
     locg_deferral: LocgAccess | None = Field(default=None, exclude=True)
     price_review: bool = Field(default=False, exclude=True)
     file_sync: Literal["queued", "review", "current"] | None = Field(

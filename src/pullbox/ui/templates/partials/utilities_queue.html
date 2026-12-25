@@ -24,7 +24,7 @@
               </tr>
             </thead>
             <template x-for="job in runningJobs" :key="job.id">
-              <tbody data-testid="utilities-queue-active-job">
+              <tbody data-testid="utilities-queue-active-job" x-data="{ showExceptions: false }">
                 <tr class="utilities-queue-row">
                   <td class="c align-top">
                     <span
@@ -45,9 +45,13 @@
                     </div>
                     <div class="utilities-queue-job-type" x-text="job.status_message || job.job_type"></div>
                     <div class="utilities-queue-job-meta" x-text="stateLabel(job)"></div>
+                    <button type="button" class="btn-ghost btn-sm mt-1" x-cloak
+                            x-show="hasMetadataExceptions(job)" :aria-expanded="showExceptions"
+                            @click="showExceptions = !showExceptions; if (showExceptions) loadExceptions(job.id, $refs.exceptions)"
+                            x-text="showExceptions ? 'Hide exceptions' : 'View exceptions'"></button>
                   </td>
                   <td class="c align-top">
-                    <span class="utilities-queue-items" x-text="((job.completed_items || 0) + (job.sync_scope ? (job.skipped_items || 0) : 0)) + '/' + (job.total_items || 0)"></span>
+                    <span class="utilities-queue-items" x-text="processedItems(job) + '/' + (job.total_items || 0)"></span>
                   </td>
                   <td class="align-top utilities-queue-progress-cell">
                     <div class="series-mission-control-bar">
@@ -119,6 +123,9 @@
                       </button>
                     </div>
                   </td>
+                </tr>
+                <tr x-cloak x-show="showExceptions && hasMetadataExceptions(job)">
+                  <td colspan="6"><div x-ref="exceptions" class="p-2"></div></td>
                 </tr>
               </tbody>
             </template>

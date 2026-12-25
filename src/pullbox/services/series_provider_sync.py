@@ -40,7 +40,9 @@ from pullbox.services.metadata_series_refresh import (
     refresh_series_catalog_from_sources,
 )
 from pullbox.services.metadata_sync import before_sync, queue_series_sync
+from pullbox.services.series_metadata_links import SOURCE_LABELS
 from pullbox.services.series_sidecar import sync_refreshed_series_sidecars
+from pullbox.services.series_sync_diagnostics import SyncDiagnostics, match_key
 from pullbox.services.series_sync_jobs import project_sync
 from pullbox.services.series_sync_notices import reconcile_notices
 from pullbox.services.series_sync_waits import ProviderWaitError
@@ -70,6 +72,7 @@ class SyncBusyError(ValueError):
 
 class _Work(BaseModel):
     progress: SeriesSyncStatus
+    diagnostics: SyncDiagnostics = Field(default_factory=SyncDiagnostics)
     owner: str
     created: datetime
     parents: dict[str, str]
@@ -168,6 +171,7 @@ class _Work(BaseModel):
     def record(self, iid: int, problems: list[LookupFailure]) -> None:
         state = self.progress
         if state.retrying:
+            self.diagnostics.retry_failures.extend(problems)
             state.failures = [
                 item for item in state.failures if item.issue_id != iid or not item.retryable
             ]
@@ -212,6 +216,12 @@ def _save(row: Entry, work: _Work) -> None:
 
 
 async def _checkpoint(db: AsyncSession, row: Entry, work: _Work) -> None:
+    prior = (row.payload or {}).get("progress", {})
+    previous_matches = None
+    if prior.get("phase") == "catalog" and prior.get("run_id") == work.progress.run_id:
+        previous_matches = {
+            match_key(item) for item in SeriesSyncStatus.model_validate(prior).matches
+        }
     _save(row, work)
     db.add(row)
     await project_sync(
@@ -222,6 +232,9 @@ async def _checkpoint(db: AsyncSession, row: Entry, work: _Work) -> None:
         started=work.started,
         resume_at=work.due,
         wait_provider=work.wait_provider,
+        diagnostics=work.diagnostics,
+        previous_matches=previous_matches,
+        deferred={item.issue_id for item in work.deferred},
     )
 
 
@@ -355,15 +368,40 @@ async def enqueue(
     return work.progress
 
 
-async def status(
-    db: AsyncSession, sid: int, *, queue: SeriesSyncQueue | None = None
-) -> SeriesSyncStatus | None:
+async def _read_status(
+    db: AsyncSession, sid: int, expected_run_id: str | None = None
+) -> tuple[Entry, _Work] | None:
     row = await _row(db, sid)
     if not row or row.expires_at <= datetime.now(UTC):
         return None
     work = _Work.model_validate(row.payload)
+    if expected_run_id is not None and work.progress.run_id != expected_run_id:
+        return None
     if work.created != await db.scalar(select(Series.created_at).where(Series.id == sid)):
         return None
+    return row, work
+
+
+async def history_status(
+    db: AsyncSession, sid: int, run_id: str
+) -> tuple[SeriesSyncStatus, SeriesSyncStatus] | None:
+    """Keep the evidence from this exact run separate from currently valid actions."""
+    loaded = await _read_status(db, sid, run_id)
+    if not loaded:
+        return None
+    row, work = loaded
+    recorded = work.progress.model_copy(deep=True)
+    await _previous_run(db, sid, row, work)
+    return recorded, work.progress
+
+
+async def status(
+    db: AsyncSession, sid: int, *, queue: SeriesSyncQueue | None = None
+) -> SeriesSyncStatus | None:
+    loaded = await _read_status(db, sid)
+    if not loaded:
+        return None
+    row, work = loaded
     await _previous_run(db, sid, row, work)
     state = work.progress
     if (
@@ -436,6 +474,7 @@ async def control(
             raise ValueError("No failed lookups to retry for these links. Reload this series.")
         work.pending, work.targets = work.targets, []
         work.progress.run_id = uuid4().hex
+        work.diagnostics = SyncDiagnostics(retry_of=run_id)
         work.started = False
         work.progress.retrying = True
         work.progress.phase = "issues"
@@ -668,6 +707,8 @@ class SeriesSyncQueue:
                     error=type(exc).__name__,
                 )
                 progress.phase = "failed"
+                work.diagnostics.stop_phase = phase
+                work.diagnostics.error_type = type(exc).__name__
                 work.notice(
                     "Synchronization stopped. Check provider links and Metadata settings, "
                     "then refresh metadata."
@@ -737,11 +778,17 @@ class SeriesSyncQueue:
                 raise ProviderWaitError(
                     exc.retry_after_seconds, "Series catalog", reason="request timeout", outage=True
                 ) from exc
+            work.diagnostics.catalog.update(
+                {SOURCE_LABELS[o.source]: o.status.value for o in exc.outcomes}
+            )
             work.notice(" ".join((str(exc), *exc.notices)))
             if not work.linked:
                 work.progress.phase = "failed"
                 return
         else:
+            work.diagnostics.catalog.update(
+                {SOURCE_LABELS[o.source]: o.status.value for o in result.outcomes}
+            )
             for message in result.notices:
                 work.notice(message)
             # Retries may cover only one provider. Keep the other catalogs' candidates.
@@ -865,6 +912,11 @@ class SeriesSyncQueue:
                         locg_timing=timing,
                         defer=None if progress.retrying else waits,
                     )
+                work.diagnostics.record_sources(result.source_results)
+                if timing.operation:
+                    work.diagnostics.count(
+                        "LOCG", timing.failure or ("deferred" if result.locg_deferral else "ok")
+                    )
                 for source, blocked in waits.items():
                     key = verified.get(series_lookup.namespace(source))
                     if not key:
@@ -981,5 +1033,6 @@ class SeriesSyncQueue:
                 replace(after, values=work.previous),
                 after,
                 check_existing=True,
+                sync_run_id=work.progress.run_id,
             )
         work.progress.phase = "finished"

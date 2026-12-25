@@ -9641,6 +9641,8 @@ function utilitiesQueue(config) {
     stats: (initialData && initialData.stats) || { running: 0, queued: 0, total_completed: 0, paused: 0 },
     jobs: (initialData && initialData.jobs) || [],
     jobLogs: {},
+    retryingJob: false,
+    pagedLogs: false,
     expandedJob: null,
     _pollInterval: null,
     _queueLoading: false,
@@ -9673,6 +9675,7 @@ function utilitiesQueue(config) {
         self._logDebounceTimer = setTimeout(function () {
           self.currentPage = 1;
           self.expandedIdx = null;
+          if (self.pagedLogs && self.expandedJob) self._refreshLogs();
         }, 300);
       });
     },
@@ -9743,7 +9746,50 @@ function utilitiesQueue(config) {
         : "/series/" + job.series_id;
     },
 
+    processedItems: function (job) {
+      return (job.completed_items || 0) + (job.failed_items || 0) + (job.skipped_items || 0);
+    },
+
+    hasMetadataExceptions: function (job) {
+      return !job.sync_scope && ["series_metadata_sync", "file_metadata"].includes(job.job_type)
+        && !!(job.warning_count || job.failed_items);
+    },
+
+    loadExceptions: async function (id, target) {
+      target.textContent = "Loading exceptions...";
+      try {
+        await htmx.ajax("GET", "/htmx/utilities/jobs/" + encodeURIComponent(id) + "/exceptions",
+          { target: target, swap: "innerHTML" });
+      } catch (_) {
+        target.textContent = "Could not load exceptions. Close and reopen to try again.";
+      }
+    },
+
+    retryMetadata: async function (seriesId, runId) {
+      if (this.retryingJob) return;
+      this.retryingJob = true;
+      try {
+        const response = await fetch("/api/v1/series/" + seriesId + "/metadata-sync", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": this.csrfToken() },
+          body: JSON.stringify({ action: "retry", run_id: runId }),
+        });
+        if (!response.ok) throw new Error();
+        window.location.assign("/utilities?tab=queue");
+      } catch (_) {
+        showToast({ message: "Could not retry this run. Open the series to check the latest results.", level: "error" });
+      } finally {
+        this.retryingJob = false;
+      }
+    },
+
     stateLabel: function (job) {
+      if (job.series_id && !job.sync_scope) {
+        const resume = job.resume_at && Date.parse(job.resume_at) > Date.now()
+          ? " · Resumes " + window._pb.formatFull(job.resume_at) : "";
+        return (job.state === "PAUSED" ? "Paused · " : "") + this.processedItems(job)
+          + " of " + (job.total_items || 0) + " issues checked" + resume;
+      }
       if (job.sync_scope === "artwork" || job.sync_scope === "overviews") {
         const saved = job.completed_items || 0;
         const skipped = job.skipped_items || 0;
@@ -9842,9 +9888,11 @@ function utilitiesQueue(config) {
       this.levelFilter = level;
       this.currentPage = 1;
       this.expandedIdx = null;
+      if (this.pagedLogs) this._refreshLogs();
     },
 
     get displayEntries() {
+      if (this.pagedLogs) return this.logViewer.entries;
       var filtered = this.filteredEntries;
       var limit = parseInt(this.pageSize, 10);
       var offset = (this.currentPage - 1) * limit;
@@ -9877,7 +9925,7 @@ function utilitiesQueue(config) {
     },
 
     get totalPages() {
-      var count = this.filteredEntries.length;
+      var count = this.pagedLogs ? this.logViewer.totalCount : this.filteredEntries.length;
       return Math.max(1, Math.ceil(count / parseInt(this.pageSize, 10)));
     },
 
@@ -9943,19 +9991,26 @@ function utilitiesQueue(config) {
       _jobId: null,
       _csrfToken: null,
       _host: null,
+      _request: 0,
       fetchPage: async function () {
         if (!this._jobId) return;
         var host = this._host;
+        const id = this._jobId;
+        const request = ++this._request;
+        const paged = host && host.pagedLogs;
         this.loading = true;
         try {
-          var batchSize = 500;
-          var offset = 0;
+          var batchSize = paged ? Number(host.pageSize) : 500;
+          var offset = paged ? (host.currentPage - 1) * batchSize : 0;
           var totalCount = 0;
           var mappedEntries = [];
 
           while (true) {
+            const query = new URLSearchParams({ limit: String(batchSize), offset: String(offset) });
+            if (paged && host.levelFilter) query.set("level", host.levelFilter);
+            if (paged && host.searchQuery) query.set("search", host.searchQuery);
             var response = await fetch(
-              "/api/v1/utilities/jobs/" + this._jobId + "/logs?limit=" + batchSize + "&offset=" + offset,
+              "/api/v1/utilities/jobs/" + encodeURIComponent(id) + "/logs?" + query,
               { headers: { "X-CSRF-Token": this._csrfToken || "" } },
             );
             if (!response.ok) {
@@ -9963,8 +10018,9 @@ function utilitiesQueue(config) {
             }
 
             var data = await response.json();
+            if (request !== this._request) return;
             var rawEntries = data.entries || [];
-            if (offset === 0) {
+            if (paged || offset === 0) {
               totalCount = data.total_count || rawEntries.length;
             }
 
@@ -9976,29 +10032,34 @@ function utilitiesQueue(config) {
             });
             mappedEntries = mappedEntries.concat(normalizedBatch);
 
-            if (!rawEntries.length || mappedEntries.length >= totalCount) {
+            if (paged || !rawEntries.length || mappedEntries.length >= totalCount) {
               break;
             }
             offset += rawEntries.length;
           }
 
+          if (request !== this._request) return;
           this.entries = mappedEntries;
-          this.totalCount = mappedEntries.length;
-          if (host && this._jobId) {
-            host.jobLogs[this._jobId] = mappedEntries;
+          this.totalCount = paged ? totalCount : mappedEntries.length;
+          if (host && !paged) {
+            host.jobLogs[id] = mappedEntries;
           }
-        } catch (_) { /* ignore */ }
-        this.loading = false;
+        } catch (_) {
+          if (request === this._request) showToast({ message: "Could not load the job log.", level: "error" });
+        } finally {
+          if (request === this._request) this.loading = false;
+        }
       },
     },
 
-    toggleJob: function (jobId) {
+    toggleJob: function (jobId, paged = false) {
       if (this.expandedJob === jobId) {
         this.expandedJob = null;
         this.loadQueue();
         return;
       }
       this.expandedJob = jobId;
+      this.pagedLogs = paged;
 
       // Reset log viewer state for the new job
       this.levelFilter = "";

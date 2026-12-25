@@ -56,7 +56,7 @@ def test_refresh_queues_silently_without_hiding_file_review(authed_page, seeded_
     assert not navigations
 
 
-async def _deferred_run(*, delay=timedelta(hours=1)):
+async def _deferred_run(*, delay=timedelta(hours=1), with_exception=False):
     # Use the real queue, but keep provider I/O out of the browser test.
     async with get_session_factory().begin() as db:
         await sync.enqueue(db, 1, "local", linked=False, before=None)
@@ -68,8 +68,124 @@ async def _deferred_run(*, delay=timedelta(hours=1)):
         work.progress.done = 1
         work.progress.total = 2
         work.progress.wait_reason = "Metron rate limit"
+        if with_exception:
+            work.progress.notices = [f"Review candidate {n}." for n in range(1, 54)]
+            work.record(
+                1,
+                [
+                    sync.LookupFailure(
+                        issue_id=1,
+                        number="1",
+                        provider="GCD API",
+                        code="not_found",
+                        message="Issue missing from this catalog.",
+                        external_id="189",
+                    )
+                ],
+            )
         await sync._checkpoint(db, row, work)
         return work.due.isoformat()
+
+
+def test_metadata_exceptions_are_actionable_in_queue_and_history(authed_page, seeded_server):
+    page = authed_page
+    seeded_server.run_on_server(_deferred_run(with_exception=True))
+    utilities = UtilitiesPage(page, seeded_server)
+    utilities.goto("queue")
+    row = utilities.queue_panel.get_by_test_id("utilities-queue-active-job").filter(
+        has_text="Sync metadata: Batman"
+    )
+    expect(row).to_contain_text("Resumes")
+    row.get_by_role("button", name="View exceptions").click()
+    panel = page.get_by_test_id("metadata-job-exceptions")
+    expect(panel).to_contain_text("Issue missing from this catalog.")
+    expect(panel.get_by_role("link", name="Open issue")).to_have_attribute("href", "/issues/1")
+    row.get_by_role("button", name="Cancel job").click()
+    expect(row).to_have_count(0)
+    utilities.goto("history")
+    history = page.get_by_role("link", name="Sync metadata: Batman").first
+    with page.expect_request("**/utilities/jobs/*/logs?*") as initial:
+        history.locator("xpath=ancestor::tr").get_by_role(
+            "button", name="Toggle job details"
+        ).click()
+    assert "limit=50&" in initial.value.url
+    expect(panel).to_contain_text("GCD API")
+    expect(panel).not_to_contain_text("Metron rate limit")
+    expect(panel.get_by_role("link", name="Open issue")).to_have_attribute("href", "/issues/1")
+    panel.get_by_role("button", name="Next exceptions").click()
+    expect(panel).to_contain_text("Page 2")
+    detail = page.get_by_test_id("utilities-history-job-detail-placeholder").filter(has=panel)
+    with page.expect_response("**/utilities/jobs/*/logs?*search=*"):
+        detail.get_by_placeholder("Search...").fill("candidate 53")
+    expect(detail).to_contain_text("Review candidate 53.")
+
+
+def test_history_review_link_opens_only_the_matching_run(authed_page, seeded_server):
+    page = authed_page
+    state = {
+        "run_id": "d" * 32,
+        "phase": "finished",
+        "notices": [],
+        "matches": [
+            {"issue_id": 1, "number": "1", "source": "gcd_local", "external_id": "372"},
+        ],
+    }
+    page.route("**/api/v1/series/1/metadata-sync", lambda route: route.fulfill(json=state))
+    page.goto(f"{seeded_server}/series/1?review_matches={'c' * 32}")
+    expect(page.get_by_role("button", name="Review matches")).to_be_visible()
+    dialog = page.get_by_role("dialog", name="Review matches")
+    expect(dialog).to_be_hidden()
+    page.goto(f"{seeded_server}/series/1?review_matches={state['run_id']}")
+    expect(dialog).to_be_visible()
+    expect(page).to_have_url(f"{seeded_server}/series/1")
+
+
+def test_history_retry_uses_only_the_selected_run(authed_page, seeded_server):
+    async def failed_lookup():
+        async with get_session_factory().begin() as db:
+            await sync.enqueue(db, 1, "local", linked=False, before=None)
+            row = await sync._row(db, 1)
+            work = sync._Work.model_validate(row.payload)
+            work.started = True
+            work.progress.done = work.progress.total = 1
+            work.progress.phase = "finished"
+            work.record(
+                1,
+                [
+                    sync.LookupFailure(
+                        issue_id=1,
+                        number="1",
+                        provider="Metron",
+                        code="timeout",
+                        message="Issue details timed out.",
+                        retryable=True,
+                    )
+                ],
+            )
+            work.targets.append(
+                sync.series_lookup.LookupTarget(
+                    issue_id=1,
+                    number="1",
+                    sources={"metron_api": (1, "10", 1)},
+                )
+            )
+            await sync._checkpoint(db, row, work)
+            return work.progress.run_id
+
+    page = authed_page
+    run_id = seeded_server.run_on_server(failed_lookup())
+    utilities = UtilitiesPage(page, seeded_server)
+    utilities.goto("history")
+    history = page.get_by_role("link", name="Sync metadata: Batman").first
+    history.locator("xpath=ancestor::tr").get_by_role("button", name="Toggle job details").click()
+    url = "**/api/v1/series/1/metadata-sync"
+    page.route(url, lambda route: route.fulfill(json={"run_id": "e" * 32}))
+    with page.expect_request(url) as request:
+        page.get_by_role("button", name="Retry failed lookups").click()
+    assert request.value.method == "POST"
+    assert request.value.headers.get("x-csrf-token")
+    assert request.value.post_data_json == {"run_id": run_id, "action": "retry"}
+    expect(page).to_have_url(f"{seeded_server}/utilities?tab=queue")
 
 
 def test_metadata_activity_controls_follow_the_same_run(authed_page, seeded_server, tmp_path):

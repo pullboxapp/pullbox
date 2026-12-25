@@ -179,8 +179,8 @@ class UtilityJob(Base):
             fields["series_id"] = int(info["series_id"])
         if info.get("phase") in ("artwork", "overviews"):
             fields["sync_scope"] = info["phase"]
-            if info.get("resume_at"):
-                fields["resume_at"] = str(info["resume_at"])
+        if info.get("resume_at"):
+            fields["resume_at"] = str(info["resume_at"])
         return fields
 
     @property

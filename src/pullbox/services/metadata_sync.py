@@ -134,6 +134,7 @@ async def queue_series_sync(
     after: RefreshEntityState,
     *,
     check_existing: bool = False,
+    sync_run_id: str | None = None,
 ) -> bool:
     if before is None or before.local_id != after.local_id or not await enabled(session):
         return False
@@ -185,13 +186,34 @@ async def queue_series_sync(
         ),
     )
     title = sanitize_log_string(" ".join((after.values.title or "Untitled").split())[:160])
-    await manager.create_job(
+    job = await manager.create_job(
         session,
         JobType.FILE_METADATA,
         f"Synchronize series metadata: {title} (series {after.local_id})",
         {KEY: plan.model_dump(mode="json")},
         created_by=username,
     )
+    if sync_run_id:
+        from pullbox.utilities.logging_config import persist_runtime_utility_log
+
+        # The queue reserves parent_job_id for rollback, not refresh follow-ups.
+        for run_id, related, message in (
+            (sync_run_id, job.id, f"Queued file synchronization for {len(rows)} files."),
+            (job.id, sync_run_id, "File synchronization requested by metadata refresh."),
+        ):
+            persist_runtime_utility_log(
+                session,
+                configured_level="INFO",
+                job_id=run_id,
+                level="INFO",
+                message=message,
+                extra={
+                    "series_id": after.local_id,
+                    "run_id": run_id,
+                    "related_job_id": related,
+                    "phase": "files",
+                },
+            )
     return True
 
 

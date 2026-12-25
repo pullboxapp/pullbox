@@ -2131,6 +2131,8 @@ async def test_series_sync_retry_only_failed_details(
     url = f"/api/v1/series/{sid}/metadata-sync"
     body = {"run_id": progress.run_id, "action": "retry"}
     client = authenticated_client
+    panel = await client.get(f"/htmx/utilities/jobs/{progress.run_id}/detail")
+    assert "Retry failed lookups" in panel.text and progress.run_id in panel.text
     response = await client.post(url, json=body, headers=csrf(client))
     assert response.status_code == 200 and response.json()["retrying"]
     assert response.json()["run_id"] != progress.run_id
@@ -2145,6 +2147,26 @@ async def test_series_sync_retry_only_failed_details(
     second = next(j for j in jobs if j["id"] == result["run_id"])
     assert first["state"] == second["state"] == "COMPLETED"
     assert first["warning_count"] and not second["warning_count"]
+    assert first["failed_items"] == 1 and first["completed_items"] == 0
+    assert first["progress_pct"] == 100
+    original = await client.get(f"/api/v1/utilities/jobs/{progress.run_id}/logs")
+    assert "private-proxy-address" not in original.text
+    exceptions = [row for row in original.json()["entries"] if row["level"] in {"WARNING", "ERROR"}]
+    assert len(exceptions) == 1
+    detail = exceptions[0]["extra"]["details"]
+    assert (detail["issue_id"], detail["provider"], detail["error_code"]) == (
+        iid,
+        "LOCG",
+        "timeout",
+    )
+    assert detail["retryable"] and detail["external_id"]
+    assert "#18" in exceptions[0]["message"] and "timed out" in exceptions[0]["message"]
+    retry = await client.get(f"/api/v1/utilities/jobs/{result['run_id']}/logs")
+    assert progress.run_id in retry.text
+    assert not any(row["level"] != "INFO" for row in retry.json()["entries"])
+    panel = await client.get(f"/htmx/utilities/jobs/{progress.run_id}/detail")
+    assert "timed out" in panel.text and f'href="/issues/{iid}"' in panel.text
+    assert "Retry failed lookups" not in panel.text
     assert second["completed_items"] == 1
     reader.issue_details.assert_awaited_once()
     reader.catalog.assert_not_awaited()

@@ -215,6 +215,12 @@ function seriesMetadataLinks(seriesId) {
         const fresh = this.refreshSyncQueued;
         if (fresh) this.refreshSyncQueued = false;
         this.seriesRun = state;
+        const url = new URL(window.location.href);
+        if (state?.phase === "finished" && url.searchParams.get("review_matches") === state.run_id) {
+          url.searchParams.delete("review_matches");
+          window.history.replaceState(window.history.state, "", url);
+          if (this.matchRows().length) this.$nextTick(() => this.openMatches());
+        }
         if (this.$refs.matchesDialog?.open && !this.selectedMatch) {
           if (!this.matchRows().length || this.syncActive()) this.closeMatches();
           else this.matchPage(this.matchStart);

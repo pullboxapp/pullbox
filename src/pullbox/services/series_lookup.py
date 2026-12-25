@@ -94,6 +94,9 @@ def failures(
                 issue_id=result.issue_id,
                 number=number,
                 provider=label,
+                external_id=verified[source.identity_namespace][1]
+                if source.identity_namespace in verified
+                else None,
                 code=outcome.status.value,
                 message=notice.removeprefix(f"{label}: "),
                 retryable=source.value in target.sources,
@@ -127,6 +130,7 @@ def failures(
                 issue_id=result.issue_id,
                 number=number,
                 provider="LOCG",
+                external_id=verified["locg"][1] if "locg" in verified else None,
                 code=timing.failure,
                 message=message,
                 retryable="locg" in target.sources,
