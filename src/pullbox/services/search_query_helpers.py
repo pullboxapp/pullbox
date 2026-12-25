@@ -13,6 +13,8 @@ from pullbox.models.issue import IssueType
 from pullbox.providers.base import SearchQuery
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from pullbox.providers.base import ReleaseResult
     from pullbox.services.search_targets import IssueSearchTarget
     from pullbox.services.search_types import IssueSearchMode
@@ -54,12 +56,21 @@ _TYPE_QUERY_KEYWORDS: dict[str, list[str]] = {
 }
 
 
-def _is_better_release(new: ReleaseResult, existing: ReleaseResult) -> bool:
+def _is_better_release(
+    new: ReleaseResult,
+    existing: ReleaseResult,
+    size_rank: Callable[[int | None], int] | None = None,
+) -> bool:
     """Return True if *new* should replace *existing* when titles match."""
     new_seeders = (new.seeders or 0) if new.is_torrent else 0
     existing_seeders = (existing.seeders or 0) if existing.is_torrent else 0
     if new_seeders != existing_seeders:
         return new_seeders > existing_seeders
+    if size_rank and new.size_bytes != existing.size_bytes:
+        new_rank = size_rank(new.size_bytes)
+        existing_rank = size_rank(existing.size_bytes)
+        if new_rank != existing_rank:
+            return new_rank > existing_rank
     return (new.grabs or 0) > (existing.grabs or 0)
 
 
@@ -351,16 +362,19 @@ def _publication_terms(target: IssueSearchTarget) -> list[str]:
     return terms
 
 
+def without_repeated_event(title: str) -> str:
+    # Only trim a repeated event name, e.g. "Batman: ... Batman Day Special Edition".
+    # "Judgment Day Special Edition" must not turn into "Judgment".
+    event = re.fullmatch(r"([\w-]+)\b(.+?)\s+\1 Day Special Edition", title, re.IGNORECASE)
+    return (event[1] + event[2]).rstrip(" :-\u2013\u2014") if event else title
+
+
 def _deep_discovery_terms(target: IssueSearchTarget) -> list[str]:
     """Only change the search wording; leave the validator's identity intact."""
     title = target.series_title.strip()
     shorter = re.sub(r"^(?:the|an?)\s+", "", title, flags=re.IGNORECASE)
-    # Only trim a repeated event name, e.g. "Batman: ... Batman Day Special Edition".
-    # "Judgment Day Special Edition" must not turn into "Judgment".
     if target.discovery_type == IssueType.SPECIAL:
-        event = re.fullmatch(r"([\w-]+)\b(.+?)\s+\1 Day Special Edition", shorter, re.IGNORECASE)
-        if event:
-            shorter = (event[1] + event[2]).rstrip(" :-\u2013\u2014")
+        shorter = without_repeated_event(shorter)
 
     terms: list[str] = []
     number = target.effective_issue_number_text
@@ -486,7 +500,9 @@ def build_auto_fallback_queries(target: IssueSearchTarget) -> list[SearchQuery]:
     ]
 
 
-def _dedupe_release_results(results: list[ReleaseResult]) -> list[ReleaseResult]:
+def _dedupe_release_results(
+    results: list[ReleaseResult], *, size_rank: Callable[[int | None], int] | None = None
+) -> list[ReleaseResult]:
     """Deduplicate releases by URL and normalized title, keeping the better copy."""
 
     deduped: list[ReleaseResult] = []
@@ -499,7 +515,7 @@ def _dedupe_release_results(results: list[ReleaseResult]) -> list[ReleaseResult]
         title_key = result.title.lower().strip()
         if title_key in title_index:
             idx = title_index[title_key]
-            if _is_better_release(result, deduped[idx]):
+            if _is_better_release(result, deduped[idx], size_rank):
                 seen_urls.discard(deduped[idx].download_url)
                 seen_urls.add(result.download_url)
                 deduped[idx] = result

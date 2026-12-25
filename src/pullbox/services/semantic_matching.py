@@ -260,6 +260,7 @@ class SemanticMatchEngine:
         if compatibility.mode == "issue_to_collection_inference":
             inference_rejection = _validate_issue_to_collection_inference(
                 metadata=metadata,
+                search_series=wanted_series if self._policy.name == "search" else None,
                 wanted_issue=wanted_issue,
                 wanted_issue_title=wanted_issue_title,
                 wanted_series_issue_count=wanted_series_issue_count,
@@ -734,28 +735,50 @@ def _validate_volume_subtitle_hint(
     )
 
 
+def _numbered_single(metadata: SourceMetadata, series: str) -> bool:
+    """Distinguish a bare issue number from an explicit book ordinal in search results."""
+    if metadata.issue_number is not None:
+        # A run identifier (v2016 or v01) plus a separate issue number is
+        # different from a lone ordinal such as "Book 01".
+        return bool(
+            metadata.volume
+            or (metadata.parsed_release and metadata.parsed_release.volume_year)
+            or not _COLLECTION_ORDINAL_RE.search(metadata.original_title)
+        )
+    # Short dotted releases such as Monstress.030.2020.Digital-Empire can
+    # retain the issue token in the parsed title. Don't strip a series' own digits.
+    name = metadata.series_name or ""
+    return bool(
+        re.search(r"\.[0-9]{1,4}(?:-?[a-z]+)?$", name, re.I)
+        and NameMatcher.normalize(name) != NameMatcher.normalize(series)
+    )
+
+
 def _validate_issue_to_collection_inference(
     *,
     metadata: SourceMetadata,
+    search_series: str | None,
     wanted_issue: float,
     wanted_issue_title: str | None,
     wanted_series_issue_count: int | None,
 ) -> IssueMatchDecision | None:
     """Require title evidence before treating a numbered standard issue as a collection."""
-    if _explicit_collection_ordinal_matches(
+    numbered_single = bool(search_series and _numbered_single(metadata, search_series))
+    if not numbered_single and _explicit_collection_ordinal_matches(
         metadata=metadata,
         wanted_issue_title=wanted_issue_title,
     ):
         return None
     subtitle = collection_title_subtitle(wanted_issue_title)
-    if subtitle is None and wanted_series_issue_count == 1 and metadata.issue_number is not None:
+    single_record = wanted_series_issue_count == 1 and metadata.issue_number is not None
+    if (subtitle is None and single_record) or (
+        numbered_single and (subtitle is None or metadata.issue_number is None)
+    ):
         return IssueMatchDecision(
             is_match=False,
             confidence=MatchConfidence.LOW,
             match_method="numbered_issue_collection_mismatch",
-            rejection_reason=(
-                "Numbered standard issue cannot satisfy a single-record collection target."
-            ),
+            rejection_reason="Numbered standard issue lacks collection evidence.",
             match_diagnostics={"type_mode": "issue_to_collection_inference"},
         )
     if not subtitle:

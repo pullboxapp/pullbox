@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from pullbox.services.search_evaluation import DEFAULT_MIN_SCORE
+from pullbox.services.search_matching import matching_type
 from pullbox.services.search_query_helpers import _dedupe_release_results, query_key
 from pullbox.services.search_scoring import (
     DEFAULT_MAX_SIZE_MB,
@@ -114,6 +115,10 @@ async def search_issue_target(
 
     history = attempts if attempts is not None else SearchAttempts()
     validator = validator_factory(**resolved_validator_kwargs)
+    kind = matching_type(target)
+
+    def size_rank(size: int | None) -> int:
+        return validator.size_rank(kind, size)
 
     async def collect(queries: list[SearchQuery]) -> bool:
         fresh = history.untried(queries)
@@ -121,17 +126,21 @@ async def search_issue_target(
             return False
         if run_query_batch_with_provenance_func is not None:
             rows, provenance, diagnostics = await run_query_batch_with_provenance_func(
-                fresh, indexer_configs=indexer_configs
+                fresh, indexer_configs=indexer_configs, size_rank=size_rank
             )
             for key, label in provenance.items():
                 history.provenance.setdefault(key, label)
             history.diagnostics.extend(diagnostics)
         else:
-            rows = await run_query_batch_func(fresh, indexer_configs=indexer_configs)
+            rows = await run_query_batch_func(
+                fresh, indexer_configs=indexer_configs, size_rank=size_rank
+            )
         # The batch already merged its own releases. Only merge across passes.
         if rows:
             history.results = (
-                _dedupe_release_results([*history.results, *rows]) if history.results else rows
+                _dedupe_release_results([*history.results, *rows], size_rank=size_rank)
+                if history.results
+                else rows
             )
         history.passes += 1
         return True

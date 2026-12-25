@@ -13,8 +13,10 @@ from pullbox.core.languages import language_code
 from pullbox.core.name_matcher import NameMatcher
 from pullbox.core.publication import binding_options
 from pullbox.core.publisher_names import BUILTINS, key
+from pullbox.core.release_year_matching import ReleaseYearContext, match_release_year
 from pullbox.core.type_semantics import TypeFamily, issue_type_family
 from pullbox.models.issue import IssueType
+from pullbox.services.search_query_helpers import without_repeated_event
 
 if TYPE_CHECKING:
     from pullbox.core.source_metadata import SourceMetadata
@@ -128,6 +130,46 @@ def _alternative_matches(t: IssueSearchTarget, m: SourceMetadata) -> bool:
             and m.parsed_release.volume_year != t.discovery_series_year
         )
     )
+
+
+def special_review_series(
+    m: SourceMetadata,
+    series: str,
+    number: str | float,
+    year: int | None,
+    context: ReleaseYearContext | None,
+) -> str | None:
+    """Only an exact, explicitly numbered and dated single can stand in for a missing label."""
+    if (
+        m.issue_type != IssueType.ISSUE
+        or not m.issue_number_text
+        or m.issue_number_text != normalize_issue_number_text(number)
+        or m.year is None
+        or not m.series_name
+        or m.volume
+    ):
+        return None
+    date = match_release_year(
+        m.year,
+        wanted_year=year,
+        context=context,
+        volume_year=m.parsed_release.volume_year if m.parsed_release else None,
+        tolerance=0,
+    )
+    if not date.matches or date.weak:
+        return None
+
+    base = without_repeated_event(series.strip())
+    base = re.sub(r"\s+special(?: edition)?$", "", base, flags=re.I).rstrip(" :-")
+    # Dotted filenames can leave part of a multi-word scan group in the parsed name.
+    name = m.series_name
+    if m.issue_number_text.isdecimal():
+        suffix = re.search(
+            rf"\.0*{m.issue_number_text}\.{m.year}\.(?:webrip|digital)\b", m.original_title, re.I
+        )
+        if suffix:
+            name = m.original_title[: suffix.start()]
+    return name if base and NameMatcher.normalize(name) == NameMatcher.normalize(base) else None
 
 
 def _binding_agrees(wanted: str, actual: str) -> bool:

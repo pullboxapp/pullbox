@@ -102,6 +102,7 @@ from pullbox.services.search_service import (
     SearchRuntime,
     SearchService,
     build_search_runtime,
+    has_fast_match,
     load_issue_search_target,
     score_release,
     should_auto_grab,
@@ -496,8 +497,7 @@ async def _run_issue_search(
     # Blocklist filtering/config reads can open a transaction after the indexer
     # call. Release it before any deep fallback work or UI response building.
     await session.commit()
-    has_direct_match = bool(outcome.direct_outcome and outcome.direct_outcome.matched)
-    if outcome.matched or has_direct_match or not runtime.two_pass_enabled:
+    if not runtime.two_pass_enabled or has_fast_match(outcome):
         outcome.search_details["search_strategy"] = (
             "quick_first" if outcome.matched else "quick_first_single_pass"
         )

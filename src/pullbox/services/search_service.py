@@ -118,6 +118,22 @@ IssueSearchOutcome = _search_targets.IssueSearchOutcome
 SearchAttempts = _search_issue_runner.SearchAttempts
 
 
+def has_fast_match(outcome: IssueSearchOutcome) -> bool:
+    """An unlabeled single is a review candidate, not a reason to stop seeking the Special."""
+
+    def sufficient(v: ValidationResult) -> bool:
+        return not (
+            v.review_reason
+            and v.matching_type == IssueType.SPECIAL
+            and v.parsed.issue_type == IssueType.ISSUE
+        )
+
+    return any(sufficient(v) for v in outcome.matched) or bool(
+        outcome.direct_outcome
+        and any(sufficient(v.validation) for v in outcome.direct_outcome.matched)
+    )
+
+
 def build_search_details(
     matched: list[ValidationResult],
     rejected: list[ValidationResult],
@@ -364,6 +380,7 @@ class SearchService:
         queries: list[SearchQuery],
         *,
         indexer_configs: dict[int, IndexerConfig] | None = None,
+        size_rank: Callable[[int | None], int] | None = None,
     ) -> list[ReleaseResult]:
         """Run one batch of search queries and deduplicate the combined results."""
 
@@ -373,7 +390,7 @@ class SearchService:
         combined: list[ReleaseResult] = []
         for query_results in per_query_results:
             combined.extend(query_results)
-        return _dedupe_release_results(combined)
+        return _dedupe_release_results(combined, size_rank=size_rank)
 
     async def _search_indexers_for_query(
         self,
@@ -408,6 +425,7 @@ class SearchService:
         queries: list[SearchQuery],
         *,
         indexer_configs: dict[int, IndexerConfig] | None = None,
+        size_rank: Callable[[int | None], int] | None = None,
     ) -> tuple[list[ReleaseResult], dict[str, str], list[dict[str, object]]]:
         """Run a query batch and remember which generated query surfaced each result."""
 
@@ -445,7 +463,7 @@ class SearchService:
             )
             combined.extend(query_results)
 
-        return _dedupe_release_results(combined), provenance, query_diagnostics
+        return _dedupe_release_results(combined, size_rank=size_rank), provenance, query_diagnostics
 
     async def search_issue_target(
         self,
@@ -598,8 +616,7 @@ class SearchService:
             source_priority=source_priority,
             session_lock=session_lock,
         )
-        direct_matched = bool(fast_outcome.direct_outcome and fast_outcome.direct_outcome.matched)
-        if fast_outcome.matched or direct_matched or not enable_deep_fallback:
+        if not enable_deep_fallback or has_fast_match(fast_outcome):
             fast_outcome.search_details["search_strategy"] = (
                 "quick_first" if fast_outcome.matched else "quick_first_single_pass"
             )

@@ -18,7 +18,12 @@ from pullbox.core.search_preferences import DEFAULT_IGNORED_PHRASES
 from pullbox.core.source_metadata import SourceMetadataExtractor
 from pullbox.models.issue import IssueType
 from pullbox.models.library import MatchConfidence
-from pullbox.services.search_matching import ReleaseEvidence, compare_release, matching_type
+from pullbox.services.search_matching import (
+    ReleaseEvidence,
+    compare_release,
+    matching_type,
+    special_review_series,
+)
 from pullbox.services.semantic_matching import (
     SearchPolicy,
     SemanticMatchEngine,
@@ -227,6 +232,21 @@ class ReleaseValidator:
     @property
     def year_tolerance(self) -> int:
         return self._year_tolerance
+
+    def size_rank(self, issue_type: IssueType, size_bytes: int | None) -> int:
+        """Prefer plausible sizes to unknown sizes, then to flagged duplicates."""
+        if size_bytes is None:
+            return 1
+        if size_bytes <= 0:
+            return 0
+        _, warning = _apply_size_heuristic(
+            MatchConfidence.HIGH,
+            issue_type,
+            size_bytes,
+            self._warn_issue_mb,
+            self._warn_collection_mb,
+        )
+        return 0 if warning else 2
 
     def validate_results(
         self,
@@ -518,13 +538,30 @@ class ReleaseValidator:
             and wanted_issue_type in _COLLECTION_TYPES - {IssueType.ONE_SHOT}
         ):
             metadata = replace(metadata, issue_type=wanted_issue_type)
+        comparison_type = wanted_issue_type
+        if wanted_issue_type == IssueType.SPECIAL:
+            base = special_review_series(
+                metadata,
+                wanted_series,
+                wanted_issue_number_text or wanted_issue,
+                wanted_year,
+                year_context,
+            )
+            if base:
+                # Compare as a single without relabeling the release or the acquisition target.
+                evidence.review = (
+                    evidence.review or "Special designation missing. Verify the edition."
+                )
+                comparison_type = IssueType.ISSUE
+                metadata = replace(metadata, series_name=base)
+                wanted_series = base
         decision = self._engine.match_against_issue(
             metadata=metadata,
             wanted_series=wanted_series,
             wanted_issue=wanted_issue,
             wanted_issue_number_text=wanted_issue_number_text,
             wanted_year=wanted_year,
-            wanted_issue_type=wanted_issue_type,
+            wanted_issue_type=comparison_type,
             alternate_names=alternate_names,
             wanted_issue_title=wanted_issue_title,
             wanted_series_issue_count=wanted_series_issue_count,

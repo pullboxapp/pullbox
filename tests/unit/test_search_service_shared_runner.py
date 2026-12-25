@@ -27,6 +27,7 @@ from pullbox.models.story_arc import (
 from pullbox.providers.base import ProviderRegistry, ReleaseResult
 from pullbox.services import search_service
 from pullbox.services.search_acquisition_router import route_search_acquisition
+from pullbox.services.search_issue_runner import SearchAttempts
 from pullbox.services.search_service import (
     IssueSearchOutcome,
     IssueSearchTarget,
@@ -590,6 +591,72 @@ def test_promotional_suffix_repeats_the_event_not_an_edition_identifier():
     assert not any(
         q.series_title == "Judgment 000" for q in service._build_issue_queries(other, mode="deep")
     )
+
+
+@pytest.mark.parametrize(
+    ("kind", "title", "limits", "suspect_mb", "plausible_mb"),
+    [
+        (IssueType.TPB, "Monstress v01 (2016)", {}, 1, 497),
+        (IssueType.HC, "Monstress HC (2016)", {"warn_collection_mb": 100}, 75, 150),
+        (IssueType.ISSUE, "Monstress 001 (2016)", {"warn_issue_mb": 200}, 250, 65),
+    ],
+)
+async def test_duplicates_prefer_plausible_sizes_within_and_across_passes(
+    db_factory, monkeypatch, kind, title, limits, suspect_mb, plausible_mb
+):
+    service = SearchService(ProviderRegistry())
+    target = _make_target(
+        series_title="Monstress", issue_type=kind, series_year=2016, issue_title=None
+    )
+    popular = replace(
+        _make_release(title, grabs=999, download_url="https://example.com/suspect"),
+        size_bytes=suspect_mb * 1024**2,
+    )
+    plausible = replace(
+        _make_release(title, grabs=1, download_url="https://example.com/plausible"),
+        size_bytes=plausible_mb * 1024**2,
+    )
+    better = replace(plausible, download_url="https://example.com/better", grabs=2)
+    batch = [popular, plausible]
+
+    async def search(query, **kwargs):
+        return batch
+
+    monkeypatch.setattr(service, "_search_indexers", search)
+    attempts = SearchAttempts()
+    async with db_factory() as session:
+        fast = await service.search_issue_target(
+            session, target, mode="fast", attempts=attempts, validator_kwargs=limits
+        )
+        assert fast.raw_results == [plausible]
+        batch[:] = [popular]
+        deep = await service.search_issue_target(
+            session, target, mode="deep", attempts=attempts, validator_kwargs=limits
+        )
+        assert deep.raw_results == [plausible]
+        batch[:] = [better, plausible, popular]
+        rerun = await service.search_issue_target(session, target, validator_kwargs=limits)
+        assert rerun.raw_results == [better]
+
+
+async def test_review_only_special_does_not_hide_labeled_deep_match(db_factory, monkeypatch):
+    service = SearchService(ProviderRegistry())
+    target = _make_target(
+        series_title="Batman: The Long Halloween - The Last Halloween Batman Day Special Edition",
+        issue_type=IssueType.SPECIAL,
+        issue_number=0,
+        series_year=2024,
+        issue_title=None,
+    )
+    single = _make_release("Batman - The Long Halloween - The Last Halloween 000 (2024)")
+    special = _make_release(f"{target.series_title} 000 (2024)")
+    batch = AsyncMock(side_effect=[([single], {}, []), ([special], {}, [])])
+    monkeypatch.setattr(service, "_run_query_batch_with_provenance", batch)
+    async with db_factory() as session:
+        outcome = await service.search_issue_target_quick_first(session, target)
+    assert outcome.best_release == special
+    assert [v.release for v in outcome.matched if v.review_reason] == [single]
+    assert batch.await_count == 2
 
 
 async def test_rejected_results_trigger_unique_review_only_fallback(db_factory, monkeypatch):

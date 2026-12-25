@@ -12,6 +12,7 @@ import pytest
 from pullbox.models.issue import IssueType
 from pullbox.models.library import MatchConfidence
 from pullbox.services.release_validator import ReleaseValidator
+from pullbox.services.search_runtime import should_auto_grab
 from tests.conftest import make_release
 
 
@@ -20,6 +21,104 @@ class TestBugRegressions:
 
     def setup_method(self) -> None:
         self.validator = ReleaseValidator()
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "Batman - The Long Halloween - The Last Halloween 000 (2024) (Webrip)",
+            "Batman-The.Long.Halloween-The.Last.Halloween.000.2024.Webrip.The.Last.Kryptonian-DCP",
+        ],
+    )
+    def test_missing_special_designation_is_review_only(self, title):
+        matched, rejected = self.validator.validate_all_results(
+            [make_release(title)],
+            wanted_series=(
+                "Batman: The Long Halloween - The Last Halloween Batman Day Special Edition"
+            ),
+            wanted_issue=0,
+            wanted_issue_number_text="0",
+            wanted_year=2024,
+            wanted_issue_type=IssueType.SPECIAL,
+        )
+        assert not rejected
+        (candidate,) = matched
+        assert candidate.parsed.issue_type == IssueType.ISSUE
+        assert candidate.issue_match and candidate.year_match and not candidate.issue_type_match
+        assert "special" in candidate.review_reason.lower()
+        assert not should_auto_grab(
+            candidate.confidence, IssueType.SPECIAL, {"special": "low"}, validation=candidate
+        )
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "The Event 001 (2023)",
+            "The Event 001",
+            "The Event (2024)",
+            "The Event 001AU (2024)",
+            "The Event 002 (2024)",
+            "The Event 001-004 (2024)",
+            "The Event Annual 001 (2024)",
+            "The Event Returns 001 (2024)",
+            "The Event TPB 001 (2024)",
+        ],
+    )
+    def test_missing_special_designation_requires_exact_identity(self, title):
+        matched, rejected = self.validator.validate_all_results(
+            [make_release(title)],
+            wanted_series="The Event Special Edition",
+            wanted_issue=1,
+            wanted_year=2024,
+            wanted_issue_type=IssueType.SPECIAL,
+        )
+        assert not matched and rejected
+
+    @pytest.mark.parametrize("kind", [IssueType.TPB, IssueType.HC, IssueType.VOLUME])
+    def test_collection_search_rejects_numbered_singles_even_without_a_subtitle(self, kind):
+        singles = [
+            make_release("Monstress 001 (2016)"),
+            make_release("Monstress #1 (2016)"),
+            make_release("Monstress v2016 001 (2016)"),
+            make_release("Monstress v01 #001 (2016)"),
+            make_release("Monstress.001.2016.Digital-Empire"),
+            make_release("Monstress.030.2020.Digital-Empire"),
+        ]
+        volume = make_release("Monstress v01 - Awakening (2016) (digital) (dargh-Empire)")
+        matched, rejected = self.validator.validate_all_results(
+            [*singles, volume],
+            wanted_series="Monstress",
+            wanted_issue=1,
+            wanted_year=2016,
+            wanted_issue_type=kind,
+        )
+        assert [v.release for v in matched] == [volume]
+        assert [v.release for v in rejected] == singles
+        assert all(v.rejection_code == "numbered_issue_collection_mismatch" for v in rejected)
+
+    def test_dotted_single_is_not_a_numberless_book_when_target_has_a_subtitle(self):
+        single = make_release("Monstress.030.2020.Digital-Empire")
+        book = make_release("Monstress - Book 01 (2016)")
+        matched, rejected = self.validator.validate_all_results(
+            [single, book],
+            wanted_series="Monstress",
+            wanted_issue=1,
+            wanted_year=2016,
+            wanted_issue_type=IssueType.TPB,
+            wanted_issue_title="Vol. 1: Awakening",
+        )
+        assert [v.release for v in matched] == [book]
+        assert [v.release for v in rejected] == [single]
+
+    def test_dotted_numeric_series_title_is_not_an_issue_number(self):
+        release = make_release("Planet.51.2016.Digital-Empire")
+        matched, _ = self.validator.validate_all_results(
+            [release],
+            wanted_series="Planet 51",
+            wanted_issue=1,
+            wanted_year=2016,
+            wanted_issue_type=IssueType.TPB,
+        )
+        assert [v.release for v in matched] == [release]
 
     @pytest.mark.parametrize("count", [9, None])
     def test_bone_numbered_volumes_do_not_match_a_sibling_by_subtitle(self, count) -> None:

@@ -162,13 +162,13 @@ class TestTypeDetectionLogging:
         assert detection["matched"] >= 1
 
     def test_non_standard_type_detection(self) -> None:
-        """Type detection works for non-standard types (TPB)."""
+        """Count both results, but only the paperback can satisfy the TPB search."""
         results = [
             _make_release("Batman Vol 1 TPB (2016).cbz"),
             _make_release("Batman 001 (2016).cbz"),
         ]
         with structlog.testing.capture_logs() as cap_logs:
-            SearchService.evaluate_results(
+            selected = SearchService.evaluate_results(
                 results,
                 wanted_series="Batman",
                 wanted_issue=1.0,
@@ -179,5 +179,7 @@ class TestTypeDetectionLogging:
         events = {entry["event"]: entry for entry in cap_logs}
         detection = events["search_type_detection"]
         assert detection["wanted_type"] == "tpb"
-        # Both results should match: TPB directly, ISSUE via collection leniency
-        assert detection["matched"] == 2
+        assert detection["results_parsed"] == 2
+        assert detection["matched"] == 1
+        assert detection["rejected_total"] == 1
+        assert selected == results[0]
