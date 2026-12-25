@@ -332,6 +332,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
         fills.push("Mature 17+ from ComicInfo.xml; Mature in MetronInfo.xml.");
       if (this.mode === "file" && this.file?.credit_additions?.length && !this.changes().some(f => f.key === "credits"))
         fills.push("Creator credits from the library: " + this.file.credit_additions.join("; ") + ".");
+      if (this.mode === "file" && this.file?.verified_credit_additions?.length && !this.changes().some(f => f.key === "credits"))
+        fills.push("Verified creator credits from ComicInfo.xml: " + this.file.verified_credit_additions.join("; ") + ".");
       return fills;
     },
     switchMode(mode) {

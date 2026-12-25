@@ -361,6 +361,14 @@ write. Pullbox checks the file checksum, issue and series links, and requires
 every existing name and role to be retained. This does not approve other
 file changes, such as adding provider IDs.
 
+For an identified comic with unlocked provider-managed credits, Pullbox can
+also keep additional ComicInfo billings when every extra name and role has
+an exact match in verified credits for that issue. A story can confirm an
+interior credit; a cover credit cannot. Preview, supplementary and variant
+records do not count. Competing names for the same role, ambiguous profiles,
+unverified entries or a conflicting MetronInfo roster still need review.
+Pullbox rechecks that evidence before writing.
+
 When ComicInfo has an additional editor and its other credits match the
 imported Artist billing, **Combine (suggested)** keeps both sets of roles.
 You still choose whether to combine. Selecting a source that would drop
@@ -547,9 +555,12 @@ Comic Vine descriptions keep headings and paragraphs separate, with line breaks
 for table rows and spaces between cells. **Auto reconciled** can restore a
 missing sentence space or paragraph break, including when the copies also
 differ in apostrophes within words, ellipsis typography, nonbreaking spaces
-or spacing around an em dash. The library Summary must be unlocked and either
-blank or an exact match for one copy. Pullbox takes one complete text, never a
-blend. A different word, moved paragraph break or changed sentence punctuation
+or spacing around an em dash. Normally the library Summary must be unlocked
+and either blank or an exact match for one copy. When ComicInfo identifies
+the verified series and issue, an unlocked provider-managed library Summary
+can also supply or receive missing sentence and paragraph breaks, even when
+there is only one XML file. Every available text must agree. Pullbox takes
+one complete text, never a blend. A different word, moved paragraph break or changed sentence punctuation
 still requires review. Switching to library-only editing leaves automatic
 suggestions out.
 

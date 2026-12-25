@@ -122,6 +122,7 @@ class ComicInfoCopies(BaseModel):
 class FileMetadataPreview(BaseModel):
     comicinfo_copies: ComicInfoCopies | None = Field(default=None, exclude_if=lambda v: v is None)
     credit_additions: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    verified_credit_additions: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     credit_removals: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     verified_repair: Literal["summary_note", "mature_rating"] | None = Field(
         default=None, exclude_if=lambda v: v is None

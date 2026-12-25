@@ -117,41 +117,52 @@ def _credit_labels(pairs: set[tuple[str, str]]) -> list[str]:
     return [f"{name} ({role})" if role else name for name, role in sorted(pairs)]
 
 
+def identified_comicinfo(
+    metadata: SeriesRefreshState, archive: ArchiveMetadataReconciliation, issue: MetadataSnapshot
+) -> bool:
+    """Bind descriptive repairs to the exact file issue, parent and designation."""
+    member = metadata.issues[0]
+    title = metadata.series.values.title
+    ci, mi = archive.comicinfo, archive.metroninfo
+    if not title or not member.values.issue_number_text or archive.identity_conflicts:
+        return False
+    evidence = {item.identity for item in ci.evidence}
+    if not any(
+        ref in evidence and parent in evidence and ref.namespace == parent.namespace
+        for ref in member.identities
+        for parent in metadata.series.identities
+    ):
+        return False
+    for document in (ci, mi) if archive.files.metroninfo.entry_count else (ci,):
+        if (
+            document.issue.issue_number_text != member.values.issue_number_text
+            or not document.series.title
+            or not series_title_matches(document.series.title, title, issue, archive)
+            or not any(item.identity in member.identities for item in document.evidence)
+        ):
+            return False
+    return True
+
+
 def comicinfo_credit_additions(
     metadata: SeriesRefreshState, archive: ArchiveMetadataReconciliation, issue: MetadataSnapshot
 ) -> list[str]:
     """Only extend a ComicInfo-only roster from the saved, authoritative roster."""
     member = metadata.issues[0]
     ci = archive.comicinfo
-    title = metadata.series.values.title
     source = _verified_source(member, issue, "credits")
     embedded, saved = ci.issue.credits, issue.values.credits
     if (
         not embedded
         or not saved
-        or archive.identity_conflicts
         or archive.files.legacy_artist_projection
-        or not ci.series.title
-        or not title
-        or (
-            ci.series.title != title
-            and not series_title_matches(ci.series.title, title, issue, archive)
-        )
-        or not ci.issue.issue_number_text
-        or ci.issue.issue_number_text != member.values.issue_number_text
+        or not identified_comicinfo(metadata, archive, issue)
         or not member.baseline
         or saved != member.values.credits
         or saved != member.baseline.values.credits
         or not (
             source or any(o.field == "credits" and o.user_override for o in member.baseline.origins)
         )
-    ):
-        return []
-    evidence = {item.identity for item in ci.evidence}
-    if not any(
-        ref in evidence and parent in evidence and ref.namespace == parent.namespace
-        for ref in member.identities
-        for parent in metadata.series.identities
     ):
         return []
     if archive.files.metroninfo.entry_count:
@@ -161,10 +172,6 @@ def comicinfo_credit_additions(
         if (
             not source
             or mi.issue.credits
-            or mi.issue.issue_number_text != member.values.issue_number_text
-            or not mi.series.title
-            or not series_title_matches(mi.series.title, title, issue, archive)
-            or not any(item.identity in member.identities for item in mi.evidence)
             or preserved_roots(archive.files)[1].find("Credits") is not None
         ):
             return []

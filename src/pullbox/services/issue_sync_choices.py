@@ -248,6 +248,7 @@ def suggest_sync_choices(
     *,
     archive: ArchiveMetadataReconciliation | None = None,
     comicvine_id: int | None = None,
+    verified_summary: bool = False,
 ) -> None:
     """Offer only lossless edits backed by the same file options as the editor."""
     by_key = {f.key: f for f in fields}
@@ -299,7 +300,10 @@ def suggest_sync_choices(
             elif key == "description":
                 texts = {o.source: o.value for o in options}
                 source = summary_source(
-                    field.current, texts.get("ComicInfo.xml"), texts.get("MetronInfo.xml")
+                    field.current,
+                    texts.get("ComicInfo.xml"),
+                    texts.get("MetronInfo.xml"),
+                    verified=verified_summary,
                 )
                 if source and _validated(key, texts[source]) == texts[source]:
                     row.fill_source = source

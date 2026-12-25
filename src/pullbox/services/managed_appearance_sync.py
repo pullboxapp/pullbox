@@ -26,7 +26,7 @@ from pullbox.services.archive_metadata_publication import (
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState
 
 
-def _managed(snapshot: MetadataSnapshot, state: RefreshEntityState, key: str) -> bool:
+def provider_managed(snapshot: MetadataSnapshot, state: RefreshEntityState, key: str) -> bool:
     value = getattr(snapshot.values, key)
     if not value or key in state.overrides or value != getattr(state.values, key):
         return False
@@ -96,8 +96,8 @@ def _eligible(
         if key in fields
         and (previous.propagation_fields is None or key in previous.propagation_fields)
         and current.baseline
-        and _managed(previous.issue, old, key)
-        and _managed(current.baseline, current, key)
+        and provider_managed(previous.issue, old, key)
+        and provider_managed(current.baseline, current, key)
         and getattr(previous.issue.values, key) != getattr(current.values, key)
     )
 

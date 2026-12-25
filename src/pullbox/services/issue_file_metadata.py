@@ -99,6 +99,7 @@ from pullbox.services.issue_file_metadata_review import (
     PUBLISHER_PATHS,
     additive_credits,
     comicinfo_credit_additions,
+    identified_comicinfo,
     review_credit_losses,
     review_metadata_fields,
     verified_comicinfo_corrections,
@@ -113,8 +114,13 @@ from pullbox.services.issue_sync_choices import (
     suggest_sync_choices,
 )
 from pullbox.services.library_mutation_coordination import lock_file_mutation_admission
-from pullbox.services.summary_sync import reconcile_summary
-from pullbox.services.verified_issue_sync import apply_repairs, repair_fields, verified_repairs
+from pullbox.services.summary_sync import reconcile_summary, restores_summary
+from pullbox.services.verified_issue_sync import (
+    apply_repairs,
+    repair_fields,
+    verified_file_credits,
+    verified_repairs,
+)
 from pullbox.utilities.executors.archive_metadata_staging import stage_cbz_metadata_interruptible
 from pullbox.utilities.import_guards import ensure_no_active_import_file_mutation
 from pullbox.utilities.job_queue_cancellation import drain_task
@@ -129,6 +135,7 @@ if TYPE_CHECKING:
         IssueMetadataEditorField,
         IssueMetadataEditorReview,
     )
+    from pullbox.schemas.metadata_credits import MetadataCredit
     from pullbox.schemas.metadata_issue_arcs import ArcProjection
     from pullbox.schemas.metadata_labels import GenreProjection
     from pullbox.schemas.metadata_snapshot import MetadataSnapshot
@@ -471,6 +478,7 @@ class PreparedFileMetadata:
     effective_editor: IssueMetadataEditorReview | None = None
     previous_catalog_count: int | None = None
     legacy_artist_projection: bool = False
+    file_credits: tuple[MetadataCredit, ...] = ()
     verified_series_title: str | None = None
     title_from_import: bool = False
     equivalent_format_change: tuple[str, str] | None = None
@@ -777,6 +785,7 @@ async def prepare_file_metadata(
         )
         repairs: frozenset[str] = frozenset()
         additions: list[str] = []
+        file_credits: tuple[MetadataCredit, ...] = ()
         reviewable = (managed or automatic_pair) and not isinstance(editor, RefreshedIssueReview)
         unresolved: set[str] = {c.key for c in prepared.preview.conflicts if not c.fill_source}
         if (
@@ -806,6 +815,12 @@ async def prepare_file_metadata(
                     )
                 if additions:
                     repairs = repairs | {"issue.credits"}
+                else:
+                    file_credits = await verified_file_credits(
+                        session, binding.metadata, archive, prepared.issue
+                    )
+                    if file_credits:
+                        repairs = repairs | {"issue.credits"}
         if (
             (managed or automatic_pair or propagation_fields)
             and "series.publisher" not in (choices or {})
@@ -866,6 +881,7 @@ async def prepare_file_metadata(
         if not title_selected and (
             title_conflict
             or additions
+            or file_credits
             or any(c.before and c.field in TITLE_PATHS for c in prepared.preview.changes)
         ):
             verified_title, from_import = await inspect_title(session, target, files)
@@ -885,8 +901,14 @@ async def prepare_file_metadata(
                 automatic_pair=automatic_pair,
                 paired_date=paired_date,
                 repairs=repairs,
+                file_credits=file_credits,
             )
             prepared.preview.credit_additions = additions
+            if file_credits:
+                prepared = replace(prepared, file_credits=file_credits)
+                prepared.preview.verified_credit_additions = [
+                    f"{c.name} ({c.role})" for c in file_credits
+                ]
             if replacements:
                 prepared = replace(prepared, managed_replacements=replacements)
             if "issue.notes" in repairs:
@@ -1072,6 +1094,7 @@ def review_metadata_pair(
     fill_rating: bool = False,
     sync_conflicts: frozenset[str] = frozenset(),
     corrections: frozenset[str] = frozenset(),
+    file_credits: tuple[MetadataCredit, ...] = (),
     roots: tuple[ET.Element, ET.Element] | None = None,
 ) -> tuple[
     MetadataSnapshot,
@@ -1131,7 +1154,7 @@ def review_metadata_pair(
     else:
         series, issue, conflicts = review_metadata_fields(metadata, archive, series, issue, choices)
     if corrections:
-        issue = apply_repairs(issue, archive, corrections)
+        issue = apply_repairs(issue, archive, corrections, file_credits)
         conflicts = [c for c in conflicts if c.key not in corrections]
         for row in editor_fields:
             if row.key in corrections:
@@ -1585,6 +1608,7 @@ def _prepare(
     genre_projection: GenreProjection | None = None,
     arc_projection: ArcProjection | None = None,
     repairs: frozenset[str] = frozenset(),
+    file_credits: tuple[MetadataCredit, ...] = (),
     publisher_change: PublisherIdRemoval | None = None,
     publication: PublicationRead | None = None,
 ) -> PreparedFileMetadata:
@@ -1629,6 +1653,7 @@ def _prepare(
     series, issue = assemble_bound_archive_metadata(binding, archive, now=datetime.now(UTC))
     primary = archive_primary_identity(binding, archive)
     corrections: frozenset[str] = frozenset()
+    verified_summary = False
     if not converts:
         corrections = (
             verified_comicinfo_corrections(binding.metadata, archive, series, issue) | repairs
@@ -1645,17 +1670,34 @@ def _prepare(
                 and "series.publisher" not in choices
             ):
                 corrections = corrections | {"series.publisher"}
+            from pullbox.services.managed_appearance_sync import provider_managed
+
+            member = binding.metadata.issues[0]
+            ci_text = archive.comicinfo.issue.description
+            mi_text = archive.metroninfo.issue.description
+            description = issue.values.description
+            verified_summary = (
+                member.baseline is not None
+                and description is not None
+                and description == member.values.description
+                and not any(o.field == "description" and o.user_override for o in issue.origins)
+                and any(text and text != description for text in (ci_text, mi_text))
+                and "issue.description" not in choices
+                and not (editor and "description" in editor.edits)
+                and not isinstance(editor, RefreshedIssueReview)
+                and provider_managed(member.baseline, member, "description")
+                and identified_comicinfo(binding.metadata, archive, issue)
+            )
             if automatic_pair:
                 series = projected
                 summary = reconcile_summary(
-                    binding.metadata.issues[0],
-                    issue,
-                    archive.comicinfo.issue.description,
-                    archive.metroninfo.issue.description,
+                    member, issue, ci_text, mi_text, verified=verified_summary
                 )
                 if summary is not None:
                     issue = summary
                     corrections = corrections | {"issue.description"}
+            if verified_summary and description and restores_summary(description, ci_text, mi_text):
+                corrections = corrections | {"issue.description"}
     suggest = bool(
         managed
         and managed.library_revision
@@ -1727,6 +1769,7 @@ def _prepare(
             arc_projection=arc_projection,
             publisher_id_removal=removal,
             corrections=corrections,
+            file_credits=file_credits,
             fill_rating=fill_gaps,
             sync_conflicts=frozenset(sync_conflicts),
             roots=roots,
@@ -1765,6 +1808,7 @@ def _prepare(
             member.overrides,
             archive=archive,
             comicvine_id=member.comicvine_id,
+            verified_summary=verified_summary,
         )
     credit_removals = []
     if (

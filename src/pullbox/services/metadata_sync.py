@@ -426,6 +426,12 @@ def pair_review_reason(prepared: PreparedFileMetadata) -> str | None:
         expected = expected.model_copy(update={"title": prepared.issue.values.title})
     if "issue.characters" in prepared.comicinfo_corrections:
         expected = expected.model_copy(update={"characters": prepared.issue.values.characters})
+    if prepared.file_credits and "issue.credits" in prepared.comicinfo_corrections:
+        from pullbox.schemas.metadata_credits import parse_credits
+
+        expected = expected.model_copy(
+            update={"credits": parse_credits((*(expected.credits or ()), *prepared.file_credits))}
+        )
     if "issue.age_rating" in prepared.comicinfo_corrections:
         expected = expected.model_copy(
             update={

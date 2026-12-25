@@ -1,4 +1,4 @@
-"""Recognize a complete embedded Summary without rewriting or merging prose."""
+"""Recognize a complete Summary without rewriting or merging prose."""
 
 import re
 from datetime import UTC, datetime
@@ -17,6 +17,11 @@ _SEPARATOR = re.compile(
     r"(?:(?<=[!?\u2026])|(?<=[a-z]{2}\.))(?: (?=[A-Z])|\n\n(?=[^\W\d_]))"
     r"|(?<=\u2014) | (?=\u2014)"
 )
+_LIBRARY_GAP = re.compile(
+    r"(?:(?<=[!?])|(?<=[a-zA-Z]{2}\.)) (?=[A-Z])"
+    r"|(?<=\u2026) (?=[^\W\d_])"
+    r"|(?<=[.!?\u2026])\n\n(?=[^\W\d_])"
+)
 
 
 def _typography(text: str) -> str:
@@ -29,19 +34,39 @@ def _preference(text: str) -> tuple[int, int]:
     return -text.count("\u00a0"), text.count("\u2019") + text.count("\u2026")
 
 
-def _restores_formatting(rich: str, flat: str) -> bool:
+def restores_summary(candidate: str, *others: str | None) -> bool:
+    """Compare each complete text, including a verified provider's library synopsis."""
+
+    def normalized(value: str) -> str:
+        return _typography(value).replace(" - ", " \u2014 ")
+
+    rich = normalized(candidate)
+    if not candidate or not any(doc and doc != candidate for doc in others):
+        return False
+    for doc in others:
+        if not doc:
+            continue
+        flat = normalized(doc)
+        if rich != flat and not _restores_formatting(rich, flat, verified=True):
+            return False
+    return True
+
+
+def _restores_formatting(rich: str, flat: str, *, verified: bool = False) -> bool:
     if len(rich) <= len(flat):
         return False
-    # Only skip omitted separators. Even an existing single space may not
-    # be replaced by a paragraph break, or a break moved to another sentence.
+    # Only a verified library/file pair may restore a flattened paragraph
+    # from a single space. Never remove or move an existing line break.
     start = cursor = 0
-    for gap in _SEPARATOR.finditer(rich):
+    for gap in (_LIBRARY_GAP if verified else _SEPARATOR).finditer(rich):
         part = rich[start : gap.start()]
         if not flat.startswith(part, cursor):
             return False
         cursor += len(part)
         if flat.startswith(gap[0], cursor):
             cursor += len(gap[0])
+        elif verified and gap[0] == "\n\n" and flat.startswith(" ", cursor):
+            cursor += 1
         start = gap.end()
     return rich[start:] == flat[cursor:]
 
@@ -64,10 +89,17 @@ def collection_summary_source(
 
 
 def summary_source(
-    library: str | None, comicinfo: str | None, metroninfo: str | None
+    library: str | None, comicinfo: str | None, metroninfo: str | None, *, verified: bool = False
 ) -> EmbeddedDocument | None:
     if source := collection_summary_source(library, comicinfo, metroninfo):
         return source
+    if verified and library:
+        if restores_summary(library, comicinfo, metroninfo):
+            return None
+        if comicinfo and restores_summary(comicinfo, library, metroninfo):
+            return "ComicInfo.xml"
+        if metroninfo and restores_summary(metroninfo, library, comicinfo):
+            return "MetronInfo.xml"
     if not comicinfo or not metroninfo or comicinfo == metroninfo:
         return None
     if library and library not in (comicinfo, metroninfo):
@@ -89,12 +121,14 @@ def reconcile_summary(
     issue: MetadataSnapshot,
     comicinfo: str | None,
     metroninfo: str | None,
+    *,
+    verified: bool = False,
 ) -> MetadataSnapshot | None:
     if "description" in member.overrides or any(
         o.field == "description" and o.user_override for o in issue.origins
     ):
         return None
-    source = summary_source(member.values.description, comicinfo, metroninfo)
+    source = summary_source(member.values.description, comicinfo, metroninfo, verified=verified)
     if not source:
         return None
     value = comicinfo if source == "ComicInfo.xml" else metroninfo
