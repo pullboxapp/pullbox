@@ -388,7 +388,7 @@ def test_library_flags_save_reopen_and_clear_without_a_file(authed_page, seeded_
     expect(manga).to_contain_text("Choose a value")
 
 
-def test_unowned_issue_collection_and_manga_labels_are_independent(authed_page, seeded_server):
+def test_unowned_issue_has_one_title_and_independent_manga_volume(authed_page, seeded_server):
     page = authed_page
     page.goto(f"{seeded_server}/issues/2")
     edit = page.get_by_role("button", name="Edit metadata", exact=True)
@@ -396,23 +396,22 @@ def test_unowned_issue_collection_and_manga_labels_are_independent(authed_page, 
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     title = dialog.get_by_label("New Title", exact=True)
     original = title.input_value()
-    collection = dialog.get_by_label("New Collection title", exact=True)
+    expect(dialog.get_by_label("New Collection title", exact=True)).to_have_count(0)
     volume = dialog.get_by_label("New Manga volume", exact=True)
-    collection.fill("The City & Beyond")
+    title.fill("Vol. 2: The City & Beyond")
     volume.fill("007-B")
     lock = dialog.get_by_role("button", name="Protect Manga volume from refresh")
     lock.click()
     dialog.get_by_role("button", name="Save changes").click()
     expect(dialog).not_to_be_visible()
     edit.click()
-    expect(title).to_have_value(original)
-    expect(collection).to_have_value("The City & Beyond")
-    expect(collection).to_be_enabled()
+    expect(title).to_have_value("Vol. 2: The City & Beyond")
+    expect(title).to_be_enabled()
     expect(volume).to_have_value("007-B")
     expect(volume).to_be_disabled()
     lock.click()
     volume.clear()
-    collection.clear()
+    title.fill(original)
     dialog.get_by_role("button", name="Save changes").click()
     expect(dialog).not_to_be_visible()
 
@@ -471,9 +470,11 @@ def test_issue_story_and_reprint_lists_are_independent_of_title(authed_page, see
     extra.click()
     stories = dialog.get_by_label("New Story titles", exact=True)
     reprints = dialog.get_by_label("New Reprints", exact=True)
+    original_stories, original_reprints = stories.input_value(), reprints.input_value()
     stories.fill("Opening, Part I\nFinale")
     reprints.fill("Book, Vol. 1 #3\nFinale")
-    dialog.get_by_role("button", name="Protect Story titles from refresh").click()
+    lock = dialog.get_by_role("button", name="Protect Story titles from refresh")
+    lock.click()
     dialog.get_by_role("button", name="Save changes", exact=True).click()
     expect(dialog).to_be_hidden()
     edit.click()
@@ -483,6 +484,11 @@ def test_issue_story_and_reprint_lists_are_independent_of_title(authed_page, see
     expect(stories).to_be_disabled()
     expect(reprints).to_have_value("Book, Vol. 1 #3\nFinale")
     expect(reprints).to_be_editable()
+    lock.click()
+    stories.fill(original_stories)
+    reprints.fill(original_reprints)
+    dialog.get_by_role("button", name="Save changes", exact=True).click()
+    expect(dialog).to_be_hidden()
 
 
 def test_embedded_arcs_reopen_with_optional_positions_and_lock(authed_page, seeded_server):
@@ -714,8 +720,11 @@ def test_hidden_series_groups_do_not_enter_library_edits(authed_page, seeded_ser
             json={
                 "revision": "a" * 64,
                 "source_labels": {"series_groups": "ComicInfo.xml"},
-                "protected_fields": ["series_groups"],
-                "values": {"series_groups": "Ultimate Universe Trades\nEvent books"},
+                "protected_fields": ["series_groups", "collection_title"],
+                "values": {
+                    "series_groups": "Ultimate Universe Trades\nEvent books",
+                    "collection_title": "File edition",
+                },
             }
         )
 
@@ -723,15 +732,20 @@ def test_hidden_series_groups_do_not_enter_library_edits(authed_page, seeded_ser
     page.goto(f"{seeded_server}/issues/2")
     page.get_by_role("button", name="Edit metadata", exact=True).click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
-    collection = dialog.get_by_label("New Collection title", exact=True)
-    expect(collection).to_be_visible()
+    title = dialog.get_by_label("New Title", exact=True)
+    expect(title).to_be_visible()
+    expect(dialog.get_by_label("New Collection title", exact=True)).to_have_count(0)
     expect(dialog.get_by_label("New Series groups", exact=True)).to_have_count(0)
     expect(dialog.get_by_role("button", name="Protect Series groups from refresh")).to_have_count(0)
-    collection.fill("Collection")
+    title.fill("Volume 2: All Power to the People")
     dialog.get_by_role("button", name="Save changes", exact=True).click()
     expect(dialog).to_be_hidden()
     assert saves[0]["edits"] == {
-        "collection_title": {"source": "custom", "value": "Collection", "protect": False}
+        "title": {
+            "source": "custom",
+            "value": "Volume 2: All Power to the People",
+            "protect": False,
+        }
     }
 
 

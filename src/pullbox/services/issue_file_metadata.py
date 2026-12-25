@@ -598,6 +598,8 @@ async def prepare_file_metadata(
 
         from pullbox.services.legacy_credit_sync import verified_artist_projection
 
+        if target.binding.verified_collection:
+            files = replace(files, verified_collection=True)
         if (
             not (choices and "issue.credits" in choices)
             and not (editor and "credits" in editor.edits)
@@ -1126,8 +1128,10 @@ def review_metadata_pair(
         if editor_field in reviewed_xml_fields:
             shared_conflicts = [c for c in shared_conflicts if c.key != key]
             continue
-        if editor_field == "series_groups" and isinstance(editor, ManagedIssueReview):
-            # The issue editor has no choice to make for this preserved ComicInfo tag.
+        if editor_field in {"series_groups", "collection_title"} and isinstance(
+            editor, ManagedIssueReview
+        ):
+            # The issue editor has no choice to make for these preserved legacy tags.
             continue
         row = next(f for f in editor_fields if f.key == f"issue.{editor_field}")
         if (
@@ -1339,6 +1343,8 @@ def _only_requested_changes(
     editor: IssueMetadataEditorReview,
     fields: list[IssueMetadataEditorField],
     changes: list[FileMetadataChange],
+    *,
+    verified_collection: bool = False,
 ) -> bool:
     """Unknown paths, document additions and incidental repairs need explicit review."""
     allowed = set(LIBRARY_ISSUE_FIELDS)
@@ -1356,6 +1362,8 @@ def _only_requested_changes(
     edited = {f"issue.{key}" for key in editor.edits}
     if any(row.differs and row.key in edited for row in fields):
         return False
+    if verified_collection and "title" in requested:
+        requested.add("collection_title")
     return xml_changes_match(requested, changes)
 
 
@@ -1564,6 +1572,11 @@ def _prepare(
         choices = {**choices, "series.series_type": "library"}
     elif keep_format:
         choices = {**choices, "series.series_type": "ComicInfo.xml"}
+    roots = preserved_roots(files, allow_price_review=editor is not None)
+    if managed_sync and files.verified_collection:
+        from pullbox.services.collection_titles import with_collection_title
+
+        archive = with_collection_title(archive, binding.metadata.issues[0], roots[1])
     series, issue = assemble_bound_archive_metadata(binding, archive, now=datetime.now(UTC))
     primary = archive_primary_identity(binding, archive)
     corrections: frozenset[str] = frozenset()
@@ -1600,7 +1613,6 @@ def _prepare(
         and not managed.edits
         and not isinstance(managed, RefreshedIssueReview)
     )
-    roots = preserved_roots(files, allow_price_review=editor is not None)
     preserve_genre_variants = not converts and (
         automatic_pair
         or bool(managed and managed.library_revision and "genres" not in managed.edits)
@@ -1847,7 +1859,12 @@ def _prepare(
                 and not removal
                 and not conflicts
                 and not choices
-                and _only_requested_changes(effective, editor_fields, other_changes)
+                and _only_requested_changes(
+                    effective,
+                    editor_fields,
+                    other_changes,
+                    verified_collection=files.verified_collection,
+                )
                 if revision and effective
                 else None
             ),
@@ -2031,6 +2048,7 @@ async def write_file_metadata(
             | (editor.reviewed_xml_fields if editor else frozenset()),
             legacy_artist_projection=prepared.legacy_artist_projection,
             verified_series_title=prepared.verified_series_title,
+            verified_collection=target.binding.verified_collection,
             publisher_id_removal=removal,
             comicinfo_merge=editor.comicinfo_merge
             if isinstance(editor, ManagedIssueReview)

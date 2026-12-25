@@ -467,6 +467,12 @@ single-line values with their own source and lock. Never derive them from
 series metadata, change tracked numbering or use the labels to infer which
 printing is owned.
 
+The Issue editor now uses Title for verified collected editions. The older
+`collection_title` column, its source and its lock are retained for compatibility.
+New book names use Title rather than maintaining a second editable database value.
+Managed XML synchronization uses current verified issue or inherited series
+publication type evidence, not a binding, filename or volume number.
+
 ### M2 featured name and review
 
 Migration `b5d6789af012` projects accepted ComicInfo corrections into

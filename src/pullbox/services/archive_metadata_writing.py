@@ -68,6 +68,7 @@ def write_cbz_metadata(
     legacy_artist_projection: bool = False,
     comicinfo_merge: ComicInfoMerge | None = None,
     verified_series_title: str | None = None,
+    verified_collection: bool = False,
     publisher_id_removal: PublisherIdRemoval | None = None,
     expected_file_pages: int | None = None,
     propagation_fields: frozenset[str] | None = None,
@@ -150,6 +151,8 @@ def write_cbz_metadata(
                 files = replace(files, legacy_artist_projection=True)
             if verified_series_title is not None:
                 files = replace(files, verified_series_title=verified_series_title)
+            if verified_collection:
+                files = replace(files, verified_collection=True)
             if metadata_state is not None:
                 if (
                     len(metadata_state.issues) != 1

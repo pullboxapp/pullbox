@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from sqlalchemy import String, cast, func, select
+from sqlalchemy import String, cast, func, literal, select, union_all
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
@@ -281,18 +281,19 @@ async def _observations(session: AsyncSession, local_id: int, *, issue: bool) ->
 async def import_publications(
     session: AsyncSession, issue_ids: set[int], *, include_series: bool = True
 ) -> dict[int, dict[str, dict[str, object]]]:
-    """Read current verified observations for a review page, never a per-file request."""
+    """Read verified publication labels for the requested issues in one round trip."""
     result: dict[int, dict[str, dict[str, object]]] = {}
     if not issue_ids:
         return result
+    queries = []
     for scope, owner, condition in (
         ("series", SeriesExternalIdentity, SeriesExternalIdentity.series_id == Issue.series_id),
         ("issue", IssueExternalIdentity, IssueExternalIdentity.issue_id == Issue.id),
     ):
         if scope == "series" and not include_series:
             continue
-        rows = await session.execute(
-            select(Issue.id, Record)
+        queries.append(
+            select(Issue.id, Record.source, Record.raw_labels, literal(scope))
             .select_from(Issue)
             .join(owner, condition)
             .join_from(owner, Record)
@@ -303,10 +304,11 @@ async def import_publications(
                 owner.revision == Record.identity_revision,
             )
         )
-        for iid, record in rows:
-            facts = _facts(record.raw_labels).model_dump(mode="json", exclude_defaults=True)
-            if facts:
-                result.setdefault(iid, {})[f"{record.source}_{scope}"] = facts
+    rows = await session.execute(union_all(*queries))
+    for iid, source, labels, scope in rows:
+        facts = _facts(labels).model_dump(mode="json", exclude_defaults=True)
+        if facts:
+            result.setdefault(iid, {})[f"{source}_{scope}"] = facts
     return result
 
 

@@ -6,7 +6,7 @@ Choose **Metadata Sources > Edit metadata** on an issue, even before acquiring
 a file. The library is always the editing target. Edit the title, alternative issue number,
 final order cutoff,
 story arcs, genres, tags, keywords,
-collection title, black and white, manga, manga volume, main character or team,
+black and white, manga, manga volume, main character or team,
 summary, summary type, notes, review, cover date,
 publication date, store date, catalog page count, content rating, imprint,
 indicia publisher, cover brands, publication frequency, creator credits,
@@ -155,11 +155,18 @@ from GCD Local or the API. A story's keywords and another printing's keywords
 are not suggestions for this issue. Choosing or clearing Keywords does not
 change Tags, Genres or either XML document.
 
-**Collection title** and **Manga volume** are issue labels. Type them directly
-or select a value from MetronInfo.xml on a managed comic. Neither is inferred
-from the series title, series volume or issue number. A file save updates these
-labels in MetronInfo.xml only. ComicInfo series groups and reading direction
-are independent.
+Use **Title** for the book name on a verified collected edition. A managed
+file save can write the same descriptive title to ComicInfo.xml's Title and
+MetronInfo.xml's CollectionTitle, keeping prefixes such as `Volume 1:`.
+A binding or volume number alone is not a book name. When both the library
+and ComicInfo title are empty, a plain CollectionTitle can fill an unlocked
+Title. A different existing collection label, a protected blank and individual
+Story titles are preserved. A rename follows the saved title only when both
+documents still match it. Series groups and Story arcs remain independent.
+
+**Manga volume** is a separate issue label. Type it directly or select a value
+from MetronInfo.xml on a managed comic. It is not inferred from the series
+volume or issue number and does not change reading direction.
 
 **Black and white** and **Manga** accept **Unknown**, **No** or **Yes**.
 **Manga** also offers **Yes (right to left)**. Choose **No value** to remove
@@ -640,7 +647,7 @@ or a stale link does not produce an issue shortcut.
 
 | Field | Type / validation | ComicInfo | MetronInfo | Behavior |
 | --- | --- | --- | --- | --- |
-| Issue title | Bounded text | Title | Single Stories/Story when not separately reviewed | Editing the issue title does not replace an anthology's contents. |
+| Title | Bounded text | Title | CollectionTitle on verified collected editions; otherwise a single Stories/Story when not separately reviewed | Editing the book title does not replace an anthology's contents. |
 | Story titles | Up to 128 distinct titles, one per line | No native equivalent | Stories/Story | Reorder or correct the contents without renaming the issue. Retained titles keep their IDs. New or renamed titles receive no ID. |
 | Indicia publisher | One printable name, up to 255 characters | None | None | Library only. The legal publisher printed inside this issue is independent of the series publisher and imprint. |
 | Cover brands | Up to 128 distinct names, one per line, up to 255 characters each | None | None | Library only. Keeps the list in the selected order, with a single saved source and lock. Commas are part of a name. |
@@ -650,7 +657,6 @@ or a stale link does not produce an issue shortcut.
 | Alternate series, number in alternate series | Single-line text, up to 255 characters each | AlternateSeries, AlternateNumber | No native equivalent | Crossover grouping and position; neither changes the tracked series or issue. |
 | Total in alternate series | Whole number from 0 to 2147483647, or -1 for unknown | AlternateCount | No native equivalent | Descriptive only; does not add issues or change the parent series count. |
 | Alternative issue number | Single-line text, up to 255 characters | No native equivalent | AlternativeNumber | Kept separate from the crossover position. Both number fields preserve letters and leading zeros. |
-| Collection title | One printable line, up to 4096 characters | No native equivalent | CollectionTitle | Title of the collection for this issue. Does not rename the issue, its stories, or the series. |
 | Manga volume | One printable line, up to 4096 characters | No native equivalent | MangaVolume | A label such as 007-B; keeps leading zeros and letters. Does not change the series volume, tracked issue number, ComicInfo manga flag, or reading direction. |
 | Reprints | Up to 128 distinct entries, one per line, up to 4096 characters each | No native equivalent | Reprints/Reprint | Commas are part of the label. Exact, unambiguous retained labels keep their IDs when reordered. Renamed and new entries receive no ID. Clearing removes the list, not any comic. |
 | Universes | Up to 128 distinct pairs of name and optional designation, up to 4096 printable characters per value | No native equivalent | Universes/Universe/Name and Designation | Add, reorder, remove, or correct pairs. Two universes can share a name. IDs stay with exact, unambiguous retained pairs and are never copied onto a renamed or redesignated entry. |

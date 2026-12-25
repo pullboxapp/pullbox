@@ -19,8 +19,6 @@ function issueLibraryEditor(id, managed, sync = {}) {
       reason: "One tag per line, without commas."},
     {key: "keywords", label: "Keywords", input_type: "textarea", max_length: 32767,
       reason: "Library only. Enter one keyword per line. Commas stay part of the keyword."},
-    {key: "collection_title", label: "Collection title", input_type: "text", max_length: 4096,
-      reason: "The collection this issue belongs to. This does not rename the issue or series."},
     {key: "manga", label: "Manga", input_type: "select",
       reason: "Describes this issue. It does not change your reader settings."},
     {key: "manga_volume", label: "Manga volume", input_type: "text", max_length: 4096,

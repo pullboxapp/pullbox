@@ -62,6 +62,7 @@ class ArchiveMetadataBinding:
     file_modified_at: datetime
     metadata: SeriesRefreshState
     publication_format: str | None = None
+    verified_collection: bool = False
 
     @property
     def file_metadata(self) -> SeriesRefreshState:
@@ -161,6 +162,8 @@ async def read_archive_metadata_binding(
         if isinstance(exc, ArchiveMetadataBindingError):
             raise
         raise ArchiveMetadataBindingError("metadata_requires_review") from None
+    from pullbox.services.collection_titles import verified_collection
+
     placed = saved_publication(file.naming_snapshot, file.issue_id)
     protected = (
         metadata.series.values.archive_format
@@ -176,6 +179,8 @@ async def read_archive_metadata_binding(
         file.file_modified_at,
         metadata,
         placed.archive_format if placed and not protected else None,
+        verified_collection=file.file_format is FileFormat.CBZ
+        and await verified_collection(session, metadata),
     )
 
 

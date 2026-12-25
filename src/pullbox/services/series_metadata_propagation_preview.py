@@ -33,6 +33,8 @@ from pullbox.services.series_metadata_propagation_rendering import REFRESH_FIELD
 def stable_propagation_evidence(value: RefreshEntityState | ArchiveMetadataTarget) -> bytes:
     data = TypeAdapter(type(value)).dump_python(value, mode="json")
     if isinstance(value, ArchiveMetadataTarget):
+        if not value.binding.verified_collection:
+            data["binding"].pop("verified_collection", None)
         metadata = data["binding"]["metadata"]
         entities = [metadata["series"], *metadata["issues"]]
     else:
@@ -102,6 +104,17 @@ def prepare_projection(
                 raise ArchiveMetadataRenderError("propagation_library_value_lost", origin.field)
     series = canonical_snapshot(bound.series, MetadataEntityKind.SERIES)
     issue = canonical_snapshot(bound.issues[0], MetadataEntityKind.ISSUE)
+    if fields >= REFRESH_FIELDS and files.verified_collection and not issue.values.title:
+        from pullbox.services.archive_metadata_preservation import preserved_roots
+        from pullbox.services.collection_titles import with_collection_title
+
+        archive = reconcile_archive_metadata(files, story_baseline=issue)
+        if (
+            with_collection_title(archive, bound.issues[0], preserved_roots(files)[1])
+            is not archive
+        ):
+            # A library gap needs issue-level provenance, not a series-only projection.
+            raise ArchiveMetadataRenderError("propagation_pair_required")
     pair = render_archive_metadata(
         series,
         issue,

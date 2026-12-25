@@ -163,6 +163,10 @@ def render_series_propagation(
     if conflicts:
         raise ArchiveMetadataRenderError("unreconciled_field", conflicts[0].key)
     ci, mi = preserved_roots(files)
+    if files.verified_collection and fields >= REFRESH_ISSUE_FIELDS:
+        from pullbox.services.collection_titles import refresh_book_titles
+
+        refresh_book_titles(ci, mi, issue)
     if genre_projection and "genres" in fields:
         project_genres(ci, mi, genre_projection)
     if arc_projection and "story_arcs" in fields:
@@ -307,5 +311,6 @@ def render_series_propagation(
         mi,
         story_baseline=issue,
         legacy_artist_projection=files.legacy_artist_projection,
+        verified_collection=files.verified_collection,
         original_comicinfo=files.comicinfo.payload if titles_only else None,
     )

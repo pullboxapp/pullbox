@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -149,7 +150,16 @@ async def write_imported_archive_metadata(
     files = await asyncio.to_thread(
         read_archive_metadata, target.path, "cbz", max_solid_scan_bytes=MAX_METADATA_BYTES
     )
+    if binding.verified_collection:
+        files = replace(files, verified_collection=True)
     archive = reconcile_archive_metadata(files, story_baseline=binding.metadata.issues[0].baseline)
+    if binding.verified_collection:
+        from pullbox.services.archive_metadata_preservation import preserved_roots
+        from pullbox.services.collection_titles import with_collection_title
+
+        archive = with_collection_title(
+            archive, binding.metadata.issues[0], preserved_roots(files)[1]
+        )
     cv_id = binding.metadata.issues[0].comicvine_id
     cached = prefetched.get(cv_id) if cv_id is not None else None
     candidates: tuple[ProviderIssueRead, ...] = ()
@@ -186,6 +196,7 @@ async def write_imported_archive_metadata(
         primary_identity=archive_primary_identity(binding, archive),
         previous_series=binding.metadata.series.baseline,
         previous_issue=binding.metadata.issues[0].baseline,
+        verified_collection=binding.verified_collection,
         cancellation_check=check_control,
     ) as staged:
         plan = await prepare_archive_publication(target, staged, series, issue)

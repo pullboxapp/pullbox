@@ -215,8 +215,10 @@ def render_archive_metadata(
         ):
             raise ArchiveMetadataRenderError("unreconciled_field", field)
     native = archive.metroninfo
-    keep_stories = issue.independent_story_titles or bool(
-        native.metron and native.metron.stories and native.issue.title is None
+    keep_stories = (
+        files.verified_collection
+        or issue.independent_story_titles
+        or bool(native.metron and native.metron.stories and native.issue.title is None)
     )
     if publisher_id_removal is not None:
         from pullbox.services.archive_series_metadata import verified_metron_pair
@@ -280,6 +282,8 @@ def render_archive_metadata(
         if not len(parent) and not parent.attrib and not (parent.text or "").strip():
             mi.remove(parent)
     for metron_field, tag in METRON_ONLY_TAGS.items():
+        if metron_field == "collection_title" and metron_field not in reviewed_xml_fields:
+            continue
         if metron_field not in protected:
             continue
         try:
@@ -292,6 +296,12 @@ def render_archive_metadata(
             if not reviewed:
                 raise ArchiveMetadataRenderError("label_override_changed", tag)
             set_text(mi, tag, desired)
+    if files.verified_collection and "collection_title" not in reviewed_xml_fields:
+        from pullbox.services.collection_titles import project_collection_title
+
+        project_collection_title(
+            mi, issue, previous=previous_issue, comic_title=archive.comicinfo.issue.title
+        )
     if "prices" in protected:
         try:
             prices = embedded_prices(mi)
@@ -403,6 +413,7 @@ def render_archive_metadata(
         mi,
         story_baseline=issue,
         legacy_artist_projection=files.legacy_artist_projection,
+        verified_collection=files.verified_collection,
         reviewed_summary=issue.values.description if "description" in protected else None,
     )
 
@@ -928,6 +939,7 @@ def _validated_pair(
     *,
     story_baseline: MetadataSnapshot | None = None,
     legacy_artist_projection: bool = False,
+    verified_collection: bool = False,
     original_comicinfo: bytes | None = None,
     reviewed_summary: str | None = None,
 ) -> RenderedArchiveMetadata:
@@ -947,6 +959,7 @@ def _validated_pair(
             MetadataFile("ComicInfo.xml", 1, result.comicinfo),
             MetadataFile("MetronInfo.xml", 1, result.metroninfo),
             legacy_artist_projection=legacy_artist_projection,
+            verified_collection=verified_collection,
         ),
         story_baseline=story_baseline,
     )

@@ -57,6 +57,7 @@ class ArchiveMetadataFiles:
     # Set only by managed-file verification, never from the XML itself.
     legacy_artist_projection: bool = field(default=False, kw_only=True)
     verified_series_title: str | None = field(default=None, kw_only=True)
+    verified_collection: bool = field(default=False, kw_only=True)
 
 
 def original_documents(

@@ -62,6 +62,7 @@ class _StagingRequest(BaseModel):
     legacy_artist_projection: bool = Field(default=False, strict=True)
     comicinfo_merge: ComicInfoMerge | None = None
     verified_series_title: str | None = Field(default=None, min_length=1, max_length=500)
+    verified_collection: bool = Field(default=False, strict=True)
     publisher_id_removal: PublisherIdRemoval | None = None
     expected_file_pages: int | None = Field(default=None, gt=0, strict=True)
     propagation_fields: frozenset[str] | None = None
@@ -134,6 +135,7 @@ async def stage_cbz_metadata_interruptible(
     legacy_artist_projection: bool = False,
     comicinfo_merge: ComicInfoMerge | None = None,
     verified_series_title: str | None = None,
+    verified_collection: bool = False,
     publisher_id_removal: PublisherIdRemoval | None = None,
     expected_file_pages: int | None = None,
     propagation_fields: frozenset[str] | None = None,
@@ -173,6 +175,7 @@ async def stage_cbz_metadata_interruptible(
         legacy_artist_projection=legacy_artist_projection,
         comicinfo_merge=comicinfo_merge,
         verified_series_title=verified_series_title,
+        verified_collection=verified_collection,
         publisher_id_removal=publisher_id_removal,
         expected_file_pages=expected_file_pages,
         propagation_fields=propagation_fields,
@@ -322,6 +325,7 @@ def worker_stage_metadata(payload: dict[str, Any]) -> dict[str, Any]:
             legacy_artist_projection=request.legacy_artist_projection,
             comicinfo_merge=request.comicinfo_merge,
             verified_series_title=request.verified_series_title,
+            verified_collection=request.verified_collection,
             publisher_id_removal=request.publisher_id_removal,
             expected_file_pages=request.expected_file_pages,
             propagation_fields=request.propagation_fields,

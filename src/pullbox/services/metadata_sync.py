@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.archive_metadata_fields import (
     archive_format_label,
+    archive_issue_title,
     archive_language_code,
     cover_import_credits,
     distinct_penciller_billing,
@@ -218,7 +219,19 @@ def proven_count_change(prepared: PreparedFileMetadata, change: FileMetadataChan
     )
 
 
+def _book_title_addition(prepared: PreparedFileMetadata, change: FileMetadataChange) -> bool:
+    return (
+        prepared.target.binding.verified_collection
+        and change.field in {"ComicInfo/Title[1]", "MetronInfo/CollectionTitle[1]"}
+        and change.before is None
+        and bool(change.after)
+        and change.after == archive_issue_title(prepared.issue.values.title)
+    )
+
+
 def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataChange) -> bool:
+    if _book_title_addition(prepared, change):
+        return True
     if prepared.arc_projection and xml_changes_match({"story_arcs"}, [change]):
         return True
     if prepared.genre_projection and xml_changes_match({"genres"}, [change]):
@@ -382,6 +395,16 @@ def pair_review_reason(prepared: PreparedFileMetadata) -> str | None:
         return f"Review {fields} in Edit metadata. The existing file was not changed."
     bound = prepared.target.binding.metadata.issues[0]
     expected = bound.values
+    if (
+        prepared.target.binding.verified_collection
+        and not expected.title
+        and "title" not in bound.overrides
+        and any(
+            o.field == "title" and o.embedded_documents == ("MetronInfo.xml",)
+            for o in prepared.issue.origins
+        )
+    ):
+        expected = expected.model_copy(update={"title": prepared.issue.values.title})
     if "issue.characters" in prepared.comicinfo_corrections:
         expected = expected.model_copy(update={"characters": prepared.issue.values.characters})
     if "issue.age_rating" in prepared.comicinfo_corrections:
@@ -550,6 +573,7 @@ async def queue_issue_refresh(
     else:
         if (
             not opened.verified_reference_fields
+            and not any(_book_title_addition(opened, change) for change in opened.preview.changes)
             and not opened.genre_projection
             and not opened.arc_projection
         ):
@@ -573,7 +597,12 @@ async def queue_issue_refresh(
             fields
             | ({"genres"} if prepared.genre_projection else set())
             | ({"story_arcs"} if prepared.arc_projection else set()),
-            [c for c in plan.changes if c.field not in prepared.verified_reference_fields],
+            [
+                c
+                for c in plan.changes
+                if c.field not in prepared.verified_reference_fields
+                and not _book_title_addition(prepared, c)
+            ],
         )
     ):
         return "review"

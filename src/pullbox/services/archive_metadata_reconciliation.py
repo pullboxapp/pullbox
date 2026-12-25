@@ -104,7 +104,8 @@ def reconcile_archive_metadata(
     metron = _read_document(
         files.metroninfo,
         "MetronInfo.xml",
-        independent_stories=reviewing_stories
+        independent_stories=files.verified_collection
+        or reviewing_stories
         or bool(story_baseline and story_baseline.independent_story_titles),
     )
     structured = metron.issue.credits

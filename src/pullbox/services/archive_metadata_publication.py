@@ -335,6 +335,8 @@ def _prepare(
     )
     if legacy_artist_projection:
         files = replace(files, legacy_artist_projection=True)
+    if target.binding.verified_collection:
+        files = replace(files, verified_collection=True)
     try:
         if unlink is not None:
             from pullbox.services.issue_unlink_xml import unlink_pair
@@ -373,6 +375,8 @@ def _prepare(
             )
             if legacy_artist_projection:
                 original = replace(original, legacy_artist_projection=True)
+            if target.binding.verified_collection:
+                original = replace(original, verified_collection=True)
             expected = render_archive_metadata(
                 series,
                 issue,
