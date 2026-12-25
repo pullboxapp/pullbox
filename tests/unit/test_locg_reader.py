@@ -316,7 +316,7 @@ async def test_group_then_scoped_page_are_paced_proxied_and_cached(transport, pr
     from curl_cffi import CurlOpt
 
     factory, get = transport
-    draw = Mock(side_effect=[15, 22])
+    draw = Mock(side_effect=[30, 15, 22, 10])
     monkeypatch.setattr("pullbox.services.locg_budget.randint", draw)
     wait = AsyncMock()
     monkeypatch.setattr(asyncio, "sleep", wait)
@@ -338,7 +338,7 @@ async def test_group_then_scoped_page_are_paced_proxied_and_cached(transport, pr
     assert page.more and page.total == 50
     assert [row.format_label for row in page.items] == ["Annual", "Omnibus", None]
     assert await discovery.search("BOOK") == result
-    assert draw.call_count == 2
+    assert draw.call_count == 4
     assert reader.spacing_remaining == 22
     wait.assert_awaited_once()
     assert get.await_count == 2
@@ -626,6 +626,55 @@ def lazy_catalog(offset, size, variants, more):
         )
     body["list"] = '<ul id="comic-list-issues">' + "".join(rows) + "</ul>"
     return body
+
+
+async def test_link_gets_the_next_request_after_inflight_background_catalog(transport, monkeypatch):
+    from pullbox.core.metadata_scheduling import background_sync
+    from pullbox.providers.metadata.locg import LocgPausedError, SeriesHit
+
+    _, get = transport
+    started, release = asyncio.Event(), asyncio.Event()
+    delays = []
+    now = 0
+
+    async def send(*args, **kwargs):
+        series_id = dict(kwargs["params"])["series_id"]
+        if series_id == "42":
+            started.set()
+            await release.wait()
+        page = lazy_catalog(0, 1, 0, False)
+        page["configurator"]["series_id"] = series_id
+        return await response(page)(*args, **kwargs)
+
+    async def advance(seconds):
+        nonlocal now
+        delays.append(seconds)
+        now += seconds
+
+    monkeypatch.setattr("pullbox.providers.metadata.locg_reader.wait_for_spacing", advance)
+    get.side_effect = send
+    reader = LocgPreviewReader(clock=lambda: now)
+    discovery = LocgDiscovery(reader)
+    with background_sync():
+        task = asyncio.create_task(
+            discovery.editor_issue(SeriesHit(id=42, title="Book"), "1", "1", "binding")
+        )
+    await asyncio.wait_for(started.wait(), 2)
+    link = asyncio.create_task(discovery.linked_catalog(SeriesHit(id=43, title="Other"), 1))
+    try:
+        await asyncio.sleep(0)
+        assert not task.done() and not link.done() and get.await_count == 1
+        release.set()
+        with pytest.raises(LocgPausedError) as deferred:
+            await task
+        assert deferred.value.priority and not deferred.value.hourly
+        await link
+        assert delays == [30]
+        assert [dict(c.kwargs["params"])["series_id"] for c in get.await_args_list] == ["42", "43"]
+    finally:
+        release.set()
+        await asyncio.gather(task, link, return_exceptions=True)
+        await reader.aclose()
 
 
 async def test_catalog_keeps_precise_release_days_without_requesting_details(transport):
@@ -929,7 +978,7 @@ async def test_extendable_search_with_page_sized_total_keeps_rows_and_counts(
     body["list"] = body["list"].replace("<li>", '<li><span class="count-issues">6</span>', 1)
     assert await source.series_counts(result.count_ticket) == {1: 6}
     assert get.await_count == 2
-    wait.assert_awaited_once_with(30)
+    wait.assert_awaited_once_with(20)
 
 
 async def test_extendable_editions_can_report_page_size_but_catalog_cannot(transport, monkeypatch):
@@ -986,7 +1035,7 @@ async def test_search_continuation_uses_raw_offset_once_and_retains_first_page(
     with pytest.raises(CatalogPreviewError):
         await source.more_series("Earth", initial.more_ticket)
     assert get.await_count == 2
-    wait.assert_awaited_once_with(30)
+    wait.assert_awaited_once_with(20)
 
 
 @pytest.mark.parametrize("echo,more", [(0, True), (12, False), ("invalid", False)])
@@ -1082,7 +1131,7 @@ async def test_row_ceiling_skips_one_lookup_with_safe_diagnostics(
     get.assert_awaited_once()
     get.side_effect = response(titles())
     assert (await reader.series("Other")).items[0].id == 42
-    wait.assert_awaited_once_with(30)
+    wait.assert_awaited_once_with(20)
     assert get.await_count == 2
 
 
@@ -1192,16 +1241,16 @@ async def test_rolling_limit_is_shared_across_queries_and_recovers(monkeypatch, 
     wait = AsyncMock()
     monkeypatch.setattr(asyncio, "sleep", wait)
     reader = LocgPreviewReader(clock=lambda: now)
-    for i in range(100):
+    for i in range(120):
         await reader.series(f"Book {i}")
-        now += 30
+        now += 25
     now = 3599
     with pytest.raises(RuntimeError, match="hourly"):
         await reader.series("More")
-    assert get.await_count == 100
+    assert get.await_count == 120
     now = 3600
     await reader.series("More")
-    assert get.await_count == 101
+    assert get.await_count == 121
     with pytest.raises(RuntimeError, match="hourly"):
         await reader.series("Another")
     wait.assert_not_awaited()
@@ -1260,7 +1309,7 @@ async def test_limit_keeps_verified_editions_and_counts_failed_attempts(monkeypa
     monkeypatch.setattr(asyncio, "sleep", AsyncMock())
     cached = await source.search("Book")
     # Two requests populated the cache. Leave one slot for the failed attempt.
-    for i in range(97):
+    for i in range(117):
         now += 10
         await reader.series(f"Book {i}")
     fetch.side_effect = TimeoutError("private proxy failure")
@@ -1272,7 +1321,7 @@ async def test_limit_keeps_verified_editions_and_counts_failed_attempts(monkeypa
     assert await source.search("Book") == cached
     assert await source.search("BOOK", cached_only=True) == cached
     assert cached.groups[0].editions[0][1] == "Annual"
-    assert fetch.await_count == 100
+    assert fetch.await_count == 120
 
 
 def detail_html():
@@ -1700,7 +1749,7 @@ async def test_list_byte_limit_stops_only_one_lookup(transport, monkeypatch, ope
     assert "private" not in str(error.value) + str(log.mock_calls)
     get.side_effect = response(titles())
     assert (await reader.series("Book")).items[0].id == 42
-    wait.assert_awaited_once_with(30)
+    wait.assert_awaited_once_with(20)
 
 
 @pytest.mark.parametrize("status", [403, 429])

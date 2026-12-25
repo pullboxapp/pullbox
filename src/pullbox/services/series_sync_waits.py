@@ -49,6 +49,10 @@ class ProviderWaitError(Exception):
 
     @classmethod
     def from_locg(cls, wait: LocgPausedError) -> ProviderWaitError:
+        if wait.priority:
+            return cls(wait.seconds, "LOCG", reason="interactive request")
+        if wait.hourly:
+            return cls(wait.seconds, "LOCG", reason="hourly request limit")
         if wait.status == 429:
             return cls(wait.seconds, "LOCG", reason="rate limit (HTTP 429)")
         if wait.status:

@@ -54,7 +54,7 @@
       <div class="p-5">{% call inline_alert(tone="warning") %}{{ locg_error }}{% endcall %}</div>
     {% elif locg_usage is defined %}
       {% call settings_row(label="Metadata requests", title_tag="span",
-          help="One request at a time, with a random delay of " ~ locg_min_interval ~ " to " ~ locg_max_interval ~ " seconds after each request. Changing the route does not reset limits or clear a pause.") %}
+          help="One request at a time. Searches wait " ~ locg_search_min_interval ~ " to " ~ locg_search_max_interval ~ " seconds after the previous request. Other lookups wait " ~ locg_min_interval ~ " to " ~ locg_max_interval ~ " seconds. Both delays are randomized. Changing the route does not reset limits or clear a pause.") %}
         <div class="w-full max-w-xl space-y-1 text-sm text-pb-text-sec">
           <p x-show="!saved.enabled" x-cloak>Live lookups off</p>
           <p x-show="saved.enabled && !route" x-cloak class="text-pb-warning">Check the saved network settings before making live requests.</p>
@@ -68,9 +68,16 @@
                   x-text="route === 'trawl' ? 'Enabled via TRAWL' : route === 'proxy' ? 'Enabled via metadata proxy' : 'Live lookups enabled'"></span>
           {% endif %}
           <p class="font-medium text-pb-text">{{ locg_usage.used }} of {{ locg_hourly_limit }} requests in the last hour</p>
+          <p>The last {{ locg_interactive_reserve }} requests are reserved for interactive use, including search and linking.</p>
           <p>{{ locg_usage.total }} request{{ '' if locg_usage.total == 1 else 's' }} and {{ locg_usage.cache_hits }} cache hit{{ '' if locg_usage.cache_hits == 1 else 's' }} since tracking began.</p>
-          {% if locg_usage.next_available %}
-            <p>Next request no earlier than {{ timestamp(locg_usage.next_available) }}.</p>
+          {% if locg_usage.search_available and locg_usage.search_available == locg_usage.next_available %}
+            <p>Next lookup no earlier than {{ timestamp(locg_usage.search_available) }}.</p>
+          {% else %}
+            {% if locg_usage.search_available %}<p>Next search no earlier than {{ timestamp(locg_usage.search_available) }}.</p>{% endif %}
+            {% if locg_usage.next_available %}<p>Other lookups no earlier than {{ timestamp(locg_usage.next_available) }}.</p>{% endif %}
+          {% endif %}
+          {% if locg_usage.used >= locg_background_limit %}
+            <p>Background requests can resume no earlier than {{ timestamp(locg_usage.background_available) }}.</p>
           {% endif %}
         </div>
       {% endcall %}

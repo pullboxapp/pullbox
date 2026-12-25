@@ -346,6 +346,23 @@ async def test_grouped_edition_cache_and_restart(identity_probe_db, reader):
         assert not (await overview.plan(db)).pending
 
 
+async def test_overview_worker_leaves_reserved_capacity_for_interactive_use(
+    identity_probe_db, reader
+):
+    from pullbox.services.locg_budget import Budget
+
+    _, factory, _ = identity_probe_db
+    await missing_parent(factory)
+    source, worker = recovery_worker(factory)
+    limits = Budget(attempts=[datetime.now(UTC)] * 100)
+    worker.reader.store.diagnostics = AsyncMock(return_value=limits)
+    await start(factory, worker)
+    assert 3500 < await worker.tick() <= 3600
+    assert limits.search_available is None
+    source.issue_details.assert_not_awaited()
+    source.series_details.assert_not_awaited()
+
+
 async def test_recheck_temporary_reservation_without_sending_early(identity_probe_db, reader):
     _, factory, _ = identity_probe_db
     await missing_parent(factory)

@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from pullbox.core.metadata_proxy import locg_enabled
+from pullbox.core.metadata_scheduling import background_sync
 from pullbox.providers.metadata.locg import (
     CatalogPreviewError,
     CheckedIssue,
@@ -174,7 +175,8 @@ class OverviewQueue:
             batch = work.pending[0]
             group = await current(db, batch)
         try:
-            return await self._process(key, batch, group, work.resume_at)
+            with background_sync():
+                return await self._process(key, batch, group, work.resume_at)
         except Exception as exc:
             # Don't send the same request repeatedly if parsing or persistence failed.
             logger.error("locg_overview_failed", parent=batch.parent, error=type(exc).__name__)

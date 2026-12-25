@@ -2007,7 +2007,7 @@ async def test_locg_catalog_cooldown_is_not_a_failed_refresh(book, sec_db, sec_a
     async with sec_db() as db:
         state = await sync.status(db, sid)
         assert state.phase == "catalog" and state.waiting and not state.paused
-        assert state.wait_reason == "LOCG request cooldown" and not state.notices
+        assert state.wait_reason == "LOCG hourly request limit" and not state.notices
     await queue.step(sid)
     reader.catalog.assert_awaited_once()
 

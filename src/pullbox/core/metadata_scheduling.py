@@ -8,6 +8,7 @@ from typing import Any
 from weakref import WeakValueDictionary
 
 _background = ContextVar("series_sync", default=False)
+interactive_pending = ContextVar[asyncio.Event | None]("interactive_pending", default=None)
 queue_wait = ContextVar[Callable[[], AbstractContextManager[None]]](
     "metadata_queue_wait", default=nullcontext
 )
@@ -35,6 +36,7 @@ class ProviderLane:
         self._interactive = 0
         self._waiting = 0
         self._changed = asyncio.Condition()
+        self._pending = asyncio.Event()
 
     @asynccontextmanager
     async def turn(self) -> AsyncIterator[None]:
@@ -52,6 +54,7 @@ class ProviderLane:
                 self._background_active = True
             else:
                 self._waiting += 1
+                self._pending.set()
                 try:
                     # Preserve existing concurrent foreground reads and account probes.
                     await self._changed.wait_for(
@@ -63,10 +66,17 @@ class ProviderLane:
                     self._interactive += 1
                 finally:
                     self._waiting -= 1
+                    if not self._waiting:
+                        self._pending.clear()
                     self._changed.notify_all()
+        # An exclusive background turn can span several requests. Let its
+        # admission check yield between requests, never during provider I/O.
+        token = interactive_pending.set(self._pending) if background and self._exclusive else None
         try:
             yield
         finally:
+            if token is not None:
+                interactive_pending.reset(token)
             async with self._changed:
                 if background:
                     self._background_active = False

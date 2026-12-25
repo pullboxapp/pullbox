@@ -740,9 +740,18 @@ class LocgReader(Protocol):
 class LocgPausedError(RuntimeError):
     """A temporary local limit or provider pause, never a rejected identity."""
 
-    def __init__(self, seconds: float, *, hourly: bool = False, status: int | None = None):
+    def __init__(
+        self,
+        seconds: float,
+        *,
+        hourly: bool = False,
+        status: int | None = None,
+        priority: bool = False,
+    ):
         self.status = status
         self.seconds = seconds
+        self.hourly = hourly
+        self.priority = priority
         reason = " at the hourly request limit" if hourly else ""
         minutes = max(1, math.ceil(seconds / 60))
         unit = "minute" if minutes == 1 else "minutes"

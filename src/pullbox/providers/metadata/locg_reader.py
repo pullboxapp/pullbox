@@ -61,9 +61,13 @@ from pullbox.services.locg_budget import (
     ArtworkDeferredError,
     ArtworkUsage,
     Operation,
+    check_priority,
+    hourly_limit,
+    interactive_search,
     metadata_interval,
+    search_interval,
+    wait_for_spacing,
 )
-from pullbox.services.locg_budget import HOURLY_LIMIT as _HOURLY_LIMIT
 from pullbox.services.locg_cache import LocgStore
 
 if TYPE_CHECKING:
@@ -1142,6 +1146,7 @@ class LocgPreviewReader:
         self._paused_until = 0.0
         self._stopped = False
         self._next = 0.0
+        self._next_search = 0.0
         self._lock = asyncio.Lock()
         self._covers = ThumbnailCache(get_settings().data_dir if store else None)
         self._cover_next = 0.0
@@ -1484,10 +1489,15 @@ class LocgPreviewReader:
                 self._attempts.popleft()
             if now < self._paused_until:
                 raise LocgPausedError(self._paused_until - now)
-            if len(self._attempts) >= _HOURLY_LIMIT:
-                raise LocgPausedError(self._attempts[0] + 3600 - now, hourly=True)
-            if not self._store and (delay := self._next - now) > 0:
-                await asyncio.sleep(delay)
+            if not self._store:
+                limit = hourly_limit()
+                if len(self._attempts) >= limit:
+                    raise LocgPausedError(self._attempts[-limit] + 3600 - now, hourly=True)
+                check_priority()
+                ready = self._next_search if interactive_search(operation) else self._next
+                if (delay := ready - now) > 0:
+                    await wait_for_spacing(delay)
+                    check_priority()
             proxy = await self._session.active_proxy()
             # Commit admission before I/O. The local guard is also used by offline readers.
             started = None
@@ -1498,6 +1508,7 @@ class LocgPreviewReader:
                     await self._session.aclose()
                     raise
             else:
+                check_priority()
                 self._attempts.append(self._clock())
             status = None
             confirmed = None
@@ -1552,6 +1563,7 @@ class LocgPreviewReader:
                         self._stopped = False
                     else:
                         interval = metadata_interval()
+                        self._next_search = self._clock() + search_interval()
                     self._next = self._clock() + interval
                 except CatalogPreviewError:
                     self._stopped = True

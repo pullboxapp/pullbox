@@ -18,7 +18,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
 
 from pullbox.core import metadata_cache_metrics as metrics
-from pullbox.core.metadata_scheduling import queue_wait
+from pullbox.core.metadata_scheduling import in_background_sync, interactive_pending, queue_wait
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
 from pullbox.providers.metadata.locg import (
     CatalogPreviewError,
@@ -36,7 +36,11 @@ if TYPE_CHECKING:
 
     from pullbox.schemas.series_metadata_links import LocgAccess
 
-HOURLY_LIMIT = 100
+HOURLY_LIMIT = 120
+INTERACTIVE_RESERVE = 20
+BACKGROUND_LIMIT = HOURLY_LIMIT - INTERACTIVE_RESERVE
+SEARCH_MIN_INTERVAL = 10
+SEARCH_MAX_INTERVAL = 20
 MIN_INTERVAL = 15
 MAX_INTERVAL = 30
 ARTWORK_INTERVAL = 5
@@ -52,6 +56,38 @@ type Operation = Literal[
 def metadata_interval() -> int:
     """Draw once per completed attempt, never while checking the shared deadline."""
     return randint(MIN_INTERVAL, MAX_INTERVAL)
+
+
+def search_interval() -> int:
+    return randint(SEARCH_MIN_INTERVAL, SEARCH_MAX_INTERVAL)
+
+
+def interactive_search(operation: Operation) -> bool:
+    return not in_background_sync() and operation in ("Search", "Issue counts", "Editions")
+
+
+def hourly_limit() -> int:
+    return BACKGROUND_LIMIT if in_background_sync() else HOURLY_LIMIT
+
+
+def check_priority() -> None:
+    if (pending := interactive_pending.get()) and pending.is_set():
+        raise LocgPausedError(MIN_INTERVAL, priority=True)
+
+
+async def wait_for_spacing(delay: float) -> None:
+    pending = interactive_pending.get()
+    if pending is None:
+        await asyncio.sleep(delay)
+        return
+    # Let the existing job checkpoint retry this step, without spending a
+    # request or releasing a half-updated discovery cache to another caller.
+    try:
+        async with asyncio.timeout(delay):
+            await pending.wait()
+    except TimeoutError:
+        return
+    raise LocgPausedError(MIN_INTERVAL, priority=True)
 
 
 @dataclass
@@ -130,6 +166,7 @@ class _Usage(BaseModel):
 
 class Budget(_Usage):
     attempts: list[AwareDatetime] = Field(max_length=HOURLY_LIMIT)
+    next_search: AwareDatetime | None = None
     # Older ledgers recorded the status alone. Do not infer a cause for those denials.
     challenge_confirmed: bool | None = Field(default=None, strict=True)
     operation: Operation | None = None
@@ -139,8 +176,10 @@ class Budget(_Usage):
     def _read_prior_ledger(cls, data: object) -> object:
         # Ignore retired lab fields without resetting the pause or request window.
         retired = ("challenge_issue_id", "browser_views")
-        if isinstance(data, dict) and any(key in data for key in retired):
-            return {k: v for k, v in data.items() if k not in retired}
+        if isinstance(data, dict):
+            data = {k: v for k, v in data.items() if k not in retired}
+            # A ledger from before split pacing has just one outstanding deadline.
+            data.setdefault("next_search", data.get("next_send"))
         return data
 
     @property
@@ -151,20 +190,35 @@ class Budget(_Usage):
     def used(self) -> int:
         return len(self.attempts)
 
-    @property
-    def next_available(self) -> datetime | None:
-        quota = min(self.attempts) + timedelta(hours=1) if self.used >= HOURLY_LIMIT else None
+    def quota_deadline(self, limit: int) -> datetime | None:
+        if self.used < limit:
+            return None
+        # All requests count: at 120 used, 21 must expire before background work fits.
+        return sorted(self.attempts)[-limit] + timedelta(hours=1)
+
+    def _available(self, spacing: datetime | None, limit: int) -> datetime | None:
+        quota = self.quota_deadline(limit)
         return max(
-            (
-                stamp
-                for stamp in (self.paused_until, quota, self.active_until, self.next_send)
-                if stamp
-            ),
+            (stamp for stamp in (self.paused_until, quota, self.active_until, spacing) if stamp),
             default=None,
         )
 
+    @property
+    def next_available(self) -> datetime | None:
+        return self._available(self.next_send, hourly_limit())
+
+    @property
+    def search_available(self) -> datetime | None:
+        return self._available(self.next_search, HOURLY_LIMIT)
+
+    @property
+    def background_available(self) -> datetime | None:
+        return self._available(self.next_send, BACKGROUND_LIMIT)
+
     def trim(self, now: datetime) -> None:
         super().trim(now)
+        if self.next_search and now >= self.next_search:
+            self.next_search = None
         self.attempts = [stamp for stamp in self.attempts if stamp > now - timedelta(hours=1)]
 
     @property
@@ -424,11 +478,11 @@ class LocgLedger(_Ledger[Budget]):
                 for until in (data.paused_until, data.active_until):
                     if until and until > now:
                         raise LocgPausedError((until - now).total_seconds())
-                if data.used >= HOURLY_LIMIT:
-                    raise LocgPausedError(
-                        (min(data.attempts) + timedelta(hours=1) - now).total_seconds(), hourly=True
-                    )
-                if not data.next_send or data.next_send <= now:
+                if quota := data.quota_deadline(hourly_limit()):
+                    raise LocgPausedError((quota - now).total_seconds(), hourly=True)
+                check_priority()
+                ready = data.next_search if interactive_search(operation) else data.next_send
+                if not ready or ready <= now:
                     # A route disabled during the wait must not consume a slot.
                     if check_route is not None:
                         check_route()
@@ -444,10 +498,10 @@ class LocgLedger(_Ledger[Budget]):
                         trace[1].operation = operation
                         trace[1].status = None
                     return now
-                delay = (data.next_send - now).total_seconds()
+                delay = (ready - now).total_seconds()
             trace = _detail.get()
             if trace is None:
-                await asyncio.sleep(delay)
+                await wait_for_spacing(delay)
                 continue
             budget, timing = trace
             if delay > MAX_INTERVAL:
@@ -455,9 +509,9 @@ class LocgLedger(_Ledger[Budget]):
             if (deadline := budget.when()) is not None:
                 budget.reschedule(deadline + delay)
             start = asyncio.get_running_loop().time()
-            timing.spacing_until = data.next_send
+            timing.spacing_until = ready
             try:
-                await asyncio.sleep(delay)
+                await wait_for_spacing(delay)
             finally:
                 timing.spacing_until = None
                 timing.wait += asyncio.get_running_loop().time() - start
@@ -483,6 +537,7 @@ class LocgLedger(_Ledger[Budget]):
                 data.challenge_confirmed = challenge_confirmed if status == 403 else None
             interval = metadata_interval()
             data.next_send = now + timedelta(seconds=interval)
+            data.next_search = now + timedelta(seconds=search_interval())
             if status == 200:
                 data.last_success = now
             if pause:

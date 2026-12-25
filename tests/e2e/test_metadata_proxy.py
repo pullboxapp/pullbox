@@ -204,7 +204,9 @@ def test_locg_only_route_and_metadata_status(authed_page, seeded_server, monkeyp
     diagnostics = page.get_by_test_id("locg-diagnostics")
     expect(diagnostics).to_contain_text("Live lookups off")
     expect(diagnostics).to_contain_text("24 hours")
-    expect(diagnostics).to_contain_text("random delay of 15 to 30 seconds")
+    expect(diagnostics).to_contain_text("Searches wait 10 to 20 seconds")
+    expect(diagnostics).to_contain_text("Other lookups wait 15 to 30 seconds")
+    expect(diagnostics).to_contain_text("20 requests are reserved for interactive use")
     expect(diagnostics).to_contain_text("5 seconds apart")
     expect(diagnostics).to_contain_text("30 days")
     access = diagnostics.get_by_role("switch", name="Enable LOCG")
@@ -254,8 +256,15 @@ def test_locg_only_route_and_metadata_status(authed_page, seeded_server, monkeyp
             attempts=[datetime.now(UTC)] * 100, total=100, cache_hits=9
         )
         page.reload()
-        expect(diagnostics).to_contain_text("100 of 100 requests")
+        expect(diagnostics).to_contain_text("100 of 120 requests")
         expect(diagnostics).to_contain_text("100 requests and 9 cache hits")
+        expect(diagnostics).to_contain_text("Background requests can resume no earlier than")
+        expect(diagnostics).not_to_contain_text("Waiting for the next request window")
+        store.diagnostics.return_value = Budget(
+            attempts=[datetime.now(UTC)] * 120, total=120, cache_hits=9
+        )
+        page.reload()
+        expect(diagnostics).to_contain_text("120 of 120 requests")
         expect(diagnostics).to_contain_text("Waiting for the next request window")
         expect(diagnostics.get_by_role("button", name="Resume LOCG")).to_have_count(0)
         diagnostics.get_by_role("link", name="Configure proxy").click()

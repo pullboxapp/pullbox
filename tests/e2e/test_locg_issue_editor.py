@@ -433,7 +433,7 @@ def test_locg_settings_after_denial(authed_page, seeded_server, monkeypatch, con
     page = authed_page
     page.goto(f"{seeded_server}/settings?tab=metadata")
     card = page.get_by_test_id("locg-diagnostics")
-    expect(card).to_contain_text("1 of 100")
+    expect(card).to_contain_text("1 of 120")
     expect(card).to_contain_text("24 hours")
     expect(card).to_contain_text("HTTP 403")
     if confirmed:

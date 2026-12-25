@@ -130,8 +130,13 @@ date. Upcoming issues follow the same cache, request limits and access holds
 as published issues.
 
 LOCG uses one shared metadata request at a time. After each live attempt,
-choose a random delay of 15 to 30 seconds and persist the next request time.
-Cache hits do not change it. The rolling limit remains 100 attempts per hour. Static
+persist two randomized deadlines: 10 to 20 seconds for interactive searches,
+edition results and issue counts, and 15 to 30 seconds for all other reads.
+Cache hits do not change either deadline. Allow 120 attempts per rolling hour.
+At 100 combined attempts, defer background sync and Overview work to reserve
+the last 20 for interactive use. Waiting interactive requests take precedence
+over the next background request, including during spacing waits, without
+interrupting an in-flight read or bypassing provider cooldowns. Static
 covers and search thumbnails share one separate download slot with at least
 five seconds between responses and new requests. Add Series, Link provider
 and series refresh can pause between catalog pages. Reuse cached pages of

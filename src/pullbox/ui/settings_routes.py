@@ -320,12 +320,20 @@ async def load_settings_tab(request: Request, session: DbSession, tab: str) -> d
         if discovery and discovery.store:
             from pullbox.services.locg_budget import (
                 ARTWORK_INTERVAL,
+                BACKGROUND_LIMIT,
                 HOURLY_LIMIT,
+                INTERACTIVE_RESERVE,
                 MAX_INTERVAL,
                 MIN_INTERVAL,
+                SEARCH_MAX_INTERVAL,
+                SEARCH_MIN_INTERVAL,
             )
 
             ctx["locg_hourly_limit"] = HOURLY_LIMIT
+            ctx["locg_background_limit"] = BACKGROUND_LIMIT
+            ctx["locg_interactive_reserve"] = INTERACTIVE_RESERVE
+            ctx["locg_search_min_interval"] = SEARCH_MIN_INTERVAL
+            ctx["locg_search_max_interval"] = SEARCH_MAX_INTERVAL
             ctx["locg_min_interval"] = MIN_INTERVAL
             ctx["locg_max_interval"] = MAX_INTERVAL
             ctx["locg_artwork_interval"] = ARTWORK_INTERVAL

@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, Mock, call
 import pytest
 from sqlalchemy import select
 
+from pullbox.core.metadata_scheduling import background_sync
 from pullbox.models.metadata_identity import IssueExternalIdentity, IssueProviderObservation
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
 from pullbox.models.whats_new import WhatsNewCacheKind, WhatsNewReleaseCache
@@ -496,7 +497,7 @@ async def test_oversize_series_search_is_not_cached_or_held_across_readers(
     for _ in range(2):
         accepted = await discovery().search("Specific", series_only=True)
         assert len(accepted.groups) == 1000
-    assert waits == [30] and get.await_count == 2
+    assert waits == [20] and get.await_count == 2
     assert (await store.diagnostics()).used == 2
 
 
@@ -545,8 +546,8 @@ async def test_oversize_detail_counts_once_without_stopping_the_next_issue(
 
 async def test_restart_preserves_limit_and_spacing(sec_db, transport, monkeypatch):
     now = datetime.now(UTC)
-    intervals = [15, 22, 30] * 34
-    draw = Mock(side_effect=intervals)
+    intervals = [10, 17, 20] * 41
+    draw = Mock(side_effect=[n for search in intervals for n in (30, search)])
     monkeypatch.setattr("pullbox.services.locg_budget.randint", draw)
     waits = []
 
@@ -563,17 +564,113 @@ async def test_restart_preserves_limit_and_spacing(sec_db, transport, monkeypatc
         return LocgPreviewReader(store=storage(sec_db, now=lambda: now))
 
     start = now
-    for _ in range(100):
+    for _ in range(120):
         await reader().series("Book")
-    assert waits == intervals[:99]
-    assert now - start == timedelta(seconds=sum(intervals[:99]))
+    assert waits == intervals[:119]
+    assert now - start == timedelta(seconds=sum(intervals[:119]))
     with pytest.raises(LocgPausedError, match="hourly"):
         await reader().series("Book")
-    assert get.await_count == 100
-    assert draw.call_args_list == [call(15, 30)] * 100
+    assert get.await_count == 120
+    assert draw.call_args_list == [call(15, 30), call(10, 20)] * 120
     now = start + timedelta(hours=1, seconds=1)
     await reader().series("Book")
-    assert get.await_count == 101
+    assert get.await_count == 121
+
+
+async def test_reserved_slots_follow_combined_rolling_usage_across_restarts(sec_db, transport):
+    start = now = datetime.now(UTC)
+    store = storage(sec_db, now=lambda: now)
+    with background_sync():
+        for _ in range(100):
+            started = await store.reserve("Issue details")
+            await store.finish(started, 200)
+            now += timedelta(seconds=30)
+        with pytest.raises(LocgPausedError, match="hourly") as bg:
+            await store.reserve("Search")
+        assert bg.value.seconds == 600
+    for _ in range(20):
+        started = await store.reserve("Search")
+        await store.finish(started, 200)
+        now += timedelta(seconds=20)
+    store = storage(sec_db, now=lambda: now)
+    with pytest.raises(LocgPausedError, match="hourly") as interactive:
+        await store.reserve("Issue details")
+    assert interactive.value.seconds == 200
+    with background_sync(), pytest.raises(LocgPausedError) as bg:
+        await store.reserve("Catalog")
+    # At 120 used, 21 timestamps have to expire for a background request to fit.
+    assert bg.value.seconds == 800
+    now = start + timedelta(seconds=4200)
+    with background_sync():
+        assert await store.reserve("Catalog") == now
+    assert (await store.diagnostics()).used == 100
+
+
+@pytest.mark.parametrize("operation", ["Search", "Editions", "Issue counts"])
+async def test_incoming_operation_determines_spacing(sec_db, transport, monkeypatch, operation):
+    now = datetime.now(UTC)
+    store = storage(sec_db, now=lambda: now)
+    delays = []
+
+    async def advance(delay):
+        nonlocal now
+        delays.append(delay)
+        now += timedelta(seconds=delay)
+
+    monkeypatch.setattr(asyncio, "sleep", advance)
+    for kind in ("Issue details", operation, "Catalog"):
+        await store.finish(await store.reserve(kind), 200)
+    with background_sync():
+        await store.finish(await store.reserve("Search"), 200)
+    assert delays == [20, 30, 30]
+
+
+async def test_background_spacing_yields_to_interactive_search(sec_db, transport):
+    from pullbox.services.locg_budget import DetailTiming, detail_timeout
+
+    now = datetime.now(UTC)
+    store = storage(sec_db, now=lambda: now)
+    await store.finish(await store.reserve("Catalog"), 200)
+    now += timedelta(seconds=21)
+    reader = LocgPreviewReader(store=store)
+    discovery = LocgDiscovery(reader, store=store)
+    _, get = transport
+    get.side_effect = response(titles())
+    timing = DetailTiming()
+
+    async def background():
+        with background_sync():
+            async with detail_timeout(1, timing):
+                await discovery.editor_series("Background", "42", remote=True, revalidate=True)
+
+    task = asyncio.create_task(background())
+    try:
+        async with asyncio.timeout(2):
+            while not timing.spacing_until:
+                await asyncio.sleep(0.005)
+            assert (await discovery.search("Book", series_only=True)).groups
+            with pytest.raises(LocgPausedError):
+                await task
+        get.assert_awaited_once()
+        assert dict(get.await_args.kwargs["params"])["title"] == "Book"
+        assert (await store.diagnostics()).used == 2
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await reader.aclose()
+
+
+def test_legacy_search_deadline_respects_existing_spacing_and_policy():
+    from pullbox.services.locg_budget import Budget
+
+    now = datetime.now(UTC)
+    existing = now + timedelta(seconds=24)
+    state = Budget.model_validate({"attempts": [now], "next_send": existing})
+    assert state.search_available == existing
+    state.trim(existing)
+    assert state.search_available is None
+    state.paused_until = now + timedelta(minutes=15)
+    assert state.search_available == state.background_available == state.paused_until
 
 
 async def test_provider_pause_and_bad_budget_fail_closed(sec_db, transport):
