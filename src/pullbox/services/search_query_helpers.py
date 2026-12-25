@@ -444,6 +444,21 @@ def build_issue_queries(
         hint(term)
     if mode == "deep":
         number = target.effective_issue_number_text
+        if target.uses_number_hints:
+            if year := target.discovery_release_year:
+                hint(f"{target.series_title} {year}")
+                hint(f"{target.series_title} {number} {year}")
+            for label in target.verified_search_terms[:2]:
+                hint(f"{target.series_title} {label}")
+            fractions = {
+                "0.5": ("1/2", "\u00bd"),
+                "0.25": ("1/4", "\u00bc"),
+                "0.75": ("3/4", "\u00be"),
+            }
+            for spelling in fractions.get(number, ()):
+                hint(f"{target.series_title} {spelling}")
+            if number.startswith("-") and number[1:].isdigit():
+                hint(f"{target.series_title} -{number[1:].zfill(3)}")
         alternative = (target.alternative_number or "").removeprefix("#")
         if re.fullmatch(r"[+-]?[0-9]{1,12}(?:\.[0-9]+)?(?:-?[A-Za-z]+)?", alternative):
             hint(f"{target.series_title} {alternative}")

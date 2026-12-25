@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass
 from datetime import date
 
-from pullbox.core.issue_numbers import parse_issue_number_text
+from pullbox.core.issue_numbers import normalize_issue_number_text, parse_issue_number_text
 from pullbox.core.name_matcher import NameMatcher
 from pullbox.models.issue import IssueType
 
@@ -143,7 +143,13 @@ _YEAR_BRACKET_RE = re.compile(r"\[(?:[A-Za-z]{3}\s+)?(\d{4})\]")
 _YEAR_PAREN_RE = re.compile(r"\((\d{4})\)")
 
 # Issue number with hash prefix: #045, #5, #5.1
-_ISSUE_HASH_RE = re.compile(r"#([+-]?\d+(?:\.\d+)?(?:-?[A-Za-z]+)?)")
+_ISSUE_HASH_RE = re.compile(r"#([+-]?\d+(?:\.\d+)?(?:-?[A-Za-z]+)?)(?![\d/])")
+_NUMBER_ENTITY = re.compile(
+    r"&(?:frac12|frac14|frac34|minus|#(?:18[89]|190|8722|x(?:b[cde]|2212)));", re.I
+)
+_PRINTED_NUMBER = re.compile(
+    r"(?<![^\s#(])-?(?:1/2|[13]/4|[\u00bc\u00bd\u00be]|\.[0-9]{1,8})(?=$|[\s)\]\-\u2013\u2014])"
+)
 
 # Issue publication date at the end of a filename, after an explicit issue number.
 _MONTH_NAME = (
@@ -185,6 +191,14 @@ _INLINE_LIMITED_SERIES_RE = re.compile(
 
 # Pack range pattern: 001-010 (but NOT year ranges like 1998-2009)
 _PACK_RANGE_RE = re.compile(r"\b(\d{1,3})\s*-\s*(\d{1,3})\b")
+_RANGE_NUMBER = r"-?(?:1/2|[13]/4|[\u00bc\u00bd\u00be]|[0-9]{1,3}(?:\.[0-9]{1,8})?|\.[0-9]{1,8})"
+_NUMBERED_SET = re.compile(
+    rf"(?<!\S)\(?#?(?P<first>{_RANGE_NUMBER})\s*[-\u2013\u2014]\s*#?(?P<last>{_RANGE_NUMBER})(?![\w./])"
+)
+_SET_LABELS = re.compile(
+    r"\)?\s*(?:[\[(]((?:19|20)\d{2})(?:\s*[-\u2013\u2014]\s*((?:19|20)\d{2}))?[\])])?"
+    r"\s*(?:\([A-Za-z][\w-]{0,24})?"
+)
 
 # Publisher prefixes in dot-separated format
 _PUBLISHER_PREFIX_RE = re.compile(
@@ -295,6 +309,7 @@ class ParsedRelease:
     pack_range: str | None
     issue_number_text: str | None = None
     volume_year: int | None = None
+    pack_years: tuple[int, int] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -504,8 +519,39 @@ def parse_release_title(
         volume_year = int(volume_year_match[1])
         working = working[: volume_year_match.start()] + working[volume_year_match.end() :]
 
+    # Normalize only complete designations. A slash inside a date is not an issue number.
+    working = _NUMBER_ENTITY.sub(lambda m: html.unescape(m[0]), working).replace("\u2212", "-")
+    working = _PRINTED_NUMBER.sub(lambda m: normalize_issue_number_text(m[0]), working)
+
     # Step e: Detect issue type
     issue_type = _detect_type(working)
+
+    # Detect decimal sets before an integer regex can mistake 0.5-71 for 5-71
+    # or mistake either endpoint for single-file coverage.
+    for span in _NUMBERED_SET.finditer(working):
+        if span["first"].isdecimal() and span["last"].isdecimal():
+            continue
+        first, last = (normalize_issue_number_text(v) for v in span.groups())
+        prefix = working[: span.start()].strip()
+        volume, prefix = _extract_volume(prefix)
+        labels = _SET_LABELS.fullmatch(working[span.end() :].strip())
+        years = None
+        if labels and labels[1]:
+            years = (int(labels[1]), int(labels[2] or labels[1]))
+        return ParsedRelease(
+            original_title=title,
+            series_name=_clean_series_name(prefix, issue_type),
+            issue_number=None,
+            year=None,
+            volume=volume,
+            issue_type=issue_type,
+            scan_group=scan_group,
+            file_format=file_format,
+            is_pack=True,
+            pack_range=f"{first}-{last}" if labels else None,
+            volume_year=volume_year,
+            pack_years=years,
+        )
 
     # Step f: Extract year
     year, working = _extract_year(working)

@@ -44,6 +44,7 @@ from pullbox.services.metadata_baselines import load_metadata_baselines
 from pullbox.services.metadata_sources import read_source_policies
 from pullbox.services.publication_classification import PublicationTarget, classifications
 from pullbox.services.publisher_registry import publisher_names
+from pullbox.services.search_issue_hints import verified_terms
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -84,6 +85,7 @@ class IssueSearchTarget:
     isbn: str | None = None
     upc: str | None = None
     multiple_series_runs: bool = False
+    verified_search_terms: tuple[str, ...] = ()
 
     @property
     def discovery_type(self) -> IssueType:
@@ -225,7 +227,22 @@ class IssueSearchTarget:
     @property
     def effective_issue_number_text(self) -> str:
         """Return the canonical search identity with legacy numeric fallback."""
+        if self.issue_number_text and re.search(
+            r"[/\u2212\u00bc-\u00be]|^\.", self.issue_number_text
+        ):
+            try:
+                return normalize_issue_number_text(self.issue_number_text)
+            except ValueError:
+                pass
         return self.issue_number_text or format_issue_number(self.issue_number)
+
+    @property
+    def uses_number_hints(self) -> bool:
+        return (
+            self.discovery_type == IssueType.ISSUE
+            and (self.issue_number < 0 or self.issue_number % 1 != 0)
+            and self.effective_issue_number_text == format_issue_number(self.issue_number)
+        )
 
 
 @dataclass(frozen=True)
@@ -638,6 +655,14 @@ async def search_targets_from_rows(
                 )
             )
         await _catalog_editions(session, page_targets)
+        unusual = {
+            t.issue_id: t.effective_issue_number_text for t in page_targets if t.uses_number_hints
+        }
+        if unusual:
+            hints = await verified_terms(session, unusual)
+            for index, target in enumerate(page_targets):
+                if terms := hints.get(target.issue_id):
+                    page_targets[index] = replace(target, verified_search_terms=terms)
         result.extend(page_targets)
     return result
 

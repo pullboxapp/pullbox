@@ -311,6 +311,14 @@ class GcdLocalSource:
     async def check(self) -> None:
         await self._read(lambda db: rows(db, series_query().limit(1)))
 
+    async def issue_search_labels(self, ids: list[int]) -> dict[str, tuple[str, str]]:
+        """Look up the printed number and a bounded notes prefix for exact issue IDs only."""
+        query = select(
+            ISSUE.c.id, ISSUE.c.number, func.substr(ISSUE.c.notes, 1, 512).label("notes")
+        ).where(ISSUE.c.id.in_(ids), ISSUE_PUBLIC, ISSUE.c.variant_of_id.is_(None))
+        result = await self._read(lambda db: rows(db, query))
+        return {str(r["id"]): (r["number"], r["notes"] or "") for r in result}
+
     async def cover_facts(self, expected: dict[int, tuple[int, int | None]]) -> dict[int, Front]:
         return await self._read(lambda db: confirmed_fronts(db, expected))
 

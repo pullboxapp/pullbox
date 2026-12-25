@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
 _MAX_ISSUE_NUMBER_TEXT_LENGTH = 320
+_PRINTED_FRACTIONS = {"1/2": "0.5", "1/4": "0.25", "3/4": "0.75"}
 # A suffix separator belongs to the exact designation, not the numeric value.
 _NUMERIC_SUFFIX_PATTERN = re.compile(r"^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(-?[A-Za-z]+)$")
 
@@ -43,7 +44,16 @@ def _issue_number_parts(value: str | float | int) -> tuple[Decimal, str]:
     if len(raw_value) > _MAX_ISSUE_NUMBER_TEXT_LENGTH:
         raise ValueError("issue number exceeds the supported exact-text length")
 
-    normalized_fraction = raw_value.replace("½", ".5").replace("¼", ".25").replace("¾", ".75")
+    raw_value = raw_value.replace("\u2212", "-")
+    magnitude = raw_value.removeprefix("-")
+    normalized_fraction = raw_value
+    if magnitude in _PRINTED_FRACTIONS:
+        normalized_fraction = ("-" if raw_value.startswith("-") else "") + _PRINTED_FRACTIONS[
+            magnitude
+        ]
+    normalized_fraction = (
+        normalized_fraction.replace("½", ".5").replace("¼", ".25").replace("¾", ".75")
+    )
     suffix_start = len(normalized_fraction)
     while suffix_start > 0:
         character = normalized_fraction[suffix_start - 1]

@@ -21,6 +21,7 @@ from pullbox.models.library import MatchConfidence
 from pullbox.services.search_matching import (
     ReleaseEvidence,
     compare_release,
+    fractional_pack_endpoint,
     identity_review_reason,
     matching_type,
     special_review_series,
@@ -553,7 +554,14 @@ class ReleaseValidator:
                         parsed=parsed,
                     )
 
-        if parsed.is_pack and wanted_issue_type in _SINGLE_ISSUE_TYPES:
+        review_set = (
+            parsed.is_pack
+            and wanted_issue_type == IssueType.ISSUE
+            and target is not None
+            and not date_conflict
+            and fractional_pack_endpoint(target, parsed)
+        )
+        if parsed.is_pack and wanted_issue_type in _SINGLE_ISSUE_TYPES and not review_set:
             return self._reject(
                 result,
                 f"Multi-issue pack is not valid for single issue target: {parsed.pack_range}",
@@ -581,6 +589,15 @@ class ReleaseValidator:
         if evidence.rejection:
             return self._reject(
                 result, evidence.rejection, parsed, rejection_code="edition_mismatch"
+            )
+        if review_set:
+            # Compare the explicit endpoint, but retain the set (and no single issue)
+            # in the parsed release and in provider file coverage.
+            metadata = replace(
+                metadata, issue_number=wanted_issue, issue_number_text=wanted_issue_number_text
+            )
+            evidence.review = (
+                "Fractional issue in a pack. Verify the individual file before downloading."
             )
         # Compare a corroborated alias or a printed book ordinal only for this release.
         # Never rewrite the target, the provider's parsed number or acquisition coverage.

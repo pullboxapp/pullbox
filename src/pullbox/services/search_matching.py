@@ -19,6 +19,7 @@ from pullbox.models.issue import IssueType
 from pullbox.services.search_query_helpers import without_repeated_event
 
 if TYPE_CHECKING:
+    from pullbox.core.release_parser import ParsedRelease
     from pullbox.core.source_metadata import SourceMetadata
     from pullbox.providers.direct.contract import DirectCandidate
     from pullbox.services.search_targets import IssueSearchTarget
@@ -110,6 +111,29 @@ class ReleaseEvidence:
     alternative: bool = False
     book_number: int | None = None
     compatible_binding: bool = False
+
+
+def fractional_pack_endpoint(t: IssueSearchTarget, parsed: ParsedRelease) -> bool:
+    """An explicitly named endpoint may be reviewed, never inferred from a range."""
+    if (
+        parsed.issue_type != IssueType.ISSUE
+        or not parsed.series_name
+        or not parsed.pack_range
+        or not parsed.pack_years
+        or parsed.volume_year not in (None, t.series_year)
+        or not re.fullmatch(r"[0-9]+\.[0-9]+", t.effective_issue_number_text)
+        or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?-[0-9]+(?:\.[0-9]+)?", parsed.pack_range)
+    ):
+        return False
+    first, last = parsed.pack_range.split("-")
+    start, end = parsed.pack_years
+    return (
+        t.effective_issue_number_text in {first, last}
+        and float(first) < float(last)
+        and any(start <= year <= end for year in t.matching_year_context.publication_years)
+        and NameMatcher.normalize(parsed.series_name)
+        in {NameMatcher.normalize(name) for name in (t.series_title, *t.search_aliases)}
+    )
 
 
 def _alternative_matches(t: IssueSearchTarget, m: SourceMetadata) -> bool:
