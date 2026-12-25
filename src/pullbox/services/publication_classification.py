@@ -501,7 +501,11 @@ async def classification(
 
 
 async def classifications(
-    session: AsyncSession, targets: Sequence[PublicationTarget], *, editor: bool
+    session: AsyncSession,
+    targets: Sequence[PublicationTarget],
+    *,
+    editor: bool,
+    issue_values: dict[int, SavedMetadataBaseline] | None = None,
 ) -> list[PublicationRead]:
     """Resolve a page in input order, with no per-issue queries or provider requests."""
     if not targets:
@@ -512,7 +516,8 @@ async def classifications(
     series_rows = await _observations(session, series_ids, issue=False)
     issue_rows = await _observations(session, issue_ids, issue=True)
     series_values = await load_metadata_baselines(session, MetadataEntityKind.SERIES, series_ids)
-    issue_values = await load_metadata_baselines(session, MetadataEntityKind.ISSUE, issue_ids)
+    if issue_values is None:
+        issue_values = await load_metadata_baselines(session, MetadataEntityKind.ISSUE, issue_ids)
     files: dict[int, dict[str, Any]] = {}
     editions = {}
     if issue_ids:

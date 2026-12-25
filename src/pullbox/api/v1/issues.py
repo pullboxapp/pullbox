@@ -239,6 +239,12 @@ def build_interactive_results(
             preferred_format=str(preferred_format) if preferred_format else None,
             seeder_tiers=seeder_tiers,
             score_weights=score_weights,
+            preferred_language=eval_kwargs.get("preferred_language", "en"),
+            release_language=vr.release_language,
+            grabs_weight=eval_kwargs.get("grabs_weight", 0),
+            pack_penalty=eval_kwargs.get("pack_penalty", -20),
+            max_file_count=eval_kwargs.get("max_file_count", 5),
+            digital_bonus=eval_kwargs.get("digital_bonus", 10),
         )
         bonus = _CONFIDENCE_BONUS.get(vr.confidence, 0)
         final_score = (quality * quality_weight) + (bonus * confidence_blend)
@@ -263,8 +269,10 @@ def build_interactive_results(
                     vr.confidence,
                     issue_type,
                     DEFAULT_TYPE_THRESHOLDS if type_thresholds is None else type_thresholds,
+                    validation=vr,
                 ),
                 match_details=MatchDetails(
+                    review_reason=vr.review_reason,
                     parsed_series=vr.parsed.series_name,
                     parsed_issue=vr.parsed.issue_number,
                     parsed_year=vr.parsed.year,

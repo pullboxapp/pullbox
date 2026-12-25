@@ -166,6 +166,7 @@ async def route_search_acquisition(
             selected.validation.confidence,
             target.issue_type,
             type_thresholds,
+            validation=selected.validation,
         )
         if selected.source_kind == "indexer":
             if auto_grab:

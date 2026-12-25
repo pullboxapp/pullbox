@@ -72,6 +72,7 @@ def score_release(
     pack_penalty: int = -20,
     max_file_count: int = 5,
     preferred_language: str = "en",
+    release_language: str | None = None,
     digital_bonus: int = 10,
 ) -> float:
     """Score a release candidate. Higher is better. Range roughly 0-100.
@@ -138,7 +139,7 @@ def score_release(
             max_file_count=max_file_count,
             penalty=pack_penalty,
         )
-        + _score_language(release.title, preferred=preferred_language)
+        + _score_language(release.title, preferred=preferred_language, reported=release_language)
     )
 
 
@@ -305,8 +306,10 @@ _LANGUAGE_RE = re.compile(
 )
 
 
-def _score_language(title: str, *, preferred: str = "en") -> float:
+def _score_language(title: str, *, preferred: str = "en", reported: str | None = None) -> float:
     """Penalty for releases in a non-preferred language."""
+    if reported and reported != preferred:
+        return -30.0
     match = _LANGUAGE_RE.search(title)
     if not match:
         return 0.0

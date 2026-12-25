@@ -259,13 +259,18 @@ def rank_search_sources(
         if selected is None:
             break
         selected_item = next(item for item in remaining if item[1] is selected)
+        compatible = [
+            item
+            for item in remaining
+            if bool(item[1].review_reason) == bool(selected.review_reason)
+        ]
         if selected_item[2] is not None:
-            preferred_direct = _preferred_direct_candidate(remaining)
+            preferred_direct = _preferred_direct_candidate(compatible)
             if preferred_direct is not None:
                 selected_item = preferred_direct
                 selected = preferred_direct[1]
         elif selected_item[3] is not None:
-            preferred_dc = _preferred_dc_candidate(remaining)
+            preferred_dc = _preferred_dc_candidate(compatible)
             if preferred_dc is not None:
                 selected_item = preferred_dc
                 selected = preferred_dc[1]

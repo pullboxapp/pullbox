@@ -192,6 +192,7 @@ class AirDcppSearchCoordinator:
         releases = [item.release for item in retained]
         matched_validation, rejected_validation = validator.validate_all_results(
             releases,
+            target=target,
             wanted_series=target.series_title,
             wanted_issue=target.issue_number,
             wanted_issue_number_text=target.effective_issue_number_text,

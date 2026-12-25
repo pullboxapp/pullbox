@@ -152,6 +152,9 @@
                     {%- else %}Fuzzy match
                     {%- endif %}
                     · {{ (item.match_details.series_similarity * 100)|round|int }}% similarity
+                    {% if item.match_details.review_reason %}
+                      <div class="text-pb-warning">{{ item.match_details.review_reason }}</div>
+                    {% endif %}
                   </div>
                 {% endif %}
               </td>

@@ -40,6 +40,7 @@ from pullbox.services.direct_provider_source_origin import (
 )
 from pullbox.services.direct_resolver_budget import ProviderResolverBudget, resolver_retry_allowed
 from pullbox.services.release_validator import ReleaseValidator, ValidationResult
+from pullbox.services.search_matching import matching_type
 from pullbox.services.search_scoring import match_confidence_rank
 
 if TYPE_CHECKING:
@@ -503,6 +504,8 @@ def _validate_direct_candidate(
     ) -> tuple[list[ValidationResult], list[ValidationResult]]:
         return validator.validate_all_results(
             [candidate_release],
+            target=target,
+            direct=candidate,
             wanted_series=target.series_title,
             wanted_issue=target.issue_number,
             wanted_issue_number_text=target.effective_issue_number_text,
@@ -548,7 +551,7 @@ def _check_single_issue_year(
     parsed = validation.parsed
     if (
         validation.year_match is not False
-        or target.issue_type is not IssueType.ISSUE
+        or matching_type(target) is not IssueType.ISSUE
         or parsed.issue_type is not IssueType.ISSUE
         or parsed.issue_number is None
         or parsed.is_pack
@@ -560,7 +563,7 @@ def _check_single_issue_year(
         return validation
 
     # A single-issue filename may name the series start year OR the issue's store/cover year.
-    publication_years = target.year_context.publication_years
+    publication_years = target.matching_year_context.publication_years
     if not publication_years or any(
         abs(parsed.year - year) <= tolerance for year in (*publication_years, target.series_year)
     ):
@@ -602,7 +605,7 @@ def _validation_alternate_names(
 ) -> list[str]:
     """Recognize bounded edition qualifiers without weakening title matching."""
     alternate_names = list(target.alternate_names or [])
-    if issue_type_family(target.issue_type) is not TypeFamily.COLLECTION:
+    if issue_type_family(matching_type(target)) is not TypeFamily.COLLECTION:
         return alternate_names
 
     candidate_title = candidate.parsed.series_title.strip()
@@ -767,6 +770,7 @@ def _candidate_snapshot(result: DirectValidatedCandidate) -> dict[str, object]:
             "confidence": validation.confidence.value,
             "series_similarity": validation.series_similarity,
             "match_type": validation.match_type,
+            "review_reason": validation.review_reason,
             "rejection_reason": sanitize_log_string(validation.rejection_reason or ""),
         },
     }
@@ -774,6 +778,7 @@ def _candidate_snapshot(result: DirectValidatedCandidate) -> dict[str, object]:
 
 def _matched_order_key(item: DirectValidatedCandidate) -> tuple[object, ...]:
     return (
+        bool(item.validation.review_reason),
         match_confidence_rank(item.validation.confidence),
         -item.validation.series_similarity,
         -item.candidate.provider_confidence,
@@ -798,15 +803,17 @@ def _group_fingerprint_alternates(
 ) -> list[DirectValidatedCandidate]:
     """Collapse identical content only after semantic accept/reject decisions."""
     grouped: list[DirectValidatedCandidate] = []
-    primary_indexes: dict[str, int] = {}
+    primary_indexes: dict[tuple[str, str | None], int] = {}
     for result in results:
         fingerprint = result.candidate.content_fingerprint
         if fingerprint is None:
             grouped.append(result)
             continue
-        primary_index = primary_indexes.get(fingerprint)
+        # These alternates may be planned without a second user decision.
+        group_key = (fingerprint, result.validation.review_reason)
+        primary_index = primary_indexes.get(group_key)
         if primary_index is None:
-            primary_indexes[fingerprint] = len(grouped)
+            primary_indexes[group_key] = len(grouped)
             grouped.append(result)
             continue
         primary = grouped[primary_index]

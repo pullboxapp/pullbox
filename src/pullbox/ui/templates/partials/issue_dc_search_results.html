@@ -26,10 +26,15 @@
           {% for row in dc_rows %}
             {% set candidate = row.candidate %}
             <tr data-testid="issue-search-dc-matched-row" class="matched-row">
-              <td><span class="pill pill-success">{{ candidate.validation.confidence.value|capitalize }}</span></td>
+              {% set confidence = candidate.validation.confidence.value %}
+              <td><span class="pill {{ 'pill-success' if confidence == 'high' else 'pill-warning' }}">{{ confidence|capitalize }}</span></td>
               <td>
                 <span class="issue-search-release-title">{{ candidate.release.title }}</span>
-                <div class="issue-search-release-match">Direct Connect file result</div>
+                {% if candidate.validation.review_reason %}
+                  <div class="issue-search-release-match text-pb-warning">{{ candidate.validation.review_reason }}</div>
+                {% else %}
+                  <div class="issue-search-release-match">Direct Connect file result</div>
+                {% endif %}
               </td>
               <td class="downloads-mono-cell">{{ candidate.release.indexer_name }}</td>
               <td>{{ candidate.metrics.source_count }}</td>

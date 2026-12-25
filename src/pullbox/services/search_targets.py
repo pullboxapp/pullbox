@@ -11,14 +11,18 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from sqlalchemy import Select, and_, exists, func, or_, select
 
-from pullbox.core.issue_numbers import format_issue_number
+from pullbox.core.issue_barcodes import barcode_gtin, exact_cover_code
+from pullbox.core.issue_numbers import format_issue_number, normalize_issue_number_text
 from pullbox.core.issue_title import collection_title_number
 from pullbox.core.languages import language_code
-from pullbox.core.publication import comicvine_label, normalize
+from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
+from pullbox.core.publication import PUBLICATION_FIELDS, comicvine_label, normalize
+from pullbox.core.publisher_names import PublisherNames
 from pullbox.core.release_year_matching import ReleaseYearContext
 from pullbox.core.type_semantics import TypeFamily, issue_type_family
 from pullbox.models.download import DownloadHistory, DownloadState
 from pullbox.models.issue import Issue, IssueStatus, IssueType
+from pullbox.models.issue_edition import IssueEdition, IssueEditionIdentifier
 from pullbox.models.library import LibraryFile
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.models.publisher import Publisher
@@ -30,7 +34,9 @@ from pullbox.models.story_arc import (
     StoryArcResolutionState,
 )
 from pullbox.schemas.publication import PublicationRead
+from pullbox.services.metadata_baselines import load_metadata_baselines
 from pullbox.services.publication_classification import PublicationTarget, classifications
+from pullbox.services.publisher_registry import publisher_names
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -60,12 +66,16 @@ class IssueSearchTarget:
     series_issue_count: int | None = None
     store_year: int | None = None
     series_continuing: bool = False
-    # Discovery hints only. Matching, coverage and thresholds retain the canonical fields.
+    # Supplemental evidence never changes the canonical tracking or acquisition identity.
     publication: PublicationRead = field(default_factory=PublicationRead)
     publication_year: int | None = None
     alternative_number: str | None = None
     publisher: str | None = None
+    publisher_names: PublisherNames = field(default_factory=PublisherNames, repr=False)
     language: str | None = None
+    verified_alternative: bool = False
+    isbn: str | None = None
+    upc: str | None = None
 
     @property
     def discovery_type(self) -> IssueType:
@@ -176,6 +186,23 @@ class IssueSearchTarget:
             series_year=self.series_year,
             publication_years=tuple(
                 sorted({year for year in (self.release_year, self.store_year) if year is not None})
+            ),
+            series_continuing=self.series_continuing,
+        )
+
+    @property
+    def matching_year_context(self) -> ReleaseYearContext:
+        """Restrict matching to known publication dates; never use placeholder years."""
+        return ReleaseYearContext(
+            series_year=self.discovery_series_year,
+            publication_years=tuple(
+                sorted(
+                    {
+                        y
+                        for y in (self.release_year, self.store_year, self.publication_year)
+                        if y is not None and _provider_year(y)
+                    }
+                )
             ),
             series_continuing=self.series_continuing,
         )
@@ -368,12 +395,63 @@ def search_target_statement() -> Select[*tuple[Any, ...]]:
     )
 
 
+def _number_key(value: str | None) -> str | None:
+    if not value or not re.fullmatch(
+        r"[0-9]{1,9}(?:\.[0-9]{1,6})?(?:-?[A-Za-z]{1,8})?", value.strip()
+    ):
+        return None
+    return normalize_issue_number_text(value)
+
+
+async def _number_owners(
+    session: AsyncSession, series: set[int]
+) -> dict[tuple[int, str], set[int]]:
+    """A sibling's primary or alternate number must not become our alias."""
+    if not series:
+        return {}
+    rows = await session.execute(
+        select(
+            Issue.series_id,
+            Issue.id,
+            Issue.issue_number,
+            Issue.issue_number_text,
+            Issue.alternative_number,
+            Issue.legacy_number,
+        ).where(Issue.series_id.in_(series))
+    )
+    owners: dict[tuple[int, str], set[int]] = {}
+    for sid, iid, number, text, alternative, legacy in rows:
+        for value in (text or format_issue_number(number), alternative, legacy):
+            if key := _number_key(value):
+                owners.setdefault((sid, key), set()).add(iid)
+    return owners
+
+
 async def search_targets_from_rows(
     session: AsyncSession, rows: Sequence[Any]
 ) -> list[IssueSearchTarget]:
     result: list[IssueSearchTarget] = []
+    aliases = await publisher_names(session) if rows else PublisherNames()
     for start in range(0, len(rows), 100):
         page = rows[start : start + 100]
+        ids = {r.issue_id for r in page}
+        baselines = await load_metadata_baselines(session, MetadataEntityKind.ISSUE, ids)
+        owners = await _number_owners(session, {r.series_id for r in page if r.alternative_number})
+        codes: dict[int, dict[str, str]] = {}
+        for iid, scheme, literal in await session.execute(
+            select(
+                IssueEdition.issue_id, IssueEditionIdentifier.scheme, IssueEditionIdentifier.literal
+            )
+            .join(IssueEditionIdentifier)
+            .where(
+                IssueEdition.issue_id.in_(ids),
+                IssueEdition.edition_key == "library",
+                IssueEditionIdentifier.scheme.in_(("isbn", "upc")),
+            )
+        ):
+            code = exact_cover_code(literal) if scheme == "upc" else barcode_gtin("isbn", literal)
+            if code:
+                codes.setdefault(iid, {})[scheme] = code
         facts = await classifications(
             session,
             [
@@ -381,12 +459,49 @@ async def search_targets_from_rows(
                 for r in page
             ],
             editor=True,
+            issue_values=baselines,
         )
-        result.extend(_target_from_row(r, f) for r, f in zip(page, facts, strict=True))
+        for r, f in zip(page, facts, strict=True):
+            saved = baselines.get(r.issue_id)
+            key = _number_key(r.alternative_number)
+            verified = False
+            if saved:
+                origins = saved.snapshot.origins
+                overrides = {
+                    PUBLICATION_FIELDS[o.field]
+                    for o in origins
+                    if o.field in PUBLICATION_FIELDS and (o.user_override or not o.managed_source)
+                }
+                if overrides.intersection(f.conflicts):
+                    f = f.model_copy(
+                        update={"conflicts": tuple(k for k in f.conflicts if k not in overrides)}
+                    )
+                verified = bool(
+                    key
+                    and owners.get((r.series_id, key)) == {r.issue_id}
+                    and saved.snapshot.values.alternative_number == r.alternative_number
+                    and any(
+                        o.field == "alternative_number"
+                        and (
+                            o.user_override
+                            or o.managed_source
+                            or isinstance(o.copied_from, MetadataSource)
+                            or o.copied_from == "locg"
+                        )
+                        for o in origins
+                    )
+                )
+            result.append(_target_from_row(r, f, verified, codes.get(r.issue_id, {}), aliases))
     return result
 
 
-def _target_from_row(row: Any, publication: PublicationRead) -> IssueSearchTarget:
+def _target_from_row(
+    row: Any,
+    publication: PublicationRead,
+    verified: bool,
+    codes: dict[str, str],
+    aliases: PublisherNames,
+) -> IssueSearchTarget:
     """Build a search target from a SQLAlchemy row with the expected labels."""
     release_date = getattr(row, "release_date", None) or getattr(row, "store_date", None)
     series_issue_count = getattr(row, "series_issue_count", None)
@@ -421,7 +536,11 @@ def _target_from_row(row: Any, publication: PublicationRead) -> IssueSearchTarge
         publication=publication,
         publication_year=year,
         alternative_number=alternative,
+        verified_alternative=verified and bool(alternative),
+        isbn=codes.get("isbn"),
+        upc=codes.get("upc"),
         publisher=row.publisher,
+        publisher_names=aliases,
         language=language_code(row.language),
         alternate_names=list(row.alternate_names) if row.alternate_names else None,
         series_issue_count=(int(series_issue_count) if series_issue_count is not None else None),

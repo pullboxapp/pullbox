@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from pullbox.models.library import MatchConfidence
     from pullbox.providers.base import ProviderRegistry
     from pullbox.services.direct_search_coordinator import DirectSearchProvider
+    from pullbox.services.release_validator import ValidationResult
     from pullbox.services.search_types import SearchEvalKwargs, ValidatorKwargs
 
     EvalKwargsBuilder = Callable[[dict[str, str]], SearchEvalKwargs]
@@ -78,8 +79,23 @@ def should_auto_grab(
     issue_type: IssueType,
     type_thresholds: dict[str, str],
     default_threshold: str = "high",
+    *,
+    validation: ValidationResult | None = None,
 ) -> bool:
     """Return True when confidence meets the configured auto-grab threshold."""
+    if validation:
+        if validation.review_reason:
+            return False
+        # Resolve the classification first, without relaxing a user's stricter
+        # policy on the original tracking type (including "never").
+        resolved = validation.matching_type
+        if resolved and resolved != issue_type:
+            if not should_auto_grab(confidence, resolved, type_thresholds, default_threshold):
+                return False
+            if type_thresholds.get(issue_type.value) == DEFAULT_TYPE_THRESHOLDS.get(
+                issue_type.value
+            ):
+                return True
     threshold = type_thresholds.get(issue_type.value, default_threshold)
 
     if threshold == "never":

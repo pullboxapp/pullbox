@@ -60,6 +60,9 @@ def _make_validation(confidence: MatchConfidence = MatchConfidence.HIGH) -> Magi
     v.issue_match = True
     v.year_match = True
     v.issue_type_match = True
+    v.review_reason = None
+    v.matching_type = None
+    v.release_language = None
     v.rejection_reason = None
     return v
 

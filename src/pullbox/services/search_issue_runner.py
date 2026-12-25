@@ -147,6 +147,7 @@ async def search_issue_target(
     validator = validator_factory(**resolved_validator_kwargs)
     matched, rejected = validator.validate_all_results(
         filtered_results,
+        target=target,
         wanted_series=target.series_title,
         wanted_issue=target.issue_number,
         wanted_issue_number_text=target.effective_issue_number_text,

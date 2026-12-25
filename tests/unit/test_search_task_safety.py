@@ -116,7 +116,13 @@ def _outcome(
     confidence: MatchConfidence,
 ) -> IssueSearchOutcome:
     release = _release()
-    validation = SimpleNamespace(release=release, confidence=confidence)
+    validation = SimpleNamespace(
+        review_reason=None,
+        matching_type=None,
+        release_language=None,
+        release=release,
+        confidence=confidence,
+    )
     return IssueSearchOutcome(
         target=target,
         mode="fast",

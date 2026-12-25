@@ -71,6 +71,7 @@ def _score_validation_result(
         pack_penalty=pack_penalty,
         max_file_count=max_file_count,
         preferred_language=preferred_language,
+        release_language=validation.release_language,
         digital_bonus=digital_bonus,
     )
     bonus = confidence_bonus.get(validation.confidence, 0)
@@ -131,7 +132,7 @@ def _select_best_validation(
     if not scored:
         return None
 
-    scored.sort(key=lambda item: (item[0], -item[1]))
+    scored.sort(key=lambda item: (bool(item[2].review_reason), item[0], -item[1]))
     return scored[0][2]
 
 
@@ -146,6 +147,8 @@ def _match_reason_summary(validation: ValidationResult) -> str:
 
     confidence = validation.confidence.value if validation.confidence else "unknown"
     match_type = validation.match_type or "unknown"
+    if validation.review_reason:
+        return validation.review_reason
     return f"{confidence} confidence {match_type} match"
 
 
@@ -172,6 +175,12 @@ def _result_diagnostic(
         ),
         "rejection_reason": validation.rejection_reason,
     }
+    if validation.review_reason:
+        diagnostic["review_reason"] = validation.review_reason
+    if validation.number_basis:
+        diagnostic["number_basis"] = validation.number_basis
+    if validation.identifier_match:
+        diagnostic["identifier_match"] = validation.identifier_match
     if validation.year_match_basis is not None:
         diagnostic["year_match"] = validation.year_match
         diagnostic["year_match_basis"] = validation.year_match_basis

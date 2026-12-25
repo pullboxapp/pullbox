@@ -246,7 +246,13 @@ async def test_issue_download_auto_grabs_high_confidence_match(
 ) -> None:
     issue_id = await _create_issue(_db_factory)
     release = _make_release()
-    validation = SimpleNamespace(release=release, confidence=MatchConfidence.HIGH)
+    validation = SimpleNamespace(
+        review_reason=None,
+        matching_type=None,
+        release_language=None,
+        release=release,
+        confidence=MatchConfidence.HIGH,
+    )
     runtime = SearchRuntime(
         registry=ProviderRegistry(),
         indexer_configs={},

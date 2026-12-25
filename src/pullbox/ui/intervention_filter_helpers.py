@@ -345,7 +345,8 @@ def build_intervention_item_meta(pending_match: Any) -> dict[str, object]:
         ),
         "review_reason_codes": reason_codes,
         "review_reason_labels": reason_labels,
-        "review_reason_summary": intervention_review_reason_summary(reason_codes),
+        "review_reason_summary": details.get("review_reason")
+        or intervention_review_reason_summary(reason_codes),
         "match_type_label": intervention_match_type_label(details),
         "similarity_pct": similarity_pct,
         "source_label": source_label.strip() or "Unknown",

@@ -224,6 +224,28 @@ def _client(
 
 
 @pytest.mark.asyncio
+async def test_dc_binding_conflict_requires_review() -> None:
+    from pullbox.schemas.publication import PublicationRead
+
+    target = replace(
+        _target(),
+        series_title="Persephone",
+        issue_number=1,
+        series_year=2018,
+        publication=PublicationRead(binding="hardcover"),
+    )
+    api = _FakeApi([_result().model_copy(update={"name": "Persephone TPB 01 (2018).cbz"})])
+
+    async def sleep(seconds: float) -> None:
+        return None
+
+    outcome = await AirDcppSearchCoordinator(cooldown=_FakeCooldown(), sleep=sleep).search(
+        (_client(api, _FakeSocket(emit_result=False)),), target, manual=False
+    )
+    assert "Binding differs" in outcome.matched[0].validation.review_reason
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("release_year", [2026, None])
 async def test_dc_results_share_publication_and_series_window_confidence(
     release_year: int | None,

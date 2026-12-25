@@ -56,6 +56,7 @@ class SearchHistoryBulkDeleteResponse(BaseModel):
 class MatchDetails(BaseModel):
     """How a release was matched to the wanted issue."""
 
+    review_reason: str | None = None
     parsed_series: str | None = Field(description="Series name extracted from the release title")
     parsed_issue: float | None = Field(description="Issue number extracted from the release title")
     parsed_year: int | None = Field(description="Year extracted from the release title")

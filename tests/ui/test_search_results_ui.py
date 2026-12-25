@@ -331,6 +331,31 @@ def _dc_candidate(config_id: int, title: str = "Batman 001 (2016).cbz") -> DcVal
 
 
 @pytest.mark.asyncio
+async def test_dc_metadata_conflict_displays_the_review_reason(client: AsyncClient) -> None:
+    from dataclasses import replace
+
+    from pullbox.models.library import MatchConfidence
+    from pullbox.ui.series_detail_routes import _templates
+
+    result = _dc_candidate(7)
+    reason = "Binding differs: expected hardcover, found trade paperback."
+    review = replace(result.validation, confidence=MatchConfidence.LOW, review_reason=reason)
+    candidate = replace(result, validation=review)
+    html = (
+        _templates()
+        .get_template("partials/issue_dc_search_results.html")
+        .render(
+            issue={"id": 1, "series_id": 2},
+            csrf_token="test",
+            dc_rows=[{"candidate": candidate, "route_token": "test"}],
+            outcome={"matched": [candidate], "rejected": [], "partial": False},
+        )
+    )
+    assert reason in html
+    assert 'pill-warning">Low' in html
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("owned", [False, True])
 async def test_manual_direct_connect_grab_persists_exact_client_queue_intent(
     client: AsyncClient,

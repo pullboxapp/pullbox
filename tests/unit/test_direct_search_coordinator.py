@@ -364,6 +364,32 @@ async def test_fanout_is_concurrent_and_completion_order_does_not_change_results
     assert outcome.failures == ()
 
 
+async def test_binding_conflict_is_not_an_automatic_fingerprint_fallback() -> None:
+    from pullbox.schemas.publication import PublicationRead
+
+    _reset()
+    preferred = _provider("pullbox.libgen", 10)
+    alternate = _provider("pullbox.annas_archive", 20)
+    fingerprint = "md5:0123456789abcdef0123456789abcdef"
+    _Client.responses = {
+        provider.provider_identity: [
+            _candidate(
+                provider, f"Absolute Superman {binding} 009 (2025)", content_fingerprint=fingerprint
+            )
+        ]
+        for provider, binding in [(preferred, "TPB"), (alternate, "HC")]
+    }
+    target = replace(_target(), publication=PublicationRead(binding="hardcover"))
+    outcome = await search_direct_issue_target(
+        target, [preferred, alternate], client_factory=_factory
+    )
+    clean, review = outcome.matched
+    assert clean.provider is alternate
+    assert not clean.alternate_results
+    assert not clean.validation.review_reason and review.validation.review_reason
+
+
+@pytest.mark.asyncio
 async def test_cross_provider_fingerprint_collapses_to_one_result_with_alternate() -> None:
     _reset()
     preferred = _provider("pullbox.libgen", 10)

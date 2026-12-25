@@ -125,9 +125,21 @@ async def test_run_issue_search_returns_shared_bundle_and_log(
         series_year=2025,
     )
     release = _make_release()
-    validation = SimpleNamespace(release=release, confidence=MatchConfidence.HIGH)
+    validation = SimpleNamespace(
+        review_reason=None,
+        matching_type=None,
+        release_language=None,
+        release=release,
+        confidence=MatchConfidence.HIGH,
+    )
     rejected_release = _make_release("Absolute Superman 010")
-    rejected_validation = SimpleNamespace(release=rejected_release, confidence=MatchConfidence.LOW)
+    rejected_validation = SimpleNamespace(
+        review_reason=None,
+        matching_type=None,
+        release_language=None,
+        release=rejected_release,
+        confidence=MatchConfidence.LOW,
+    )
     outcome = IssueSearchOutcome(
         target=target,
         mode="deep",
@@ -219,7 +231,13 @@ async def test_run_issue_search_releases_transactions_between_manual_search_pass
         series_year=2025,
     )
     release = _make_release()
-    validation = SimpleNamespace(release=release, confidence=MatchConfidence.HIGH)
+    validation = SimpleNamespace(
+        review_reason=None,
+        matching_type=None,
+        release_language=None,
+        release=release,
+        confidence=MatchConfidence.HIGH,
+    )
     fast_outcome = IssueSearchOutcome(
         target=target,
         mode="fast",
@@ -312,7 +330,13 @@ async def test_run_issue_search_uses_fast_manual_search_when_it_finds_matches(
         series_year=2025,
     )
     release = _make_release()
-    validation = SimpleNamespace(release=release, confidence=MatchConfidence.HIGH)
+    validation = SimpleNamespace(
+        review_reason=None,
+        matching_type=None,
+        release_language=None,
+        release=release,
+        confidence=MatchConfidence.HIGH,
+    )
     fast_outcome = IssueSearchOutcome(
         target=target,
         mode="fast",
@@ -378,7 +402,13 @@ async def test_run_issue_search_falls_back_to_deep_when_fast_has_no_matches(
         series_year=2025,
     )
     release = _make_release()
-    validation = SimpleNamespace(release=release, confidence=MatchConfidence.HIGH)
+    validation = SimpleNamespace(
+        review_reason=None,
+        matching_type=None,
+        release_language=None,
+        release=release,
+        confidence=MatchConfidence.HIGH,
+    )
     fast_outcome = IssueSearchOutcome(
         target=target,
         mode="fast",
@@ -519,7 +549,13 @@ def _outcome(
     confidence: MatchConfidence = MatchConfidence.HIGH,
 ) -> IssueSearchOutcome:
     best_release = release or _make_release()
-    validation = SimpleNamespace(release=best_release, confidence=confidence)
+    validation = SimpleNamespace(
+        review_reason=None,
+        matching_type=None,
+        release_language=None,
+        release=best_release,
+        confidence=confidence,
+    )
     return IssueSearchOutcome(
         target=target,
         mode="fast",
@@ -803,7 +839,7 @@ async def test_download_issue_direct_status_branches(
 
         monkeypatch.setattr(
             "pullbox.services.search_acquisition_router.should_auto_grab",
-            lambda *_args: True,
+            lambda *_args, **_kwargs: True,
         )
         downloading = await issues_api.download_issue(issue_id, object(), session)
         assert downloading["status"] == "downloading"
@@ -811,7 +847,7 @@ async def test_download_issue_direct_status_branches(
 
         monkeypatch.setattr(
             "pullbox.services.search_acquisition_router.should_auto_grab",
-            lambda *_args: False,
+            lambda *_args, **_kwargs: False,
         )
 
         class FakeInterventionService:

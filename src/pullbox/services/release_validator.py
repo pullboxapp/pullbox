@@ -8,7 +8,7 @@ to ensure consistent behavior between disk-matching and download-matching.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 import structlog
@@ -17,6 +17,7 @@ from pullbox.core.release_parser import ParsedRelease
 from pullbox.core.source_metadata import SourceMetadataExtractor
 from pullbox.models.issue import IssueType
 from pullbox.models.library import MatchConfidence
+from pullbox.services.search_matching import ReleaseEvidence, compare_release, matching_type
 from pullbox.services.semantic_matching import (
     SearchPolicy,
     SemanticMatchEngine,
@@ -26,6 +27,8 @@ from pullbox.services.semantic_matching import (
 if TYPE_CHECKING:
     from pullbox.core.release_year_matching import ReleaseYearContext
     from pullbox.providers.base import ReleaseResult
+    from pullbox.providers.direct.contract import DirectCandidate
+    from pullbox.services.search_targets import IssueSearchTarget
     from pullbox.services.search_types import SearchEvalKwargs, ValidatorKwargs
 
 log = structlog.get_logger(__name__)
@@ -77,6 +80,11 @@ class ValidationResult:
     size_warning: str | None = None
     year_match_basis: str | None = None
     rejection_code: str | None = None
+    review_reason: str | None = None
+    matching_type: IssueType | None = None
+    release_language: str | None = None
+    number_basis: str | None = None
+    identifier_match: str | None = None
 
 
 # Confidence sort order for descending sort
@@ -332,6 +340,9 @@ class ReleaseValidator:
         wanted_series_issue_count: int | None = None,
         year_context: ReleaseYearContext | None = None,
         wanted_issue_number_text: str | None = None,
+        *,
+        target: IssueSearchTarget | None = None,
+        direct: DirectCandidate | None = None,
     ) -> tuple[list[ValidationResult], list[ValidationResult]]:
         """Validate results, returning (matched, rejected) tuples.
 
@@ -349,8 +360,12 @@ class ReleaseValidator:
             wanted_year=wanted_year,
             wanted_type=str(wanted_issue_type),
         )
+        if target:
+            wanted_issue_type = matching_type(target)
+            wanted_year = target.discovery_year
+            year_context = target.matching_year_context
+            vlog = vlog.bind(matching_type=wanted_issue_type.value, matching_year=wanted_year)
         vlog.debug("validate_all_start", total_results=len(results))
-
         matched: list[ValidationResult] = []
         rejected: list[ValidationResult] = []
 
@@ -366,6 +381,8 @@ class ReleaseValidator:
                 wanted_issue_title=wanted_issue_title,
                 wanted_series_issue_count=wanted_series_issue_count,
                 year_context=year_context,
+                target=target,
+                direct=direct,
             )
             if vr.is_match:
                 matched.append(vr)
@@ -373,7 +390,7 @@ class ReleaseValidator:
                 rejected.append(vr)
 
         # Sort matched by confidence (HIGH first)
-        matched.sort(key=lambda v: _CONFIDENCE_ORDER.get(v.confidence, 99))
+        matched.sort(key=lambda v: (bool(v.review_reason), _CONFIDENCE_ORDER.get(v.confidence, 99)))
 
         vlog.debug(
             "validate_all_complete",
@@ -396,6 +413,8 @@ class ReleaseValidator:
         wanted_series_issue_count: int | None = None,
         year_context: ReleaseYearContext | None = None,
         wanted_issue_number_text: str | None = None,
+        target: IssueSearchTarget | None = None,
+        direct: DirectCandidate | None = None,
     ) -> ValidationResult:
         """Run the validation pipeline on a single result."""
         metadata = self._extractor.from_release_title(
@@ -481,6 +500,33 @@ class ReleaseValidator:
                     parsed=parsed,
                 )
 
+        evidence = (
+            compare_release(target, metadata, wanted_issue_type, direct)
+            if target
+            else ReleaseEvidence()
+        )
+        if evidence.rejection:
+            return self._reject(
+                result, evidence.rejection, parsed, rejection_code="edition_mismatch"
+            )
+        # Compare a corroborated alias or a printed book ordinal only for this release.
+        # Never rewrite the target, the provider's parsed number or acquisition coverage.
+        if evidence.alternative and metadata.issue_number is not None:
+            wanted_issue, wanted_issue_number_text = (
+                metadata.issue_number,
+                metadata.issue_number_text,
+            )
+        if evidence.book_number:
+            wanted_issue, wanted_issue_number_text = (
+                float(evidence.book_number),
+                str(evidence.book_number),
+            )
+        if (
+            evidence.compatible_binding
+            and metadata.issue_type in {IssueType.HC, IssueType.TPB}
+            and wanted_issue_type in _COLLECTION_TYPES - {IssueType.ONE_SHOT}
+        ):
+            metadata = replace(metadata, issue_type=wanted_issue_type)
         decision = self._engine.match_against_issue(
             metadata=metadata,
             wanted_series=wanted_series,
@@ -505,10 +551,23 @@ class ReleaseValidator:
             )
 
         year_matched = decision.match_diagnostics.get("year_match")
+        confidence = decision.confidence
+        if evidence.review:
+            confidence = MatchConfidence.LOW
+        elif evidence.publisher_mismatch:
+            confidence = _lower_confidence(confidence)
+        elif (
+            evidence.identifier
+            and year_matched is None
+            and not decision.lowers_confidence
+            and decision.match_diagnostics.get("match_type") in {"exact", "alternate"}
+            and decision.match_method == "issue_number"
+        ):
+            confidence = MatchConfidence.HIGH
 
         # Step 8: File size heuristic (modifies confidence, never rejects)
         confidence, size_warning = _apply_size_heuristic(
-            decision.confidence,
+            confidence,
             wanted_issue_type,
             result.size_bytes,
             warn_issue_mb=self._warn_issue_mb,
@@ -525,7 +584,16 @@ class ReleaseValidator:
             match_type=str(decision.match_diagnostics.get("match_type", "none")),
             issue_match=True,
             year_match=year_matched,
-            issue_type_match=True,
+            issue_type_match=not evidence.review,
+            review_reason=evidence.review,
+            matching_type=wanted_issue_type if target else None,
+            number_basis="alternative"
+            if evidence.alternative
+            else "volume"
+            if evidence.book_number
+            else None,
+            identifier_match=evidence.identifier,
+            release_language=evidence.language,
             size_warning=size_warning,
             year_match_basis=decision.match_diagnostics.get("year_match_basis"),
         )

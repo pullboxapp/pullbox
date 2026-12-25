@@ -102,7 +102,13 @@ def _make_outcome(
 ) -> IssueSearchOutcome:
     validation = None
     if release is not None:
-        validation = SimpleNamespace(release=release, confidence=MatchConfidence.HIGH)
+        validation = SimpleNamespace(
+            review_reason=None,
+            matching_type=None,
+            release_language=None,
+            release=release,
+            confidence=MatchConfidence.HIGH,
+        )
     return IssueSearchOutcome(
         target=target,
         mode=mode,
@@ -677,7 +683,13 @@ def test_deduping_and_min_score_filtering_cover_edge_cases() -> None:
     deduped = _dedupe_release_results([original, better, duplicate_url])
     assert deduped == [better]
 
-    validation = SimpleNamespace(release=better, confidence=MatchConfidence.LOW)
+    validation = SimpleNamespace(
+        review_reason=None,
+        matching_type=None,
+        release_language=None,
+        release=better,
+        confidence=MatchConfidence.LOW,
+    )
     assert _select_best_validation([validation], min_score=10_000) is None
 
 
@@ -1230,8 +1242,20 @@ async def test_search_issue_target_uses_fallback_priority_and_best_validation(
         grabs=10,
     )
     validations = [
-        SimpleNamespace(release=other, confidence=MatchConfidence.LOW),
-        SimpleNamespace(release=preferred, confidence=MatchConfidence.HIGH),
+        SimpleNamespace(
+            review_reason=None,
+            matching_type=None,
+            release_language=None,
+            release=other,
+            confidence=MatchConfidence.LOW,
+        ),
+        SimpleNamespace(
+            review_reason=None,
+            matching_type=None,
+            release_language=None,
+            release=preferred,
+            confidence=MatchConfidence.HIGH,
+        ),
     ]
 
     monkeypatch.setattr(

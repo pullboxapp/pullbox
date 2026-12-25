@@ -46,7 +46,13 @@ def _make_release(title: str = "Absolute Superman 009") -> ReleaseResult:
 
 
 def _make_validation(release: ReleaseResult) -> SimpleNamespace:
-    return SimpleNamespace(release=release, confidence=MatchConfidence.HIGH)
+    return SimpleNamespace(
+        review_reason=None,
+        matching_type=None,
+        release_language=None,
+        release=release,
+        confidence=MatchConfidence.HIGH,
+    )
 
 
 def _make_outcome(

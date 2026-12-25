@@ -272,7 +272,7 @@ async def test_search_series_issues_finds_and_sends(
     # Mock validation to return HIGH confidence (→ auto-grab)
     from pullbox.models.library import MatchConfidence
 
-    mock_validation = MagicMock()
+    mock_validation = MagicMock(review_reason=None, matching_type=None)
     mock_validation.confidence = MatchConfidence.HIGH
 
     with (
@@ -419,7 +419,7 @@ async def test_search_series_issues_send_failure(
     # Mock validation to return HIGH confidence (→ auto-grab)
     from pullbox.models.library import MatchConfidence
 
-    mock_validation = MagicMock()
+    mock_validation = MagicMock(review_reason=None, matching_type=None)
     mock_validation.confidence = MatchConfidence.HIGH
 
     with (
