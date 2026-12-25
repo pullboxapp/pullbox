@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from pullbox.core.release_parser import ParsedRelease
+from pullbox.core.search_preferences import DEFAULT_IGNORED_PHRASES
 from pullbox.core.source_metadata import SourceMetadataExtractor
 from pullbox.models.issue import IssueType
 from pullbox.models.library import MatchConfidence
@@ -33,23 +34,7 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger(__name__)
 
-DEFAULT_IGNORE_WORDS = [
-    "covers only",
-    "cover only",
-    "extras only",
-    "extra pages only",
-    "preview",
-    "noir edition",
-    "dc go edition",
-    "sampler",
-    "ashcan",
-    "sketch",
-    "virgin",
-    "incentive",
-    "poster",
-    "print",
-    "blank cover",
-]
+DEFAULT_IGNORE_WORDS = DEFAULT_IGNORED_PHRASES.split(",")
 
 VALIDATOR_OPTION_KEYS = frozenset(
     {
@@ -343,6 +328,7 @@ class ReleaseValidator:
         *,
         target: IssueSearchTarget | None = None,
         direct: DirectCandidate | None = None,
+        generic_fallback: bool = False,
     ) -> tuple[list[ValidationResult], list[ValidationResult]]:
         """Validate results, returning (matched, rejected) tuples.
 
@@ -385,6 +371,11 @@ class ReleaseValidator:
                 direct=direct,
             )
             if vr.is_match:
+                if generic_fallback and not vr.review_reason:
+                    vr = replace(
+                        vr,
+                        review_reason="Generic search result. Check the issue and edition.",
+                    )
                 matched.append(vr)
             else:
                 rejected.append(vr)

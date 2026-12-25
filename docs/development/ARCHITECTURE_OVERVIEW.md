@@ -862,6 +862,16 @@ Wanted issue or manual search
 
 - Search behavior is intentionally split into smaller modules so parsing,
   validation, scoring, indexing, and orchestration can be tested separately.
+- Publication matching uses the verified classification and the configured
+  confidence threshold. A stricter custom rule for the original tracking type
+  still applies. Generic indexer fallback matches require review, not every
+  deep search result or an independent direct or AirDC++ match.
+- Scoring prefers the series language by default, falling back to the global
+  preference when disabled or unknown. Preferred size bounds affect ranking,
+  not archive safety. An indexer's reported file count can apply the pack
+  penalty, but never establishes coverage or the number of issues.
+- Saved ignored phrases override the defaults, including an intentionally
+  empty list. Changing the default list does not rewrite existing settings.
 - Manual search may fan out more broadly than automated wanted search.
 - Single-issue automatic search and scheduled search both attach opted-in
   AirDC++ candidates before shared source ranking. The handoff rechecks the exact

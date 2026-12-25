@@ -26,6 +26,7 @@ class SearchEvalKwargs(TypedDict, total=False):
     grabs_weight: int
     pack_penalty: int
     preferred_language: str
+    prefer_series_language: bool
     digital_bonus: int
     max_file_count: int
 

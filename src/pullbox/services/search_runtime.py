@@ -8,7 +8,11 @@ from typing import TYPE_CHECKING, Protocol
 
 from sqlalchemy import select
 
-from pullbox.models.config import SystemConfig
+from pullbox.core.search_preferences import (
+    DEFAULT_TYPE_THRESHOLDS as DEFAULT_TYPE_THRESHOLDS,
+)
+from pullbox.core.search_preferences import publication_thresholds
+from pullbox.models.config import DEFAULT_SYSTEM_CONFIG, SystemConfig
 from pullbox.services.release_validator import validator_kwargs_from_eval_kwargs
 from pullbox.services.search_scoring import (
     EVAL_CONFIG_KEYS,
@@ -56,22 +60,6 @@ class SearchRuntime:
     failure_threshold: int
     two_pass_enabled: bool = True
     direct_providers: tuple[DirectSearchProvider, ...] = ()
-
-
-# Per-type auto-grab thresholds. "never" means always route to intervention.
-DEFAULT_TYPE_THRESHOLDS: dict[str, str] = {
-    "issue": "medium",
-    "annual": "high",
-    "tpb": "high",
-    "hc": "high",
-    "omnibus": "high",
-    "gn": "high",
-    "ogn": "high",
-    "one_shot": "high",
-    "special": "high",
-    "deluxe": "high",
-    "compendium": "high",
-}
 
 
 def should_auto_grab(
@@ -156,6 +144,9 @@ async def build_search_runtime(
         )
     )
     cfg: dict[str, str] = dict(cfg_rows.all())
+    # Unset values use the same defaults shown in Settings, not legacy scorer defaults.
+    for key in ("min_release_size_mb", "max_release_size_mb", "min_quality_score"):
+        cfg.setdefault(key, DEFAULT_SYSTEM_CONFIG[key][0])
 
     try:
         source_priority_raw = json.loads(cfg.get("source_priority", "[]"))
@@ -163,15 +154,13 @@ async def build_search_runtime(
     except (ValueError, TypeError):
         source_priority = None
 
-    cfg_thresholds = json.loads(cfg.get("search_type_thresholds", "{}"))
-    threshold_defaults = (
-        DEFAULT_TYPE_THRESHOLDS if default_type_thresholds is None else default_type_thresholds
+    type_thresholds = publication_thresholds(
+        cfg.get("search_type_thresholds", "{}"), default_type_thresholds
     )
-    type_thresholds: dict[str, str] = {**threshold_defaults, **cfg_thresholds}
     eval_kwargs = eval_kwargs_builder(cfg)
     validator_kwargs = validator_kwargs_from_eval_kwargs(eval_kwargs)
     failure_threshold = int(cfg.get("indexer_failure_threshold", "3"))
-    two_pass_enabled = str(cfg.get("search_two_pass_enabled", "true")).lower() != "false"
+    two_pass_enabled = cfg.get("search_two_pass_enabled", "true").lower() in ("true", "1")
 
     return SearchRuntime(
         registry=registry,

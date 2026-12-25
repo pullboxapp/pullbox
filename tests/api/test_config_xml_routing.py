@@ -571,6 +571,38 @@ class TestPutIdentitySettings:
 class TestPutSearchSettings:
     """Search settings saved through the UI config API feed runtime evaluation."""
 
+    @pytest.mark.parametrize("bad", ["no-json", "[]", '{"volume":"off"}', '{"unknown":"low"}'])
+    async def test_thresholds_are_validated_before_saving(self, client, bad):
+        response = await client.put(
+            "/api/v1/config",
+            json={"values": {"search_type_thresholds": bad}},
+            headers=_csrf_header_for(client),
+        )
+        assert response.status_code == 422
+
+    async def test_volume_threshold_round_trips_without_overwriting_other_defaults(
+        self,
+        client,
+        _db_factory,
+    ):
+        response = await client.put(
+            "/api/v1/config",
+            json={
+                "values": {
+                    "search_type_thresholds": '{"volume":"never","hc":"medium"}',
+                    "search_prefer_series_language": "false",
+                }
+            },
+            headers=_csrf_header_for(client),
+        )
+        assert response.status_code == 200
+        async with _db_factory() as session:
+            runtime = await build_search_runtime(session, allow_empty_registry=True)
+        assert runtime.type_thresholds["volume"] == "never"
+        assert runtime.type_thresholds["hc"] == "medium"
+        assert runtime.type_thresholds["issue"] == "medium"
+        assert runtime.eval_kwargs["prefer_series_language"] is False
+
     @pytest.mark.asyncio
     async def test_put_issue_size_warning_persists_and_updates_search_runtime(
         self,

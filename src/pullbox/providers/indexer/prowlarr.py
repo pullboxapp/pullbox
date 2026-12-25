@@ -273,7 +273,7 @@ class ProwlarrIndexer:
             download_url = item.get("downloadUrl") or item.get("guid", "")
             published_at = _parse_iso_date(item.get("publishDate"))
 
-            from pullbox.providers.indexer.newznab import _calc_age_days
+            from pullbox.providers.indexer.newznab import _calc_age_days, _safe_int
 
             info_url = item.get("infoUrl") or item.get("commentUrl")
             if not info_url:
@@ -302,6 +302,7 @@ class ProwlarrIndexer:
                     seeders=item.get("seeders") if is_torrent else None,
                     leechers=item.get("leechers") if is_torrent else None,
                     grabs=item.get("grabs"),
+                    file_count=_safe_int(item.get("files")),
                     protocol=(
                         AcquisitionProtocol.TORRENT if is_torrent else AcquisitionProtocol.USENET
                     ),

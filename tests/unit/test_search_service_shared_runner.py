@@ -1220,6 +1220,85 @@ async def test_lettered_issues_match_exactly_in_manual_and_automatic_search(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("prefer_series", [True, False])
+async def test_series_language_ranks_per_target_without_changing_the_shared_options(
+    db_factory,
+    monkeypatch,
+    prefer_series,
+):
+    from pullbox.services.search_scoring import build_eval_kwargs
+    from pullbox.services.search_source_selection import rank_search_sources
+
+    service = SearchService(ProviderRegistry())
+    options = build_eval_kwargs(
+        {
+            "preferred_language": "English",
+            "search_prefer_series_language": str(prefer_series).lower(),
+        }
+    )
+    original = options.copy()
+    english = _make_release("Absolute Superman 001 (2025) [English]")
+    french = _make_release("Absolute Superman 001 (2025) [French]")
+    monkeypatch.setattr(
+        service,
+        "_run_query_batch_with_provenance",
+        AsyncMock(return_value=([english, french], {}, [])),
+    )
+    async with db_factory() as session:
+        for language in ("fr", None):
+            target = replace(_make_target(), language=language)
+            outcome = await service.search_issue_target(
+                session,
+                target,
+                mode="fast",
+                eval_kwargs=options,
+            )
+            expected = french if language and prefer_series else english
+            assert outcome.best_release == expected
+            reranked = rank_search_sources(
+                replace(outcome, best_validation=None, best_release=None), options
+            )
+            assert reranked[0].release == expected
+            assert options == original
+
+
+async def test_only_generic_indexer_fallback_requires_review(db_factory, monkeypatch):
+    from pullbox.api.v1.issues import build_interactive_results
+    from pullbox.services.search_runtime import DEFAULT_TYPE_THRESHOLDS, should_auto_grab
+
+    service = SearchService(ProviderRegistry())
+    result = _make_release("Absolute Superman 001 (2025)")
+    hit = ([result], {}, [])
+    monkeypatch.setattr(
+        service,
+        "_run_query_batch_with_provenance",
+        AsyncMock(side_effect=[hit, ([], {}, []), hit]),
+    )
+    async with db_factory() as session:
+        for generic in (False, True):
+            outcome = await service.search_issue_target(
+                session,
+                _make_target(),
+                mode="deep",
+                auto_fallback=True,
+            )
+            validation = outcome.best_validation
+            assert outcome.used_fallback is generic
+            assert bool(validation.review_reason) is generic
+            assert (
+                should_auto_grab(
+                    validation.confidence,
+                    IssueType.ISSUE,
+                    DEFAULT_TYPE_THRESHOLDS,
+                    validation=validation,
+                )
+                is not generic
+            )
+            rows, _ = build_interactive_results(outcome.matched, [], {})
+            assert rows[0].auto_grabbable is not generic
+
+
+@pytest.mark.asyncio
 async def test_search_issue_target_uses_fallback_priority_and_best_validation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1522,6 +1601,8 @@ async def test_build_search_runtime_parses_config_and_respects_registry_flag(
     assert runtime.indexer_configs.keys() == {7}
     assert runtime.source_priority is None
     assert runtime.type_thresholds["issue"] == "medium"
+    assert runtime.eval_kwargs["min_size_mb"] == 30
+    assert runtime.eval_kwargs["min_score"] == 20
     assert runtime.eval_kwargs["warn_issue_mb"] == 625
     assert runtime.eval_kwargs["warn_collection_mb"] == 80
     assert runtime.failure_threshold == 5

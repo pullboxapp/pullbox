@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from pullbox.core.languages import language_code
 from pullbox.models.library import MatchConfidence
 
 if TYPE_CHECKING:
@@ -135,7 +136,7 @@ def score_release(
         + _score_digital_bonus(release.title, bonus=digital_bonus)
         + _score_pack_penalty(
             release.title,
-            file_count=None,
+            file_count=release.file_count,
             max_file_count=max_file_count,
             penalty=pack_penalty,
         )
@@ -284,6 +285,7 @@ def _score_pack_penalty(
 
 
 _LANGUAGE_MAP: dict[str, str] = {
+    "english": "en",
     "fr": "fr",
     "fre": "fr",
     "french": "fr",
@@ -308,8 +310,8 @@ _LANGUAGE_RE = re.compile(
 
 def _score_language(title: str, *, preferred: str = "en", reported: str | None = None) -> float:
     """Penalty for releases in a non-preferred language."""
-    if reported and reported != preferred:
-        return -30.0
+    if reported:
+        return 0.0 if reported == preferred else -30.0
     match = _LANGUAGE_RE.search(title)
     if not match:
         return 0.0
@@ -358,6 +360,7 @@ EVAL_CONFIG_KEYS = [
     "score_weight_grabs",
     "score_penalty_pack",
     "preferred_language",
+    "search_prefer_series_language",
     "score_bonus_digital",
     "max_file_count",
 ]
@@ -380,11 +383,19 @@ def _sort_by_source_priority(
     return sorted(results, key=_rank)
 
 
+def series_scoring_options(options: SearchEvalKwargs, language: str | None) -> SearchEvalKwargs:
+    """Resolve one target's language without leaking it to other issues in the batch."""
+    resolved = options.copy()
+    if resolved.pop("prefer_series_language", True) and (code := language_code(language)):
+        resolved["preferred_language"] = code
+    return resolved
+
+
 def build_eval_kwargs(cfg: dict[str, str]) -> SearchEvalKwargs:
     """Build keyword arguments for ``SearchService.evaluate_results`` from config."""
     kwargs: SearchEvalKwargs = {}
 
-    if cfg.get("search_ignore_words"):
+    if "search_ignore_words" in cfg:
         kwargs["ignore_words"] = [
             w.strip() for w in cfg["search_ignore_words"].split(",") if w.strip()
         ]
@@ -456,7 +467,12 @@ def build_eval_kwargs(cfg: dict[str, str]) -> SearchEvalKwargs:
         kwargs["pack_penalty"] = int(cfg["score_penalty_pack"])
 
     if "preferred_language" in cfg:
-        kwargs["preferred_language"] = cfg["preferred_language"]
+        kwargs["preferred_language"] = language_code(cfg["preferred_language"]) or "en"
+    if "search_prefer_series_language" in cfg:
+        kwargs["prefer_series_language"] = cfg["search_prefer_series_language"].lower() in (
+            "true",
+            "1",
+        )
 
     if "score_bonus_digital" in cfg:
         kwargs["digital_bonus"] = int(cfg["score_bonus_digital"])

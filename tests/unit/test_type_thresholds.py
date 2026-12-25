@@ -22,6 +22,13 @@ from pullbox.services.search_service import DEFAULT_TYPE_THRESHOLDS, should_auto
 class TestTypeThresholds:
     """Tests for should_auto_grab with per-type confidence thresholds."""
 
+    def test_invalid_saved_policy_requires_review_instead_of_reverting_to_auto_grab(self):
+        from pullbox.core.search_preferences import publication_thresholds
+
+        thresholds = publication_thresholds('{"volume":"never","issue":"invalid"}')
+        assert set(thresholds) == {kind.value for kind in IssueType}
+        assert set(thresholds.values()) == {"never"}
+
     @pytest.mark.parametrize(
         "issue_type,expected",
         [
@@ -36,6 +43,7 @@ class TestTypeThresholds:
             (IssueType.SPECIAL, "high"),
             (IssueType.DELUXE, "high"),
             (IssueType.COMPENDIUM, "high"),
+            (IssueType.VOLUME, "high"),
         ],
     )
     def test_default_thresholds_per_type(self, issue_type: IssueType, expected: str) -> None:

@@ -64,7 +64,13 @@ class TestTypeSettingsRender:
         )
 
         # Check that type threshold dropdowns are present
-        assert "Non-standard types" in html
+        assert "Publication matching" in html
+        assert "Single issue" in html
+        assert "Trade paperback" in html
+        assert "Use series language" in html
+        assert "Reject releases smaller" not in html
+        assert "starting two days before" in html
+        assert 'data-testid="settings-search-threshold-volume-select"' in html
         assert "Auto-grab thresholds" in html
         assert 'data-testid="settings-search-threshold-tpb-select"' in html
         assert 'data-testid="settings-search-threshold-hc-select"' in html

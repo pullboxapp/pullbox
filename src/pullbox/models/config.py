@@ -5,6 +5,7 @@ from datetime import datetime
 from sqlalchemy import String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
+from pullbox.core.search_preferences import DEFAULT_IGNORED_PHRASES
 from pullbox.models.base import Base, UTCDateTime
 
 DEFAULT_SYSTEM_CONFIG: dict[str, tuple[str, str]] = {
@@ -101,11 +102,7 @@ DEFAULT_SYSTEM_CONFIG: dict[str, tuple[str, str]] = {
     "backup_interval_days": ("7", "int"),
     "backup_retention_days": ("28", "int"),
     # Search — Ignore Words
-    "search_ignore_words": (
-        "covers only,cover only,preview,sampler,ashcan,sketch,"
-        "virgin,incentive,poster,print,blank cover",
-        "string",
-    ),
+    "search_ignore_words": (DEFAULT_IGNORED_PHRASES, "string"),
     # Scoring Weights (must sum to 100)
     "score_weight_priority": ("40", "int"),
     "score_weight_age": ("30", "int"),
@@ -125,9 +122,10 @@ DEFAULT_SYSTEM_CONFIG: dict[str, tuple[str, str]] = {
     "score_weight_grabs": ("0", "int"),
     "score_penalty_pack": ("-20", "int"),
     "preferred_language": ("en", "string"),
+    "search_prefer_series_language": ("true", "bool"),
     "score_bonus_digital": ("10", "int"),
     "max_file_count": ("5", "int"),
-    # Non-Standard Type Settings
+    # Publication matching
     "search_type_thresholds": ("{}", "string"),
     "search_size_warn_issue_mb": ("750", "int"),
     "search_size_warn_collection_mb": ("50", "int"),

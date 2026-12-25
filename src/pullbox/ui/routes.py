@@ -22,9 +22,16 @@ import pullbox
 from pullbox.api.deps import load_sidebar_health_counts
 from pullbox.config import get_settings
 from pullbox.core.genres import GENRE_NAMES
+from pullbox.core.languages import LANGUAGE_OPTIONS, language_code
 from pullbox.core.naming import (
     resolve_collection_non_standard_file_template,
     resolve_single_non_standard_file_template,
+)
+from pullbox.core.search_preferences import (
+    DEFAULT_IGNORED_PHRASES,
+    DEFAULT_TYPE_THRESHOLDS,
+    PUBLICATION_LABELS,
+    publication_thresholds,
 )
 from pullbox.models.config import SystemConfig
 from pullbox.models.download import DownloadHistory
@@ -118,6 +125,12 @@ def get_instance_name() -> str:
 
 templates.env.globals["instance_name"] = get_instance_name
 templates.env.globals["genre_names"] = GENRE_NAMES
+templates.env.globals["language_options"] = LANGUAGE_OPTIONS
+templates.env.globals["language_code"] = language_code
+templates.env.globals["search_publications"] = PUBLICATION_LABELS
+templates.env.globals["search_thresholds"] = publication_thresholds
+templates.env.globals["search_default_thresholds"] = DEFAULT_TYPE_THRESHOLDS
+templates.env.globals["search_default_ignored"] = DEFAULT_IGNORED_PHRASES
 templates.env.globals["browser_cover"] = browser_cover
 templates.env.filters["sanitize_rich_html"] = _sanitize_rich_html_filter
 

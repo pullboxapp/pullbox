@@ -150,6 +150,7 @@ class TorznabIndexer(NewznabIndexer):
             seeders=_safe_int(attrs.get("seeders")),
             leechers=_safe_int(attrs.get("peers")),
             grabs=_safe_int(attrs.get("grabs")),
+            file_count=_safe_int(attrs.get("files")),
             protocol=AcquisitionProtocol.TORRENT,
             category=attrs.get("category"),
             published_at=published_at,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import groupby
 from typing import TYPE_CHECKING, Literal
 
 from pullbox.services.search_evaluation import DEFAULT_MIN_SCORE, _select_best_validation
@@ -12,6 +13,7 @@ from pullbox.services.search_scoring import (
     DIRECT_PROVIDER_NEUTRAL_PRIORITY,
     match_confidence_rank,
     normalize_source_priority,
+    series_scoring_options,
 )
 
 if TYPE_CHECKING:
@@ -68,6 +70,7 @@ def rank_search_sources(
     """Return fallback candidates by repeatedly applying the existing scorer."""
     if limit is not None and limit <= 0:
         return ()
+    eval_kwargs = series_scoring_options(eval_kwargs, outcome.target.language)
 
     direct_matches = (
         tuple(
@@ -251,7 +254,15 @@ def rank_search_sources(
                 dc.route.grouped_result_id,
             )
 
-        return min(dc_items, key=route_key)
+        # Keep semantic precedence. Within each group, apply the same language
+        # and quality policy before breaking ties with route availability.
+        dc_items.sort(key=route_key)
+        for _, group in groupby(dc_items, key=lambda item: route_key(item)[:2]):
+            peers = list(group)
+            selected = _select([item[1] for item in peers])
+            if selected is not None:
+                return next(item for item in peers if item[1] is selected)
+        return None
 
     remaining = list(candidates)
     while remaining and (limit is None or len(ranked) < limit):

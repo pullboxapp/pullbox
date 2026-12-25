@@ -46,6 +46,7 @@ def _search_rows() -> list[dict[str, Any]]:
             "size": 123456,
             "publishDate": "2026-06-17T12:00:00+00:00",
             "grabs": 9,
+            "files": "6",
             "infoUrl": "https://nzbgeek.example/details/123",
             "categories": [
                 {"id": 7030, "name": "Books/Comics"},
@@ -159,6 +160,12 @@ class TestSearch:
         assert nzb.download_url == "https://prowlarr.example/download/nzb"
         assert nzb.size_bytes == 123456
         assert nzb.grabs == 9
+        assert nzb.file_count == 6
+        from pullbox.services.search_scoring import score_release
+
+        baseline = score_release(nzb, max_file_count=6)
+        assert score_release(nzb, max_file_count=5, pack_penalty=-15) == baseline - 15
+        assert score_release(nzb, max_file_count=5, pack_penalty=0) == baseline
         assert nzb.seeders is None
         assert nzb.leechers is None
         assert nzb.is_torrent is False
@@ -173,6 +180,7 @@ class TestSearch:
         assert torrent.seeders == 42
         assert torrent.leechers == 3
         assert torrent.grabs is None
+        assert torrent.file_count is None
         assert torrent.is_torrent is True
         assert torrent.protocol is AcquisitionProtocol.TORRENT
         assert torrent.info_url == "https://torrent.example/details/456"

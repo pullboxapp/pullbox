@@ -294,6 +294,7 @@ class NewznabIndexer:
             seeders=None,
             leechers=None,
             grabs=_safe_int(attrs.get("grabs")),
+            file_count=_safe_int(attrs.get("files")),
             protocol=AcquisitionProtocol.USENET,
             category=attrs.get("category"),
             published_at=published_at,

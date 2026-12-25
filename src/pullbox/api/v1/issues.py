@@ -92,6 +92,7 @@ from pullbox.services.search_scoring import (
     DIRECT_PROVIDER_NEUTRAL_PRIORITY,
     match_confidence_rank,
     normalize_source_priority,
+    series_scoring_options,
 )
 from pullbox.services.search_service import (
     DEFAULT_TYPE_THRESHOLDS,
@@ -518,7 +519,7 @@ async def _run_issue_search(
     matched_items, rejected_items = build_interactive_results(
         outcome.matched,
         outcome.rejected,
-        runtime.eval_kwargs,
+        series_scoring_options(runtime.eval_kwargs, target.language),
         source_priority=runtime.source_priority,
         issue_type=target.issue_type,
         type_thresholds=runtime.type_thresholds,
@@ -551,7 +552,9 @@ async def _persist_direct_bundle_results(
     )
     direct_matched, direct_rejected = build_direct_interactive_results(
         discoveries,
-        eval_kwargs=bundle.runtime.eval_kwargs if bundle.runtime else {},
+        eval_kwargs=series_scoring_options(
+            bundle.runtime.eval_kwargs if bundle.runtime else {}, bundle.target.language
+        ),
         issue_type=bundle.target.issue_type,
         type_thresholds=bundle.runtime.type_thresholds if bundle.runtime else None,
     )

@@ -51,6 +51,7 @@ def _rss_with_item() -> str:
       <pubDate>Wed, 17 Jun 2026 12:00:00 GMT</pubDate>
       <enclosure url="https://indexer.example/download/123" length="123456"/>
       <newznab:attr name="grabs" value="7"/>
+      <newznab:attr name="files" value="6"/>
       <newznab:attr name="category" value="7030"/>
       <newznab:attr name="category" value="8010"/>
     </item>
@@ -103,6 +104,7 @@ class TestSearch:
         assert result.download_url == "https://indexer.example/download/123"
         assert result.size_bytes == 123456
         assert result.grabs == 7
+        assert result.file_count == 6
         assert result.seeders is None
         assert result.leechers is None
         assert result.is_torrent is False
@@ -124,6 +126,7 @@ class TestSearch:
 
         assert len(results) == 1
         assert results[0].protocol is AcquisitionProtocol.TORRENT
+        assert results[0].file_count == 6
         assert results[0].is_torrent is True
 
     async def test_search_formats_decimal_issue_without_integer_coercion(self) -> None:

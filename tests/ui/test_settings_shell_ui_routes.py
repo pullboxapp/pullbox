@@ -1433,12 +1433,14 @@ class TestSettingsRouteContracts:
                 "Set the relative importance of quality factors and the extra bonuses "
                 "or penalties that push a release up or down." not in response.text
             )
-            assert "Automatic wanted-issue search cadence." in response.text
-            assert "Typical good releases score around 70." in response.text
+            assert "starting two days before the Store date" in response.text
+            assert "Lower scores remain visible in manual searches." in response.text
+            assert "Size alone does not reject a release." in response.text
             assert "0% = quality only, 100% = confidence only." in response.text
-            assert "Generic fallback routes candidates to intervention." in response.text
+            assert "only through a generic fallback require review." in response.text
             assert (
-                "Comma-separated and case-insensitive. Any match rejects the release."
+                "Matches exclude a release unless the phrase is in the series title."
                 in response.text
             )
+            assert "Leave blank to disable." in response.text
             assert "info-panel" not in response.text

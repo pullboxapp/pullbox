@@ -6,7 +6,11 @@ import time
 from typing import TYPE_CHECKING
 
 from pullbox.services.search_evaluation import DEFAULT_MIN_SCORE
-from pullbox.services.search_scoring import DEFAULT_MAX_SIZE_MB, DEFAULT_MIN_SIZE_MB
+from pullbox.services.search_scoring import (
+    DEFAULT_MAX_SIZE_MB,
+    DEFAULT_MIN_SIZE_MB,
+    series_scoring_options,
+)
 from pullbox.services.search_targets import IssueSearchOutcome
 
 if TYPE_CHECKING:
@@ -82,7 +86,7 @@ async def search_issue_target(
 ) -> IssueSearchOutcome:
     """Run the shared issue-search pipeline for one target."""
     started_at = time.monotonic()
-    resolved_eval_kwargs: SearchEvalKwargs = eval_kwargs or {}
+    resolved_eval_kwargs = series_scoring_options(eval_kwargs or {}, target.language)
     resolved_validator_kwargs: ValidatorKwargs = validator_kwargs or {}
 
     if raw_results_override is not None:
@@ -148,6 +152,7 @@ async def search_issue_target(
     matched, rejected = validator.validate_all_results(
         filtered_results,
         target=target,
+        generic_fallback=used_fallback or force_generic,
         wanted_series=target.series_title,
         wanted_issue=target.issue_number,
         wanted_issue_number_text=target.effective_issue_number_text,

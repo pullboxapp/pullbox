@@ -22,6 +22,7 @@ from pullbox.core.https_runtime import (
 from pullbox.core.library_permissions import PermissionPolicyError, parse_permission_mode
 from pullbox.core.local_auth_bypass import normalize_local_bypass_addresses
 from pullbox.core.naming import format_filename, get_naming_preview
+from pullbox.core.search_preferences import parse_thresholds
 from pullbox.models.config import DEFAULT_SYSTEM_CONFIG, SystemConfig
 from pullbox.models.user import User
 from pullbox.schemas.config import (
@@ -366,6 +367,12 @@ async def update_config(
     from pullbox.services.story_arc_placement_integration import StoryArcPlacementIntegrationError
 
     # Validate the complete group before any update or runtime side effect.
+    if "search_type_thresholds" in body.values:
+        try:
+            parse_thresholds(body.values["search_type_thresholds"])
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+
     if body.values.keys() & set(STORY_ARC_FILE_DEFAULT_KEYS):
         effective_arc_files = await _effective_config_values(
             session, body.values, STORY_ARC_FILE_DEFAULT_KEYS

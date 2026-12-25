@@ -49,6 +49,52 @@ def _outcome() -> IssueSearchOutcome:
     )
 
 
+def test_dc_route_availability_cannot_override_language_or_score_floor():
+    from pullbox.services.search_source_selection import rank_search_sources
+
+    def candidate(language, slots):
+        release = ReleaseResult(
+            f"Example Comic 001 (2026) [{language}].cbz",
+            "DC",
+            "airdcpp://client/7/opaque",
+            100_000_000,
+            1,
+            None,
+            None,
+            None,
+            protocol=AcquisitionProtocol.DC,
+        )
+        validation = ReleaseValidator().validate_all_results(
+            [release], wanted_series="Example Comic", wanted_issue=1, wanted_year=2026
+        )[0][0]
+        return DcValidatedCandidate(
+            release,
+            validation,
+            DcRoute(
+                7,
+                "airdcpp:7",
+                44,
+                language,
+                datetime.now(UTC) + timedelta(minutes=1),
+                "CUO74LMZUQMQCBR5UKTIFJPO32LVUH5VZBOL54Y",
+                100_000_000,
+            ),
+            DcMetrics(3, slots, 3, 1_000_000),
+        )
+
+    english, french = candidate("English", 3), candidate("French", 1)
+    outcome = replace(
+        _outcome(),
+        target=replace(_outcome().target, language="fr"),
+        dc_outcome=DcSearchOutcome((english, french), (), (), 1, 2, 0, 1, False),
+    )
+    ranked = rank_search_sources(outcome, {"preferred_language": "en"})
+    assert [r.dc_result for r in ranked] == [french, english]
+    # The language penalty puts the English result at 70.5, versus 88.5 for French.
+    ranked = rank_search_sources(outcome, {"min_score": 80})
+    assert [r.dc_result for r in ranked] == [french]
+
+
 @pytest.mark.asyncio
 async def test_automatic_search_attaches_low_priority_evaluation_after_commit(
     monkeypatch: pytest.MonkeyPatch,

@@ -162,7 +162,9 @@ async def route_search_acquisition(
         if stopped := await _stop_if_ineligible(session, eligibility_check, discoveries):
             return stopped
         confidence = selected.validation.confidence.value
-        auto_grab = should_auto_grab(
+        # A generic indexer query says nothing about independent direct or DC matches.
+        generic_indexer = outcome.used_fallback and selected.source_kind == "indexer"
+        auto_grab = not generic_indexer and should_auto_grab(
             selected.validation.confidence,
             target.issue_type,
             type_thresholds,

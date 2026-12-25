@@ -296,11 +296,11 @@ class TestTwoPassSearch:
             assert result["queued"] >= 1
 
     @pytest.mark.asyncio
-    async def test_second_pass_can_auto_grab_when_threshold_allows(
+    async def test_generic_fallback_requires_review_even_when_threshold_allows(
         self,
         tpb_db: dict[str, object],
     ) -> None:
-        """Fallback-pass HIGH confidence results honor the normal auto-grab thresholds."""
+        """A generic indexer fallback must not bypass the review step."""
         series_id = tpb_db["series_id"]
         factory = tpb_db["factory"]
 
@@ -350,10 +350,10 @@ class TestTwoPassSearch:
             ):
                 result = await search_series_issues(series_id)
 
-            # Fallback result now follows the same threshold contract as manual search.
-            mock_download.send_to_client.assert_called_once()
-            mock_intervention.create_pending_match.assert_not_called()
-            assert result["sent"] >= 1
+            mock_download.send_to_client.assert_not_called()
+            mock_intervention.create_pending_match.assert_awaited_once()
+            assert result["sent"] == 0
+            assert result["queued"] == 1
             # search_for_issue called twice (pass 1 + pass 2)
             assert mock_search.search_for_issue.call_count == 2
 

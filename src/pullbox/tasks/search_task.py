@@ -58,6 +58,7 @@ from pullbox.services.release_validator import (
     ValidationResult,
 )
 from pullbox.services.search_acquisition_router import route_search_acquisition
+from pullbox.services.search_scoring import series_scoring_options
 from pullbox.services.search_service import (
     _TYPE_QUERY_KEYWORDS,
     DEFAULT_TYPE_THRESHOLDS,
@@ -830,7 +831,7 @@ async def _build_mocked_issue_outcome(
             wanted_issue_title=target.issue_title,
             alternate_names=target.alternate_names,
             source_priority=runtime.source_priority,
-            **runtime.eval_kwargs,
+            **series_scoring_options(runtime.eval_kwargs, target.language),
         )
 
     matched: list[ValidationResult] = []
@@ -866,8 +867,9 @@ async def _build_mocked_issue_outcome(
             "filtered_results_count": len(filtered_results),
             "query_count": 1,
             "search_mode": "fast" if force_generic else "deep",
-            "used_fallback": False,
+            "used_fallback": force_generic,
         },
+        used_fallback=force_generic,
         elapsed_ms=0,
     )
 
@@ -896,7 +898,7 @@ async def _build_mocked_wanted_outcome(
                 wanted_issue_title=target.issue_title,
                 alternate_names=target.alternate_names,
                 source_priority=runtime.source_priority,
-                **runtime.eval_kwargs,
+                **series_scoring_options(runtime.eval_kwargs, target.language),
             )
         except Exception as exc:  # pragma: no cover - exercised by integration tests
             search_error = str(exc)

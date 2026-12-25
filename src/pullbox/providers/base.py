@@ -162,6 +162,7 @@ class ReleaseResult:
     info_url: str | None = None
     indexer_id: int | None = None
     ranking_priority: int = 25
+    file_count: int | None = None
 
     def __init__(
         self,
@@ -181,6 +182,7 @@ class ReleaseResult:
         ranking_priority: int = 25,
         *,
         protocol: AcquisitionProtocol | None = None,
+        file_count: int | None = None,
     ) -> None:
         """Create a result using an explicit protocol or the legacy torrent flag."""
         if protocol is None:
@@ -196,6 +198,9 @@ class ReleaseResult:
         object.__setattr__(self, "seeders", seeders)
         object.__setattr__(self, "leechers", leechers)
         object.__setattr__(self, "grabs", grabs)
+        object.__setattr__(
+            self, "file_count", file_count if file_count and file_count > 0 else None
+        )
         object.__setattr__(self, "protocol", protocol)
         object.__setattr__(self, "category", category)
         object.__setattr__(self, "published_at", published_at)

@@ -564,7 +564,7 @@ class TestIgnoreWordsConfig:
         assert "covers only" in DEFAULT_IGNORE_WORDS
         assert "preview" in DEFAULT_IGNORE_WORDS
         assert "ashcan" in DEFAULT_IGNORE_WORDS
-        assert "blank cover" in DEFAULT_IGNORE_WORDS
+        assert "blank cover only" in DEFAULT_IGNORE_WORDS
         assert "sampler" in DEFAULT_IGNORE_WORDS
 
     def test_custom_ignore_words_override(self) -> None:
@@ -625,8 +625,31 @@ class TestIgnoreWordsConfig:
         assert "cover only" in words
         assert "preview" in words
         assert "ashcan" in words
-        assert "blank cover" in words
-        assert len(words) == 11
+        from pullbox.services.release_validator import DEFAULT_IGNORE_WORDS
+
+        assert words == DEFAULT_IGNORE_WORDS
+        assert not {"blank cover", "print", "sketch", "virgin", "incentive"}.intersection(words)
+
+    def test_variant_terms_are_not_blanket_exclusions_and_saved_filters_win(self):
+        from pullbox.services.search_scoring import build_eval_kwargs
+
+        def accepts(tag, **kwargs):
+            return bool(
+                ReleaseValidator(**kwargs).validate_results(
+                    [make_release(f"Batman 005 [2024] [{tag}]")],
+                    wanted_series="Batman",
+                    wanted_issue=5.0,
+                    wanted_year=2024,
+                )
+            )
+
+        assert accepts("Virgin Variant")
+        assert accepts("Second Print")
+        assert not accepts("Virgin Variant Covers Only")
+        assert not accepts("Noir Edition")
+        assert not accepts("DC Go Edition")
+        assert not accepts("Virgin Variant", **build_eval_kwargs({"search_ignore_words": "virgin"}))
+        assert accepts("Preview", **build_eval_kwargs({"search_ignore_words": ""}))
 
     def test_evaluate_results_passes_ignore_words(self) -> None:
         """SearchService.evaluate_results forwards ignore_words to validator."""
