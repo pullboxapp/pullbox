@@ -845,6 +845,15 @@ def test_inherited_physical_details_show_normal_choices_and_lock_independently(
             )
         ).to_be_visible()
     expect(dialog.get_by_text("Series suggests:", exact=False)).to_have_count(0)
+    for name, source in (
+        ("Issue designation", "Derived from library classification"),
+        ("Publication type", "Series (derived from library classification)"),
+    ):
+        expect(
+            dialog.get_by_role("group", name=name, exact=True).get_by_text(
+                f"Saved source: {source}", exact=True
+            )
+        ).to_be_visible()
     dialog.get_by_role("button", name="Protect Interior color from refresh").click()
     save.click()
     expect(dialog).to_be_hidden()

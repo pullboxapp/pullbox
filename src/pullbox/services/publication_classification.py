@@ -446,6 +446,7 @@ class _Resolved:
             value = kind
         elif (
             kind == "standard"
+            and self.conflicts.isdisjoint({"publication_type", "publishing_format"})
             and self.values.get("publication_type") == "single_issue"
             and self.values.get("publishing_format") != "one_shot"
             and not any(self.values.get(k) for k in ("binding", "edition_types", "volume_number"))
@@ -457,12 +458,15 @@ class _Resolved:
         self.sources["issue_designation"] = "legacy"
 
     def read(self) -> PublicationRead:
+        # Wait until issue evidence and tracking fallbacks have been considered.
+        # Removing the series choice earlier could let a legacy guess fill the gap.
+        withheld = self.inherited & self.conflicts
         return PublicationRead.model_validate(
             {
-                **self.values,
-                "sources": self.sources,
+                **{k: v for k, v in self.values.items() if k not in withheld},
+                "sources": {k: v for k, v in self.sources.items() if k not in withheld},
                 "conflicts": sorted(self.conflicts),
-                "inherited": sorted(self.inherited),
+                "inherited": sorted(self.inherited - withheld),
             }
         )
 
@@ -487,6 +491,9 @@ async def classification(
             result.sources.pop(key, None)
             result.conflicts.discard(key)
         result.inherited.update(result.values)
+        # A disagreement on the series does not invalidate independent issue evidence.
+        series_conflicts = result.conflicts
+        result.conflicts = set()
         # Issue observations and import evidence can both replace the run default.
         # An explicit unlocked clear must still be able to return to it.
         if "distribution" in result.values:
@@ -519,6 +526,7 @@ async def classification(
             edition.edition_format if edition else None,
             cover_type=edition.cover_type if edition else None,
         )
+        result.conflicts.update(series_conflicts & result.inherited)
         if editor:
             result.legacy_defaults(issue_type, issue=True)
             result.legacy_designation(issue_type, series.series_type)

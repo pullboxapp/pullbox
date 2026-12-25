@@ -23,9 +23,12 @@ class IssueDefault(NamedTuple):
     value: str
     scope: Literal["series", "stories"]
     source: EditorSource | None
+    derived: bool = False
 
     @property
     def label(self) -> str:
+        if self.derived:
+            return "Series (derived from library classification)"
         return inherited_source_label(self.scope, self.source)
 
 
@@ -76,9 +79,9 @@ def issue_defaults(
     if publication:
         for key in INHERITABLE_PUBLICATION_FIELDS:
             fact = PUBLICATION_FIELDS[key]
-            if fact not in publication.inherited or not (
-                value := publication_choice(publication, key)
-            ):
+            if fact not in publication.inherited or fact in publication.conflicts:
+                continue
+            if not (value := publication_choice(publication, key)):
                 continue
             raw = publication.sources.get(fact)
             source: EditorSource | None = None
@@ -88,7 +91,7 @@ def issue_defaults(
                 source = MetadataSource(raw)
             elif raw == "library":
                 source = series_sources.get(key)
-            result[key] = IssueDefault(value, "series", source)
+            result[key] = IssueDefault(value, "series", source, derived=raw == "legacy")
     return {
         key: default
         for key, default in result.items()

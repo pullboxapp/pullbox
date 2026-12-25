@@ -269,8 +269,10 @@ def origin_label(origin: FieldOrigin) -> str | None:
 
 def publication_source(facts: PublicationRead, field: str) -> str | None:
     source = facts.sources.get(PUBLICATION_FIELDS[field])
-    if source in {"legacy", "import", "locg"}:
-        return {"legacy": "Library", "import": "Import", "locg": "LOCG"}[source]
+    if source == "legacy":
+        return "Derived from library classification"
+    if source in {"import", "locg"}:
+        return {"import": "Import", "locg": "LOCG"}[source]
     if source and source in MetadataSource:
         return SOURCE_LABELS[MetadataSource(source)]
     return None

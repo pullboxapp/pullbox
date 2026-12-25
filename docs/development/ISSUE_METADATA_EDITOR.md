@@ -37,6 +37,14 @@ options. A list of multiple editions or distributions is not a single choice.
 Imprints must belong to the series publisher. Genres and Keywords can use
 verified story consensus when the series has no list.
 
+If series providers disagree on **Binding**, **Construction**, **Publication
+type** or **Issue designation**, that field stays unset unless the issue
+has its own value. Other fields still inherit. Choose a value for the issue
+or leave it unset to follow the series when the disagreement is resolved.
+**Derived from library classification** identifies a value inferred from
+how the library tracks the issue, not a saved provider value. A default
+inferred from the series is labeled **Series (derived from library classification)**.
+
 **Cover color**, **Interior color**, **Cover type**, **Paper stock** and
 **Dimensions** follow the same rules only when the series description is
 unambiguous. Unqualified color or paper describes the interior, never the

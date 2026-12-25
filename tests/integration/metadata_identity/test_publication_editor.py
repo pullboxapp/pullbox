@@ -56,6 +56,14 @@ async def test_designation_maps_tracking_without_reclassifying_books(
     async with factory() as db:
         form = await read_issue_library(db, iid)
         assert form.values["issue_designation"] == expected
+        assert form.source_labels["issue_designation"] == (
+            "Derived from library classification" if expected else "None"
+        )
+        if series_type == SeriesType.STANDARD and issue_type == IssueType.ISSUE:
+            assert (
+                form.source_labels["publication_type"]
+                == "Series (derived from library classification)"
+            )
         assert form.publication_options["issue_designation"] == {
             "regular": "Regular",
             "annual": "Annual",
@@ -89,6 +97,7 @@ async def test_designation_is_an_issue_only_override_including_protected_blanks(
         async with factory() as db:
             result = await read_issue_library(db, iid)
             assert result.values["issue_designation"] == expected
+            assert result.source_labels["issue_designation"] == ("Custom" if expected else "None")
             assert "issue_designation" in result.protected_fields
             issue = await db.get(Issue, iid)
             assert (issue.issue_type, issue.issue_number) == original

@@ -249,6 +249,19 @@ async def test_issue_overrides_are_scoped_to_verified_edition_and_revision(ident
         )
 
 
+async def _link_gcd(db, sid):
+    db.add(
+        SeriesExternalIdentity(
+            series_id=sid,
+            external_id="999",
+            identity_namespace=IdentityNamespace.GCD,
+            verification_state=IdentityVerificationState.VERIFIED,
+            evidence_kind=IdentityEvidenceKind.USER_SELECTION,
+        )
+    )
+    await db.flush()
+
+
 async def test_source_priority_is_dynamic_and_conflicts_are_not_silently_combined(
     identity_probe_db,
 ):
@@ -257,16 +270,7 @@ async def test_source_priority_is_dynamic_and_conflicts_are_not_silently_combine
     data.series.series_type = "hardcover"
     async with factory.begin() as db:
         sid = (await adopt_source_series_bundle(db, data)).series.id
-        db.add(
-            SeriesExternalIdentity(
-                series_id=sid,
-                external_id="999",
-                identity_namespace=IdentityNamespace.GCD,
-                verification_state=IdentityVerificationState.VERIFIED,
-                evidence_kind=IdentityEvidenceKind.USER_SELECTION,
-            )
-        )
-        await db.flush()
+        await _link_gcd(db, sid)
         gcd = gcd_series(
             {
                 "id": 999,
@@ -290,6 +294,104 @@ async def test_source_priority_is_dynamic_and_conflicts_are_not_silently_combine
         await db.flush()
         result = (await _load_series_response(db, sid)).classification
         assert result.binding == "trade_paperback" and result.sources["binding"] == "gcd_api_v2"
+
+
+async def test_disputed_single_issue_cannot_imply_regular_designation(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    data = bundle(numbers=("1",))
+    data.series.publishing_format = "single issue"
+    async with factory.begin() as db:
+        sid = (await adopt_source_series_bundle(db, data)).series.id
+        iid = await db.scalar(select(Issue.id).where(Issue.series_id == sid))
+        assert (await read_issue_library(db, iid)).values["issue_designation"] == "regular"
+        await _link_gcd(db, sid)
+        gcd = gcd_series({"id": 999, "name": "Example", "publishing_format": "graphic novel"})
+        await record_series(db, sid, [gcd])
+        form = await read_issue_library(db, iid)
+        assert "publication_type" in form.publication_notes
+        assert not form.values["issue_designation"]
+        assert form.source_labels["issue_designation"] == "None"
+
+
+async def test_series_disagreements_withhold_only_disputed_issue_defaults(identity_probe_db):
+    from tests.integration.metadata_identity.test_issue_content_rating import review
+
+    _, factory, _ = identity_probe_db
+    data = bundle(numbers=("1", "2"))
+    data.series.publishing_format = "hardcover; squarebound; annual; single issue; print"
+    disputed = {
+        "publication_binding": "binding",
+        "construction": "construction",
+        "issue_designation": "issue_designation",
+        "publication_type": "publication_type",
+    }
+    async with factory.begin() as db:
+        sid = (await adopt_source_series_bundle(db, data)).series.id
+        iid, sibling = await db.scalars(
+            select(Issue.id).where(Issue.series_id == sid).order_by(Issue.id)
+        )
+        initial = await read_issue_library(db, iid)
+        assert initial.inherited_codes["publication_binding"] == "hardcover"
+        stale = review(
+            initial,
+            publication_binding=dict(
+                source="custom", value="hardcover", protect=True, pin_inherited=True
+            ),
+        )
+        await _link_gcd(db, sid)
+        gcd = gcd_series(
+            {
+                "id": 999,
+                "name": "Example",
+                "publishing_format": (
+                    "trade paperback; saddle-stitched; special; graphic novel; print"
+                ),
+            }
+        )
+        await record_series(db, sid, [gcd])
+    async with factory() as db:
+        parent = (await _load_series_response(db, sid)).classification
+        assert parent.binding == "hardcover"
+        assert set(parent.conflicts) == set(disputed.values())
+        child = (await _load_issue_response(db, iid)).classification
+        assert set(child.conflicts) == set(parent.conflicts)
+        form = await read_issue_library(db, iid)
+        for key, fact in disputed.items():
+            assert getattr(child, fact) is None
+            assert fact not in child.inherited and fact not in child.sources
+            assert not form.values[key] and form.source_labels[key] == "None"
+            assert key not in form.inherited_codes and key not in form.inherited_values
+            assert "Series providers disagree" in form.publication_notes[key]
+        assert form.inherited_codes["distribution"] == "print"
+        assert form.source_labels["distribution"] == "Series (Metron)"
+    with pytest.raises(ValueError, match="changed"):
+        async with factory.begin() as db:
+            await save_issue_library(db, iid, stale)
+    async with factory.begin() as db:
+        form = await read_issue_library(db, iid)
+        saved = await save_issue_library(
+            db,
+            iid,
+            review(
+                form,
+                publication_binding=dict(source="custom", protect=True, value="paperback"),
+                construction=dict(source="clear", protect=True),
+            ),
+        )
+        assert saved.values["publication_binding"] == "paperback"
+        assert saved.source_labels["publication_binding"] == "Custom"
+        assert not saved.values["construction"] and "construction" in saved.protected_fields
+        assert not {"publication_binding", "construction"} & saved.publication_notes.keys()
+        assert "publication_binding" in (await read_issue_library(db, sibling)).publication_notes
+        gcd.publishing_format = data.series.publishing_format
+        await record_series(db, sid, [gcd])
+    async with factory() as db:
+        restored = await read_issue_library(db, sibling)
+        assert restored.inherited_codes["publication_binding"] == "hardcover"
+        assert not disputed.keys() & restored.publication_notes.keys()
+        saved = await read_issue_library(db, iid)
+        assert saved.values["publication_binding"] == "paperback"
+        assert "construction" not in saved.inherited_codes
 
 
 async def test_series_evidence_keeps_provider_vocabulary_and_projects_without_rewrite(

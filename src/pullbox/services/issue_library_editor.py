@@ -174,6 +174,10 @@ def library_read(
         for key in ISSUE_PUBLICATION_OPTIONS:
             fact = PUBLICATION_FIELDS[key]
             value = publication_choice(publication, key)
+            if fact in publication.conflicts and not value and key not in locked:
+                notes[key] = (
+                    "Series providers disagree. Choose a value for this issue or leave it unset."
+                )
             if key == "distribution" and len(publication.distribution) > 1:
                 names = ", ".join(publication_label(item) for item in publication.distribution)
                 if fact in publication.inherited:

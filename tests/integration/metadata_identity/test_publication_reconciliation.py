@@ -520,6 +520,15 @@ def test_empty_consensus_and_saved_provider_conflict_stay_in_review():
     assert not record.verified_fields
 
 
+def test_withheld_series_default_remains_visible_for_review_without_an_issue_offer():
+    fields = _compare(
+        PublicationRead(conflicts=("binding",)), "issue", [], set(), printing=True, reviewed=False
+    )
+    (binding,) = fields
+    assert not binding.current and not binding.proposed and not binding.verified
+    assert "disagree" in binding.reason
+
+
 def test_only_independent_verified_fields_can_be_inherited():
     facts = PublicationFacts(
         publication_type="graphic_novel",

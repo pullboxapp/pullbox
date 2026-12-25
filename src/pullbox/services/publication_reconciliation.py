@@ -226,7 +226,7 @@ def _compare(
                     sources.append(source)
                 if item.reason:
                     reasons.append(f"{source}: {item.reason}")
-        if not values and not present:
+        if not values and not present and key not in current.conflicts:
             continue
         old = _display(previous, key)
         proposed = next(iter(values), present) if len(values) <= 1 else ""
