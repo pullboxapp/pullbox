@@ -161,6 +161,7 @@ def prepare_projection(
         FileMetadataPreview(
             file_id=target.binding.library_file_id,
             file_name=target.path.name,
+            file_page_count=files.file_page_count,
             changes=changes,
             review_key=key,
             unchanged=not changes,

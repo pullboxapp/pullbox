@@ -14,6 +14,7 @@ from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.services.archive_metadata_binding import ArchiveMetadataTarget
 from pullbox.services.archive_metadata_publication import (
     ArchivePublicationError,
+    ArchivePublicationPlan,
     _digest,
     _file_work,
     _receipt,
@@ -193,6 +194,88 @@ async def _pack_digest(
     return digest
 
 
+def _matches_file(plan: ArchivePublicationPlan, target: ArchiveMetadataTarget) -> bool:
+    old, binding = plan.target.binding, target.binding
+    return (
+        plan.target.path == target.path
+        and old.library_file_id == binding.library_file_id
+        and old.library_root_id == binding.library_root_id
+        and old.metadata.series.local_id == binding.metadata.series.local_id
+        and len(old.metadata.issues) == 1
+        and old.metadata.issues[0].local_id == binding.metadata.issues[0].local_id
+        and plan.issue.values.issue_number_text
+        == binding.metadata.issues[0].values.issue_number_text
+    )
+
+
+def _published_count(plan: ArchivePublicationPlan, previous: int) -> bool:
+    return (
+        not plan.unlink
+        and not plan.identity_only
+        and plan.series.values.issue_count == previous
+        and (plan.propagation_fields is None or "issue_count" in plan.propagation_fields)
+        and (managed_count(plan.series) or plan.previous_catalog_count is not None)
+    )
+
+
+async def _count_before_unlink(
+    session: AsyncSession,
+    publication_id: int,
+    plan: ArchivePublicationPlan,
+    target: ArchiveMetadataTarget,
+    previous: int,
+) -> bool:
+    # Unlink preserves the embedded count. Its library snapshot is not evidence of
+    # the number in the file. Follow only the immediately preceding verified write.
+    intent = plan.unlink
+    assert intent is not None
+    before = plan.target.binding.metadata
+    current = target.binding.metadata
+    removed = set(intent.removed)
+    if (
+        not removed
+        or (
+            intent.series_after
+            and intent.series_after.values.issue_count != before.series.values.issue_count
+        )
+        or set(before.issues[0].identities) - removed != set(plan.issue.identities)
+        or {ref.namespace for ref in removed}
+        & {ref.namespace for ref in current.issues[0].identities}
+    ):
+        return False
+    row = await session.scalar(
+        select(ArchiveMetadataPublication)
+        .where(
+            ArchiveMetadataPublication.library_file_id == target.binding.library_file_id,
+            ArchiveMetadataPublication.state == PublicationState.FINALIZED,
+            ArchiveMetadataPublication.id < publication_id,
+        )
+        .order_by(ArchiveMetadataPublication.id.desc())
+        .limit(1)
+    )
+    if not row:
+        return False
+    try:
+        writer = _receipt(row).plan
+    except ArchivePublicationError:
+        return False
+    retained = set(writer.issue.identities) & set(plan.issue.identities)
+    return (
+        writer.output_digest == plan.source_digest
+        and _matches_file(writer, target)
+        and _published_count(writer, previous)
+        and bool(writer.series.identities)
+        and set(writer.series.identities) <= set(before.series.identities)
+        and set(writer.series.identities) <= set(current.series.identities)
+        and set(writer.issue.identities) <= set(before.issues[0].identities)
+        and any(
+            ref.namespace == parent.namespace
+            for ref in retained
+            for parent in writer.series.identities
+        )
+    )
+
+
 async def previous_output(
     session: AsyncSession,
     target: ArchiveMetadataTarget,
@@ -235,27 +318,21 @@ async def previous_output(
         plan = _receipt(row[0]).plan
     except ArchivePublicationError:
         return None
-    old = plan.target.binding
     if (
         plan.output_digest != row[1]
-        or plan.target.path != target.path
-        or old.library_file_id != binding.library_file_id
-        or old.library_root_id != binding.library_root_id
-        or old.metadata.series.local_id != parent.local_id
-        or len(old.metadata.issues) != 1
-        or old.metadata.issues[0].local_id != issue.local_id
+        or not _matches_file(plan, target)
         or not plan.series.identities
         or not set(plan.series.identities) <= set(parent.identities)
         or not plan.issue.identities
         or not set(plan.issue.identities) <= set(issue.identities)
-        or plan.issue.values.issue_number_text != issue.values.issue_number_text
-        or plan.series.values.issue_count != previous
-        or (plan.propagation_fields is not None and "issue_count" not in plan.propagation_fields)
-        or (not managed_count(plan.series) and plan.previous_catalog_count is None)
-        or not await complete_count(session, parent)
     ):
         return None
-    return plan.output_digest
+    if plan.unlink:
+        if not await _count_before_unlink(session, row[0].id, plan, target, previous):
+            return None
+    elif not _published_count(plan, previous):
+        return None
+    return plan.output_digest if await complete_count(session, parent) else None
 
 
 async def earlier_series_snapshot(

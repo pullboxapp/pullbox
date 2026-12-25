@@ -96,11 +96,13 @@ from pullbox.services.archive_metadata_rendering import (
 )
 from pullbox.services.archive_series_metadata import file_series_values
 from pullbox.services.issue_file_metadata_review import (
+    PUBLISHER_PATHS,
     additive_credits,
     comicinfo_credit_additions,
     review_credit_losses,
     review_metadata_fields,
     verified_comicinfo_corrections,
+    verified_publisher_alias,
 )
 from pullbox.services.issue_sync_choices import (
     content_rating_choices,
@@ -357,7 +359,7 @@ def file_metadata_error(exc: BaseException) -> str:
         )
     if code == "resource_metadata_change" and getattr(exc, "field", "") == "publisher":
         return (
-            "The MetronInfo.xml publisher ID belongs to a different publisher. "
+            "The MetronInfo.xml publisher ID is attached to a different name. "
             "Keep the embedded publisher or check the issue's Metron and GCD links and "
             "the GCD Local catalog, then reopen the editor. The file was left unchanged."
         )
@@ -804,6 +806,43 @@ async def prepare_file_metadata(
                     )
                 if additions:
                     repairs = repairs | {"issue.credits"}
+        if (
+            (managed or automatic_pair or propagation_fields)
+            and "series.publisher" not in (choices or {})
+            and not (
+                isinstance(editor, ManagedIssueReview)
+                and "series.publisher" in editor.series_choices
+            )
+            and (
+                "series.publisher" in unresolved
+                or any(c.field in PUBLISHER_PATHS and c.before for c in prepared.preview.changes)
+            )
+        ):
+            from pullbox.services.publisher_registry import publisher_names
+
+            if archive is None:
+                publisher_evidence = await asyncio.to_thread(
+                    reconcile_archive_metadata,
+                    files,
+                    story_baseline=binding.metadata.issues[0].baseline,
+                )
+            else:
+                publisher_evidence = archive
+            if await asyncio.to_thread(
+                verified_publisher_alias,
+                binding.metadata,
+                publisher_evidence,
+                prepared.series,
+                prepared.issue,
+                await publisher_names(session),
+            ):
+                if propagation_fields is not None:
+                    prepared = replace(
+                        prepared,
+                        comicinfo_corrections=prepared.comicinfo_corrections | {"series.publisher"},
+                    )
+                else:
+                    repairs = repairs | {"series.publisher"}
         replacements: frozenset[str] = frozenset()
         if archive is not None and (automatic_pair or isinstance(editor, RefreshedIssueReview)):
             candidates = frozenset(

@@ -16,6 +16,7 @@ from pullbox.core.languages import language_label
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.core.metadata_plain_text import plain_description
 from pullbox.core.metroninfo_schema import metron_credit_roles
+from pullbox.core.publisher_names import PublisherNames
 from pullbox.schemas.issue_file_metadata import (
     FileMetadataChoices,
     FileMetadataConflict,
@@ -266,6 +267,58 @@ def review_credit_losses(
             )
         return []
     return losses(issue.values.credits)
+
+
+PUBLISHER_PATHS = frozenset({"ComicInfo/Publisher[1]", "MetronInfo/Publisher[1]/Name[1]"})
+
+
+def verified_publisher_alias(
+    metadata: SeriesRefreshState,
+    archive: ArchiveMetadataReconciliation,
+    proposed: MetadataSnapshot,
+    issue: MetadataSnapshot,
+    names: PublisherNames,
+) -> bool:
+    """Only normalize spellings of the saved publisher on this identified comic."""
+    parent, member = metadata.series, metadata.issues[0]
+    value = parent.values.publisher
+    baseline = parent.baseline
+    ci, mi = archive.comicinfo, archive.metroninfo
+    if (
+        not value
+        or not baseline
+        or baseline.values.publisher != value
+        or proposed.values.publisher != value
+        or "publisher" in parent.overrides
+        or any(o.field == "publisher" and o.user_override for o in baseline.origins)
+        or not ci.series.title
+        or not parent.values.title
+        or (
+            ci.series.title != parent.values.title
+            and not series_title_matches(ci.series.title, parent.values.title, issue, archive)
+        )
+        or not ci.issue.issue_number_text
+        or ci.issue.issue_number_text != member.values.issue_number_text
+        or archive.identity_conflicts
+        or not any(
+            ref in baseline.identities and ref.namespace == issue_ref.namespace
+            for ref in parent.identities
+            for issue_ref in member.identities
+        )
+        or (mi.metron and mi.metron.publisher_id and mi.series.publisher != value)
+    ):
+        return False
+    # A compound label can carry imprint information even when the parent matches.
+    labels = {label for label in (ci.series.publisher, mi.series.publisher) if label}
+    if not labels - {value} or any(
+        names.split(label)[1] or not names.same(label, value) for label in labels | {value}
+    ):
+        return False
+    root, _ = preserved_roots(archive.files)
+    volume = root.findtext("Volume")
+    return volume is None or volume.strip() in {
+        str(v) for v in (parent.values.volume, parent.values.year_start) if v
+    }
 
 
 def verified_comicinfo_corrections(

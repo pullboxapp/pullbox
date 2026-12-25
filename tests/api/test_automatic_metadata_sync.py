@@ -1364,6 +1364,105 @@ async def test_metron_series_volume_and_image_alias(
         assert (await refresh(sid))["counts"] == {"current": 1}
 
 
+@pytest.mark.parametrize(
+    "library,embedded,paired,expected,variant",
+    [
+        ("Marvel Comics", "Marvel", False, True, ""),
+        ("Marvel Comics", "Marvel", True, True, ""),
+        ("BOOM! Studios", "Boom! Studios", False, True, ""),
+        ("Image Comics", "Image", True, True, ""),
+        ("Example Press", "EP", True, True, ""),
+        ("Image Comics", "Skybound", False, False, ""),
+        ("DC Comics", "DC Comics - Vertigo", True, False, ""),
+        ("Marvel Comics", "Marvel", True, True, "separator"),
+        ("Marvel Comics", "Marvel", False, False, "separator"),
+        ("Marvel Comics", "Marvel", True, False, "publisher_id"),
+        ("Marvel Comics", "Marvel", True, False, "locked"),
+    ],
+)
+async def test_publisher_registry_applies_to_both_sync_paths(
+    sec_db, tmp_path, refresh, library, embedded, paired, expected, variant
+):
+    from pullbox.models.publisher import Publisher
+    from pullbox.schemas.metadata_snapshot import FieldOrigin, field_domain
+    from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
+    from pullbox.services.publisher_registry import ALIAS_KEY
+
+    async with prepared(sec_db, tmp_path) as (path, staged, plan):
+        sid = plan.target.binding.metadata.series.local_id
+        iid = plan.target.binding.metadata.issues[0].local_id
+        title = "Example: One" if variant == "separator" else "Example"
+        xml_title = title.replace(": ", " - ")
+        attributes = ' id="18"' if variant == "publisher_id" else ""
+        with ZipFile(staged.path) as source, ZipFile(path, "w") as archive:
+            archive.writestr("page.jpg", source.read("page.jpg"))
+            archive.writestr(
+                "ComicInfo.xml",
+                source.read("ComicInfo.xml")
+                .replace(b">Example<", f">{xml_title}<".encode())
+                .replace(
+                    b"</ComicInfo>", f"<Publisher>{embedded}</Publisher></ComicInfo>".encode()
+                ),
+            )
+            if paired:
+                publisher = f"<Publisher{attributes}><Name>{embedded}</Name></Publisher>"
+                archive.writestr(
+                    "MetronInfo.xml",
+                    source.read("MetronInfo.xml")
+                    .replace(b"<Name>Example</Name>", f"<Name>{xml_title}</Name>".encode())
+                    .replace(b"</Series>", f"</Series>{publisher}".encode()),
+                )
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+            session.add(
+                SystemConfig(
+                    key=ALIAS_KEY, value=json.dumps({"EP": "Example Press"}), value_type="str"
+                )
+            )
+            parent = Publisher(name=library)
+            session.add(parent)
+            await session.flush()
+            (await session.get(Series, sid)).publisher_id = parent.id
+            (await session.get(Series, sid)).title = title
+            file = await session.get(LibraryFile, plan.target.binding.library_file_id)
+            file.file_size = path.stat().st_size
+            file.file_modified_at = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+            baseline = plan.series.model_copy(
+                update={
+                    "values": plan.series.values.model_copy(
+                        update={"publisher": library, "title": title}
+                    ),
+                    "origins": (
+                        *plan.series.origins,
+                        FieldOrigin(
+                            field="publisher",
+                            domain=field_domain(plan.series.entity_kind, "publisher"),
+                            user_override=variant == "locked",
+                            observed_at=datetime.now(UTC),
+                        ),
+                    ),
+                }
+            )
+            await save_metadata_baselines(session, [MetadataBaselineWrite(sid, baseline)])
+        before = path.read_bytes()
+        async with sec_db() as session:
+            editor = await inspect_issue_sync(session, iid)
+            assert ("series.publisher" in {c.key for c in editor.preview.conflicts}) != expected
+        report = await refresh(sid)
+        if not expected:
+            assert report["counts"] == {"attention": 1}
+            assert path.read_bytes() == before
+            async with sec_db() as session:
+                assert (await session.scalar(select(UtilityJob))).state == "COMPLETED"
+            return
+        assert report["counts"] == {"written": 1}, report["targets"]
+        with ZipFile(path) as archive:
+            assert fromstring(archive.read("ComicInfo.xml")).findtext("Publisher") == library
+            assert fromstring(archive.read("MetronInfo.xml")).findtext("Publisher/Name") == library
+            assert archive.read("page.jpg") == b"page bytes"
+        assert (await refresh(sid))["counts"] == {"current": 1}
+
+
 async def seed_provider_dates(factory, sid, iid, *, evidence=True):
     from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
     from pullbox.models.publisher import Publisher

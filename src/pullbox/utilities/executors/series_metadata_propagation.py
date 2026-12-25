@@ -80,7 +80,7 @@ async def _log_sync_attention(
         code = error.code
         if code == "archive_decompressed_size":
             reason = f"{reason} Limit: {context['limit']:,} bytes."
-        if isinstance(error, ArchiveMetadataRenderError) and error.field:
+        if isinstance(error, ArchiveMetadataRenderError) and error.field and not fields:
             fields = [error.field]
     elif error is not None:
         code = type(error).__name__
@@ -153,11 +153,18 @@ async def process_projection(
         )
     if plan.mode == "sync" and result.result == ItemResult.FAILED:
         # A protected difference is a decision for the user, not a failed file write.
+        if isinstance(error, ArchiveMetadataRenderError):
+            if error.code == "catalog_count_review":
+                result.after_state["fields"] = ["series.issue_count"]
+            elif error.code == "resource_metadata_change" and error.field == "publisher":
+                result.after_state["fields"] = ["series.publisher"]
         if (
-            isinstance(error, ArchiveMetadataRenderError)
-            and error.code in {"unreconciled_field", "library_value_conflict"}
-        ) or (
-            error is None and ("fields" in result.after_state or "changes" in result.after_state)
+            (
+                isinstance(error, ArchiveMetadataRenderError)
+                and error.code in {"unreconciled_field", "library_value_conflict"}
+            )
+            or "fields" in result.after_state
+            or "changes" in result.after_state
         ):
             result.result = ItemResult.SKIPPED
             result.warning_message = result.error_message

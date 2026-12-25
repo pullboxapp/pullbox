@@ -217,6 +217,12 @@ async def test_verified_import_advances_count_when_metron_omits_it(
                 session, iid, check_catalog_count=True, automatic_pair=True
             )
             assert pair.previous_catalog_count == 1 and pair.preview.ready
+            from pullbox.services.series_metadata_propagation_rendering import REFRESH_FIELDS
+
+            projection = await issue_file_metadata.prepare_file_metadata(
+                session, iid, propagation_fields=REFRESH_FIELDS, check_catalog_count=True
+            )
+            assert projection.preview.file_page_count == 1
         assert path.read_bytes() == before
         report = await refresh(sid)
         assert report["counts"] == {"written": 1}, report["targets"]
@@ -224,6 +230,7 @@ async def test_verified_import_advances_count_when_metron_omits_it(
             ci = fromstring(archive.read("ComicInfo.xml"))
             mi = fromstring(archive.read("MetronInfo.xml"))
             assert ci.findtext("Count") == mi.findtext("Series/IssueCount") == "2"
+            assert ci.findtext("PageCount") == mi.findtext("PageCount") == "1"
             assert mi.findtext("IDS/ID") == "42" and mi.find("Series").get("id") == "12"
             assert archive.read("page.jpg") == b"page bytes"
         assert (await refresh(sid))["counts"] == {"current": 1}
