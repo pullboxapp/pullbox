@@ -38,6 +38,7 @@ from pullbox.services.direct_provider_quota import (
     provider_supports_quota,
 )
 from pullbox.services.direct_search_coordinator import persist_direct_search_discoveries
+from pullbox.services.intervention_comparison import Comparison, review_comparison
 from pullbox.services.search_review import review_notes
 from pullbox.services.search_runtime import should_auto_grab
 from pullbox.services.search_source_selection import rank_search_sources
@@ -77,6 +78,7 @@ class InterventionServiceLike(Protocol):
         validation: ValidationResult,
         *,
         review_notes: tuple[str, ...] = (),
+        comparison: Comparison | None = None,
     ) -> object: ...
 
     async def create_direct_pending_match(
@@ -87,6 +89,7 @@ class InterventionServiceLike(Protocol):
         result: DirectValidatedCandidate,
         *,
         review_notes: tuple[str, ...] = (),
+        comparison: Comparison | None = None,
     ) -> object: ...
 
     async def create_dc_pending_match(
@@ -97,6 +100,7 @@ class InterventionServiceLike(Protocol):
         search_log_id: int,
         *,
         review_notes: tuple[str, ...] = (),
+        comparison: Comparison | None = None,
     ) -> object: ...
 
 
@@ -213,6 +217,7 @@ async def route_search_acquisition(
                     review_notes=review_notes(
                         target, selected.validation, type_thresholds, generic=generic_indexer
                     ),
+                    comparison=review_comparison(target, selected.validation),
                 )
                 return SearchAcquisitionRoutingResult(
                     0,
@@ -255,6 +260,7 @@ async def route_search_acquisition(
                             selected.dc_result,
                             search_log_id,
                             review_notes=review_notes(target, selected.validation, type_thresholds),
+                            comparison=review_comparison(target, selected.validation),
                         )
                     return SearchAcquisitionRoutingResult(
                         0,
@@ -311,6 +317,7 @@ async def route_search_acquisition(
                 direct_result,
                 intervention_service,
                 notes=review_notes(target, selected.validation, type_thresholds),
+                comparison=review_comparison(target, selected.validation, direct_result.candidate),
             )
             return SearchAcquisitionRoutingResult(
                 0,
@@ -355,6 +362,9 @@ async def route_search_acquisition(
                     discovery.attempt_id,
                     direct_result,
                     review_notes=(str(exc),),
+                    comparison=review_comparison(
+                        target, selected.validation, direct_result.candidate
+                    ),
                 )
                 await session.commit()
                 return SearchAcquisitionRoutingResult(
@@ -508,6 +518,7 @@ async def _queue_direct_semantic_review(
     intervention_service: InterventionServiceLike,
     *,
     notes: tuple[str, ...],
+    comparison: Comparison,
 ) -> bool:
     attempt = await session.get(DirectAcquisitionAttempt, attempt_id)
     if attempt is None or result is None:
@@ -540,7 +551,7 @@ async def _queue_direct_semantic_review(
         },
     )
     await intervention_service.create_direct_pending_match(
-        session, issue_id, attempt_id, result, review_notes=notes
+        session, issue_id, attempt_id, result, review_notes=notes, comparison=comparison
     )
     return True
 

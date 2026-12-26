@@ -24,6 +24,8 @@ from pullbox.models.issue import IssueType
 from pullbox.services.search_query_helpers import without_repeated_event
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from pullbox.core.release_parser import ParsedRelease
     from pullbox.core.source_metadata import SourceMetadata
     from pullbox.providers.direct.contract import DirectCandidate
@@ -270,12 +272,20 @@ def special_review_series(
     return name if base and NameMatcher.normalize(name) == NameMatcher.normalize(base) else None
 
 
-def _binding_agrees(wanted: str, actual: str) -> bool:
+def binding_agrees(wanted: str, actual: str) -> bool:
     return wanted == actual or (
         wanted in _PAPER
         and actual in _PAPER
         and (wanted in _GENERIC_PAPER or actual in _GENERIC_PAPER)
     )
+
+
+def offered_editions(facts: list[PublicationFacts], titles: set[str]) -> set[str]:
+    offered = {label for f in facts for label in f.edition_types}
+    for title in titles:
+        for label in _EDITION_LABEL.findall(title):
+            offered.update(normalize(label=label.replace(".", " ")).edition_types)
+    return offered
 
 
 def _collection_review(
@@ -294,10 +304,7 @@ def _collection_review(
         expected.clear()
     if (e.compatible_binding or kind == release_kind) and kind in _EDITION_TYPES:
         expected.add(_EDITION_TYPES[kind])
-    offered = {label for f in facts for label in f.edition_types}
-    for title in titles:
-        for label in _EDITION_LABEL.findall(title):
-            offered.update(normalize(label=label.replace(".", " ")).edition_types)
+    offered = offered_editions(facts, titles)
     expected_family = expected & _EDITIONS
     offered_family = offered & _EDITIONS
     if len(expected_family) > 1:
@@ -386,16 +393,18 @@ def _exact_numbered_release(
     return m.year in years if years else m.year == t.discovery_series_year
 
 
-def compare_release(
-    t: IssueSearchTarget, m: SourceMetadata, kind: IssueType, direct: DirectCandidate | None
-) -> ReleaseEvidence:
-    p = t.publication
-    e = ReleaseEvidence()
-    titles = {m.original_title}
-    publishers = {m.publisher} if m.publisher else set()
+def release_attributes(
+    titles: set[str], direct: DirectCandidate | None
+) -> tuple[list[PublicationFacts], set[str], set[str]]:
+    """Use the same title and provider labels for matching and Intervention."""
+    facts = [publication_hint(title).facts for title in titles]
+    bindings = set().union(*(binding_options(title) for title in titles))
+    publishers: set[str] = set()
     if direct:
-        titles.add(direct.raw_title)
-        e.language = language_code(direct.parsed.language)
+        for label in (direct.parsed.edition, direct.parsed.format):
+            if label:
+                facts.append(publication_hint(label, label=True).facts)
+                bindings.update(binding_options(label))
         if direct.parsed.publisher:
             publishers.add(direct.parsed.publisher)
     for title in titles:
@@ -403,6 +412,45 @@ def compare_release(
             publisher = re.sub(r"\s+[12][0-9]{3}$", "", label.strip())
             if key(publisher) in BUILTINS:
                 publishers.add(publisher)
+    return facts, bindings, publishers
+
+
+def expected_binding(t: IssueSearchTarget, kind: IssueType) -> str | None:
+    # A verified edition can refine an HC/TPB target without erasing its binding.
+    p = t.publication
+    binding = p.binding
+    if p.sources.get("binding") == "legacy" and kind not in {IssueType.HC, IssueType.TPB}:
+        binding = None
+    if p.sources.get("binding") in {None, "legacy"} and not binding:
+        binding = _BINDINGS.get(kind) or (_BINDINGS.get(t.issue_type) if p.edition_types else None)
+    return binding
+
+
+def release_identifiers(
+    target: IssueSearchTarget, titles: set[str]
+) -> Iterator[tuple[str, str, str, str | None]]:
+    """Yield the requested code, printed label and validated comparison value together."""
+    for scheme, pattern, wanted in (("ISBN", _ISBN, target.isbn), ("UPC", _UPC, target.upc)):
+        if not wanted:
+            continue
+        for title in titles:
+            for raw in pattern.findall(title):
+                code = exact_cover_code(raw) if scheme == "UPC" else barcode_gtin("isbn", raw)
+                yield scheme, wanted, raw, code
+
+
+def compare_release(
+    t: IssueSearchTarget, m: SourceMetadata, kind: IssueType, direct: DirectCandidate | None
+) -> ReleaseEvidence:
+    p = t.publication
+    e = ReleaseEvidence()
+    titles = {m.original_title}
+    if direct:
+        titles.add(direct.raw_title)
+        e.language = language_code(direct.parsed.language)
+    facts, bindings, publishers = release_attributes(titles, direct)
+    if m.publisher:
+        publishers.add(m.publisher)
     if t.publisher:
         e.publisher_mismatch = any(not t.publisher_names.same(t.publisher, v) for v in publishers)
 
@@ -421,21 +469,9 @@ def compare_release(
             + ", ".join(sorted(k.replace("_", " ") for k in conflicts))
             + "."
         )
-    facts = [publication_hint(title).facts for title in titles]
-    bindings = set().union(*(binding_options(title) for title in titles))
-    if direct:
-        for label in (direct.parsed.edition, direct.parsed.format):
-            if label:
-                facts.append(publication_hint(label, label=True).facts)
-                bindings.update(binding_options(label))
-    # A verified edition can refine an HC/TPB target without erasing its binding.
-    binding = p.binding
-    if p.sources.get("binding") == "legacy" and kind not in {IssueType.HC, IssueType.TPB}:
-        binding = None
-    if p.sources.get("binding") in {None, "legacy"} and not binding:
-        binding = _BINDINGS.get(kind) or (_BINDINGS.get(t.issue_type) if p.edition_types else None)
+    binding = expected_binding(t, kind)
     if binding and bindings:
-        e.compatible_binding = all(_binding_agrees(binding, b) for b in bindings)
+        e.compatible_binding = all(binding_agrees(binding, b) for b in bindings)
         if not e.compatible_binding:
             found = ", ".join(sorted(b.replace("_", " ") for b in bindings))
             e.review = f"Binding differs: expected {binding.replace('_', ' ')}, found {found}."
@@ -491,14 +527,9 @@ def compare_release(
         if e.alternative and direct and direct.parsed.year and direct.parsed.year != m.year:
             e.alternative = False
 
-    for scheme, pattern, wanted in (("ISBN", _ISBN, t.isbn), ("UPC", _UPC, t.upc)):
-        if not wanted:
-            continue
-        for title in titles:
-            for raw in pattern.findall(title):
-                code = exact_cover_code(raw) if scheme == "UPC" else barcode_gtin("isbn", raw)
-                if code and code != wanted:
-                    e.review = f"The release {scheme} differs from the library edition."
-                elif code:
-                    e.identifier = scheme
+    for scheme, wanted, _, code in release_identifiers(t, titles):
+        if code and code != wanted:
+            e.review = f"The release {scheme} differs from the library edition."
+        elif code:
+            e.identifier = scheme
     return e

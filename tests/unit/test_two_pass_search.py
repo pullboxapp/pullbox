@@ -21,11 +21,13 @@ import pytest
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from pullbox.core.release_parser import parse_release_title
 from pullbox.models import Base
 from pullbox.models.issue import Issue, IssueStatus, IssueType
 from pullbox.models.library import MatchConfidence
 from pullbox.models.series import Series, SeriesStatus, SeriesType
 from pullbox.providers.base import ReleaseResult
+from pullbox.services.release_validator import ValidationResult
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -53,23 +55,18 @@ def _make_release(
     )
 
 
-def _make_validation(confidence: MatchConfidence = MatchConfidence.HIGH) -> MagicMock:
-    v = MagicMock()
-    v.confidence = confidence
-    v.is_match = True
-    v.parsed = MagicMock()
-    v.parsed.series_name = "Batman"
-    v.parsed.issue_number = 1.0
-    v.parsed.year = 2016
-    v.parsed.issue_type = IssueType.TPB
-    v.series_similarity = 0.98
-    v.issue_match = True
-    v.year_match = True
-    v.issue_type_match = True
-    v.review_reason = None
-    v.matching_type = None
-    v.rejection_reason = None
-    return v
+def _make_validation(release: ReleaseResult, confidence: MatchConfidence) -> ValidationResult:
+    return ValidationResult(
+        release=release,
+        parsed=parse_release_title(release.title),
+        confidence=confidence,
+        is_match=True,
+        match_type="exact",
+        series_similarity=0.98,
+        issue_match=True,
+        year_match=True,
+        issue_type_match=True,
+    )
 
 
 def _common_patches(factory: object) -> dict[str, MagicMock | AsyncMock]:
@@ -199,7 +196,7 @@ class TestTwoPassSearch:
         mock_release = _make_release()
         # TPB default threshold is "never", so even HIGH gets queued.
         # Use custom thresholds to allow auto-grab for this test.
-        mock_validation = _make_validation(MatchConfidence.HIGH)
+        mock_validation = _make_validation(mock_release, MatchConfidence.HIGH)
 
         with (
             patch(
@@ -254,7 +251,7 @@ class TestTwoPassSearch:
         factory = tpb_db["factory"]
 
         mock_release = _make_release()
-        mock_validation = _make_validation(MatchConfidence.LOW)
+        mock_validation = _make_validation(mock_release, MatchConfidence.LOW)
 
         with (
             patch(
@@ -292,7 +289,9 @@ class TestTwoPassSearch:
 
             # LOW confidence with TPB "never" threshold → queued
             mock_download.send_to_client.assert_not_called()
-            mock_intervention.create_pending_match.assert_called_once()
+            mock_intervention.create_pending_match.assert_awaited_once()
+            comparison = mock_intervention.create_pending_match.await_args.kwargs["comparison"]
+            assert comparison["series"]["detected"] == "Batman"
             assert result["queued"] >= 1
 
     @pytest.mark.asyncio
@@ -308,7 +307,7 @@ class TestTwoPassSearch:
             title="Batman 001 (2016) Generic.cbz",
             url="https://indexer.example.com/dl/generic",
         )
-        mock_validation = _make_validation(MatchConfidence.HIGH)
+        mock_validation = _make_validation(mock_release_pass2, MatchConfidence.HIGH)
 
         with (
             patch(
@@ -364,7 +363,7 @@ class TestTwoPassSearch:
         factory = tpb_db["factory"]
 
         mock_release = _make_release()
-        mock_validation = _make_validation(MatchConfidence.LOW)
+        mock_validation = _make_validation(mock_release, MatchConfidence.LOW)
 
         with (
             patch(

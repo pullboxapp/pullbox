@@ -328,6 +328,10 @@ async def test_repeated_direct_search_reuses_only_identical_open_semantic_review
         original = (await session.scalars(select(PendingMatch))).one()
         assert "automatic" in original.match_details["review_notes"][0].lower()
         assert "disabled" in original.match_details["review_notes"][0].lower()
+        comparison = original.match_details["comparison"]
+        assert comparison["issue"]["detected"] == "#1"
+        assert comparison["series"]["expected"] == "Batman"
+        assert "https://" not in str(comparison)
         owner = (await session.scalars(select(DirectAcquisitionAttempt))).one()
         if difference == "candidate":
             owner.provider_candidate_id = "different-edition-same-display-title"

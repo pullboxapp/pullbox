@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     from pullbox.services.direct_one_shot_review import OneShotFile, OneShotReview, SeriesLinkOffer
     from pullbox.services.direct_search_coordinator import DirectValidatedCandidate
     from pullbox.services.download_service import DownloadService
+    from pullbox.services.intervention_comparison import Comparison
     from pullbox.services.release_validator import ValidationResult
 
 logger = structlog.get_logger(__name__)
@@ -138,6 +139,7 @@ class InterventionService:
         indexer_id: int | None = None,
         *,
         review_notes: tuple[str, ...] = (),
+        comparison: Comparison | None = None,
     ) -> PendingMatch | None:
         """Create a pending match if one doesn't already exist for this issue+URL.
 
@@ -170,6 +172,7 @@ class InterventionService:
             "type_match": validation.issue_type_match,
             "review_reason": validation.review_reason,
             "review_notes": list(review_notes),
+            "comparison": comparison,
             "rejection_flags": [],
             "size_warning": validation.size_warning,
             "indexer_name": release.indexer_name,
@@ -209,12 +212,18 @@ class InterventionService:
         search_log_id: int,
         *,
         review_notes: tuple[str, ...] = (),
+        comparison: Comparison | None = None,
     ) -> PendingMatch | None:
         """Use the shared review UI while preserving the exact client/file route."""
         from pullbox.services.airdcpp_search_acquisition import dc_review_snapshot
 
         pending = await self.create_pending_match(
-            session, issue_id, result.release, result.validation, review_notes=review_notes
+            session,
+            issue_id,
+            result.release,
+            result.validation,
+            review_notes=review_notes,
+            comparison=comparison,
         )
         if pending is not None:
             pending.match_details = {
@@ -235,6 +244,7 @@ class InterventionService:
         result: DirectValidatedCandidate,
         *,
         review_notes: tuple[str, ...] = (),
+        comparison: Comparison | None = None,
     ) -> PendingMatch | None:
         """Adapt one direct candidate into the existing intervention contract."""
         locator = f"pullbox-direct://attempt/{attempt_id}"
@@ -281,6 +291,7 @@ class InterventionService:
                 "type_match": validation.issue_type_match,
                 "review_reason": validation.review_reason,
                 "review_notes": list(review_notes),
+                "comparison": comparison,
                 "rejection_flags": [],
                 "size_warning": validation.size_warning,
             },

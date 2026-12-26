@@ -9078,6 +9078,47 @@ input[type="range"].range-pb::-moz-range-thumb {
   }
 }
 
+.intervention-scroll {
+  container: intervention / inline-size;
+}
+.intervention-review {
+  position: sticky;
+  left: 0;
+  width: 100cqw;
+}
+.intervention-comparison th[scope="row"] {
+  background: transparent;
+  border-bottom: none;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 500;
+  letter-spacing: normal;
+  text-transform: none;
+}
+.intervention-comparison tbody tr + tr {
+  border-top: 1px solid var(--pb-border-subtle);
+}
+.intervention-comparison :is(th, td) {
+  overflow-wrap: anywhere;
+}
+@container intervention (max-width: 47.5rem) {
+  .intervention-review > .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .intervention-review .col-span-2 {
+    grid-column: auto;
+  }
+  .intervention-comparison :is(th, td) {
+    padding: 0.5rem;
+  }
+  .intervention-comparison th:first-child {
+    width: 30%;
+  }
+  .intervention-comparison .pill {
+    white-space: normal;
+  }
+}
+
 .import-review-scroll {
   container: import-review / inline-size;
 }

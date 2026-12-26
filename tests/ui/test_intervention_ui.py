@@ -66,6 +66,31 @@ async def test_review_explanations_in_queue_and_resolved_history(client, _db_fac
     assert "Small for collection (18 MB)" in history.text
 
 
+async def test_review_comparison_distinguishes_saved_search_from_legacy_rows(client, _db_factory):
+    first, second = await _seed_pending_matches(_db_factory, count=2)
+    async with _db_factory.begin() as session:
+        pending = await session.get_one(PendingMatch, first)
+        pending.match_details = {
+            **pending.match_details,
+            "comparison": {
+                "series": {"expected": "Original name", "detected": "<script>Title</script>"},
+                "issue": {"expected": "#1", "detected": ""},
+                "year": {"expected": "2016", "detected": "2010", "note": "Different"},
+            },
+        }
+    response = await client.get("/intervention")
+    assert response.status_code == 200
+    assert response.text.count("Expected") == response.text.count("Detected") == 2
+    assert 'data-testid="intervention-comparison-' + str(second) + '"' in response.text
+    assert (
+        "Original name" in response.text and "&lt;script&gt;Title&lt;/script&gt;" in response.text
+    )
+    assert "<script>Title</script>" not in response.text
+    assert "Not listed" in response.text and "Different" in response.text
+    assert response.text.count("Current library values") == 1
+    assert "Parsed issue / year" not in response.text
+
+
 async def test_metadata_recovery_uses_named_icon_action(client, _db_factory):
     [pending_id] = await _seed_pending_matches(_db_factory, count=1)
     async with _db_factory.begin() as session:
@@ -86,6 +111,7 @@ async def test_metadata_recovery_uses_named_icon_action(client, _db_factory):
     markup = button.group()
     assert "downloads-action-btn" in markup
     assert 'aria-label="Review metadata"' in markup
+    assert "intervention-comparison-" not in markup
     assert 'data-tip="Review metadata"' in markup
     assert "<svg " in markup and 'aria-hidden="true"' in markup
     assert not re.sub(r"<[^>]+>", "", markup).strip()

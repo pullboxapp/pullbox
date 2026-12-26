@@ -93,6 +93,7 @@ async def test_queued_explanations_keep_matching_decisions_separate(kind, releas
     reviews.create_pending_match.assert_awaited_once()
     call = reviews.create_pending_match.await_args
     assert call.args[3] is v
+    assert call.kwargs["comparison"]["series"]["expected"] == "Example"
     notes = " ".join(call.kwargs["review_notes"]).lower()
     assert all(word in notes for word in expected), notes
     assert should_auto_grab(v.confidence, kind, {kind.value: "low"}, validation=v)
@@ -292,6 +293,78 @@ def test_legacy_only_series_hint_does_not_reclassify_issue():
     assert _check(t, "Black Mass Rising 01 (2024)").matching_type == IssueType.ISSUE
 
 
+def test_review_comparison_keeps_edition_binding_and_volume_independent():
+    from pullbox.services.intervention_comparison import review_comparison
+
+    t = replace(_book(binding="hardcover", edition_types=("omnibus",)), series_title="Death Metal")
+    comparison = review_comparison(t, _check(t, "Death Metal Omnibus TPB 01 (2013)"))
+    assert comparison["type"]["expected"] == "Collected Edition"
+    assert comparison["binding"] == {
+        "expected": "Hardcover",
+        "detected": "Trade Paperback",
+        "note": "Different",
+    }
+    assert comparison["edition"]["expected"] == comparison["edition"]["detected"] == "Omnibus"
+    assert "binding" in review_comparison(t, _check(t, "Death Metal Omnibus 01 (2013)"))
+    assert not review_comparison(t, _check(t, "Death Metal Omnibus 01 (2013)"))["binding"][
+        "detected"
+    ]
+
+    t = replace(
+        _book(binding="trade_paperback", volume_number=2),
+        series_title="Judge Dredd",
+        issue_type=IssueType.ISSUE,
+        series_issue_count=3,
+    )
+    book = review_comparison(t, _check(t, "Judge Dredd TPB 02 (2013)"))
+    assert book["volume"]["expected"] == book["volume"]["detected"] == "2"
+    assert "issue" not in book
+
+
+def test_review_comparison_distinguishes_unknown_from_different_and_alternative():
+    from pullbox.services.intervention_comparison import review_comparison
+
+    t = IssueSearchTarget(
+        1,
+        1,
+        "Daredevil",
+        1,
+        IssueType.ISSUE,
+        series_year=2026,
+        release_year=2026,
+        alternative_number="688",
+        verified_alternative=True,
+    )
+    alt = review_comparison(t, _check(t, "Daredevil #688 (2026)"))
+    assert alt["issue"] == {"expected": "#1", "detected": "#688", "note": "Alternative number"}
+    missing = review_comparison(t, _check(t, "Daredevil #1"))
+    assert missing["year"]["expected"] == "2026" and not missing["year"]["detected"]
+    changed = review_comparison(t, _check(t, "Daredevil #1 (2010)"))
+    assert changed["year"] == {"expected": "2026", "detected": "2010", "note": "Different"}
+    numberless = review_comparison(t, _check(t, "Daredevil.cbr"))
+    assert not numberless["issue"]["detected"]
+
+
+@pytest.mark.parametrize("number", [-1, 0, 0.5])
+def test_review_comparison_preserves_exact_issue_numbers_and_pack_coverage(number):
+    from pullbox.services.intervention_comparison import review_comparison
+
+    t = IssueSearchTarget(1, 1, "Example", number, IssueType.ISSUE, series_year=2024)
+    v = _check(t, f"Example #{number} (2024)")
+    row = review_comparison(t, v)["issue"]
+    assert row["expected"] == row["detected"] == f"#{number}"
+    pack = replace(v, parsed=replace(v.parsed, is_pack=True, pack_range="0.5-5", issue_number=None))
+    assert review_comparison(t, pack)["issue"]["detected"] == "#0.5-5"
+
+
+def test_review_keeps_a_missing_special_designation_visible():
+    from pullbox.services.intervention_comparison import review_comparison
+
+    t = IssueSearchTarget(1, 1, "Example", 1, IssueType.SPECIAL, series_year=2023)
+    rows = review_comparison(t, _check(t, "Example #1 (2023)"))
+    assert rows["designation"] == {"expected": "Special", "detected": ""}
+
+
 def test_compound_edition_is_independent_of_binding():
     t = replace(_book(binding="hardcover", edition_types=("omnibus",)), series_title="Death Metal")
     for label in ("Omnibus", "Omnibus HC"):
@@ -489,6 +562,36 @@ def test_alternative_number_needs_verified_origin_exact_year_series_and_suffix()
     ):
         assert not _check(t, release).is_match
     assert not _check(replace(t, issue_number_text="1AU"), "Daredevil #1 (2026)").is_match
+
+
+@pytest.mark.parametrize(
+    "key,code,note",
+    [
+        ("upc", "03600029145200121", "Different"),
+        ("upc", "036000291452", "Partial"),
+        ("isbn", "9780306406156", "Unverified"),
+        ("isbn", "0-306-40615-2", "Equivalent"),
+    ],
+)
+def test_comparison_explains_identifier_evidence(key, code, note):
+    from pullbox.services.intervention_comparison import review_comparison
+
+    t = IssueSearchTarget(
+        1,
+        1,
+        "Daredevil",
+        1,
+        IssueType.ISSUE,
+        series_year=2026,
+        isbn="9780306406157",
+        upc="03600029145200111",
+    )
+    v = _check(t, f"Daredevil #1 [{key.upper()} {code}]")
+    assert review_comparison(t, v)[key] == {
+        "expected": getattr(t, key),
+        "detected": code,
+        "note": note,
+    }
 
 
 def test_full_identifiers_only_corroborate_an_existing_match():

@@ -911,7 +911,9 @@ async def test_download_issue_direct_status_branches(
                 _validation: object,
                 *,
                 review_notes: tuple[str, ...] = (),
+                comparison: dict[str, dict[str, str]] | None = None,
             ) -> None:
+                assert comparison and comparison["series"]["expected"] == "Absolute Superman"
                 self.pending = True
 
         monkeypatch.setattr(

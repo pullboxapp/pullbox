@@ -19,7 +19,7 @@
 >
   {% if pending_matches %}
     <div id="intervention-list" data-testid="intervention-list">
-      {% call mission_control_table("intervention-queue-table", table_class="min-w-[760px] lg:min-w-[980px]") %}
+      {% call mission_control_table("intervention-queue-table", wrap_class="intervention-scroll", table_class="min-w-[760px] lg:min-w-[980px]") %}
           <thead>
             <tr>
               <th class="c w-[32px]">SEL</th>
@@ -84,6 +84,7 @@
                       data-tip="Details"
                       data-tip-pos="left"
                       aria-label="Toggle details"
+                      aria-controls="intervention-details-{{ pm.id }}"
                       :aria-expanded="expanded ? 'true' : 'false'"
                     >
                       <svg class="transition-transform" :class="expanded && 'rotate-180'" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -218,18 +219,16 @@
                   </span>
                 </td>
               </tr>
-              <tr x-show="expanded" x-cloak class="table-detail-row">
+              <tr id="intervention-details-{{ pm.id }}" x-show="expanded" x-cloak class="table-detail-row">
                 <td colspan="8" class="!p-0">
-                  <div class="border-t border-pb-border bg-pb-surface px-4 py-4 sm:px-5">
+                  <div class="border-t border-pb-border bg-pb-surface px-4 py-4 sm:px-5{% if meta.lane == 'review' %} intervention-review{% endif %}">
+                    {% if meta.lane == 'review' %}
+                    {% include "partials/intervention_comparison.html" %}
+                    {% else %}
                     <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
                       <div class="rounded-2xl border border-pb-border bg-pb-card px-4 py-3">
-                        <div class="text-[10px] font-semibold uppercase tracking-wider text-pb-text-dim">{{ 'Recovery needed' if meta.lane == 'recovery' else 'Why it needs review' }}</div>
-                        <div class="mt-2 text-sm text-pb-text-sec">{{ meta.recovery_summary if meta.lane == 'recovery' else meta.review_reason_summary }}</div>
-                        {% if meta.lane == 'review' %}
-                        {% for note in meta.review_additional %}
-                        <p class="mt-2 text-sm text-pb-text-sec">{{ note }}</p>
-                        {% endfor %}
-                        {% endif %}
+                        <div class="text-[10px] font-semibold uppercase tracking-wider text-pb-text-dim">Recovery needed</div>
+                        <div class="mt-2 text-sm text-pb-text-sec">{{ meta.recovery_summary }}</div>
                         {% if meta.replacement_recovery %}
                         <p class="mt-2 text-sm text-pb-text-sec">This file contains a story-only extract. Find or import a complete copy, then confirm replacement. Changing metadata cannot restore missing stories. The current file stays in place until replacement succeeds.</p>
                         <p class="mt-2 text-sm text-pb-text-sec">Already replaced it? Recheck the library copy to finish recovery without another download.</p>
@@ -305,6 +304,7 @@
                       </div>
                       {% endif %}
                     </div>
+                    {% endif %}
                   </div>
                 </td>
               </tr>

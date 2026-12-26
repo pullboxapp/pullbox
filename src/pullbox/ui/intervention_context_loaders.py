@@ -7,11 +7,13 @@ from typing import TYPE_CHECKING
 from sqlalchemy import ColumnElement, String, cast, func, or_, select
 from sqlalchemy.orm import joinedload
 
+from pullbox.core.search_preferences import PUBLICATION_LABELS
 from pullbox.models.indexer import IndexerConfig
 from pullbox.models.issue import Issue
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.models.series import Series
 from pullbox.services.direct_pack_review import legacy_pack_review_rows
+from pullbox.ui.formatters import format_issue_number
 from pullbox.ui.intervention_filter_helpers import (
     INTERVENTION_REASON_LABELS,
     build_intervention_item_meta,
@@ -32,6 +34,30 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 INTERVENTION_PAGE_SIZE = 25
+
+
+def _legacy_comparison(pm: PendingMatch) -> dict[str, dict[str, str]]:
+    """Older rows lack a search target. Use only already-loaded, clearly labeled values."""
+    issue = pm.issue
+    details = pm.match_details or {}
+    number = details.get("parsed_issue")
+    if isinstance(number, (float, int)):
+        number = format_issue_number(number)
+    return {
+        "series": {"expected": issue.series.title, "detected": details.get("parsed_series") or ""},
+        "issue": {
+            "expected": "#" + format_issue_number(issue.issue_number, issue.issue_number_text),
+            "detected": "#" + str(number).lstrip("#") if number else "",
+        },
+        "year": {
+            "expected": str(issue.series.year_start or ""),
+            "detected": str(details.get("parsed_year") or ""),
+        },
+        "type": {
+            "expected": PUBLICATION_LABELS.get(issue.issue_type, ""),
+            "detected": PUBLICATION_LABELS.get(str(details.get("parsed_type")), ""),
+        },
+    }
 
 
 async def load_intervention_source_options(
@@ -188,6 +214,11 @@ async def load_intervention_queue_context(
                 metadata_recovery=False,
                 recovery_summary="Recheck the retained pack; no new download is needed",
             )
+    else:
+        for pm in pending_matches:
+            saved = (pm.match_details or {}).get("comparison")
+            item_meta[pm.id]["comparison"] = saved or _legacy_comparison(pm)
+            item_meta[pm.id]["legacy_comparison"] = not saved
 
     return {
         "tab": "queue",

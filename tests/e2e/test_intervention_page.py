@@ -397,6 +397,104 @@ class TestInterventionPage:
         finally:
             live_server.run_on_server(cleanup((first, second)))
 
+    def test_match_comparison_shows_search_evidence_and_opens_manual_search(
+        self, authed_page, seeded_server, live_server
+    ):
+        from pullbox.database import get_session_factory
+        from pullbox.models.issue import IssueType
+        from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
+        from pullbox.providers.base import ReleaseResult
+        from pullbox.schemas.publication import PublicationRead
+        from pullbox.services.intervention_comparison import review_comparison
+        from pullbox.services.intervention_service import InterventionService
+        from pullbox.services.release_validator import ReleaseValidator
+        from pullbox.services.search_targets import IssueSearchTarget
+
+        async def seed():
+            target = IssueSearchTarget(
+                1,
+                1,
+                "Batman",
+                1,
+                IssueType.HC,
+                series_year=2016,
+                publication=PublicationRead(
+                    publication_type="collected_edition", binding="hardcover"
+                ),
+            )
+            release = ReleaseResult(
+                "Batman TPB 01 (2016)",
+                "Test indexer",
+                "https://example.invalid/compare",
+                None,
+                1,
+                None,
+                None,
+                None,
+                False,
+            )
+            matches, _ = ReleaseValidator().validate_all_results(
+                [release],
+                target=target,
+                wanted_series=target.series_title,
+                wanted_issue=target.issue_number,
+                wanted_year=target.series_year,
+                wanted_issue_type=target.issue_type,
+            )
+            (result,) = matches
+            async with get_session_factory()() as session:
+                row = await InterventionService().create_pending_match(
+                    session, 1, result.release, result, comparison=review_comparison(target, result)
+                )
+                await session.commit()
+                return row.id
+
+        async def cleanup(row_id):
+            async with get_session_factory()() as session:
+                row = await session.get_one(PendingMatch, row_id)
+                assert row.status == PendingMatchStatus.PENDING
+                await session.delete(row)
+                await session.commit()
+
+        row_id = live_server.run_on_server(seed())
+        try:
+            page = authed_page
+            page.set_viewport_size({"width": 1280, "height": 900})
+            InterventionPage(page, seeded_server).goto()
+            toggle = page.get_by_test_id(f"intervention-item-details-toggle-{row_id}")
+            table = page.get_by_test_id(f"intervention-comparison-{row_id}")
+            expect(table).not_to_be_visible()
+            toggle.press("Enter")
+            expect(table).to_be_visible(timeout=2500)
+            expect(table.get_by_role("columnheader")).to_have_text(
+                ["Field", "Expected", "Detected"]
+            )
+            binding = table.get_by_role("row", name="Binding")
+            expect(binding).to_contain_text("Hardcover")
+            expect(binding).to_contain_text("Trade Paperback")
+            expect(binding).to_contain_text("Different")
+            expect(table).to_be_in_viewport(ratio=1)
+            page.set_viewport_size({"width": 390, "height": 844})
+            for end in (False, True):
+                assert table.evaluate(
+                    """(table, end) => {
+                    const wrap = table.closest(".series-mission-control-table-wrap");
+                    wrap.scrollLeft = end ? wrap.scrollWidth : 0;
+                    const bounds = table.getBoundingClientRect();
+                    const viewport = wrap.getBoundingClientRect();
+                    return bounds.left >= viewport.left && bounds.right <= viewport.right;
+                }""",
+                    end,
+                )
+            page.set_viewport_size({"width": 1280, "height": 900})
+            toggle.press("Space")
+            expect(table).not_to_be_visible()
+            toggle.click()
+            page.get_by_role("button", name="Find another result", exact=True).click()
+            expect(page.get_by_test_id("issue-search-modal")).to_be_visible()
+        finally:
+            live_server.run_on_server(cleanup(row_id))
+
     def test_intervention_renders_stable_shell(
         self,
         authed_page,
