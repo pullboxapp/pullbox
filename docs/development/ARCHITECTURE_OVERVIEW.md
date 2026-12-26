@@ -911,6 +911,13 @@ Wanted issue or manual search
   any pending review and client identity, resumes monitoring
   of the existing transfer and never schedules a resubmission. Clearing a hold
   only releases the local reservation; it does not remove anything in the client.
+  Intervention and Background Activity link directly to the affected queue row
+  without polling the client or changing the hold. After a transfer leaves
+  the queue, its link displays the saved outcome while the record exists.
+  Automatic reconnections, manual reconnections and local hold clears append a
+  UTC timestamp, action and evidence category to the download in the same
+  transaction. This history follows the download through post-processing and is
+  removed with it. Ordinary acknowledgments and polling are not recovery events.
 - Scheduled searches and search-on-add open two calendar days before the
   Store date in the application timezone. If the Store date is missing, use
   the cover date; an issue with neither date remains eligible. Explicit issue,

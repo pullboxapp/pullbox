@@ -5,7 +5,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Protocol
+from typing import Annotated, Protocol
 
 import structlog
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -957,6 +957,20 @@ async def load_download_history_context(
     }
 
 
+RecoveryTarget = Annotated[int | None, Query(ge=1, le=2**63 - 1)]
+
+
+async def _queue_for_request(session: AsyncSession, recovery: int | None) -> dict[str, object]:
+    context = await load_download_queue_context(session)
+    if recovery is not None:
+        # Queue rows are already in this session. A stale link can outlive its queue row.
+        target = await session.get(DownloadHistory, recovery)
+        context["recovery_id"] = recovery
+        context["recovery_in_queue"] = target is not None and target.state in _DOWNLOAD_QUEUE_STATES
+        context["recovery_target"] = target
+    return context
+
+
 @router.get("/downloads", response_class=HTMLResponse, include_in_schema=False)
 async def downloads(
     request: Request,
@@ -968,10 +982,11 @@ async def downloads(
     search: str = Query(""),
     sort: str = Query("-updated_at"),
     page: int = Query(1, ge=1),
+    recovery: RecoveryTarget = None,
 ) -> Response:
     """Render the downloads page with queue and history tabs."""
     normalized_tab = tab if tab in {"queue", "history"} else "queue"
-    queue_ctx = await load_download_queue_context(session)
+    queue_ctx = await _queue_for_request(session, recovery if normalized_tab == "queue" else None)
     history_ctx: dict[str, object] = {}
     if normalized_tab == "history":
         history_ctx = await load_download_history_context(
@@ -1012,9 +1027,10 @@ async def htmx_download_queue(
     request: Request,
     user: AuthenticatedUser,
     session: DbSession,
+    recovery: RecoveryTarget = None,
 ) -> Response:
     """Return the download queue partial for HTMX polling."""
-    queue_ctx = await load_download_queue_context(session)
+    queue_ctx = await _queue_for_request(session, recovery)
     return _templates().TemplateResponse(
         request,
         "partials/download_queue_bundle.html",

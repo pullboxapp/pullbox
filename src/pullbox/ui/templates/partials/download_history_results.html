@@ -77,6 +77,7 @@
               <span class="downloads-release-name tooltip-wrap" data-tooltip-auto data-tip-size="wide">
                 <span class="block truncate" data-tooltip-measure>{{ dl.title }}</span>
               </span>
+              {% include "partials/download_recovery_events.html" %}
             </td>
             <td>
               {% if dl.issue and dl.issue.series %}
@@ -93,7 +94,7 @@
                   </svg>
                   Completed
                 {% elif is_cancelled %}
-                  Cancelled
+                  {{ "Hold cleared" if dl.recovery_history and dl.recovery_history[-1].action == "cleared" else "Cancelled" }}
                 {% else %}
                   <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>

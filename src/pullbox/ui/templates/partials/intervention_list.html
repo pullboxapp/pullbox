@@ -125,7 +125,7 @@
                     </button>
 
                     {% if details.submission_hold %}
-                    <a href="/downloads" hx-boost="false" class="btn-ghost btn-sm" data-testid="intervention-held-{{ pm.id }}">View in Downloads</a>
+                    <a href="/downloads?recovery={{ details.submission_hold.download_id }}" hx-boost="false" class="btn-ghost btn-sm" data-testid="intervention-held-{{ pm.id }}">View in Downloads</a>
                     {% else %}
                     {% if meta.lane == 'recovery' %}
                     {% if pm.match_details.get('source_kind') == 'dc' %}

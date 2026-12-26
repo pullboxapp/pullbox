@@ -1,0 +1,10 @@
+{% if dl.recovery_history %}
+  {% for event in recovery_events(dl) %}
+    <div class="downloads-release-meta whitespace-normal" data-testid="download-recovery-event">
+      <span class="font-semibold text-pb-text-sec">{{ event.label }}</span>
+      <span aria-hidden="true"> · </span>
+      <time datetime="{{ event.at.isoformat() }}">{{ event.at|localtime }}</time>
+      <div>{{ event.reason }}</div>
+    </div>
+  {% endfor %}
+{% endif %}

@@ -191,10 +191,16 @@ async def test_uncertain_submission_holds_issue_until_client_checked(
         held = (await session.scalars(select(DownloadHistory))).one()
         assert held.state == DownloadState.QUEUED and held.next_retry_at is None
         view = build_download_queue_row_view(held, None, None)
+        assert f'href="/downloads?recovery={held.id}"' in page.text
         assert view.primary_phase == "Needs review"
         assert "Clear the hold" in (view.status_detail or "")
     cancelled = await client.delete(f"/api/v1/downloads/{held.id}")
     assert cancelled.is_success
+    async with _db_factory() as session:
+        cleared = await session.get_one(DownloadHistory, held.id)
+        assert cleared.recovery_history and len(cleared.recovery_history) == 1
+        assert cleared.recovery_history[0]["action"] == "cleared"
+        assert cleared.recovery_history[0]["reason"] == "user_cleared"
     assert f'intervention-approve-{pid}"' in (await client.get("/intervention")).text
     assert (await client.post(url)).status_code == 201
     assert submission.await_count == 2
@@ -298,6 +304,11 @@ async def test_reconcile_sab_approval_without_resending(
         async with _db_factory() as session:
             row = (await session.scalars(select(DownloadHistory))).one()
             assert row.state == DownloadState.SENT and row.external_id == "SABnzbd_nzo_first"
+            assert row.recovery_history and len(row.recovery_history) == 1
+            event = row.recovery_history[0]
+            assert event["action"] == ("automatic" if mode == "history" else "manual")
+            assert event["reason"] == ("title_only" if mode == "manual" else "submission_reference")
+            assert set(event) == {"action", "reason", "at"}
             assert (await session.get_one(PendingMatch, pid)).status == "approved"
         assert len(uploads) == 1
 

@@ -661,7 +661,23 @@ class TestDownloadsPage:
                 expect(entry.get_by_text("Several transfers match", exact=False)).to_be_visible()
                 expect(entry.get_by_text("Last checked", exact=False)).to_be_visible()
             expect(operation.get_by_test_id("header-activity-overall-progress")).not_to_be_visible()
-            toggle.click()
+            lookups = []
+            authed_page.on(
+                "request",
+                lambda req: lookups.append(req.url) if "client-matches" in req.url else None,
+            )
+            link = operation.get_by_test_id("header-activity-view-details")
+            expect(link).to_have_attribute("href", f"/downloads?recovery={row_id}")
+            link.click()
+            expect(row).to_have_attribute("aria-current", "true")
+            expect(row).to_be_in_viewport()
+            assert row.evaluate(
+                "(el) => getComputedStyle(el).backgroundColor !== 'rgba(0, 0, 0, 0)'"
+            )
+            expect(authed_page.get_by_test_id("downloads-content")).to_have_attribute(
+                "hx-get", f"/htmx/downloads/queue?recovery={row_id}"
+            )
+            assert not lookups
             authed_page.get_by_role("button", name="Review matches", exact=True).click()
             review = authed_page.get_by_test_id("downloads-client-matches")
             expect(review).to_contain_text("original client")
@@ -704,6 +720,16 @@ class TestDownloadsPage:
             button.click()
             dialog.get_by_role("button", name="Clear hold", exact=True).click()
             expect(button).to_have_count(0)
+            result = authed_page.get_by_test_id("downloads-recovery-result")
+            expect(result).to_contain_text("Hold cleared")
+            expect(result).to_contain_text("No cancellation")
+            authed_page.reload()
+            expect(result).to_contain_text("Hold cleared")
+            DownloadsPage(authed_page, seeded_server).goto(tab="history")
+            past = authed_page.locator(f"#history-item-{row_id}")
+            expect(past).to_contain_text("Hold cleared")
+            expect(past).to_contain_text("No cancellation")
+            expect(past).not_to_contain_text("Cancelled")
         finally:
             live_server.run_on_server(cleanup(row_id))
 

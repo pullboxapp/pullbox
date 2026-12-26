@@ -39,6 +39,7 @@ from pullbox.models.health import HealthStatus
 from pullbox.services.cover_cache_service import enlarged_cover_url, thumbnail_url
 from pullbox.services.cover_url_service import build_series_cover_url
 from pullbox.services.provider_artwork import browser_cover
+from pullbox.services.submission_history import recovery_events
 from pullbox.ui import (
     blocklist_routes,
     dashboard_routes,
@@ -206,6 +207,7 @@ templates.env.globals["format_series_year_label"] = _format_series_year_label
 templates.env.globals["series_cover_url"] = build_series_cover_url
 templates.env.globals["thumbnail_url"] = thumbnail_url
 templates.env.globals["enlarged_cover_url"] = enlarged_cover_url
+templates.env.globals["recovery_events"] = recovery_events
 
 
 templates.env.filters["localtime"] = _format_localtime

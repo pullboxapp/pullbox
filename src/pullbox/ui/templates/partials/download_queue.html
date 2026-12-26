@@ -26,7 +26,7 @@
   id="downloads-content"
   data-testid="downloads-content"
   class="downloads-view"
-  hx-get="/htmx/downloads/queue"
+  hx-get="/htmx/downloads/queue{% if recovery_id %}?recovery={{ recovery_id }}{% endif %}"
   hx-trigger="every 2s [window.pullboxLiveUpdatesEnabled()], downloads:refresh from:body"
   hx-target="#downloads-content"
   hx-swap="outerHTML"
@@ -85,6 +85,17 @@
   </div>
 
   <div data-testid="downloads-queue-panel" class="downloads-panel-stack">
+    {% if recovery_id and not recovery_in_queue %}
+      <div class="downloads-section" data-testid="downloads-recovery-result" role="status">
+        {% if recovery_target %}
+          <p class="text-sm font-semibold text-pb-text">{{ recovery_target.title }}</p>
+          {% with dl = recovery_target %}{% include "partials/download_recovery_events.html" %}{% endwith %}
+          <p class="mt-1 text-xs text-pb-text-sec">This download is no longer in the queue.</p>
+        {% else %}
+          <p class="text-sm text-pb-text-sec">This download is no longer available.</p>
+        {% endif %}
+      </div>
+    {% endif %}
     <section data-testid="downloads-queue-active-section" class="downloads-section">
       <p class="downloads-section-label">Active Downloads</p>
       <div class="downloads-table-wrap is-clipped">
@@ -107,12 +118,13 @@
             <tbody>
               {% for row in active_rows %}
                 {% set dl = row.download %}
-                <tr data-testid="downloads-queue-item">
+                <tr data-testid="downloads-queue-item" {% if recovery_id == dl.id %}aria-current="true" tabindex="-1" class="bg-pb-interactive/15"{% endif %}>
                   <td class="is-center"><span class="downloads-led downloads-led-green"></span></td>
                   <td>
                     <span class="downloads-release-name tooltip-wrap" data-tooltip-auto data-tip-size="wide">
                       <span class="block truncate" data-tooltip-measure>{{ row.display_title }}</span>
                     </span>
+                    {% include "partials/download_recovery_events.html" %}
                   </td>
                   <td>
                     {% if dl.issue and dl.issue.series %}
@@ -248,7 +260,7 @@
                 {% if row.status_pill == "pill-warning" %}
                   {% set waiting_tone = "downloads-led-amber" %}
                 {% endif %}
-                <tr data-testid="downloads-queue-item">
+                <tr data-testid="downloads-queue-item" {% if recovery_id == dl.id %}aria-current="true" tabindex="-1" class="bg-pb-interactive/15"{% endif %}>
                   <td class="is-center"><span class="downloads-led {{ waiting_tone }}"></span></td>
                   <td>
                     <span class="downloads-release-name tooltip-wrap" data-tooltip-auto data-tip-size="wide">
@@ -257,6 +269,7 @@
                     {% if row.submission_hold %}
                       <p class="mt-1 whitespace-normal text-xs leading-5 text-pb-text-sec">{{ row.status_detail }}</p>
                     {% endif %}
+                    {% include "partials/download_recovery_events.html" %}
                   </td>
                   <td>
                     {% if dl.issue and dl.issue.series %}

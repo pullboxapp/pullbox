@@ -21,6 +21,7 @@ from pullbox.schemas.operation_progress import (
     OperationProgressMeasureRead,
     OperationProgressRead,
 )
+from pullbox.services.download_operation_progress import download_recovery_url
 from pullbox.services.operation_activity import acknowledge_operation, list_operation_activity
 from pullbox.services.post_processing_operation_progress import post_processing_history_url
 from pullbox.utilities.sse import subscribe
@@ -38,15 +39,18 @@ def operation_progress_read(operation: OperationProgress) -> OperationProgressRe
     """Serialize one ORM projection without exposing internal model structure."""
     detail_url = operation.detail_url
     key = operation.operation_key
-    if (
-        operation.operation_type is OperationProgressType.POST_PROCESSING
-        and operation.state is OperationProgressState.FAILED
-        and key.isascii()
-        and key.isdecimal()
-        and len(key) <= 19
-        and 0 < int(key) < 2**63
-    ):
-        detail_url = post_processing_history_url(int(key))
+    if key.isascii() and key.isdecimal() and len(key) <= 19 and 0 < int(key) < 2**63:
+        if (
+            operation.operation_type is OperationProgressType.POST_PROCESSING
+            and operation.state is OperationProgressState.FAILED
+        ):
+            detail_url = post_processing_history_url(int(key))
+        elif (
+            operation.operation_type is OperationProgressType.DOWNLOAD
+            and detail_url == "/downloads"
+            and operation.detail_snapshot.get("recovery_label")
+        ):
+            detail_url = download_recovery_url(int(key))
     item = None
     if operation.item_key is not None and operation.item_label is not None:
         item = OperationItemProgressRead(

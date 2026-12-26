@@ -94,6 +94,32 @@ async def test_activity_api_page_preserves_total(authenticated_client, sec_db):
         assert response.status_code == 422
 
 
+async def test_existing_hold_links_to_its_download_without_redirecting_other_work(
+    authenticated_client, sec_db
+):
+    await _seed_operation(sec_db)
+    async with sec_db.begin() as session:
+        await publish_operation_progress(
+            session,
+            OperationProgressUpdate(
+                operation_type=OperationProgressType.DOWNLOAD,
+                operation_key="24",
+                revision=None,
+                state=OperationProgressState.PAUSED,
+                phase="needs_review",
+                title="Batman 001",
+                detail_url="/downloads",
+                detail_snapshot={"recovery_label": "Needs review", "download_id": 24},
+                attention_required=True,
+            ),
+        )
+    operations = (await authenticated_client.get("/api/v1/activity")).json()["operations"]
+    assert {item["operation_key"]: item["detail_url"] for item in operations} == {
+        "17": "/downloads",
+        "24": "/downloads?recovery=24",
+    }
+
+
 async def test_existing_failed_processing_links_to_exact_history_entry(
     authenticated_client, sec_db
 ):

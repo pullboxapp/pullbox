@@ -14643,6 +14643,17 @@ function downloadsPage(config) {
     holdError: "",
     holdRevision: 0,
 
+    init: function () {
+      // Focus only on arrival, never on the periodic queue swaps.
+      this.$nextTick(function () {
+        var row = document.querySelector('#downloads-content tr[aria-current="true"]');
+        if (row) {
+          row.focus({ preventScroll: true });
+          row.scrollIntoView({ block: "center", inline: "nearest" });
+        }
+      });
+    },
+
     csrfToken: function () {
       return cfg.csrfToken || readCsrfTokenFromBody();
     },

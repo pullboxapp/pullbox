@@ -359,6 +359,58 @@ class TestDownloadsRouteContracts:
         assert 'data-testid="downloads-page"' not in response.text
         assert 'data-testid="downloads-footer-strip"' not in response.text
 
+    async def test_recovery_link_follows_one_transfer_through_import(
+        self,
+        authenticated_client,
+        sec_db,
+    ) -> None:  # type: ignore[no-untyped-def]
+        await _seed_download_queue_contract_data(sec_db)
+        async with sec_db.begin() as session:
+            target = (
+                await session.scalars(
+                    select(DownloadHistory).where(
+                        DownloadHistory.state == DownloadState.DOWNLOADING
+                    )
+                )
+            ).one()
+            key = target.id
+            target.recovery_history = [
+                {
+                    "at": "2026-04-03T16:55:00+00:00",
+                    "action": "automatic",
+                    "reason": "submission_reference",
+                },
+                {"at": "2026-04-03T17:00:00+00:00", "action": "manual", "reason": "title_only"},
+            ]
+        url = f"/downloads?recovery={key}"
+        for path in [url, f"/htmx/downloads/queue?recovery={key}"]:
+            queue = (await authenticated_client.get(path)).text
+            selected = re.findall(r'<tr [^>]*aria-current="true"[^>]*>(.*?)</tr>', queue, re.S)
+            assert len(selected) == 1
+            assert selected[0].index("Reconnected manually") < selected[0].index(
+                "Reconnected automatically"
+            )
+            assert "matched by title only" in selected[0]
+            assert "2026-04-03T17:00:00+00:00" in selected[0]
+            assert "queue-contract-download" not in selected[0]
+        async with sec_db.begin() as session:
+            (await session.get_one(DownloadHistory, key)).state = DownloadState.COMPLETED
+        result = (await authenticated_client.get(url)).text
+        assert 'data-testid="downloads-recovery-result"' in result
+        assert "Reconnected manually" in result
+        history = (await authenticated_client.get("/downloads?tab=history")).text
+        assert "Reconnected automatically" in history
+        async with sec_db.begin() as session:
+            (await session.get_one(DownloadHistory, key)).state = DownloadState.IMPORTED
+        imported = (await authenticated_client.get("/post-processing?tab=history")).text
+        assert "Reconnected automatically" in imported
+        assert "Reconnected manually" in imported
+        async with sec_db.begin() as session:
+            await session.delete(await session.get_one(DownloadHistory, key))
+        missing = (await authenticated_client.get(url)).text
+        assert "This download is no longer available" in missing
+        assert "Reconnected manually" not in missing
+
     async def test_download_queue_populated_panel_uses_shared_card_contract(
         self,
         authenticated_client,

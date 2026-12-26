@@ -171,6 +171,12 @@ async def test_interrupted_approval_survives_restart_without_a_second_add(
         row = (await session.scalars(select(DownloadHistory))).one()
         review = await session.get_one(PendingMatch, 1)
         assert row.external_id == identity and row.submission_hold is None
+        assert row.recovery_history and len(row.recovery_history) == 1
+        event = row.recovery_history[0]
+        assert event["action"] == "automatic"
+        assert event["reason"] == ("torrent_hash" if torrent else "submission_reference")
+        assert datetime.fromisoformat(event["at"]).tzinfo == UTC
+        assert set(event) == {"at", "action", "reason"}
         assert review.status == "approved" and review.match_details == {"comparison": "saved"}
     assert client.add_torrent_data.await_count + client.add_reviewed_nzb.await_count == 1
 
@@ -240,6 +246,8 @@ async def test_activity_records_actual_check_and_reports_expiration_without_rese
         row = await session.get_one(DownloadHistory, 1)
         status = (await session.scalars(select(OperationProgress))).one()
         assert status.phase == "checking_client" and not status.attention_required
+        assert status.detail_url == f"/downloads?recovery={row.id}"
+        assert not row.recovery_history
         assert ("unavailable" if offline else "no exact match") in status.message.lower()
         assert "private" not in status.message
         assert row.submission_hold
@@ -252,6 +260,7 @@ async def test_activity_records_actual_check_and_reports_expiration_without_rese
     async with harness.factory() as session:
         status = (await session.scalars(select(OperationProgress))).one()
         assert status.phase == "checks_expired" and status.attention_required
+        assert status.detail_url == "/downloads?recovery=1"
         assert "30 minutes" in status.message and status.detail_snapshot["last_checked"] == last
         assert len(await held_submissions(session, 1)) == 1
     client.get_queue.assert_awaited_once()
@@ -534,6 +543,7 @@ async def test_non_review_handoffs_reserve_and_reconnect_once(
         assert row.state == DownloadState.SENT and row.external_id == identity
         assert row.sent_at > datetime.now(UTC) - timedelta(minutes=5)
         assert not row.error_message and row.submission_hold is None and row.max_retries == 0
+        assert row.recovery_history and row.recovery_history[-1]["action"] == "automatic"
         assert (await session.get_one(Issue, 1)).status == IssueStatus.DOWNLOADING
     client.add_nzb.assert_not_awaited()
     assert client.add_reviewed_nzb.await_count + client.add_torrent_data.await_count == 1
@@ -588,6 +598,7 @@ async def test_slow_reply_does_not_offer_a_hold_or_allow_another_add(
         result = await harness.service.send_to_client(session, _release(False), 1)
         await session.commit()
         assert result.external_id == "accepted" and result.state == DownloadState.SENT
+        assert not result.recovery_history
     client.add_reviewed_nzb.assert_awaited_once()
 
 

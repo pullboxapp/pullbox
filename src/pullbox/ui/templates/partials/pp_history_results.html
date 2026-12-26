@@ -75,6 +75,7 @@
               <span class="downloads-release-name tooltip-wrap" data-tooltip-auto data-tip-size="wide">
                 <span class="block truncate" data-tooltip-measure>{{ dl.title }}</span>
               </span>
+              {% include "partials/download_recovery_events.html" %}
             </td>
             <td>
               {% if dl.issue and dl.issue.series %}

@@ -63,6 +63,7 @@ from pullbox.services.submission_guard import (
     held_download_id,
     is_submission_hold,
 )
+from pullbox.services.submission_history import record_recovery
 from pullbox.services.submission_reconciliation import (
     ClientCheckError,
     ClientMatch,
@@ -1105,6 +1106,7 @@ async def cancel_download(
         ):
             raise HTTPException(status_code=409, detail="The hold changed. Check Downloads.")
         download.submission_hold = None
+        record_recovery(download, "cleared")
         await forget_hold(session, download_id)
 
     if download.state in _CANCELLABLE_STATES:

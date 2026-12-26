@@ -32,6 +32,10 @@ if TYPE_CHECKING:
 CANCELLED_DOWNLOAD_MESSAGES = ("Cancelled by user", "Cancelled: series deleted")
 
 
+def download_recovery_url(download_id: int) -> str:
+    return f"/downloads?recovery={download_id}"
+
+
 def _progress_value(progress: Any, name: str, default: object = None) -> object:
     if isinstance(progress, Mapping):
         return progress.get(name, default)
@@ -149,8 +153,10 @@ def build_download_operation_update(
 
     attention_required = shared_state is OperationProgressState.FAILED and not superseded
     recovery = recovery_status(download)
+    detail_url = RECOVERY_LINK if recovery_required else "/downloads"
     recovery_details: dict[str, object] = {}
     if recovery:
+        detail_url = download_recovery_url(download.id)
         client_state = recovery.label
         if recovery.needs_review:
             shared_state = OperationProgressState.PAUSED
@@ -195,7 +201,7 @@ def build_download_operation_update(
         title=download.title,
         message=recovery.message if recovery else str(client_state or download.error_message or ""),
         source_label=str(source_label or _default_source_label(download)),
-        detail_url=RECOVERY_LINK if recovery_required else "/downloads",
+        detail_url=detail_url,
         visibility=OperationProgressVisibility.QUIET
         if superseded
         else OperationProgressVisibility.PROMINENT,

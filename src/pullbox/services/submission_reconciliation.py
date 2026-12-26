@@ -29,6 +29,7 @@ from pullbox.services.submission_guard import (
     is_submission_hold,
     recovery_status,
 )
+from pullbox.services.submission_history import record_recovery
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -362,6 +363,7 @@ async def reconnect(session: AsyncSession, hold: Hold, match: ClientMatch, *, ma
     row.max_retries = 0
     (await session.get_one(Issue, hold.issue_id)).status = IssueStatus.DOWNLOADING
     row.submission_hold = None
+    record_recovery(row, "manual" if manual else "automatic", verified=match.verified)
     if review is not None:
         review.match_details = {
             k: v for k, v in review.match_details.items() if k != "submission_hold"
