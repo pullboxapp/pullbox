@@ -51,9 +51,10 @@ class PendingMatchCountResponse(BaseModel):
 
 
 class RejectRequest(BaseModel):
-    """Request body for rejecting a pending match."""
+    """Only an explicit boolean opts a single release into global blocking."""
 
     reason: str | None = Field(None, description="Optional rejection reason")
+    blocklist: bool = Field(False, strict=True, description="Block this release across all issues")
 
 
 class ApproveResponse(BaseModel):

@@ -536,6 +536,9 @@ class TestInterventionUI:
         html = resp.text
         assert "Batman 001 (2016)" in html
         assert "NZBgeek" in html
+        assert 'aria-label="Reject match"' in html
+        assert 'aria-label="Blocklist release"' in html
+        assert "Blocklist release?" in html
 
     @pytest.mark.asyncio
     async def test_count_badge(
@@ -1384,7 +1387,8 @@ class TestHandlersDirect:
         body = resp.body.decode()
         assert "Rejected" in body
         assert 'data-testid="intervention-item-result-' in body
-        assert "added to the blocklist" in body
+        assert "this issue only" in body
+        assert "added to the blocklist" not in body
 
     @pytest.mark.asyncio
     async def test_htmx_reject_failed_direct_review_reports_dismissal(
@@ -1425,6 +1429,7 @@ class TestHandlersDirect:
         pm_ids = await _seed_pending_matches(_db_factory, count=1)
         req = _mock_request()
         req.headers = {"HX-Target": "intervention-queue-results"}
+        req.form = AsyncMock(return_value={"blocklist": "true"})
 
         async with _db_factory() as session:
             resp = await htmx_intervention_reject(
@@ -1551,7 +1556,7 @@ class TestBulkActionsUI:
         trigger = json.loads(resp.headers["HX-Trigger"])
         assert trigger == {
             "toast": {
-                "message": "Rejected 2 releases and added them to the blocklist.",
+                "message": "Rejected 2 matches for their issues only.",
                 "level": "success",
             }
         }

@@ -356,7 +356,11 @@ async def test_unified_search_applies_title_blocklist_to_direct_results(
         category="Books/Comics",
         published_at=None,
     )
-    direct_result = SimpleNamespace(release=release)
+    direct_result = SimpleNamespace(
+        release=release,
+        candidate=SimpleNamespace(display_title=release.title),
+        alternate_results=(),
+    )
 
     async def run_indexers(*_args: object, **_kwargs: object):
         return [], {}, []
@@ -367,7 +371,10 @@ async def test_unified_search_applies_title_blocklist_to_direct_results(
     async def filter_results(
         _session: AsyncSession,
         results: list[ReleaseResult],
+        *,
+        issue_id: int,
     ) -> list[ReleaseResult]:
+        assert issue_id == _target().issue_id
         return [item for item in results if item is not release]
 
     monkeypatch.setattr(BlocklistService, "filter_results", filter_results)
@@ -382,3 +389,42 @@ async def test_unified_search_applies_title_blocklist_to_direct_results(
 
     assert outcome.direct_outcome is not None
     assert outcome.direct_outcome.matched == ()
+
+
+async def test_direct_search_filters_display_titles_and_alternate_routes(
+    db_session: AsyncSession,
+) -> None:
+    from pullbox.models.blocklist import BlocklistReason
+
+    def result(title: str) -> DirectValidatedCandidate:
+        candidate = DirectCandidate(
+            provider_candidate_id=title,
+            source_reference="https://getcomics.org/post",
+            display_title=title,
+            raw_title="Absolute Superman 009 (2025)",
+            provider_confidence=0.98,
+            parsed=DirectParsedCandidate(
+                series_title="Absolute Superman", year=2025, issue_numbers=["9"]
+            ),
+        )
+        release = _candidate_release(_provider(), candidate)
+        validation = _validate_direct_candidate(
+            ReleaseValidator(), release=release, candidate=candidate, target=_target()
+        )
+        return DirectValidatedCandidate(_provider(), candidate, release, validation)
+
+    blocked = result("Blocked")
+    other = replace(result("Keep"), alternate_results=(blocked,))
+    await BlocklistService.add_entry(db_session, "Blocked", BlocklistReason.MANUAL)
+    service = SearchService(
+        ProviderRegistry(),
+        direct_providers=(_provider(),),
+        direct_search_func=AsyncMock(
+            return_value=DirectSearchOutcome((blocked, other), (), (), 1, 1)
+        ),
+    )
+    service._run_query_batch_with_provenance = AsyncMock(return_value=([], {}, []))  # type: ignore[method-assign]
+    outcome = await service.search_issue_target(db_session, _target(), mode="fast")
+    assert outcome.direct_outcome is not None
+    assert [row.candidate.display_title for row in outcome.direct_outcome.matched] == ["Keep"]
+    assert not outcome.direct_outcome.matched[0].alternate_results

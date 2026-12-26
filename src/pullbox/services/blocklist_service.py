@@ -5,10 +5,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import structlog
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import Select, delete, func, or_, select
 from sqlalchemy.orm import contains_eager, joinedload
 
 from pullbox.models.blocklist import BlocklistEntry, BlocklistReason, normalize_release_title
+from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,6 +32,15 @@ def _normalize_group(name: str) -> str:
     Preserves '*' wildcards for pattern matching.
     """
     return name.translate(_GROUP_SEPARATORS).lower()
+
+
+def rejected_titles(issue_id: int) -> Select[str]:
+    """Only explicit, issue-scoped decisions count. Legacy rejections and dismissals do not."""
+    return select(PendingMatch.release_title).where(
+        PendingMatch.issue_id == issue_id,
+        PendingMatch.status == PendingMatchStatus.REJECTED,
+        PendingMatch.match_details["resolution_reason"].as_string() == "match_rejected",
+    )
 
 
 class BlocklistService:
@@ -392,6 +402,8 @@ class BlocklistService:
     async def filter_results(
         session: AsyncSession,
         results: list[ReleaseResult],
+        *,
+        issue_id: int | None = None,
     ) -> list[ReleaseResult]:
         """Filter out results whose titles are blocklisted or whose groups are blocked.
 
@@ -406,8 +418,11 @@ class BlocklistService:
         # must not flush those writes and hold SQLite's writer lock while later
         # network queries are still running.
         with session.no_autoflush:
-            bl_result = await session.execute(select(BlocklistEntry.release_title_normalized))
-            blocked_titles = {row[0] for row in bl_result.all()}
+            titles = select(BlocklistEntry.release_title_normalized)
+            bl_result = await session.execute(
+                titles if issue_id is None else titles.union_all(rejected_titles(issue_id))
+            )
+            blocked_titles = {normalize_release_title(row[0]) for row in bl_result.all()}
             blocked_groups = await BlocklistService.get_blocked_groups(session)
 
         kept: list[ReleaseResult] = []

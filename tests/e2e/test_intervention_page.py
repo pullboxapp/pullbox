@@ -333,6 +333,70 @@ class TestInterventionPage:
         finally:
             live_server.run_on_server(cleanup(row_id))
 
+    def test_issue_rejection_and_confirmed_global_block(
+        self, authed_page, seeded_server, live_server
+    ):
+        from pullbox.database import get_session_factory
+        from pullbox.models.pending_match import PendingMatch
+        from pullbox.services.blocklist_service import BlocklistService
+
+        async def seed():
+            async with get_session_factory()() as session:
+                rows = [
+                    PendingMatch(
+                        issue_id=1,
+                        release_title=f"Test volume {number}",
+                        download_url=f"https://example.com/scope/{number}",
+                        confidence="medium",
+                    )
+                    for number in (1, 2)
+                ]
+                session.add_all(rows)
+                await session.commit()
+                return [row.id for row in rows]
+
+        async def check():
+            async with get_session_factory()() as session:
+                assert not await BlocklistService.is_release_blocked(session, "Test volume 1")
+                assert await BlocklistService.is_release_blocked(session, "Test volume 2")
+
+        async def cleanup(ids):
+            from sqlalchemy import delete
+
+            from pullbox.models.blocklist import BlocklistEntry
+
+            async with get_session_factory()() as session:
+                await session.execute(delete(PendingMatch).where(PendingMatch.id.in_(ids)))
+                await session.execute(
+                    delete(BlocklistEntry).where(BlocklistEntry.release_title == "Test volume 2")
+                )
+                await session.commit()
+
+        first, second = live_server.run_on_server(seed())
+        try:
+            page = authed_page
+            page.set_viewport_size({"width": 1280, "height": 900})
+            InterventionPage(page, seeded_server).goto()
+            reject = page.get_by_test_id(f"intervention-reject-{first}")
+            block = page.get_by_test_id(f"intervention-blocklist-{second}")
+            expect(block).to_be_in_viewport(ratio=1, timeout=2500)
+            reject.click()
+            expect(reject).to_have_count(0)
+            block.click()
+            dialog = page.locator("#pb-confirm-dialog")
+            expect(dialog).to_contain_text("all issues")
+            dialog.get_by_role("button", name="Cancel").click()
+            expect(block).to_be_visible()
+            block.click()
+            dialog.get_by_role("button", name="Blocklist release").click()
+            expect(block).to_have_count(0)
+            live_server.run_on_server(check())
+            page.goto(f"{seeded_server}/intervention?tab=history")
+            expect(page.get_by_text("Rejected for this issue", exact=True).first).to_be_visible()
+            expect(page.get_by_text("Release blocklisted", exact=True).first).to_be_visible()
+        finally:
+            live_server.run_on_server(cleanup((first, second)))
+
     def test_intervention_renders_stable_shell(
         self,
         authed_page,
@@ -549,13 +613,13 @@ class TestInterventionPage:
         geometry = authed_page.evaluate(
             """() => {
                 const wrap = document.querySelector("[data-testid='intervention-queue-table']").closest(".series-mission-control-table-wrap");
-                const rejectButton = document.querySelector("[data-testid^='intervention-reject-']");
-                if (!wrap || !rejectButton) {
+                const blockButton = document.querySelector("[data-testid^='intervention-blocklist-']");
+                if (!wrap || !blockButton) {
                     return null;
                 }
                 wrap.scrollLeft = wrap.scrollWidth;
                 const wrapRect = wrap.getBoundingClientRect();
-                const buttonRect = rejectButton.getBoundingClientRect();
+                const buttonRect = blockButton.getBoundingClientRect();
                 return {
                     clientWidth: wrap.clientWidth,
                     scrollWidth: wrap.scrollWidth,

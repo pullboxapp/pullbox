@@ -351,12 +351,15 @@ def build_intervention_item_meta(pending_match: Any) -> dict[str, object]:
             bool(pending_match.is_torrent),
             str(details.get("source_kind") or ""),
         ),
-        "outcome_label": (
-            "Dismissed (incomplete copy)"
-            if details.get("resolution_reason") == "incomplete_copy_dismissed"
-            else "Resolved by replacement"
-            if details.get("resolution_reason") == "metadata_superseded"
-            else intervention_outcome_label(str(pending_match.status))
+        "outcome_label": {
+            "match_rejected": "Rejected for this issue",
+            "release_blocklisted": "Release blocklisted",
+            "recovery_dismissed": "Recovery dismissed",
+            "incomplete_copy_dismissed": "Dismissed (incomplete copy)",
+            "metadata_superseded": "Resolved by replacement",
+        }.get(
+            str(details.get("resolution_reason")),
+            intervention_outcome_label(str(pending_match.status)),
         ),
         "review_reason_codes": reason_codes,
         "review_reason_labels": reason_labels,

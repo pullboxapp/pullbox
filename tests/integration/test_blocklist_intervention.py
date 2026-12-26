@@ -1,7 +1,7 @@
 """
 Integration tests for reject-to-blocklist from the intervention queue.
 
-Validates that rejecting a pending match adds the release to the blocklist.
+Validates that explicitly blocking a pending match adds the release to the blocklist.
 
 Run:
     pytest tests/integration/test_blocklist_intervention.py -v
@@ -78,7 +78,7 @@ def svc() -> InterventionService:
 
 @pytest.mark.slow
 class TestRejectToBlocklist:
-    """Verify rejecting a pending match adds to the blocklist."""
+    """Verify explicit global blocking from Intervention."""
 
     async def test_reject_creates_blocklist_entry(
         self,
@@ -86,8 +86,8 @@ class TestRejectToBlocklist:
         svc: InterventionService,
         pending_match: PendingMatch,
     ) -> None:
-        """Rejecting a match creates a blocklist entry with reason=REJECTED."""
-        await svc.reject_match(db_session, pending_match.id)
+        """Explicitly blocking a match creates an entry with reason=REJECTED."""
+        await svc.reject_match(db_session, pending_match.id, blocklist=True)
 
         result = await db_session.execute(select(BlocklistEntry))
         entries = list(result.scalars().all())
@@ -102,7 +102,7 @@ class TestRejectToBlocklist:
         pending_match: PendingMatch,
     ) -> None:
         """Blocklist entry has download_url, issue_id, indexer_id from PendingMatch."""
-        await svc.reject_match(db_session, pending_match.id)
+        await svc.reject_match(db_session, pending_match.id, blocklist=True)
 
         entry = (await db_session.execute(select(BlocklistEntry))).scalar_one()
         assert entry.download_url == pending_match.download_url
@@ -116,7 +116,7 @@ class TestRejectToBlocklist:
         pending_match: PendingMatch,
     ) -> None:
         """Blocklist entry has release_group extracted from title."""
-        await svc.reject_match(db_session, pending_match.id)
+        await svc.reject_match(db_session, pending_match.id, blocklist=True)
 
         entry = (await db_session.execute(select(BlocklistEntry))).scalar_one()
         # "Batman.018.2026.Digital.Zone-Empire" → scan_group="Zone-Empire"
@@ -168,7 +168,7 @@ class TestRejectBlocklistEdgeCases:
         db_session.add(pm)
         await db_session.flush()
 
-        await svc.reject_match(db_session, pm.id)
+        await svc.reject_match(db_session, pm.id, blocklist=True)
 
         result = await db_session.execute(select(BlocklistEntry))
         entries = list(result.scalars().all())
@@ -193,7 +193,7 @@ class TestRejectBlocklistEdgeCases:
         db_session.add(pm)
         await db_session.flush()
 
-        await svc.reject_match(db_session, pm.id)
+        await svc.reject_match(db_session, pm.id, blocklist=True)
 
         entry = (await db_session.execute(select(BlocklistEntry))).scalar_one()
         assert entry.indexer_id is None

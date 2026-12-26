@@ -23,7 +23,7 @@ import pytest
 from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from pullbox.models.blocklist import BlocklistEntry
+from pullbox.models.blocklist import BlocklistEntry, BlocklistReason
 from pullbox.models.direct_acquisition import (
     DirectAcquisitionAttempt,
     DirectAcquisitionState,
@@ -33,13 +33,14 @@ from pullbox.models.direct_acquisition import (
     DirectArtifactRouteKind,
     DirectArtifactState,
 )
-from pullbox.models.download import DownloadHistory, DownloadState
+from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
 from pullbox.models.issue import Issue, IssueStatus, IssueType
-from pullbox.models.library import MatchConfidence
+from pullbox.models.library import FileFormat, LibraryFile, LibraryRoot, MatchConfidence
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.models.series import Series, SeriesStatus, SeriesType
 from pullbox.providers.base import ReleaseResult
 from pullbox.providers.direct.contract import DirectCandidate, DirectParsedCandidate
+from pullbox.services.blocklist_service import BlocklistService
 from pullbox.services.direct_search_coordinator import (
     DirectSearchProvider,
     DirectValidatedCandidate,
@@ -1063,6 +1064,241 @@ class TestApproveMatch:
 # ── TestRejectMatch ───────────────────────────────────────────────────
 
 
+@pytest.mark.asyncio
+async def test_reject_is_remembered_only_for_this_issue_until_history_removal(
+    db_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from pullbox.services.intervention_service import InterventionService
+
+    async with db_factory() as session:
+        issue = await _seed_issue(session)
+        other = _make_issue(issue.series_id, issue_number=2)
+        pm = _make_pending(issue.id)
+        session.add_all([pm, other])
+        await session.flush()
+        assert not await InterventionService().reject_match(session, pm.id)
+        await session.commit()
+        assert not await BlocklistService.is_release_blocked(session, pm.release_title)
+        assert pm.match_details["resolution_reason"] == "match_rejected"
+        mirror = _make_release("  BATMAN    001.cbz", download_url="https://example.org/mirror")
+        different = _make_release("Batman 001 (new scan).cbz")
+        assert await BlocklistService.filter_results(
+            session, [mirror, different], issue_id=issue.id
+        ) == [different]
+        assert await BlocklistService.filter_results(session, [mirror], issue_id=other.id) == [
+            mirror
+        ]
+        await session.delete(pm)
+        await session.commit()
+        assert await BlocklistService.filter_results(session, [mirror], issue_id=issue.id) == [
+            mirror
+        ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "owned",
+        "downloading",
+        "manual_skip",
+        "library_file",
+        "paused",
+        "completed",
+        "direct",
+        "blocked",
+        "rejected",
+        "group",
+    ],
+)
+async def test_approval_rechecks_eligibility_before_client_dispatch(
+    db_factory: async_sessionmaker[AsyncSession],
+    reason: str,
+) -> None:
+    from pullbox.services.intervention_service import InterventionService
+
+    client = _mock_download_service()
+    svc = InterventionService(download_service=client)
+    async with db_factory() as session:
+        issue = await _seed_issue(session)
+        pm = _make_pending(issue.id)
+        session.add(pm)
+        await session.commit()
+        if reason in {"owned", "downloading"}:
+            issue.status = IssueStatus(reason)
+        elif reason == "manual_skip":
+            issue.manual_skip = True
+        elif reason == "library_file":
+            session.add(
+                LibraryFile(
+                    library_root=LibraryRoot(name="Comics", path="/library"),
+                    issue_id=issue.id,
+                    file_name="Batman.cbz",
+                    file_path="/library/Batman.cbz",
+                    file_size=10,
+                    file_format=FileFormat.CBZ,
+                    file_modified_at=datetime.now(UTC),
+                )
+            )
+        elif reason in {"paused", "completed"}:
+            session.add(
+                DownloadHistory(
+                    issue_id=issue.id,
+                    title="prior",
+                    download_url="prior",
+                    download_client=DownloadClientType.SABNZBD,
+                    state=DownloadState(reason),
+                )
+            )
+        elif reason == "direct":
+            attempt = await _seed_direct_attempt(session, issue.id)
+            attempt.state = DirectAcquisitionState.QUEUED
+        elif reason == "blocked":
+            await BlocklistService.add_entry(session, pm.release_title, BlocklistReason.MANUAL)
+        elif reason == "group":
+            pm.release_title = "Batman.018.2026.Digital.Zone-Empire"
+            with pytest.MonkeyPatch.context() as mp:
+                mp.setattr(
+                    BlocklistService, "get_blocked_groups", AsyncMock(return_value={"zoneempire"})
+                )
+                with pytest.raises(RuntimeError, match="block"):
+                    await svc.approve_match(session, pm.id)
+            client.send_to_client.assert_not_awaited()
+            return
+        else:
+            sibling = _make_pending(issue.id, url="https://example.com/mirror")
+            session.add(sibling)
+            await session.flush()
+            await svc.reject_match(session, sibling.id)
+        await session.commit()
+        with pytest.raises(RuntimeError, match=r"owned|download|skipped|block|rejected"):
+            await svc.approve_match(session, pm.id)
+        client.send_to_client.assert_not_awaited()
+        assert pm.status == PendingMatchStatus.PENDING
+
+
+@pytest.mark.asyncio
+async def test_direct_approval_respects_block_on_original_provider_title(
+    db_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from pullbox.services.intervention_policy import InterventionConflictError
+    from pullbox.services.intervention_service import InterventionService
+
+    async with db_factory() as session:
+        issue = await _seed_issue(session)
+        attempt = await _seed_direct_attempt(session, issue.id)
+        pm = _make_direct_pending(issue.id, attempt.id)
+        session.add(pm)
+        raw = "Batman 001 (2016) (Digital) (Client Edition).cbz"
+        attempt.candidate_snapshot = {**attempt.candidate_snapshot, "raw_title": raw}
+        await BlocklistService.add_entry(session, raw, BlocklistReason.MANUAL)
+        await session.commit()
+        planner = AsyncMock(side_effect=AssertionError("Blocked candidate was planned"))
+        with pytest.raises(InterventionConflictError, match="blocklisted"):
+            await InterventionService(direct_planner=planner).approve_match(session, pm.id)
+        planner.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("running", [True, False])
+async def test_direct_approval_does_not_restart_active_or_stale_unfetched_artifacts(
+    db_factory: async_sessionmaker[AsyncSession], running: bool
+) -> None:
+    from pullbox.services.intervention_policy import InterventionConflictError
+    from pullbox.services.intervention_service import InterventionService
+
+    async with db_factory() as session:
+        issue = await _seed_issue(session)
+        attempt = await _seed_direct_attempt(session, issue.id)
+        pm = _make_direct_pending(issue.id, attempt.id)
+        pm.match_details = {**pm.match_details, "failure_class": "user_action"}
+        if running:
+            attempt.state = DirectAcquisitionState.DOWNLOADING
+        else:
+            issue.status = IssueStatus.OWNED
+        session.add_all(
+            [
+                pm,
+                DirectArtifactAttempt(
+                    acquisition_attempt_id=attempt.id,
+                    sequence_no=0,
+                    artifact_identity="route:retry",
+                    route_kind=DirectArtifactRouteKind.DIRECT,
+                    host_kind=DirectArtifactHostKind.PIXELDRAIN,
+                    state=DirectArtifactState.INTERVENTION,
+                    is_selected=True,
+                ),
+            ]
+        )
+        await session.commit()
+        runner = SimpleNamespace(dispatch=AsyncMock(return_value=True))
+        svc = InterventionService(direct_runner_getter=lambda: runner)
+        with pytest.raises(InterventionConflictError, match="download" if running else "owned"):
+            await svc.approve_match(session, pm.id)
+        runner.dispatch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_direct_approval_rechecks_after_planning(
+    db_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from pullbox.services.intervention_service import InterventionService
+
+    async with db_factory() as session:
+        issue = await _seed_issue(session)
+        attempt = await _seed_direct_attempt(session, issue.id)
+        pm = _make_direct_pending(issue.id, attempt.id)
+        session.add(pm)
+        await session.commit()
+        runner = SimpleNamespace(dispatch=AsyncMock(return_value=True))
+
+        async def plan(db: AsyncSession, *, acquisition_id: int) -> SimpleNamespace:
+            issue.status = IssueStatus.OWNED
+            await db.commit()
+            attempt.state = DirectAcquisitionState.PLANNED
+            await db.flush()
+            return SimpleNamespace(
+                attempt=attempt, selected_artifact=SimpleNamespace(id=1), initial_source=None
+            )
+
+        svc = InterventionService(direct_planner=plan, direct_runner_getter=lambda: runner)
+        with pytest.raises(RuntimeError, match="owned"):
+            await svc.approve_match(session, pm.id)
+        runner.dispatch.assert_not_awaited()
+        await session.commit()
+        assert (await session.scalar(select(PendingMatch.status))) == PendingMatchStatus.PENDING
+        assert (
+            await session.scalar(select(DirectAcquisitionAttempt.state))
+        ) == DirectAcquisitionState.INTERVENTION
+        assert (await session.scalar(select(Issue.status))) == IssueStatus.OWNED
+
+
+@pytest.mark.asyncio
+async def test_recovery_dismissal_never_suppresses_release(
+    db_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from pullbox.services.intervention_policy import InterventionConflictError
+    from pullbox.services.intervention_service import InterventionService
+
+    svc = InterventionService()
+    async with db_factory() as session:
+        issue = await _seed_issue(session)
+        attempt = await _seed_direct_attempt(session, issue.id)
+        pm = _make_direct_pending(issue.id, attempt.id)
+        pm.match_details["failure_class"] = "user_action"
+        session.add(pm)
+        await session.commit()
+        with pytest.raises(InterventionConflictError, match="Recovery"):
+            await svc.reject_match(session, pm.id, blocklist=True)
+        assert pm.status == PendingMatchStatus.PENDING
+        assert not await svc.reject_match(session, pm.id)
+        assert pm.match_details["resolution_reason"] == "recovery_dismissed"
+        release = _make_release(pm.release_title)
+        assert await BlocklistService.filter_results(session, [release], issue_id=issue.id) == [
+            release
+        ]
+
+
 class TestRejectMatch:
     """Tests for InterventionService.reject_match."""
 
@@ -1153,9 +1389,11 @@ class TestRejectMatch:
 
             blocklisted = await svc.reject_match(session, pending.id, reason="Wrong edition")
             await session.commit()
+            assert not await BlocklistService.is_release_blocked(session, pending.release_title)
 
         assert pending.status == PendingMatchStatus.REJECTED
-        assert blocklisted is True
+        assert blocklisted is False
+        assert pending.match_details["resolution_reason"] == "match_rejected"
         assert attempt.state is DirectAcquisitionState.CANCELLED
         assert attempt.failure_code == "user_rejected"
 

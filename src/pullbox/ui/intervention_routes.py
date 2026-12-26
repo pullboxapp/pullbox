@@ -18,6 +18,7 @@ from pullbox.models.series import Series
 from pullbox.services.direct_acquisition_planner_service import DirectAcquisitionPlanningError
 from pullbox.services.direct_one_shot_review import OneShotReview, SeriesLinkOffer
 from pullbox.services.direct_pack_review import legacy_pack_review_rows
+from pullbox.services.intervention_policy import InterventionConflictError
 from pullbox.ui.intervention_context_loaders import (
     build_intervention_queue_filters,
     load_intervention_context,
@@ -505,9 +506,12 @@ async def htmx_intervention_bulk_approve(
     download_svc = built[0] if built is not None else None
     svc = InterventionService(download_service=download_svc)
 
+    conflicts = []
     for pm_id in pm_ids:
         try:
             await svc.approve_match(session, pm_id)
+        except InterventionConflictError as exc:
+            conflicts.append(str(exc))
         except (ValueError, Exception):
             logger.warning("htmx_bulk_approve_item_failed", pending_id=pm_id)
 
@@ -524,17 +528,17 @@ async def htmx_intervention_bulk_approve(
             requested_page=requested_page,
         ),
     )
-    if request.headers.get("HX-Target") == "intervention-queue-results":
-        return _templates().TemplateResponse(
-            request,
-            "partials/intervention_queue_results_bundle.html",
-            ctx,
-        )
-    return _templates().TemplateResponse(
-        request,
-        "partials/intervention_content_bundle.html",
-        ctx,
+    template = (
+        "partials/intervention_queue_results_bundle.html"
+        if request.headers.get("HX-Target") == "intervention-queue-results"
+        else "partials/intervention_content_bundle.html"
     )
+    response = _templates().TemplateResponse(request, template, ctx)
+    if conflicts:
+        return _toast_response(
+            response, f"Not approved: {len(conflicts)}. {conflicts[0]}", "warning"
+        )
+    return response
 
 
 @router.post(
@@ -566,12 +570,10 @@ async def htmx_intervention_bulk_reject(
 
     svc = InterventionService()
     successful_rejects = 0
-    blocklisted_rejects = 0
     for pm_id in pm_ids:
         try:
-            blocklisted = await svc.reject_match(session, pm_id)
+            await svc.reject_match(session, pm_id)
             successful_rejects += 1
-            blocklisted_rejects += int(blocklisted)
         except (ValueError, Exception):
             logger.warning("htmx_bulk_reject_item_failed", pending_id=pm_id)
 
@@ -602,26 +604,12 @@ async def htmx_intervention_bulk_reject(
         )
 
     if successful_rejects > 0:
-        noun = "release" if successful_rejects == 1 else "releases"
-        dismissed_rejects = successful_rejects - blocklisted_rejects
-        if blocklisted_rejects == successful_rejects:
-            message = (
-                f"Rejected {successful_rejects} {noun} and added "
-                + ("it" if successful_rejects == 1 else "them")
-                + " to the blocklist."
-            )
-        elif blocklisted_rejects == 0:
-            message = f"Dismissed {successful_rejects} failed {noun} without blocklisting."
-        else:
-            message = (
-                f"Resolved {successful_rejects} {noun}: {blocklisted_rejects} blocklisted "
-                f"and {dismissed_rejects} failed reviews dismissed."
-            )
-        _toast_response(
-            response,
-            message,
-            "success",
+        message = (
+            "Rejected 1 match for this issue only."
+            if successful_rejects == 1
+            else f"Rejected {successful_rejects} matches for their issues only."
         )
+        _toast_response(response, message, "success")
 
     return response
 
@@ -793,6 +781,8 @@ async def htmx_intervention_approve(
             await svc.approve_match(session, pending_id)
         else:
             await svc.confirm_one_shot(session, pm, str(one_shot))
+    except InterventionConflictError as exc:
+        return _toast_response(Response(headers={"HX-Reswap": "none"}), str(exc), "warning")
     except DirectArtifactValidationError as exc:
         return _templates().TemplateResponse(
             request,
@@ -949,11 +939,16 @@ async def htmx_intervention_reject(
 
     svc = InterventionService()
     try:
-        blocklisted = await svc.reject_match(session, pending_id)
+        blocklisted = await svc.reject_match(
+            session, pending_id, blocklist=form.get("blocklist") == "true"
+        )
+    except InterventionConflictError as exc:
+        return _toast_response(Response(headers={"HX-Reswap": "none"}), str(exc), "warning")
     except ValueError:
         logger.exception("htmx_intervention_reject_failed", pending_id=pending_id)
         return Response(status_code=404)
 
+    issue_only = pm.match_details.get("resolution_reason") == "match_rejected"
     if request.headers.get("HX-Target") in {"intervention-queue-results", "intervention-page"}:
         ctx = _ctx(
             request,
@@ -980,6 +975,8 @@ async def htmx_intervention_reject(
                 if incomplete_copy
                 else "Release rejected and added to the blocklist."
                 if blocklisted
+                else "Match rejected for this issue only."
+                if issue_only
                 else "Failed release dismissed without blocklisting."
             ),
             "success",
@@ -992,11 +989,13 @@ async def htmx_intervention_reject(
             request,
             user,
             pending_id=pending_id,
-            heading="Rejected" if blocklisted else "Dismissed",
+            heading="Rejected" if blocklisted or issue_only else "Dismissed",
             title=release_title,
             message=(
                 "Release removed from the intervention queue and added to the blocklist."
                 if blocklisted
+                else "Match rejected for this issue only."
+                if issue_only
                 else "Failed release removed from the intervention queue without blocklisting."
             ),
             tone="neutral",

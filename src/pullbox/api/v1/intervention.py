@@ -27,6 +27,7 @@ from pullbox.schemas.intervention import (
     RejectRequest,
 )
 from pullbox.services.direct_artifact_quarantine import DirectArtifactValidationError
+from pullbox.services.intervention_policy import InterventionConflictError
 from pullbox.services.intervention_service import (
     InterventionService,
     is_direct_pending_match,
@@ -264,7 +265,7 @@ async def approve_pending_match(
 
     try:
         approved = await svc.approve_match(session, pending_id)
-    except DirectArtifactValidationError as exc:
+    except (DirectArtifactValidationError, InterventionConflictError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise NotFoundError("PendingMatch", pending_id) from exc
@@ -307,7 +308,14 @@ async def reject_pending_match(
 
     svc = InterventionService()
     try:
-        await svc.reject_match(session, pending_id, reason=body.reason if body else None)
+        blocked = await svc.reject_match(
+            session,
+            pending_id,
+            reason=body.reason if body else None,
+            blocklist=body.blocklist if body else False,
+        )
+    except InterventionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise NotFoundError("PendingMatch", pending_id) from exc
 
@@ -319,7 +327,7 @@ async def reject_pending_match(
         reason=body.reason if body else None,
     )
 
-    return {"message": "Match rejected."}
+    return {"message": "Release blocklisted." if blocked else "Match rejected."}
 
 
 def _to_response(pm: PendingMatch) -> PendingMatchResponse:

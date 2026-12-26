@@ -17661,7 +17661,7 @@ function interventionPage() {
       var self = this;
       pbConfirm({
         title: "Remove Intervention History Entry",
-        message: "Remove this resolved intervention entry from history?",
+        message: "Remove this entry from History? If you rejected the match for this issue, it can appear again. Global blocklist entries will not change.",
         confirmText: "Remove",
       }).then(function (ok) {
         if (!ok) return;
@@ -17688,7 +17688,7 @@ function interventionPage() {
       var self = this;
       pbConfirm({
         title: "Clear Intervention History",
-        message: "This will permanently delete all approved, rejected, and expired intervention records. Pending matches will not be affected.",
+        message: "This deletes approved, rejected and expired records. Matches rejected for individual issues can appear again. Pending matches and global blocklist entries will not change.",
         confirmText: "Clear History",
       }).then(function (ok) {
         if (!ok) return;

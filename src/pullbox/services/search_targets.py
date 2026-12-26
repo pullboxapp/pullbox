@@ -326,9 +326,9 @@ def wanted_issue_eligibility_filter(*, today: date | None = None, manual: bool =
     )
 
 
-def missing_issue_filter(*, today: date | None = None, manual: bool = False) -> Any:
-    """Manual bulk searches bypass only the date, never acquisition safeguards."""
-    active_download = exists().where(
+def active_issue_download() -> Any:
+    """A completed download still owns the issue until it has been imported."""
+    return exists().where(
         DownloadHistory.issue_id == Issue.id,
         or_(
             DownloadHistory.state.in_(
@@ -348,12 +348,16 @@ def missing_issue_filter(*, today: date | None = None, manual: bool = False) -> 
             ),
         ),
     )
+
+
+def missing_issue_filter(*, today: date | None = None, manual: bool = False) -> Any:
+    """Manual bulk searches bypass only the date, never acquisition safeguards."""
     return and_(
         manual or automatic_search_release_filter(today=today),
         Issue.status.in_((IssueStatus.WANTED, IssueStatus.SKIPPED)),
         Issue.manual_skip.is_(False),
         ~exists().where(LibraryFile.issue_id == Issue.id),
-        ~active_download,
+        ~active_issue_download(),
         ~exists().where(
             PendingMatch.issue_id == Issue.id,
             PendingMatch.status == PendingMatchStatus.PENDING,

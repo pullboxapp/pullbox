@@ -298,6 +298,32 @@ class TestInterventionAPI:
         assert data["confidence"] == "medium"
 
     @pytest.mark.asyncio
+    async def test_approve_stale_match_keeps_it_pending(
+        self, client: AsyncClient, _db_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        pending_id = (await _seed_pending_matches(_db_factory, count=1))[0]
+        async with _db_factory() as session:
+            pm = await session.get_one(PendingMatch, pending_id)
+            pm.issue.status = IssueStatus.OWNED
+            await session.commit()
+        download = AsyncMock()
+        with patch(
+            "pullbox.composition.services.build_domain_download_service",
+            return_value=(download, {}),
+        ):
+            response = await client.post(f"/api/v1/intervention/{pending_id}/approve")
+            assert response.status_code == 409
+            assert "already owned" in response.json()["detail"]
+            bulk = await client.post(
+                "/api/v1/intervention/bulk-approve", json={"ids": [pending_id]}
+            )
+            assert bulk.json()["failed"] == 1
+        download.send_to_client.assert_not_awaited()
+        async with _db_factory() as session:
+            pm = await session.get_one(PendingMatch, pending_id)
+            assert pm.status == PendingMatchStatus.PENDING
+
+    @pytest.mark.asyncio
     async def test_approve_sends_to_client(
         self,
         client: AsyncClient,
@@ -433,6 +459,25 @@ class TestInterventionAPI:
             pm = await session.get(PendingMatch, pm_ids[0])
             assert pm is not None
             assert pm.status == PendingMatchStatus.REJECTED
+            assert pm.match_details["resolution_reason"] == "match_rejected"
+
+    @pytest.mark.asyncio
+    async def test_explicit_global_blocklist(
+        self, client: AsyncClient, _db_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        from pullbox.services.blocklist_service import BlocklistService
+
+        pending_id = (await _seed_pending_matches(_db_factory, count=1))[0]
+        response = await client.post(
+            f"/api/v1/intervention/{pending_id}/reject", json={"blocklist": True}
+        )
+        assert response.status_code == 200
+        assert response.json()["message"] == "Release blocklisted."
+        async with _db_factory() as session:
+            pm = await session.get(PendingMatch, pending_id)
+            assert pm is not None
+            assert pm.match_details["resolution_reason"] == "release_blocklisted"
+            assert await BlocklistService.is_release_blocked(session, pm.release_title)
 
     @pytest.mark.asyncio
     async def test_approve_nonexistent_returns_404(

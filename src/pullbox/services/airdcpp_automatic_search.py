@@ -10,13 +10,31 @@ from pullbox.composition.airdcpp import (
     get_airdcpp_supervisor_registry,
     load_airdcpp_search_clients,
 )
+from pullbox.services.blocklist_service import BlocklistService
 from pullbox.services.search_issue_runner import review_combined_runs
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from pullbox.services.airdcpp_search_types import DcSearchOutcome
     from pullbox.services.search_targets import IssueSearchOutcome
     from pullbox.services.search_types import ValidatorKwargs
+
+
+async def filter_dc_results(
+    session: AsyncSession, issue_id: int, outcome: DcSearchOutcome
+) -> DcSearchOutcome:
+    """Apply the same exclusions before automatic ranking and before issuing manual routes."""
+    releases = [item.release for item in (*outcome.matched, *outcome.rejected)]
+    kept = await BlocklistService.filter_results(session, releases, issue_id=issue_id)
+    if len(kept) == len(releases):
+        return outcome
+    allowed = {id(release) for release in kept}
+    return replace(
+        outcome,
+        matched=tuple(item for item in outcome.matched if id(item.release) in allowed),
+        rejected=tuple(item for item in outcome.rejected if id(item.release) in allowed),
+    )
 
 
 async def attach_automatic_airdcpp_search(
@@ -49,6 +67,7 @@ async def attach_automatic_airdcpp_search(
         manual=False,
         validator_kwargs=validator_kwargs,
     )
+    dc_outcome = await filter_dc_results(session, outcome.target.issue_id, dc_outcome)
     details = dict(outcome.search_details)
     details.update(
         {

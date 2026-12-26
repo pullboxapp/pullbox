@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import inspect
 import time
+from contextlib import nullcontext
 from dataclasses import replace
+from functools import partial
 from typing import TYPE_CHECKING
 
 import structlog
@@ -53,6 +55,7 @@ if TYPE_CHECKING:
 
     from pullbox.models.indexer import IndexerConfig
     from pullbox.providers.base import Indexer, ProviderRegistry
+    from pullbox.services.direct_search_coordinator import DirectValidatedCandidate
     from pullbox.services.search_indexers import IndexerSearchAttempt
     from pullbox.services.search_types import SearchEvalKwargs, ValidatorKwargs
 
@@ -175,6 +178,42 @@ IssueSearchMode = _search_types.IssueSearchMode
 
 
 DEFAULT_TYPE_THRESHOLDS = _search_runtime.DEFAULT_TYPE_THRESHOLDS
+
+
+async def _filter_direct_matches(
+    session: AsyncSession, issue_id: int, outcome: DirectSearchOutcome
+) -> DirectSearchOutcome:
+    from pullbox.services.blocklist_service import BlocklistService
+
+    # Intervention shows display_title; the matcher sees the raw title. Neither a
+    # display alias nor a hidden fallback route should bypass an earlier decision.
+    releases = []
+    for primary in (*outcome.matched, *outcome.rejected):
+        for item in (primary, *primary.alternate_results):
+            releases.append(item.release)
+            if item.candidate.display_title != item.release.title:
+                releases.append(replace(item.release, title=item.candidate.display_title))
+    kept = await BlocklistService.filter_results(session, releases, issue_id=issue_id)
+    if len(kept) == len(releases):
+        return outcome
+    allowed = {release.title for release in kept}
+
+    def eligible(item: DirectValidatedCandidate) -> bool:
+        return item.release.title in allowed and item.candidate.display_title in allowed
+
+    def filtered(
+        items: tuple[DirectValidatedCandidate, ...],
+    ) -> tuple[DirectValidatedCandidate, ...]:
+        return tuple(
+            replace(
+                item,
+                alternate_results=tuple(alt for alt in item.alternate_results if eligible(alt)),
+            )
+            for item in items
+            if eligible(item)
+        )
+
+    return replace(outcome, matched=filtered(outcome.matched), rejected=filtered(outcome.rejected))
 
 
 def _direct_search_diagnostics(outcome: DirectSearchOutcome) -> dict[str, object]:
@@ -532,7 +571,7 @@ class SearchService:
             run_query_batch_func=self._run_query_batch,
             run_query_batch_with_provenance_func=self._run_query_batch_with_provenance,
             sort_by_source_priority_func=_sort_by_source_priority,
-            filter_results_func=BlocklistService.filter_results,
+            filter_results_func=partial(BlocklistService.filter_results, issue_id=target.issue_id),
             validator_factory=ReleaseValidator,
             select_best_validation_func=_select_best_validation,
             build_search_details_func=build_search_details,
@@ -543,21 +582,8 @@ class SearchService:
         if direct_task is None:
             return await indexer_search
         indexer_outcome, direct_outcome = await asyncio.gather(indexer_search, direct_task)
-        direct_results = [
-            item.release for item in (*direct_outcome.matched, *direct_outcome.rejected)
-        ]
-        kept_direct_results = await BlocklistService.filter_results(session, direct_results)
-        if len(kept_direct_results) != len(direct_results):
-            kept_direct_ids = {id(result) for result in kept_direct_results}
-            direct_outcome = replace(
-                direct_outcome,
-                matched=tuple(
-                    item for item in direct_outcome.matched if id(item.release) in kept_direct_ids
-                ),
-                rejected=tuple(
-                    item for item in direct_outcome.rejected if id(item.release) in kept_direct_ids
-                ),
-            )
+        async with session_lock if session_lock is not None else nullcontext():
+            direct_outcome = await _filter_direct_matches(session, target.issue_id, direct_outcome)
         indexer_outcome.search_details["direct_search"] = _direct_search_diagnostics(direct_outcome)
         return _search_issue_runner.review_combined_runs(
             replace(indexer_outcome, direct_outcome=direct_outcome)

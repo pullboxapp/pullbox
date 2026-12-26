@@ -43,6 +43,7 @@ from pullbox.services.direct_artifact_quarantine import (
     validate_direct_resource_approval,
 )
 from pullbox.services.direct_pack_review import requires_retained_pack
+from pullbox.services.intervention_policy import InterventionConflictError, check_approval
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -382,7 +383,7 @@ class InterventionService:
         Raises:
             ValueError: If pending match not found or not in PENDING status.
         """
-        pm = await session.get(PendingMatch, pending_id)
+        pm = await session.get(PendingMatch, pending_id, populate_existing=True)
         if pm is None:
             raise ValueError(f"Pending match {pending_id} not found")
         if pm.status != PendingMatchStatus.PENDING:
@@ -399,7 +400,8 @@ class InterventionService:
             )
 
             candidate, search_log_id = dc_review_candidate(pm)
-            download, _created = await acquire_dc_candidate(
+            await check_approval(session, pm)
+            download, created = await acquire_dc_candidate(
                 session,
                 candidate=candidate,
                 issue_id=pm.issue_id,
@@ -407,6 +409,10 @@ class InterventionService:
                 request_key=f"dc-review:{pm.id}",
                 automatic=False,
             )
+            if not created:
+                raise InterventionConflictError(
+                    "This issue already has a download. Check Downloads."
+                )
             pm.status = PendingMatchStatus.APPROVED
             pm.resolved_at = datetime.now(UTC)
             pm.resolved_by = "user"
@@ -418,6 +424,8 @@ class InterventionService:
 
         if self._download_service is None:
             raise RuntimeError("No download service configured")
+
+        await check_approval(session, pm, serialize=True)
 
         # Reconstruct ReleaseResult from stored data
         from pullbox.providers.base import ReleaseResult
@@ -510,10 +518,25 @@ class InterventionService:
                 select(DirectAcquisitionAttempt)
                 .options(selectinload(DirectAcquisitionAttempt.artifact_attempts))
                 .where(DirectAcquisitionAttempt.id == attempt_id)
+                .execution_options(populate_existing=True)
             )
         ).scalar_one_or_none()
         if attempt is None or attempt.issue_id != pending_match.issue_id:
             raise ValueError("Pending match has an invalid direct attempt reference")
+        if attempt.state not in {
+            DirectAcquisitionState.INTERVENTION,
+            DirectAcquisitionState.DISCOVERED,
+            DirectAcquisitionState.PLANNED,
+        }:
+            raise InterventionConflictError(
+                "This download is no longer awaiting approval. Check Downloads."
+            )
+        # A failed route alone does not mean the file was already retrieved.
+        retained = requires_retained_pack(attempt) or any(
+            item.is_selected and item.quarantine_path for item in attempt.artifact_attempts
+        )
+        if not retained:
+            await check_approval(session, pending_match, attempt=attempt)
         if one_shot_token is not None and (
             attempt.state != DirectAcquisitionState.INTERVENTION
             or attempt.artifact_attempts
@@ -579,6 +602,8 @@ class InterventionService:
         if not attempt.artifact_attempts:
             if attempt.failure_class is DirectArtifactFailureClass.SAFETY:
                 raise ValueError("Safety recovery requires a retained artifact, not a new download")
+            # Keep earlier bulk decisions independent of this provider call and its plan.
+            await session.commit()
             try:
                 if one_shot_token is None:
                     planned = await self._direct_planner(session, acquisition_id=attempt_id)
@@ -601,6 +626,13 @@ class InterventionService:
             attempt = planned.attempt
             artifact = planned.selected_artifact
             initial_source = planned.initial_source
+            # A competing download may have arrived during provider resolution.
+            # Do not leave a runnable plan for restart recovery if approval is stale.
+            try:
+                await check_approval(session, pending_match, attempt=attempt, serialize=True)
+            except Exception:
+                await session.rollback()
+                raise
         else:
             selected = [artifact for artifact in attempt.artifact_attempts if artifact.is_selected]
             if len(selected) != 1:
@@ -750,15 +782,17 @@ class InterventionService:
         session: AsyncSession,
         pending_id: int,
         reason: str | None = None,
+        *,
+        blocklist: bool = False,
     ) -> bool:
-        """Reject a pending match.
+        """Reject for this issue only, or explicitly blocklist the release globally.
 
         Returns whether the rejected release is now covered by the blocklist.
 
         Raises:
             ValueError: If pending match not found or not in PENDING status.
         """
-        pm = await session.get(PendingMatch, pending_id)
+        pm = await session.get(PendingMatch, pending_id, populate_existing=True)
         if pm is None:
             raise ValueError(f"Pending match {pending_id} not found")
         if pm.status != PendingMatchStatus.PENDING:
@@ -766,7 +800,11 @@ class InterventionService:
 
         from pullbox.core.partial_issue import needs_complete_copy
 
-        if needs_complete_copy(pm.match_details, pm.release_title):
+        recovery = bool(pm.match_details.get("failure_class"))
+        incomplete = needs_complete_copy(pm.match_details, pm.release_title)
+        if blocklist and (recovery or incomplete):
+            raise InterventionConflictError("Recovery items cannot be blocklisted here.")
+        if incomplete:
             from pullbox.services.direct_metadata_recovery import dismiss_incomplete_recovery
 
             await dismiss_incomplete_recovery(session, pending_id)
@@ -775,9 +813,11 @@ class InterventionService:
         if pm.match_details.get("source_kind") == "dc" and pm.match_details.get("failure_class"):
             raise ValueError("Use Cancel request to safely stop this AirDC++ request.")
         direct_attempt_id = _direct_attempt_id(pm)
-        should_blocklist_release = True
+        dismiss = recovery
         if direct_attempt_id is not None:
-            attempt = await session.get(DirectAcquisitionAttempt, direct_attempt_id)
+            attempt = await session.get(
+                DirectAcquisitionAttempt, direct_attempt_id, populate_existing=True
+            )
             if attempt is None or attempt.issue_id != pm.issue_id:
                 raise ValueError("Pending match has an invalid direct attempt reference")
             attempt_state = DirectAcquisitionState(attempt.state)
@@ -786,7 +826,17 @@ class InterventionService:
                 DirectAcquisitionState.CANCELLED,
                 DirectAcquisitionState.FAILED,
             }:
-                should_blocklist_release = False
+                if blocklist:
+                    raise InterventionConflictError(
+                        "This download has ended. Dismiss the review instead."
+                    )
+                dismiss = True
+            elif attempt_state not in {
+                DirectAcquisitionState.INTERVENTION,
+                DirectAcquisitionState.DISCOVERED,
+                DirectAcquisitionState.PLANNED,
+            }:
+                raise InterventionConflictError("This download is already active. Check Downloads.")
             else:
                 transition_acquisition(attempt, DirectAcquisitionState.CANCELLED)
                 attempt.failure_class = DirectArtifactFailureClass.USER_ACTION
@@ -806,44 +856,43 @@ class InterventionService:
         pm.resolved_at = datetime.now(UTC)
         pm.resolved_by = "user"
 
+        details = dict(pm.match_details or {})
+        details["resolution_reason"] = (
+            "recovery_dismissed"
+            if dismiss
+            else "release_blocklisted"
+            if blocklist
+            else "match_rejected"
+        )
         if reason:
-            details = dict(pm.match_details) if pm.match_details else {}
             details["rejection_reason"] = reason
-            pm.match_details = details
+        pm.match_details = details
 
+        if blocklist:
+            from pullbox.core.release_parser import parse_release_title
+            from pullbox.models.blocklist import BlocklistReason
+            from pullbox.services.blocklist_service import BlocklistService
+
+            parsed = parse_release_title(pm.release_title)
+            await BlocklistService.add_entry(
+                session,
+                pm.release_title,
+                BlocklistReason.REJECTED,
+                download_url=None
+                if pm.match_details.get("source_kind") in ("direct", "dc")
+                else pm.download_url,
+                issue_id=pm.issue_id,
+                indexer_id=pm.indexer_id,
+                release_group=parsed.scan_group if parsed else None,
+            )
+        await session.flush()
         logger.info(
             "pending_match_rejected",
             pending_id=pending_id,
             issue_id=pm.issue_id,
-            reason=reason,
+            resolution=details["resolution_reason"],
         )
-
-        blocklist_applied = False
-        if should_blocklist_release:
-            try:
-                from pullbox.core.release_parser import parse_release_title
-                from pullbox.models.blocklist import BlocklistReason
-                from pullbox.services.blocklist_service import BlocklistService
-
-                parsed = parse_release_title(pm.release_title)
-                release_group = parsed.scan_group if parsed else None
-
-                await BlocklistService.add_entry(
-                    session,
-                    pm.release_title,
-                    BlocklistReason.REJECTED,
-                    download_url=None if direct_attempt_id is not None else pm.download_url,
-                    issue_id=pm.issue_id,
-                    indexer_id=pm.indexer_id,
-                    release_group=release_group,
-                )
-                blocklist_applied = True
-            except Exception:
-                logger.debug(
-                    "blocklist_reject_add_failed",
-                    pending_id=pending_id,
-                )
-        return blocklist_applied
+        return blocklist
 
     async def get_pending(
         self,

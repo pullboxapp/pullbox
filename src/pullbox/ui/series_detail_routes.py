@@ -920,7 +920,9 @@ async def htmx_issue_dc_search_results(
                     with suppress(asyncio.CancelledError):
                         await progress_task
 
-            outcome = await search_task
+            from pullbox.services.airdcpp_automatic_search import filter_dc_results
+
+            outcome = await filter_dc_results(session, issue_id, await search_task)
             route_store = get_airdcpp_route_token_store()
             dc_rows = [
                 {

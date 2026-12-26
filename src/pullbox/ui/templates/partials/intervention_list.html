@@ -19,7 +19,7 @@
 >
   {% if pending_matches %}
     <div id="intervention-list" data-testid="intervention-list">
-      {% call mission_control_table("intervention-queue-table", table_class="min-w-[760px] lg:min-w-[1060px]") %}
+      {% call mission_control_table("intervention-queue-table", table_class="min-w-[760px] lg:min-w-[980px]") %}
           <thead>
             <tr>
               <th class="c w-[32px]">SEL</th>
@@ -29,7 +29,7 @@
               <th class="w-[88px]">Protocol</th>
               <th class="r w-[88px]">Size</th>
               <th class="r w-[72px]">Age</th>
-              <th class="r w-[108px]">Actions</th>
+              <th class="r w-[150px]">Actions</th>
             </tr>
           </thead>
           {% for pm in pending_matches %}
@@ -170,9 +170,14 @@
                     </form>
 
                     {% if not (meta.lane == 'recovery' and pm.match_details.get('source_kind') == 'dc') %}
+                    {% for blocklist in ([false, true] if meta.lane == 'review' else [false]) %}
+                    {% set label = 'Dismiss recovery' if meta.lane == 'recovery' else 'Blocklist release' if blocklist else 'Reject match' %}
                     <form
                       hx-post="/htmx/intervention/{{ pm.id }}/reject"
-                      {% if meta.replacement_recovery %}
+                      {% if blocklist %}
+                      @submit.prevent="if (await pbConfirm({ title: 'Blocklist release?', message: 'Block this release title for all issues and sources. To reject it for this issue only, choose Reject match instead.', confirmText: 'Blocklist release' })) htmx.trigger($el, 'confirmed-blocklist')"
+                      hx-trigger="confirmed-blocklist"
+                      {% elif meta.replacement_recovery %}
                       @submit.prevent="if (await pbConfirm({ title: 'Dismiss recovery?', message: 'This removes the recovery notification. It does not fix or delete the incomplete file, change ownership, or blocklist the release.', confirmText: 'Dismiss recovery' })) htmx.trigger($el, 'confirmed-dismiss')"
                       hx-trigger="confirmed-dismiss"
                       {% endif %}
@@ -187,21 +192,28 @@
                       <input type="hidden" name="protocol" value="{{ protocol_filter }}">
                       <input type="hidden" name="search" value="{{ search_query }}">
                       <input type="hidden" name="page" value="{{ page }}">
+                      {% if blocklist %}<input type="hidden" name="blocklist" value="true">{% endif %}
                       <button
                         type="submit"
-                        data-testid="intervention-reject-{{ pm.id }}"
-                        class="{{ 'btn-ghost btn-sm' if meta.replacement_recovery else 'downloads-action-btn is-danger' }}"
-                        data-tip="{{ 'Dismiss recovery' if meta.lane == 'recovery' else 'Reject' }}"
+                        data-testid="intervention-{{ 'blocklist' if blocklist else 'reject' }}-{{ pm.id }}"
+                        class="{{ 'btn-ghost btn-sm' if meta.replacement_recovery else 'downloads-action-btn is-danger' if blocklist or meta.lane == 'recovery' else 'downloads-action-btn' }}"
+                        data-tip="{{ label }}"
                         data-tip-pos="left"
-                        aria-label="{{ 'Dismiss recovery' if meta.lane == 'recovery' else 'Reject' }}"
+                        aria-label="{{ label }}"
                       >
-                        {% if meta.replacement_recovery %}Dismiss recovery{% else %}
+                        {% if meta.replacement_recovery %}Dismiss recovery{% elif blocklist %}
+                        <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                          <circle cx="12" cy="12" r="9"/>
+                          <path stroke-linecap="round" d="M5.6 5.6l12.8 12.8"/>
+                        </svg>
+                        {% else %}
                         <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                           <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>
                         </svg>
                         {% endif %}
                       </button>
                     </form>
+                    {% endfor %}
                     {% endif %}
                   </span>
                 </td>

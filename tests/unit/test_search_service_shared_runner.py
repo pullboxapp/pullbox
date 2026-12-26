@@ -1183,8 +1183,11 @@ async def test_search_targets_serialize_shared_session_filtering(
         query_in_flight -= 1
         return [], {}, []
 
-    async def filter_results(session: object, results: list[ReleaseResult]):  # type: ignore[no-untyped-def]
+    async def filter_results(
+        session: object, results: list[ReleaseResult], *, issue_id: int
+    ) -> list[ReleaseResult]:
         nonlocal filter_in_flight, max_filter_in_flight
+        assert issue_id in {1, 2, 3}
         filter_in_flight += 1
         max_filter_in_flight = max(max_filter_in_flight, filter_in_flight)
         await asyncio.sleep(0.01)
@@ -1666,7 +1669,7 @@ async def test_search_issue_target_uses_fallback_priority_and_best_validation(
     monkeypatch.setattr(
         blocklist_service,
         "filter_results",
-        AsyncMock(side_effect=lambda session, results: results),
+        AsyncMock(side_effect=lambda session, results, *, issue_id: results),
     )
 
     outcome = await service.search_issue_target(
@@ -1721,7 +1724,7 @@ async def test_search_issue_target_logs_search_diagnostics(
     monkeypatch.setattr(
         blocklist_service,
         "filter_results",
-        AsyncMock(side_effect=lambda session, results: results),
+        AsyncMock(side_effect=lambda session, results, *, issue_id: results),
     )
 
     outcome = await service.search_issue_target(MagicMock(), target, mode="deep")
@@ -1769,7 +1772,7 @@ async def test_search_issue_target_records_query_provenance_in_details(
     monkeypatch.setattr(
         blocklist_service,
         "filter_results",
-        AsyncMock(side_effect=lambda session, results: results),
+        AsyncMock(side_effect=lambda session, results, *, issue_id: results),
     )
 
     outcome = await service.search_issue_target(MagicMock(), target, mode="deep")
@@ -1824,7 +1827,7 @@ async def test_search_issue_target_records_query_timing_diagnostics(
     monkeypatch.setattr(
         blocklist_service,
         "filter_results",
-        AsyncMock(side_effect=lambda session, results: results),
+        AsyncMock(side_effect=lambda session, results, *, issue_id: results),
     )
 
     outcome = await service.search_issue_target(MagicMock(), target, mode="deep")
