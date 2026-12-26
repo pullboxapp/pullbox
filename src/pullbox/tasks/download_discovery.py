@@ -7,10 +7,15 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from pullbox.core.name_matcher import NameMatcher
-from pullbox.core.release_parser import ParsedRelease, parse_release_title
-from pullbox.core.release_year_matching import match_release_year
+from pullbox.core.release_parser import parse_release_title
 from pullbox.models.issue import Issue, IssueStatus, IssueType
+from pullbox.services.download_identity import (
+    FileIdentityError,
+    compatible_year,
+    filename_matches,
+    same_series,
+    series_names,
+)
 from pullbox.services.search_matching import matching_type
 from pullbox.services.search_targets import (
     IssueSearchTarget,
@@ -31,36 +36,9 @@ if TYPE_CHECKING:
     from pullbox.models.download import DownloadHistory
 
 
-def _series_names(target: IssueSearchTarget) -> tuple[str, ...]:
-    return (target.series_title, *(target.alternate_names or []))
-
-
-def _same_series(name: str, target: IssueSearchTarget) -> bool:
-    key = NameMatcher.normalize(name)
-    return bool(key) and any(key == NameMatcher.normalize(n) for n in _series_names(target))
-
-
-def _compatible_year(parsed: ParsedRelease, target: IssueSearchTarget) -> bool:
-    context = target.matching_year_context
-    if parsed.volume_year and context.series_year and parsed.volume_year != context.series_year:
-        return False
-    if parsed.year and parsed.year == context.series_year:
-        return True
-    evidence = match_release_year(
-        parsed.year,
-        wanted_year=target.search_year,
-        volume_year=parsed.volume_year,
-        context=context,
-        issue_type=target.issue_type,
-    )
-    if target.multiple_series_runs:
-        return evidence.matches is True and not evidence.weak
-    return evidence.matches is not False
-
-
 def _coverage(title: str, target: IssueSearchTarget) -> range:
     """Only a single declared, same-series integer range can authorize extra files."""
-    parsed = parse_release_title(title, expected_series=_series_names(target))
+    parsed = parse_release_title(title, expected_series=series_names(target))
     if not parsed or not parsed.is_pack or not parsed.pack_range:
         return range(0)
     if not re.fullmatch(r"\d{1,6}-\d{1,6}", parsed.pack_range):
@@ -76,27 +54,11 @@ def _coverage(title: str, target: IssueSearchTarget) -> range:
         or not start <= int(target.effective_issue_number_text) <= end
         or matching_type(target) != IssueType.ISSUE
         or parsed.issue_type != IssueType.ISSUE
-        or not _same_series(name, target)
-        or not _compatible_year(parsed, target)
+        or not same_series(name, target)
+        or not compatible_year(parsed, target)
     ):
         return range(0)
     return range(start, end + 1)
-
-
-def _matches(parsed: ParsedRelease, target: IssueSearchTarget) -> bool:
-    if parsed.is_pack or not _same_series(parsed.series_name or "", target):
-        return False
-    if not _compatible_year(parsed, target):
-        return False
-    kind = matching_type(target)
-    if parsed.issue_type != kind and not (
-        kind == IssueType.ONE_SHOT and parsed.issue_type == IssueType.ISSUE
-    ):
-        return False
-    number = parsed.issue_number_text
-    if number is None:
-        return kind != IssueType.ISSUE and target.series_issue_count == 1
-    return number.casefold() == target.effective_issue_number_text.casefold()
 
 
 async def select_members(
@@ -105,17 +67,25 @@ async def select_members(
     target = await load_issue_search_target(session, download.issue_id)
     if target is None:
         raise DiscoveryReviewError("The requested library issue is no longer available.")
-    by_number: dict[str, list[tuple[Path, ParsedRelease]]] = {}
+    by_number: dict[str, list[Path]] = {}
     for file in files:
-        parsed = parse_release_title(file.name, expected_series=_series_names(target))
+        parsed = parse_release_title(file.name, expected_series=series_names(target))
         if parsed and not parsed.is_pack:
-            by_number.setdefault((parsed.issue_number_text or "").casefold(), []).append(
-                (file, parsed)
-            )
+            by_number.setdefault((parsed.issue_number_text or "").casefold(), []).append(file)
 
     def candidates(t: IssueSearchTarget) -> list[Path]:
-        numbered = by_number.get(t.effective_issue_number_text.casefold(), [])
-        return [p for p, parsed in (*numbered, *by_number.get("", [])) if _matches(parsed, t)]
+        keys = {t.effective_issue_number_text.casefold(), ""}
+        if t.verified_alternative and t.alternative_number:
+            keys.add(t.alternative_number.casefold())
+        matches = []
+        for key in keys:
+            for file in by_number.get(key, []):
+                try:
+                    if filename_matches(t, file.name):
+                        matches.append(file)
+                except FileIdentityError:
+                    continue
+        return matches
 
     requested = candidates(target)
     if len(requested) != 1:
@@ -205,6 +175,10 @@ async def probe_job(
             continue
         if files == [path]:
             return PostProcessingSourceProbe(path, root, True, attempt)
+        # Only after the visibility wait can a sole opaque member advance to
+        # archive validation. Its XML must still establish the actual identity.
+        if len(files) == 1 and not renamed and attempt == len(delays):
+            return PostProcessingSourceProbe(files[0], root, True, attempt)
         try:
             selected = await select_members(session, download, files, renamed=renamed)
         except DiscoveryReviewError:

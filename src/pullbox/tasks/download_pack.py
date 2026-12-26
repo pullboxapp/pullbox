@@ -16,6 +16,7 @@ from pullbox.services.catalog_count_sync import record_pack_output
 from pullbox.services.direct_artifact_pack import DirectArtifactPackError
 from pullbox.services.direct_pack_paired_metadata import stage_pack_metadata
 from pullbox.services.direct_paired_metadata import DirectMetadataReviewError
+from pullbox.services.download_identity import verify_comic
 from pullbox.services.issue_import_service import (
     execute_manual_issue_import,
     prepare_manual_issue_import,
@@ -55,6 +56,10 @@ async def import_client_pack(
     changed = "The job, files or wanted issues changed. Recheck the retained files before retrying."
     if any(item.issue.library_file is not None for item in prepared):
         raise DiscoveryReviewError(changed)
+    proofs = {
+        item.issue_id: await verify_comic(session, item.issue, item.source_path)
+        for item in prepared
+    }
 
     async def check_claim() -> None:
         if not await session.scalar(
@@ -125,6 +130,7 @@ async def import_client_pack(
                     use_paired_metadata=False,
                     staged_pack_member=member,
                     client_pack_member=True,
+                    download_proof=proofs[item.issue_id],
                     preserve_source=True,
                     legacy_materializer=review.materialize if not paired else None,
                     cancellation_check=check_claim,

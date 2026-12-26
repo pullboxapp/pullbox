@@ -240,6 +240,10 @@ async def test_successful_replacement_entrypoints_retire_partial_recovery(
             replacement = _attempt()
             replacement.request_key = "complete-replacement"
             replacement.issue_id = issue_id
+            replacement.candidate_snapshot = {
+                **replacement.candidate_snapshot,
+                "display_title": "Canonical series 050-X (1992)",
+            }
             replacement.replace_existing_file = True
             replacement.state = DirectAcquisitionState.POST_PROCESSING
             artifact = replacement.artifact_attempts[0]

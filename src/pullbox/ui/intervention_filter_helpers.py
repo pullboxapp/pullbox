@@ -326,6 +326,7 @@ def build_intervention_item_meta(pending_match: Any) -> dict[str, object]:
     safety_block = details.get("safety_block")
     safety_block = safety_block if isinstance(safety_block, dict) else {}
     file_recovery = details.get("source_kind") == "client_file"
+    identity_recovery = lane == "recovery" and details.get("failure_code") == "direct_file_identity"
     replacement = not file_recovery and needs_complete_copy(
         details, getattr(pending_match, "release_title", None)
     )
@@ -346,6 +347,7 @@ def build_intervention_item_meta(pending_match: Any) -> dict[str, object]:
         messages = [intervention_review_reason_summary(reason_codes)]
     return {
         "replacement_recovery": lane == "recovery" and replacement,
+        "identity_recovery": identity_recovery,
         "pack_recovery": lane == "recovery"
         and details.get("failure_code") in RECOVERABLE_PACK_FAILURES,
         "pack_review_reason": str(details.get("pack_review_reason") or ""),
@@ -385,7 +387,7 @@ def build_intervention_item_meta(pending_match: Any) -> dict[str, object]:
         "lane": lane,
         "recovery_summary": (
             messages[0]
-            if file_recovery
+            if file_recovery or identity_recovery
             else "Incomplete copy: replacement needed"
             if lane == "recovery" and replacement
             else _direct_recovery_summary(details)

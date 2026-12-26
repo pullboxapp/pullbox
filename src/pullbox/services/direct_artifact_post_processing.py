@@ -24,8 +24,12 @@ from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import LibraryFile
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.models.series import Series
-from pullbox.services.direct_artifact_pack import extract_same_series_issue_files
+from pullbox.services.direct_artifact_pack import (
+    DirectArtifactPackError,
+    extract_same_series_issue_files,
+)
 from pullbox.services.direct_artifact_quarantine import validate_direct_artifact
+from pullbox.services.download_identity import FileIdentityError, verify_comic
 from pullbox.services.issue_import_service import (
     ManualIssueImportResult,
     execute_manual_issue_import,
@@ -73,6 +77,7 @@ class _DirectPostProcessingRecord:
     download_client: _DirectClient
     download_url: str
     state: DownloadState
+    original_name: str | None = None
     final_path: str | None = None
     imported_at: datetime | None = None
 
@@ -119,12 +124,30 @@ async def run_direct_artifact_post_processing(
         and get_settings().metadata_paired_direct_writer_enabled
         and (await load_library_ingest_policy(session)).update_embedded_comicinfo_from_match
     )
-    if not paired and post_processor is None:
+    if post_processor is None:
         from pullbox.models.direct_acquisition import DirectAcquisitionAttempt
         from pullbox.services.direct_paired_metadata import DirectMetadataReviewError
 
         attempt = await session.get(DirectAcquisitionAttempt, acquisition_id)
-        if attempt is not None and (attempt.plan_snapshot or {}).get("paired_metadata_copy"):
+        if attempt is not None and attempt.issue_id == issue_id:
+            record.title = str((attempt.candidate_snapshot or {}).get("display_title") or "")
+            info = (attempt.plan_snapshot or {}).get("comic_basename")
+            if (
+                isinstance(info, dict)
+                and isinstance(info.get("name"), str)
+                and any(
+                    item.is_selected
+                    and item.id == info.get("artifact_id")
+                    and item.quarantine_path == str(source_path)
+                    for item in attempt.artifact_attempts
+                )
+            ):
+                record.original_name = info["name"]
+        if (
+            not paired
+            and attempt is not None
+            and (attempt.plan_snapshot or {}).get("paired_metadata_copy")
+        ):
             raise DirectMetadataReviewError(
                 "This download still needs paired metadata review. Re-enable direct paired "
                 "writing and embedded metadata updates, then retry. Its managed copy is unchanged."
@@ -290,9 +313,11 @@ async def run_direct_artifact_pack_post_processing(
     )
     if not required_numbers:
         raise RuntimeError("No wanted issues in this direct-download pack can be imported.")
+    member_names: dict[str, str] = {}
     extracted_paths = await asyncio.to_thread(
         extract_same_series_issue_files,
         source_path,
+        member_names=member_names,
         destination=source_path.parent / "pack-members",
         expected_issue_numbers=expected_issue_numbers,
         required_issue_numbers=required_numbers,
@@ -301,6 +326,7 @@ async def run_direct_artifact_pack_post_processing(
         ),
     )
     prepared_imports = []
+    originals = {}
     for issue_number_text, file_path in sorted(extracted_paths.items()):
         candidate = issue_by_number.get(issue_number_text)
         if candidate is None:
@@ -312,6 +338,7 @@ async def run_direct_artifact_pack_post_processing(
             await validate_direct_artifact(session, file_path, allow_resource_safety_exception=True)
         else:
             await validate_direct_artifact(session, file_path)
+        originals[candidate.id] = member_names.get(issue_number_text)
         prepared_imports.append(
             await prepare_manual_issue_import(
                 session,
@@ -347,6 +374,21 @@ async def run_direct_artifact_pack_post_processing(
             else {}
         )
         try:
+            proofs = {
+                item.issue_id: await verify_comic(
+                    session,
+                    item.issue,
+                    item.source_path,
+                    name=originals[item.issue_id],
+                    size_approved=allow_resource_safety_exception,
+                )
+                for item in prepared_imports
+            }
+        except FileIdentityError as exc:
+            raise DirectArtifactPackError(
+                code="direct_pack_member_metadata", message=str(exc)
+            ) from exc
+        try:
             for prepared in prepared_imports:
                 await check_cancelled()
                 member = staged_members.get(prepared.issue_id)
@@ -364,6 +406,7 @@ async def run_direct_artifact_pack_post_processing(
                     prepared,
                     use_paired_metadata=False,
                     operator_selected_file=False,
+                    download_proof=proofs[prepared.issue_id],
                     staged_pack_member=member,
                     legacy_materializer=review.materialize if legacy_embed else None,
                     preserve_source=legacy_embed,

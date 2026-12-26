@@ -66,6 +66,7 @@ def extract_same_series_issue_files(
     expected_issue_numbers: frozenset[str],
     expected_series_titles: frozenset[str],
     required_issue_numbers: frozenset[str] | None = None,
+    member_names: dict[str, str] | None = None,
 ) -> dict[str, Path]:
     """Extract separately packaged issues from one contiguous direct-download pack.
 
@@ -169,6 +170,8 @@ def extract_same_series_issue_files(
                 message="Pullbox could not safely extract the direct-download pack.",
             ) from exc
         extracted[exact_issue_number] = target
+        if member_names is not None:
+            member_names[exact_issue_number] = Path(member.name).name
 
     missing = required - set(extracted)
     if missing:

@@ -17,6 +17,7 @@ from pullbox.database import get_session_factory
 from pullbox.models.download import DownloadHistory, DownloadState
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
+from pullbox.services.download_identity import FileIdentityError
 from pullbox.services.post_processing_metadata_review import DOWNLOAD_METADATA_CONFLICT
 from pullbox.services.post_processing_operation_progress import (
     project_post_processing_operation_progress,
@@ -42,7 +43,11 @@ _POST_PROCESSING_CLAIM_LEASE = timedelta(minutes=15)
 
 
 async def _file_review(
-    session: AsyncSession, download: DownloadHistory, reason: str | None = None
+    session: AsyncSession,
+    download: DownloadHistory,
+    reason: str | None = None,
+    *,
+    failure_class: str = "file_discovery",
 ) -> None:
     """A retained job is actionable in Recovery, never as a new search result."""
     key = f"pullbox-file://download/{download.id}"
@@ -72,7 +77,7 @@ async def _file_review(
         session.add(review)
     review.match_details = {
         "source_kind": "client_file",
-        "failure_class": "file_discovery",
+        "failure_class": failure_class,
         "provider_name": download.download_client.value,
         "download_id": download.id,
         "review_reason": reason,
@@ -282,6 +287,13 @@ async def process_completed(
                                     dl.error_message = str(exc) or "Post-processing failed"
                                     if isinstance(exc, DiscoveryReviewError):
                                         await _file_review(err_session, dl, dl.error_message)
+                                    elif isinstance(exc, FileIdentityError):
+                                        await _file_review(
+                                            err_session,
+                                            dl,
+                                            dl.error_message,
+                                            failure_class="file_identity",
+                                        )
                                     if "metadata_review" in (
                                         dl.post_processing_size_approval or {}
                                     ) and not dl.error_message.startswith(

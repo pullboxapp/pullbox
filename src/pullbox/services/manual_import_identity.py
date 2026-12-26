@@ -116,6 +116,15 @@ async def check_manual_import_identity(
         else MAX_METADATA_BYTES
     )
     refs = await asyncio.to_thread(_claims, source, archive_kind, limit, signature)
+    await check_identity_claims(session, issue, refs)
+    return signature
+
+
+async def check_identity_claims(
+    session: AsyncSession, issue: Issue, refs: tuple[ExternalIdentityRef, ...]
+) -> set[MetadataEntityKind]:
+    """Reject conflicting verified owners and report only positively matched claims."""
+    matched: set[MetadataEntityKind] = set()
     for kind in (MetadataEntityKind.ISSUE, MetadataEntityKind.SERIES):
         claims = [ref for ref in refs if ref.entity_kind is kind]
         if not claims:
@@ -162,4 +171,6 @@ async def check_manual_import_identity(
                     raise identity_conflict(
                         ref, current, other if kind is MetadataEntityKind.ISSUE else None
                     )
-    return signature
+                if current == ref.external_id:
+                    matched.add(kind)
+    return matched

@@ -1427,7 +1427,9 @@ class TestPostProcessingIntegrityCheck:
         import pullbox.core.library_policy as library_policy
         import pullbox.tasks.download_task as download_task
 
-        release_path = _create_valid_cbz(tmp_path / "downloads" / "sab-job" / "issue-009.cbz")
+        release_path = _create_valid_cbz(
+            tmp_path / "downloads" / "sab-job" / "Absolute Superman 009.cbz"
+        )
         library_root_path = tmp_path / "comics"
         library_root_path.mkdir(parents=True, exist_ok=True)
         existing_path = library_root_path / "Absolute Superman (2025) #009.cbz"
@@ -1605,8 +1607,7 @@ class TestPostProcessingIntegrityCheck:
 
         library_root_path = tmp_path / "comics"
         library_root_path.mkdir(parents=True, exist_ok=True)
-        alt_dest_path = library_root_path / "Absolute Superman (2025) #009.cbr"
-        alt_dest_path.write_bytes(b"already-there")
+        alt_dest_path = _create_valid_cbz(library_root_path / "Absolute Superman (2025) #009.cbz")
         fake_logger = _FakeLogger()
         register_library_file = AsyncMock(return_value=None)
 
@@ -1643,7 +1644,7 @@ class TestPostProcessingIntegrityCheck:
             "resolve_library_destination",
             AsyncMock(
                 return_value=(
-                    library_root_path / "Absolute Superman (2025) #009.cbz",
+                    library_root_path / "Absolute Superman (2025) #009.cbr",
                     library_root_path,
                 )
             ),

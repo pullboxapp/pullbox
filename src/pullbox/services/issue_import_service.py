@@ -77,6 +77,7 @@ if TYPE_CHECKING:
     from pullbox.schemas.issue_file_metadata import FileMetadataApproval
     from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
     from pullbox.services.direct_pack_paired_metadata import StagedPackMember
+    from pullbox.services.download_identity import VerifiedComic
 
 
 @contextmanager
@@ -269,6 +270,7 @@ async def execute_manual_issue_import(
     recovery_editor: IssueMetadataEditorReview | None = None,
     staged_pack_member: StagedPackMember | None = None,
     client_pack_member: bool = False,
+    download_proof: VerifiedComic | None = None,
     legacy_materializer: Callable[..., Awaitable[bool]] | None = None,
     allow_resource_safety_exception: bool = False,
     preparation_progress_callback: Callable[[str, int, int, str], Any] | None = None,
@@ -545,6 +547,8 @@ async def execute_manual_issue_import(
         )
 
     async def before_placement(*, target_path: Path, **_: Any) -> None:
+        if download_proof is not None:
+            await download_proof.recheck(prepared.source_path)
         if checked_source is not None:
             await asyncio.to_thread(
                 require_same_manual_source, prepared.source_path, checked_source
@@ -556,14 +560,14 @@ async def execute_manual_issue_import(
         session,
         source_path=prepared.source_path,
         issue=prepared.issue,
-        confidence=MatchConfidence.HIGH if client_pack_member else MatchConfidence.MANUAL,
+        confidence=download_proof.confidence if download_proof else MatchConfidence.MANUAL,
         move_to_library=True,
         library_root_id=preferred_managed_root_id(prepared.issue.series),
         loaded_issue=prepared.issue,
         ingest_policy=prepared.ingest_policy,
         transfer_method="copy" if copy_source else None,
         placement_started_callback=before_placement
-        if checked_source is not None or separate_copy
+        if checked_source is not None or separate_copy or download_proof is not None
         else None,
         comicinfo_payload={} if paired else None,
         allow_resource_safety_exception=allow_resource_safety_exception,

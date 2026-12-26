@@ -255,7 +255,7 @@ class DirectAcquisitionExecutor:
         try:
             _raise_if_cancelled(cancel_event)
             final_path = _recover_final_path(workspace, artifact)
-            if requires_retained_pack(attempt):
+            if requires_retained_pack(attempt) or attempt.failure_code == "direct_file_identity":
                 if final_path is None:
                     raise _missing_quarantine_error()
                 # A retained matching failure is never permission to trust changed content.
@@ -382,6 +382,21 @@ class DirectAcquisitionExecutor:
                 filename_hint=transfer_result.filename_hint,
             )
             artifact.quarantine_path = str(final_path)
+            # Quarantine deliberately renames files. Preserve only the comic
+            # basename for identity checks, scoped to this particular mirror.
+            from pullbox.providers.artifact_hosts.helpers import safe_filename
+
+            name = safe_filename(transfer_result.filename_hint)
+            if (
+                name
+                and "?" not in name
+                and "=" not in name
+                and Path(name).suffix.lower() == final_path.suffix.lower()
+            ):
+                attempt.plan_snapshot = {
+                    **attempt.plan_snapshot,
+                    "comic_basename": {"artifact_id": artifact.id, "name": name},
+                }
             artifact.bytes_transferred = transfer_result.bytes_transferred
             artifact.expected_size = transfer_result.expected_size
             artifact.etag = transfer_result.etag
@@ -718,14 +733,18 @@ class DirectAcquisitionExecutor:
             attempt, artifact = await _load_attempt(session, acquisition_id, artifact_id)
             progress = _ProgressWriter(session, attempt, artifact, now=self._now)
             attempt.failure_class = DirectArtifactFailureClass.POST_PROCESS
+            from pullbox.services.download_identity import FileIdentityError
+
             attempt.failure_code = (
-                "direct_metadata_review_required"
+                "direct_file_identity"
+                if isinstance(exc, FileIdentityError)
+                else "direct_metadata_review_required"
                 if isinstance(exc, DirectMetadataReviewError)
                 else "direct_post_processing_failed"
             )
             attempt.error_message = (
                 str(exc)
-                if isinstance(exc, DirectMetadataReviewError)
+                if isinstance(exc, (DirectMetadataReviewError, FileIdentityError))
                 else "Direct artifact post-processing failed."
             )
             artifact.failure_class = DirectArtifactFailureClass.POST_PROCESS

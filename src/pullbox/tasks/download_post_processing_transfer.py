@@ -5,12 +5,14 @@ from __future__ import annotations
 from asyncio import get_running_loop
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pullbox.core.library_root_resolution import preferred_managed_root_id
-from pullbox.models.library import MatchConfidence
 from pullbox.services.managed_comicinfo_review import ManagedComicInfoReview
 from pullbox.tasks.post_processing_progress import PostProcessingPhase
+
+if TYPE_CHECKING:
+    from pullbox.services.download_identity import VerifiedComic
 
 RegisterLibraryFile = Callable[..., Awaitable[Any]]
 SetTransferProgress = Callable[..., None]
@@ -19,6 +21,7 @@ InferEffectiveTransferMethod = Callable[..., str]
 
 async def transfer_and_register_library_file(
     *,
+    proof: VerifiedComic,
     session: Any,
     comic_file: Path,
     issue: Any,
@@ -81,11 +84,12 @@ async def transfer_and_register_library_file(
                 comicinfo_progress_callback=on_comicinfo_progress,
                 strict_import_target=not bool(getattr(download, "replace_existing_file", False)),
             )
+    await proof.recheck(comic_file)
     library_file = await register_library_file(
         session,
         comic_file,
         issue,
-        MatchConfidence.HIGH,
+        proof.confidence,
         move_to_library=True,
         library_root_id=preferred_managed_root_id(series),
         transfer_progress_callback=_on_transfer_progress,

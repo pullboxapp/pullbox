@@ -101,7 +101,12 @@ async def test_transfer_and_register_tracks_progress_and_final_state(
     runtime = _FakeRuntime()
     log = _FakeLog()
 
+    from pullbox.core.library_file_ownership import build_file_identity_signature
+    from pullbox.models.library import MatchConfidence
+    from pullbox.services.download_identity import VerifiedComic
+
     dest_path = await transfer_and_register_library_file(
+        proof=VerifiedComic(MatchConfidence.HIGH, build_file_identity_signature(source)),
         session=object(),
         comic_file=source,
         issue=SimpleNamespace(id=1),

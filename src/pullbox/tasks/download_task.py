@@ -631,6 +631,8 @@ async def _run_post_processing(
             log.error("post_processing_series_not_found", series_id=issue.series_id)
             return
 
+        from pullbox.services.download_identity import verify_comic
+
         if len(source_validation.members) > 1:
             from pullbox.tasks.download_pack import import_client_pack
 
@@ -648,6 +650,19 @@ async def _run_post_processing(
             runtime.emit_summary(outcome="success")
             return
 
+        proof = None
+        if comic_file is not None:
+            proof = await verify_comic(
+                session,
+                issue,
+                comic_file,
+                name=getattr(download, "original_name", None),
+                size_approved=allow_resource_safety_exception
+                or getattr(download, "post_processing_size_approval", None) is not None,
+                direct_title=download.title
+                if getattr(download, "source_owned_by_quarantine", False) is True
+                else None,
+            )
         # 4. Build destination path from the shared ingest engine.
         destination_plan = await build_destination_plan(
             session=session,
@@ -688,6 +703,7 @@ async def _run_post_processing(
                     "An existing file already occupies this download's destination. "
                     "Review the existing library file before retrying; it was not changed."
                 )
+            await verify_comic(session, issue, existing_destination.path)
             await register_existing_destination_file(
                 session=session,
                 existing_destination=existing_destination,
@@ -702,7 +718,7 @@ async def _run_post_processing(
             return
 
         # If source is gone and destination doesn't exist either, we can't proceed.
-        if comic_file is None:
+        if comic_file is None or proof is None:
             if download.download_client is DownloadClientType.NZBGET:
                 message = (
                     f"NZBGet reported: {download.downloaded_path}. "
@@ -762,6 +778,7 @@ async def _run_post_processing(
             )
 
         dest_path = await transfer_and_register_library_file(
+            proof=proof,
             session=session,
             comic_file=comic_file,
             issue=issue,

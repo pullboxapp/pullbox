@@ -61,6 +61,7 @@ async def direct_artifact(factory, tmp_path, *, conflict=False, suffix=".cbz", l
         await session.execute(delete(DownloadHistory).where(DownloadHistory.id == download_id))
         attempt = _attempt()
         attempt.issue_id = issue_id
+        attempt.candidate_snapshot = {**attempt.candidate_snapshot, "display_title": source.name}
         attempt.state = (
             DirectAcquisitionState.VALIDATING if large else DirectAcquisitionState.POST_PROCESSING
         )

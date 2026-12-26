@@ -155,7 +155,7 @@
                         <path stroke-linecap="round" stroke-linejoin="round" d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zm0 0v6h6M8 13h8m-8 4h5"/>
                       </svg>
                     </button>
-                    {% elif not meta.safety_recovery and not meta.pack_recovery %}
+                    {% elif not meta.safety_recovery and not meta.pack_recovery and not meta.identity_recovery %}
                     <form
                       hx-post="/htmx/intervention/{{ pm.id }}/retry-recovery"
                       hx-target="#intervention-queue-results"
@@ -191,6 +191,8 @@
                       <input type="hidden" name="page" value="{{ page }}">
                       {% if meta.can_allow_size %}
                       <button type="submit" class="btn-primary btn-sm" data-testid="intervention-allow-size-{{ pm.id }}">Allow and continue</button>
+                      {% elif meta.identity_recovery %}
+                      <button type="submit" class="btn-primary btn-sm" data-testid="intervention-retry-file-{{ pm.id }}">Retry import</button>
                       {% elif meta.pack_recovery %}
                       <button type="submit" class="btn-primary btn-sm" data-testid="intervention-retry-pack-{{ pm.id }}">Retry import</button>
                       {% elif meta.lane != 'recovery' %}<button

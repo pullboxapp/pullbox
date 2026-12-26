@@ -386,6 +386,8 @@ class InterventionService:
             details["pack_compared_fields"] = compared_fields
         if attempt.failure_code in RECOVERABLE_PACK_FAILURES:
             details["pack_review_reason"] = attempt.error_message
+        if attempt.failure_code == "direct_file_identity":
+            details["review_reason"] = attempt.error_message
         if pending_match is None:
             pending_match = PendingMatch(
                 issue_id=attempt.issue_id,
@@ -631,17 +633,18 @@ class InterventionService:
                 )
 
         initial_source = None
-        if requires_retained_pack(attempt):
+        if requires_retained_pack(attempt) or attempt.failure_code == "direct_file_identity":
             selected = [item for item in attempt.artifact_attempts if item.is_selected]
             if (
                 len(selected) != 1
                 or not selected[0].quarantine_path
                 or not await asyncio.to_thread(Path(selected[0].quarantine_path).is_file)
             ):
+                kind = "comic" if attempt.failure_code == "direct_file_identity" else "pack"
                 raise DirectArtifactValidationError(
                     code="artifact_quarantine_missing",
                     message=(
-                        "The retained pack is missing. Restore it or manually import the "
+                        f"The retained {kind} is missing. Restore it or manually import the "
                         "correct issue file. No new download was started."
                     ),
                 )
@@ -768,6 +771,8 @@ class InterventionService:
         prior = await session.get(DirectAcquisitionAttempt, attempt_id)
         if prior is None or prior.issue_id != pending_match.issue_id:
             raise ValueError("Pending match has an invalid direct attempt reference")
+        if prior.failure_code == "direct_file_identity":
+            raise ValueError("Use Retry import to recheck the retained comic, not a new download.")
         if prior.failure_code == "direct_metadata_review_required":
             raise ValueError(
                 "Review the retained file metadata instead of refreshing download routes."

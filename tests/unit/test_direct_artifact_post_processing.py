@@ -171,6 +171,7 @@ async def test_direct_pack_always_imports_the_explicitly_selected_skipped_issue(
     async def fake_prepare(_session: Any, *, issue_id: int, **_kwargs: Any) -> SimpleNamespace:
         prepared_issue_ids.append(issue_id)
         return SimpleNamespace(
+            issue=target_issue,
             issue_id=issue_id,
             source_path=extracted_path,
             ingest_policy=SimpleNamespace(update_embedded_comicinfo_from_match=False),
@@ -187,6 +188,7 @@ async def test_direct_pack_always_imports_the_explicitly_selected_skipped_issue(
             library_file=SimpleNamespace(id=prepared.issue_id, file_path=str(extracted_path)),
         )
 
+    monkeypatch.setattr(post_processing, "verify_comic", AsyncMock())
     monkeypatch.setattr(post_processing, "prepare_manual_issue_import", fake_prepare)
     monkeypatch.setattr(post_processing, "execute_manual_issue_import", fake_execute)
     validator = AsyncMock()
@@ -250,6 +252,7 @@ async def test_direct_pack_only_replaces_the_explicitly_selected_existing_issue(
     async def fake_prepare(_session: Any, *, issue_id: int, **_kwargs: Any) -> SimpleNamespace:
         prepared_issue_ids.append(issue_id)
         return SimpleNamespace(
+            issue=target_issue,
             issue_id=issue_id,
             source_path=target_path,
             ingest_policy=SimpleNamespace(update_embedded_comicinfo_from_match=False),
@@ -265,6 +268,7 @@ async def test_direct_pack_only_replaces_the_explicitly_selected_existing_issue(
             library_file=SimpleNamespace(id=prepared.issue_id, file_path=str(target_path)),
         )
 
+    monkeypatch.setattr(post_processing, "verify_comic", AsyncMock())
     monkeypatch.setattr(post_processing, "prepare_manual_issue_import", fake_prepare)
     monkeypatch.setattr(post_processing, "execute_manual_issue_import", fake_execute)
     monkeypatch.setattr(post_processing, "validate_direct_artifact", AsyncMock())
@@ -318,6 +322,7 @@ async def test_direct_pack_materializes_library_symlinks_before_workspace_cleanu
 
     async def fake_prepare(_session: Any, **_kwargs: Any) -> SimpleNamespace:
         return SimpleNamespace(
+            issue=target_issue,
             issue_id=target_issue.id,
             source_path=source_path,
             ingest_policy=SimpleNamespace(update_embedded_comicinfo_from_match=False),
@@ -334,6 +339,7 @@ async def test_direct_pack_materializes_library_symlinks_before_workspace_cleanu
             library_file=SimpleNamespace(id=1, file_path=str(library_path)),
         )
 
+    monkeypatch.setattr(post_processing, "verify_comic", AsyncMock())
     monkeypatch.setattr(post_processing, "prepare_manual_issue_import", fake_prepare)
     monkeypatch.setattr(post_processing, "execute_manual_issue_import", fake_execute)
     monkeypatch.setattr(post_processing, "validate_direct_artifact", AsyncMock())
