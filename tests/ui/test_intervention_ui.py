@@ -176,6 +176,12 @@ async def test_uncertain_submission_holds_issue_until_client_checked(
     url = f"/api/v1/intervention/{pid}/approve"
     response = await client.post(url)
     assert response.status_code == 502 and "Check" in response.json()["detail"]
+    page = await client.get("/intervention")
+    assert f"intervention-held-{pid}" in page.text
+    record = (await client.get(f"/api/v1/intervention/{pid}")).json()
+    assert "submission_hold" not in record["match_details"]
+    assert f'intervention-approve-{pid}"' not in page.text
+    assert (await client.get("/intervention/selection-ids")).json()["ids"] == [other]
     assert (await client.post(url)).status_code == 409
     bulk = await client.post("/api/v1/intervention/bulk-approve", json={"ids": [other]})
     assert bulk.json()["skipped"] == 1
@@ -189,8 +195,111 @@ async def test_uncertain_submission_holds_issue_until_client_checked(
         assert "Clear the hold" in (view.status_detail or "")
     cancelled = await client.delete(f"/api/v1/downloads/{held.id}")
     assert cancelled.is_success
+    assert f'intervention-approve-{pid}"' in (await client.get("/intervention")).text
     assert (await client.post(url)).status_code == 201
     assert submission.await_count == 2
+
+
+@pytest.mark.parametrize("mode", ["history", "manual", "duplicate"])
+async def test_reconcile_sab_approval_without_resending(
+    client: AsyncClient,
+    _db_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+) -> None:
+    from pullbox.models.client import DownloadClientConfig
+    from pullbox.models.download import DownloadClientType
+    from pullbox.tasks import download_task
+
+    [pid] = await _seed_pending_matches(_db_factory, count=1)
+    async with _db_factory.begin() as session:
+        session.add(
+            DownloadClientConfig(
+                id=1,
+                name="SAB",
+                client_type=DownloadClientType.SABNZBD,
+                url="http://localhost:8080",
+            )
+        )
+        title = (await session.get_one(PendingMatch, pid)).release_title
+    sab = SABnzbdClient("http://localhost:8080", "fixture")
+    await sab.close()
+    registry = ProviderRegistry()
+    registry.register_download_client(1, sab)
+    monkeypatch.setattr(
+        "pullbox.composition.services.build_domain_download_service",
+        AsyncMock(return_value=(DownloadService(registry, EventBus()), {})),
+    )
+    monkeypatch.setattr(download_task, "get_session_factory", lambda: _db_factory)
+    monkeypatch.setattr(download_task, "_build_download_registry", AsyncMock(return_value=registry))
+    monkeypatch.setattr(download_task, "_process_direct_retry_pending", AsyncMock(return_value=0))
+    monkeypatch.setattr(download_task, "_last_recovery_check", 0)
+
+    async def register(session: AsyncSession, target: ProviderRegistry) -> None:
+        target.register_download_client(1, sab)
+
+    monkeypatch.setattr("pullbox.composition.providers.register_download_clients", register)
+    uploads: list[str] = []
+    queue: list[dict[str, object]] = []
+    history: list[dict[str, object]] = []
+
+    async def transport(request: httpx.Request) -> httpx.Response:
+        if request.url.host != "localhost":
+            return httpx.Response(200, content=b"<nzb/>")
+        action = request.url.params["mode"]
+        if action == "addfile":
+            assert request.url.params["nzbname"] == title
+            filename = re.search(rb'filename="([^"]+)"', request.content)
+            assert filename
+            uploads.append(filename[1].decode())
+            raise httpx.ReadTimeout("private-error")
+        assert action in ("queue", "history")
+        return httpx.Response(
+            200, json={action: {"slots": queue if action == "queue" else history}}
+        )
+
+    async with AsyncClient(transport=httpx.MockTransport(transport)) as http:
+        sab._client = http
+        assert (await client.post(f"/api/v1/intervention/{pid}/approve")).status_code == 502
+        assert len(uploads) == 1 and uploads[0] != title + ".nzb"
+        history.append(
+            {
+                "nzo_id": "SABnzbd_nzo_first",
+                "name": title,
+                "status": "Completed",
+                "bytes": 100000000,
+                "storage": "/private/path",
+                "nzb_name": uploads[0] if mode != "manual" else title + ".nzb",
+            }
+        )
+        if mode == "duplicate":
+            history.append({**history[0], "nzo_id": "SABnzbd_nzo_second"})
+        await download_task.monitor_downloads()
+        url = "/api/v1/downloads/1/client-matches"
+        if mode != "history":
+            async with _db_factory() as session:
+                assert (await session.get_one(PendingMatch, pid)).status == "pending"
+            queue.append({"nzo_id": "other", "filename": "Unrelated", "status": "Downloading"})
+            result = await client.get(url)
+            assert result.status_code == 200
+            assert all(
+                s not in result.text
+                for s in ("private", "Unrelated", uploads[0], "indexer.example")
+            )
+            options = result.json()["matches"]
+            assert len(options) == len(history)
+            choice = {"choice": options[0]["choice"]}
+            previous = history.pop(0)
+            assert (await client.post(url, json=choice)).status_code == 409
+            history.append(previous)
+            assert (await client.post(url, json=choice)).is_success
+            assert (await client.post(url, json=choice)).status_code == 409
+        assert (await client.delete("/api/v1/downloads/1?hold_only=true")).status_code == 409
+        async with _db_factory() as session:
+            row = (await session.scalars(select(DownloadHistory))).one()
+            assert row.state == DownloadState.SENT and row.external_id == "SABnzbd_nzo_first"
+            assert (await session.get_one(PendingMatch, pid)).status == "approved"
+        assert len(uploads) == 1
 
 
 async def test_review_explanations_in_queue_and_resolved_history(client, _db_factory):

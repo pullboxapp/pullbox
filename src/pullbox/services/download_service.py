@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 import structlog
 from sqlalchemy import select
@@ -12,9 +14,11 @@ from sqlalchemy import select
 from pullbox.core.acquisition import AcquisitionProtocol
 from pullbox.core.events import DownloadFailed, DownloadStarted, EventBus
 from pullbox.core.exceptions import NotFoundError, ProviderError
+from pullbox.core.torrent_metadata import magnet_info_hashes, torrent_info_hashes
+from pullbox.models.client import DownloadClientConfig
 from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
 from pullbox.models.issue import Issue, IssueStatus
-from pullbox.providers.base import DownloadClientError
+from pullbox.providers.base import DownloadClientError, ReviewedNZBClient
 from pullbox.services.download_history_classification import download_history_clause
 
 if TYPE_CHECKING:
@@ -22,6 +26,7 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from pullbox.models.pending_match import PendingMatch
     from pullbox.providers.base import DownloadClient, ProviderRegistry, ReleaseResult
 
 logger = structlog.get_logger(__name__)
@@ -63,7 +68,7 @@ class DownloadService:
         indexer_id: int | None = None,
         *,
         replace_existing_file: bool = False,
-        reviewed: bool = False,
+        review: PendingMatch | None = None,
     ) -> DownloadHistory:
         """Send a release to the appropriate download client.
 
@@ -90,7 +95,8 @@ class DownloadService:
 
         # Record which client will handle this download
         client_type = DownloadClientType(client.client_type)
-        client_config_id = await self._persisted_config_id_for_client(session, client)
+        config = await self._persisted_config_for_client(session, client)
+        client_config_id = config.id if config else None
         download = DownloadHistory(
             issue_id=issue_id,
             indexer_id=indexer_id,
@@ -106,7 +112,8 @@ class DownloadService:
         session.add(download)
         await session.flush()
 
-        # Send to client
+        hashes: set[str] = set()
+        reference = uuid4().hex if review else None
         try:
             if release.protocol is AcquisitionProtocol.TORRENT:
                 external_id = await self.add_torrent_to_client(
@@ -115,16 +122,24 @@ class DownloadService:
                     title=release.title,
                     indexer_id=indexer_id,
                     download_id=download.id,
-                    reviewed=reviewed,
+                    reviewed=review is not None,
+                    expected_hashes=hashes if review else None,
                 )
             elif release.protocol is AcquisitionProtocol.USENET:
-                external_id = await client.add_nzb(release.download_url, release.title)
+                if reference and isinstance(client, ReviewedNZBClient):
+                    external_id = await client.add_reviewed_nzb(
+                        release.download_url, release.title, reference
+                    )
+                else:
+                    external_id = await client.add_nzb(release.download_url, release.title)
             else:
                 raise ProviderError(
                     "download",
                     f"Unsupported acquisition protocol: {release.protocol.value}",
                 )
 
+            if review and (not isinstance(external_id, str) or not external_id.strip()):
+                raise DownloadClientError("Client did not return a transfer ID")
             download.external_id = external_id
             download.state = DownloadState.SENT
             download.sent_at = datetime.now(UTC)
@@ -146,7 +161,7 @@ class DownloadService:
 
         except Exception as exc:
             message = str(exc)
-            if reviewed:
+            if review is not None and download.external_id is None:
                 submission = exc.submission if isinstance(exc, DownloadClientError) else "unknown"
                 if submission == "source":
                     message = ReviewSubmissionFailure.SOURCE
@@ -157,6 +172,19 @@ class DownloadService:
                     # A timeout is not evidence that the client didn't start the download.
                     download.state = DownloadState.QUEUED
                     download.error_message = ReviewSubmissionFailure.UNCONFIRMED
+                    download.max_retries = 0
+                    review.match_details = {
+                        **review.match_details,
+                        "submission_hold": {
+                            "download_id": download.id,
+                            "client_id": client_config_id,
+                            "endpoint": hashlib.sha256(config.url.encode()).hexdigest()
+                            if config
+                            else None,
+                            "reference": reference,
+                            "hashes": sorted(hashes),
+                        },
+                    }
                     log.warning(
                         "review_submission_unconfirmed",
                         download_id=download.id,
@@ -395,6 +423,10 @@ class DownloadService:
             retry_count=download.retry_count,
         )
 
+        if download.max_retries == 0 or download.state != DownloadState.RETRY_PENDING:
+            from pullbox.core.exceptions import ValidationError
+
+            raise ValidationError("This download is not scheduled for automatic retry.")
         download.state = DownloadState.QUEUED
         download.error_message = None
         download.external_id = None
@@ -495,9 +527,12 @@ class DownloadService:
         indexer_id: int | None,
         download_id: int,
         reviewed: bool = False,
+        expected_hashes: set[str] | None = None,
     ) -> str | None:
         """Fetch HTTP torrent metadata in Pullbox; only magnets go to clients as URLs."""
         if url.lower().startswith("magnet:?"):
+            if expected_hashes is not None:
+                expected_hashes.update(magnet_info_hashes(url))
             return await client.add_torrent(url, title)
 
         from pullbox.tasks.download_progress import (
@@ -542,6 +577,12 @@ class DownloadService:
             descriptor = await fetch_descriptor(url, on_attempt=on_attempt)
             if not descriptor.magnet_url and descriptor.content is None:
                 raise ProviderError("download", "Torznab returned no torrent descriptor data")
+            if expected_hashes is not None:
+                expected_hashes.update(
+                    magnet_info_hashes(descriptor.magnet_url)
+                    if descriptor.magnet_url
+                    else torrent_info_hashes(descriptor.content)
+                )
         except Exception as exc:
             clear_download_progress(download_id)
             if reviewed:
@@ -575,32 +616,35 @@ class DownloadService:
                 return config_id
         return None
 
-    async def _persisted_config_id_for_client(
+    async def _persisted_config_for_client(
         self,
         session: AsyncSession,
         client: DownloadClient,
-    ) -> int | None:
-        """Return a registered ID only when its referenced config still exists."""
+    ) -> DownloadClientConfig | None:
+        """Keep the original persisted destination for an uncertain submission."""
         config_id = self._config_id_for_client(client)
         if config_id is None:
             return None
 
-        from pullbox.models.client import DownloadClientConfig
-
-        if await session.get(DownloadClientConfig, config_id) is None:
+        config = await session.get(DownloadClientConfig, config_id)
+        if config is None:
             logger.warning(
                 "download_client_config_not_persisted",
                 client_config_id=config_id,
                 client_type=client.client_type,
             )
             return None
-        return config_id
+        return config
 
     def get_client_for_download(self, download: DownloadHistory) -> DownloadClient | None:
         """Resolve the exact persisted client, with fallback for legacy null rows."""
         if download.download_client_config_id is not None:
             return self._registry.get_download_client(download.download_client_config_id)
         return self._registry.get_client_for_type(str(download.download_client))
+
+    def get_client_for_config(self, config_id: int, client_type: object) -> DownloadClient | None:
+        client = self._registry.get_download_client(config_id)
+        return client if client and client.client_type == str(client_type) else None
 
     def get_client_for_type(self, client_type: object) -> DownloadClient | None:
         """Get the client for a given DownloadClientType value."""

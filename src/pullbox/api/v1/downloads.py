@@ -18,6 +18,9 @@ from pullbox.providers.indexer.newznab import NewznabError
 from pullbox.providers.indexer.prowlarr import ProwlarrError
 from pullbox.schemas.blocklist import BlocklistEntryResponse
 from pullbox.schemas.download import (
+    ClientMatchChoice,
+    ClientMatches,
+    ClientMatchOption,
     DirectSourceAlternative,
     DirectSourceCurrent,
     DirectSourceOptionsResponse,
@@ -56,6 +59,18 @@ from pullbox.services.post_processing_size_approval import (
     PostProcessingSizeApprovalError,
     queue_approved_post_processing,
     size_approval_details,
+)
+from pullbox.services.submission_reconciliation import (
+    ClientCheckError,
+    ClientMatch,
+    Hold,
+    client_matches,
+    client_snapshot,
+    forget_hold,
+    held_submissions,
+    is_submission_hold,
+    reconnect,
+    usable,
 )
 
 logger = structlog.get_logger(__name__)
@@ -1006,11 +1021,79 @@ async def retry_download(
     return {"status": "sent"}
 
 
+async def _client_matches(session: DbSession, download_id: int) -> tuple[Hold, list[ClientMatch]]:
+    from pullbox.composition.providers import register_download_clients
+
+    holds = await held_submissions(session, download_id)
+    if not holds:
+        raise HTTPException(
+            status_code=409,
+            detail="The hold changed or the original client is unavailable. Check Downloads.",
+        )
+    hold = holds[0]
+    registry = ProviderRegistry()
+    await register_download_clients(session, registry)
+    await session.commit()
+    try:
+        snapshot = await client_snapshot(registry, hold)
+    except ClientCheckError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+    return hold, [match for match in client_matches(hold, snapshot) if usable(match)]
+
+
+@router.get("/{download_id}/client-matches")
+async def review_client_matches(
+    download_id: int,
+    _user: AuthenticatedUser,
+    session: DbSession,
+) -> ClientMatches:
+    """Read only relevant queue/history entries, never client paths or source URLs."""
+    hold, matches = await _client_matches(session, download_id)
+    download = await session.get(DownloadHistory, download_id)
+    if not download or not is_submission_hold(download):
+        raise HTTPException(status_code=409, detail="The hold changed. Check Downloads.")
+    return ClientMatches(
+        title=hold.title,
+        size_bytes=download.file_size,
+        matches=[
+            ClientMatchOption(
+                choice=m.choice,
+                identifier=m.status.external_id[-12:],
+                state=m.status.state,
+                size_bytes=m.status.size_bytes,
+                verified=m.verified,
+            )
+            for m in matches
+        ],
+    )
+
+
+@router.post("/{download_id}/client-matches")
+async def reconnect_client_match(
+    download_id: int,
+    selection: ClientMatchChoice,
+    _user: AuthenticatedUser,
+    session: DbSession,
+) -> dict[str, str]:
+    """Recheck the selected job before resuming monitoring; never submit a download."""
+    hold, matches = await _client_matches(session, download_id)
+    match = next((m for m in matches if m.choice == selection.choice), None)
+    if match is None or not await reconnect(session, hold, match, manual=True):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "The transfer or review changed, or this job is already linked. Check Downloads."
+            ),
+        )
+    return {"status": "reconnected"}
+
+
 @router.delete("/{download_id}", status_code=204)
 async def cancel_download(
     download_id: int,
     _user: AuthenticatedUser,
     session: DbSession,
+    hold_only: bool = False,
 ) -> None:
     """Cancel an active download or remove a history entry.
 
@@ -1026,6 +1109,21 @@ async def cancel_download(
     download = await session.get(DownloadHistory, download_id)
     if not download:
         raise NotFoundError("Download", download_id)
+
+    if hold_only or is_submission_hold(download):
+        if not is_submission_hold(download) or not await session.scalar(
+            update(DownloadHistory)
+            .where(
+                DownloadHistory.id == download_id,
+                DownloadHistory.state == DownloadState.QUEUED,
+                DownloadHistory.external_id.is_(None),
+                DownloadHistory.error_message == download.error_message,
+            )
+            .values(updated_at=DownloadHistory.updated_at)
+            .returning(DownloadHistory.id)
+        ):
+            raise HTTPException(status_code=409, detail="The hold changed. Check Downloads.")
+        await forget_hold(session, download_id)
 
     if download.state in _CANCELLABLE_STATES:
         # Cancel on the download client (best-effort)

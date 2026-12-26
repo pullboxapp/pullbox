@@ -121,6 +121,7 @@ class DownloadStatus:
     error_message: str | None
     downloaded_path: str | None = None
     client_state: str | None = None  # human-readable sub-state from client
+    submission_reference: str | None = None
 
 
 @dataclass(frozen=True)
@@ -280,6 +281,15 @@ class DownloadClientError(Exception):
     ) -> None:
         super().__init__(message)
         self.submission = submission
+
+
+@runtime_checkable
+class ReviewedNZBClient(Protocol):
+    """NZB clients that can preserve an opaque submission ID independently of the job name."""
+
+    async def add_reviewed_nzb(self, url: str, title: str, reference: str) -> str: ...
+
+    async def get_recent_history(self) -> list[DownloadStatus]: ...
 
 
 @runtime_checkable

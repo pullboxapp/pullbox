@@ -156,11 +156,16 @@ class NZBGetClient:
 
     # -- DownloadClient implementation -----------------------------------------
 
+    async def add_reviewed_nzb(self, url: str, title: str, reference: str) -> str:
+        return await self.add_nzb(url, title, reference=reference)
+
     async def add_nzb(
         self,
         url: str,
         title: str,
         category: str | None = None,
+        *,
+        reference: str | None = None,
     ) -> str:
         """Add an NZB download by URL. Returns the NZBID as a string.
 
@@ -220,7 +225,7 @@ class NZBGetClient:
             "",  # DupeKey
             0,  # DupeScore
             "score",  # DupeMode
-            [],  # PPParameters
+            [{"Name": "PullboxSubmission", "Value": reference}] if reference else [],
         )
 
         if not isinstance(nzb_id, int) or nzb_id <= 0:
@@ -282,6 +287,10 @@ class NZBGetClient:
         results = [_map_group(g) for g in groups]
         logger.debug("nzbget_queue_fetched", count=len(results))
         return results
+
+    async def get_recent_history(self) -> list[DownloadStatus]:
+        history = await self._call("history", False)
+        return [_map_history(entry) for entry in history[:50]]
 
     async def remove_download(
         self,
@@ -371,6 +380,15 @@ def _reported_bytes(item: dict[str, Any], field: str) -> int | None:
     return None
 
 
+def _submission_reference(item: dict[str, Any]) -> str | None:
+    references = [
+        str(entry.get("Value", ""))
+        for entry in item.get("Parameters") or []
+        if isinstance(entry, dict) and entry.get("Name") == "PullboxSubmission"
+    ]
+    return references[0] if len(references) == 1 else None
+
+
 def _map_group(group: dict[str, Any]) -> DownloadStatus:
     """Map an NZBGet queue group to a DownloadStatus DTO."""
     raw_status = group.get("Status", "")
@@ -401,6 +419,7 @@ def _map_group(group: dict[str, Any]) -> DownloadStatus:
 
     return DownloadStatus(
         external_id=str(group.get("NZBID", "")),
+        submission_reference=_submission_reference(group),
         title=group.get("NZBFilename", "Unknown"),
         state=state,
         progress=progress,
@@ -429,6 +448,7 @@ def _map_history(item: dict[str, Any]) -> DownloadStatus:
 
     return DownloadStatus(
         external_id=str(item.get("NZBID", "")),
+        submission_reference=_submission_reference(item),
         title=item.get("NZBFilename", "Unknown"),
         state=state,
         progress=progress,

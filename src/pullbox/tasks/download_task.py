@@ -384,13 +384,16 @@ async def monitor_downloads() -> None:
     # Throttle expensive recovery checks to ~every 30s. Network retries run
     # outside this transaction; only the local orphan-recovery write is retried.
     if recovery_due:
+        from pullbox.services.submission_reconciliation import reconcile_submissions
+
+        reconnected = await reconcile_submissions(factory, registry)
         retried += await _process_retry_pending(factory, download_svc)
         async with factory() as session:
 
             async def recover_orphans() -> int:
                 return await _recover_orphaned_downloads(session)
 
-            recovered = await run_sqlite_transaction_with_retry(
+            recovered = reconnected + await run_sqlite_transaction_with_retry(
                 session,
                 recover_orphans,
                 event_name="download_orphan_recovery",

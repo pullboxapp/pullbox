@@ -14634,6 +14634,13 @@ function downloadsPage(config) {
     blockCurrentSource: false,
     sourceSwitching: false,
     sourceRequestRevision: 0,
+    holdId: null,
+    holdBusy: false,
+    holdSaving: false,
+    holdMatches: null,
+    holdChoice: "",
+    holdError: "",
+    holdRevision: 0,
 
     csrfToken: function () {
       return cfg.csrfToken || readCsrfTokenFromBody();
@@ -14662,6 +14669,49 @@ function downloadsPage(config) {
       });
     },
 
+    closeHold: function () {
+      if (this.holdSaving) return;
+      this.holdRevision += 1;
+      this.holdId = null;
+    },
+
+    reviewHold: async function (id, confirm) {
+      if (this.holdSaving || (confirm && (!this.holdChoice || this.holdId !== id))) return;
+      var revision = ++this.holdRevision;
+      this.holdId = id;
+      this.holdBusy = true;
+      this.holdSaving = !!confirm;
+      this.holdError = "";
+      if (!confirm) {
+        this.holdMatches = null;
+        this.holdChoice = "";
+      }
+      try {
+        var res = await fetch("/api/v1/downloads/" + id + "/client-matches", confirm ? {
+          method: "POST",
+          headers: { "X-CSRF-Token": this.csrfToken(), "Content-Type": "application/json" },
+          body: JSON.stringify({ choice: this.holdChoice }),
+        } : { cache: "no-store" });
+        var data = await res.json();
+        if (revision !== this.holdRevision) return;
+        if (!res.ok) {
+          this.holdError = this.parseActionError(data, "Could not verify this transfer.");
+          this.holdChoice = "";
+          this.holdMatches = null;
+        } else if (confirm) {
+          this.holdId = null;
+          this.dispatchToast("Reconnected to the existing download.", "success");
+          this.refreshContent();
+        } else {
+          this.holdMatches = data;
+        }
+      } catch (_) {
+        if (revision === this.holdRevision) this.holdError = "Could not verify this transfer. Check Downloads again.";
+      } finally {
+        if (revision === this.holdRevision) this.holdBusy = this.holdSaving = false;
+      }
+    },
+
     cancelDownload: function (id, btn) {
       var self = this;
       var held = btn.dataset.submissionHold === "true";
@@ -14674,11 +14724,15 @@ function downloadsPage(config) {
       }).then(function (ok) {
         if (!ok) return;
         btn.disabled = true;
-        fetch("/api/v1/downloads/" + id, {
+        fetch("/api/v1/downloads/" + id + (held ? "?hold_only=true" : ""), {
           method: "DELETE",
           headers: { "X-CSRF-Token": self.csrfToken() },
         })
           .then(function (res) {
+            if (held && res.status === 409) {
+              self.refreshContent();
+              throw new Error("The hold changed. Check Downloads.");
+            }
             if (!res.ok && res.status !== 204) {
               throw new Error(held ? "Could not clear the hold." : "Failed to cancel download.");
             }

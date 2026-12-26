@@ -625,6 +625,40 @@ class TestDownloadsPage:
             DownloadsPage(authed_page, seeded_server).goto()
             button = authed_page.get_by_test_id(f"downloads-queue-cancel-{row_id}")
             expect(button).to_have_accessible_name("Clear hold", timeout=2000)
+            authed_page.get_by_role("button", name="Review matches", exact=True).click()
+            review = authed_page.get_by_test_id("downloads-client-matches")
+            expect(review).to_contain_text("original client")
+            expect(review.get_by_role("button", name="Reconnect")).to_be_disabled()
+            review.get_by_role("button", name="Cancel").click()
+            expect(review).not_to_be_visible()
+            # Keep this test offline and exercise selection independently of client setup.
+            route = f"**/api/v1/downloads/{row_id}/client-matches"
+            authed_page.route(
+                route,
+                lambda request: request.fulfill(
+                    json={
+                        "title": "Unconfirmed handoff",
+                        "size_bytes": 4096,
+                        "matches": [
+                            {
+                                "choice": "c" * 64,
+                                "identifier": "nzo_0123",
+                                "size_bytes": 4096,
+                                "state": "completed",
+                                "verified": False,
+                            }
+                        ],
+                    }
+                ),
+            )
+            authed_page.get_by_role("button", name="Review matches", exact=True).click()
+            expect(review).to_contain_text("Title only")
+            expect(review.get_by_role("button", name="Reconnect")).to_be_disabled()
+            review.get_by_role("radio").check()
+            expect(review.get_by_role("button", name="Reconnect")).to_be_enabled()
+            authed_page.keyboard.press("Escape")
+            expect(review).not_to_be_visible()
+            authed_page.unroute(route)
             button.click()
             dialog = authed_page.locator("#pb-confirm-dialog")
             expect(dialog).to_contain_text("will not cancel")

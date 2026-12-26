@@ -2,7 +2,33 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import re
+from urllib.parse import parse_qs, urlsplit
+
+
+def magnet_info_hashes(url: str) -> frozenset[str]:
+    """Accept only unambiguous, full BitTorrent v1/v2 exact topics."""
+    if not url.lower().startswith("magnet:?"):
+        return frozenset()
+    hashes: dict[str, str] = {}
+    for topic in parse_qs(urlsplit(url).query).get("xt", []):
+        prefix, _, value = topic.lower().rpartition(":")
+        if prefix == "urn:btih":
+            if re.fullmatch("[a-z2-7]{32}", value):
+                value = base64.b32decode(value, casefold=True).hex()
+            if not re.fullmatch("[a-f0-9]{40}", value):
+                return frozenset()
+        elif prefix == "urn:btmh":
+            if not re.fullmatch("1220[a-f0-9]{64}", value):
+                return frozenset()
+            value = value[4:]
+        else:
+            continue
+        if hashes.setdefault(prefix, value) != value:
+            return frozenset()
+    return frozenset(hashes.values())
 
 
 def torrent_info_hashes(content: bytes) -> frozenset[str]:

@@ -10,6 +10,7 @@ SABnzbd API docs: https://sabnzbd.org/wiki/advanced/api
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from typing import Any
 
@@ -148,9 +149,14 @@ class SABnzbdClient:
         nzb_bytes: bytes,
         title: str,
         category: str | None = None,
+        *,
+        reference: str | None = None,
     ) -> str:
         """Upload validated NZB bytes to SABnzbd using addfile mode."""
         nzb_filename = title if title.lower().endswith(".nzb") else f"{title}.nzb"
+        if reference:
+            # History retains the original upload filename separately from nzbname.
+            nzb_filename = f"pullbox-{reference}.nzb"
         params: dict[str, Any] = {
             "apikey": self._api_key,
             "output": "json",
@@ -198,11 +204,16 @@ class SABnzbdClient:
 
         return str(nzo_ids[0])
 
+    async def add_reviewed_nzb(self, url: str, title: str, reference: str) -> str:
+        return await self.add_nzb(url, title, reference=reference)
+
     async def add_nzb(
         self,
         url: str,
         title: str,
         category: str | None = None,
+        *,
+        reference: str | None = None,
     ) -> str:
         """Download an NZB locally, then upload it to SABnzbd.
 
@@ -217,7 +228,9 @@ class SABnzbdClient:
             nzb_bytes = await self._download_nzb_bytes(url)
         except SABnzbdError as exc:
             raise SABnzbdError(str(exc), submission="source") from exc
-        nzo_id = await self._upload_nzb_bytes(nzb_bytes, title, category=category)
+        nzo_id = await self._upload_nzb_bytes(
+            nzb_bytes, title, category=category, reference=reference
+        )
         log.info("sabnzbd_nzb_added", nzo_id=nzo_id)
         return nzo_id
 
@@ -253,23 +266,26 @@ class SABnzbdClient:
             if slot.get("nzo_id") == external_id:
                 return self._map_queue_slot(slot)
 
-        # Check history
+        for entry in await self.get_recent_history():
+            if entry.external_id == external_id:
+                return entry
+        raise SABnzbdError(f"Download not found: {external_id}")
+
+    async def get_recent_history(self) -> list[DownloadStatus]:
         history_data = await self._request({"mode": "history", "limit": 50})
         history = history_data.get("history", {})
         postprocessing = _safe_int(history.get("ppslots")) or 0
+        results = []
         for index, slot in enumerate(history.get("slots", [])):
-            if slot.get("nzo_id") == external_id:
-                # SABnzbd prepends live post-processing slots to history. A slot
-                # can say Completed before the database publishes final storage.
-                if (
-                    slot.get("status") == "Completed"
-                    and not slot.get("storage")
-                    and (slot.get("loaded") is True or index < postprocessing)
-                ):
-                    return self._map_history_slot({**slot, "status": "Finalizing"})
-                return self._map_history_slot(slot)
-
-        raise SABnzbdError(f"Download not found: {external_id}")
+            # SABnzbd prepends live post-processing slots before publishing storage.
+            if (
+                slot.get("status") == "Completed"
+                and not slot.get("storage")
+                and (slot.get("loaded") is True or index < postprocessing)
+            ):
+                slot = {**slot, "status": "Finalizing"}
+            results.append(self._map_history_slot(slot))
+        return results
 
     async def get_queue(self) -> list[DownloadStatus]:
         """Get all active downloads from the SABnzbd queue."""
@@ -449,6 +465,7 @@ class SABnzbdClient:
         # Pass raw status as client_state for post-processing phases
         # so the UI can show "Extracting", "Verifying", etc.
         client_state = raw_status if raw_status in _history_post_phases else None
+        reference = re.fullmatch(r"pullbox-([a-f0-9]{32})\.nzb", str(slot.get("nzb_name", "")))
 
         return DownloadStatus(
             external_id=slot.get("nzo_id", ""),
@@ -460,6 +477,7 @@ class SABnzbdClient:
             eta_seconds=None,
             error_message=slot.get("fail_message") or None,
             downloaded_path=slot.get("storage") or None,
+            submission_reference=reference[1] if reference else None,
             client_state=client_state,
         )
 

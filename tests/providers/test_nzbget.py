@@ -158,6 +158,26 @@ class TestAddNzb:
         params = call_args[0][1:]
         assert "comics" in params
 
+    async def test_review_reference_survives_queue_and_history_without_renaming(self) -> None:
+        client = _make_client(category="comics")
+        reference = "c" * 32
+        with (
+            patch("httpx.AsyncClient", return_value=_mock_httpx_for_nzb()),
+            patch.object(client, "_call", new_callable=AsyncMock) as rpc,
+        ):
+            rpc.return_value = 123
+            await client.add_reviewed_nzb("https://example.invalid/nzb", "Example", reference)
+            args = rpc.call_args.args
+            assert args[:2] == ("append", "Example.nzb")
+            assert args[-1] == [{"Name": "PullboxSubmission", "Value": reference}]
+            item = {"NZBID": 123, "NZBFilename": "Example.nzb", "Parameters": args[-1]}
+            rpc.side_effect = [
+                [{**item, "Status": "DOWNLOADING"}],
+                [{**item, "Status": "SUCCESS/ALL"}],
+            ]
+            assert (await client.get_queue())[0].submission_reference == reference
+            assert (await client.get_recent_history())[0].submission_reference == reference
+
     async def test_add_nzb_with_priority(self) -> None:
         client = _make_client(priority="high")
         with (

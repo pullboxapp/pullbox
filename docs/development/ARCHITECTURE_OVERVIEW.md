@@ -889,6 +889,14 @@ Wanted issue or manual search
   Exhausted source handoffs report `source_unavailable`, not `no_results`, with
   safe provider notices. SABnzbd NZB retrieval has a 60-second read timeout and
   90-second total deadline; ordinary client API calls retain their 10-second timeout.
+- An unconfirmed Intervention handoff to a torrent or NZB client reserves the
+  issue. For 30 minutes the download recovery cycle checks the original client's
+  queue and, for NZB clients, recent history. Only one matching torrent info hash
+  or per-submission NZB reference can reconnect automatically. Duplicate evidence,
+  unverified titles and expired checks stay on hold for Review matches in Downloads.
+  Reconnecting rechecks ownership, review and client identity, resumes monitoring
+  of the existing transfer and never schedules a resubmission. Clearing a hold
+  only releases the local reservation; it does not remove anything in the client.
 - Scheduled searches and search-on-add open two calendar days before the
   Store date in the application timezone. If the Store date is missing, use
   the cover date; an issue with neither date remains eligible. Explicit issue,

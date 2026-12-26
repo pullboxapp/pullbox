@@ -9,6 +9,55 @@
 <div data-testid="downloads-page" class="space-y-6" x-data="downloadsPage({ csrfToken: '{{ csrf_token }}' })">
   {% include "partials/downloads_body.html" %}
 
+  <div x-show="holdId !== null" x-cloak class="modal-shell" data-testid="downloads-client-matches"
+       role="dialog" aria-modal="true" aria-labelledby="client-matches-heading"
+       @keydown.escape.window="closeHold()">
+    <div class="modal-backdrop" @click="closeHold()"></div>
+    <div class="modal-panel max-h-[90vh] max-w-lg">
+      <div class="modal-header">
+        <div>
+          <p class="section-eyebrow">Unconfirmed download</p>
+          <h3 id="client-matches-heading" class="text-sm font-semibold text-pb-text">Review matches</h3>
+        </div>
+        <button type="button" class="icon-btn icon-btn-sm" aria-label="Close review" :disabled="holdSaving" @click="closeHold()">
+          <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="space-y-4 px-5 py-4 text-xs text-pb-text-sec">
+          <p x-show="holdBusy" role="status">Checking the client queue and history...</p>
+          <p x-show="holdError" class="inline-alert inline-alert-danger" role="alert" x-text="holdError"></p>
+          <template x-if="holdMatches">
+            <div class="space-y-3">
+              <p class="break-words font-semibold text-pb-text"
+                 x-text="holdMatches.title + (holdMatches.size_bytes ? ' · ' + formatSourceBytes(holdMatches.size_bytes) : '')"></p>
+              <p x-show="!holdMatches.matches.length">No matching transfer found. Check the client before clearing the hold. Pullbox will not resubmit the download.</p>
+              <fieldset x-show="holdMatches.matches.length" class="space-y-2" :disabled="holdBusy">
+                <legend>Compare the job ID with your client. Select only the original transfer. Reconnecting will not start a new download.</legend>
+                <template x-for="match in holdMatches.matches" :key="match.choice">
+                  <label class="flex cursor-pointer items-center gap-3 rounded-lg border border-pb-border px-3 py-2.5">
+                    <input type="radio" name="client-match" :value="match.choice" x-model="holdChoice">
+                    <span>
+                      <span class="block font-semibold text-pb-text" x-text="'ID ending in ' + match.identifier + ' · ' + match.state"></span>
+                      <span x-text="(match.size_bytes ? formatSourceBytes(match.size_bytes) : 'Size unknown') + (match.verified ? ' · Matching reference' : ' · Title only')"></span>
+                    </span>
+                  </label>
+                </template>
+              </fieldset>
+            </div>
+          </template>
+        </div>
+      </div>
+      <div class="modal-footer justify-end">
+        <button type="button" class="btn-ghost btn-sm" :disabled="holdSaving" @click="closeHold()">Cancel</button>
+        <button type="button" class="btn-primary btn-sm" :disabled="holdBusy || !holdChoice"
+                @click="reviewHold(holdId, true)">Reconnect</button>
+      </div>
+    </div>
+  </div>
+
   <div
     x-show="sourceModalOpen"
     x-cloak

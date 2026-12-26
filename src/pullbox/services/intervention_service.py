@@ -83,6 +83,10 @@ async def _pending_for_decision(
         raise ValueError(f"Pending match {pending_id} is not pending (status={pm.status})")
     if bulk and pm.match_details.get("failure_class") is not None:
         raise InterventionConflictError("Open Recovery to handle this item individually.")
+    if pm.match_details.get("submission_hold"):
+        raise InterventionConflictError(
+            "Check the held transfer in Downloads before deciding this match."
+        )
     return pm
 
 
@@ -485,7 +489,7 @@ class InterventionService:
         )
 
         download = await self._download_service.send_to_client(
-            session, release, pm.issue_id, pm.indexer_id, reviewed=True
+            session, release, pm.issue_id, pm.indexer_id, review=pm
         )
         if download.state in (DownloadState.FAILED, DownloadState.QUEUED):
             reason = ReviewSubmissionFailure.FAILED
@@ -1011,6 +1015,7 @@ class InterventionService:
             .where(
                 PendingMatch.status == PendingMatchStatus.PENDING,
                 PendingMatch.created_at < cutoff,
+                details["submission_hold"]["download_id"].as_integer().is_(None),
                 ~((source == "dc") & details["failure_class"].as_string().is_not(None)),
                 ~(
                     (source == "direct")

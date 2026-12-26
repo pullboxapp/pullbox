@@ -30,7 +30,12 @@ async def poll_download_clients(
         client_type = item["download_client"]
         existing_path = item["downloaded_path"]
 
-        client = download_svc.get_client_for_type(client_type)
+        config_id = item.get("download_client_config_id")
+        client = (
+            download_svc.get_client_for_config(config_id, client_type)
+            if config_id is not None
+            else download_svc.get_client_for_type(client_type)
+        )
         if not client:
             continue
 

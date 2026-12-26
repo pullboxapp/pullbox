@@ -319,7 +319,7 @@ def _to_response(pm: PendingMatch) -> PendingMatchResponse:
         download_url=pm.download_url,
         file_size=pm.file_size,
         confidence=pm.confidence,
-        match_details=pm.match_details or {},
+        match_details={k: v for k, v in (pm.match_details or {}).items() if k != "submission_hold"},
         is_torrent=pm.is_torrent,
         status=pm.status,
         created_at=pm.created_at,

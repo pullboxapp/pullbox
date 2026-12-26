@@ -17,6 +17,25 @@ class DownloadRequest(BaseModel):
     indexer_id: int | None = Field(None, gt=0, description="Indexer that provided the release")
 
 
+class ClientMatchChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    choice: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class ClientMatchOption(ClientMatchChoice):
+    identifier: str
+    state: str
+    size_bytes: int | None
+    verified: bool
+
+
+class ClientMatches(BaseModel):
+    title: str
+    size_bytes: int | None
+    matches: list[ClientMatchOption]
+
+
 class PostProcessingSizeApprovalRequest(BaseModel):
     """Size values shown to the operator, not permissions or file paths."""
 

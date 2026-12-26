@@ -37,6 +37,8 @@ if TYPE_CHECKING:
 
 os.environ.setdefault("PULLBOX_SECRET_KEY", "test-secret-key-for-integration")
 
+_TORRENT = b"d4:infod4:name7:fixtureee"
+
 
 def _mock_client(client_type: str, name: str | None = None) -> MagicMock:
     """Create a mock DownloadClient."""
@@ -72,7 +74,7 @@ def _make_release(
         indexer = MagicMock()
         indexer.fetch_torrent_descriptor = AsyncMock(
             return_value=TorznabDescriptor(
-                content=b"fixture-torrent",
+                content=_TORRENT,
                 magnet_url=None,
             )
         )
@@ -223,7 +225,7 @@ class TestDownloadRouting:
 
         assert dl.download_client == DownloadClientType.TRANSMISSION
         assert dl.state == DownloadState.SENT
-        tr.add_torrent_data.assert_awaited_once_with(b"fixture-torrent", "Test Torrent")
+        tr.add_torrent_data.assert_awaited_once_with(_TORRENT, "Test Torrent")
         tr.add_torrent.assert_not_awaited()
 
     async def test_torrent_release_goes_to_deluge(
@@ -241,7 +243,7 @@ class TestDownloadRouting:
         dl = await svc.send_to_client(session, release, issue.id)
 
         assert dl.download_client == DownloadClientType.DELUGE
-        dl_client.add_torrent_data.assert_awaited_once_with(b"fixture-torrent", "Test Torrent")
+        dl_client.add_torrent_data.assert_awaited_once_with(_TORRENT, "Test Torrent")
         dl_client.add_torrent.assert_not_awaited()
 
     async def test_mixed_clients_correct_routing(
@@ -266,7 +268,7 @@ class TestDownloadRouting:
         torrent_release = _make_release("Torrent Release", is_torrent=True, registry=reg)
         dl_tor = await svc.send_to_client(session, torrent_release, issue.id)
         assert dl_tor.download_client == DownloadClientType.TRANSMISSION
-        tr.add_torrent_data.assert_awaited_once_with(b"fixture-torrent", "Torrent Release")
+        tr.add_torrent_data.assert_awaited_once_with(_TORRENT, "Torrent Release")
         tr.add_torrent.assert_not_awaited()
 
     async def test_no_nzb_client_raises(

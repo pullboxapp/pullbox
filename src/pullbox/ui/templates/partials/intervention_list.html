@@ -77,6 +77,7 @@
             >
               <tr data-testid="intervention-item-{{ pm.id }}">
                 <td class="c">
+                  {% if not details.submission_hold %}
                   <input
                     type="checkbox"
                     value="{{ pm.id }}"
@@ -86,12 +87,13 @@
                     @click="handleSelectionClick({{ pm.id }}, $event.target.checked, $event.shiftKey, $event.metaKey || $event.ctrlKey)"
                     :checked="isSelected({{ pm.id }})"
                   >
+                  {% endif %}
                 </td>
                 <td>
                   <span class="downloads-release-name tooltip-wrap" data-tooltip-auto data-tip-size="wide">
                     <span class="block truncate" data-tooltip-measure>{{ pm.release_title }}</span>
                   </span>
-                  <div class="downloads-release-meta">{{ meta.recovery_summary if meta.lane == 'recovery' else meta.review_reason_summary }}</div>
+                  <div class="downloads-release-meta">{{ 'Unconfirmed download' if details.submission_hold else meta.recovery_summary if meta.lane == 'recovery' else meta.review_reason_summary }}</div>
                 </td>
                 <td>
                   {% if pm.issue and pm.issue.series %}
@@ -122,6 +124,9 @@
                       </svg>
                     </button>
 
+                    {% if details.submission_hold %}
+                    <a href="/downloads" hx-boost="false" class="btn-ghost btn-sm" data-testid="intervention-held-{{ pm.id }}">View in Downloads</a>
+                    {% else %}
                     {% if meta.lane == 'recovery' %}
                     {% if pm.match_details.get('source_kind') == 'dc' %}
                     {% for action, label in [('recheck', 'Recheck AirDC++'), ('retry', 'Retry request'), ('cancel', 'Cancel request')] %}
@@ -245,6 +250,7 @@
                       </button>
                     </form>
                     {% endfor %}
+                    {% endif %}
                     {% endif %}
                   </span>
                 </td>

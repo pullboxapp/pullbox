@@ -416,7 +416,12 @@ async def intervention_selection_ids(
                 .join(Issue, PendingMatch.issue_id == Issue.id)
                 .join(Series, Issue.series_id == Series.id)
                 .outerjoin(IndexerConfig, PendingMatch.indexer_id == IndexerConfig.id)
-                .where(*filters)
+                .where(
+                    *filters,
+                    PendingMatch.match_details["submission_hold"]["download_id"]
+                    .as_integer()
+                    .is_(None),
+                )
                 .order_by(PendingMatch.id)
             )
         )

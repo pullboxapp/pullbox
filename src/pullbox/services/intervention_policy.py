@@ -33,6 +33,7 @@ async def check_approval(
     *,
     attempt: DirectAcquisitionAttempt | None = None,
     serialize: bool = False,
+    reconnecting: int | None = None,
 ) -> None:
     if serialize:
         # Serialize final admission on both PostgreSQL and SQLite, never during provider lookup.
@@ -68,7 +69,7 @@ async def check_approval(
                 Issue.status,
                 Issue.manual_skip,
                 exists().where(LibraryFile.issue_id == Issue.id),
-                active_issue_download() | direct,
+                active_issue_download(excluding=reconnecting) | direct,
                 exists().where(BlocklistEntry.release_title_normalized.in_(normalized)),
             )
             .join(PendingMatch, PendingMatch.issue_id == Issue.id)

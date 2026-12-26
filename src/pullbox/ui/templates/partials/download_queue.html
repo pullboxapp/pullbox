@@ -334,6 +334,15 @@
                           </svg>
                         </button>
                       {% endif %}
+                      {% if row.submission_hold %}
+                        <button type="button" class="downloads-action-btn"
+                          @click="reviewHold({{ dl.id }}, false)"
+                          data-tip="Review matches" data-tip-pos="left" aria-label="Review matches">
+                          <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                            <circle cx="10" cy="10" r="6"/><path stroke-linecap="round" d="m15 15 6 6"/>
+                          </svg>
+                        </button>
+                      {% endif %}
                       {% set cancel_label = "Clear hold" if row.submission_hold else "Cancel download" %}
                       <button
                         @click="cancelDownload({{ dl.id }}, $el)"

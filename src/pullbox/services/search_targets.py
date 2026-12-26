@@ -326,9 +326,9 @@ def wanted_issue_eligibility_filter(*, today: date | None = None, manual: bool =
     )
 
 
-def active_issue_download() -> Any:
+def active_issue_download(*, excluding: int | None = None) -> Any:
     """A completed download still owns the issue until it has been imported."""
-    return exists().where(
+    active = exists().where(
         DownloadHistory.issue_id == Issue.id,
         or_(
             DownloadHistory.state.in_(
@@ -348,6 +348,7 @@ def active_issue_download() -> Any:
             ),
         ),
     )
+    return active if excluding is None else active.where(DownloadHistory.id != excluding)
 
 
 def missing_issue_filter(*, today: date | None = None, manual: bool = False) -> Any:
