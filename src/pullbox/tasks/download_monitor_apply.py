@@ -121,6 +121,9 @@ async def apply_monitor_updates(
                 completed += 1
             if "downloaded_path" in update:
                 dl.downloaded_path = str(update["downloaded_path"])
+            elif new_state == DownloadState.COMPLETED and dl.download_client.is_torrent:
+                # A prior save directory cannot stand in for missing completed content.
+                dl.downloaded_path = None
             if new_state == DownloadState.COMPLETED:
                 emit_download_lifecycle_summary(
                     dl,

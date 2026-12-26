@@ -35,6 +35,7 @@ class SourceValidationResult:
     probe_root: Path
     comic_file: Path | None
     attempts: int
+    members: tuple[tuple[int, Path], ...] = ()
 
 
 ResolveLocalPath = Callable[..., Awaitable[str | None]]
@@ -75,6 +76,7 @@ async def resolve_and_validate_source(
             None, require_approved_archive_identity, source_dir, approval
         )
     source_probe = await probe_source(source_dir, allowed_exts)
+    members = getattr(source_probe, "members", ())
     source_exists = source_probe.source_seen
     probe_root = source_probe.probe_root
     trace.probe_root = str(probe_root)
@@ -161,14 +163,10 @@ async def resolve_and_validate_source(
                     details=exc.details,
                 )
                 raise RuntimeError(f"File safety: {exc.reason}") from exc
-        except NotADirectoryError:
-            # Network mounts (NFS/SMB) can raise ENOTDIR during safety checks.
-            # Log a warning but proceed; transfer still succeeds or fails.
-            log.warning(
-                "post_processing_safety_enotdir",
-                path=str(probe_root),
-                hint="Safety check hit ENOTDIR on network mount — proceeding with transfer.",
-            )
+        except NotADirectoryError as exc:
+            raise RuntimeError(
+                "The completed job changed during safety checks. Retry post-processing."
+            ) from exc
         finally:
             trace.safety_ms = round((_time.monotonic() - safety_start) * 1000, 1)
 
@@ -186,6 +184,10 @@ async def resolve_and_validate_source(
 
         integrity_start = _time.monotonic()
         integrity_result = await check_file_integrity(comic_file, deep=False)
+        for _, sibling in members[1:]:
+            checked = await check_file_integrity(sibling, deep=False)
+            if checked.status == "corrupt":
+                raise build_integrity_exception(sibling, checked.errors)
         trace.integrity_ms = round((_time.monotonic() - integrity_start) * 1000, 1)
         if integrity_result.status == "corrupt":
             log.error(
@@ -221,4 +223,5 @@ async def resolve_and_validate_source(
         probe_root=probe_root,
         comic_file=comic_file,
         attempts=source_probe.attempts,
+        members=members,
     )

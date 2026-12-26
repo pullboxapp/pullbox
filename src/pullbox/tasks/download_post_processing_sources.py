@@ -9,12 +9,14 @@ from typing import TYPE_CHECKING
 
 import structlog
 from sqlalchemy import select
+from sqlalchemy.exc import MultipleResultsFound
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from pullbox.models.client import DownloadClientConfig
     from pullbox.models.download import DownloadHistory
 
 logger = structlog.get_logger(__name__)
@@ -67,46 +69,35 @@ def _find_comic_file(
     download_path: Path,
     allowed_extensions: set[str] | None = None,
 ) -> Path | None:
-    """Find the first comic book file in a download path."""
+    """Never use directory ordering to resolve an ambiguous download."""
     from pullbox.core.file_safety import DEFAULT_ALLOWED_EXTENSIONS
 
-    exts = allowed_extensions or DEFAULT_ALLOWED_EXTENSIONS
+    files = comic_files(download_path, allowed_extensions or DEFAULT_ALLOWED_EXTENSIONS)
+    if len(files) > 1:
+        raise DiscoveryReviewError("More than one comic is available. Review the downloaded files.")
+    return next(iter(files), None)
 
-    if download_path.is_file():
-        if download_path.suffix.lower() in exts:
-            return download_path
-        return None
 
-    if download_path.is_dir():
-        # Sort to get deterministic results; prefer files in the root.
-        try:
-            for path in sorted(download_path.rglob("*")):
-                try:
-                    if path.is_file() and path.suffix.lower() in exts:
-                        return path
-                except PermissionError:
-                    # SMB/NFS cleanup tombstones such as ``.smbdelete*`` can
-                    # briefly exist in the directory listing but reject stat().
-                    continue
-        except NotADirectoryError:
-            # Network mounts (NFS/SMB) can raise ENOTDIR when rglob tries to
-            # recurse into a file with stale directory metadata. Fall back to a
-            # non-recursive listing which avoids the issue.
-            logger.warning(
-                "find_comic_file_rglob_enotdir",
-                path=str(download_path),
+class DiscoveryReviewError(RuntimeError):
+    """A retained client job requires an operator choice, not another submission."""
+
+
+def comic_files(path: Path, extensions: set[str] | frozenset[str]) -> list[Path]:
+    if path.is_symlink():
+        raise DiscoveryReviewError(
+            "The completed download is a symbolic link. Review its location."
+        )
+    if path.is_file():
+        return [path] if path.suffix.lower() in extensions else []
+    files = []
+    for entry in path.rglob("*"):
+        if entry.is_symlink():
+            raise DiscoveryReviewError(
+                "The download folder contains a symbolic link. Review its location."
             )
-            try:
-                for path in sorted(download_path.iterdir()):
-                    try:
-                        if path.is_file() and path.suffix.lower() in exts:
-                            return path
-                    except PermissionError:
-                        continue
-            except OSError:
-                pass
-
-    return None
+        if entry.suffix.lower() in extensions and entry.is_file():
+            files.append(entry)
+    return files
 
 
 def _reject_filesystem_root_probe(probe_root: Path) -> None:
@@ -133,6 +124,7 @@ class PostProcessingSourceProbe:
     probe_root: Path
     source_seen: bool
     attempts: int
+    members: tuple[tuple[int, Path], ...] = ()
 
 
 def _build_post_processing_integrity_exception(
@@ -174,15 +166,8 @@ async def _probe_post_processing_source(
         source_exists = await get_running_loop().run_in_executor(None, source_path.exists)
         probe_root = source_path
 
-        # Some clients report a specific file path before that file is fully
-        # visible on a network mount. If the parent folder is present, scan the
-        # folder instead of treating the file path as terminally missing.
         if not source_exists and source_path.suffix:
-            parent = source_path.parent
-            parent_exists = await get_running_loop().run_in_executor(None, parent.exists)
-            if parent_exists:
-                probe_root = parent
-                source_exists = True
+            _reject_filesystem_root_probe(source_path.parent)
 
         source_seen = source_seen or source_exists
         last_probe_root = probe_root
@@ -209,6 +194,31 @@ async def _probe_post_processing_source(
         source_seen=source_seen,
         attempts=attempts,
     )
+
+
+async def _client_config(
+    session: AsyncSession, download: DownloadHistory
+) -> DownloadClientConfig | None:
+    from pullbox.models.client import DownloadClientConfig
+
+    config_id = getattr(download, "download_client_config_id", None)
+    query = select(DownloadClientConfig).where(
+        DownloadClientConfig.client_type == download.download_client,
+        DownloadClientConfig.enabled.is_(True),
+    )
+    if config_id is not None:
+        query = query.where(DownloadClientConfig.id == config_id)
+    try:
+        client = (await session.execute(query.limit(2))).scalar_one_or_none()
+    except MultipleResultsFound as exc:
+        raise ValueError(
+            "Multiple download clients match this job. Verify its original client."
+        ) from exc
+    if client is None and config_id is not None:
+        raise ValueError(
+            "The original download client is missing or disabled. Check Download Clients."
+        )
+    return client
 
 
 async def _resolve_local_path(
@@ -251,22 +261,19 @@ async def _resolve_local_path(
         )
         return str(mapped)
 
-    result = await session.execute(
-        select(DownloadClientConfig).where(
-            DownloadClientConfig.client_type == download.download_client,
-            DownloadClientConfig.enabled.is_(True),
-        )
-    )
-    client_cfg = result.scalars().first()
+    client_cfg = await _client_config(session, download)
 
     if client_cfg and client_cfg.remote_path and client_cfg.download_dir:
-        windows_origin = _is_windows_origin_path(client_cfg.remote_path)
         resolved = _map_configured_download_path(
             raw_path,
             remote_root=client_cfg.remote_path,
             local_root=client_cfg.download_dir,
         )
         if resolved is not None:
+            if Path(resolved) == Path(client_cfg.download_dir):
+                raise DiscoveryReviewError(
+                    "The client reported its shared download directory, not a job path."
+                )
             logger.info(
                 "path_mapping_applied",
                 raw=raw_path,
@@ -283,11 +290,10 @@ async def _resolve_local_path(
             "configured Remote Path. Check that Remote Path matches "
             "the root of where the client stores completed downloads.",
         )
-        if windows_origin:
-            raise FileNotFoundError(
-                "The download client's Windows path does not match the configured Remote Path. "
-                "Verify both paths in Settings > Download Clients."
-            )
+        raise FileNotFoundError(
+            "The download client's path does not match the configured Remote Path. "
+            "Verify both paths in Settings > Download Clients."
+        )
     elif client_cfg and (client_cfg.remote_path or client_cfg.download_dir):
         logger.warning(
             "path_mapping_incomplete",
@@ -296,6 +302,26 @@ async def _resolve_local_path(
             hint="Both Remote Path and Download Directory must be set for path mapping to work.",
         )
 
+    path = Path(raw_path)
+    if not path.is_absolute() or ".." in path.parts:
+        raise FileNotFoundError("Check the completed path in Settings > Download Clients.")
+    if client_cfg and client_cfg.download_dir:
+        root = Path(client_cfg.download_dir).expanduser().resolve(strict=False)
+        resolved_path = path.resolve(strict=False)
+        if resolved_path == root:
+            raise DiscoveryReviewError(
+                "The client reported its shared download directory, not a job path."
+            )
+        if not resolved_path.is_relative_to(root):
+            label = (
+                "NZBGet"
+                if download.download_client == DownloadClientType.NZBGET
+                else download.download_client.value
+            )
+            raise FileNotFoundError(
+                f"{label} reported: {raw_path}. Check Remote Path and Download Directory, "
+                "then retry post-processing."
+            )
     return raw_path
 
 
@@ -304,15 +330,7 @@ async def _resolve_local_download_root(
     download: DownloadHistory,
 ) -> Path | None:
     """Return the configured local root that bounds source cleanup."""
-    from pullbox.models.client import DownloadClientConfig
-
-    result = await session.execute(
-        select(DownloadClientConfig).where(
-            DownloadClientConfig.client_type == download.download_client,
-            DownloadClientConfig.enabled.is_(True),
-        )
-    )
-    client_cfg = result.scalars().first()
+    client_cfg = await _client_config(session, download)
     if client_cfg is None or not client_cfg.download_dir:
         return None
     download_dir = client_cfg.download_dir.strip()

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import time as _time
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING
 
 import structlog
@@ -165,8 +166,20 @@ _RECOVERY_CHECK_INTERVAL = 30.0  # seconds
 async def _probe_post_processing_source(
     source_path: Path,
     allowed_extensions: set[str],
+    *,
+    session: AsyncSession | None = None,
+    download: DownloadHistory | None = None,
 ) -> PostProcessingSourceProbe:
     """Retry source discovery while preserving the task module's patch seam."""
+    if (
+        session is not None
+        and isinstance(download, DownloadHistory)
+        and not download.download_client.is_direct
+        and download.post_processing_size_approval is None
+    ):
+        from pullbox.tasks.download_discovery import probe_job
+
+        return await probe_job(session, download, source_path, allowed_extensions)
     return await _download_sources._probe_post_processing_source(
         source_path,
         allowed_extensions,
@@ -541,7 +554,7 @@ async def _run_post_processing(
             runtime=runtime,
             log=log,
             resolve_local_path=resolve_local_path or _resolve_local_path,
-            probe_source=_probe_post_processing_source,
+            probe_source=partial(_probe_post_processing_source, session=session, download=download),
             build_integrity_exception=_build_post_processing_integrity_exception,
             allow_resource_safety_exception=allow_resource_safety_exception,
         )
@@ -616,6 +629,23 @@ async def _run_post_processing(
         series = series_result.scalar_one_or_none()
         if series is None:
             log.error("post_processing_series_not_found", series_id=issue.series_id)
+            return
+
+        if len(source_validation.members) > 1:
+            from pullbox.tasks.download_pack import import_client_pack
+
+            runtime.enter_phase(PostProcessingPhase.TRANSFERRING_FILE)
+            primary = await import_client_pack(
+                session, download, source_validation, paired=paired_metadata
+            )
+            trace.final_path = download.final_path = str(primary)
+            trace.effective_transfer_method = "copy"
+            log.info(
+                "post_processing_pack_imported",
+                issue_ids=[iid for iid, _ in source_validation.members],
+            )
+            trace.finalize_current_phase()
+            runtime.emit_summary(outcome="success")
             return
 
         # 4. Build destination path from the shared ingest engine.

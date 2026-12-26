@@ -22,6 +22,7 @@ from pullbox.providers.base import (
     DownloadStatus,
     ProviderHealthResult,
 )
+from pullbox.providers.download.content_path import torrent_content_path
 
 logger = structlog.get_logger(__name__)
 
@@ -440,7 +441,7 @@ def _map_torrent(torrent: dict[str, Any]) -> DownloadStatus:
     elif status_code in _CLIENT_STATE_MAP:
         client_state = _CLIENT_STATE_MAP[status_code]
 
-    download_dir = torrent.get("downloadDir") or None
+    download_dir = torrent_content_path(torrent.get("downloadDir"), torrent.get("name"))
 
     return DownloadStatus(
         external_id=str(torrent.get("hashString", "")).lower(),

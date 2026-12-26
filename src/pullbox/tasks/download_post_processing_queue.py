@@ -16,11 +16,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pullbox.database import get_session_factory
 from pullbox.models.download import DownloadHistory, DownloadState
 from pullbox.models.issue import Issue, IssueStatus
+from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.services.post_processing_metadata_review import DOWNLOAD_METADATA_CONFLICT
 from pullbox.services.post_processing_operation_progress import (
     project_post_processing_operation_progress,
 )
 from pullbox.services.story_arc_sync_queue import request_story_arc_sync_now
+from pullbox.tasks.download_post_processing_sources import DiscoveryReviewError
 from pullbox.tasks.post_processing_progress import (
     PostProcessingPhase,
     _clear_post_processing,
@@ -37,6 +39,47 @@ logger = structlog.get_logger(__name__)
 RunPostProcessing = Callable[[AsyncSession, DownloadHistory], Awaitable[None]]
 _process_completed_lock = asyncio.Lock()
 _POST_PROCESSING_CLAIM_LEASE = timedelta(minutes=15)
+
+
+async def _file_review(
+    session: AsyncSession, download: DownloadHistory, reason: str | None = None
+) -> None:
+    """A retained job is actionable in Recovery, never as a new search result."""
+    key = f"pullbox-file://download/{download.id}"
+    identity = (PendingMatch.issue_id == download.issue_id, PendingMatch.download_url == key)
+    if reason is None:
+        await session.execute(
+            update(PendingMatch)
+            .where(*identity, PendingMatch.status == PendingMatchStatus.PENDING)
+            .values(
+                status=PendingMatchStatus.APPROVED,
+                resolved_at=datetime.now(UTC),
+                resolved_by="post-processing",
+            )
+        )
+        return
+    review = await session.scalar(select(PendingMatch).where(*identity))
+    if review is None:
+        review = PendingMatch(
+            issue_id=download.issue_id,
+            download_url=key,
+            release_title=download.title,
+            indexer_id=download.indexer_id,
+            is_torrent=download.download_client.is_torrent,
+            file_size=download.file_size,
+            confidence="low",
+        )
+        session.add(review)
+    review.match_details = {
+        "source_kind": "client_file",
+        "failure_class": "file_discovery",
+        "provider_name": download.download_client.value,
+        "download_id": download.id,
+        "review_reason": reason,
+    }
+    review.status = PendingMatchStatus.PENDING
+    review.resolved_at = None
+    review.resolved_by = None
 
 
 async def _claim_completed_download(
@@ -172,6 +215,8 @@ async def process_completed(
 
                         # State stays at COMPLETED; imported_at marks success.
                         download.imported_at = datetime.now(UTC)
+                        if download.error_message:
+                            await _file_review(session, download)
                         download.error_message = None
                         download.post_processing_size_approval = None
                         download.post_processing_claim_token = None
@@ -235,6 +280,8 @@ async def process_completed(
                                 if dl:
                                     dl.state = DownloadState.FAILED
                                     dl.error_message = str(exc) or "Post-processing failed"
+                                    if isinstance(exc, DiscoveryReviewError):
+                                        await _file_review(err_session, dl, dl.error_message)
                                     if "metadata_review" in (
                                         dl.post_processing_size_approval or {}
                                     ) and not dl.error_message.startswith(

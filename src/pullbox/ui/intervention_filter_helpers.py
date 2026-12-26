@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 from typing import cast as typing_cast
 
-from sqlalchemy import ColumnElement, and_, case, func, or_, true
+from sqlalchemy import ColumnElement, and_, case, func, true
 
 from pullbox.core.partial_issue import needs_complete_copy
 from pullbox.models.indexer import IndexerConfig
@@ -76,10 +76,10 @@ def intervention_lane_clause(lane: str) -> ColumnElement[bool]:
     """Separate failed direct acquisition from semantic matching decisions."""
     source_kind = func.coalesce(PendingMatch.match_details["source_kind"].as_string(), "")
     failure_class = PendingMatch.match_details["failure_class"].as_string()
-    recovery = and_(source_kind.in_(("direct", "dc")), failure_class.is_not(None))
+    recovery = and_(source_kind.in_(("direct", "dc", "client_file")), failure_class.is_not(None))
     if lane == "recovery":
         return recovery
-    return or_(source_kind.not_in(("direct", "dc")), failure_class.is_(None))
+    return ~recovery
 
 
 def normalize_intervention_confidence_filter(confidence: str | None) -> str:
@@ -316,7 +316,8 @@ def build_intervention_item_meta(pending_match: Any) -> dict[str, object]:
 
     lane = (
         "recovery"
-        if details.get("source_kind") in {"direct", "dc"} and details.get("failure_class")
+        if details.get("source_kind") in {"direct", "dc", "client_file"}
+        and details.get("failure_class")
         else "review"
     )
     size_recovery = (
@@ -324,7 +325,10 @@ def build_intervention_item_meta(pending_match: Any) -> dict[str, object]:
     )
     safety_block = details.get("safety_block")
     safety_block = safety_block if isinstance(safety_block, dict) else {}
-    replacement = needs_complete_copy(details, getattr(pending_match, "release_title", None))
+    file_recovery = details.get("source_kind") == "client_file"
+    replacement = not file_recovery and needs_complete_copy(
+        details, getattr(pending_match, "release_title", None)
+    )
     # Use the evidence saved at search time, not today's metadata or preferences.
     notes = details.get("review_notes")
     messages = list(
@@ -353,7 +357,9 @@ def build_intervention_item_meta(pending_match: Any) -> dict[str, object]:
         and safety_block.get("overrideable") is True,
         "protocol_label": intervention_protocol_label(
             bool(pending_match.is_torrent),
-            str(details.get("source_kind") or ""),
+            "dc"
+            if file_recovery and details.get("provider_name") == "airdcpp"
+            else str(details.get("source_kind") or ""),
         ),
         "outcome_label": {
             **REJECTION_OUTCOMES,
@@ -378,7 +384,9 @@ def build_intervention_item_meta(pending_match: Any) -> dict[str, object]:
         "rejection_reason": str(details.get("rejection_reason") or "").strip(),
         "lane": lane,
         "recovery_summary": (
-            "Incomplete copy: replacement needed"
+            messages[0]
+            if file_recovery
+            else "Incomplete copy: replacement needed"
             if lane == "recovery" and replacement
             else _direct_recovery_summary(details)
             if lane == "recovery"

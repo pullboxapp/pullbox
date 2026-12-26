@@ -128,7 +128,9 @@
                     <a href="/downloads?recovery={{ details.submission_hold.download_id }}" hx-boost="false" class="btn-ghost btn-sm" data-testid="intervention-held-{{ pm.id }}">View in Downloads</a>
                     {% else %}
                     {% if meta.lane == 'recovery' %}
-                    {% if pm.match_details.get('source_kind') == 'dc' %}
+                    {% if details.get('source_kind') == 'client_file' %}
+                    <a class="btn-ghost btn-sm" href="/post-processing?tab=history&amp;history_id={{ details.download_id }}" hx-boost="false">View post-processing</a>
+                    {% elif pm.match_details.get('source_kind') == 'dc' %}
                     {% for action, label in [('recheck', 'Recheck AirDC++'), ('retry', 'Retry request'), ('cancel', 'Cancel request')] %}
                     {% if action != 'retry' or details.get('failure_code') not in ['queue_hash_mismatch', 'queue_client_failed'] %}
                     <form hx-post="/htmx/intervention/{{ pm.id }}/airdcpp/{{ action }}"
@@ -172,6 +174,7 @@
                     </form>
                     {% endif %}
                     {% endif %}
+                    {% if details.get('source_kind') != 'client_file' %}
                     <form
                       hx-post="/htmx/intervention/{{ pm.id }}/approve"
                       hx-disabled-elt="find button"
@@ -205,6 +208,7 @@
                       </button>{% endif %}
                     </form>
 
+                    {% endif %}
                     {% if not (meta.lane == 'recovery' and pm.match_details.get('source_kind') == 'dc') %}
                     {% for blocklist in ([false, true] if meta.lane == 'review' else [false]) %}
                     {% set label = 'Dismiss recovery' if meta.lane == 'recovery' else 'Blocklist release' if blocklist else 'Reject match' %}

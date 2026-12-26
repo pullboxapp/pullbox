@@ -22,6 +22,7 @@ from pullbox.providers.base import (
     DownloadStatus,
     ProviderHealthResult,
 )
+from pullbox.providers.download.content_path import torrent_content_path
 
 logger = structlog.get_logger(__name__)
 
@@ -503,7 +504,7 @@ def _map_torrent(torrent_hash: str, data: dict[str, Any]) -> DownloadStatus:
     # Client state for sub-phases
     client_state = _CLIENT_STATE_MAP.get(raw_state)
 
-    save_path = data.get("save_path") or None
+    save_path = torrent_content_path(data.get("save_path"), data.get("name"))
 
     return DownloadStatus(
         external_id=torrent_hash,

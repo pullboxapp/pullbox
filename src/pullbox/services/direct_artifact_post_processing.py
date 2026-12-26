@@ -12,16 +12,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
-from sqlalchemy import select
+from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.orm import joinedload
 
 from pullbox.config import get_settings
 from pullbox.core.exceptions import JobCancelledError
 from pullbox.core.issue_numbers import format_issue_number
 from pullbox.core.library_file_ownership import build_managed_placement_signature
-from pullbox.models.download import DownloadState
+from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import LibraryFile
+from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.models.series import Series
 from pullbox.services.direct_artifact_pack import extract_same_series_issue_files
 from pullbox.services.direct_artifact_quarantine import validate_direct_artifact
@@ -216,19 +217,67 @@ async def run_direct_artifact_pack_post_processing(
         if get_settings().metadata_paired_direct_writer_enabled or allow_resource_safety_exception
         else None
     )
+    from pullbox.services.search_targets import active_issue_download
+
+    # Direct packs have their own overlap reconciliation after verified completion.
+    # A retained attempt is not a reason to skip a wanted, still-unowned member.
+    eligible_sibling = and_(
+        Issue.status.in_((IssueStatus.WANTED, IssueStatus.DOWNLOADING)),
+        Issue.manual_skip.is_(False),
+        ~active_issue_download().where(
+            DownloadHistory.download_client != DownloadClientType.DIRECT
+        ),
+        ~exists().where(
+            PendingMatch.issue_id == Issue.id,
+            PendingMatch.status == PendingMatchStatus.PENDING,
+            ~PendingMatch.download_url.startswith("pullbox-direct://attempt/"),
+        ),
+    )
     issues_result = await session.execute(
         select(Issue)
         .options(
             joinedload(Issue.series).joinedload(Series.publisher),
             joinedload(Issue.library_file),
         )
-        .where(Issue.series_id == initiating_issue.series_id)
+        .where(
+            Issue.series_id == initiating_issue.series_id,
+            or_(Issue.id == issue_id, eligible_sibling),
+        )
     )
+    candidates = list(issues_result.unique().scalars())
+    overlapping = {
+        item.id
+        for item in candidates
+        if item.id != issue_id and item.status == IssueStatus.DOWNLOADING
+    }
+    eligible_ids = {issue_id}
+    if overlapping:
+        from pullbox.models.direct_acquisition import (
+            DirectAcquisitionAttempt,
+            DirectAcquisitionState,
+        )
+        from pullbox.services.direct_acquisition_executor import _selected_pack_coverage
+
+        # The direct history adapter marks a wanted issue as DOWNLOADING while
+        # staging. Only an identical verified pack already staging may overlap.
+        attempts = await session.scalars(
+            select(DirectAcquisitionAttempt).where(
+                DirectAcquisitionAttempt.issue_id.in_(overlapping),
+                DirectAcquisitionAttempt.state == DirectAcquisitionState.POST_PROCESSING,
+                DirectAcquisitionAttempt.replace_existing_file.is_(False),
+            )
+        )
+        eligible_ids.update(
+            attempt.issue_id
+            for attempt in attempts
+            if _selected_pack_coverage(attempt) == expected_issue_numbers
+        )
     issue_by_number = {
         (
             getattr(issue, "issue_number_text", None) or format_issue_number(issue.issue_number)
         ): issue
-        for issue in issues_result.unique().scalars()
+        for issue in candidates
+        if issue.id in eligible_ids or issue.status == IssueStatus.WANTED
     }
     required_numbers = frozenset(
         number
@@ -237,10 +286,6 @@ async def run_direct_artifact_pack_post_processing(
         and (
             getattr(candidate, "library_file", None) is None
             or (candidate.id == issue_id and replace_existing_file)
-        )
-        and (
-            candidate.id == issue_id
-            or candidate.status in {IssueStatus.WANTED, IssueStatus.DOWNLOADING}
         )
     )
     if not required_numbers:
@@ -262,11 +307,6 @@ async def run_direct_artifact_pack_post_processing(
             continue
         has_existing_file = getattr(candidate, "library_file", None) is not None
         if has_existing_file and (candidate.id != issue_id or not replace_existing_file):
-            continue
-        if candidate.id != issue_id and candidate.status not in {
-            IssueStatus.WANTED,
-            IssueStatus.DOWNLOADING,
-        }:
             continue
         if allow_resource_safety_exception:
             await validate_direct_artifact(session, file_path, allow_resource_safety_exception=True)

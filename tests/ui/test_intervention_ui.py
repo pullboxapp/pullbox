@@ -363,6 +363,25 @@ async def test_review_comparison_distinguishes_saved_search_from_legacy_rows(cli
     assert "Parsed issue / year" not in response.text
 
 
+async def test_file_discovery_review_only_offers_the_retained_job(client, _db_factory):
+    [pid] = await _seed_pending_matches(_db_factory, count=1)
+    async with _db_factory.begin() as session:
+        pending = await session.get_one(PendingMatch, pid)
+        pending.match_details = {
+            "source_kind": "client_file",
+            "failure_class": "file_discovery",
+            "download_id": 41,
+            "review_reason": "Found 2 matching files for #8.",
+        }
+    response = await client.get("/intervention?tab=recovery")
+    assert response.status_code == 200
+    assert "Found 2 matching files for #8." in response.text
+    assert "/post-processing?tab=history&amp;history_id=41" in response.text
+    for action in ("approve", "retry-recovery"):
+        assert f"/htmx/intervention/{pid}/{action}" not in response.text
+    assert f"intervention-blocklist-{pid}" not in response.text
+
+
 async def test_metadata_recovery_uses_named_icon_action(client, _db_factory):
     [pending_id] = await _seed_pending_matches(_db_factory, count=1)
     async with _db_factory.begin() as session:

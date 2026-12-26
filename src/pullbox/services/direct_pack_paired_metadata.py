@@ -171,15 +171,58 @@ async def stage_direct_pack_metadata(
     cancellation_check: ControlCheck,
 ) -> AsyncIterator[dict[int, StagedPackMember]]:
     """Reconcile every member before any registration; no intermediate commits."""
-    staged_members: dict[int, StagedPackMember] = {}
     if handoff is None:
         raise DirectMetadataReviewError("The direct pack no longer has a verified owner.")
     attempt = await session.get(DirectAcquisitionAttempt, handoff.acquisition_id)
     if attempt is None:
         raise DirectMetadataReviewError("The direct pack no longer exists.")
     expected_plan = copy.deepcopy(attempt.plan_snapshot)
+
+    async def lock_owner() -> None:
+        for model, local_id in (
+            (DirectAcquisitionAttempt, handoff.acquisition_id),
+            (DirectArtifactAttempt, handoff.artifact_id),
+            (DownloadHistory, handoff.download_id),
+        ):
+            await session.execute(
+                select(model)
+                .where(model.id == local_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        attempt, _ = await handoff.owner(session)
+        if attempt.plan_snapshot != expected_plan:
+            raise DirectMetadataReviewError(
+                "The direct pack selection changed; review before retrying."
+            )
+
+    async with stage_pack_metadata(
+        session,
+        prepared,
+        source_pack=source_pack,
+        lock_owner=lock_owner,
+        allow_resource_safety_exception=allow_resource_safety_exception,
+        cancellation_check=cancellation_check,
+    ) as staged:
+        yield staged
+
+
+@asynccontextmanager
+async def stage_pack_metadata(
+    session: AsyncSession,
+    prepared: Sequence[PreparedManualIssueImport],
+    *,
+    source_pack: Path | None,
+    lock_owner: ControlCheck,
+    allow_resource_safety_exception: bool,
+    cancellation_check: ControlCheck,
+) -> AsyncIterator[dict[int, StagedPackMember]]:
+    """Stage a single archive or a client job's loose members under one owner."""
+    staged_members: dict[int, StagedPackMember] = {}
     statuses: dict[int, IssueStatus] = {item.issue_id: item.issue.status for item in prepared}
-    signature = await asyncio.to_thread(build_file_identity_signature, source_pack)
+    signature = (
+        await asyncio.to_thread(build_file_identity_signature, source_pack) if source_pack else None
+    )
     async with AsyncExitStack() as stack:
         try:
             for item in prepared:
@@ -225,25 +268,18 @@ async def stage_direct_pack_metadata(
                     ) from exc
                 output = await asyncio.to_thread(build_managed_placement_signature, staged.path)
                 staged_members[item.issue_id] = StagedPackMember(
-                    plan, staged, source_pack, signature, directories, cancellation_check, output
+                    plan,
+                    staged,
+                    source_pack or item.source_path,
+                    signature
+                    if signature is not None
+                    else await asyncio.to_thread(build_file_identity_signature, item.source_path),
+                    directories,
+                    cancellation_check,
+                    output,
                 )
             await cancellation_check()
-            for model, local_id in (
-                (DirectAcquisitionAttempt, handoff.acquisition_id),
-                (DirectArtifactAttempt, handoff.artifact_id),
-                (DownloadHistory, handoff.download_id),
-            ):
-                await session.execute(
-                    select(model)
-                    .where(model.id == local_id)
-                    .with_for_update()
-                    .execution_options(populate_existing=True)
-                )
-            attempt, _ = await handoff.owner(session)
-            if attempt.plan_snapshot != expected_plan:
-                raise DirectMetadataReviewError(
-                    "The direct pack selection changed; review before retrying."
-                )
+            await lock_owner()
             # All archive work is finished. Lock and revalidate the entire read set
             # before the first flush, not through separate readers after mutation.
             for item in prepared:

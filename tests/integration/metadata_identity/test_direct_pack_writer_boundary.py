@@ -122,6 +122,21 @@ async def seed_two_member_pack(
     return attempt_id, artifact_id, (issue_id, second_id), source
 
 
+@pytest.mark.parametrize("writer_flags", [(False, True)], indirect=True)
+async def test_direct_pack_leaves_other_active_issue_alone(
+    identity_probe_db, tmp_path, writer_flags
+):
+    _, factory, _ = identity_probe_db
+    attempt_id, artifact_id, (first, other), _ = await seed_two_member_pack(factory, tmp_path)
+    async with factory.begin() as session:
+        (await session.get(Issue, other)).status = IssueStatus.DOWNLOADING
+    result = await execute(factory, tmp_path, attempt_id, artifact_id)
+    assert result.state is DirectAcquisitionState.COMPLETED
+    async with factory() as session:
+        assert list(await session.scalars(select(LibraryFile.issue_id))) == [first]
+        assert (await session.get(Issue, other)).status == IssueStatus.DOWNLOADING
+
+
 async def tagged_direct_artifact(factory, tmp_path, kind, first_count):
     expected = {}
     if kind == "single":

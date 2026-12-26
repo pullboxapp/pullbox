@@ -427,6 +427,8 @@ class InterventionService:
         """
         pm = await _pending_for_decision(session, pending_id, bulk=bulk)
 
+        if pm.match_details.get("source_kind") == "client_file":
+            raise ValueError("Retry post-processing on the existing download instead.")
         if pm.match_details.get("source_kind") == "dc":
             if pm.match_details.get("failure_class"):
                 raise ValueError(
@@ -1021,7 +1023,10 @@ class InterventionService:
                 PendingMatch.status == PendingMatchStatus.PENDING,
                 PendingMatch.created_at < cutoff,
                 details["submission_hold"]["download_id"].as_integer().is_(None),
-                ~((source == "dc") & details["failure_class"].as_string().is_not(None)),
+                ~(
+                    source.in_(("dc", "client_file"))
+                    & details["failure_class"].as_string().is_not(None)
+                ),
                 ~(
                     (source == "direct")
                     & (

@@ -845,7 +845,7 @@ class TestPostProcessingSourceProbe:
         assert found == actual_file
 
     @pytest.mark.asyncio
-    async def test_probe_uses_parent_directory_when_reported_file_is_not_visible(
+    async def test_probe_requires_job_proof_before_using_a_renamed_file(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
@@ -858,16 +858,18 @@ class TestPostProcessingSourceProbe:
         actual_file.write_bytes(b"PK" + b"\x00" * 10)
         reported_file = download_dir / "Different Reported Name.cbz"
 
-        monkeypatch.setattr(download_task, "_POST_PROCESSING_SOURCE_RETRY_DELAYS", (0.0,))
+        monkeypatch.setattr(
+            download_task._download_sources, "_POST_PROCESSING_SOURCE_RETRY_DELAYS", (0.0,)
+        )
 
         probe = await download_task._probe_post_processing_source(
             reported_file,
             {".cbz", ".cbr"},
         )
 
-        assert probe.comic_file == actual_file
-        assert probe.probe_root == download_dir
-        assert probe.source_seen is True
+        assert probe.comic_file is None
+        assert probe.probe_root == reported_file
+        assert probe.source_seen is False
         assert probe.attempts == 1
 
     @pytest.mark.asyncio

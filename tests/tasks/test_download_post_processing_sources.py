@@ -9,6 +9,29 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 
+@pytest.mark.parametrize("name", ["Batman 001.cbz", "../shared", "a/b", "a\\b", "", ".."])
+def test_torrent_save_directory_is_not_job_content(name: str) -> None:
+    from pullbox.providers.download import deluge, qbittorrent, transmission
+
+    expected = "/downloads/Batman 001.cbz" if name == "Batman 001.cbz" else None
+    torrent = {"name": name, "save_path": "/downloads", "downloadDir": "/downloads"}
+    assert transmission._map_torrent(torrent).downloaded_path == expected
+    assert deluge._map_torrent("abc", torrent).downloaded_path == expected
+    assert qbittorrent._map_torrent(torrent).downloaded_path == expected
+
+
+@pytest.mark.asyncio
+async def test_missing_file_never_adopts_a_neighbor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pullbox.tasks import download_post_processing_sources as sources
+
+    (tmp_path / "Unrelated 001.cbz").touch()
+    monkeypatch.setattr(sources, "_POST_PROCESSING_SOURCE_RETRY_DELAYS", (0, 0))
+    result = await sources._probe_post_processing_source(tmp_path / "Missing 002.cbz", {".cbz"})
+    assert result.comic_file is None and result.attempts == 2
+
+
 def test_post_processing_source_module_exposes_path_helpers() -> None:
     """Source discovery and path mapping helpers should live beside the task module."""
     from pullbox.tasks import download_post_processing_sources
@@ -33,7 +56,7 @@ async def test_resolve_local_download_root_uses_enabled_client_directory() -> No
     from pullbox.tasks.download_post_processing_sources import _resolve_local_download_root
 
     result = MagicMock()
-    result.scalars.return_value.first.return_value = SimpleNamespace(download_dir="/downloads/")
+    result.scalar_one_or_none.return_value = SimpleNamespace(download_dir="/downloads/")
     session = SimpleNamespace(execute=AsyncMock(return_value=result))
     download = SimpleNamespace(download_client=DownloadClientType.SABNZBD)
 
@@ -49,7 +72,7 @@ async def test_resolve_local_download_root_requires_configured_directory() -> No
     from pullbox.tasks.download_post_processing_sources import _resolve_local_download_root
 
     result = MagicMock()
-    result.scalars.return_value.first.return_value = SimpleNamespace(download_dir=None)
+    result.scalar_one_or_none.return_value = SimpleNamespace(download_dir=None)
     session = SimpleNamespace(execute=AsyncMock(return_value=result))
     download = SimpleNamespace(download_client=DownloadClientType.SABNZBD)
 
@@ -91,7 +114,7 @@ async def test_resolve_local_path_normalizes_windows_remote_path() -> None:
     from pullbox.tasks.download_post_processing_sources import _resolve_local_path
 
     result = MagicMock()
-    result.scalars.return_value.first.return_value = SimpleNamespace(
+    result.scalar_one_or_none.return_value = SimpleNamespace(
         remote_path=r"E:\Temp\Pullbox_Downloads",
         download_dir="/downloads",
     )
@@ -114,7 +137,7 @@ async def test_resolve_local_path_rejects_unmapped_windows_path() -> None:
     from pullbox.tasks.download_post_processing_sources import _resolve_local_path
 
     result = MagicMock()
-    result.scalars.return_value.first.return_value = SimpleNamespace(
+    result.scalar_one_or_none.return_value = SimpleNamespace(
         remote_path=r"D:\Downloads",
         download_dir="/downloads",
     )
@@ -135,7 +158,7 @@ async def test_resolve_local_path_matches_windows_paths_case_insensitively() -> 
     from pullbox.tasks.download_post_processing_sources import _resolve_local_path
 
     result = MagicMock()
-    result.scalars.return_value.first.return_value = SimpleNamespace(
+    result.scalar_one_or_none.return_value = SimpleNamespace(
         remote_path=r"E:\Temp\Pullbox_Downloads",
         download_dir="/downloads",
     )
@@ -157,7 +180,7 @@ async def test_resolve_local_path_requires_windows_component_boundary() -> None:
     from pullbox.tasks.download_post_processing_sources import _resolve_local_path
 
     result = MagicMock()
-    result.scalars.return_value.first.return_value = SimpleNamespace(
+    result.scalar_one_or_none.return_value = SimpleNamespace(
         remote_path=r"E:\Temp\Pullbox_Downloads",
         download_dir="/downloads",
     )
@@ -178,7 +201,7 @@ async def test_resolve_local_path_maps_windows_unc_path() -> None:
     from pullbox.tasks.download_post_processing_sources import _resolve_local_path
 
     result = MagicMock()
-    result.scalars.return_value.first.return_value = SimpleNamespace(
+    result.scalar_one_or_none.return_value = SimpleNamespace(
         remote_path=r"\\server\share\downloads",
         download_dir="/downloads",
     )
@@ -200,7 +223,7 @@ async def test_resolve_local_path_rejects_windows_parent_traversal() -> None:
     from pullbox.tasks.download_post_processing_sources import _resolve_local_path
 
     result = MagicMock()
-    result.scalars.return_value.first.return_value = SimpleNamespace(
+    result.scalar_one_or_none.return_value = SimpleNamespace(
         remote_path=r"E:\Temp\Pullbox_Downloads",
         download_dir="/downloads",
     )
@@ -221,7 +244,7 @@ async def test_resolve_local_path_preserves_posix_literal_backslash() -> None:
     from pullbox.tasks.download_post_processing_sources import _resolve_local_path
 
     result = MagicMock()
-    result.scalars.return_value.first.return_value = SimpleNamespace(
+    result.scalar_one_or_none.return_value = SimpleNamespace(
         remote_path="/remote",
         download_dir="/downloads/Batman\\Superman",
     )
@@ -243,7 +266,7 @@ async def test_resolve_local_download_root_preserves_posix_literal_backslash() -
     from pullbox.tasks.download_post_processing_sources import _resolve_local_download_root
 
     result = MagicMock()
-    result.scalars.return_value.first.return_value = SimpleNamespace(
+    result.scalar_one_or_none.return_value = SimpleNamespace(
         download_dir="/downloads/Batman\\Superman"
     )
     session = SimpleNamespace(execute=AsyncMock(return_value=result))
@@ -272,6 +295,27 @@ async def test_probe_rejects_filesystem_root_before_recursive_discovery(
         )
 
     finder.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("title", ["Canonical.008", "other/Canonical.cbz"])
+async def test_missing_file_never_searches_shortened_release_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, title: str
+) -> None:
+    from pullbox.models.download import DownloadClientType
+    from pullbox.tasks import download_post_processing_sources as sources
+    from pullbox.tasks.download_discovery import probe_job
+
+    folder = tmp_path / "Canonical"
+    folder.mkdir()
+    download = SimpleNamespace(download_client=DownloadClientType.SABNZBD, title=title)
+    scanner = MagicMock(return_value=[])
+    monkeypatch.setattr(sources, "_POST_PROCESSING_SOURCE_RETRY_DELAYS", (0.0,))
+    monkeypatch.setattr(sources, "_resolve_local_download_root", AsyncMock(return_value=tmp_path))
+    monkeypatch.setattr(sources, "comic_files", scanner)
+    probe = await probe_job(AsyncMock(), download, folder / "missing.cbz", {".cbz"})
+    assert not probe.comic_file
+    scanner.assert_not_called()
 
 
 def test_post_processing_integrity_exception_distinguishes_missing_source() -> None:

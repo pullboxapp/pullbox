@@ -268,6 +268,7 @@ async def execute_manual_issue_import(
     restore_only: bool = False,
     recovery_editor: IssueMetadataEditorReview | None = None,
     staged_pack_member: StagedPackMember | None = None,
+    client_pack_member: bool = False,
     legacy_materializer: Callable[..., Awaitable[bool]] | None = None,
     allow_resource_safety_exception: bool = False,
     preparation_progress_callback: Callable[[str, int, int, str], Any] | None = None,
@@ -505,6 +506,8 @@ async def execute_manual_issue_import(
         )
 
     existing_library_file = getattr(prepared.issue, "__dict__", {}).get("library_file")
+    if client_pack_member and existing_library_file is not None:
+        raise ManualIssueImportError(status_code=409, detail="A pack issue is already owned.")
 
     async def require_separate_copy(*, target_path: Path, **_: Any) -> None:
         try:
@@ -553,7 +556,7 @@ async def execute_manual_issue_import(
         session,
         source_path=prepared.source_path,
         issue=prepared.issue,
-        confidence=MatchConfidence.MANUAL,
+        confidence=MatchConfidence.HIGH if client_pack_member else MatchConfidence.MANUAL,
         move_to_library=True,
         library_root_id=preferred_managed_root_id(prepared.issue.series),
         loaded_issue=prepared.issue,
