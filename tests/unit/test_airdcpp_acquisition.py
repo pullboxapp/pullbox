@@ -218,6 +218,8 @@ async def test_automatic_dc_routes_to_queue_or_restart_safe_intervention(
             assert api.mutations == 0
             pending = (await session.scalars(select(PendingMatch))).one()
             assert pending.match_details["source_kind"] == "dc"
+            note = pending.match_details["review_notes"][0]
+            assert "medium" in note.lower() and "high" in note.lower()
             assert candidate.route.tth not in str(pending.match_details)
             assert await session.scalar(select(DownloadHistory.id)) is None
             pending_id = pending.id

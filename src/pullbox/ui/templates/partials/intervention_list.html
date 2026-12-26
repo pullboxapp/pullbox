@@ -213,6 +213,11 @@
                       <div class="rounded-2xl border border-pb-border bg-pb-card px-4 py-3">
                         <div class="text-[10px] font-semibold uppercase tracking-wider text-pb-text-dim">{{ 'Recovery needed' if meta.lane == 'recovery' else 'Why it needs review' }}</div>
                         <div class="mt-2 text-sm text-pb-text-sec">{{ meta.recovery_summary if meta.lane == 'recovery' else meta.review_reason_summary }}</div>
+                        {% if meta.lane == 'review' %}
+                        {% for note in meta.review_additional %}
+                        <p class="mt-2 text-sm text-pb-text-sec">{{ note }}</p>
+                        {% endfor %}
+                        {% endif %}
                         {% if meta.replacement_recovery %}
                         <p class="mt-2 text-sm text-pb-text-sec">This file contains a story-only extract. Find or import a complete copy, then confirm replacement. Changing metadata cannot restore missing stories. The current file stays in place until replacement succeeds.</p>
                         <p class="mt-2 text-sm text-pb-text-sec">Already replaced it? Recheck the library copy to finish recovery without another download.</p>

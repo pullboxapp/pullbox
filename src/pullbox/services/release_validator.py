@@ -85,6 +85,10 @@ class ValidationResult:
     release_language: str | None = None
     number_basis: str | None = None
     identifier_match: str | None = None
+    # Explanatory evidence only. Unlike review_reason, these never gate acquisition.
+    type_penalty: bool = False
+    issue_check_skipped: bool = False
+    publisher_mismatch: bool = False
 
 
 def competing_runs(matches: Iterable[ValidationResult], series_year: int | None) -> bool:
@@ -718,6 +722,7 @@ class ReleaseValidator:
         ):
             confidence = MatchConfidence.HIGH
 
+        type_penalty = decision.lowers_confidence and confidence is not MatchConfidence.HIGH
         # Step 8: File size heuristic (modifies confidence, never rejects)
         confidence, size_warning = _apply_size_heuristic(
             confidence,
@@ -749,6 +754,9 @@ class ReleaseValidator:
             release_language=evidence.language,
             size_warning=size_warning,
             year_match_basis=decision.match_diagnostics.get("year_match_basis"),
+            type_penalty=type_penalty,
+            issue_check_skipped=bool(decision.match_diagnostics.get("issue_check_skipped")),
+            publisher_mismatch=evidence.publisher_mismatch,
         )
 
     @staticmethod

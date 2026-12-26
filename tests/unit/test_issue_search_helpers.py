@@ -15,6 +15,7 @@ from sqlalchemy.orm import joinedload
 
 from pullbox.api.v1 import issues as issues_api
 from pullbox.core.exceptions import ConfigurationError, NotFoundError, ProviderError
+from pullbox.core.release_parser import parse_release_title
 from pullbox.models.download import DownloadState
 from pullbox.models.issue import Issue, IssueStatus, IssueType
 from pullbox.models.library import FileFormat, LibraryFile, LibraryRoot, MatchConfidence
@@ -24,6 +25,7 @@ from pullbox.providers.base import ProviderRegistry, ReleaseResult
 from pullbox.schemas.issue import IssueUpdate, ManualFileImportRequest
 from pullbox.schemas.search import GrabReleaseRequest, MatchDetails, SearchResultItem
 from pullbox.services.issue_import_service import ManualIssueImportError
+from pullbox.services.release_validator import ValidationResult
 from pullbox.services.search_service import IssueSearchOutcome, IssueSearchTarget, SearchRuntime
 from tests.sqlite_schema import create_test_schema
 
@@ -589,10 +591,9 @@ def _outcome(
     confidence: MatchConfidence = MatchConfidence.HIGH,
 ) -> IssueSearchOutcome:
     best_release = release or _make_release()
-    validation = SimpleNamespace(
-        review_reason=None,
-        matching_type=None,
-        release_language=None,
+    validation = ValidationResult(
+        is_match=True,
+        parsed=parse_release_title(best_release.title),
         release=best_release,
         confidence=confidence,
     )
@@ -908,6 +909,8 @@ async def test_download_issue_direct_status_branches(
                 _issue_id: int,
                 _best: ReleaseResult,
                 _validation: object,
+                *,
+                review_notes: tuple[str, ...] = (),
             ) -> None:
                 self.pending = True
 

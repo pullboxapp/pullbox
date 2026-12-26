@@ -13,6 +13,7 @@ Run:
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -185,6 +186,31 @@ def _make_direct_candidate() -> DirectValidatedCandidate:
         release=release,
         validation=validation,
     )
+
+
+@pytest.mark.parametrize("direct", [True, False])
+async def test_review_preserves_size_warning_alongside_explicit_reason(db_factory, direct):
+    from pullbox.services.intervention_service import InterventionService
+
+    service = InterventionService()
+    candidate = _make_direct_candidate()
+    validation = replace(
+        candidate.validation,
+        review_reason="Verify the binding.",
+        size_warning="Small for collection (18 MB)",
+    )
+    async with db_factory.begin() as db:
+        issue = await _seed_issue(db)
+        if direct:
+            row = await service.create_direct_pending_match(
+                db, issue.id, 12, replace(candidate, validation=validation)
+            )
+        else:
+            row = await service.create_pending_match(db, issue.id, _make_release(), validation)
+        assert row is not None
+        await db.refresh(row)
+        assert row.match_details["review_reason"] == validation.review_reason
+        assert row.match_details["size_warning"] == validation.size_warning
 
 
 def _make_pending(

@@ -16,6 +16,7 @@ from pullbox.services.direct_search_coordinator import _validate_direct_candidat
 from pullbox.services.release_validator import ReleaseValidator
 from pullbox.services.search_acquisition_router import route_search_acquisition
 from pullbox.services.search_evaluation import _select_best_validation, build_search_details
+from pullbox.services.search_review import review_notes
 from pullbox.services.search_runtime import should_auto_grab
 from pullbox.services.search_service import SearchService, has_fast_match
 from pullbox.services.search_targets import IssueSearchOutcome, IssueSearchTarget
@@ -57,6 +58,44 @@ def _check(t, title):
         target=t,
     )
     return (good + bad)[0]
+
+
+@pytest.mark.parametrize(
+    "kind,release,expected",
+    [
+        (IssueType.TPB, "Example v02 (2023)", ("trade paperback", "binding")),
+        (IssueType.HC, "Example (2023)", ("hardcover", "binding")),
+        (IssueType.DELUXE, "Example v02 (2023)", ("deluxe edition",)),
+        (IssueType.ONE_SHOT, "Example #1 (2023)", ("one-shot",)),
+        (IssueType.TPB, "Example TPB (2023)", ("volume",)),
+        (IssueType.ISSUE, "Example #1 (2010)", ("2010", "2023")),
+        (IssueType.ISSUE, "Example #1", ("year",)),
+    ],
+)
+async def test_queued_explanations_keep_matching_decisions_separate(kind, release, expected):
+    number = 2 if "v02" in release else 1
+    t = IssueSearchTarget(7, 3, "Example", number, kind, release_year=2023)
+    v = _check(t, release)
+    assert v.is_match and v.review_reason is None
+    reviews = AsyncMock()
+    reviews.has_pending_for_issue.return_value = False
+    outcome = IssueSearchOutcome(t, "fast", 1, [], [], [v], [], v.release, v, {}, 0)
+    await route_search_acquisition(
+        AsyncMock(),
+        outcome=outcome,
+        search_log_id=1,
+        eval_kwargs={},
+        type_thresholds={},
+        download_service=AsyncMock(),
+        intervention_service=reviews,
+        runner=None,
+    )
+    reviews.create_pending_match.assert_awaited_once()
+    call = reviews.create_pending_match.await_args
+    assert call.args[3] is v
+    notes = " ".join(call.kwargs["review_notes"]).lower()
+    assert all(word in notes for word in expected), notes
+    assert should_auto_grab(v.confidence, kind, {kind.value: "low"}, validation=v)
 
 
 @pytest.mark.parametrize(
@@ -542,6 +581,7 @@ def test_volume_range_is_review_only_even_for_last_volume(number):
     assert result.is_match and "volume" in result.review_reason.lower()
     assert result.release.title == title
     assert result.parsed.issue_number is None and result.parsed.volume == "1-3"
+    assert not any("no confirmed year" in note for note in review_notes(target, result, {}))
     assert not should_auto_grab(
         result.confidence, target.issue_type, {"issue": "low", "tpb": "low"}, validation=result
     )

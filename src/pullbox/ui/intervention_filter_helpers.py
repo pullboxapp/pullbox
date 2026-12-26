@@ -321,6 +321,21 @@ def build_intervention_item_meta(pending_match: Any) -> dict[str, object]:
     safety_block = details.get("safety_block")
     safety_block = safety_block if isinstance(safety_block, dict) else {}
     replacement = needs_complete_copy(details, getattr(pending_match, "release_title", None))
+    # Use the evidence saved at search time, not today's metadata or preferences.
+    notes = details.get("review_notes")
+    messages = list(
+        dict.fromkeys(
+            value.strip()
+            for value in (
+                details.get("review_reason"),
+                *(notes if isinstance(notes, list) else []),
+                details.get("size_warning"),
+            )
+            if isinstance(value, str) and value.strip()
+        )
+    )
+    if not messages:
+        messages = [intervention_review_reason_summary(reason_codes)]
     return {
         "replacement_recovery": lane == "recovery" and replacement,
         "pack_recovery": lane == "recovery"
@@ -345,8 +360,8 @@ def build_intervention_item_meta(pending_match: Any) -> dict[str, object]:
         ),
         "review_reason_codes": reason_codes,
         "review_reason_labels": reason_labels,
-        "review_reason_summary": details.get("review_reason")
-        or intervention_review_reason_summary(reason_codes),
+        "review_reason_summary": messages[0],
+        "review_additional": messages[1:],
         "match_type_label": intervention_match_type_label(details),
         "similarity_pct": similarity_pct,
         "source_label": source_label.strip() or "Unknown",

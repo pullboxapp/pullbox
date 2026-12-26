@@ -135,6 +135,8 @@ class InterventionService:
         release: ReleaseResult,
         validation: ValidationResult,
         indexer_id: int | None = None,
+        *,
+        review_notes: tuple[str, ...] = (),
     ) -> PendingMatch | None:
         """Create a pending match if one doesn't already exist for this issue+URL.
 
@@ -166,8 +168,9 @@ class InterventionService:
             "year_match": validation.year_match,
             "type_match": validation.issue_type_match,
             "review_reason": validation.review_reason,
+            "review_notes": list(review_notes),
             "rejection_flags": [],
-            "size_warning": None,
+            "size_warning": validation.size_warning,
             "indexer_name": release.indexer_name,
             "age_days": release.age_days,
             "seeders": release.seeders,
@@ -203,12 +206,14 @@ class InterventionService:
         issue_id: int,
         result: DcValidatedCandidate,
         search_log_id: int,
+        *,
+        review_notes: tuple[str, ...] = (),
     ) -> PendingMatch | None:
         """Use the shared review UI while preserving the exact client/file route."""
         from pullbox.services.airdcpp_search_acquisition import dc_review_snapshot
 
         pending = await self.create_pending_match(
-            session, issue_id, result.release, result.validation
+            session, issue_id, result.release, result.validation, review_notes=review_notes
         )
         if pending is not None:
             pending.match_details = {
@@ -227,6 +232,8 @@ class InterventionService:
         issue_id: int,
         attempt_id: int,
         result: DirectValidatedCandidate,
+        *,
+        review_notes: tuple[str, ...] = (),
     ) -> PendingMatch | None:
         """Adapt one direct candidate into the existing intervention contract."""
         locator = f"pullbox-direct://attempt/{attempt_id}"
@@ -272,8 +279,9 @@ class InterventionService:
                 "year_match": validation.year_match,
                 "type_match": validation.issue_type_match,
                 "review_reason": validation.review_reason,
+                "review_notes": list(review_notes),
                 "rejection_flags": [],
-                "size_warning": None,
+                "size_warning": validation.size_warning,
             },
         )
         session.add(pending_match)

@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from pullbox.core.release_parser import parse_release_title
 from pullbox.models.config import SystemConfig
 from pullbox.models.direct_acquisition import (
     DirectAcquisitionAttempt,
@@ -31,7 +32,7 @@ from pullbox.services.direct_search_coordinator import (
     DirectSearchProvider,
     DirectValidatedCandidate,
 )
-from pullbox.services.release_validator import ReleaseValidator
+from pullbox.services.release_validator import ReleaseValidator, ValidationResult
 from pullbox.services.search_service import (
     IssueSearchOutcome,
     IssueSearchTarget,
@@ -116,10 +117,10 @@ def _outcome(
     confidence: MatchConfidence,
 ) -> IssueSearchOutcome:
     release = _release()
-    validation = SimpleNamespace(
-        review_reason=None,
-        matching_type=None,
-        release_language=None,
+    validation = ValidationResult(
+        is_match=True,
+        parsed=parse_release_title(release.title),
+        year_match=True,
         release=release,
         confidence=confidence,
     )
@@ -500,6 +501,8 @@ async def test_search_wanted_routes_matches_with_per_type_thresholds(
     assert download_svc.send_to_client.await_args.args[2] == issue_target.issue_id
     intervention_svc.create_pending_match.assert_awaited_once()
     assert intervention_svc.create_pending_match.await_args.args[1] == tpb_target.issue_id
+    notes = intervention_svc.create_pending_match.await_args.kwargs["review_notes"]
+    assert "Trade paperback" in notes[0] and "high confidence" in notes[0]
     complete_log = next(
         call for call in fake_logger.info.call_args_list if call.args[0] == "search_wanted_complete"
     )

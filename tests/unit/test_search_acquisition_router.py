@@ -326,6 +326,8 @@ async def test_repeated_direct_search_reuses_only_identical_open_semantic_review
         )
         assert first.queued == 1
         original = (await session.scalars(select(PendingMatch))).one()
+        assert "automatic" in original.match_details["review_notes"][0].lower()
+        assert "disabled" in original.match_details["review_notes"][0].lower()
         owner = (await session.scalars(select(DirectAcquisitionAttempt))).one()
         if difference == "candidate":
             owner.provider_candidate_id = "different-edition-same-display-title"
@@ -450,6 +452,9 @@ async def test_direct_planning_failure_creates_visible_intervention(
 
     assert routed.action_status == "intervention"
     intervention_service.create_direct_pending_match.assert_awaited_once()
+    assert intervention_service.create_direct_pending_match.await_args.kwargs["review_notes"] == (
+        "An enabled account is required.",
+    )
 
 
 @pytest.mark.asyncio

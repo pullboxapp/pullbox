@@ -123,6 +123,7 @@ def test_build_intervention_item_meta_formats_protocol_outcome_and_source() -> N
         "review_reason_codes": ["needs_review"],
         "review_reason_labels": ["Needs review"],
         "review_reason_summary": "Needs review",
+        "review_additional": [],
         "match_type_label": "Exact series match",
         "similarity_pct": 94.6,
         "source_label": "Prowlarr Source",

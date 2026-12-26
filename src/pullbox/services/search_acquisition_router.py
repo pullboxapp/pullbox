@@ -38,6 +38,7 @@ from pullbox.services.direct_provider_quota import (
     provider_supports_quota,
 )
 from pullbox.services.direct_search_coordinator import persist_direct_search_discoveries
+from pullbox.services.search_review import review_notes
 from pullbox.services.search_runtime import should_auto_grab
 from pullbox.services.search_source_selection import rank_search_sources
 
@@ -74,6 +75,8 @@ class InterventionServiceLike(Protocol):
         issue_id: int,
         release: ReleaseResult,
         validation: ValidationResult,
+        *,
+        review_notes: tuple[str, ...] = (),
     ) -> object: ...
 
     async def create_direct_pending_match(
@@ -82,6 +85,8 @@ class InterventionServiceLike(Protocol):
         issue_id: int,
         attempt_id: int,
         result: DirectValidatedCandidate,
+        *,
+        review_notes: tuple[str, ...] = (),
     ) -> object: ...
 
     async def create_dc_pending_match(
@@ -90,6 +95,8 @@ class InterventionServiceLike(Protocol):
         issue_id: int,
         result: DcValidatedCandidate,
         search_log_id: int,
+        *,
+        review_notes: tuple[str, ...] = (),
     ) -> object: ...
 
 
@@ -203,6 +210,9 @@ async def route_search_acquisition(
                     target.issue_id,
                     selected.release,
                     selected.validation,
+                    review_notes=review_notes(
+                        target, selected.validation, type_thresholds, generic=generic_indexer
+                    ),
                 )
                 return SearchAcquisitionRoutingResult(
                     0,
@@ -244,6 +254,7 @@ async def route_search_acquisition(
                             target.issue_id,
                             selected.dc_result,
                             search_log_id,
+                            review_notes=review_notes(target, selected.validation, type_thresholds),
                         )
                     return SearchAcquisitionRoutingResult(
                         0,
@@ -299,6 +310,7 @@ async def route_search_acquisition(
                 discovery.attempt_id,
                 direct_result,
                 intervention_service,
+                notes=review_notes(target, selected.validation, type_thresholds),
             )
             return SearchAcquisitionRoutingResult(
                 0,
@@ -342,6 +354,7 @@ async def route_search_acquisition(
                     target.issue_id,
                     discovery.attempt_id,
                     direct_result,
+                    review_notes=(str(exc),),
                 )
                 await session.commit()
                 return SearchAcquisitionRoutingResult(
@@ -493,6 +506,8 @@ async def _queue_direct_semantic_review(
     attempt_id: int,
     result: DirectValidatedCandidate | None,
     intervention_service: InterventionServiceLike,
+    *,
+    notes: tuple[str, ...],
 ) -> bool:
     attempt = await session.get(DirectAcquisitionAttempt, attempt_id)
     if attempt is None or result is None:
@@ -524,7 +539,9 @@ async def _queue_direct_semantic_review(
             "failure_code": "semantic_review_required",
         },
     )
-    await intervention_service.create_direct_pending_match(session, issue_id, attempt_id, result)
+    await intervention_service.create_direct_pending_match(
+        session, issue_id, attempt_id, result, review_notes=notes
+    )
     return True
 
 

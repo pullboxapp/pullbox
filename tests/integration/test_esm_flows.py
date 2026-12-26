@@ -519,13 +519,6 @@ class TestSearchSeriesIssues:
                 return pass2_results
             return pass1_results
 
-        # Mock validator that always returns a valid result
-        mock_validator = MagicMock()
-        mock_validation = MagicMock()
-        mock_validation.confidence = MagicMock()
-        mock_validation.confidence.value = "medium"
-        mock_validator.validate_results = MagicMock(return_value=[mock_validation])
-
         with (
             patch("pullbox.tasks.search_task.get_session_factory", return_value=db_factory),
             patch(
@@ -535,7 +528,6 @@ class TestSearchSeriesIssues:
             patch("pullbox.tasks.search_task.SearchService") as mock_ss_cls,
             patch("pullbox.tasks.search_task.DownloadService"),
             patch("pullbox.tasks.search_task.InterventionService") as mock_isvc_cls,
-            patch("pullbox.tasks.search_task.ReleaseValidator", return_value=mock_validator),
         ):
             mock_svc = AsyncMock()
             mock_ss_cls.return_value = mock_svc
@@ -557,6 +549,8 @@ class TestSearchSeriesIssues:
         # Pass 2 results always queue, never auto-grab
         assert stats["queued"] == 1
         assert stats["sent"] == 0
+        notes = mock_isvc.create_pending_match.await_args.kwargs["review_notes"]
+        assert "Generic search" in notes[0]
 
 
 # ── search_wanted Task Tests ─────────────────────────────────────────

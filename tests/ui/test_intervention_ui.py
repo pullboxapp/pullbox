@@ -41,6 +41,31 @@ if TYPE_CHECKING:
 os.environ.setdefault("PULLBOX_SECRET_KEY", "test-secret-key-for-intervention-ui")
 
 
+async def test_review_explanations_in_queue_and_resolved_history(client, _db_factory):
+    [pending_id] = await _seed_pending_matches(_db_factory, count=1)
+    async with _db_factory.begin() as session:
+        pending = await session.get(PendingMatch, pending_id)
+        pending.match_details = {
+            **pending.match_details,
+            "review_reason": "Verify the requested edition.",
+            "review_notes": ["The release lists 2010, not 2016.", "Verify the requested edition."],
+            "size_warning": "Small for collection (18 MB)",
+        }
+    response = await client.get("/intervention?reason=size_warning")
+    assert response.status_code == 200
+    assert response.text.count("Verify the requested edition.") == 2
+    assert response.text.count("The release lists 2010, not 2016.") == 1
+    assert response.text.count("Small for collection (18 MB)") == 1
+    async with _db_factory.begin() as session:
+        pending = await session.get(PendingMatch, pending_id)
+        pending.status = PendingMatchStatus.REJECTED
+    history = await client.get(f"/htmx/intervention/history/{pending_id}/detail")
+    assert history.status_code == 200
+    assert history.text.count("Verify the requested edition.") == 1
+    assert "The release lists 2010, not 2016." in history.text
+    assert "Small for collection (18 MB)" in history.text
+
+
 async def test_metadata_recovery_uses_named_icon_action(client, _db_factory):
     [pending_id] = await _seed_pending_matches(_db_factory, count=1)
     async with _db_factory.begin() as session:

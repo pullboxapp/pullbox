@@ -9,6 +9,9 @@
         <div class="rounded-2xl border border-pb-border bg-pb-card px-4 py-3">
           <div class="text-[10px] font-semibold uppercase tracking-wider text-pb-text-dim">Review</div>
           <div class="mt-2 text-sm text-pb-text-sec">{{ meta.review_reason_summary }}</div>
+          {% for note in meta.review_additional %}
+          <p class="mt-2 text-sm text-pb-text-sec">{{ note }}</p>
+          {% endfor %}
           {% if meta.similarity_pct is not none %}
             <div class="mt-1 text-xs text-pb-text-dim">{{ meta.similarity_pct }}% similarity</div>
           {% endif %}
