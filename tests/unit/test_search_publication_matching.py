@@ -51,6 +51,7 @@ def _check(t, title):
         wanted_issue_type=t.issue_type,
         wanted_year=t.search_year,
         year_context=t.year_context,
+        wanted_issue_title=t.issue_title,
         wanted_series_issue_count=t.series_issue_count,
         alternate_names=t.alternate_names,
         target=t,
@@ -259,6 +260,161 @@ def test_compound_edition_is_independent_of_binding():
         assert v.is_match and not v.review_reason
     assert _check(t, "Death Metal Omnibus TPB 01 (2013)").review_reason
     assert not _check(t, "Death Metal Compendium HC 01 (2013)").is_match
+
+
+@pytest.mark.parametrize(
+    "kind,issue_title,release",
+    [
+        (IssueType.VOLUME, "Vol. 2: The Bat-Man of Gotham", "Vol. 2 - The Bat-Man of Gotham (TPB)"),
+        (
+            IssueType.VOLUME,
+            "Vol. 2: The Bat-Man of Gotham",
+            "Vol. 2 \u2013 The Bat-Man of Gotham (TPB)",
+        ),
+        (IssueType.GN, "The Broken Vow", "v02 - The Broken Vow"),
+    ],
+)
+def test_exact_book_subtitle_ordinal_and_year_corroborate_different_labels(
+    kind, issue_title, release
+):
+    t = IssueSearchTarget(
+        1, 1, "Example", 2, kind, issue_title=issue_title, release_year=2023, series_issue_count=3
+    )
+    title = f"Example {release} (2023)"
+    match = _check(t, title)
+    assert match.is_match and match.confidence is MatchConfidence.HIGH
+    assert match.matching_type == kind and match.parsed.issue_type != kind
+    assert not should_auto_grab(match.confidence, kind, {kind.value: "never"}, validation=match)
+    for other in (
+        replace(t, issue_title=None),
+        replace(t, issue_title=f"Book 3: {issue_title}"),
+        replace(t, issue_title=f"{issue_title} Companion"),
+        replace(t, release_year=2024),
+        replace(t, multiple_series_runs=True),
+        replace(t, publication=PublicationRead(binding="hardcover")),
+    ):
+        assert _check(other, title).confidence is not MatchConfidence.HIGH
+
+
+def test_verified_volume_corroborates_book_but_never_infers_edition_from_binding():
+    t = IssueSearchTarget(
+        1,
+        1,
+        "Example",
+        1,
+        IssueType.ISSUE,
+        series_year=2023,
+        series_issue_count=3,
+        publication=PublicationRead(
+            publication_type="collected_edition",
+            volume_number=2,
+            volume_designation="book",
+            sources={"volume_number": "metron"},
+        ),
+    )
+    release = "Example Vol. 2 (TPB) (2023)"
+    result = _check(t, release)
+    assert result.is_match and result.confidence is MatchConfidence.HIGH
+    assert t.issue_number == 1 and result.matching_type == IssueType.VOLUME
+    assert not _check(t, "Example v03 (TPB) (2023)").is_match
+    assert not _check(t, "Example #2 (2023)").is_match
+    for facts in (
+        {"conflicts": ("volume_number",)},
+        {"volume_designation": "part"},
+        {"sources": {"volume_number": "legacy"}},
+    ):
+        other = replace(t, publication=t.publication.model_copy(update=facts))
+        assert _check(other, release).confidence is not MatchConfidence.HIGH
+
+
+def test_book_corroboration_requires_consistent_direct_coverage():
+    t = IssueSearchTarget(
+        1, 1, "Example", 2, IssueType.VOLUME, series_year=2023, issue_title="Book 2: Uprising"
+    )
+    title = "Example Vol. 2 - Uprising (TPB) (2023)"
+    assert _direct_range(t, title, "2").confidence is MatchConfidence.HIGH
+    for volume, issues in (("3", ()), ("2", ("1", "2")), ("2", ("1-3",))):
+        assert _direct_range(t, title, volume, issues).confidence is not MatchConfidence.HIGH
+
+
+def test_verified_book_number_is_required_even_for_a_single_library_record():
+    t = replace(_book(binding="hardcover", volume_number=2), series_title="Example")
+    assert _check(t, "Example Vol. 2 (HC) (2013)").confidence is MatchConfidence.HIGH
+    unnumbered = _check(t, "Example HC (2013)")
+    assert unnumbered.is_match and "volume 2" in unnumbered.review_reason.lower()
+
+
+def test_exact_subtitle_cannot_corroborate_a_different_edition():
+    t = IssueSearchTarget(
+        1, 1, "Example", 2, IssueType.VOLUME, series_year=2023, issue_title="Book 2: Uprising"
+    )
+    for tag in ("Library Edition", "Collector's Edition", "Deluxe", "Annual", "GN"):
+        title = f"Example Vol. 2 - Uprising ({tag}) (TPB) (2023)"
+        assert _check(t, title).confidence is not MatchConfidence.HIGH, tag
+
+
+@pytest.mark.parametrize("edition", ["omnibus", "compendium", "deluxe", "library"])
+def test_matching_binding_alone_does_not_prove_requested_edition(edition):
+    t = replace(_book(binding="hardcover", edition_types=(edition,)), series_title="Example")
+    result = _check(t, "Example HC 01 (2013)")
+    assert result.is_match and edition in result.review_reason.lower()
+    assert not should_auto_grab(
+        result.confidence, t.issue_type, {"tpb": "low", "hc": "low"}, validation=result
+    )
+
+
+def test_conflicting_publication_and_designation_cannot_hide_behind_a_matching_binding():
+    t = replace(_book(binding="hardcover"), series_title="Example")
+    for label in ("GN HC", "Annual HC", "Special HC", "Omnibus HC", "HC TPB"):
+        result = _check(t, f"Example {label} 01 (2013)")
+        assert not result.is_match or result.review_reason
+    compound = replace(
+        t,
+        publication=PublicationRead(
+            publication_type="collected_edition",
+            binding="hardcover",
+            edition_types=("omnibus", "deluxe"),
+        ),
+    )
+    assert _check(compound, "Example Omnibus HC 01 (2013)").review_reason
+    complete = _check(compound, "Example Deluxe Omnibus HC 01 (2013)")
+    assert complete.is_match and not complete.review_reason
+
+
+def test_verified_one_shot_needs_a_single_exact_numbered_dated_issue():
+    t = IssueSearchTarget(
+        1,
+        1,
+        "Devil's Reign: Omega",
+        1,
+        IssueType.ONE_SHOT,
+        series_year=2022,
+        series_issue_count=1,
+        publication=PublicationRead(
+            publication_type="single_issue",
+            publishing_format="one_shot",
+            sources={"publication_type": "gcd_local", "publishing_format": "gcd_local"},
+        ),
+    )
+    title = "Devil's Reign - Omega #1 (2022)"
+    result = _check(t, title)
+    assert result.is_match and result.confidence is MatchConfidence.HIGH
+    assert result.parsed.issue_type == IssueType.ISSUE
+    for other in (
+        replace(t, series_issue_count=None),
+        replace(t, series_issue_count=2),
+        replace(t, series_year=2023),
+        replace(t, publication=PublicationRead()),
+        replace(
+            t,
+            publication=t.publication.model_copy(
+                update={"sources": {"publishing_format": "legacy"}}
+            ),
+        ),
+    ):
+        assert _check(other, title).confidence is not MatchConfidence.HIGH
+    for suffix in ("(2022)", "#1-3 (2022)", "v02 #1 (2022)", "Special #1 (2022)"):
+        assert _check(t, f"Devil's Reign - Omega {suffix}").confidence is not MatchConfidence.HIGH
 
 
 def test_designation_and_protected_blank_do_not_resurrect_legacy_annual():

@@ -117,7 +117,7 @@ async def test_quick_first_deep_fallback_searches_direct_provider_only_once(
 
 
 @pytest.mark.parametrize(
-    ("series", "kind", "number", "subtitle", "year", "indexed", "expected"),
+    ("series", "kind", "number", "subtitle", "year", "indexed", "expected", "direct_subtitle"),
     [
         (
             "Immortal Thor",
@@ -127,6 +127,17 @@ async def test_quick_first_deep_fallback_searches_direct_provider_only_once(
             2024,
             "Immortal.Thor.v02-All.Trials.Are.One.2024.Digital.Shan-Empire",
             "indexer",
+            False,
+        ),
+        (
+            "Immortal Thor",
+            IssueType.VOLUME,
+            2,
+            "All Trials Are One",
+            2024,
+            "Immortal.Thor.v02-All.Trials.Are.One.2024.Digital.Shan-Empire",
+            "direct",
+            True,
         ),
         (
             "Monstress",
@@ -136,6 +147,7 @@ async def test_quick_first_deep_fallback_searches_direct_provider_only_once(
             2016,
             "Monstress v01 - Awakening (2016) (digital) (dargh-Empire)",
             "direct",
+            True,
         ),
     ],
 )
@@ -148,6 +160,7 @@ async def test_collection_search_prefers_eligible_winner_before_source_priority(
     year: int,
     indexed: str,
     expected: str,
+    direct_subtitle: bool,
 ) -> None:
     target = IssueSearchTarget(
         issue_id=72,
@@ -160,7 +173,8 @@ async def test_collection_search_prefers_eligible_winner_before_source_priority(
         series_year=year if kind == IssueType.VOLUME else None,
     )
     provider = _provider()
-    title = f"{series} Vol. {number} \u2013 {subtitle} (TPB) ({year})"
+    suffix = f" \u2013 {subtitle}" if direct_subtitle else ""
+    title = f"{series} Vol. {number}{suffix} (TPB) ({year})"
     candidate = DirectCandidate(
         provider_candidate_id="collected",
         source_reference="https://getcomics.org/post",
@@ -168,7 +182,7 @@ async def test_collection_search_prefers_eligible_winner_before_source_priority(
         raw_title=title,
         provider_confidence=0.98,
         parsed=DirectParsedCandidate(
-            series_title=f"{series} \u2013 {subtitle}",
+            series_title=f"{series}{suffix}",
             volume=str(number),
             year=year,
             format="tpb",
@@ -197,10 +211,10 @@ async def test_collection_search_prefers_eligible_winner_before_source_priority(
         is_torrent=False,
         category="7030",
     )
-    # Thor's indexer result only appears in Deep. For Monstress both sources
-    # compete in the same pass, with the review-only indexer preferred by policy.
+    # Thor's indexer result only appears in Deep, needed when Direct omits the
+    # subtitle. Both Monstress sources compete in the same pass.
     batches = [([usenet], {}, [])]
-    if expected == "indexer":
+    if kind == IssueType.VOLUME:
         batches.insert(0, ([], {}, []))
     service = SearchService(
         ProviderRegistry(), direct_providers=(provider,), direct_search_func=run_direct
@@ -214,6 +228,9 @@ async def test_collection_search_prefers_eligible_winner_before_source_priority(
     assert outcome.mode == ("deep" if expected == "indexer" else "fast")
     ranked = rank_search_sources(outcome, {}, source_priority=priority)
     assert ranked[0].source_kind == expected
+    if kind == IssueType.VOLUME and direct_subtitle:
+        assert len(ranked) == 1 and ranked[0].validation.confidence == MatchConfidence.HIGH
+        return
     assert [r.validation.confidence for r in ranked] == [
         MatchConfidence.HIGH,
         MatchConfidence.MEDIUM,

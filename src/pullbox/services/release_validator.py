@@ -627,6 +627,7 @@ class ReleaseValidator:
             )
         if (
             evidence.compatible_binding
+            and not evidence.review
             and metadata.issue_type in {IssueType.HC, IssueType.TPB}
             and wanted_issue_type in _COLLECTION_TYPES
         ):
@@ -697,6 +698,17 @@ class ReleaseValidator:
             confidence = MatchConfidence.LOW
         elif evidence.publisher_mismatch:
             confidence = _lower_confidence(confidence)
+        elif (
+            evidence.corroborated_type
+            and decision.lowers_confidence
+            and confidence is MatchConfidence.MEDIUM
+            and decision.match_method == "issue_number"
+            and title_match == "exact"
+            and year_matched is True
+        ):
+            # The semantic matcher saw different labels for the same verified book
+            # or singleton. Size, file coverage and acquisition policy still apply.
+            confidence = MatchConfidence.HIGH
         elif (
             evidence.identifier
             and year_matched is None

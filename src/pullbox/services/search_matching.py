@@ -9,9 +9,14 @@ from typing import TYPE_CHECKING
 from pullbox.core.import_publication import publication_hint
 from pullbox.core.issue_barcodes import barcode_gtin, exact_cover_code
 from pullbox.core.issue_numbers import format_issue_number, normalize_issue_number_text
+from pullbox.core.issue_title import (
+    VOLUME_RANGE_RE,
+    collection_title_number,
+    collection_title_subtitle,
+)
 from pullbox.core.languages import language_code
 from pullbox.core.name_matcher import NameMatcher
-from pullbox.core.publication import binding_options
+from pullbox.core.publication import binding_options, normalize
 from pullbox.core.publisher_names import BUILTINS, key
 from pullbox.core.release_year_matching import ReleaseYearContext, match_release_year
 from pullbox.core.type_semantics import TypeFamily, issue_type_family
@@ -22,9 +27,18 @@ if TYPE_CHECKING:
     from pullbox.core.release_parser import ParsedRelease
     from pullbox.core.source_metadata import SourceMetadata
     from pullbox.providers.direct.contract import DirectCandidate
+    from pullbox.schemas.publication import PublicationFacts
     from pullbox.services.search_targets import IssueSearchTarget
 
 _EDITIONS = {"original_graphic_novel", "omnibus", "compendium"}
+_EDITION_TYPES = {
+    IssueType.OMNIBUS: "omnibus",
+    IssueType.COMPENDIUM: "compendium",
+    IssueType.OGN: "original_graphic_novel",
+    IssueType.DELUXE: "deluxe",
+}
+_BINDINGS = {IssueType.HC: "hardcover", IssueType.TPB: "trade_paperback"}
+_EDITION_LABEL = re.compile(r"\b[\w'\u2019]+[ ._-]+edition\b", re.I)
 _GENERIC_PAPER = {"paperback", "softcover"}
 _PAPER = _GENERIC_PAPER | {"trade_paperback", "mass_market_paperback"}
 _ISBN = re.compile(r"\bISBN(?:-1[03])?[: ]+([0-9](?:[ -]?[0-9]){8,11}[ -]?[0-9X])\b", re.I)
@@ -47,12 +61,7 @@ def matching_type(t: IssueSearchTarget) -> IssueType:
     # A one-shot publishing schedule can describe a bound graphic novel.
     # Resolve its edition independently of that schedule.
     if current("edition_types") and p.edition_types:
-        for label, kind in (
-            ("omnibus", IssueType.OMNIBUS),
-            ("compendium", IssueType.COMPENDIUM),
-            ("original_graphic_novel", IssueType.OGN),
-            ("deluxe", IssueType.DELUXE),
-        ):
+        for kind, label in _EDITION_TYPES.items():
             if label in p.edition_types:
                 return kind
     if current("publication_type") and p.publication_type == "graphic_novel":
@@ -111,6 +120,7 @@ class ReleaseEvidence:
     alternative: bool = False
     book_number: int | None = None
     compatible_binding: bool = False
+    corroborated_type: bool = False
 
 
 def fractional_pack_endpoint(t: IssueSearchTarget, parsed: ParsedRelease) -> bool:
@@ -268,6 +278,114 @@ def _binding_agrees(wanted: str, actual: str) -> bool:
     )
 
 
+def _collection_review(
+    t: IssueSearchTarget,
+    kind: IssueType,
+    release_kind: IssueType,
+    facts: list[PublicationFacts],
+    titles: set[str],
+    bindings: set[str],
+    e: ReleaseEvidence,
+) -> str | None:
+    """A binding describes the physical copy, not the contents of an edition."""
+    p = t.publication
+    expected = set(p.edition_types)
+    if p.sources.get("edition_types") == "legacy" and kind != t.issue_type:
+        expected.clear()
+    if (e.compatible_binding or kind == release_kind) and kind in _EDITION_TYPES:
+        expected.add(_EDITION_TYPES[kind])
+    offered = {label for f in facts for label in f.edition_types}
+    for title in titles:
+        for label in _EDITION_LABEL.findall(title):
+            offered.update(normalize(label=label.replace(".", " ")).edition_types)
+    expected_family = expected & _EDITIONS
+    offered_family = offered & _EDITIONS
+    if len(expected_family) > 1:
+        return "The library has conflicting edition labels."
+    if expected_family and offered_family and expected_family != offered_family:
+        e.rejection = "Edition mismatch: the release describes a different collection."
+        return None
+    if missing := expected - offered:
+        labels = ", ".join(sorted(v.replace("_", " ") for v in missing))
+        return f"Edition not confirmed: the release does not specify {labels}."
+    # A legacy type alone is not an exhaustive list of editions. The semantic
+    # matcher already discounts unlike labels when no publication facts exist.
+    if (extra := offered - expected) and (
+        expected or p.publication_type or p.binding or release_kind not in _EDITION_TYPES
+    ):
+        labels = ", ".join(sorted(v.replace("_", " ") for v in extra))
+        return f"Verify the release edition: {labels}."
+    if any(f.issue_designation in {"annual", "special"} for f in facts):
+        return "Verify the release designation against the collected book."
+    publications = {f.publication_type for f in facts if f.publication_type}
+    if p.sources.get("publication_type") != "legacy" and p.publication_type in {
+        "collected_edition",
+        "graphic_novel",
+    }:
+        if publications - {p.publication_type}:
+            return "Publication type differs: verify the graphic novel or collected edition."
+    elif "graphic_novel" in publications and kind not in {IssueType.GN, IssueType.OGN}:
+        return "Verify the graphic novel against the requested collection."
+    if len(bindings) > 1 and not bindings <= _GENERIC_PAPER:
+        return "The release specifies multiple bindings. Verify the edition."
+    return None
+
+
+def _corroborated_book(
+    t: IssueSearchTarget, m: SourceMetadata, kind: IssueType, volumes: set[float]
+) -> bool:
+    """Confirm a generic book label with a saved ordinal or an exact, distinctive subtitle."""
+    p = t.publication
+    if (
+        kind not in {IssueType.GN, IssueType.VOLUME}
+        or m.issue_type not in {IssueType.VOLUME, IssueType.HC, IssueType.TPB}
+        or not volumes
+        or p.volume_designation == "part"
+        or collection_title_number(t.issue_title) not in (None, m.issue_number_text)
+        or (p.volume_number is None and "volume_number" in p.sources)
+    ):
+        return False
+    hint = m.diagnostics.get("volume_subtitle_hint")
+    if isinstance(hint, dict):
+        expected = collection_title_subtitle(t.issue_title)
+        raw = str(hint.get("subtitle") or "").lstrip(" :-\u2012\u2013\u2014")
+        subtitle = NameMatcher.normalize(raw)
+        return bool(expected and subtitle and NameMatcher.normalize(expected) == subtitle)
+    return (
+        p.publication_type in {"collected_edition", "graphic_novel"}
+        and p.sources.get("publication_type") != "legacy"
+        and p.volume_number is not None
+        and p.sources.get("volume_number") != "legacy"
+        and volumes == {p.volume_number}
+    )
+
+
+def _exact_numbered_release(
+    t: IssueSearchTarget, m: SourceMetadata, direct: DirectCandidate | None, number: str
+) -> bool:
+    """Only relax a type-label penalty, never a title, number, date or set ambiguity."""
+    if (
+        not m.year
+        or not m.series_name
+        or t.multiple_series_runs
+        or m.issue_number_text != number
+        or not number.isdecimal()
+        or NameMatcher.normalize(m.series_name) != NameMatcher.normalize(t.series_title)
+        or (m.parsed_release and m.parsed_release.is_pack)
+        or VOLUME_RANGE_RE.search(m.original_title)
+    ):
+        return False
+    if direct and (
+        direct.parsed.year not in (None, m.year)
+        or VOLUME_RANGE_RE.search(direct.raw_title)
+        or (direct.parsed.volume and direct.parsed.volume.lstrip("0") != number)
+        or any(n.lstrip("0") != number for n in direct.parsed.issue_numbers)
+    ):
+        return False
+    years = t.matching_year_context.publication_years
+    return m.year in years if years else m.year == t.discovery_series_year
+
+
 def compare_release(
     t: IssueSearchTarget, m: SourceMetadata, kind: IssueType, direct: DirectCandidate | None
 ) -> ReleaseEvidence:
@@ -314,36 +432,60 @@ def compare_release(
     binding = p.binding
     if p.sources.get("binding") == "legacy" and kind not in {IssueType.HC, IssueType.TPB}:
         binding = None
-    if p.edition_types and p.sources.get("binding") in {None, "legacy"} and not binding:
-        binding = {IssueType.HC: "hardcover", IssueType.TPB: "trade_paperback"}.get(t.issue_type)
+    if p.sources.get("binding") in {None, "legacy"} and not binding:
+        binding = _BINDINGS.get(kind) or (_BINDINGS.get(t.issue_type) if p.edition_types else None)
     if binding and bindings:
         e.compatible_binding = all(_binding_agrees(binding, b) for b in bindings)
         if not e.compatible_binding:
             found = ", ".join(sorted(b.replace("_", " ") for b in bindings))
             e.review = f"Binding differs: expected {binding.replace('_', ' ')}, found {found}."
-    expected = _EDITIONS.intersection(p.edition_types)
-    if p.sources.get("edition_types") == "legacy" and kind != t.issue_type:
-        expected.clear()
-    offered = {v for f in facts for v in f.edition_types if v in _EDITIONS}
-    if len(expected) > 1:
-        e.review = "The library has conflicting edition labels."
-    elif expected and offered and expected != offered:
-        e.rejection = "Edition mismatch: the release describes a different collection."
-
     if issue_type_family(kind) is TypeFamily.COLLECTION:
+        review = _collection_review(t, kind, m.issue_type, facts, titles, bindings, e)
+        e.review = e.review or review
         volumes: set[float] = {f.volume_number for f in facts if f.volume_number}
+        if m.volume and (match := re.fullmatch(r"v0*(\d{1,3})", m.volume, re.I)):
+            volumes.add(int(match[1]))
         if direct and direct.parsed.volume and re.fullmatch(r"[0-9]{1,4}", direct.parsed.volume):
             volumes.add(int(direct.parsed.volume))
+        if volumes and p.volume_designation == "part":
+            e.review = e.review or "Verify the part number. The release specifies a book or volume."
+        if len(volumes) > 1:
+            e.review = e.review or "The release lists conflicting volumes."
         if p.volume_number and "volume_number" not in p.conflicts:
             if (
                 issue_type_family(m.issue_type) is TypeFamily.COLLECTION
                 and m.issue_number is not None
             ):
                 volumes.add(m.issue_number)
-            if volumes and volumes != {p.volume_number}:
+            if not volumes:
+                e.review = e.review or f"The release does not confirm volume {p.volume_number}."
+            elif volumes != {p.volume_number}:
                 e.rejection = f"Volume mismatch: expected book {p.volume_number}."
-            elif volumes and t.effective_issue_number_text == format_issue_number(t.issue_number):
+            elif t.effective_issue_number_text == format_issue_number(t.issue_number):
                 e.book_number = p.volume_number
+        number = str(e.book_number) if e.book_number else t.effective_issue_number_text
+        if (
+            not e.review
+            and not e.rejection
+            and (not binding or binding in bindings)
+            and _corroborated_book(t, m, kind, volumes)
+            and _exact_numbered_release(t, m, direct, number)
+        ):
+            e.corroborated_type = True
+    elif kind == IssueType.ONE_SHOT and m.issue_type == IssueType.ISSUE:
+        e.corroborated_type = (
+            p.publication_type == "single_issue"
+            and p.publishing_format == "one_shot"
+            and all(
+                p.sources.get(field) not in {None, "legacy"}
+                for field in ("publication_type", "publishing_format")
+            )
+            and t.series_issue_count == 1
+            and t.effective_issue_number_text == "1"
+            and not (binding or bindings or p.edition_types or m.volume)
+            and not any(f.edition_types or f.issue_designation or f.volume_number for f in facts)
+            and _exact_numbered_release(t, m, direct, "1")
+        )
     elif kind == IssueType.ISSUE:
         e.alternative = _alternative_matches(t, m)
         if e.alternative and direct and direct.parsed.year and direct.parsed.year != m.year:
