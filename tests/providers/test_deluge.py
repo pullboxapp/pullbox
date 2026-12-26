@@ -263,6 +263,16 @@ class TestAddTorrent:
             result = await client.add_torrent("http://example.com/t.torrent", "Test")
         assert result == "hash789"
 
+    async def test_add_rpc_refusal_is_distinct_from_missing_hash(self) -> None:
+        client = _make_client()
+        client._authenticated = True
+        client._client.post = AsyncMock(
+            return_value=_make_response(json_data={"error": {"message": "Invalid torrent"}})
+        )
+        with pytest.raises(DelugeError) as error:
+            await client.add_torrent_data(b"fixture", "Test")
+        assert error.value.submission == "refused"
+
     async def test_add_torrent_returns_none_duplicate(self) -> None:
         """Deluge 2.x returns None for duplicate torrents."""
         client = _make_client()
@@ -278,8 +288,9 @@ class TestAddTorrent:
             return None
 
         client._rpc = AsyncMock(side_effect=fake_rpc)  # type: ignore[assignment]
-        with pytest.raises(DelugeError, match=r"[Ff]ailed|[Nn]o hash|[Dd]uplicate"):
+        with pytest.raises(DelugeError, match=r"[Ff]ailed|[Nn]o hash|[Dd]uplicate") as error:
             await client.add_torrent("magnet:?xt=urn:btih:abc", "Test")
+        assert error.value.submission == "unknown"
 
     async def test_add_torrent_with_move_completed(self) -> None:
         client = _make_client(move_completed_path="/mnt/complete")

@@ -16,7 +16,12 @@ import httpx
 import structlog
 
 from pullbox.core.config_resolver import resolve_runtime_service_url
-from pullbox.providers.base import ClientOptions, DownloadStatus, ProviderHealthResult
+from pullbox.providers.base import (
+    ClientOptions,
+    DownloadClientError,
+    DownloadStatus,
+    ProviderHealthResult,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -39,7 +44,7 @@ _CLIENT_STATE_MAP: dict[int, str] = {
 }
 
 
-class TransmissionError(Exception):
+class TransmissionError(DownloadClientError):
     """Raised when the Transmission RPC API returns an error."""
 
 
@@ -138,7 +143,9 @@ class TransmissionClient:
                 raise TransmissionError("Session ID negotiation failed after retry")
 
             if response.status_code == 401:
-                raise TransmissionError("Authentication failed — check username/password")
+                raise TransmissionError(
+                    "Authentication failed — check username/password", submission="refused"
+                )
 
             if response.status_code >= 400:
                 log.error("transmission_http_error", status=response.status_code)
@@ -147,7 +154,9 @@ class TransmissionClient:
             data: dict[str, Any] = response.json()
             result_str = data.get("result", "")
             if result_str != "success":
-                raise TransmissionError(f"RPC error: {result_str}")
+                raise TransmissionError(
+                    f"RPC error: {result_str}", submission="refused" if result_str else "unknown"
+                )
 
             return data.get("arguments", {})
 

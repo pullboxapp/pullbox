@@ -16,7 +16,12 @@ import httpx
 import structlog
 
 from pullbox.core.config_resolver import resolve_runtime_service_url
-from pullbox.providers.base import ClientOptions, DownloadStatus, ProviderHealthResult
+from pullbox.providers.base import (
+    ClientOptions,
+    DownloadClientError,
+    DownloadStatus,
+    ProviderHealthResult,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -55,7 +60,7 @@ _TORRENT_FIELDS = [
 ]
 
 
-class DelugeError(Exception):
+class DelugeError(DownloadClientError):
     """Raised when the Deluge API returns an error."""
 
 
@@ -109,7 +114,7 @@ class DelugeClient:
 
         # Deluge < 2.0 may return None; treat as success if no error was raised
         if result is False:
-            raise DelugeError("Authentication failed — check password")
+            raise DelugeError("Authentication failed — check password", submission="refused")
 
         self._authenticated = True
         log.debug("deluge_login_success")
@@ -191,7 +196,7 @@ class DelugeClient:
                 error_msg = error.get("message", "Unknown error")
             else:
                 error_msg = str(error)
-            raise DelugeError(str(error_msg))
+            raise DelugeError(str(error_msg), submission="refused")
 
         return data.get("result")
 

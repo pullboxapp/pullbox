@@ -19,7 +19,10 @@ from pullbox.services.direct_acquisition_planner_service import DirectAcquisitio
 from pullbox.services.direct_one_shot_review import OneShotReview, SeriesLinkOffer
 from pullbox.services.direct_pack_review import legacy_pack_review_rows
 from pullbox.services.intervention_bulk import BulkAction, run_bulk_intervention
-from pullbox.services.intervention_policy import InterventionConflictError
+from pullbox.services.intervention_policy import (
+    InterventionConflictError,
+    InterventionSubmissionError,
+)
 from pullbox.ui.intervention_context_loaders import (
     build_intervention_queue_filters,
     load_intervention_context,
@@ -764,6 +767,8 @@ async def htmx_intervention_approve(
             await svc.approve_match(session, pending_id)
         else:
             await svc.confirm_one_shot(session, pm, str(one_shot))
+    except InterventionSubmissionError as exc:
+        return _toast_response(Response(headers={"HX-Reswap": "none"}), str(exc), "error")
     except InterventionConflictError as exc:
         return _toast_response(Response(headers={"HX-Reswap": "none"}), str(exc), "warning")
     except DirectArtifactValidationError as exc:

@@ -26,6 +26,7 @@ from pullbox.models.direct_acquisition import (
     DirectArtifactFailureClass,
     DirectArtifactState,
 )
+from pullbox.models.download import DownloadState
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.services.direct_acquisition_planner_service import (
     DirectAcquisitionPlanningError,
@@ -43,7 +44,12 @@ from pullbox.services.direct_artifact_quarantine import (
     validate_direct_resource_approval,
 )
 from pullbox.services.direct_pack_review import requires_retained_pack
-from pullbox.services.intervention_policy import InterventionConflictError, check_approval
+from pullbox.services.download_service import ReviewSubmissionFailure
+from pullbox.services.intervention_policy import (
+    InterventionConflictError,
+    InterventionSubmissionError,
+    check_approval,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -441,6 +447,9 @@ class InterventionService:
                 raise InterventionConflictError(
                     "This issue already has a download. Check Downloads."
                 )
+            if download.state == DownloadState.FAILED:
+                await session.commit()
+                raise InterventionSubmissionError(ReviewSubmissionFailure.FAILED)
             pm.status = PendingMatchStatus.APPROVED
             pm.resolved_at = datetime.now(UTC)
             pm.resolved_by = "user"
@@ -476,8 +485,15 @@ class InterventionService:
         )
 
         download = await self._download_service.send_to_client(
-            session, release, pm.issue_id, pm.indexer_id
+            session, release, pm.issue_id, pm.indexer_id, reviewed=True
         )
+        if download.state in (DownloadState.FAILED, DownloadState.QUEUED):
+            reason = ReviewSubmissionFailure.FAILED
+            if download.error_message in tuple(ReviewSubmissionFailure):
+                reason = ReviewSubmissionFailure(download.error_message)
+            # Both HTTP error handling and bulk rollback must retain this attempt.
+            await session.commit()
+            raise InterventionSubmissionError(reason)
 
         pm.status = PendingMatchStatus.APPROVED
         pm.resolved_at = datetime.now(UTC)

@@ -27,6 +27,7 @@ from pullbox.services.download_history_classification import (
     post_processing_failure_clause,
     post_processing_history_clause,
 )
+from pullbox.services.download_service import ReviewSubmissionFailure
 from pullbox.ui.formatters import format_filesize
 
 logger = structlog.get_logger(__name__)
@@ -79,6 +80,7 @@ class DownloadQueueRowView:
     speed_bytes: int | None
     eta_text: str | None
     is_active: bool
+    submission_hold: bool = False
 
 
 class _LoadDownloadProgressMap(Protocol):
@@ -403,6 +405,7 @@ def build_download_queue_row_view(
     progress_label = "—"
     eta_text: str | None = None
     is_active = False
+    submission_hold = False
 
     if download.state == DownloadState.PAUSED:
         primary_phase = "Paused"
@@ -428,6 +431,16 @@ def build_download_queue_row_view(
     elif download.state == DownloadState.QUEUED:
         primary_phase = client_state or "Queued"
         status_pill = "pill-info"
+        if (
+            download.download_client not in {DownloadClientType.DIRECT, DownloadClientType.AIRDCPP}
+            and download.error_message
+            and not download.external_id
+        ):
+            submission_hold = True
+            primary_phase = "Check client"
+            status_detail = ReviewSubmissionFailure.UNCONFIRMED
+            status_pill = "pill-warning"
+            progress_tone = "is-amber"
     elif download.state in {
         DownloadState.SENT,
         DownloadState.DOWNLOADING,
@@ -487,6 +500,7 @@ def build_download_queue_row_view(
         speed_bytes=speed_bytes if isinstance(speed_bytes, int) else None,
         eta_text=eta_text,
         is_active=is_active,
+        submission_hold=submission_hold,
     )
 
 

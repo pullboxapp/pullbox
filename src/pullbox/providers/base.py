@@ -14,7 +14,7 @@ DTOs are frozen dataclasses shared across all provider implementations.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 from pullbox.core.acquisition import AcquisitionProtocol
 
@@ -267,6 +267,19 @@ class MetadataProvider(Protocol):
     async def test_connection(self) -> ProviderHealthResult:
         """Verify connectivity and authentication."""
         ...
+
+
+class DownloadClientError(Exception):
+    """Only an explicit rejection or a pre-submit error proves an add didn't land."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        submission: Literal["source", "refused", "unknown"] = "unknown",
+    ) -> None:
+        super().__init__(message)
+        self.submission = submission
 
 
 @runtime_checkable

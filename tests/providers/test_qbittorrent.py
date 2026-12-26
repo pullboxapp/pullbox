@@ -132,6 +132,18 @@ class TestAddTorrent:
         with pytest.raises(NotImplementedError, match="does not support NZB"):
             await client.add_nzb("https://example.com/test.nzb", "Batman 001")
 
+    async def test_add_refusal_is_not_success_even_with_a_known_hash(self) -> None:
+        client = _make_client()
+        client._request = AsyncMock(  # type: ignore[method-assign]
+            side_effect=[
+                _make_response(json_data=[{"hash": _MAGNET_HASH}]),
+                _make_response(text="Fails."),
+            ]
+        )
+        with pytest.raises(QBittorrentError) as error:
+            await client.add_torrent(f"magnet:?xt=urn:btih:{_MAGNET_HASH}", "Batman 001")
+        assert error.value.submission == "refused"
+
     async def test_add_existing_magnet_returns_extracted_hash_and_submits_options(self) -> None:
         client = _make_client(
             category="comics",

@@ -14664,10 +14664,13 @@ function downloadsPage(config) {
 
     cancelDownload: function (id, btn) {
       var self = this;
+      var held = btn.dataset.submissionHold === "true";
       pbConfirm({
-        title: "Cancel Download",
-        message: "Are you sure you want to cancel this download?",
-        confirmText: "Cancel Download",
+        title: held ? "Clear download hold?" : "Cancel Download",
+        message: held
+          ? "Check the download client's queue and history first. Clear the hold only if the client did not accept the release. This will not cancel a transfer in the client."
+          : "Are you sure you want to cancel this download?",
+        confirmText: held ? "Clear hold" : "Cancel Download",
       }).then(function (ok) {
         if (!ok) return;
         btn.disabled = true;
@@ -14677,9 +14680,9 @@ function downloadsPage(config) {
         })
           .then(function (res) {
             if (!res.ok && res.status !== 204) {
-              throw new Error("Failed to cancel download.");
+              throw new Error(held ? "Could not clear the hold." : "Failed to cancel download.");
             }
-            self.dispatchToast("Download cancelled.", "success");
+            self.dispatchToast(held ? "Hold cleared. Return to Intervention to review the match." : "Download cancelled.", "success");
             self.refreshContent();
           })
           .catch(function (err) {

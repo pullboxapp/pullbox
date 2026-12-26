@@ -18,7 +18,12 @@ import structlog
 from pullbox.core.config_resolver import resolve_runtime_service_url
 from pullbox.core.torrent_metadata import torrent_info_hashes
 from pullbox.core.url_validation import normalize_peer_base_url
-from pullbox.providers.base import ClientOptions, DownloadStatus, ProviderHealthResult
+from pullbox.providers.base import (
+    ClientOptions,
+    DownloadClientError,
+    DownloadStatus,
+    ProviderHealthResult,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -33,7 +38,7 @@ _QBITTORRENT_API_ROUTES = {
 }
 
 
-class QBittorrentError(Exception):
+class QBittorrentError(DownloadClientError):
     """Raised when the qBittorrent API returns an error."""
 
 
@@ -165,7 +170,12 @@ class QBittorrentClient:
 
             if response.status_code >= 400:
                 log.error("qbittorrent_http_error", status=response.status_code)
-                raise QBittorrentError(f"HTTP {response.status_code}: {endpoint}")
+                raise QBittorrentError(
+                    f"HTTP {response.status_code}: {endpoint}",
+                    submission="refused"
+                    if endpoint == "/torrents/add" and response.status_code in {400, 401, 403, 415}
+                    else "unknown",
+                )
 
             return response
 
@@ -274,7 +284,9 @@ class QBittorrentClient:
         if self._seeding_time_limit is not None and self._seeding_time_limit > 0:
             form_data["seedingTimeLimit"] = str(self._seeding_time_limit)
 
-        await self._request("POST", "/torrents/add", data=form_data)
+        added = await self._request("POST", "/torrents/add", data=form_data)
+        if added.text.strip().casefold() == "fails.":
+            raise QBittorrentError("qBittorrent refused the torrent", submission="refused")
 
         # If we already know the hash (magnet link), verify it appears in
         # qBittorrent, then return it.  It may already be there (duplicate
@@ -426,12 +438,14 @@ class QBittorrentClient:
             form_data["seedingTimeLimit"] = str(self._seeding_time_limit)
 
         filename = f"{title}.torrent" if not title.endswith(".torrent") else title
-        await self._request(
+        added = await self._request(
             "POST",
             "/torrents/add",
             data=form_data,
             files={"torrents": (filename, content, "application/x-bittorrent")},
         )
+        if added.text.strip().casefold() == "fails.":
+            raise QBittorrentError("qBittorrent refused the torrent", submission="refused")
 
         torrents: list[dict[str, Any]] = []
         for attempt in range(6):
@@ -664,7 +678,7 @@ def _torrent_info_hashes(content: bytes) -> frozenset[str]:
         return torrent_info_hashes(content)
     except ValueError as exc:
         raise QBittorrentError(
-            "Invalid torrent descriptor: missing valid bencoded info data"
+            "Invalid torrent descriptor: missing valid bencoded info data", submission="source"
         ) from exc
 
 

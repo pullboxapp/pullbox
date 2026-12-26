@@ -23,14 +23,21 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from pullbox.core.events import EventBus
+from pullbox.models.download import DownloadHistory, DownloadState
 from pullbox.models.issue import Issue, IssueStatus, IssueType
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.models.series import Series, SeriesStatus, SeriesType
 from pullbox.models.user import APIKey, User
+from pullbox.providers.base import ProviderRegistry
+from pullbox.providers.download.sabnzbd import SABnzbdClient
+from pullbox.services.download_service import DownloadService
 from tests.sqlite_schema import create_test_schema
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -39,6 +46,151 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
 
 os.environ.setdefault("PULLBOX_SECRET_KEY", "test-secret-key-for-intervention-ui")
+
+
+@pytest.fixture
+async def submission(monkeypatch: pytest.MonkeyPatch) -> AsyncGenerator[AsyncMock, None]:
+    sab = SABnzbdClient("http://localhost:8080", "fixture")
+    registry = ProviderRegistry()
+    registry.register_download_client(1, sab, priority=10)
+    service = DownloadService(registry, EventBus())
+    monkeypatch.setattr(
+        "pullbox.composition.services.build_domain_download_service",
+        AsyncMock(return_value=(service, {})),
+    )
+    await sab.close()
+    send = AsyncMock()
+
+    async def transport(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, content=b"<nzb/>")
+        return await send()
+
+    async with AsyncClient(transport=httpx.MockTransport(transport)) as http:
+        sab._client = http
+        yield send
+
+
+@pytest.mark.parametrize("ui", [True, False])
+@pytest.mark.parametrize("bulk", [True, False])
+async def test_refused_approval_keeps_match_and_failed_history(
+    client: AsyncClient,
+    _db_factory: async_sessionmaker[AsyncSession],
+    submission: AsyncMock,
+    ui: bool,
+    bulk: bool,
+) -> None:
+    pid, other = await _seed_pending_matches(_db_factory, count=2)
+    submission.side_effect = [
+        httpx.Response(200, json={"status": False, "error": "private-client-token"}),
+        httpx.Response(200, json={"nzo_ids": ["accepted"]}),
+    ]
+    base = "/htmx/intervention" if ui else "/api/v1/intervention"
+    if bulk:
+        url = f"{base}/bulk-approve"
+        if ui:
+            response = await client.post(url, data={"ids": f"{pid},{other}"})
+            assert "1 approved" in response.text and "1 failed" in response.text
+            assert "refused" in response.text
+        else:
+            response = await client.post(url, json={"ids": [pid, other]})
+            data = response.json()
+            assert (data["succeeded"], data["failed"], data["skipped"]) == (1, 1, 0)
+            assert "refused" in data["results"][0]["error"]
+    else:
+        response = await client.post(
+            f"{base}/{pid}/approve", headers={"HX-Target": "intervention-queue-results"}
+        )
+        if ui:
+            assert response.headers.get("HX-Reswap") == "none"
+            toast = json.loads(response.headers["HX-Trigger"])["toast"]
+            assert toast["level"] == "error" and "refused" in toast["message"]
+        else:
+            assert response.status_code == 502 and "refused" in response.json()["detail"]
+    assert "private-client-token" not in response.text + str(response.headers)
+    async with _db_factory() as session:
+        match = await session.get_one(PendingMatch, pid)
+        assert match.status == "pending" and not match.resolved_at and not match.resolved_by
+        history = list(await session.scalars(select(DownloadHistory).order_by(DownloadHistory.id)))
+        assert history[0].state == DownloadState.FAILED
+        assert "private-client-token" not in (history[0].error_message or "")
+        if bulk:
+            assert history[1].state == DownloadState.SENT
+            assert (await session.get_one(PendingMatch, other)).status == "approved"
+    if not bulk:
+        retry = await client.post(f"/api/v1/intervention/{pid}/approve")
+        assert retry.status_code == 201 and retry.json()["status"] == "sent"
+    assert submission.await_count == 2
+
+
+async def test_descriptor_timeout_does_not_hold_an_unsent_review(
+    client: AsyncClient,
+    _db_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pullbox.models.indexer import IndexerConfig, IndexerType
+
+    [pid] = await _seed_pending_matches(_db_factory, count=1)
+    async with _db_factory.begin() as session:
+        indexer = IndexerConfig(
+            name="fixture",
+            indexer_type=IndexerType.TORZNAB,
+            url="https://indexer.test",
+            api_key="fixture",
+        )
+        session.add(indexer)
+        await session.flush()
+        pending = await session.get_one(PendingMatch, pid)
+        pending.is_torrent = True
+        pending.indexer_id = indexer.id
+
+    registry = ProviderRegistry()
+    torrent = AsyncMock(client_type="transmission")
+    registry.register_download_client(1, torrent, priority=10)
+    source = AsyncMock()
+    source.fetch_torrent_descriptor.side_effect = TimeoutError("private-indexer-token")
+    registry.register_indexer(indexer.id, source)
+    monkeypatch.setattr(
+        "pullbox.composition.services.build_domain_download_service",
+        AsyncMock(return_value=(DownloadService(registry, EventBus()), {})),
+    )
+    for _ in range(2):
+        response = await client.post(f"/api/v1/intervention/{pid}/approve")
+        assert response.status_code == 502 and "indexer" in response.json()["detail"]
+        assert "private-indexer-token" not in response.text
+    assert source.fetch_torrent_descriptor.await_count == 2
+    torrent.add_torrent_data.assert_not_awaited()
+    torrent.add_torrent.assert_not_awaited()
+
+
+async def test_uncertain_submission_holds_issue_until_client_checked(
+    client: AsyncClient, _db_factory: async_sessionmaker[AsyncSession], submission: AsyncMock
+) -> None:
+    from pullbox.ui.downloads_routes import build_download_queue_row_view
+
+    pid, other = await _seed_pending_matches(_db_factory, count=2)
+    submission.side_effect = [
+        httpx.ReadTimeout("private-client-token"),
+        httpx.Response(200, json={"nzo_ids": ["accepted"]}),
+    ]
+    url = f"/api/v1/intervention/{pid}/approve"
+    response = await client.post(url)
+    assert response.status_code == 502 and "Check" in response.json()["detail"]
+    assert (await client.post(url)).status_code == 409
+    bulk = await client.post("/api/v1/intervention/bulk-approve", json={"ids": [other]})
+    assert bulk.json()["skipped"] == 1
+    assert submission.await_count == 1
+    async with _db_factory() as session:
+        assert (await session.get_one(PendingMatch, pid)).status == "pending"
+        held = (await session.scalars(select(DownloadHistory))).one()
+        assert held.state == DownloadState.QUEUED and held.next_retry_at is None
+        view = build_download_queue_row_view(held, None, None)
+        assert view.primary_phase == "Check client"
+        assert "Clear the hold" in (view.status_detail or "")
+    cancelled = await client.delete(f"/api/v1/downloads/{held.id}")
+    assert cancelled.is_success
+    assert (await client.post(url)).status_code == 201
+    assert submission.await_count == 2
 
 
 async def test_review_explanations_in_queue_and_resolved_history(client, _db_factory):

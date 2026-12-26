@@ -201,6 +201,20 @@ class TestAddTorrent:
 
         assert result == "abc123def456"
 
+    @pytest.mark.parametrize(
+        "result,expected", [("invalid torrent", "refused"), ("success", "unknown")]
+    )
+    async def test_add_rpc_refusal_is_distinct_from_missing_hash(
+        self, result: str, expected: str
+    ) -> None:
+        client = _make_client()
+        client._client.post = AsyncMock(
+            return_value=_make_response(json_data={"result": result, "arguments": {}})
+        )
+        with pytest.raises(TransmissionError) as error:
+            await client.add_torrent_data(b"fixture", "Test")
+        assert error.value.submission == expected
+
     async def test_add_torrent_no_hash_in_response_raises(self) -> None:
         """Missing hashString in response raises error."""
         client = _make_client()

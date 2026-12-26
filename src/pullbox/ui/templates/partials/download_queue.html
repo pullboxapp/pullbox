@@ -244,7 +244,7 @@
               {% for row in waiting_rows %}
                 {% set dl = row.download %}
                 {% set waiting_tone = "downloads-led-blue" %}
-                {% if row.primary_phase in ["Paused", "Retry pending"] %}
+                {% if row.submission_hold or row.primary_phase in ["Paused", "Retry pending"] %}
                   {% set waiting_tone = "downloads-led-amber" %}
                 {% endif %}
                 <tr data-testid="downloads-queue-item">
@@ -334,13 +334,15 @@
                           </svg>
                         </button>
                       {% endif %}
+                      {% set cancel_label = "Clear hold" if row.submission_hold else "Cancel download" %}
                       <button
                         @click="cancelDownload({{ dl.id }}, $el)"
+                        {% if row.submission_hold %}data-submission-hold="true"{% endif %}
                         data-testid="downloads-queue-cancel-{{ dl.id }}"
                         class="downloads-action-btn is-danger"
-                        data-tip="Cancel download"
+                        data-tip="{{ cancel_label }}"
                         data-tip-pos="left"
-                        aria-label="Cancel download"
+                        aria-label="{{ cancel_label }}"
                         type="button"
                       >
                         <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true" focusable="false">

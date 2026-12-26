@@ -593,6 +593,49 @@ class TestDownloadsPage:
             "bottomRight": "0px",
         }
 
+    def test_uncertain_approval_requires_checking_the_client_before_clearing(
+        self, authed_page, seeded_server, live_server
+    ) -> None:
+        from sqlalchemy import delete
+
+        from pullbox.database import get_session_factory
+        from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
+        from pullbox.services.download_service import ReviewSubmissionFailure
+
+        async def seed() -> int:
+            async with get_session_factory().begin() as session:
+                held = DownloadHistory(
+                    issue_id=1,
+                    title="Unconfirmed handoff",
+                    download_client=DownloadClientType.SABNZBD,
+                    download_url="https://indexer.invalid/release",
+                    state=DownloadState.QUEUED,
+                    error_message=ReviewSubmissionFailure.UNCONFIRMED,
+                )
+                session.add(held)
+                await session.flush()
+                return held.id
+
+        async def cleanup(row_id: int) -> None:
+            async with get_session_factory().begin() as session:
+                await session.execute(delete(DownloadHistory).where(DownloadHistory.id == row_id))
+
+        row_id = live_server.run_on_server(seed())
+        try:
+            DownloadsPage(authed_page, seeded_server).goto()
+            button = authed_page.get_by_test_id(f"downloads-queue-cancel-{row_id}")
+            expect(button).to_have_accessible_name("Clear hold", timeout=2000)
+            button.click()
+            dialog = authed_page.locator("#pb-confirm-dialog")
+            expect(dialog).to_contain_text("will not cancel")
+            dialog.get_by_role("button", name="Cancel", exact=True).click()
+            expect(button).to_be_enabled()
+            button.click()
+            dialog.get_by_role("button", name="Clear hold", exact=True).click()
+            expect(button).to_have_count(0)
+        finally:
+            live_server.run_on_server(cleanup(row_id))
+
     def test_downloads_queue_poll_keeps_header_and_rows_stable(
         self,
         authed_page,
@@ -821,7 +864,7 @@ class TestDownloadsPage:
         downloads = DownloadsPage(authed_page, seeded_server)
         downloads.goto(tab="history")
 
-        should_swap = authed_page.evaluate(
+        swaps = authed_page.evaluate(
             """
             () => {
               const target = document.createElement('div');
@@ -833,24 +876,29 @@ class TestDownloadsPage:
               target.appendChild(button);
               document.body.appendChild(target);
 
-              const detail = {
-                elt: target,
-                serverResponse: '<div id="lazy-detail-poll-race-test">updated</div>',
-                shouldSwap: true,
+              function shouldSwap(destination) {
+                const detail = {
+                  elt: target,
+                  target: destination,
+                  serverResponse: '<div id="lazy-detail-poll-race-test">updated</div>',
+                  shouldSwap: true,
+                };
+                target.dispatchEvent(
+                  new CustomEvent('htmx:beforeSwap', { bubbles: true, detail })
+                );
+                return detail.shouldSwap;
+              }
+              const swaps = {
+                poll: shouldSwap(target),
+                dialog: shouldSwap(document.createElement('dialog')),
               };
-              target.dispatchEvent(
-                new CustomEvent('htmx:beforeSwap', {
-                  bubbles: true,
-                  detail,
-                })
-              );
               target.remove();
-              return detail.shouldSwap;
+              return swaps;
             }
             """
         )
 
-        assert should_swap is False
+        assert swaps == {"poll": False, "dialog": True}
 
     def test_downloads_history_refresh_gate_pauses_when_results_are_hovered(
         self,

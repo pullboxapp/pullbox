@@ -9,7 +9,10 @@ import structlog
 from pullbox.schemas.intervention import BulkActionResponse, BulkActionResult
 from pullbox.services.direct_acquisition_planner_service import DirectAcquisitionPlanningError
 from pullbox.services.direct_artifact_quarantine import DirectArtifactValidationError
-from pullbox.services.intervention_policy import InterventionConflictError
+from pullbox.services.intervention_policy import (
+    InterventionConflictError,
+    InterventionSubmissionError,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,6 +27,8 @@ def _exception_result(item_id: int, action: BulkAction, error: Exception) -> Bul
     skipped = False
     if isinstance(error, InterventionConflictError):
         skipped = True
+        message = str(error)
+    elif isinstance(error, InterventionSubmissionError):
         message = str(error)
     elif isinstance(error, DirectAcquisitionPlanningError):
         skipped = error.code in {"candidate_not_found", "artifact_coverage_unverified"}

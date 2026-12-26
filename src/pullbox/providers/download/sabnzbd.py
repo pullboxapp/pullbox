@@ -17,7 +17,12 @@ import httpx
 import structlog
 
 from pullbox.core.config_resolver import resolve_runtime_service_url
-from pullbox.providers.base import ClientOptions, DownloadStatus, ProviderHealthResult
+from pullbox.providers.base import (
+    ClientOptions,
+    DownloadClientError,
+    DownloadStatus,
+    ProviderHealthResult,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -26,7 +31,7 @@ _NZB_FETCH_TIMEOUT = httpx.Timeout(10.0, read=60.0)
 _NZB_FETCH_DEADLINE = 90.0
 
 
-class SABnzbdError(Exception):
+class SABnzbdError(DownloadClientError):
     """Raised when the SABnzbd API returns an error."""
 
 
@@ -170,7 +175,11 @@ class SABnzbdClient:
         except httpx.TimeoutException:
             raise SABnzbdError("Request timed out") from None
         except httpx.HTTPStatusError as exc:
-            raise SABnzbdError(f"HTTP {exc.response.status_code}") from None
+            status = exc.response.status_code
+            raise SABnzbdError(
+                f"HTTP {status}",
+                submission="refused" if status in {400, 401, 403, 413, 415} else "unknown",
+            ) from None
         except httpx.HTTPError as exc:
             raise SABnzbdError(f"Request failed: {exc}") from None
 
@@ -181,7 +190,7 @@ class SABnzbdClient:
 
         if data.get("status") is False:
             error_msg = data.get("error", "Unknown error")
-            raise SABnzbdError(error_msg)
+            raise SABnzbdError(error_msg, submission="refused")
 
         nzo_ids = data.get("nzo_ids", [])
         if not nzo_ids:
@@ -204,7 +213,10 @@ class SABnzbdClient:
         log = logger.bind(title=title, category=category)
         log.info("sabnzbd_add_nzb")
 
-        nzb_bytes = await self._download_nzb_bytes(url)
+        try:
+            nzb_bytes = await self._download_nzb_bytes(url)
+        except SABnzbdError as exc:
+            raise SABnzbdError(str(exc), submission="source") from exc
         nzo_id = await self._upload_nzb_bytes(nzb_bytes, title, category=category)
         log.info("sabnzbd_nzb_added", nzo_id=nzo_id)
         return nzo_id

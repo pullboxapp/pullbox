@@ -27,7 +27,10 @@ from pullbox.schemas.intervention import (
 )
 from pullbox.services.direct_artifact_quarantine import DirectArtifactValidationError
 from pullbox.services.intervention_bulk import run_bulk_intervention
-from pullbox.services.intervention_policy import InterventionConflictError
+from pullbox.services.intervention_policy import (
+    InterventionConflictError,
+    InterventionSubmissionError,
+)
 from pullbox.services.intervention_service import (
     InterventionService,
     is_direct_pending_match,
@@ -227,6 +230,8 @@ async def approve_pending_match(
 
     try:
         approved = await svc.approve_match(session, pending_id)
+    except InterventionSubmissionError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     except (DirectArtifactValidationError, InterventionConflictError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:

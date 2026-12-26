@@ -22,7 +22,12 @@ from defusedxml.xmlrpc import monkey_patch as _defusedxml_xmlrpc_monkey_patch
 
 from pullbox.core.config_resolver import resolve_runtime_service_url
 from pullbox.core.xml_security import RejectInternalDtd, normalize_xml_for_expat
-from pullbox.providers.base import ClientOptions, DownloadStatus, ProviderHealthResult
+from pullbox.providers.base import (
+    ClientOptions,
+    DownloadClientError,
+    DownloadStatus,
+    ProviderHealthResult,
+)
 
 # NZBGet exposes XML-RPC only; defusedxml patches stdlib XML-RPC parsing.
 _defusedxml_xmlrpc_monkey_patch()
@@ -57,7 +62,7 @@ _PP_PHASES = {
 }
 
 
-class NZBGetError(Exception):
+class NZBGetError(DownloadClientError):
     """Raised when the NZBGet API returns an error."""
 
 
@@ -128,10 +133,14 @@ class NZBGetClient:
                 return rpc_method(*args)
             except xmlrpc.client.ProtocolError as exc:
                 if exc.errcode == 401:
-                    raise NZBGetError("Authentication failed — check username/password") from None
+                    raise NZBGetError(
+                        "Authentication failed — check username/password", submission="refused"
+                    ) from None
                 raise NZBGetError(f"HTTP {exc.errcode}: {exc.errmsg}") from None
             except xmlrpc.client.Fault as exc:
-                raise NZBGetError(f"XML-RPC fault: {exc.faultString}") from None
+                raise NZBGetError(
+                    f"XML-RPC fault: {exc.faultString}", submission="refused"
+                ) from None
             except OSError as exc:
                 raise NZBGetError(f"Connection failed: {exc}") from None
             except Exception as exc:
@@ -180,14 +189,17 @@ class NZBGetClient:
                     body_start = resp.content[:100].lstrip()
                     if not body_start.startswith((b"<?xml", b"<nzb", b"<!DOCTYPE nzb")):
                         raise NZBGetError(
-                            f"URL did not return NZB content (content-type: {content_type})"
+                            f"URL did not return NZB content (content-type: {content_type})",
+                            submission="source",
                         )
 
                 nzb_content = base64.standard_b64encode(resp.content).decode("ascii")
         except NZBGetError:
             raise
         except Exception as exc:
-            raise NZBGetError(f"Failed to download NZB from URL: {exc}") from None
+            raise NZBGetError(
+                f"Failed to download NZB from URL: {exc}", submission="source"
+            ) from None
 
         cat = category or self._default_category
         priority_int = _PRIORITY_MAP.get(self._default_priority or "", 0)
@@ -212,7 +224,10 @@ class NZBGetClient:
         )
 
         if not isinstance(nzb_id, int) or nzb_id <= 0:
-            raise NZBGetError(f"Failed to add NZB: NZBGet returned ID {nzb_id}")
+            raise NZBGetError(
+                f"Failed to add NZB: NZBGet returned ID {nzb_id}",
+                submission="refused" if isinstance(nzb_id, int) else "unknown",
+            )
 
         log.info("nzbget_nzb_added", nzb_id=nzb_id)
         return str(nzb_id)

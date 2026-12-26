@@ -23,6 +23,10 @@ class InterventionConflictError(RuntimeError):
     """An actionable, user-safe reason why the pending action cannot proceed."""
 
 
+class InterventionSubmissionError(RuntimeError):
+    """A recorded submission failure, distinct from a skipped decision."""
+
+
 async def check_approval(
     session: AsyncSession,
     pending: PendingMatch,

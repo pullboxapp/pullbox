@@ -177,8 +177,9 @@ class TestAddNzb:
             patch.object(client, "_call", new_callable=AsyncMock) as mock_call,
         ):
             mock_call.return_value = 0
-            with pytest.raises(NZBGetError, match="Failed to add NZB"):
+            with pytest.raises(NZBGetError, match="Failed to add NZB") as error:
                 await client.add_nzb("http://example.com/test.nzb", "Test NZB")
+            assert error.value.submission == "refused"
 
     async def test_add_nzb_negative_id_raises(self) -> None:
         """Negative NZBID is a failure mode."""

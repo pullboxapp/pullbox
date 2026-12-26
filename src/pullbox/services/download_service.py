@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from enum import StrEnum
 from typing import TYPE_CHECKING
 
 import structlog
@@ -13,6 +14,7 @@ from pullbox.core.events import DownloadFailed, DownloadStarted, EventBus
 from pullbox.core.exceptions import NotFoundError, ProviderError
 from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
 from pullbox.models.issue import Issue, IssueStatus
+from pullbox.providers.base import DownloadClientError
 from pullbox.services.download_history_classification import download_history_clause
 
 if TYPE_CHECKING:
@@ -23,6 +25,18 @@ if TYPE_CHECKING:
     from pullbox.providers.base import DownloadClient, ProviderRegistry, ReleaseResult
 
 logger = structlog.get_logger(__name__)
+
+
+class ReviewSubmissionFailure(StrEnum):
+    """Safe messages for a reviewed download, never raw provider responses."""
+
+    SOURCE = "Could not retrieve the release from the indexer. Try again or find another result."
+    REFUSED = "The download client refused this release. Check the client before approving again."
+    UNCONFIRMED = (
+        "The download client did not confirm this request. Check its queue and history. "
+        "Clear the hold in Downloads only if the request was not accepted."
+    )
+    FAILED = "The download could not be submitted. Check Downloads before trying again."
 
 
 class DownloadService:
@@ -49,6 +63,7 @@ class DownloadService:
         indexer_id: int | None = None,
         *,
         replace_existing_file: bool = False,
+        reviewed: bool = False,
     ) -> DownloadHistory:
         """Send a release to the appropriate download client.
 
@@ -100,6 +115,7 @@ class DownloadService:
                     title=release.title,
                     indexer_id=indexer_id,
                     download_id=download.id,
+                    reviewed=reviewed,
                 )
             elif release.protocol is AcquisitionProtocol.USENET:
                 external_id = await client.add_nzb(release.download_url, release.title)
@@ -129,17 +145,43 @@ class DownloadService:
             log.info("download_sent", external_id=external_id, client=client.name)
 
         except Exception as exc:
+            message = str(exc)
+            if reviewed:
+                submission = exc.submission if isinstance(exc, DownloadClientError) else "unknown"
+                if submission == "source":
+                    message = ReviewSubmissionFailure.SOURCE
+                elif submission == "refused":
+                    message = ReviewSubmissionFailure.REFUSED
+                else:
+                    # QUEUED reserves this issue without polling by title or scheduling a retry.
+                    # A timeout is not evidence that the client didn't start the download.
+                    download.state = DownloadState.QUEUED
+                    download.error_message = ReviewSubmissionFailure.UNCONFIRMED
+                    log.warning(
+                        "review_submission_unconfirmed",
+                        download_id=download.id,
+                        client_type=client_type.value,
+                        error_type=type(exc).__name__,
+                    )
+                    return download
+
             download.state = DownloadState.FAILED
-            download.error_message = str(exc)
+            download.error_message = message
 
             await self._event_bus.emit(
                 DownloadFailed(
                     download_id=download.id,
                     issue_id=issue_id,
-                    error=str(exc),
+                    error=message,
                 )
             )
-            log.error("download_send_failed", error=str(exc))
+            log.error(
+                "download_send_failed",
+                download_id=download.id,
+                client_type=client_type.value,
+                error_type=type(exc).__name__,
+                error=message,
+            )
 
         return download
 
@@ -452,33 +494,16 @@ class DownloadService:
         title: str,
         indexer_id: int | None,
         download_id: int,
+        reviewed: bool = False,
     ) -> str | None:
         """Fetch HTTP torrent metadata in Pullbox; only magnets go to clients as URLs."""
         if url.lower().startswith("magnet:?"):
             return await client.add_torrent(url, title)
-        if not url.lower().startswith(("http://", "https://")):
-            raise ProviderError(
-                "download", "The torrent source URL must use HTTP, HTTPS, or magnet."
-            )
-        indexer = self._registry.get_indexer(indexer_id) if indexer_id is not None else None
-        if indexer is None:
-            raise ProviderError(
-                "download",
-                "The originating torrent indexer is unavailable. "
-                "Run the search again before retrying.",
-            )
 
         from pullbox.tasks.download_progress import (
             clear_download_progress,
             record_transient_download_stage,
         )
-
-        fetch_descriptor = getattr(indexer, "fetch_torrent_descriptor", None)
-        if fetch_descriptor is None:
-            raise ProviderError(
-                "download", "The originating indexer cannot retrieve torrent metadata."
-            )
-        record_transient_download_stage(download_id, "Resolving torrent descriptor")
 
         async def on_attempt(event: object) -> None:
             attempt = getattr(event, "attempt", None)
@@ -497,13 +522,37 @@ class DownloadService:
             )
 
         try:
+            if not url.lower().startswith(("http://", "https://")):
+                raise ProviderError(
+                    "download", "The torrent source URL must use HTTP, HTTPS, or magnet."
+                )
+            indexer = self._registry.get_indexer(indexer_id) if indexer_id is not None else None
+            if indexer is None:
+                raise ProviderError(
+                    "download",
+                    "The originating torrent indexer is unavailable. "
+                    "Run the search again before retrying.",
+                )
+            fetch_descriptor = getattr(indexer, "fetch_torrent_descriptor", None)
+            if fetch_descriptor is None:
+                raise ProviderError(
+                    "download", "The originating indexer cannot retrieve torrent metadata."
+                )
+            record_transient_download_stage(download_id, "Resolving torrent descriptor")
             descriptor = await fetch_descriptor(url, on_attempt=on_attempt)
+            if not descriptor.magnet_url and descriptor.content is None:
+                raise ProviderError("download", "Torznab returned no torrent descriptor data")
+        except Exception as exc:
+            clear_download_progress(download_id)
+            if reviewed:
+                raise DownloadClientError("Torrent lookup failed", submission="source") from exc
+            raise
+
+        try:
             record_transient_download_stage(download_id, "Sending torrent to download client")
             if descriptor.magnet_url:
                 external_id = await client.add_torrent(descriptor.magnet_url, title)
             else:
-                if descriptor.content is None:
-                    raise ProviderError("download", "Torznab returned no torrent descriptor data")
                 external_id = await client.add_torrent_data(descriptor.content, title)
             record_transient_download_stage(download_id, "Waiting for download client")
             return external_id
