@@ -13,7 +13,12 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from pullbox.core.release_parser import ParsedRelease, split_search_publication_date
+from pullbox.core.release_parser import (
+    ParsedRelease,
+    is_book_ordinal_only,
+    normalize_short_search_title,
+    split_search_publication_date,
+)
 from pullbox.core.search_preferences import DEFAULT_IGNORED_PHRASES
 from pullbox.core.source_metadata import SourceMetadataExtractor
 from pullbox.models.issue import IssueType
@@ -21,6 +26,7 @@ from pullbox.models.library import MatchConfidence
 from pullbox.services.search_matching import (
     ReleaseEvidence,
     compare_release,
+    explicit_special_series,
     fractional_pack_endpoint,
     identity_review_reason,
     matching_type,
@@ -131,8 +137,7 @@ _SINGLE_ISSUE_TYPES = frozenset(
     {IssueType.ISSUE, IssueType.ONE_SHOT, IssueType.SPECIAL, IssueType.ANNUAL}
 )
 
-# Non-standard types where release titles commonly lack issue numbers.
-# Also used for size heuristic (flag if suspiciously small).
+# Bound collections only. One-shots use the single-issue size checks above.
 _COLLECTION_TYPES = frozenset(
     {
         IssueType.TPB,
@@ -143,7 +148,6 @@ _COLLECTION_TYPES = frozenset(
         IssueType.GN,
         IssueType.OGN,
         IssueType.DELUXE,
-        IssueType.ONE_SHOT,
     }
 )
 
@@ -480,6 +484,8 @@ class ReleaseValidator:
     ) -> ValidationResult:
         """Run the validation pipeline on a single result."""
         title, publication_year, date_conflict = split_search_publication_date(result.title)
+        if wanted_issue_type == IssueType.ISSUE:
+            title = normalize_short_search_title(title, wanted_series)
         metadata = self._extractor.from_release_title(
             title, expected_series=(wanted_series, *(alternate_names or []))
         )
@@ -554,6 +560,14 @@ class ReleaseValidator:
                         parsed=parsed,
                     )
 
+        if wanted_issue_type == IssueType.ISSUE and is_book_ordinal_only(parsed, wanted_series):
+            return self._reject(
+                result,
+                "The release identifies a book or volume, not an individual issue.",
+                parsed=parsed,
+                rejection_code="book_not_issue",
+            )
+
         review_set = (
             parsed.is_pack
             and wanted_issue_type == IssueType.ISSUE
@@ -614,11 +628,12 @@ class ReleaseValidator:
         if (
             evidence.compatible_binding
             and metadata.issue_type in {IssueType.HC, IssueType.TPB}
-            and wanted_issue_type in _COLLECTION_TYPES - {IssueType.ONE_SHOT}
+            and wanted_issue_type in _COLLECTION_TYPES
         ):
             metadata = replace(metadata, issue_type=wanted_issue_type)
         comparison_type = wanted_issue_type
         if wanted_issue_type == IssueType.SPECIAL:
+            wanted_series = explicit_special_series(metadata, wanted_series) or wanted_series
             base = special_review_series(
                 metadata,
                 wanted_series,

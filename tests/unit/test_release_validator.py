@@ -7,6 +7,8 @@ Run:
     pytest tests/unit/test_release_validator.py -k "regression" -v
 """
 
+from dataclasses import replace
+
 import pytest
 
 from pullbox.models.issue import IssueType
@@ -21,6 +23,149 @@ class TestBugRegressions:
 
     def setup_method(self) -> None:
         self.validator = ReleaseValidator()
+
+    @pytest.mark.parametrize("size_mb", [1798, 150, None])
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "Monstress - Book One",
+            "Monstress.Book.One.2015.Digital",
+            "Monstress Book #01 (2015)",
+            "Monstress Book 01 (2015)",
+            "Monstress - Volume One (2015)",
+            "Monstress Vol. One (2015)",
+        ],
+    )
+    def test_book_ordinal_cannot_supply_single_issue_number(self, size_mb, title):
+        release = replace(make_release(title), size_bytes=size_mb and size_mb * 1024**2)
+        matched, rejected = self.validator.validate_all_results(
+            [release], wanted_series="Monstress", wanted_issue=1, wanted_year=2015
+        )
+        assert not matched
+        assert rejected[0].rejection_code == "book_not_issue"
+
+    @pytest.mark.parametrize(
+        "title, series, number",
+        [
+            ("Monstress #1 (2015)", "Monstress", 1),
+            ("Monstress v01 002 (2015)", "Monstress", 2),
+            ("Monstress v2015 #002 (2015)", "Monstress", 2),
+            ("Chronicles Book One #2 (2015)", "Chronicles Book One", 2),
+            ("Chronicles Book One 001 (2015)", "Chronicles Book One", 1),
+            ("The Black Book #1 (2015)", "The Black Book", 1),
+        ],
+    )
+    def test_real_issue_number_survives_book_and_run_labels(self, title, series, number):
+        matched, rejected = self.validator.validate_all_results(
+            [make_release(title)], wanted_series=series, wanted_issue=number, wanted_year=2015
+        )
+        assert matched and not rejected
+        assert matched[0].parsed.issue_number == number
+
+    def test_short_dotted_number_cannot_fall_back_to_issue_one(self):
+        release = make_release("Monstress.027.2020.Digital-Empire")
+        matched, rejected = self.validator.validate_all_results(
+            [release],
+            wanted_series="Monstress",
+            wanted_issue=1,
+            wanted_year=2015,
+            generic_fallback=True,
+        )
+        assert not matched and rejected[0].rejection_code == "issue_mismatch"
+        matched, _ = self.validator.validate_all_results(
+            [release], wanted_series="Monstress", wanted_issue=27, wanted_year=2020
+        )
+        assert matched[0].parsed.issue_number == 27
+        assert matched[0].parsed.original_title == release.title
+
+    def test_dotted_number_in_series_name_is_not_an_issue(self):
+        matched, rejected = self.validator.validate_all_results(
+            [make_release("Project.027.2020.Digital-Empire")],
+            wanted_series="Project 027",
+            wanted_issue=27,
+            wanted_year=2020,
+        )
+        assert not matched and rejected[0].parsed.issue_number is None
+
+    def test_word_numbered_collection_still_matches_its_book(self):
+        matched, rejected = self.validator.validate_all_results(
+            [make_release("Monstress - Book One (2019)")],
+            wanted_series="Monstress",
+            wanted_issue=1,
+            wanted_issue_type=IssueType.HC,
+            wanted_issue_title="Book One",
+            wanted_year=2019,
+        )
+        assert matched and not rejected
+
+    def test_one_shot_size_is_checked_as_a_single_not_a_collection(self):
+        title = "Civil War - The Confession 001 (2007) (digital) (Cypher-Empire)"
+        matched, rejected = self.validator.validate_all_results(
+            [make_release(title, size_mb=size) for size in (31, 150, 900)],
+            wanted_series="Civil War: The Confession",
+            wanted_issue=1,
+            wanted_year=2007,
+            wanted_issue_type=IssueType.ONE_SHOT,
+            wanted_series_issue_count=1,
+        )
+        assert not rejected
+        small, regular, large = sorted(matched, key=lambda v: v.release.size_bytes)
+        assert small.confidence == regular.confidence == MatchConfidence.MEDIUM
+        assert small.size_warning is regular.size_warning is None
+        assert large.size_warning and "single issue" in large.size_warning
+        assert large.confidence == MatchConfidence.LOW
+
+    @pytest.mark.parametrize(
+        "series, title, year",
+        [
+            (
+                "Absolute Batman: Ark M Special",
+                "Absolute Batman \u2013 Ark M Special #1 (2026)",
+                2026,
+            ),
+            (
+                "Batman: The Long Halloween Special",
+                "Batman - The Long Halloween Special 001 (2021) (Webrip) (The Last Kryptonian-DCP)",
+                2021,
+            ),
+            ("The Event Special Edition", "The Event Special Edition #1 (2024)", 2024),
+        ],
+    )
+    def test_matching_special_suffix_is_not_a_fuzzy_title(self, series, title, year):
+        matched, rejected = self.validator.validate_all_results(
+            [make_release(title)],
+            wanted_series=series,
+            wanted_issue=1,
+            wanted_year=year,
+            wanted_issue_type=IssueType.SPECIAL,
+        )
+        assert not rejected
+        (hit,) = matched
+        assert hit.match_type == "exact" and hit.series_similarity == 1
+        assert hit.parsed.issue_type == IssueType.SPECIAL
+        assert hit.confidence == MatchConfidence.HIGH and not hit.review_reason
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "Absolute Batman Ark M Special #2 (2026)",
+            "Absolute Batman Ark M Special #1 (2016)",
+            "Absolute Batman Ark M #1 (2026)",
+            "Absolute Batman Ark M Special #1-4 (2026)",
+            "Absolute Batman Special Ark M #1 (2026)",
+        ],
+    )
+    def test_special_normalization_cannot_invent_or_move_a_designation(self, title):
+        matched, _ = self.validator.validate_all_results(
+            [make_release(title)],
+            wanted_series="Absolute Batman: Ark M Special",
+            wanted_issue=1,
+            wanted_year=2026,
+            wanted_issue_type=IssueType.SPECIAL,
+        )
+        assert not matched or not should_auto_grab(
+            matched[0].confidence, IssueType.SPECIAL, {"special": "high"}, validation=matched[0]
+        )
 
     @pytest.mark.parametrize(
         "title",

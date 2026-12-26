@@ -213,6 +213,20 @@ def identity_review_reason(
     return "The series title is only a partial or similar match. Verify the full series title."
 
 
+def explicit_special_series(m: SourceMetadata, series: str) -> str | None:
+    """Compare the title without a suffix already confirmed by the release parser."""
+    if m.issue_type != IssueType.SPECIAL or not m.series_name or not m.issue_number_text:
+        return None
+    expected = NameMatcher.normalize(series)
+    actual = NameMatcher.normalize(m.series_name)
+    if expected not in {f"{actual} special", f"{actual} special edition"}:
+        return None
+    # The parser also removes internal type words. Do not move one into a suffix.
+    if f" {expected} " not in f" {NameMatcher.normalize(m.original_title)} ":
+        return None
+    return m.series_name
+
+
 def special_review_series(
     m: SourceMetadata,
     series: str,

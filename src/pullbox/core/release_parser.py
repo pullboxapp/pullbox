@@ -270,6 +270,9 @@ _MINIMAL_SEPARATOR_ISSUE_RE = re.compile(
 _DOTTED_LOCAL_ISSUE_RE = re.compile(
     r"(?<=\D)\.(?P<issue>[+-]?\d+(?:\.\d+)?(?:-?[A-Za-z]+)?)\.(?=\s|\()"
 )
+_SHORT_DOTTED_SEARCH_RE = re.compile(
+    r"^([^.]+)\.([0-9]{3})\.((?:19|20)[0-9]{2})(?=$|\.(?:digital|webrip)\b)", re.I
+)
 _SPECIAL_POSITIONAL_ISSUE_RE = re.compile(
     r"(?<=\s)(?P<issue>-[0-9]+(?:\.[0-9]+)?(?:-?[A-Za-z]+)?|"
     r"0\.[0-9]+(?:-?[A-Za-z]+)?)(?=\s|$)"
@@ -390,6 +393,14 @@ def anniversary_ordinal(title: str) -> str | None:
     """Return the edition ordinal as it appeared in older filename issue signals."""
     match = _ANNIVERSARY_ORDINAL_RE.search(title)
     return match.group().upper() if match else None
+
+
+def normalize_short_search_title(title: str, series: str) -> str:
+    """Recover the issue in Series.027.2020 when stripping the group leaves just two dots."""
+    match = _SHORT_DOTTED_SEARCH_RE.match(title)
+    if not match or NameMatcher.normalize(match[1]) != NameMatcher.normalize(series):
+        return title
+    return f"{match[1]} #{match[2]} ({match[3]})" + title[match.end() :]
 
 
 def split_search_publication_date(title: str) -> tuple[str, int | None, bool]:
@@ -873,6 +884,38 @@ _WORD_NUMBER_RE = re.compile(
     r"\b(?:Book|Part|Volume|Vol\.?)\s+(" + "|".join(_WORD_NUMBERS) + r")\b",
     re.IGNORECASE,
 )
+_BOOK_ORDINAL_RE = re.compile(
+    r"\b(book|vol(?:ume)?)\s*#?\s*(\d{1,6}|" + "|".join(_WORD_NUMBERS) + r")\b",
+    re.IGNORECASE,
+)
+
+
+def is_book_ordinal_only(parsed: ParsedRelease, series: str) -> bool:
+    """A book ordinal alone is not a numbered single, even if it parses as #1."""
+    if parsed.issue_type != IssueType.ISSUE:
+        return False
+    text = parsed.original_title.replace(".", " ").replace("_", " ")
+    match = _BOOK_ORDINAL_RE.search(text)
+    if not match:
+        return False
+    number = match[2]
+    if number.isdigit() and 1800 <= int(number) <= 2199:
+        return False
+    # A label retained in the series title did not supply the parsed issue number.
+    expected = NameMatcher.normalize(series)
+    if (
+        parsed.series_name
+        and NameMatcher.normalize(parsed.series_name) == expected
+        and (
+            _BOOK_ORDINAL_RE.search(parsed.series_name)
+            or (number.isdigit() and NameMatcher.normalize(text[: match.end(1)]) == expected)
+        )
+    ):
+        return False
+    if _ISSUE_HASH_RE.search(text[: match.start()]) or _ISSUE_HASH_RE.search(text[match.end() :]):
+        return False
+    ordinal = int(number) if number.isdigit() else _WORD_NUMBERS[number.lower()]
+    return parsed.issue_number is None or parsed.issue_number == ordinal
 
 
 def _extract_issue_number(
