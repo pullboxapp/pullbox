@@ -6,7 +6,7 @@ import hashlib
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import structlog
@@ -22,7 +22,13 @@ from pullbox.providers.base import ReviewedNZBClient
 from pullbox.services.download_operation_progress import project_download_operation_progress
 from pullbox.services.download_service import ReviewSubmissionFailure
 from pullbox.services.intervention_policy import InterventionConflictError, check_download_target
-from pullbox.services.submission_guard import awaiting_client, download_identity
+from pullbox.services.submission_guard import (
+    AUTO_WINDOW,
+    awaiting_client,
+    download_identity,
+    is_submission_hold,
+    recovery_status,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -30,7 +36,6 @@ if TYPE_CHECKING:
     from pullbox.providers.base import DownloadStatus, ProviderRegistry
 
 logger = structlog.get_logger(__name__)
-_AUTO_WINDOW = timedelta(minutes=30)
 _USABLE = {"queued", "downloading", "paused", "finalizing", "completed", "seeding"}
 
 
@@ -63,18 +68,6 @@ class ClientMatch:
     choice: str
 
 
-def is_submission_hold(download: DownloadHistory) -> bool:
-    return (
-        download.state == DownloadState.QUEUED
-        and (
-            download.error_message == ReviewSubmissionFailure.UNCONFIRMED
-            or download.submission_hold is not None
-        )
-        and not download.external_id
-        and download.download_client not in {DownloadClientType.DIRECT, DownloadClientType.AIRDCPP}
-    )
-
-
 async def forget_hold(session: AsyncSession, download_id: int) -> None:
     review = await session.scalar(
         select(PendingMatch)
@@ -92,17 +85,30 @@ async def forget_hold(session: AsyncSession, download_id: int) -> None:
 
 
 async def held_submissions(session: AsyncSession, download_id: int | None = None) -> list[Hold]:
+    holds, _ = await _reservations(session, download_id)
+    return holds
+
+
+async def _reservations(
+    session: AsyncSession, download_id: int | None = None
+) -> tuple[list[Hold], dict[int, DownloadHistory]]:
+    """Keep invalid reservations visible without letting them authorize client access."""
     query = (
         select(DownloadHistory, PendingMatch, DownloadClientConfig.url)
         .options(lazyload("*"))
-        .join(
+        .outerjoin(
             DownloadClientConfig,
-            DownloadClientConfig.id == DownloadHistory.download_client_config_id,
+            (DownloadClientConfig.id == DownloadHistory.download_client_config_id)
+            & DownloadClientConfig.enabled.is_(True)
+            & (DownloadClientConfig.client_type == DownloadHistory.download_client),
         )
         .outerjoin(
             PendingMatch,
             (PendingMatch.issue_id == DownloadHistory.issue_id)
-            & DownloadHistory.submission_hold.is_(None)
+            & (
+                DownloadHistory.submission_hold.is_(None)
+                | (DownloadHistory.submission_hold["review_id"].as_integer() == PendingMatch.id)
+            )
             & (PendingMatch.status == PendingMatchStatus.PENDING)
             & (PendingMatch.release_title == DownloadHistory.title)
             & (PendingMatch.download_url == DownloadHistory.download_url),
@@ -112,17 +118,21 @@ async def held_submissions(session: AsyncSession, download_id: int | None = None
             (DownloadHistory.error_message == ReviewSubmissionFailure.UNCONFIRMED)
             | DownloadHistory.submission_hold.is_not(None),
             DownloadHistory.external_id.is_(None),
-            DownloadClientConfig.enabled.is_(True),
-            DownloadClientConfig.client_type == DownloadHistory.download_client,
         )
         .execution_options(populate_existing=True)
     )
     if download_id is not None:
         query = query.where(DownloadHistory.id == download_id)
+    else:
+        query = query.with_for_update(of=DownloadHistory)
     matches: dict[int, list[Hold]] = defaultdict(list)
+    reservations: dict[int, DownloadHistory] = {}
     for download, review, endpoint in await session.execute(query):
+        if not is_submission_hold(download):
+            continue
+        reservations[download.id] = download
         if (
-            not is_submission_hold(download)
+            not endpoint
             or not download.download_client_config_id
             or (download_id is not None and awaiting_client(download))
         ):
@@ -133,6 +143,7 @@ async def held_submissions(session: AsyncSession, download_id: int | None = None
         started = download.created_at
         replacement = None
         retry = False
+        details = download.submission_hold
         if review is not None:
             if (
                 review.is_torrent != kind.is_torrent
@@ -140,24 +151,38 @@ async def held_submissions(session: AsyncSession, download_id: int | None = None
                 or review.file_size != download.file_size
             ):
                 continue
-            details = review.match_details.get("submission_hold")
-        else:
+            pointer = review.match_details.get("submission_hold")
+            if details is None:
+                # Existing approvals stored the evidence on the review only.
+                details = pointer
+            elif (
+                not isinstance(pointer, dict)
+                or pointer.get("download_id") != download.id
+                or not details.get("reference")
+                or pointer.get("reference") != details["reference"]
+            ):
+                continue
+        elif not details or "review_id" in details:
+            continue
+        if download.submission_hold is not None:
             details = download.submission_hold
             if not isinstance(details, dict) or details.get("identity") != download_identity(
                 download
             ):
                 continue
-            try:
-                started = datetime.fromisoformat(str(details.get("started")))
-            except ValueError:
-                continue
-            if started.tzinfo is None:
-                continue
             retry = details.get("retry") is True
-            if download.replace_existing_file:
-                replacement = details.get("replacement")
-                if not isinstance(replacement, str) or not replacement:
+            if retry or review is None:
+                try:
+                    started = datetime.fromisoformat(str(details.get("started")))
+                except ValueError:
                     continue
+                if started.tzinfo is None:
+                    continue
+            if download.replace_existing_file:
+                original = details.get("replacement")
+                if not isinstance(original, str) or not original:
+                    continue
+                replacement = original
         if details is not None and (
             not isinstance(details, dict)
             or details.get("download_id") != download.id
@@ -167,7 +192,15 @@ async def held_submissions(session: AsyncSession, download_id: int | None = None
             continue
         # Older approvals have no durable review pointer. Never infer one from a title alone.
         details = details or {}
-        hashes = frozenset(details.get("hashes", ())) or magnet_info_hashes(download.download_url)
+        reference = details.get("reference")
+        stored_hashes = details.get("hashes", [])
+        if (
+            (reference is not None and not isinstance(reference, str))
+            or not isinstance(stored_hashes, list)
+            or not all(isinstance(value, str) for value in stored_hashes)
+        ):
+            continue
+        hashes = frozenset(stored_hashes) or magnet_info_hashes(download.download_url)
         matches[download.id].append(
             Hold(
                 download.id,
@@ -178,7 +211,7 @@ async def held_submissions(session: AsyncSession, download_id: int | None = None
                 download.title,
                 download.download_url,
                 endpoint,
-                details.get("reference"),
+                reference,
                 hashes,
                 bool(details.get("manual")) or not details or awaiting_client(download),
                 started,
@@ -186,7 +219,7 @@ async def held_submissions(session: AsyncSession, download_id: int | None = None
                 replacement,
             )
         )
-    return [rows[0] for rows in matches.values() if len(rows) == 1]
+    return [rows[0] for rows in matches.values() if len(rows) == 1], reservations
 
 
 async def client_snapshot(registry: ProviderRegistry, hold: Hold) -> list[DownloadStatus]:
@@ -348,26 +381,109 @@ async def reconnect(session: AsyncSession, hold: Hold, match: ClientMatch, *, ma
     return True
 
 
+async def _record_check(
+    session: AsyncSession, hold: Hold, result: str, *, manual: bool = False
+) -> None:
+    if not await _claim_hold(session, hold):
+        return
+    row = await session.get_one(DownloadHistory, hold.download_id)
+    details = row.submission_hold
+    if hold.review_id:
+        review = await session.get_one(PendingMatch, hold.review_id)
+        pointer = review.match_details["submission_hold"]
+        if not details:
+            # Upgrade a verified pre-reservation approval without starting a new check window.
+            details = {
+                **pointer,
+                "identity": download_identity(row),
+                "review_id": hold.review_id,
+                "started": hold.created_at.isoformat(),
+            }
+        if manual:
+            review.match_details = {
+                **review.match_details,
+                "submission_hold": {**pointer, "manual": True},
+            }
+    row.submission_hold = {
+        **(details or {}),
+        "manual": manual,
+        "check_result": result,
+        "last_checked": datetime.now(UTC).isoformat(),
+    }
+    await project_download_operation_progress(session, row)
+
+
+async def _project_stopped_checks(
+    session: AsyncSession,
+    rows: dict[int, DownloadHistory],
+    eligible: set[int],
+) -> None:
+    """Refresh stopped states once, including after restart or a disabled client."""
+    from pullbox.models.operation_progress import OperationProgress, OperationProgressType
+
+    if not rows:
+        return
+    phases = dict(
+        (
+            await session.execute(
+                select(OperationProgress.operation_key, OperationProgress.phase).where(
+                    OperationProgress.operation_type == OperationProgressType.DOWNLOAD,
+                    OperationProgress.operation_key.in_([str(key) for key in rows]),
+                )
+            )
+        )
+        .tuples()
+        .all()
+    )
+    for key, row in rows.items():
+        if awaiting_client(row):
+            continue
+        if (
+            key not in eligible
+            and row.submission_hold
+            and not row.submission_hold.get("manual")
+            and row.submission_hold.get("check_result") != "unverified"
+        ):
+            row.submission_hold = {**row.submission_hold, "check_result": "unverified"}
+        status = recovery_status(row)
+        if (
+            status
+            and status.needs_review
+            and phases.get(str(key)) != status.label.lower().replace(" ", "_")
+        ):
+            await project_download_operation_progress(session, row)
+
+
 async def reconcile_submissions(
-    factory: async_sessionmaker[AsyncSession], registry: ProviderRegistry
+    factory: async_sessionmaker[AsyncSession], registry: ProviderRegistry | None
 ) -> int:
-    async with factory() as session:
-        holds = await held_submissions(session)
     grouped: dict[int, list[Hold]] = defaultdict(list)
-    cutoff = datetime.now(UTC) - _AUTO_WINDOW
-    for hold in holds:
-        # Old reservations still matter when two attempts share the same torrent.
-        if hold.created_at >= cutoff and not hold.manual and (hold.hashes or hold.reference):
-            grouped[hold.client_id].append(hold)
+    cutoff = datetime.now(UTC) - AUTO_WINDOW
+    async with factory.begin() as session:
+        holds, reservations = await _reservations(session)
+        if registry is None:
+            await _project_stopped_checks(session, reservations, set())
+            return 0
+        for hold in holds:
+            # Old reservations still matter when two attempts share the same torrent.
+            if hold.created_at >= cutoff and not hold.manual and (hold.hashes or hold.reference):
+                grouped[hold.client_id].append(hold)
+                reservations.pop(hold.download_id)
+        await _project_stopped_checks(session, reservations, {h.download_id for h in holds})
     recovered = 0
     for group in grouped.values():
         try:
             snapshot = await client_snapshot(registry, group[0])
         except ClientCheckError:
+            for hold in group:
+                async with factory.begin() as session:
+                    await _record_check(session, hold, "unavailable")
             continue
         for hold in group:
             matches = [m for m in client_matches(hold, snapshot) if m.verified]
             if not matches:
+                async with factory.begin() as session:
+                    await _record_check(session, hold, "missing")
                 continue
             shared = any(
                 other != hold
@@ -380,19 +496,9 @@ async def reconcile_submissions(
             )
             if len(matches) != 1 or shared or not usable(matches[0]):
                 # A later disappearance must not turn an ambiguous snapshot into proof.
+                reason = "shared" if shared else "multiple" if len(matches) != 1 else "unusable"
                 async with factory.begin() as session:
-                    if await _claim_hold(session, hold):
-                        if hold.review_id is None:
-                            row = await session.get_one(DownloadHistory, hold.download_id)
-                            row.submission_hold = {**(row.submission_hold or {}), "manual": True}
-                        else:
-                            review = await session.get_one(PendingMatch, hold.review_id)
-                            details = review.match_details.get("submission_hold")
-                            if details:
-                                review.match_details = {
-                                    **review.match_details,
-                                    "submission_hold": {**details, "manual": True},
-                                }
+                    await _record_check(session, hold, reason, manual=True)
                 logger.info(
                     "submission_needs_review",
                     download_id=hold.download_id,
@@ -401,5 +507,8 @@ async def reconcile_submissions(
                 )
                 continue
             async with factory.begin() as session:
-                recovered += int(await reconnect(session, hold, matches[0], manual=False))
+                if await reconnect(session, hold, matches[0], manual=False):
+                    recovered += 1
+                else:
+                    await _record_check(session, hold, "conflict", manual=True)
     return recovered

@@ -22,6 +22,7 @@ from pullbox.services.operation_progress import (
     OperationProgressMeasure,
     OperationProgressUpdate,
 )
+from pullbox.services.submission_guard import recovery_status
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -147,8 +148,19 @@ def build_download_operation_update(
         eta_seconds = None
 
     attention_required = shared_state is OperationProgressState.FAILED and not superseded
+    recovery = recovery_status(download)
+    recovery_details: dict[str, object] = {}
+    if recovery:
+        client_state = recovery.label
+        if recovery.needs_review:
+            shared_state = OperationProgressState.PAUSED
+            attention_required = True
+        recovery_details = {
+            "recovery_label": recovery.label,
+            "last_checked": recovery.last_checked.isoformat() if recovery.last_checked else None,
+        }
     tone = OperationProgressTone.INFO
-    if attention_required:
+    if attention_required and not recovery:
         tone = OperationProgressTone.DANGER
     elif source_slow or shared_state in {
         OperationProgressState.PAUSED,
@@ -181,7 +193,7 @@ def build_download_operation_update(
         .lower()
         .replace(" ", "_"),
         title=download.title,
-        message=str(client_state or download.error_message or ""),
+        message=recovery.message if recovery else str(client_state or download.error_message or ""),
         source_label=str(source_label or _default_source_label(download)),
         detail_url=RECOVERY_LINK if recovery_required else "/downloads",
         visibility=OperationProgressVisibility.QUIET
@@ -203,6 +215,7 @@ def build_download_operation_update(
             "issue_id": download.issue_id,
             "client": download.download_client.value,
             "source_slow": source_slow,
+            **recovery_details,
         },
         started_at=download.sent_at or download.created_at,
     )

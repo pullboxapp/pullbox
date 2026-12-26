@@ -20,6 +20,7 @@ from pullbox.models.download import DownloadClientType, DownloadHistory, Downloa
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.providers.base import DownloadClientError, ReviewedNZBClient
 from pullbox.services.download_history_classification import download_history_clause
+from pullbox.services.download_operation_progress import project_download_operation_progress
 from pullbox.services.submission_guard import UNCONFIRMED as HOLD_MESSAGE
 from pullbox.services.submission_guard import (
     SubmissionHeldError,
@@ -118,6 +119,7 @@ class DownloadService:
         await session.flush()
 
         await self._handoff(session, download, client, config, review=review)
+        await project_download_operation_progress(session, download)
         if download.state == DownloadState.SENT:
             await self._event_bus.emit(
                 DownloadStarted(download_id=download.id, issue_id=issue_id, client_type=client_type)
@@ -163,13 +165,13 @@ class DownloadService:
         async def reserve() -> None:
             nonlocal reserved
             evidence["hashes"] = sorted(hashes)
-            if review is None:
-                await reserve_handoff(
-                    session,
-                    download,
-                    evidence,
-                    retry=retry,
-                )
+            if review is not None:
+                evidence["review_id"] = review.id
+                review.match_details = {
+                    **review.match_details,
+                    "submission_hold": {"download_id": download.id, "reference": reference},
+                }
+            await reserve_handoff(session, download, evidence, retry=retry)
             reserved = True
 
         failure = None
@@ -219,18 +221,20 @@ class DownloadService:
                     "download_submission_failed", reason=submission, error_type=type(exc).__name__
                 )
 
-        if review is None and reserved and not await claim_response(session, download, reference):
+        if reserved and not await claim_response(session, download, reference, review=review):
             log.info("download_submission_superseded")
             raise SubmissionHeldError("The request changed. Check Downloads before trying again.")
         download.error_message = failure
         if failure == ReviewSubmissionFailure.UNCONFIRMED:
             download.max_retries = 0
-            if review is not None:
-                review.match_details = {**review.match_details, "submission_hold": evidence}
             return
-        if review is None and reserved:
+        if reserved:
             download.submission_hold = None
             download.max_retries = retry_limit
+            if review is not None:
+                review.match_details = {
+                    k: v for k, v in review.match_details.items() if k != "submission_hold"
+                }
 
         if failure:
             download.state = DownloadState.FAILED
@@ -462,7 +466,6 @@ class DownloadService:
         *,
         automatic: bool,
     ) -> DownloadHistory:
-        from pullbox.services.download_operation_progress import project_download_operation_progress
 
         download = await session.get(DownloadHistory, download_id)
         if not download:

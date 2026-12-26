@@ -4,6 +4,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
 
 import structlog
@@ -27,8 +28,7 @@ from pullbox.services.download_history_classification import (
     post_processing_failure_clause,
     post_processing_history_clause,
 )
-from pullbox.services.submission_guard import awaiting_client
-from pullbox.services.submission_reconciliation import is_submission_hold
+from pullbox.services.submission_guard import awaiting_client, recovery_status
 from pullbox.ui.formatters import format_filesize
 
 logger = structlog.get_logger(__name__)
@@ -83,6 +83,7 @@ class DownloadQueueRowView:
     is_active: bool
     submission_hold: bool = False
     awaiting_client: bool = False
+    last_checked: datetime | None = None
 
 
 class _LoadDownloadProgressMap(Protocol):
@@ -408,6 +409,7 @@ def build_download_queue_row_view(
     eta_text: str | None = None
     is_active = False
     submission_hold = False
+    recovery = recovery_status(download)
 
     if download.state == DownloadState.PAUSED:
         primary_phase = "Paused"
@@ -435,15 +437,13 @@ def build_download_queue_row_view(
         status_pill = "pill-info"
         if awaiting_client(download):
             primary_phase = "Sending to client"
-        elif is_submission_hold(download):
+        elif recovery:
             submission_hold = True
-            primary_phase = "Check client"
-            status_detail = (
-                "Pullbox only reconnects verified transfers automatically. Use Review matches "
-                "to check the client. Clear the hold only if the client did not accept the request."
-            )
-            status_pill = "pill-warning"
-            progress_tone = "is-amber"
+            primary_phase = recovery.label
+            status_detail = recovery.message
+            if recovery.needs_review:
+                status_pill = "pill-warning"
+                progress_tone = "is-amber"
     elif download.state in {
         DownloadState.SENT,
         DownloadState.DOWNLOADING,
@@ -505,6 +505,7 @@ def build_download_queue_row_view(
         is_active=is_active,
         submission_hold=submission_hold,
         awaiting_client=awaiting_client(download),
+        last_checked=recovery.last_checked if recovery else None,
     )
 
 

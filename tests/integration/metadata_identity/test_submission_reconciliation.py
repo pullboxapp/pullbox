@@ -17,6 +17,7 @@ from pullbox.models.client import DownloadClientConfig
 from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
 from pullbox.models.indexer import IndexerConfig, IndexerType
 from pullbox.models.issue import Issue, IssueStatus
+from pullbox.models.operation_progress import OperationProgress
 from pullbox.models.pending_match import PendingMatch
 from pullbox.models.series import Series
 from pullbox.providers.base import (
@@ -26,7 +27,10 @@ from pullbox.providers.base import (
     ReleaseResult,
 )
 from pullbox.services.download_service import DownloadService
-from pullbox.services.intervention_policy import InterventionSubmissionError
+from pullbox.services.intervention_policy import (
+    InterventionConflictError,
+    InterventionSubmissionError,
+)
 from pullbox.services.intervention_service import InterventionService
 from pullbox.services.submission_reconciliation import held_submissions, reconcile_submissions
 from pullbox.tasks import download_task
@@ -70,17 +74,27 @@ async def harness(
         )
 
     async def submit(
-        kind: str = "qbittorrent", *, descriptor: bool = False, empty_id: bool = False
+        kind: str = "qbittorrent",
+        *,
+        descriptor: bool = False,
+        empty_id: bool = False,
+        interrupt: bool = False,
     ) -> AsyncMock:
         client = AsyncMock(client_type=kind)
+        torrent = DownloadClientType(kind).is_torrent
+        failure = asyncio.CancelledError() if interrupt else TimeoutError("private-data")
+        client.add_reviewed_nzb = AsyncMock(side_effect=failure)
+        client.get_recent_history = AsyncMock(return_value=[])
         if empty_id:
             client.add_torrent.return_value = None
         else:
-            client.add_torrent.side_effect = TimeoutError("private-data")
-        client.add_torrent_data.side_effect = TimeoutError("private-data")
+            client.add_torrent.side_effect = failure
+        client.add_torrent_data.side_effect = failure
         client.get_queue.return_value = []
         registry.register_download_client(1, client)
         async with factory.begin() as session:
+            if not torrent:
+                (await session.get_one(IndexerConfig, 1)).indexer_type = IndexerType.NEWZNAB
             session.add(
                 DownloadClientConfig(
                     id=1,
@@ -97,23 +111,151 @@ async def harness(
                     issue_id=1,
                     indexer_id=1,
                     release_title=TITLE,
-                    is_torrent=True,
+                    is_torrent=torrent,
                     confidence="medium",
                     file_size=500,
-                    download_url="https://indexer.invalid/torrent"
+                    download_url="https://indexer.invalid/nzb"
+                    if not torrent
+                    else "https://indexer.invalid/torrent"
                     if descriptor
                     else f"magnet:?xt=urn:btih:{HASH}",
                     match_details={"comparison": "saved"},
                 )
             )
         async with factory() as session:
-            with pytest.raises(InterventionSubmissionError):
+            with pytest.raises(
+                asyncio.CancelledError if interrupt else InterventionSubmissionError
+            ):
                 await InterventionService(service).approve_match(session, 1)
         return client
 
     return SimpleNamespace(
         factory=factory, registry=registry, submit=submit, indexer=indexer, service=service
     )
+
+
+@pytest.mark.parametrize("kind", ["transmission", "deluge", "qbittorrent", "sabnzbd", "nzbget"])
+async def test_interrupted_approval_survives_restart_without_a_second_add(
+    harness: SimpleNamespace, kind: str
+) -> None:
+    torrent = DownloadClientType(kind).is_torrent
+    client = await harness.submit(kind, descriptor=torrent, interrupt=True)
+    async with harness.factory() as session:
+        row = (await session.scalars(select(DownloadHistory))).one()
+        review = await session.get_one(PendingMatch, 1)
+        assert row.submission_hold and row.submission_hold["review_id"] == review.id
+        assert review.match_details["submission_hold"]["download_id"] == row.id
+        assert not row.max_retries and not row.next_retry_at
+        assert not await held_submissions(session, row.id)
+        with pytest.raises(InterventionConflictError):
+            await InterventionService(harness.service).approve_match(session, 1)
+    assert await reconcile_submissions(harness.factory, harness.registry) == 0
+    client.get_queue.assert_not_awaited()
+    async with harness.factory.begin() as session:
+        row = await session.get_one(DownloadHistory, 1)
+        assert row.submission_hold
+        start = datetime.now(UTC) - timedelta(minutes=3)
+        row.submission_hold = {**row.submission_hold, "started": start.isoformat()}
+        if torrent:
+            identity = min(torrent_info_hashes(DESCRIPTOR), key=len)
+            client.get_queue.return_value = [job(identity)]
+        else:
+            identity = "125"
+            ref = client.add_reviewed_nzb.await_args.args[2]
+            client.get_recent_history.return_value = [
+                replace(job(identity), submission_reference=ref)
+            ]
+    assert await reconcile_submissions(harness.factory, harness.registry) == 1
+    assert await reconcile_submissions(harness.factory, harness.registry) == 0
+    async with harness.factory() as session:
+        row = (await session.scalars(select(DownloadHistory))).one()
+        review = await session.get_one(PendingMatch, 1)
+        assert row.external_id == identity and row.submission_hold is None
+        assert review.status == "approved" and review.match_details == {"comparison": "saved"}
+    assert client.add_torrent_data.await_count + client.add_reviewed_nzb.await_count == 1
+
+
+@pytest.mark.parametrize("change", ["disabled", "missing", "different", "no-clients"])
+async def test_unverifiable_approval_never_falls_back_to_unreviewed_recovery(
+    harness: SimpleNamespace,
+    change: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = await harness.submit()
+    client.get_queue.return_value = [job(HASH)]
+    async with harness.factory.begin() as session:
+        review = await session.get_one(PendingMatch, 1)
+        if change == "disabled":
+            (await session.get_one(DownloadClientConfig, 1)).enabled = False
+        elif change == "missing":
+            await session.delete(review)
+        elif change == "different":
+            review.match_details = {"submission_hold": {"download_id": 1, "reference": "other"}}
+        else:
+            monkeypatch.setattr(
+                download_task, "_build_download_registry", AsyncMock(return_value=None)
+            )
+    await download_task.monitor_downloads()
+    async with harness.factory() as session:
+        status = (await session.scalars(select(OperationProgress))).one()
+        assert status.phase == "needs_review" and status.attention_required
+        assert not status.detail_snapshot["last_checked"]
+        assert (await session.get_one(DownloadHistory, 1)).state == DownloadState.QUEUED
+    client.get_queue.assert_not_awaited()
+    client.add_torrent.assert_awaited_once()
+
+
+async def test_older_review_with_evidence_only_on_pending_match_can_still_recover(
+    harness: SimpleNamespace,
+) -> None:
+    client = await harness.submit()
+    async with harness.factory.begin() as session:
+        row = await session.get_one(DownloadHistory, 1)
+        review = await session.get_one(PendingMatch, 1)
+        assert row.submission_hold
+        review.match_details = {
+            "submission_hold": {
+                k: row.submission_hold[k]
+                for k in ("download_id", "client_id", "reference", "endpoint", "hashes")
+            }
+        }
+        row.submission_hold = None
+    assert await reconcile_submissions(harness.factory, harness.registry) == 0
+    client.get_queue.return_value = [job(HASH)]
+    assert await reconcile_submissions(harness.factory, harness.registry) == 1
+    async with harness.factory() as session:
+        assert (await session.get_one(PendingMatch, 1)).status == "approved"
+    client.add_torrent.assert_awaited_once()
+
+
+@pytest.mark.parametrize("offline", [False, True])
+async def test_activity_records_actual_check_and_reports_expiration_without_resending(
+    harness: SimpleNamespace, offline: bool
+) -> None:
+    client = await harness.submit()
+    if offline:
+        client.get_queue.side_effect = TimeoutError("private-data")
+    assert await reconcile_submissions(harness.factory, harness.registry) == 0
+    async with harness.factory.begin() as session:
+        row = await session.get_one(DownloadHistory, 1)
+        status = (await session.scalars(select(OperationProgress))).one()
+        assert status.phase == "checking_client" and not status.attention_required
+        assert ("unavailable" if offline else "no exact match") in status.message.lower()
+        assert "private" not in status.message
+        assert row.submission_hold
+        last = row.submission_hold["last_checked"]
+        assert status.detail_snapshot["last_checked"] == last
+        old = datetime.now(UTC) - timedelta(minutes=31)
+        row.created_at = old
+        row.submission_hold = {**row.submission_hold, "started": old.isoformat()}
+    assert await reconcile_submissions(harness.factory, harness.registry) == 0
+    async with harness.factory() as session:
+        status = (await session.scalars(select(OperationProgress))).one()
+        assert status.phase == "checks_expired" and status.attention_required
+        assert "30 minutes" in status.message and status.detail_snapshot["last_checked"] == last
+        assert len(await held_submissions(session, 1)) == 1
+    client.get_queue.assert_awaited_once()
+    client.add_torrent.assert_awaited_once()
 
 
 @pytest.mark.parametrize("kind", ["transmission", "deluge", "qbittorrent"])
@@ -269,6 +411,14 @@ async def test_two_holds_for_one_torrent_are_never_arbitrarily_assigned(
     async with harness.factory() as session:
         rows = (await session.scalars(select(DownloadHistory))).all()
         assert len(rows) == 2 and all(row.state == DownloadState.QUEUED for row in rows)
+        statuses = (await session.scalars(select(OperationProgress))).all()
+        assert len(statuses) == 2
+        for status in statuses:
+            assert status.phase == "needs_review" and status.attention_required
+            assert (
+                "multiple requests" in status.message.lower()
+                and status.detail_snapshot["last_checked"]
+            )
         for review in await session.scalars(select(PendingMatch)):
             assert review.match_details["submission_hold"]["manual"] is True
     client.get_queue.assert_awaited_once()

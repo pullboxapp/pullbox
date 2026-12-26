@@ -57,7 +57,12 @@ from pullbox.services.post_processing_size_approval import (
     queue_approved_post_processing,
     size_approval_details,
 )
-from pullbox.services.submission_guard import UNCONFIRMED, awaiting_client, held_download_id
+from pullbox.services.submission_guard import (
+    UNCONFIRMED,
+    awaiting_client,
+    held_download_id,
+    is_submission_hold,
+)
 from pullbox.services.submission_reconciliation import (
     ClientCheckError,
     ClientMatch,
@@ -66,7 +71,6 @@ from pullbox.services.submission_reconciliation import (
     client_snapshot,
     forget_hold,
     held_submissions,
-    is_submission_hold,
     reconnect,
     usable,
 )
@@ -1100,10 +1104,8 @@ async def cancel_download(
             .returning(DownloadHistory.id)
         ):
             raise HTTPException(status_code=409, detail="The hold changed. Check Downloads.")
-        if download.submission_hold is not None:
-            download.submission_hold = None
-        else:
-            await forget_hold(session, download_id)
+        download.submission_hold = None
+        await forget_hold(session, download_id)
 
     if download.state in _CANCELLABLE_STATES:
         # Cancel on the download client (best-effort)

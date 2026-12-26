@@ -245,7 +245,7 @@
               {% for row in waiting_rows %}
                 {% set dl = row.download %}
                 {% set waiting_tone = "downloads-led-blue" %}
-                {% if row.submission_hold or row.primary_phase in ["Paused", "Retry pending"] %}
+                {% if row.status_pill == "pill-warning" %}
                   {% set waiting_tone = "downloads-led-amber" %}
                 {% endif %}
                 <tr data-testid="downloads-queue-item">
@@ -254,6 +254,9 @@
                     <span class="downloads-release-name tooltip-wrap" data-tooltip-auto data-tip-size="wide">
                       <span class="block truncate" data-tooltip-measure>{{ row.display_title }}</span>
                     </span>
+                    {% if row.submission_hold %}
+                      <p class="mt-1 whitespace-normal text-xs leading-5 text-pb-text-sec">{{ row.status_detail }}</p>
+                    {% endif %}
                   </td>
                   <td>
                     {% if dl.issue and dl.issue.series %}
@@ -273,17 +276,23 @@
                   </td>
                   <td class="downloads-mono-cell">{{ row.client_label }}</td>
                   <td>
-                    <div class="downloads-progress-cell">
-                      <span class="downloads-progress-track">
-                        <span
-                          class="downloads-progress-fill {{ row.progress_tone }}"
-                          style="width: {{ row.progress_pct }}%"
-                        ></span>
+                    {% if row.submission_hold %}
+                      <span class="downloads-muted-text whitespace-normal">
+                        {% if row.last_checked %}Last checked {{ row.last_checked|localtime }}{% else %}Not checked yet{% endif %}
                       </span>
-                      <span class="downloads-progress-pct{% if row.progress_tone == 'is-amber' %} downloads-progress-pct-warning{% else %} downloads-progress-pct-muted{% endif %}" data-testid="downloads-queue-item-progress-label">
-                        {{ row.progress_label }}
-                      </span>
-                    </div>
+                    {% else %}
+                      <div class="downloads-progress-cell">
+                        <span class="downloads-progress-track">
+                          <span
+                            class="downloads-progress-fill {{ row.progress_tone }}"
+                            style="width: {{ row.progress_pct }}%"
+                          ></span>
+                        </span>
+                        <span class="downloads-progress-pct{% if row.progress_tone == 'is-amber' %} downloads-progress-pct-warning{% else %} downloads-progress-pct-muted{% endif %}" data-testid="downloads-queue-item-progress-label">
+                          {{ row.progress_label }}
+                        </span>
+                      </div>
+                    {% endif %}
                   </td>
                   <td class="downloads-mono-cell">
                     {% if dl.file_size %}
@@ -348,6 +357,7 @@
                       <button
                         @click="cancelDownload({{ dl.id }}, $el)"
                         {% if row.submission_hold %}data-submission-hold="true"{% endif %}
+                        {% if row.awaiting_client %}disabled{% endif %}
                         data-testid="downloads-queue-cancel-{{ dl.id }}"
                         class="downloads-action-btn is-danger"
                         data-tip="{{ cancel_label }}"

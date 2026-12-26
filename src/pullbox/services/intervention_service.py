@@ -488,9 +488,14 @@ class InterventionService:
             indexer_id=pm.indexer_id,
         )
 
-        download = await self._download_service.send_to_client(
-            session, release, pm.issue_id, pm.indexer_id, review=pm
-        )
+        from pullbox.services.submission_guard import SubmissionHeldError
+
+        try:
+            download = await self._download_service.send_to_client(
+                session, release, pm.issue_id, pm.indexer_id, review=pm
+            )
+        except SubmissionHeldError as exc:
+            raise InterventionConflictError(str(exc)) from exc
         if download.state in (DownloadState.FAILED, DownloadState.QUEUED):
             reason = ReviewSubmissionFailure.FAILED
             if download.error_message in tuple(ReviewSubmissionFailure):

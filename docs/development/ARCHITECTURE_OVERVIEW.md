@@ -889,9 +889,11 @@ Wanted issue or manual search
   Exhausted source handoffs report `source_unavailable`, not `no_results`, with
   safe provider notices. SABnzbd NZB retrieval has a 60-second read timeout and
   90-second total deadline; ordinary client API calls retain their 10-second timeout.
-- Automatic search, manual grabs and retries reserve the issue on the download
-  row before submitting to a torrent or NZB client. Intervention approvals use
-  the pending review for their evidence. A missing acknowledgment never counts
+- Automatic search, manual grabs, retries and Intervention approvals reserve the
+  issue on the download row before submitting to a torrent or NZB client. An
+  approval also links the pending review to that attempt in the same commit.
+  Recovery validates both records and can still read older review-only
+  evidence. A missing acknowledgment never counts
   as a grab or authorizes another source, retry or resubmission. Only a known
   pre-submit failure or explicit refusal allows normal search fallback.
   While a submission is in flight the reservation cannot be cleared. A client
@@ -901,6 +903,10 @@ Wanted issue or manual search
   queue and, for NZB clients, recent history. Only one matching torrent info hash
   or per-submission NZB reference can reconnect automatically. Duplicate evidence,
   unverified titles and expired checks stay on hold for Review matches in Downloads.
+  Downloads and Background Activity distinguish in-flight submissions, automatic
+  checks, manual review and expired checks. The last check time records an actual
+  attempt, not a page view or expiry. Only a safe explanation is projected;
+  client URLs, hashes, request references and raw errors stay out of activity.
   Reconnecting rechecks ownership (including the exact file for replacements),
   any pending review and client identity, resumes monitoring
   of the existing transfer and never schedules a resubmission. Clearing a hold

@@ -317,6 +317,10 @@ async def monitor_downloads() -> None:
             )
             if read_result is None:
                 if recovery_due:
+                    from pullbox.services.submission_reconciliation import reconcile_submissions
+
+                    await session.commit()
+                    await reconcile_submissions(factory, None)
                     _last_recovery_check = recovery_checked_at
                 if direct_retried:
                     logger.info(

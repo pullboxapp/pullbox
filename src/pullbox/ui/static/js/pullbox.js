@@ -14008,6 +14008,7 @@ function appShell() {
     },
 
     activityStateLabel: function (operation) {
+      if (operation?.detail_snapshot?.recovery_label) return operation.detail_snapshot.recovery_label;
       if (this.activitySyncDeadline(operation) ||
           (operation?.phase === "artwork" && operation.detail_snapshot?.wait_reason)) return "Waiting";
       if (operation && operation.group_key === "import_metadata") {

@@ -593,13 +593,18 @@ class TestDownloadsPage:
             "bottomRight": "0px",
         }
 
+    @pytest.mark.parametrize("sending", [True, False])
     def test_uncertain_approval_requires_checking_the_client_before_clearing(
-        self, authed_page, seeded_server, live_server
+        self, authed_page, seeded_server, live_server, sending
     ) -> None:
+        from datetime import UTC, datetime
+
         from sqlalchemy import delete
 
         from pullbox.database import get_session_factory
         from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
+        from pullbox.models.operation_progress import OperationProgress, OperationProgressType
+        from pullbox.services.download_operation_progress import project_download_operation_progress
         from pullbox.services.download_service import ReviewSubmissionFailure
 
         async def seed() -> int:
@@ -607,24 +612,56 @@ class TestDownloadsPage:
                 held = DownloadHistory(
                     issue_id=1,
                     title="Unconfirmed handoff",
+                    submission_hold={"started": datetime.now(UTC).isoformat()}
+                    if sending
+                    else {
+                        "manual": True,
+                        "check_result": "multiple",
+                        "last_checked": "2026-02-03T14:21:00+00:00",
+                    },
                     download_client=DownloadClientType.SABNZBD,
                     download_url="https://indexer.invalid/release",
                     state=DownloadState.QUEUED,
-                    error_message=ReviewSubmissionFailure.UNCONFIRMED,
+                    error_message=None if sending else ReviewSubmissionFailure.UNCONFIRMED,
                 )
                 session.add(held)
                 await session.flush()
+                await project_download_operation_progress(session, held)
                 return held.id
 
         async def cleanup(row_id: int) -> None:
             async with get_session_factory().begin() as session:
+                await session.execute(
+                    delete(OperationProgress).where(
+                        OperationProgress.operation_type == OperationProgressType.DOWNLOAD,
+                        OperationProgress.operation_key == str(row_id),
+                    )
+                )
                 await session.execute(delete(DownloadHistory).where(DownloadHistory.id == row_id))
 
         row_id = live_server.run_on_server(seed())
         try:
             DownloadsPage(authed_page, seeded_server).goto()
             button = authed_page.get_by_test_id(f"downloads-queue-cancel-{row_id}")
+            if sending:
+                table = authed_page.get_by_test_id("downloads-queue-waiting-table")
+                expect(table.get_by_text("Sending to client", exact=True)).to_be_visible()
+                expect(button).to_be_disabled()
+                expect(authed_page.get_by_role("button", name="Review matches")).to_have_count(0)
+                return
             expect(button).to_have_accessible_name("Clear hold", timeout=2000)
+            row = authed_page.get_by_test_id("downloads-queue-item").filter(has=button)
+            toggle = authed_page.get_by_test_id("header-activity").locator(":scope > button")
+            toggle.click()
+            operation = authed_page.get_by_test_id("header-activity-operation").filter(
+                has_text="Unconfirmed handoff"
+            )
+            for entry in (row, operation):
+                expect(entry.get_by_text("Needs review", exact=True)).to_be_visible()
+                expect(entry.get_by_text("Several transfers match", exact=False)).to_be_visible()
+                expect(entry.get_by_text("Last checked", exact=False)).to_be_visible()
+            expect(operation.get_by_test_id("header-activity-overall-progress")).not_to_be_visible()
+            toggle.click()
             authed_page.get_by_role("button", name="Review matches", exact=True).click()
             review = authed_page.get_by_test_id("downloads-client-matches")
             expect(review).to_contain_text("original client")

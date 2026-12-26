@@ -191,7 +191,7 @@ async def test_uncertain_submission_holds_issue_until_client_checked(
         held = (await session.scalars(select(DownloadHistory))).one()
         assert held.state == DownloadState.QUEUED and held.next_retry_at is None
         view = build_download_queue_row_view(held, None, None)
-        assert view.primary_phase == "Check client"
+        assert view.primary_phase == "Needs review"
         assert "Clear the hold" in (view.status_detail or "")
     cancelled = await client.delete(f"/api/v1/downloads/{held.id}")
     assert cancelled.is_success
