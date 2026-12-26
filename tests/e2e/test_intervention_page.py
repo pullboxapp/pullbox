@@ -513,6 +513,120 @@ class TestInterventionPage:
         assert intervention.queue_tab.get_attribute("aria-current") == "page"
         assert intervention.item_by_text("Alt Source").is_visible()
 
+    def test_bulk_summary_survives_poll_and_history_is_read_only(
+        self, authed_page, seeded_server, live_server
+    ):
+        from sqlalchemy import delete
+
+        from pullbox.database import get_session_factory
+        from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
+
+        async def seed():
+            async with get_session_factory().begin() as session:
+                rows = [
+                    PendingMatch(
+                        issue_id=1,
+                        release_title=f"Midnight City Vol. {number} (2025) TPB",
+                        download_url=f"https://example.invalid/batch/{number}",
+                        confidence="medium",
+                        match_details={
+                            "comparison": {
+                                "series": {
+                                    "expected": "Midnight City",
+                                    "detected": "Midnight City",
+                                },
+                                "binding": {
+                                    "expected": "Hardcover",
+                                    "detected": "Trade Paperback",
+                                    "note": "Different",
+                                },
+                            },
+                            "review_reason": "The binding differs from the requested edition.",
+                        },
+                    )
+                    for number in (1, 2)
+                ]
+                session.add_all(rows)
+                await session.flush()
+                return [row.id for row in rows]
+
+        async def expire(item_id):
+            async with get_session_factory().begin() as session:
+                row = await session.get_one(PendingMatch, item_id)
+                row.status = PendingMatchStatus.EXPIRED
+                incoming = PendingMatch(
+                    issue_id=1,
+                    release_title="Midnight City Vol. 3 (2025) TPB",
+                    download_url="https://example.invalid/batch/3",
+                    confidence="low",
+                )
+                session.add(incoming)
+                await session.flush()
+                return incoming.id
+
+        async def cleanup(ids):
+            async with get_session_factory().begin() as session:
+                await session.execute(delete(PendingMatch).where(PendingMatch.id.in_(ids)))
+
+        first, second = live_server.run_on_server(seed())
+        ids = [first, second]
+        try:
+            page = authed_page
+            page.set_viewport_size({"width": 1280, "height": 900})
+            intervention = InterventionPage(page, seeded_server)
+            page.goto(f"{seeded_server}/intervention?search=Midnight")
+            intervention.select_mode_toggle.click()
+            intervention.select_visible_button.click()
+            expect(intervention.bulk_toolbar).to_have_text("2 selected")
+            ids.append(live_server.run_on_server(expire(second)))
+            busy = []
+
+            def observe_request(route):
+                busy.append(
+                    (
+                        intervention.bulk_approve_button.is_disabled(),
+                        intervention.bulk_reject_button.is_disabled(),
+                    )
+                )
+                route.continue_()
+
+            page.route("**/htmx/intervention/bulk-reject", observe_request, times=1)
+            intervention.bulk_reject_button.click()
+            summary = page.get_by_test_id("intervention-bulk-feedback")
+            expect(summary).to_contain_text("1 rejected")
+            assert busy == [(True, True)]
+            expect(summary).to_contain_text("1 skipped")
+            expect(summary).to_contain_text("Midnight City Vol. 2")
+            expect(summary.get_by_role("link", name="Batman #1")).to_have_attribute(
+                "href", "/issues/1"
+            )
+            expect(intervention.list_region).to_contain_text("Midnight City Vol. 3")
+            expect(intervention.queue_tab).to_contain_text("Match Review (2)", timeout=2000)
+            expect(page.get_by_test_id("sidebar-badge-intervention")).to_have_text(
+                "2", timeout=2000
+            )
+            expect(intervention.bulk_toolbar).to_have_text("0 selected")
+            expect(intervention.page_root).to_have_attribute("data-toolbar-mode", "browse")
+            expect(intervention.page_root).to_have_attribute("data-intervention-bulk-busy", "false")
+            assert not page.evaluate("window.interventionQueueRefreshEnabled()")
+            summary.get_by_role("button", name="Dismiss").click()
+            expect(summary).not_to_be_visible()
+            intervention.history_tab.click()
+            item = page.get_by_test_id(f"intervention-history-item-{first}")
+            item.get_by_role("button", name="Toggle details").click()
+            detail = page.get_by_test_id("intervention-history-detail-content")
+            expect(detail).to_contain_text("Rejected for this issue")
+            expect(detail).not_to_contain_text("Needs review")
+            table = detail.get_by_test_id(f"intervention-comparison-{first}")
+            expect(table).to_be_in_viewport(ratio=1)
+            expect(table).to_contain_text("Trade Paperback")
+            expect(detail.get_by_role("button", name="Find another result")).to_have_count(0)
+            page.set_viewport_size({"width": 390, "height": 844})
+            table.scroll_into_view_if_needed()
+            expect(table).to_be_in_viewport(ratio=1)
+        finally:
+            live_server.run_on_server(cleanup(ids))
+
     def test_intervention_selection_toolbar_and_results_refresh_keep_shell_stable(
         self,
         authed_page,

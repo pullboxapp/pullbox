@@ -4,11 +4,15 @@
   class="table-detail-row"
 >
   <td colspan="7" class="!p-0">
-    <div class="border-t border-pb-border bg-pb-surface px-4 py-4 sm:px-5">
+    {% set details = pm.match_details or {} %}
+    <div class="intervention-review border-t border-pb-border bg-pb-surface px-4 py-4 sm:px-5">
+      {% if meta.lane == 'review' %}
+        {% with history_detail=true %}{% include "partials/intervention_comparison.html" %}{% endwith %}
+      {% else %}
       <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         <div class="rounded-2xl border border-pb-border bg-pb-card px-4 py-3">
-          <div class="text-[10px] font-semibold uppercase tracking-wider text-pb-text-dim">Review</div>
-          <div class="mt-2 text-sm text-pb-text-sec">{{ meta.review_reason_summary }}</div>
+          <div class="text-[10px] font-semibold uppercase tracking-wider text-pb-text-dim">Recovery</div>
+          <div class="mt-2 text-sm text-pb-text-sec">{{ meta.recovery_summary }}</div>
           {% for note in meta.review_additional %}
           <p class="mt-2 text-sm text-pb-text-sec">{{ note }}</p>
           {% endfor %}
@@ -24,18 +28,19 @@
           {% endif %}
         </div>
         <div class="rounded-2xl border border-pb-border bg-pb-card px-4 py-3">
-          <div class="text-[10px] font-semibold uppercase tracking-wider text-pb-text-dim">Notes</div>
+          <div class="text-sm font-semibold">{{ meta.outcome_label }}</div>
           <div class="mt-2 text-sm text-pb-text-sec">
             {% if meta.rejection_reason %}
               {{ meta.rejection_reason }}
             {% elif pm.status == "expired" %}
               Expired — no decision was made before the review window closed.
             {% else %}
-              No additional notes.
+              Resolved {{ (pm.resolved_at or pm.updated_at)|localtime }}
             {% endif %}
           </div>
         </div>
       </div>
+      {% endif %}
     </div>
   </td>
 </tr>

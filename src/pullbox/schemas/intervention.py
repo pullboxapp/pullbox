@@ -80,6 +80,7 @@ class BulkActionResult(BaseModel):
 
     id: int
     success: bool
+    skipped: bool = False
     error: str | None = None
 
 
@@ -88,5 +89,6 @@ class BulkActionResponse(BaseModel):
 
     processed: int
     succeeded: int
-    failed: int
+    failed: int = Field(description="All unsuccessful decisions, including skipped items.")
+    skipped: int = Field(description="Subset of failed that were skipped without retrying.")
     results: list[BulkActionResult]

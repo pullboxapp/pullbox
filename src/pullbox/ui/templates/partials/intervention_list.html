@@ -17,6 +17,36 @@
   hx-target="#intervention-queue-results"
   hx-swap="outerHTML"
 >
+  {% if bulk_exceptions %}
+    <section data-testid="intervention-bulk-feedback" data-intervention-queue-expanded="true"
+             aria-label="Bulk action results" class="mb-3 rounded-xl border border-pb-border bg-pb-surface px-4 py-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h3 class="text-sm font-semibold text-pb-warning">{{ bulk_summary }}</h3>
+        <div class="flex items-center gap-2">
+          <a href="/intervention?tab=history" class="btn-ghost btn-sm">View History</a>
+          <button type="button" class="btn-ghost btn-sm"
+                  @click="$el.closest('section').remove()">Dismiss</button>
+        </div>
+      </div>
+      <ul class="mt-2 max-h-64 space-y-2 overflow-y-auto text-sm">
+        {% for item in bulk_exceptions %}
+          {% set match = bulk_titles.get(item.id) %}
+          <li class="flex items-start gap-2">
+            <span class="pill {{ 'pill-warning' if item.skipped else 'pill-error' }}">{{ 'Skipped' if item.skipped else 'Failed' }}</span>
+            <div class="min-w-0 break-words">
+              {% if match %}
+                <a href="/issues/{{ match.issue_id }}" hx-boost="false" class="text-pb-interactive hover:underline">{{ match.title }} #{{ match.issue_number|issue_num(match.issue_number_text) }}</a>
+                <span class="text-pb-text-sec"> · {{ match.release_title }}</span>
+              {% else %}
+                Review #{{ item.id }}
+              {% endif %}
+              <p class="text-pb-text-sec">{{ item.error }}</p>
+            </div>
+          </li>
+        {% endfor %}
+      </ul>
+    </section>
+  {% endif %}
   {% if pending_matches %}
     <div id="intervention-list" data-testid="intervention-list">
       {% call mission_control_table("intervention-queue-table", wrap_class="intervention-scroll", table_class="min-w-[760px] lg:min-w-[980px]") %}

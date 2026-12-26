@@ -30,7 +30,11 @@ INTERVENTION_REASON_LABELS = {
     "needs_review": "Needs review",
 }
 INTERVENTION_REASON_FILTERS = {key for key in INTERVENTION_REASON_LABELS if key != "needs_review"}
-INTERVENTION_OUTCOME_FILTERS = {"approved", "rejected", "expired"}
+REJECTION_OUTCOMES = {
+    "match_rejected": "Rejected for this issue",
+    "release_blocklisted": "Release blocklisted",
+}
+INTERVENTION_OUTCOME_FILTERS = {"approved", "rejected", "expired", *REJECTION_OUTCOMES}
 INTERVENTION_HISTORY_SORT_OPTIONS = {
     "title",
     "issue",
@@ -352,8 +356,11 @@ def build_intervention_item_meta(pending_match: Any) -> dict[str, object]:
             str(details.get("source_kind") or ""),
         ),
         "outcome_label": {
-            "match_rejected": "Rejected for this issue",
-            "release_blocklisted": "Release blocklisted",
+            **REJECTION_OUTCOMES,
+            "candidate_not_found": "Release unavailable",
+            "metadata_completed": "Metadata recovered",
+            "pack_fulfilled_by_library": "Already in library",
+            "recovery_replanned": "Recovery restarted",
             "recovery_dismissed": "Recovery dismissed",
             "incomplete_copy_dismissed": "Dismissed (incomplete copy)",
             "metadata_superseded": "Resolved by replacement",

@@ -5,25 +5,34 @@
   ('edition', 'Edition'), ('binding', 'Binding'), ('publisher', 'Publisher'),
   ('language', 'Language'), ('upc', 'UPC'), ('isbn', 'ISBN')
 ] %}
+{% set comparison = details.comparison if history_detail else meta.comparison %}
 <div class="grid grid-cols-3 items-start gap-4">
   <div class="min-w-0 space-y-3 break-words">
     <div>
-      <h3 class="text-sm font-semibold">Why it needs review</h3>
-      <p class="mt-1 text-sm text-pb-text-sec">{{ meta.review_reason_summary }}</p>
+      <h3 class="text-sm font-semibold">{{ 'Review reason' if history_detail else 'Why it needs review' }}</h3>
+      <p class="mt-1 text-sm text-pb-text-sec">{{ 'No specific reason was saved.' if history_detail and meta.review_reason_summary == 'Needs review' else meta.review_reason_summary }}</p>
       {% for note in meta.review_additional %}
         <p class="mt-1 text-sm text-pb-text-sec">{{ note }}</p>
       {% endfor %}
     </div>
     <div class="space-y-1 border-t border-pb-border pt-3 text-xs text-pb-text-sec">
       <p class="font-semibold">{{ pm.release_title }}</p>
-      <p>{{ meta.match_type_label }}{% if meta.similarity_pct is not none %} · {{ meta.similarity_pct }}% similarity{% endif %}</p>
-      <p>{{ meta.source_label }} · {{ meta.protocol_label }}</p>
-      <p>Updated {{ pm.updated_at|localtime }}</p>
+      {% if not history_detail or meta.match_type_label != 'Needs review' %}
+        <p>{{ meta.match_type_label }}{% if meta.similarity_pct is not none %} · {{ meta.similarity_pct }}% similarity{% endif %}</p>
+      {% elif meta.similarity_pct is not none %}
+        <p>{{ meta.similarity_pct }}% similarity</p>
+      {% endif %}
+      <p>{{ meta.source_label }} · {{ meta.protocol_label }}{% if history_detail and pm.file_size %} · {{ pm.file_size|filesize }}{% endif %}</p>
+      {% if history_detail %}
+        <p>Resolved {{ (pm.resolved_at or pm.updated_at)|localtime }}</p>
+      {% else %}
+        <p>Updated {{ pm.updated_at|localtime }}</p>
+      {% endif %}
       {% if details.info_url and details.info_url.startswith(('https://', 'http://')) %}
         <a href="{{ details.info_url }}" target="_blank" rel="noopener noreferrer" class="inline-block text-pb-interactive hover:underline">View source</a>
       {% endif %}
     </div>
-    {% if pm.issue_id %}
+    {% if not history_detail and pm.issue_id %}
     <form method="get" action="/issues/{{ pm.issue_id }}" hx-boost="false">
       <input type="hidden" name="replacement" value="search">
       <button type="submit" class="btn-ghost btn-sm">Find another result</button>
@@ -31,6 +40,19 @@
     {% endif %}
   </div>
   <div class="col-span-2 overflow-hidden rounded-xl border border-pb-border bg-pb-card">
+    {% if history_detail %}
+    <div class="space-y-1 px-3 py-3 text-sm">
+      <h3 class="font-semibold">{{ meta.outcome_label }}</h3>
+      {% if meta.rejection_reason %}<p class="break-words text-pb-text-sec">{{ meta.rejection_reason }}</p>{% endif %}
+      {% if details.resolution_reason == 'candidate_not_found' %}
+        <p class="text-pb-text-sec">The release was no longer available from the provider.</p>
+      {% elif pm.status == 'expired' %}
+        <p class="text-pb-text-sec">No decision was made before the review window closed.</p>
+      {% endif %}
+      {% if not comparison %}<p class="text-pb-text-sec">No comparison was saved for this review.</p>{% endif %}
+    </div>
+    {% endif %}
+    {% if comparison %}
     <table data-testid="intervention-comparison-{{ pm.id }}" class="intervention-comparison w-full table-fixed text-left">
       <caption class="sr-only">Metadata comparison for {{ pm.release_title }}</caption>
       <thead>
@@ -41,8 +63,8 @@
         </tr>
       </thead>
       <tbody>
-        {% for key, label in fields if key in meta.comparison %}
-          {% set row = meta.comparison[key] %}
+        {% for key, label in fields if key in comparison %}
+          {% set row = comparison[key] %}
           <tr>
             <th scope="row" class="text-pb-text-sec">{{ label }}</th>
             <td class="break-words">{{ row.expected or 'Unknown' }}</td>
@@ -56,6 +78,7 @@
         {% endfor %}
       </tbody>
     </table>
+    {% endif %}
     {% if meta.legacy_comparison %}
       <p class="border-t border-pb-border px-3 py-2 text-xs text-pb-text-sec">Current library values shown. This older review did not save the original search.</p>
     {% endif %}

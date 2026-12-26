@@ -18,6 +18,7 @@ from pullbox.models.series import Series
 from pullbox.services.direct_acquisition_planner_service import DirectAcquisitionPlanningError
 from pullbox.services.direct_one_shot_review import OneShotReview, SeriesLinkOffer
 from pullbox.services.direct_pack_review import legacy_pack_review_rows
+from pullbox.services.intervention_bulk import BulkAction, run_bulk_intervention
 from pullbox.services.intervention_policy import InterventionConflictError
 from pullbox.ui.intervention_context_loaders import (
     build_intervention_queue_filters,
@@ -484,61 +485,7 @@ async def htmx_intervention_bulk_approve(
     user: AuthenticatedUser,
     session: DbSession,
 ) -> Response:
-    """Approve multiple pending matches via HTMX - returns refreshed list partial."""
-    form = await request.form()
-    ids_str = form.get("ids", "")
-    reason = str(form.get("reason", "") or "")
-    confidence = str(form.get("confidence", "") or "")
-    protocol = str(form.get("protocol", "") or "")
-    search = str(form.get("search", "") or "")
-    requested_page = int(str(form.get("page", "1") or "1") or "1")
-    if not ids_str:
-        return Response(status_code=400, content="No IDs provided", media_type="text/html")
-
-    pm_ids = [int(x.strip()) for x in str(ids_str).split(",") if x.strip().isdigit()]
-    if not pm_ids:
-        return Response(status_code=400, content="No valid IDs provided", media_type="text/html")
-
-    from pullbox.composition.services import build_domain_download_service
-    from pullbox.services.intervention_service import InterventionService
-
-    built = await build_domain_download_service(session)
-    download_svc = built[0] if built is not None else None
-    svc = InterventionService(download_service=download_svc)
-
-    conflicts = []
-    for pm_id in pm_ids:
-        try:
-            await svc.approve_match(session, pm_id)
-        except InterventionConflictError as exc:
-            conflicts.append(str(exc))
-        except (ValueError, Exception):
-            logger.warning("htmx_bulk_approve_item_failed", pending_id=pm_id)
-
-    ctx = _ctx(
-        request,
-        user,
-        **await load_intervention_context(
-            session,
-            tab="queue",
-            reason_filter=reason,
-            confidence_filter=confidence,
-            protocol_filter=protocol,
-            search_query=search,
-            requested_page=requested_page,
-        ),
-    )
-    template = (
-        "partials/intervention_queue_results_bundle.html"
-        if request.headers.get("HX-Target") == "intervention-queue-results"
-        else "partials/intervention_content_bundle.html"
-    )
-    response = _templates().TemplateResponse(request, template, ctx)
-    if conflicts:
-        return _toast_response(
-            response, f"Not approved: {len(conflicts)}. {conflicts[0]}", "warning"
-        )
-    return response
+    return await _bulk_decision(request, user, session, "approve")
 
 
 @router.post(
@@ -551,67 +498,103 @@ async def htmx_intervention_bulk_reject(
     user: AuthenticatedUser,
     session: DbSession,
 ) -> Response:
-    """Reject multiple pending matches via HTMX - returns refreshed list partial."""
-    form = await request.form()
-    ids_str = form.get("ids", "")
-    reason = str(form.get("reason", "") or "")
-    confidence = str(form.get("confidence", "") or "")
-    protocol = str(form.get("protocol", "") or "")
-    search = str(form.get("search", "") or "")
-    requested_page = int(str(form.get("page", "1") or "1") or "1")
-    if not ids_str:
-        return Response(status_code=400, content="No IDs provided", media_type="text/html")
+    return await _bulk_decision(request, user, session, "reject")
 
-    pm_ids = [int(x.strip()) for x in str(ids_str).split(",") if x.strip().isdigit()]
-    if not pm_ids:
-        return Response(status_code=400, content="No valid IDs provided", media_type="text/html")
 
+async def _bulk_decision(
+    request: Request, user: AuthenticatedUser, session: DbSession, action: BulkAction
+) -> Response:
+    from pullbox.composition.services import build_domain_download_service
     from pullbox.services.intervention_service import InterventionService
 
-    svc = InterventionService()
-    successful_rejects = 0
-    for pm_id in pm_ids:
-        try:
-            await svc.reject_match(session, pm_id)
-            successful_rejects += 1
-        except (ValueError, Exception):
-            logger.warning("htmx_bulk_reject_item_failed", pending_id=pm_id)
+    form = await request.form()
+    raw_ids = str(form.get("ids", ""))
+    if not raw_ids:
+        return Response(status_code=400, content="No IDs provided", media_type="text/html")
+    # Validate the entire selection and page before committing any decisions.
+    try:
+        ids = [int(part) for part in raw_ids.split(",")]
+        page = int(str(form.get("page", "1") or "1"))
+    except ValueError:
+        return Response(
+            status_code=400, content="Invalid selection or page", media_type="text/html"
+        )
+    if page < 1 or any(not 0 < item_id < 2**63 for item_id in ids):
+        return Response(
+            status_code=400, content="Invalid selection or page", media_type="text/html"
+        )
 
+    built = await build_domain_download_service(session) if action == "approve" else None
+    report = await run_bulk_intervention(
+        session,
+        InterventionService(download_service=built[0] if built else None),
+        ids,
+        action=action,
+        username=user.username,
+    )
+    exceptions = [item for item in report.results if not item.success]
+    titles = {}
+    if exceptions:
+        # A failed item rolls back its transaction, expiring the request's ORM objects.
+        if user in session:
+            await session.refresh(user)
+        rows = await session.execute(
+            select(
+                PendingMatch.id,
+                PendingMatch.issue_id,
+                PendingMatch.release_title,
+                Series.title,
+                Issue.issue_number,
+                Issue.issue_number_text,
+            )
+            .select_from(PendingMatch)
+            .join(Issue, PendingMatch.issue_id == Issue.id)
+            .join(Series, Issue.series_id == Series.id)
+            .where(PendingMatch.id.in_([item.id for item in exceptions]))
+        )
+        titles = {row.id: row for row in rows}
+
+    verb = "approved" if action == "approve" else "rejected"
+    summary = (
+        f"{report.succeeded} {verb} · {report.skipped} skipped · "
+        f"{report.failed - report.skipped} failed"
+    )
     ctx = _ctx(
         request,
         user,
+        bulk_summary=summary,
+        bulk_exceptions=exceptions,
+        bulk_titles=titles,
         **await load_intervention_context(
             session,
             tab="queue",
-            reason_filter=reason,
-            confidence_filter=confidence,
-            protocol_filter=protocol,
-            search_query=search,
-            requested_page=requested_page,
+            reason_filter=str(form.get("reason", "") or ""),
+            confidence_filter=str(form.get("confidence", "") or ""),
+            protocol_filter=str(form.get("protocol", "") or ""),
+            search_query=str(form.get("search", "") or ""),
+            requested_page=page,
         ),
     )
-    if request.headers.get("HX-Target") == "intervention-queue-results":
-        response = _templates().TemplateResponse(
-            request,
-            "partials/intervention_queue_results_bundle.html",
-            ctx,
+    template = (
+        "partials/intervention_queue_results_bundle.html"
+        if request.headers.get("HX-Target") == "intervention-queue-results"
+        else "partials/intervention_content_bundle.html"
+    )
+    response = _templates().TemplateResponse(request, template, ctx)
+    if exceptions:
+        return _toast_response(
+            response, "Some matches need attention. See the results above the queue.", "warning"
         )
+    count = report.succeeded
+    if action == "approve":
+        message = "Approved 1 match." if count == 1 else f"Approved {count} matches."
     else:
-        response = _templates().TemplateResponse(
-            request,
-            "partials/intervention_content_bundle.html",
-            ctx,
-        )
-
-    if successful_rejects > 0:
         message = (
             "Rejected 1 match for this issue only."
-            if successful_rejects == 1
-            else f"Rejected {successful_rejects} matches for their issues only."
+            if count == 1
+            else f"Rejected {count} matches for their issues only."
         )
-        _toast_response(response, message, "success")
-
-    return response
+    return _toast_response(response, message, "success")
 
 
 def _direct_approval_failure_message(

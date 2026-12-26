@@ -318,6 +318,9 @@ class TestInterventionAPI:
                 "/api/v1/intervention/bulk-approve", json={"ids": [pending_id]}
             )
             assert bulk.json()["failed"] == 1
+            assert bulk.json()["skipped"] == 1
+            assert bulk.json()["results"][0]["skipped"] is True
+            assert "already owned" in bulk.json()["results"][0]["error"]
         download.send_to_client.assert_not_awaited()
         async with _db_factory() as session:
             pm = await session.get_one(PendingMatch, pending_id)
@@ -778,6 +781,64 @@ class TestHandlersDirect:
 
 class TestBulkActions:
     """Tests for bulk approve/reject API endpoints."""
+
+    @pytest.mark.parametrize("action", ["approve", "reject"])
+    async def test_bulk_keeps_recovery_and_stale_selections_out_of_review(
+        self, client: AsyncClient, _db_factory: async_sessionmaker[AsyncSession], action: str
+    ) -> None:
+        recovery, resolved = await _seed_pending_matches(
+            _db_factory, statuses=[PendingMatchStatus.PENDING, PendingMatchStatus.APPROVED]
+        )
+        async with _db_factory.begin() as session:
+            pending = await session.get_one(PendingMatch, recovery)
+            pending.match_details = {"source_kind": "direct", "failure_class": "safety"}
+        with patch("pullbox.composition.services.build_domain_download_service", return_value=None):
+            response = await client.post(
+                f"/api/v1/intervention/bulk-{action}",
+                json={"ids": [recovery, resolved, 999999, recovery]},
+            )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["processed"] == data["skipped"] == 3
+        assert data["succeeded"] == 0
+        assert "Recovery" in data["results"][0]["error"]
+        assert "History" in data["results"][1]["error"]
+        assert "no longer" in data["results"][2]["error"]
+        async with _db_factory() as session:
+            assert (
+                await session.get_one(PendingMatch, recovery)
+            ).status == PendingMatchStatus.PENDING
+
+    async def test_bulk_reject_rolls_back_only_failed_item_and_redacts_errors(
+        self, client: AsyncClient, _db_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        from pullbox.services.intervention_service import InterventionService
+
+        ids = await _seed_pending_matches(_db_factory)
+        reject = InterventionService.reject_match
+
+        async def fail_second(service, session, pending_id, **kwargs):
+            result = await reject(service, session, pending_id, **kwargs)
+            if pending_id == ids[1]:
+                await session.flush()
+                raise RuntimeError("https://private.invalid/token")
+            return result
+
+        with patch.object(InterventionService, "reject_match", fail_second):
+            response = await client.post(
+                "/api/v1/intervention/bulk-reject", json={"ids": [*ids, ids[0]]}
+            )
+        assert response.status_code == 200
+        assert "private.invalid" not in response.text
+        data = response.json()
+        assert data["succeeded"] == 2 and data["failed"] == 1 and data["skipped"] == 0
+        assert [item["id"] for item in data["results"]] == ids
+        async with _db_factory() as session:
+            rows = [await session.get_one(PendingMatch, item_id) for item_id in ids]
+            assert [row.status for row in rows] == ["rejected", "pending", "rejected"]
+            assert rows[0].match_details["resolution_reason"] == "match_rejected"
+            assert "resolution_reason" not in rows[1].match_details
+            assert rows[2].match_details["resolution_reason"] == "match_rejected"
 
     @pytest.mark.asyncio
     async def test_bulk_approve_success(

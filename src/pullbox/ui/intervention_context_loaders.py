@@ -16,6 +16,7 @@ from pullbox.services.direct_pack_review import legacy_pack_review_rows
 from pullbox.ui.formatters import format_issue_number
 from pullbox.ui.intervention_filter_helpers import (
     INTERVENTION_REASON_LABELS,
+    REJECTION_OUTCOMES,
     build_intervention_item_meta,
     get_intervention_history_order_by,
     intervention_lane_clause,
@@ -281,7 +282,14 @@ async def load_intervention_history_context(
     summary_filters: list[ColumnElement[bool]] = [PendingMatch.status != PendingMatchStatus.PENDING]
 
     filters: list[ColumnElement[bool]] = summary_filters.copy()
-    if normalized_outcome:
+    if normalized_outcome in REJECTION_OUTCOMES:
+        scope = PendingMatch.match_details["resolution_reason"].as_string()
+        outcome_clause = (PendingMatch.status == PendingMatchStatus.REJECTED) & (
+            scope == normalized_outcome
+        )
+        filters.append(outcome_clause)
+        summary_filters.append(outcome_clause)
+    elif normalized_outcome:
         outcome_clause = PendingMatch.status == PendingMatchStatus(normalized_outcome)
         filters.append(outcome_clause)
         summary_filters.append(outcome_clause)
@@ -375,6 +383,7 @@ async def load_intervention_history_context(
             ("", "All Outcomes"),
             ("approved", "Approved"),
             ("rejected", "Rejected"),
+            *REJECTION_OUTCOMES.items(),
             ("expired", "Expired"),
         ],
         "protocol_options": [

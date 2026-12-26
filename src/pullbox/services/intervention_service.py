@@ -61,6 +61,25 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 
+async def _pending_for_decision(
+    session: AsyncSession, pending_id: int, *, bulk: bool
+) -> PendingMatch:
+    pm = await session.get(PendingMatch, pending_id, populate_existing=True)
+    if pm is None:
+        if bulk:
+            raise InterventionConflictError(
+                "This review is no longer available. Refresh the queue."
+            )
+        raise ValueError(f"Pending match {pending_id} not found")
+    if pm.status != PendingMatchStatus.PENDING:
+        if bulk:
+            raise InterventionConflictError("Already resolved. Check Intervention History.")
+        raise ValueError(f"Pending match {pending_id} is not pending (status={pm.status})")
+    if bulk and pm.match_details.get("failure_class") is not None:
+        raise InterventionConflictError("Open Recovery to handle this item individually.")
+    return pm
+
+
 class DirectRunnerLike(Protocol):
     async def dispatch(
         self,
@@ -388,17 +407,15 @@ class InterventionService:
         self,
         session: AsyncSession,
         pending_id: int,
+        *,
+        bulk: bool = False,
     ) -> DownloadHistory | DirectAcquisitionAttempt:
         """Approve a pending match and send it to the download client.
 
         Raises:
             ValueError: If pending match not found or not in PENDING status.
         """
-        pm = await session.get(PendingMatch, pending_id, populate_existing=True)
-        if pm is None:
-            raise ValueError(f"Pending match {pending_id} not found")
-        if pm.status != PendingMatchStatus.PENDING:
-            raise ValueError(f"Pending match {pending_id} is not pending (status={pm.status})")
+        pm = await _pending_for_decision(session, pending_id, bulk=bulk)
 
         if pm.match_details.get("source_kind") == "dc":
             if pm.match_details.get("failure_class"):
@@ -434,6 +451,8 @@ class InterventionService:
             return await self._approve_direct_match(session, pm, direct_attempt_id)
 
         if self._download_service is None:
+            if bulk:
+                raise InterventionConflictError("No download client is configured. Check Settings.")
             raise RuntimeError("No download service configured")
 
         await check_approval(session, pm, serialize=True)
@@ -795,6 +814,7 @@ class InterventionService:
         reason: str | None = None,
         *,
         blocklist: bool = False,
+        bulk: bool = False,
     ) -> bool:
         """Reject for this issue only, or explicitly blocklist the release globally.
 
@@ -803,11 +823,7 @@ class InterventionService:
         Raises:
             ValueError: If pending match not found or not in PENDING status.
         """
-        pm = await session.get(PendingMatch, pending_id, populate_existing=True)
-        if pm is None:
-            raise ValueError(f"Pending match {pending_id} not found")
-        if pm.status != PendingMatchStatus.PENDING:
-            raise ValueError(f"Pending match {pending_id} is not pending (status={pm.status})")
+        pm = await _pending_for_decision(session, pending_id, bulk=bulk)
 
         from pullbox.core.partial_issue import needs_complete_copy
 
@@ -837,6 +853,10 @@ class InterventionService:
                 DirectAcquisitionState.CANCELLED,
                 DirectAcquisitionState.FAILED,
             }:
+                if bulk:
+                    raise InterventionConflictError(
+                        "This download has ended. Review the result individually."
+                    )
                 if blocklist:
                     raise InterventionConflictError(
                         "This download has ended. Dismiss the review instead."

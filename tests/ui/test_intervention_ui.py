@@ -652,8 +652,8 @@ class TestHandlersDirect:
             body,
         )
         assert ":data-intervention-bulk-busy=\"bulkActionBusy ? 'true' : 'false'\"" in body
-        assert "hx-on::before-request=\"bulkActionBusy = 'approve'\"" in body
-        assert "hx-on::before-request=\"bulkActionBusy = 'reject'\"" in body
+        assert "@htmx:before-request=\"bulkActionBusy = 'approve'\"" in body
+        assert "@htmx:before-request=\"bulkActionBusy = 'reject'\"" in body
         assert "Approving..." in body
         assert "Rejecting..." in body
         assert ':disabled="bulkActionBusy || selectedIds.length === 0"' in body
@@ -1521,6 +1521,101 @@ class TestHandlersDirect:
 
 class TestBulkActionsUI:
     """Tests for bulk approve/reject HTMX endpoints."""
+
+    async def test_mixed_approval_explains_each_exception(self, client, _db_factory):
+        from pullbox.services.direct_acquisition_planner_service import (
+            DirectAcquisitionPlanningError,
+        )
+        from pullbox.services.intervention_policy import InterventionConflictError
+
+        ids = await _seed_pending_matches(_db_factory, count=4)
+        with (
+            patch("pullbox.composition.services.build_domain_download_service", return_value=None),
+            patch(
+                "pullbox.services.intervention_service.InterventionService.approve_match",
+                side_effect=[
+                    MagicMock(),
+                    InterventionConflictError("This issue is already owned. Check Issue Details."),
+                    RuntimeError("private-client-token"),
+                    DirectAcquisitionPlanningError("artifact_coverage_unverified", "raw message"),
+                ],
+            ),
+        ):
+            response = await client.post(
+                "/htmx/intervention/bulk-approve",
+                headers={"HX-Target": "intervention-queue-results"},
+                data={"ids": ",".join(map(str, ids)), "search": "Batman"},
+            )
+        assert response.status_code == 200
+        assert 'data-testid="intervention-bulk-feedback"' in response.text
+        feedback = response.text.split('data-testid="intervention-bulk-feedback"')[1].split(
+            "</section>"
+        )[0]
+        assert re.search(r'href="/issues/\d+"[^>]*>Batman #1</a>', feedback)
+        assert (
+            "1 approved" in response.text
+            and "2 skipped" in response.text
+            and "1 failed" in response.text
+        )
+        assert "already owned" in response.text and "Check Downloads" in response.text
+        assert "coverage" in response.text and "individually" in response.text
+        assert "private-client-token" not in response.text and "raw message" not in response.text
+        assert "search=Batman" in response.text
+        assert 'id="intervention-queue-results"' in response.text
+        assert 'id="intervention-tabs"' in response.text
+        assert 'id="sidebar-badge-intervention"' in response.text
+        assert json.loads(response.headers["HX-Trigger"])["toast"]["level"] == "warning"
+
+    async def test_invalid_bulk_context_does_not_act_before_validation(self, client, _db_factory):
+        [pending_id] = await _seed_pending_matches(_db_factory, count=1)
+        for data in ({"ids": str(pending_id), "page": "invalid"}, {"ids": f"{pending_id},bad-id"}):
+            response = await client.post("/htmx/intervention/bulk-reject", data=data)
+            assert response.status_code == 400
+        async with _db_factory() as session:
+            assert (
+                await session.get_one(PendingMatch, pending_id)
+            ).status == PendingMatchStatus.PENDING
+
+    async def test_rejection_history_keeps_original_comparison_and_scope(self, client, _db_factory):
+        reject, block, expired = await _seed_pending_matches(_db_factory, count=3)
+        async with _db_factory.begin() as session:
+            row = await session.get_one(PendingMatch, reject)
+            row.match_details = {
+                **row.match_details,
+                "comparison": {
+                    "series": {"expected": "Original title", "detected": "<script>Title</script>"}
+                },
+            }
+            stale = await session.get_one(PendingMatch, expired)
+            stale.status = PendingMatchStatus.EXPIRED
+            stale.match_details = {
+                **stale.match_details,
+                "resolution_reason": "candidate_not_found",
+            }
+        response = await client.post(
+            "/htmx/intervention/bulk-reject", data={"ids": f"{reject},{expired}"}
+        )
+        assert "1 rejected" in response.text and "1 skipped" in response.text
+        assert "Release2.cbz" in response.text and "History" in response.text
+        assert json.loads(response.headers["HX-Trigger"])["toast"]["level"] == "warning"
+        await client.post(f"/htmx/intervention/{block}/reject", data={"blocklist": "true"})
+        detail = await client.get(f"/htmx/intervention/history/{reject}/detail")
+        assert "Rejected for this issue" in detail.text
+        assert "Needs review" not in detail.text
+        assert "Original title" in detail.text and "&lt;script&gt;Title" in detail.text
+        assert "Find another result" not in detail.text and "<form" not in detail.text
+        legacy = await client.get(f"/htmx/intervention/history/{block}/detail")
+        assert "Release blocklisted" in legacy.text and "No comparison was saved" in legacy.text
+        assert "Expected" not in legacy.text
+        gone = await client.get(f"/htmx/intervention/history/{expired}/detail")
+        assert "no longer available" in gone.text and "review window" not in gone.text
+        for outcome, included, excluded in [
+            ("match_rejected", reject, block),
+            ("release_blocklisted", block, reject),
+        ]:
+            history = await client.get(f"/intervention?tab=history&outcome={outcome}")
+            assert f'id="intervention-history-item-{included}"' in history.text
+            assert f'id="intervention-history-item-{excluded}"' not in history.text
 
     @pytest.mark.asyncio
     async def test_bulk_approve_htmx(

@@ -19,7 +19,6 @@ from pullbox.schemas.intervention import (
     ApproveResponse,
     BulkActionRequest,
     BulkActionResponse,
-    BulkActionResult,
     IssueContext,
     PendingMatchCountResponse,
     PendingMatchListResponse,
@@ -27,6 +26,7 @@ from pullbox.schemas.intervention import (
     RejectRequest,
 )
 from pullbox.services.direct_artifact_quarantine import DirectArtifactValidationError
+from pullbox.services.intervention_bulk import run_bulk_intervention
 from pullbox.services.intervention_policy import InterventionConflictError
 from pullbox.services.intervention_service import (
     InterventionService,
@@ -159,25 +159,8 @@ async def bulk_approve(
     download_svc = built[0] if built is not None else None
     svc = InterventionService(download_service=download_svc)
 
-    results: list[BulkActionResult] = []
-    for pm_id in body.ids:
-        try:
-            await svc.approve_match(session, pm_id)
-            results.append(BulkActionResult(id=pm_id, success=True))
-        except (ValueError, RuntimeError, Exception) as exc:
-            logger.warning("bulk_approve_item_failed", pending_id=pm_id, error=str(exc))
-            results.append(BulkActionResult(id=pm_id, success=False, error=str(exc)))
-
-    succeeded = sum(1 for r in results if r.success)
-    logger.info(
-        "bulk_approve_completed", total=len(results), succeeded=succeeded, user=user.username
-    )
-
-    return BulkActionResponse(
-        processed=len(results),
-        succeeded=succeeded,
-        failed=len(results) - succeeded,
-        results=results,
+    return await run_bulk_intervention(
+        session, svc, body.ids, action="approve", username=user.username
     )
 
 
@@ -190,29 +173,8 @@ async def bulk_reject(
     """Reject multiple pending matches in one request."""
     svc = InterventionService()
 
-    results: list[BulkActionResult] = []
-    for pm_id in body.ids:
-        try:
-            await svc.reject_match(session, pm_id, reason=body.reason)
-            results.append(BulkActionResult(id=pm_id, success=True))
-        except (ValueError, Exception) as exc:
-            logger.warning("bulk_reject_item_failed", pending_id=pm_id, error=str(exc))
-            results.append(BulkActionResult(id=pm_id, success=False, error=str(exc)))
-
-    succeeded = sum(1 for r in results if r.success)
-    logger.info(
-        "bulk_reject_completed",
-        total=len(results),
-        succeeded=succeeded,
-        user=user.username,
-        reason=body.reason,
-    )
-
-    return BulkActionResponse(
-        processed=len(results),
-        succeeded=succeeded,
-        failed=len(results) - succeeded,
-        results=results,
+    return await run_bulk_intervention(
+        session, svc, body.ids, action="reject", reason=body.reason, username=user.username
     )
 
 

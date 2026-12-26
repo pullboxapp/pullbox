@@ -1,3 +1,9 @@
+{% with oob=true %}{% include "partials/intervention_tabs.html" %}{% endwith %}
+<span id="sidebar-badge-intervention" hx-swap-oob="innerHTML">
+  {% with count=queue_count, badge_classes="count-badge-warning" %}
+    {% include "partials/sidebar_count_badge.html" %}
+  {% endwith %}
+</span>
 <div
   id="intervention-queue-header-metrics"
   data-testid="intervention-queue-header-metrics"
