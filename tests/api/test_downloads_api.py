@@ -148,7 +148,7 @@ async def torrent_source(db_factory, monkeypatch):
     indexer = AsyncMock()
     indexer.browser_resolver_enabled = False
     indexer.fetch_torrent_descriptor.return_value = TorznabDescriptor(
-        content=b"fixture-torrent",
+        content=b"d4:infod4:name7:fixtureee",
         magnet_url=None,
     )
 
@@ -508,6 +508,30 @@ class TestDownloadPostProcessingRetry:
 
 class TestDownloadRetry:
     @pytest.mark.asyncio
+    async def test_unconfirmed_retry_cannot_repeat_the_handoff(
+        self,
+        client: AsyncClient,
+        db_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        issue_id = await _seed_issue(db_factory)
+        download_id = await _seed_download(db_factory, issue_id)
+        mock_client = AsyncMock(client_type="sabnzbd")
+        mock_client.add_nzb.side_effect = TimeoutError("private-data")
+
+        async def register(_session, registry):
+            registry.register_download_client(1, mock_client)
+
+        with patch("pullbox.composition.providers.register_download_clients", register):
+            url = f"/api/v1/downloads/{download_id}/retry"
+            response = await client.post(url)
+            assert response.status_code == 409 and "Downloads" in response.json()["detail"]
+            assert (await client.post(url)).status_code == 409
+        mock_client.add_nzb.assert_awaited_once()
+        row = await _get_download(db_factory, download_id)
+        assert row.state == DownloadState.QUEUED and row.external_id is None
+        assert row.max_retries == 0 and row.next_retry_at is None
+
+    @pytest.mark.asyncio
     async def test_retry_failed_direct_download_uses_native_runner(
         self,
         client: AsyncClient,
@@ -646,7 +670,7 @@ class TestDownloadRetry:
 
         assert response.status_code == 200
         mock_client.add_torrent_data.assert_awaited_once_with(
-            b"fixture-torrent",
+            b"d4:infod4:name7:fixtureee",
             "Batman 004 (2025)",
         )
         mock_client.add_torrent.assert_not_awaited()
@@ -656,7 +680,7 @@ class TestDownloadRetry:
         assert issue.status == IssueStatus.DOWNLOADING
 
     @pytest.mark.asyncio
-    async def test_retry_failed_torrent_returns_provider_error_without_advancing_state(
+    async def test_retry_torrent_with_uncertain_client_error_stays_reserved(
         self,
         client: AsyncClient,
         db_factory: async_sessionmaker[AsyncSession],
@@ -689,13 +713,16 @@ class TestDownloadRetry:
 
             response = await client.post(f"/api/v1/downloads/{download_id}/retry")
 
-        assert response.status_code == 502
-        assert response.json()["detail"] == provider_message
+        assert response.status_code == 409
+        assert "Downloads" in response.json()["detail"]
+        assert provider_message not in response.text
         mock_client.add_torrent.assert_not_awaited()
+        mock_client.add_torrent_data.assert_awaited_once()
         download = await _get_download(db_factory, download_id)
-        assert download.state == DownloadState.FAILED
-        assert download.external_id == "download-ext"
-        assert download.error_message == "Cancelled by user"
+        assert download.state == DownloadState.QUEUED
+        assert download.external_id is None
+        assert download.max_retries == 0 and not download.next_retry_at
+        assert download.error_message == response.json()["detail"]
         issue = await _get_issue(db_factory, issue_id)
         assert issue.status == IssueStatus.OWNED
 
@@ -982,7 +1009,7 @@ class TestDownloadRouteFunctions:
 
         assert result == {"status": "sent"}
         mock_client.add_torrent_data.assert_awaited_once_with(
-            b"fixture-torrent",
+            b"d4:infod4:name7:fixtureee",
             "Batman 004 (2025)",
         )
         mock_client.add_torrent.assert_not_awaited()

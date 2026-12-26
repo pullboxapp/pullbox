@@ -25,7 +25,7 @@ from pullbox.models.direct_acquisition import (
     DirectProviderState,
     DirectProviderTrustLevel,
 )
-from pullbox.models.download import DownloadState
+from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
 from pullbox.models.issue import Issue, IssueStatus, IssueType
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.models.search_log import SearchLog, SearchType
@@ -43,6 +43,7 @@ from pullbox.services.intervention_service import InterventionService
 from pullbox.services.release_validator import ReleaseValidator
 from pullbox.services.search_acquisition_router import route_search_acquisition
 from pullbox.services.search_targets import IssueSearchOutcome, IssueSearchTarget
+from pullbox.services.submission_guard import UNCONFIRMED
 from tests.sqlite_schema import create_test_schema
 
 if TYPE_CHECKING:
@@ -574,6 +575,64 @@ async def test_non_intervention_direct_failure_falls_back_to_ranked_indexer(
     assert routed.notices == ("GetComics quota exhausted; continuing with other sources.",)
     download_service.send_to_client.assert_awaited_once()
     intervention_service.create_direct_pending_match.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_search_cannot_bypass_a_previous_unconfirmed_download(
+    db_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    target, provider, search_log_id = await _seed(db_factory)
+    service, intervention, runner = AsyncMock(), AsyncMock(), AsyncMock()
+    async with db_factory() as session:
+        row = DownloadHistory(
+            issue_id=target.issue_id,
+            title="Earlier release",
+            download_client=DownloadClientType.SABNZBD,
+            download_url="https://indexer.invalid/earlier",
+            state=DownloadState.QUEUED,
+            error_message=UNCONFIRMED,
+        )
+        session.add(row)
+        await session.commit()
+        routed = await route_search_acquisition(
+            session,
+            outcome=_outcome_with_indexer_fallback(target, provider),
+            search_log_id=search_log_id,
+            eval_kwargs={},
+            type_thresholds={"issue": "high"},
+            download_service=service,
+            intervention_service=intervention,
+            runner=runner,
+            source_priority=["direct", "usenet", "torrent"],
+        )
+    assert routed.action_status == "unconfirmed" and routed.download_id == row.id
+    service.send_to_client.assert_not_awaited()
+    runner.dispatch.assert_not_awaited()
+    intervention.create_pending_match.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_indexer_stops_before_another_source(
+    db_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    target, _provider, search_log_id = await _seed(db_factory)
+    service = AsyncMock()
+    service.send_to_client.return_value = SimpleNamespace(id=61, state=DownloadState.QUEUED)
+    async with db_factory() as session:
+        routed = await route_search_acquisition(
+            session,
+            outcome=_outcome_with_indexer_queue_fallback(target),
+            search_log_id=search_log_id,
+            eval_kwargs={},
+            type_thresholds={"issue": "high"},
+            download_service=service,
+            intervention_service=AsyncMock(),
+            runner=None,
+            source_priority=["usenet", "torrent", "direct"],
+        )
+    assert routed.action_status == "unconfirmed" and routed.download_id == 61
+    assert not routed.grabbed and not routed.queued
+    service.send_to_client.assert_awaited_once()
 
 
 @pytest.mark.asyncio

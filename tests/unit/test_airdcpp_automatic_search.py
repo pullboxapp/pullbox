@@ -214,7 +214,7 @@ async def test_unavailable_automatic_dc_client_falls_back_to_indexer(
     intervention = AsyncMock()
 
     routed = await route_search_acquisition(
-        AsyncMock(),
+        AsyncMock(scalar=AsyncMock(return_value=None)),
         outcome=outcome,
         search_log_id=1,
         eval_kwargs={},

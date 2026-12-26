@@ -114,6 +114,7 @@ from pullbox.services.search_types import SearchEvalKwargs
 from pullbox.services.secondary_operation_progress import (
     project_issue_import_operation_progress,
 )
+from pullbox.services.submission_guard import UNCONFIRMED, SubmissionHeldError, held_download_id
 from pullbox.tasks.direct_acquisition_task import get_direct_acquisition_runner
 from pullbox.tasks.issue_import_task import (
     cancel_issue_import_run,
@@ -864,17 +865,23 @@ async def grab_release(
             "The originating indexer is no longer available. Run the search again."
         )
 
-    download = await download_svc.grab_release(
-        session,
-        issue_id=issue_id,
-        download_url=body.download_url,
-        title=body.title,
-        indexer_name=body.indexer_name,
-        indexer_id=body.indexer_id,
-        is_torrent=body.is_torrent,
-        file_size=body.file_size,
-        replace_existing_file=replace_existing_file,
-    )
+    try:
+        download = await download_svc.grab_release(
+            session,
+            issue_id=issue_id,
+            download_url=body.download_url,
+            title=body.title,
+            indexer_name=body.indexer_name,
+            indexer_id=body.indexer_id,
+            is_torrent=body.is_torrent,
+            file_size=body.file_size,
+            replace_existing_file=replace_existing_file,
+        )
+    except SubmissionHeldError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if download.state == DownloadState.QUEUED:
+        await session.commit()
+        raise HTTPException(status_code=409, detail=UNCONFIRMED)
     if download.state == DownloadState.FAILED:
         detail = download.error_message or "Download client rejected the release."
         await session.commit()
@@ -927,6 +934,8 @@ async def grab_direct_release(
     attempt = await session.get(DirectAcquisitionAttempt, body.direct_attempt_id)
     if attempt is None or attempt.issue_id != issue_id:
         raise NotFoundError("Direct acquisition", body.direct_attempt_id)
+    if await held_download_id(session, issue_id) is not None:
+        raise HTTPException(status_code=409, detail=UNCONFIRMED)
 
     issue_result = await session.execute(
         select(Issue).options(joinedload(Issue.library_file)).where(Issue.id == issue_id)
@@ -1143,6 +1152,13 @@ async def download_issue(
         raise NotFoundError("Issue", issue_id)
 
     issue_was_skipped = issue.status == IssueStatus.SKIPPED
+    if (held := await held_download_id(session, issue_id)) is not None:
+        return {
+            "issue_id": issue_id,
+            "status": "unconfirmed",
+            "message": UNCONFIRMED,
+            "download_id": held,
+        }
 
     bundle = await _run_issue_search(
         session,
@@ -1268,6 +1284,7 @@ async def download_issue(
         }
 
     messages = {
+        "unconfirmed": UNCONFIRMED,
         "source_unavailable": "Matches found, but downloads could not be queued.",
         "already_downloading": "This issue already has an active download.",
         "already_owned": (

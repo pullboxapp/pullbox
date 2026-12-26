@@ -14736,7 +14736,7 @@ function downloadsPage(config) {
             if (!res.ok && res.status !== 204) {
               throw new Error(held ? "Could not clear the hold." : "Failed to cancel download.");
             }
-            self.dispatchToast(held ? "Hold cleared. Return to Intervention to review the match." : "Download cancelled.", "success");
+            self.dispatchToast(held ? "Hold cleared. No request was resubmitted." : "Download cancelled.", "success");
             self.refreshContent();
           })
           .catch(function (err) {
@@ -21020,6 +21020,8 @@ function seriesDetailPage(config) {
             emitToast("Queued " + issue.label + " for review", "info");
           } else if (data.status === "no_results") {
             emitToast("No results found for " + issue.label, "warning");
+          } else if (data.status === "unconfirmed") {
+            emitToast(data.message || "Request unconfirmed. Check Downloads.", "warning");
           } else if (data.status === "source_unavailable") {
             var queueMessage = data.message || "Matches found, but downloads could not be queued.";
             if (Array.isArray(data.notices) && data.notices.length) {

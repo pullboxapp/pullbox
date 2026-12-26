@@ -1,4 +1,4 @@
-"""Read-only client discovery and guarded adoption of an existing reviewed transfer."""
+"""Read-only client discovery and guarded adoption of an unconfirmed transfer."""
 
 from __future__ import annotations
 
@@ -21,7 +21,8 @@ from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.providers.base import ReviewedNZBClient
 from pullbox.services.download_operation_progress import project_download_operation_progress
 from pullbox.services.download_service import ReviewSubmissionFailure
-from pullbox.services.intervention_policy import InterventionConflictError, check_approval
+from pullbox.services.intervention_policy import InterventionConflictError, check_download_target
+from pullbox.services.submission_guard import awaiting_client, download_identity
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -40,7 +41,7 @@ class ClientCheckError(Exception):
 @dataclass(frozen=True)
 class Hold:
     download_id: int
-    review_id: int
+    review_id: int | None
     issue_id: int
     client_id: int
     client_type: DownloadClientType
@@ -51,6 +52,8 @@ class Hold:
     hashes: frozenset[str]
     manual: bool
     created_at: datetime
+    retry: bool = False
+    replacement: str | None = None
 
 
 @dataclass(frozen=True)
@@ -63,7 +66,10 @@ class ClientMatch:
 def is_submission_hold(download: DownloadHistory) -> bool:
     return (
         download.state == DownloadState.QUEUED
-        and download.error_message == ReviewSubmissionFailure.UNCONFIRMED
+        and (
+            download.error_message == ReviewSubmissionFailure.UNCONFIRMED
+            or download.submission_hold is not None
+        )
         and not download.external_id
         and download.download_client not in {DownloadClientType.DIRECT, DownloadClientType.AIRDCPP}
     )
@@ -93,36 +99,65 @@ async def held_submissions(session: AsyncSession, download_id: int | None = None
             DownloadClientConfig,
             DownloadClientConfig.id == DownloadHistory.download_client_config_id,
         )
-        .join(PendingMatch, PendingMatch.issue_id == DownloadHistory.issue_id)
+        .outerjoin(
+            PendingMatch,
+            (PendingMatch.issue_id == DownloadHistory.issue_id)
+            & DownloadHistory.submission_hold.is_(None)
+            & (PendingMatch.status == PendingMatchStatus.PENDING)
+            & (PendingMatch.release_title == DownloadHistory.title)
+            & (PendingMatch.download_url == DownloadHistory.download_url),
+        )
         .where(
             DownloadHistory.state == DownloadState.QUEUED,
-            DownloadHistory.error_message == ReviewSubmissionFailure.UNCONFIRMED,
+            (DownloadHistory.error_message == ReviewSubmissionFailure.UNCONFIRMED)
+            | DownloadHistory.submission_hold.is_not(None),
             DownloadHistory.external_id.is_(None),
             DownloadClientConfig.enabled.is_(True),
             DownloadClientConfig.client_type == DownloadHistory.download_client,
-            PendingMatch.status == PendingMatchStatus.PENDING,
-            PendingMatch.release_title == DownloadHistory.title,
-            PendingMatch.download_url == DownloadHistory.download_url,
         )
         .execution_options(populate_existing=True)
     )
     if download_id is not None:
         query = query.where(DownloadHistory.id == download_id)
-    else:
-        query = query.where(DownloadHistory.created_at >= datetime.now(UTC) - _AUTO_WINDOW)
     matches: dict[int, list[Hold]] = defaultdict(list)
     for download, review, endpoint in await session.execute(query):
-        if not is_submission_hold(download) or not download.download_client_config_id:
-            continue
-        kind = download.download_client
         if (
-            review.is_torrent != kind.is_torrent
-            or download.protocol != kind.acquisition_protocol
-            or review.indexer_id != download.indexer_id
-            or review.file_size != download.file_size
+            not is_submission_hold(download)
+            or not download.download_client_config_id
+            or (download_id is not None and awaiting_client(download))
         ):
             continue
-        details = review.match_details.get("submission_hold")
+        kind = download.download_client
+        if download.protocol != kind.acquisition_protocol:
+            continue
+        started = download.created_at
+        replacement = None
+        retry = False
+        if review is not None:
+            if (
+                review.is_torrent != kind.is_torrent
+                or review.indexer_id != download.indexer_id
+                or review.file_size != download.file_size
+            ):
+                continue
+            details = review.match_details.get("submission_hold")
+        else:
+            details = download.submission_hold
+            if not isinstance(details, dict) or details.get("identity") != download_identity(
+                download
+            ):
+                continue
+            try:
+                started = datetime.fromisoformat(str(details.get("started")))
+            except ValueError:
+                continue
+            if started.tzinfo is None:
+                continue
+            retry = details.get("retry") is True
+            if download.replace_existing_file:
+                replacement = details.get("replacement")
+                if not isinstance(replacement, str) or not replacement:
+                    continue
         if details is not None and (
             not isinstance(details, dict)
             or details.get("download_id") != download.id
@@ -136,7 +171,7 @@ async def held_submissions(session: AsyncSession, download_id: int | None = None
         matches[download.id].append(
             Hold(
                 download.id,
-                review.id,
+                review.id if review else None,
                 download.issue_id,
                 download.download_client_config_id,
                 kind,
@@ -145,8 +180,10 @@ async def held_submissions(session: AsyncSession, download_id: int | None = None
                 endpoint,
                 details.get("reference"),
                 hashes,
-                bool(details.get("manual")) or not details,
-                download.created_at,
+                bool(details.get("manual")) or not details or awaiting_client(download),
+                started,
+                retry,
+                replacement,
             )
         )
     return [rows[0] for rows in matches.values() if len(rows) == 1]
@@ -268,9 +305,17 @@ async def reconnect(session: AsyncSession, hold: Hold, match: ClientMatch, *, ma
     )
     if in_use is not None:
         return False
-    review = await session.get_one(PendingMatch, hold.review_id)
+    review = await session.get_one(PendingMatch, hold.review_id) if hold.review_id else None
     try:
-        await check_approval(session, review, serialize=True, reconnecting=hold.download_id)
+        await check_download_target(
+            session,
+            hold.issue_id,
+            {hold.title},
+            pending=review,
+            reconnecting=hold.download_id,
+            retry=hold.retry,
+            replacement=hold.replacement,
+        )
     except InterventionConflictError:
         logger.info(
             "submission_review_changed", download_id=hold.download_id, issue_id=hold.issue_id
@@ -283,10 +328,14 @@ async def reconnect(session: AsyncSession, hold: Hold, match: ClientMatch, *, ma
     row.error_message = row.next_retry_at = None
     row.max_retries = 0
     (await session.get_one(Issue, hold.issue_id)).status = IssueStatus.DOWNLOADING
-    review.match_details = {k: v for k, v in review.match_details.items() if k != "submission_hold"}
-    review.status = PendingMatchStatus.APPROVED
-    review.resolved_at = datetime.now(UTC)
-    review.resolved_by = "user" if manual else "system"
+    row.submission_hold = None
+    if review is not None:
+        review.match_details = {
+            k: v for k, v in review.match_details.items() if k != "submission_hold"
+        }
+        review.status = PendingMatchStatus.APPROVED
+        review.resolved_at = datetime.now(UTC)
+        review.resolved_by = "user" if manual else "system"
     await project_download_operation_progress(session, row)
     logger.info(
         "submission_reconnected",
@@ -305,8 +354,10 @@ async def reconcile_submissions(
     async with factory() as session:
         holds = await held_submissions(session)
     grouped: dict[int, list[Hold]] = defaultdict(list)
+    cutoff = datetime.now(UTC) - _AUTO_WINDOW
     for hold in holds:
-        if not hold.manual and (hold.hashes or hold.reference):
+        # Old reservations still matter when two attempts share the same torrent.
+        if hold.created_at >= cutoff and not hold.manual and (hold.hashes or hold.reference):
             grouped[hold.client_id].append(hold)
     recovered = 0
     for group in grouped.values():
@@ -331,13 +382,17 @@ async def reconcile_submissions(
                 # A later disappearance must not turn an ambiguous snapshot into proof.
                 async with factory.begin() as session:
                     if await _claim_hold(session, hold):
-                        review = await session.get_one(PendingMatch, hold.review_id)
-                        details = review.match_details.get("submission_hold")
-                        if details:
-                            review.match_details = {
-                                **review.match_details,
-                                "submission_hold": {**details, "manual": True},
-                            }
+                        if hold.review_id is None:
+                            row = await session.get_one(DownloadHistory, hold.download_id)
+                            row.submission_hold = {**(row.submission_hold or {}), "manual": True}
+                        else:
+                            review = await session.get_one(PendingMatch, hold.review_id)
+                            details = review.match_details.get("submission_hold")
+                            if details:
+                                review.match_details = {
+                                    **review.match_details,
+                                    "submission_hold": {**details, "manual": True},
+                                }
                 logger.info(
                     "submission_needs_review",
                     download_id=hold.download_id,

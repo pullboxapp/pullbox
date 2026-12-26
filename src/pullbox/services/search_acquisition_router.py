@@ -42,6 +42,7 @@ from pullbox.services.intervention_comparison import Comparison, review_comparis
 from pullbox.services.search_review import review_notes
 from pullbox.services.search_runtime import should_auto_grab
 from pullbox.services.search_source_selection import rank_search_sources
+from pullbox.services.submission_guard import SubmissionHeldError, held_download_id
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -151,6 +152,15 @@ async def route_search_acquisition(
     if stopped := await _stop_if_ineligible(session, eligibility_check):
         return stopped
     target = outcome.target
+    if (held := await held_download_id(session, target.issue_id)) is not None:
+        return SearchAcquisitionRoutingResult(
+            0,
+            0,
+            "unconfirmed",
+            None,
+            "indexer",
+            download_id=held,
+        )
     discoveries: tuple[DirectSearchDiscovery, ...] = ()
     if outcome.direct_outcome is not None:
         discoveries = await persist_direct_search_discoveries(
@@ -190,12 +200,27 @@ async def route_search_acquisition(
                         selected.release,
                         target.issue_id,
                     )
+                except SubmissionHeldError:
+                    return SearchAcquisitionRoutingResult(
+                        0, 0, "unconfirmed", confidence, "indexer"
+                    )
                 except ProviderError:
                     notices.append(_indexer_failure_notice(selected.release.indexer_name))
                     continue
                 if getattr(download, "state", None) == DownloadState.FAILED:
                     notices.append(_indexer_failure_notice(selected.release.indexer_name))
                     continue
+                if getattr(download, "state", None) == DownloadState.QUEUED:
+                    return SearchAcquisitionRoutingResult(
+                        0,
+                        0,
+                        "unconfirmed",
+                        confidence,
+                        "indexer",
+                        tuple(notices),
+                        download_id=getattr(download, "id", None),
+                        release_title=selected.release.title,
+                    )
                 return SearchAcquisitionRoutingResult(
                     1,
                     0,

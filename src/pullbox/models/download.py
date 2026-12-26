@@ -143,6 +143,7 @@ class DownloadHistory(Base, IdentityMixin, TimestampMixin):
     downloaded_path: Mapped[str | None] = mapped_column(String(1000))
     final_path: Mapped[str | None] = mapped_column(String(1000))
     error_message: Mapped[str | None] = mapped_column(Text)
+    submission_hold: Mapped[dict[str, object] | None] = mapped_column(JSON(none_as_null=True))
 
     # Retry
     retry_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")

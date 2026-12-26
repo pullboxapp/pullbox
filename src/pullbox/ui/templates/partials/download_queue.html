@@ -193,6 +193,7 @@
                       {% endif %}
                       <button
                         @click="cancelDownload({{ dl.id }}, $el)"
+                        {% if row.awaiting_client %}disabled{% endif %}
                         data-testid="downloads-queue-cancel-{{ dl.id }}"
                         class="downloads-action-btn is-danger"
                         data-tip="Cancel download"

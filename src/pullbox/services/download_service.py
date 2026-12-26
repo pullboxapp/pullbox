@@ -13,13 +13,20 @@ from sqlalchemy import select
 
 from pullbox.core.acquisition import AcquisitionProtocol
 from pullbox.core.events import DownloadFailed, DownloadStarted, EventBus
-from pullbox.core.exceptions import NotFoundError, ProviderError
+from pullbox.core.exceptions import NotFoundError, ProviderError, ValidationError
 from pullbox.core.torrent_metadata import magnet_info_hashes, torrent_info_hashes
 from pullbox.models.client import DownloadClientConfig
 from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.providers.base import DownloadClientError, ReviewedNZBClient
 from pullbox.services.download_history_classification import download_history_clause
+from pullbox.services.submission_guard import UNCONFIRMED as HOLD_MESSAGE
+from pullbox.services.submission_guard import (
+    SubmissionHeldError,
+    check_submission_slot,
+    claim_response,
+    reserve_handoff,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -33,14 +40,11 @@ logger = structlog.get_logger(__name__)
 
 
 class ReviewSubmissionFailure(StrEnum):
-    """Safe messages for a reviewed download, never raw provider responses."""
+    """Safe messages for a download handoff, never raw provider responses."""
 
     SOURCE = "Could not retrieve the release from the indexer. Try again or find another result."
-    REFUSED = "The download client refused this release. Check the client before approving again."
-    UNCONFIRMED = (
-        "The download client did not confirm this request. Check its queue and history. "
-        "Clear the hold in Downloads only if the request was not accepted."
-    )
+    REFUSED = "The download client refused this release. Check the client before trying again."
+    UNCONFIRMED = HOLD_MESSAGE
     FAILED = "The download could not be submitted. Check Downloads before trying again."
 
 
@@ -94,6 +98,7 @@ class DownloadService:
             )
 
         # Record which client will handle this download
+        await check_submission_slot(session, issue_id)
         client_type = DownloadClientType(client.client_type)
         config = await self._persisted_config_for_client(session, client)
         client_config_id = config.id if config else None
@@ -112,106 +117,132 @@ class DownloadService:
         session.add(download)
         await session.flush()
 
-        hashes: set[str] = set()
-        reference = uuid4().hex if review else None
-        try:
-            if release.protocol is AcquisitionProtocol.TORRENT:
-                external_id = await self.add_torrent_to_client(
-                    client,
-                    url=release.download_url,
-                    title=release.title,
-                    indexer_id=indexer_id,
-                    download_id=download.id,
-                    reviewed=review is not None,
-                    expected_hashes=hashes if review else None,
-                )
-            elif release.protocol is AcquisitionProtocol.USENET:
-                if reference and isinstance(client, ReviewedNZBClient):
-                    external_id = await client.add_reviewed_nzb(
-                        release.download_url, release.title, reference
-                    )
-                else:
-                    external_id = await client.add_nzb(release.download_url, release.title)
-            else:
-                raise ProviderError(
-                    "download",
-                    f"Unsupported acquisition protocol: {release.protocol.value}",
-                )
-
-            if review and (not isinstance(external_id, str) or not external_id.strip()):
-                raise DownloadClientError("Client did not return a transfer ID")
-            download.external_id = external_id
-            download.state = DownloadState.SENT
-            download.sent_at = datetime.now(UTC)
-
-            # Update issue status
-            issue = await session.get(Issue, issue_id)
-            if issue:
-                issue.status = IssueStatus.DOWNLOADING
-
+        await self._handoff(session, download, client, config, review=review)
+        if download.state == DownloadState.SENT:
             await self._event_bus.emit(
-                DownloadStarted(
-                    download_id=download.id,
-                    issue_id=issue_id,
-                    client_type=client_type,
-                )
+                DownloadStarted(download_id=download.id, issue_id=issue_id, client_type=client_type)
             )
-
-            log.info("download_sent", external_id=external_id, client=client.name)
-
-        except Exception as exc:
-            message = str(exc)
-            if review is not None and download.external_id is None:
-                submission = exc.submission if isinstance(exc, DownloadClientError) else "unknown"
-                if submission == "source":
-                    message = ReviewSubmissionFailure.SOURCE
-                elif submission == "refused":
-                    message = ReviewSubmissionFailure.REFUSED
-                else:
-                    # QUEUED reserves this issue without polling by title or scheduling a retry.
-                    # A timeout is not evidence that the client didn't start the download.
-                    download.state = DownloadState.QUEUED
-                    download.error_message = ReviewSubmissionFailure.UNCONFIRMED
-                    download.max_retries = 0
-                    review.match_details = {
-                        **review.match_details,
-                        "submission_hold": {
-                            "download_id": download.id,
-                            "client_id": client_config_id,
-                            "endpoint": hashlib.sha256(config.url.encode()).hexdigest()
-                            if config
-                            else None,
-                            "reference": reference,
-                            "hashes": sorted(hashes),
-                        },
-                    }
-                    log.warning(
-                        "review_submission_unconfirmed",
-                        download_id=download.id,
-                        client_type=client_type.value,
-                        error_type=type(exc).__name__,
-                    )
-                    return download
-
-            download.state = DownloadState.FAILED
-            download.error_message = message
-
+        elif download.state == DownloadState.FAILED:
             await self._event_bus.emit(
                 DownloadFailed(
                     download_id=download.id,
                     issue_id=issue_id,
-                    error=message,
+                    error=download.error_message or ReviewSubmissionFailure.FAILED,
                 )
             )
-            log.error(
-                "download_send_failed",
-                download_id=download.id,
-                client_type=client_type.value,
-                error_type=type(exc).__name__,
-                error=message,
-            )
-
         return download
+
+    async def _handoff(
+        self,
+        session: AsyncSession,
+        download: DownloadHistory,
+        client: DownloadClient,
+        config: DownloadClientConfig | None,
+        *,
+        review: PendingMatch | None = None,
+        retry: bool = False,
+    ) -> None:
+        """Only explicit refusal or failure before the add may permit another source."""
+        log = logger.bind(
+            download_id=download.id,
+            issue_id=download.issue_id,
+            client_type=download.download_client.value,
+            retry=retry,
+        )
+        hashes: set[str] = set()
+        reference = uuid4().hex
+        retry_limit = download.max_retries
+        evidence: dict[str, object] = {
+            "download_id": download.id,
+            "client_id": download.download_client_config_id,
+            "endpoint": hashlib.sha256(config.url.encode()).hexdigest() if config else None,
+            "reference": reference,
+        }
+        reserved = False
+
+        async def reserve() -> None:
+            nonlocal reserved
+            evidence["hashes"] = sorted(hashes)
+            if review is None:
+                await reserve_handoff(
+                    session,
+                    download,
+                    evidence,
+                    retry=retry,
+                )
+            reserved = True
+
+        failure = None
+        external_id = None
+        try:
+            if download.protocol is AcquisitionProtocol.TORRENT:
+                external_id = await self.add_torrent_to_client(
+                    client,
+                    url=download.download_url,
+                    title=download.title,
+                    indexer_id=download.indexer_id,
+                    download_id=download.id,
+                    reviewed=True,
+                    expected_hashes=hashes,
+                    before_send=reserve,
+                )
+            elif download.protocol is AcquisitionProtocol.USENET:
+                await reserve()
+                if isinstance(client, ReviewedNZBClient):
+                    external_id = await client.add_reviewed_nzb(
+                        download.download_url, download.title, reference
+                    )
+                else:
+                    external_id = await client.add_nzb(download.download_url, download.title)
+            else:
+                raise ProviderError("download", "Unsupported acquisition protocol")
+            if (
+                not isinstance(external_id, str)
+                or not external_id.strip()
+                or len(external_id) > 255
+            ):
+                raise DownloadClientError("Client did not return a transfer ID")
+        except Exception as exc:
+            submission = exc.submission if isinstance(exc, DownloadClientError) else "unknown"
+            if submission == "source":
+                failure = ReviewSubmissionFailure.SOURCE
+            elif submission == "refused":
+                failure = ReviewSubmissionFailure.REFUSED
+            elif not reserved:
+                # Reservation/database errors must propagate, never masquerade as a refusal.
+                raise
+            else:
+                log.warning("download_submission_unconfirmed", error_type=type(exc).__name__)
+                failure = ReviewSubmissionFailure.UNCONFIRMED
+            if failure != ReviewSubmissionFailure.UNCONFIRMED:
+                log.warning(
+                    "download_submission_failed", reason=submission, error_type=type(exc).__name__
+                )
+
+        if review is None and reserved and not await claim_response(session, download, reference):
+            log.info("download_submission_superseded")
+            raise SubmissionHeldError("The request changed. Check Downloads before trying again.")
+        download.error_message = failure
+        if failure == ReviewSubmissionFailure.UNCONFIRMED:
+            download.max_retries = 0
+            if review is not None:
+                review.match_details = {**review.match_details, "submission_hold": evidence}
+            return
+        if review is None and reserved:
+            download.submission_hold = None
+            download.max_retries = retry_limit
+
+        if failure:
+            download.state = DownloadState.FAILED
+            return
+
+        download.external_id = external_id
+        download.state = DownloadState.SENT
+        download.sent_at = datetime.now(UTC)
+        issue = await session.get(Issue, download.issue_id)
+        if issue and (not retry or issue.status in (IssueStatus.WANTED, IssueStatus.OWNED)):
+            issue.status = IssueStatus.DOWNLOADING
+        log.info("download_sent")
 
     async def grab_release(
         self,
@@ -414,31 +445,7 @@ class DownloadService:
         Used by the retry scheduler when next_retry_at has elapsed.
         Preserves retry_count so backoff state is maintained.
         """
-        download = await session.get(DownloadHistory, download_id)
-        if not download:
-            raise NotFoundError("DownloadHistory", download_id)
-
-        log = logger.bind(
-            download_id=download_id,
-            retry_count=download.retry_count,
-        )
-
-        if download.max_retries == 0 or download.state != DownloadState.RETRY_PENDING:
-            from pullbox.core.exceptions import ValidationError
-
-            raise ValidationError("This download is not scheduled for automatic retry.")
-        download.state = DownloadState.QUEUED
-        download.error_message = None
-        download.external_id = None
-        download.sent_at = None
-        download.next_retry_at = None
-
-        # noinspection PyTypeChecker
-        result = await self._send_download(download, log)
-        from pullbox.services.download_operation_progress import project_download_operation_progress
-
-        await project_download_operation_progress(session, result)
-        return result
+        return await self._retry(session, download_id, automatic=True)
 
     async def manual_retry(
         self,
@@ -446,76 +453,48 @@ class DownloadService:
         download_id: int,
     ) -> DownloadHistory:
         """User-triggered retry that resets retry_count to 0."""
+        return await self._retry(session, download_id, automatic=False)
+
+    async def _retry(
+        self,
+        session: AsyncSession,
+        download_id: int,
+        *,
+        automatic: bool,
+    ) -> DownloadHistory:
+        from pullbox.services.download_operation_progress import project_download_operation_progress
+
         download = await session.get(DownloadHistory, download_id)
         if not download:
             raise NotFoundError("DownloadHistory", download_id)
-
+        await check_submission_slot(session, download.issue_id)
+        # Re-read after serializing: another worker can have claimed this scheduled retry.
+        await session.refresh(download, with_for_update=True)
+        if automatic and (
+            download.max_retries == 0 or download.state != DownloadState.RETRY_PENDING
+        ):
+            raise ValidationError("This download is not scheduled for automatic retry.")
         if download.state not in (DownloadState.FAILED, DownloadState.RETRY_PENDING):
-            from pullbox.core.exceptions import ValidationError
-
-            raise ValidationError(
-                f"Cannot retry download in state '{download.state}'",
-            )
-
-        log = logger.bind(download_id=download_id)
-
-        # Reset retry state completely
-        download.retry_count = 0
-        download.state = DownloadState.QUEUED
-        download.error_message = None
-        download.external_id = None
-        download.sent_at = None
-        download.next_retry_at = None
-
-        # noinspection PyTypeChecker
-        result = await self._send_download(download, log)
-        from pullbox.services.download_operation_progress import project_download_operation_progress
-
-        await project_download_operation_progress(session, result)
-        return result
-
-    async def _send_download(
-        self,
-        download: DownloadHistory,
-        log: structlog.stdlib.BoundLogger,
-    ) -> DownloadHistory:
-        """Send a download to the appropriate client."""
-        protocol = AcquisitionProtocol(download.protocol)
+            raise ValidationError(f"Cannot retry download in state '{download.state}'")
         client = self.get_client_for_download(download)
-        if not client:
+        if not client or client.client_type != download.download_client.value:
             download.state = DownloadState.FAILED
             download.error_message = "No download client available"
-            # noinspection PyTypeChecker
-            return download
-
-        try:
-            if protocol is AcquisitionProtocol.TORRENT:
-                external_id = await self.add_torrent_to_client(
-                    client,
-                    url=str(download.download_url),
-                    title=str(download.title),
-                    indexer_id=download.indexer_id,
-                    download_id=download.id,
-                )
-            elif protocol is AcquisitionProtocol.USENET:
-                external_id = await client.add_nzb(str(download.download_url), str(download.title))
-            else:
-                raise ProviderError(
-                    "download",
-                    f"Unsupported acquisition protocol: {protocol.value}",
-                )
-
-            download.external_id = external_id
-            download.state = DownloadState.SENT
-            download.sent_at = datetime.now(UTC)
-
-            log.info("download_retry_sent", external_id=external_id)
-        except Exception as exc:
-            download.state = DownloadState.FAILED
-            download.error_message = str(exc)
-            log.error("download_retry_failed", error=str(exc))
-
-        # noinspection PyTypeChecker
+        else:
+            config = await self._persisted_config_for_client(session, client)
+            if config is not None:
+                download.download_client_config_id = config.id
+            if not automatic:
+                download.retry_count = 0
+            download.state = DownloadState.QUEUED
+            download.error_message = None
+            download.external_id = None
+            download.sent_at = None
+            download.next_retry_at = None
+            download.downloaded_path = None
+            download.completed_at = None
+            await self._handoff(session, download, client, config, retry=True)
+        await project_download_operation_progress(session, download)
         return download
 
     async def add_torrent_to_client(
@@ -528,11 +507,14 @@ class DownloadService:
         download_id: int,
         reviewed: bool = False,
         expected_hashes: set[str] | None = None,
+        before_send: Callable[[], Awaitable[None]] | None = None,
     ) -> str | None:
         """Fetch HTTP torrent metadata in Pullbox; only magnets go to clients as URLs."""
         if url.lower().startswith("magnet:?"):
             if expected_hashes is not None:
                 expected_hashes.update(magnet_info_hashes(url))
+            if before_send:
+                await before_send()
             return await client.add_torrent(url, title)
 
         from pullbox.tasks.download_progress import (
@@ -590,6 +572,8 @@ class DownloadService:
             raise
 
         try:
+            if before_send:
+                await before_send()
             record_transient_download_stage(download_id, "Sending torrent to download client")
             if descriptor.magnet_url:
                 external_id = await client.add_torrent(descriptor.magnet_url, title)

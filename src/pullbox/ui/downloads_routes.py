@@ -27,6 +27,7 @@ from pullbox.services.download_history_classification import (
     post_processing_failure_clause,
     post_processing_history_clause,
 )
+from pullbox.services.submission_guard import awaiting_client
 from pullbox.services.submission_reconciliation import is_submission_hold
 from pullbox.ui.formatters import format_filesize
 
@@ -81,6 +82,7 @@ class DownloadQueueRowView:
     eta_text: str | None
     is_active: bool
     submission_hold: bool = False
+    awaiting_client: bool = False
 
 
 class _LoadDownloadProgressMap(Protocol):
@@ -431,7 +433,9 @@ def build_download_queue_row_view(
     elif download.state == DownloadState.QUEUED:
         primary_phase = client_state or "Queued"
         status_pill = "pill-info"
-        if is_submission_hold(download):
+        if awaiting_client(download):
+            primary_phase = "Sending to client"
+        elif is_submission_hold(download):
             submission_hold = True
             primary_phase = "Check client"
             status_detail = (
@@ -500,6 +504,7 @@ def build_download_queue_row_view(
         eta_text=eta_text,
         is_active=is_active,
         submission_hold=submission_hold,
+        awaiting_client=awaiting_client(download),
     )
 
 

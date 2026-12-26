@@ -300,7 +300,7 @@ async def test_grab_torznab_fetches_descriptor_inside_pullbox(
     indexer = AsyncMock()
     indexer.browser_resolver_enabled = resolver_enabled
     indexer.fetch_torrent_descriptor = AsyncMock(
-        return_value=TorznabDescriptor(content=b"torrent-bytes", magnet_url=None)
+        return_value=TorznabDescriptor(content=b"d4:infod4:name7:fixtureee", magnet_url=None)
     )
     registry = _mock_registry(torrent=torrent_client)
     registry.get_indexer = lambda config_id: indexer if config_id == 42 else None
@@ -333,7 +333,9 @@ async def test_grab_torznab_fetches_descriptor_inside_pullbox(
 
     assert download.indexer_id == 42
     indexer.fetch_torrent_descriptor.assert_awaited_once()
-    torrent_client.add_torrent_data.assert_awaited_once_with(b"torrent-bytes", "Ubuntu fixture")
+    torrent_client.add_torrent_data.assert_awaited_once_with(
+        b"d4:infod4:name7:fixtureee", "Ubuntu fixture"
+    )
     torrent_client.add_torrent.assert_not_awaited()
     from pullbox.tasks.download_progress import clear_download_progress
 
@@ -628,6 +630,71 @@ async def test_grab_response_schema(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [True, False])
+async def test_unconfirmed_replacement_checks_the_original_file(
+    client: AsyncClient, _db_factory: async_sessionmaker[AsyncSession], changed: bool
+) -> None:
+    from pullbox.models.client import DownloadClientConfig
+    from pullbox.models.download import DownloadClientType
+    from pullbox.providers.base import DownloadStatus, ProviderRegistry
+    from pullbox.services.submission_reconciliation import reconcile_submissions
+
+    issue_id = await _create_owned_issue(_db_factory)
+    async with _db_factory.begin() as session:
+        session.add(
+            DownloadClientConfig(
+                id=1,
+                name="Example",
+                client_type=DownloadClientType.SABNZBD,
+                url="http://localhost:8080",
+            )
+        )
+    nzb = _mock_nzb_client()
+    nzb.add_reviewed_nzb = AsyncMock(side_effect=TimeoutError("secret"))
+    nzb.get_recent_history = AsyncMock(return_value=[])
+    registry = ProviderRegistry()
+    registry.register_download_client(1, nzb)
+    with patch(
+        "pullbox.composition.providers.build_registry",
+        new_callable=AsyncMock,
+        return_value=(registry, {}),
+    ):
+        url = f"/api/v1/issues/{issue_id}/grab"
+        response = await client.post(url, json=GRAB_BODY_NZB)
+        assert response.status_code == 409 and "Downloads" in response.json()["detail"]
+        assert (await client.post(url, json=GRAB_BODY_NZB)).status_code == 409
+    nzb.add_reviewed_nzb.assert_awaited_once()
+    nzb.add_nzb.assert_not_awaited()
+    nzb.get_queue.return_value = [
+        DownloadStatus(
+            "confirmed",
+            "renamed",
+            "downloading",
+            0.2,
+            500,
+            None,
+            None,
+            None,
+            submission_reference=nzb.add_reviewed_nzb.await_args.args[2],
+        )
+    ]
+    if changed:
+        async with _db_factory.begin() as session:
+            (await session.scalars(select(LibraryFile))).one().file_hash = "f" * 64
+    assert await reconcile_submissions(_db_factory, registry) == int(not changed)
+    async with _db_factory() as session:
+        download = (await session.scalars(select(DownloadHistory))).one()
+        assert download.replace_existing_file
+        assert download.state == (DownloadState.QUEUED if changed else DownloadState.SENT)
+    if changed:
+        assert (await client.delete(f"/api/v1/downloads/{download.id}?hold_only=true")).is_success
+        async with _db_factory() as session:
+            row = await session.get_one(DownloadHistory, download.id)
+            assert row.submission_hold is None and row.state == DownloadState.FAILED
+            assert (await session.get_one(Issue, issue_id)).status == IssueStatus.OWNED
+
+
+@pytest.mark.asyncio
 async def test_grab_updates_originating_search_log_counts(
     client: AsyncClient,
     _db_factory: async_sessionmaker[AsyncSession],
@@ -698,7 +765,11 @@ async def test_grab_failed_send_returns_error_and_does_not_increment_search_log(
         search_log_id = search_log.id
 
     torrent_client = _mock_torrent_client()
-    torrent_client.add_torrent.side_effect = RuntimeError("qBittorrent did not add torrent")
+    from pullbox.providers.base import DownloadClientError
+
+    torrent_client.add_torrent.side_effect = DownloadClientError(
+        "private refusal", submission="refused"
+    )
     registry = _mock_registry(torrent=torrent_client)
 
     with patch(
@@ -712,7 +783,8 @@ async def test_grab_failed_send_returns_error_and_does_not_increment_search_log(
         )
 
     assert resp.status_code == 502
-    assert "qBittorrent did not add torrent" in resp.json()["detail"]
+    assert "refused this release" in resp.json()["detail"]
+    assert "private refusal" not in resp.text
 
     async with _db_factory() as session:
         updated_log = await session.get(SearchLog, search_log_id)

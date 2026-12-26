@@ -1457,7 +1457,7 @@ async def test_four_digit_issues_match_in_manual_and_automated_search(
     intervention_service = AsyncMock()
     intervention_service.has_pending_for_issue.return_value = False
     routed = await route_search_acquisition(
-        MagicMock(),
+        MagicMock(scalar=AsyncMock(return_value=None)),
         outcome=outcome,
         search_log_id=1,
         eval_kwargs={},
@@ -1512,7 +1512,7 @@ async def test_lettered_issues_match_exactly_in_manual_and_automatic_search(
     intervention_service = AsyncMock()
     intervention_service.has_pending_for_issue.return_value = False
     routed = await route_search_acquisition(
-        MagicMock(),
+        MagicMock(scalar=AsyncMock(return_value=None)),
         outcome=outcome,
         search_log_id=1,
         eval_kwargs={},

@@ -81,7 +81,7 @@ async def test_queued_explanations_keep_matching_decisions_separate(kind, releas
     reviews.has_pending_for_issue.return_value = False
     outcome = IssueSearchOutcome(t, "fast", 1, [], [], [v], [], v.release, v, {}, 0)
     await route_search_acquisition(
-        AsyncMock(),
+        AsyncMock(scalar=AsyncMock(return_value=None)),
         outcome=outcome,
         search_log_id=1,
         eval_kwargs={},
@@ -232,7 +232,7 @@ async def test_verified_binding_wins_but_wrong_binding_needs_review_even_at_low(
             t, "fast", 1, [], [], [result], [], result.release, result, {}, 0
         )
         await route_search_acquisition(
-            AsyncMock(),
+            AsyncMock(scalar=AsyncMock(return_value=None)),
             outcome=outcome,
             search_log_id=1,
             eval_kwargs={},

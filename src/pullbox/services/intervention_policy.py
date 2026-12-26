@@ -14,6 +14,7 @@ from pullbox.models.library import LibraryFile
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.services.blocklist_service import BlocklistService, rejected_titles
 from pullbox.services.search_targets import active_issue_download
+from pullbox.services.submission_guard import replacement_identity
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,16 +36,39 @@ async def check_approval(
     serialize: bool = False,
     reconnecting: int | None = None,
 ) -> None:
-    if serialize:
-        # Serialize final admission on both PostgreSQL and SQLite, never during provider lookup.
-        await session.execute(
-            update(Issue).where(Issue.id == pending.issue_id).values(updated_at=Issue.updated_at)
-        )
     titles = {pending.release_title}
     if attempt is not None:
         raw = (attempt.candidate_snapshot or {}).get("raw_title")
         if isinstance(raw, str) and raw.strip():
             titles.add(raw)
+    await check_download_target(
+        session,
+        pending.issue_id,
+        titles,
+        pending=pending,
+        serialize=serialize,
+        attempt=attempt,
+        reconnecting=reconnecting,
+    )
+
+
+async def check_download_target(
+    session: AsyncSession,
+    issue_id: int,
+    titles: set[str],
+    *,
+    pending: PendingMatch | None = None,
+    attempt: DirectAcquisitionAttempt | None = None,
+    serialize: bool = True,
+    reconnecting: int | None = None,
+    retry: bool = False,
+    replacement: str | None = None,
+) -> None:
+    if serialize:
+        # Serialize final admission on both PostgreSQL and SQLite, never during provider lookup.
+        await session.execute(
+            update(Issue).where(Issue.id == issue_id).values(updated_at=Issue.updated_at)
+        )
     normalized = {normalize_release_title(title) for title in titles}
     # Read scalar columns rather than trusting the ORM identity map from page load.
     direct = exists().where(
@@ -63,39 +87,43 @@ async def check_approval(
             )
         ),
     )
-    row = (
-        await session.execute(
-            select(
-                Issue.status,
-                Issue.manual_skip,
-                exists().where(LibraryFile.issue_id == Issue.id),
-                active_issue_download(excluding=reconnecting) | direct,
-                exists().where(BlocklistEntry.release_title_normalized.in_(normalized)),
-            )
-            .join(PendingMatch, PendingMatch.issue_id == Issue.id)
-            .where(
-                Issue.id == pending.issue_id,
-                PendingMatch.id == pending.id,
-                PendingMatch.status == PendingMatchStatus.PENDING,
-                PendingMatch.release_title == pending.release_title,
-                PendingMatch.download_url == pending.download_url,
-            )
+    query = select(
+        Issue.status,
+        Issue.manual_skip,
+        exists().where(LibraryFile.issue_id == Issue.id),
+        active_issue_download(excluding=reconnecting) | direct,
+        exists().where(BlocklistEntry.release_title_normalized.in_(normalized)),
+    ).where(Issue.id == issue_id)
+    if pending is not None:
+        query = query.join(PendingMatch, PendingMatch.issue_id == Issue.id).where(
+            PendingMatch.id == pending.id,
+            PendingMatch.status == PendingMatchStatus.PENDING,
+            PendingMatch.release_title == pending.release_title,
+            PendingMatch.download_url == pending.download_url,
         )
-    ).one_or_none()
+    row = (await session.execute(query)).one_or_none()
     if row is None:
         raise InterventionConflictError(
             "This review changed. Refresh Intervention before trying again."
         )
     status, manual_skip, owned, active, blocked = row
-    if owned or status == IssueStatus.OWNED:
+    if replacement is not None:
+        if not owned or await replacement_identity(session, issue_id) != replacement:
+            raise InterventionConflictError("The original library file changed. Review Downloads.")
+    elif owned or status == IssueStatus.OWNED:
         raise InterventionConflictError(
             "This issue is already owned. Use Find Alternative to replace it."
         )
-    if active or status == IssueStatus.DOWNLOADING:
+    if active or (status == IssueStatus.DOWNLOADING and not retry):
         raise InterventionConflictError(
             "This issue already has a download. Check Downloads before retrying."
         )
-    if manual_skip or status not in (IssueStatus.WANTED, IssueStatus.SKIPPED):
+    eligible = {IssueStatus.WANTED, IssueStatus.SKIPPED}
+    if retry:
+        eligible.add(IssueStatus.DOWNLOADING)
+    if replacement is not None:
+        eligible.add(IssueStatus.OWNED)
+    if manual_skip or status not in eligible:
         raise InterventionConflictError(
             "This issue was skipped or is no longer eligible. Check Issue Details."
         )
@@ -104,7 +132,7 @@ async def check_approval(
         raise InterventionConflictError(
             "This release is blocklisted. Review the Blocklist before retrying."
         )
-    rejected = await session.scalars(rejected_titles(pending.issue_id))
+    rejected = await session.scalars(rejected_titles(issue_id))
     if any(normalize_release_title(title) in normalized for title in rejected):
         raise InterventionConflictError(
             "This match was rejected for this issue. Review Intervention History."

@@ -6,16 +6,12 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import joinedload, selectinload
 
 from pullbox.api.deps import AuthenticatedUser, DbSession, InteractiveOperatorUser
-from pullbox.core.acquisition import AcquisitionProtocol
-from pullbox.core.exceptions import NotFoundError, ProviderError, ValidationError
+from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.models.blocklist import BlocklistReason
 from pullbox.models.direct_acquisition import DirectAcquisitionAttempt
 from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.providers.base import DownloadClient, ProviderRegistry
-from pullbox.providers.download.qbittorrent import QBittorrentError
-from pullbox.providers.indexer.newznab import NewznabError
-from pullbox.providers.indexer.prowlarr import ProwlarrError
 from pullbox.schemas.blocklist import BlocklistEntryResponse
 from pullbox.schemas.download import (
     ClientMatchChoice,
@@ -50,6 +46,7 @@ from pullbox.services.download_publication_recovery import (
     finish_download_publication,
     pending_download_publications,
 )
+from pullbox.services.download_service import ReviewSubmissionFailure
 from pullbox.services.issue_file_metadata import file_metadata_error
 from pullbox.services.post_processing_metadata_review import (
     preview_download_metadata,
@@ -60,6 +57,7 @@ from pullbox.services.post_processing_size_approval import (
     queue_approved_post_processing,
     size_approval_details,
 )
+from pullbox.services.submission_guard import UNCONFIRMED, awaiting_client, held_download_id
 from pullbox.services.submission_reconciliation import (
     ClientCheckError,
     ClientMatch,
@@ -743,6 +741,8 @@ async def retry_download(
 
     if download.state != DownloadState.FAILED:
         raise HTTPException(status_code=409, detail="Only failed downloads can be retried.")
+    if await held_download_id(session, download.issue_id) is not None:
+        raise HTTPException(status_code=409, detail=UNCONFIRMED)
 
     # PP failures should use the retry-processing endpoint
     if download.downloaded_path and download.error_message != "Cancelled by user":
@@ -974,50 +974,22 @@ async def retry_download(
             detail="No download client configured for this download type.",
         )
 
-    # Re-send to client
-    protocol = AcquisitionProtocol(download.protocol)
     try:
-        if protocol is AcquisitionProtocol.TORRENT:
-            external_id = await build_download_service(registry).add_torrent_to_client(
-                client,
-                url=download.download_url,
-                title=download.title,
-                indexer_id=download.indexer_id,
-                download_id=download.id,
-            )
-        elif protocol is AcquisitionProtocol.USENET:
-            external_id = await client.add_nzb(download.download_url, download.title)
-        else:
-            raise HTTPException(
-                status_code=409,
-                detail=f"Unsupported acquisition protocol: {protocol.value}",
-            )
-    except (NewznabError, ProwlarrError, QBittorrentError, ProviderError) as exc:
-        logger.warning(
-            "download_retry_client_rejected",
-            download_id=download.id,
-            issue_id=download.issue_id,
-            indexer_id=download.indexer_id,
-            client_type=str(download.download_client),
-            protocol=protocol.value,
-            error=str(exc),
-        )
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-
-    download.external_id = external_id
-    download.state = DownloadState.SENT
-    download.sent_at = datetime.now(UTC)
-    download.error_message = None
-    download.downloaded_path = None
-    download.completed_at = None
-
-    # Set issue back to DOWNLOADING
-    issue = await session.get(Issue, download.issue_id)
-    if issue and issue.status in (IssueStatus.WANTED, IssueStatus.OWNED):
-        issue.status = IssueStatus.DOWNLOADING
-
-    await session.flush()
-    logger.info("download_retry_sent", download_id=download_id, external_id=external_id)
+        result = await build_download_service(registry).manual_retry(session, download_id)
+    except ValidationError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if result.state == DownloadState.QUEUED:
+        await session.commit()
+        raise HTTPException(status_code=409, detail=UNCONFIRMED)
+    if result.state == DownloadState.FAILED:
+        if (
+            result.download_client.is_torrent
+            and result.error_message == ReviewSubmissionFailure.SOURCE
+        ):
+            # No handoff occurred. Roll back to the original failed attempt.
+            raise HTTPException(status_code=502, detail="The torrent descriptor is unavailable.")
+        await session.commit()
+        raise HTTPException(status_code=502, detail=result.error_message)
     return {"status": "sent"}
 
 
@@ -1110,7 +1082,12 @@ async def cancel_download(
     if not download:
         raise NotFoundError("Download", download_id)
 
-    if hold_only or is_submission_hold(download):
+    held = is_submission_hold(download)
+    if awaiting_client(download):
+        raise HTTPException(
+            status_code=409, detail="Still waiting for the client. Check Downloads shortly."
+        )
+    if hold_only or held:
         if not is_submission_hold(download) or not await session.scalar(
             update(DownloadHistory)
             .where(
@@ -1123,11 +1100,15 @@ async def cancel_download(
             .returning(DownloadHistory.id)
         ):
             raise HTTPException(status_code=409, detail="The hold changed. Check Downloads.")
-        await forget_hold(session, download_id)
+        if download.submission_hold is not None:
+            download.submission_hold = None
+        else:
+            await forget_hold(session, download_id)
 
     if download.state in _CANCELLABLE_STATES:
         # Cancel on the download client (best-effort)
-        await _cancel_on_client(download, session)
+        if not held:
+            await _cancel_on_client(download, session)
 
         # Clear progress cache
         from pullbox.tasks.download_task import _clear_progress
@@ -1136,7 +1117,14 @@ async def cancel_download(
 
         # Revert issue status
         issue = await session.get(Issue, download.issue_id)
-        if issue and issue.status == IssueStatus.DOWNLOADING:
+        if issue and issue.status == IssueStatus.DOWNLOADING and held:
+            from pullbox.models.library import LibraryFile
+
+            owned = await session.scalar(
+                select(LibraryFile.id).where(LibraryFile.issue_id == issue.id)
+            )
+            issue.status = IssueStatus.OWNED if owned is not None else IssueStatus.WANTED
+        elif issue and issue.status == IssueStatus.DOWNLOADING:
             issue.status = IssueStatus.WANTED
 
         download.state = DownloadState.FAILED
