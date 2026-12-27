@@ -22,6 +22,7 @@ from pullbox.services.import_placement_edition import target_facts
 from pullbox.services.manual_import_identity import verified_identities
 from pullbox.services.registered_binding import binding_proofs
 from pullbox.services.rescan_checksums import enrichment_records
+from pullbox.services.rescan_ownership import policy
 from pullbox.services.rescan_size import size_scope
 from pullbox.services.series_rescan import plan_series_rescan
 from pullbox.services.series_rescan_identity import rescan_targets
@@ -58,16 +59,7 @@ class SeriesRescanExecutor(JobExecutor):
             raise ValueError(
                 "This series has no configured folder. Set its folder before rescanning."
             )
-        roots = list(
-            (
-                await session.scalars(
-                    select(LibraryRoot).where(
-                        LibraryRoot.enabled.is_(True),
-                        LibraryRoot.allow_referenced_registrations.is_(True),
-                    )
-                )
-            ).all()
-        )
+        roots = list(await session.scalars(select(LibraryRoot)))
         issues = list(
             (await session.scalars(select(Issue).where(Issue.series_id == series.id))).all()
         )
@@ -116,12 +108,13 @@ class SeriesRescanExecutor(JobExecutor):
         return {
             "folder": series.path,
             "identities": identities,
-            "roots": [{"id": root.id, "path": root.path} for root in roots],
+            "roots": [policy(root) for root in roots],
             "series": {
                 "id": series.id,
                 "title": series.title,
                 "year_start": series.year_start,
                 "comicvine_id": series.comicvine_id,
+                "root_id": series.library_root_id,
             },
             "issues": [
                 {
@@ -141,6 +134,7 @@ class SeriesRescanExecutor(JobExecutor):
                     "path": record.file_path,
                     "issue_id": record.issue_id,
                     "managed": record.storage_mode == LibraryFileStorageMode.MANAGED,
+                    "root_id": record.library_root_id,
                     "generated_name": (record.naming_snapshot or {}).get("target_file_name"),
                     "publication": placed.model_dump(mode="json")
                     if (placed := saved_publication(record.naming_snapshot, record.issue_id))

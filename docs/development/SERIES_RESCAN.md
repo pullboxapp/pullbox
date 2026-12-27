@@ -13,12 +13,21 @@ issue catalog. It is separate from metadata refresh and library organization.
   series, weak matches, unsafe archives, one-page archives, and recently modified
   files require review instead of being silently chosen.
 - Rechecks source signatures, root policy, catalog identity, current ownership,
-  active imports, and downloads before writing. New files are referenced, not
-  managed artifacts. Read-only mounts are supported.
-- Existing valid copies win. Proven replacements for missing links preserve the
-  LibraryFile ID and become references. Missing/unreadable files never downgrade
-  ownership or trigger downloads. Rescans never move, rename, convert, overwrite,
-  delete, or write ComicInfo into source files.
+  active imports, and downloads before registering a file. A nested library root
+  has its own policy, even if it is disabled or managed-only.
+- Verifies a known checksum before matching by name. A unique checksum can
+  identify a moved copy even after a rename, provided the previous path is
+  missing and the issue, edition and root checks still pass. Repairs keep the
+  registration ID and storage mode. Conflicting, duplicate or unavailable copies
+  do not cause ownership loss or trigger downloads.
+- Registers a new comic as managed only with verified embedded issue identity
+  in its configured managed series folder. The root must permit managed writes
+  and the file must be private and writable. Registration retains the original
+  embedded metadata and checksum. A filename or sidecar alone cannot grant
+  write access. Otherwise eligible files can be referenced where allowed;
+  existing references stay referenced.
+- Rescans never move, rename, convert, overwrite, delete, or write metadata into
+  source files.
 
 ## Progress and Review
 
@@ -45,5 +54,7 @@ history first rather than silently reclassifying or deleting its records.
 idempotence, stale ownership/link repair, duplicates, exact letter suffixes,
 one-page/unsafe archives, unavailable roots, linked files in mixed folders, active
 downloads, durable queue execution, report counts, and duplicate start requests.
+`test_rescan_ownership.py` exercises checksum-based relocation, managed admission,
+nested roots, permission changes and repeat scans on SQLite and PostgreSQL.
 Migration coverage preserves dependent history. Browser coverage exercises
 progress, completion, saved results, keyboard focus, and stable page identity.

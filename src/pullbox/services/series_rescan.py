@@ -14,10 +14,7 @@ from pullbox.core.file_safety import (
     run_safety_checks,
 )
 from pullbox.core.import_publication import merge_publication_evidence
-from pullbox.core.library_file_ownership import (
-    build_file_identity_signature,
-    build_managed_placement_signature,
-)
+from pullbox.core.library_file_ownership import build_file_identity_signature
 from pullbox.core.metadata_identity import (
     ExternalIdentityRef,
     IdentityNamespace,
@@ -42,6 +39,12 @@ from pullbox.services.import_source_metadata import (
 from pullbox.services.manual_import_identity import ManualIssueIdentityConflictError
 from pullbox.services.registered_binding import stale_binding
 from pullbox.services.rescan_checksums import verify_legacy_archive
+from pullbox.services.rescan_ownership import (
+    can_manage,
+    content_proof,
+    governing_root,
+    identify_move,
+)
 from pullbox.services.rescan_size import inspect_size
 from pullbox.services.search_matching import release_identifiers
 from pullbox.services.series_rescan_identity import record_claims, rescan_claims, select_issue
@@ -53,13 +56,6 @@ if TYPE_CHECKING:
 COMIC_EXTENSIONS = frozenset({".cbz", ".cbr", ".cb7", ".cbt", ".pdf", ".epub"})
 
 
-def _root_for(path: Path, context: dict[str, Any]) -> int:
-    for root in sorted(context["roots"], key=lambda root: len(root["path"]), reverse=True):
-        if path.is_relative_to(Path(root["path"]).resolve()):
-            return int(root["id"])
-    raise ValueError("This path is outside enabled roots that allow referencing existing files.")
-
-
 def _verify(
     path: Path,
     signature: dict[str, int | str],
@@ -67,21 +63,15 @@ def _verify(
     registered: dict[str, Any] | None,
     content: dict[str, Any],
     item: dict[str, Any],
-    size_proof: dict[str, int | str] | None = None,
+    proof: dict[str, int | str] | None = None,
 ) -> str | None:
     """Return a proposed digest only for explicit review, never registration."""
     unchanged = False
     receipt: Enrichment | None = registered.get("enrichment") if registered else None
     proposed = None
-    if (
-        registered
-        and registered.get("digest")
-        and (registered.get("managed") or registered.get("publication"))
-    ):
-        proof = size_proof or build_managed_placement_signature(path)
-        if any(proof[k] != v for k, v in signature.items()):
-            raise ValueError("File changed during checksum verification. Rescan again.")
-        if receipt and not receipt.matches_stat(signature):
+    if registered and registered.get("digest"):
+        proof = proof or content_proof(path, signature)
+        if receipt and "moved_from" not in item and not receipt.matches_stat(signature):
             raise ValueError("The file changed after ComicInfo enrichment. Review through Import.")
         if proof["content_digest"] == registered["digest"]:
             unchanged = True
@@ -116,6 +106,14 @@ def _verify(
     target: IssueSearchTarget = issue["target"]
     item.update(issue_id=issue["id"], target_number=issue["text"], target_cv_id=issue["cv_id"])
     exact = record_claims(item, context["identities"], target, refs)
+    if not registered and exact and data and all(claim[3] for claim in item["identity_claims"]):
+        # A sidecar, filename or number alone cannot grant future write access.
+        embedded_ids = {e.identity for e in data.evidence}
+        item["verified_issue"] = any(
+            ref.entity_kind == MetadataEntityKind.ISSUE
+            and (ref in embedded_ids or ref.namespace == IdentityNamespace.LOCG)
+            for ref in refs
+        )
     if proposed and receipt:
         expected = {
             ExternalIdentityRef(IdentityNamespace.COMICVINE, kind, str(value))
@@ -188,8 +186,7 @@ def _verify(
             >= 0.7
         ):
             item["candidate_issue_id"] = issue["id"]
-        # A relocated, explicitly placed edition still requires byte-for-byte
-        # proof in apply_rescan_match, even with an otherwise perfect name.
+        # A saved edition without a matching checksum is not a proven move.
         saved_edition = next(
             (f for f in context["files"] if f["issue_id"] == issue["id"] and f.get("publication")),
             None,
@@ -248,7 +245,8 @@ def inspect_rescan_file(
             raise ValueError("Symbolic links need manual review; the rescan does not follow them.")
         path = path.resolve(strict=True)
         item["file_path"] = str(path)
-        item["root_id"] = _root_for(path, context)
+        root = governing_root(path, context["roots"])
+        item["root_id"] = root["id"]
         if path.suffix.lower() not in context.get("extensions", COMIC_EXTENSIONS):
             raise ValueError("This file type is not enabled in the import settings.")
         signature = build_file_identity_signature(path)
@@ -288,7 +286,40 @@ def inspect_rescan_file(
             raise ValueError(
                 "Archive has fewer than two pages. Review it through Import before adding it."
             )
-        proposed = _verify(path, signature, context, registered, content, item, size_proof)
+        proof = size_proof
+        if not registered:
+            proof = content_proof(path, signature)
+            registered = identify_move(context["files"], proof["content_digest"])
+            if registered:
+                item["moved_from"] = registered["path"]
+        proposed = _verify(path, signature, context, registered, content, item, proof)
+        if not registered or "moved_from" in item:
+            assert proof is not None
+            existing = next(
+                (f for f in context["files"] if f["issue_id"] == item["issue_id"]), None
+            )
+            if not registered and existing and existing.get("managed"):
+                raise ValueError(
+                    "Cannot verify the original managed copy. Review the file through Import."
+                )
+            eligible = can_manage(path, context["folder"], context["series"].get("root_id"), root)
+            if (
+                registered
+                and registered.get("managed")
+                and (not eligible or registered["root_id"] != root["id"])
+            ):
+                raise ValueError("The moved file is outside its managed folder or not writable.")
+            if eligible and (
+                registered.get("managed")
+                if registered
+                else not existing and item.get("verified_issue")
+            ):
+                item["managed_folder"] = context["folder"]
+                item["managed_digest"] = proof["content_digest"]
+            elif not root.get("reference", True):
+                raise ValueError(
+                    "This root requires a verified managed copy. Review through Import."
+                )
         if signature != build_file_identity_signature(path):
             raise ValueError(
                 "File changed during inspection. Wait for copying to finish, then rescan."
@@ -326,7 +357,7 @@ def plan_series_rescan(context: dict[str, Any]) -> list[dict[str, Any]]:
         folder = folder.resolve(strict=True)
         if not folder.is_dir():
             raise ValueError("Series folder is unavailable. Check the mount before rescanning.")
-        _root_for(folder, context)
+        governing_root(folder, context["roots"])
         if any(folder == Path(root["path"]).resolve() for root in context["roots"]):
             raise ValueError("Choose a series folder, not an entire library root.")
         paths: set[Path] = set()
