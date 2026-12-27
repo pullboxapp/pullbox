@@ -43,6 +43,14 @@ from pullbox.utilities.executors.archive_metadata_staging import stage_cbz_metad
 
 @asynccontextmanager
 async def prepared(factory, tmp_path, *, comicinfo=None, staged_mtime_ns=None):
+    path, file_id = await seed_archive(factory, tmp_path, comicinfo=comicinfo)
+    async with prepare_registered(
+        factory, path, file_id, staged_mtime_ns=staged_mtime_ns
+    ) as result:
+        yield result
+
+
+async def seed_archive(factory, tmp_path, *, comicinfo=None):
     root_path = tmp_path / "comics"
     root_path.mkdir()
     path = root_path / "example.cbz"
@@ -89,7 +97,12 @@ async def prepared(factory, tmp_path, *, comicinfo=None, staged_mtime_ns=None):
         )
         session.add(file)
         await session.flush()
-        file_id = file.id
+        return path, file.id
+
+
+@asynccontextmanager
+async def prepare_registered(factory, path, file_id, *, staged_mtime_ns=None):
+    root_path = path.parent
     async with factory() as session:
         bound = await read_archive_metadata_binding(session, file_id)
     target = await inspect_archive_metadata_target(bound)

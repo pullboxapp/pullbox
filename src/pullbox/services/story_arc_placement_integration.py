@@ -14,7 +14,7 @@ import hashlib
 import json
 import os
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -45,7 +45,7 @@ from pullbox.models.import_job import (
     ImportJobStatus,
 )
 from pullbox.models.issue import Issue
-from pullbox.models.library import LibraryFile, LibraryRoot
+from pullbox.models.library import FileFormat, LibraryFile, LibraryFileStorageMode, LibraryRoot
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import Series
 from pullbox.models.story_arc import (
@@ -326,6 +326,7 @@ class _PlacementContext:
     library_file_id: int | None
     canonical_path: str | None
     extension: str
+    managed_cbz_signature: tuple[int, str] | None = None
 
     def naming_values(self) -> StoryArcNamingValues:
         return StoryArcNamingValues(
@@ -1299,6 +1300,16 @@ class StoryArcPlacementSyncService:
                     "trash_required",
                     "Configure a utility trash folder before replacing the arc copy.",
                 )
+        elif (
+            import_provenance is None
+            and not adopt_identical_existing
+            and existing is not None
+            and evidence is not None
+            and (cancellation_requested is None or not cancellation_requested())
+        ):
+            replacement = await _automatic_metadata_update(
+                session, context, policy, plan, existing, evidence
+            )
 
         # Close the read transaction before hashing the canonical source or
         # inspecting the destination root.  Only detached scalar context is
@@ -1444,6 +1455,7 @@ class StoryArcPlacementSyncService:
         if replacement is not None and (
             existing is None
             or _managed_evidence(existing) != evidence
+            or (replacement_digest is None and existing.library_file_id != context.library_file_id)
             or existing.operation_token is not None
             or existing.creating_action_id is not None
             or existing.source_import_job_id is not None
@@ -1559,6 +1571,8 @@ class StoryArcPlacementSyncService:
                     operation_token=operation_token,
                 ),
             )
+            if replacement is not None and replacement_digest is None:
+                result = replace(result, state=StoryArcPlacementResultState.METADATA_UPDATED)
         except StoryArcPlacementError as exc:
             await _persist_failure(
                 session,
@@ -1594,6 +1608,45 @@ class StoryArcPlacementSyncService:
         if caller_cancelled or reconcile_cancelled:
             raise asyncio.CancelledError
         return synchronized
+
+
+async def _automatic_metadata_update(
+    session: AsyncSession,
+    context: _PlacementContext,
+    policy: StoryArcPlacementPolicy,
+    plan: StoryArcPlacementPlan,
+    placement: StoryArcPlacement,
+    evidence: ManagedStoryArcPlacementEvidence,
+) -> ArcCopyReview | None:
+    """Only a previously identical managed copy may follow a verified XML-only change."""
+    registered = context.managed_cbz_signature
+    previous = evidence.source_fingerprint.get("sha256")
+    if (
+        registered is None
+        or policy.mode is not StoryArcPlacementPolicyMode.COPY
+        or not policy.synchronize
+        or placement.library_file_id != context.library_file_id
+        or evidence.kept_library_file_id is not None
+        or not previous
+        or previous != evidence.target_fingerprint.get("sha256")
+        or previous == registered[1]
+    ):
+        return None
+    try:
+        review = await _review_arc_copy(session, context, policy, plan, placement, explain=True)
+    except StoryArcPlacementIntegrationError:
+        # Let normal preflight handle missing destinations, drift and ownership errors.
+        return None
+    difference = review.copy.difference
+    if (
+        review.trash_root is None
+        or not difference
+        or not difference.automatic_metadata_update
+        or (review.source_size, review.copy.preparation.source_fingerprint.get("sha256"))
+        != registered
+    ):
+        return None
+    return review
 
 
 async def _review_arc_copy(
@@ -2203,6 +2256,19 @@ def _context_from_row(
         library_file_id=library_file.id if library_file is not None else None,
         canonical_path=library_file.file_path if library_file is not None else None,
         extension=extension,
+        # Compared again after hashing and at reconciliation, not just when a job is queued.
+        managed_cbz_signature=(
+            (library_file.file_size, library_file.file_hash)
+            if library_file is not None
+            and library_file.storage_mode is LibraryFileStorageMode.MANAGED
+            and library_file.file_format is FileFormat.CBZ
+            and library_file.file_hash
+            and arc.sync_enabled
+            and membership.sync_eligible
+            and membership.resolution_state is StoryArcResolutionState.RESOLVED
+            and not requires_order_review(membership)
+            else None
+        ),
     )
 
 

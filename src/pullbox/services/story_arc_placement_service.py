@@ -111,6 +111,7 @@ class StoryArcPlacementResultState(enum.StrEnum):
     """Stable result values without coupling callers to an ORM state enum."""
 
     CREATED = "created"
+    METADATA_UPDATED = "metadata_updated"
     IDEMPOTENT = "idempotent"
     KEPT_AFTER_REVIEW = "kept_after_review"
     REFERENCED_EXISTING = "referenced_existing"

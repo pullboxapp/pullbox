@@ -1,4 +1,4 @@
-"""Read-only, on-demand explanations for a pair of already fingerprinted arc files."""
+"""Bounded comparison of fingerprinted arc files for synchronization and review."""
 
 from __future__ import annotations
 
@@ -9,12 +9,12 @@ import stat
 import zlib
 from collections import Counter
 from dataclasses import dataclass
-from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
 
 from pullbox.config import get_settings
 from pullbox.core.archive import ArchiveMember
+from pullbox.core.metadata_xml import MAX_METADATA_XML_BYTES, MetadataXmlError, parse_metadata_xml
 from pullbox.core.page_sources.archive import validate_archive_members
 from pullbox.core.page_sources.base import PageSourceError, ReaderResourceLimits
 
@@ -30,6 +30,7 @@ class CopyDifference:
     pages: str
     details: tuple[str, ...]
     consequence: str
+    automatic_metadata_update: bool = False
 
 
 class _ComparisonError(ValueError):
@@ -53,6 +54,7 @@ class _Manifest:
     docs: dict[str, tuple[str, bytes]]
     extras: dict[str, bytes]
     comments: dict[str, bytes]
+    valid_xml: bool
 
 
 def _manifest(file: BinaryIO, limits: ReaderResourceLimits) -> _Manifest:
@@ -61,6 +63,7 @@ def _manifest(file: BinaryIO, limits: ReaderResourceLimits) -> _Manifest:
     digests: dict[str, bytes] = {}
     docs: dict[str, tuple[str, bytes]] = {}
     comments = {}
+    valid_xml = True
     with _BoundedReader(io.FileIO(os.dup(file.fileno()), "rb")) as reader:
         reader.seek(0)
         if reader.read(4) != b"PK\x03\x04":
@@ -104,6 +107,7 @@ def _manifest(file: BinaryIO, limits: ReaderResourceLimits) -> _Manifest:
                 raise _ComparisonError("One archive has no recognizable comic pages.")
             for entry in entries:
                 if entry.is_dir():
+                    digests[entry.filename] = b""
                     continue
                 h = hashlib.sha256()
                 size = 0
@@ -115,17 +119,21 @@ def _manifest(file: BinaryIO, limits: ReaderResourceLimits) -> _Manifest:
                         h.update(chunk)
                 if size != entry.file_size:
                     raise _ComparisonError("An entry could not be read completely.")
-                digests[entry.filename] = h.digest()
+                # Nested metadata belongs to the archive, not to the root XML pair.
+                doc = next((d for d in _DOCS if entry.filename.casefold() == d.casefold()), None)
+                if doc is None:
+                    digests[entry.filename] = h.digest()
+                    continue
+                docs[doc] = (entry.filename, h.digest())
+                if size > MAX_METADATA_XML_BYTES:
+                    valid_xml = False
+                else:
+                    try:
+                        parse_metadata_xml(archive.read(entry), root_name=doc.removesuffix(".xml"))
+                    except MetadataXmlError:
+                        valid_xml = False
     images = {name: digests.pop(name) for name in pages}
-    for name in tuple(digests):
-        for doc in _DOCS:
-            if PurePosixPath(name).name.casefold() == doc.casefold():
-                if doc in docs:
-                    raise _ComparisonError(
-                        "An archive contains multiple copies of the same metadata document."
-                    )
-                docs[doc] = (name, digests.pop(name))
-    return _Manifest(images, docs, digests, comments)
+    return _Manifest(images, docs, digests, comments, valid_xml)
 
 
 def _count(n: int) -> str:
@@ -204,6 +212,15 @@ def compare_arc_contents(arc: BinaryIO, library: BinaryIO) -> CopyDifference:
             "Replace only if you want the library file's changes in the arc copy."
             if other
             else "Replace only if you want the library file's embedded metadata in the arc copy.",
+            automatic_metadata_update=(
+                not other
+                and old.valid_xml
+                and new.valid_xml
+                and all(
+                    doc in new.docs and new.docs[doc][0] == name
+                    for doc, (name, _) in old.docs.items()
+                )
+            ),
         )
     return CopyDifference(
         "pages", pages, tuple(details), "Replacing uses the library file's pages for this chapter."
