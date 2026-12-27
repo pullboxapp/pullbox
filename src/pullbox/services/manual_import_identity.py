@@ -120,14 +120,45 @@ async def check_manual_import_identity(
     return signature
 
 
-async def check_identity_claims(
-    session: AsyncSession, issue: Issue, refs: tuple[ExternalIdentityRef, ...]
-) -> set[MetadataEntityKind]:
-    """Reject conflicting verified owners and report only positively matched claims."""
-    matched: set[MetadataEntityKind] = set()
+class VerifiedIdentities:
+    """An in-memory index of confirmed links, never inferred from file metadata."""
+
+    def __init__(self) -> None:
+        self.owners: dict[ExternalIdentityRef, int] = {}
+        self.saved: dict[tuple[MetadataEntityKind, int, IdentityNamespace], str] = {}
+
+    def check(
+        self, series_id: int, issue_id: int, refs: tuple[ExternalIdentityRef, ...]
+    ) -> set[ExternalIdentityRef]:
+        matched = set()
+        for ref in refs:
+            kind = ref.entity_kind
+            if kind not in {MetadataEntityKind.ISSUE, MetadataEntityKind.SERIES}:
+                continue
+            selected = issue_id if kind is MetadataEntityKind.ISSUE else series_id
+            current = self.saved.get((kind, selected, ref.namespace))
+            owner = self.owners.get(ref)
+            if owner not in (None, selected) or current not in (None, ref.external_id):
+                raise identity_conflict(
+                    ref, current, owner if kind is MetadataEntityKind.ISSUE else None
+                )
+            if current == ref.external_id:
+                matched.add(ref)
+        return matched
+
+
+async def verified_identities(
+    session: AsyncSession,
+    series_id: int,
+    *,
+    issue_id: int | None = None,
+    refs: tuple[ExternalIdentityRef, ...] = (),
+) -> VerifiedIdentities:
+    """Batch one series for discovery, or recheck one issue and all competing owners."""
+    index = VerifiedIdentities()
     for kind in (MetadataEntityKind.ISSUE, MetadataEntityKind.SERIES):
         claims = [ref for ref in refs if ref.entity_kind is kind]
-        if not claims:
+        if issue_id is not None and not claims:
             continue
         model = (
             IssueExternalIdentity if kind is MetadataEntityKind.ISSUE else SeriesExternalIdentity
@@ -138,39 +169,46 @@ async def check_identity_claims(
             if kind is MetadataEntityKind.ISSUE
             else SeriesExternalIdentity.series_id
         )
-        selected = issue.id if kind is MetadataEntityKind.ISSUE else issue.series_id
-        for batch in batched(claims, 200):
-            pairs = [(ref.namespace, ref.external_id) for ref in batch]
-            rows = await session.execute(
-                select(owner, model.identity_namespace, model.external_id)
-                .join_from(model, entity, owner == entity.id)
-                .where(
-                    model.verification_state == IdentityVerificationState.VERIFIED,
+        stmt = (
+            select(owner, model.identity_namespace, model.external_id)
+            .join_from(model, entity, owner == entity.id)
+            .where(
+                model.verification_state == IdentityVerificationState.VERIFIED,
+                or_(
+                    model.identity_namespace != IdentityNamespace.COMICVINE,
+                    entity.comicvine_id.is_(None),
+                    cast(entity.comicvine_id, String) == model.external_id,
+                ),
+            )
+        )
+        if issue_id is None:
+            scope = Issue.series_id if kind is MetadataEntityKind.ISSUE else Series.id
+            queries = [stmt.where(scope == series_id)]
+        else:
+            selected = issue_id if kind is MetadataEntityKind.ISSUE else series_id
+            queries = [
+                stmt.where(
                     or_(
                         owner == selected,
-                        tuple_(model.identity_namespace, model.external_id).in_(pairs),
-                    ),
-                    or_(
-                        model.identity_namespace != IdentityNamespace.COMICVINE,
-                        entity.comicvine_id.is_(None),
-                        cast(entity.comicvine_id, String) == model.external_id,
-                    ),
-                )
-            )
-            saved = {}
-            others = {}
-            for local_id, namespace, external_id in rows:
-                if local_id == selected:
-                    saved[namespace] = external_id
-                else:
-                    others[(namespace, external_id)] = local_id
-            for ref in batch:
-                other = others.get((ref.namespace, ref.external_id))
-                current = saved.get(ref.namespace)
-                if other is not None or (current is not None and current != ref.external_id):
-                    raise identity_conflict(
-                        ref, current, other if kind is MetadataEntityKind.ISSUE else None
+                        tuple_(model.identity_namespace, model.external_id).in_(
+                            [(ref.namespace, ref.external_id) for ref in batch]
+                        ),
                     )
-                if current == ref.external_id:
-                    matched.add(kind)
-    return matched
+                )
+                for batch in batched(claims, 200)
+            ]
+        for query in queries:
+            for local_id, namespace, external_id in await session.execute(query):
+                index.owners[ExternalIdentityRef(namespace, kind, external_id)] = local_id
+                index.saved[kind, local_id, namespace] = external_id
+    return index
+
+
+async def check_identity_claims(
+    session: AsyncSession, issue: Issue, refs: tuple[ExternalIdentityRef, ...]
+) -> set[MetadataEntityKind]:
+    """Reject conflicting verified owners and report only positively matched claims."""
+    if not refs:
+        return set()
+    index = await verified_identities(session, issue.series_id, issue_id=issue.id, refs=refs)
+    return {ref.entity_kind for ref in index.check(issue.series_id, issue.id, refs)}

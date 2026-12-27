@@ -51,6 +51,10 @@ if TYPE_CHECKING:
 class FileIdentityError(RuntimeError):
     """The download must be retained for review, not registered or re-submitted."""
 
+    def __init__(self, message: str, *, reason: str | None = None) -> None:
+        super().__init__(message)
+        self.reason = reason or message
+
 
 @dataclass(frozen=True)
 class VerifiedComic:
@@ -94,7 +98,8 @@ def compatible_year(
 def _reject(target: IssueSearchTarget, source: str, reason: str) -> FileIdentityError:
     return FileIdentityError(
         f"#{target.effective_issue_number_text} · {source}: {reason} "
-        "Check the retained comic and issue link before retrying post-processing."
+        "Check the retained comic and issue link before retrying post-processing.",
+        reason=f"{source}: {reason}",
     )
 
 
@@ -111,7 +116,9 @@ def _check_kind(target: IssueSearchTarget, actual: IssueType, source: str) -> No
     raise _reject(target, source, "The issue designation or publication type differs.")
 
 
-def filename_matches(target: IssueSearchTarget, name: str, *, proven: bool = False) -> bool:
+def filename_matches(
+    target: IssueSearchTarget, name: str, *, proven: bool = False, saved_edition: bool = False
+) -> bool:
     """Return False for opaque names. Positive contradictions always require review."""
     source = "Filename"
     metadata = SourceMetadataExtractor().from_release_title(
@@ -135,7 +142,8 @@ def filename_matches(target: IssueSearchTarget, name: str, *, proven: bool = Fal
         raise _reject(target, source, "The series does not match.")
     if not compatible_year(parsed, target, proven=proven):
         raise _reject(target, source, "The series run or publication year is not verified.")
-    _check_kind(target, metadata.issue_type, source)
+    if not (saved_edition and metadata.issue_type == IssueType.ISSUE):
+        _check_kind(target, metadata.issue_type, source)
     if (
         number
         and not _number_matches(number, target)
@@ -150,7 +158,9 @@ def filename_matches(target: IssueSearchTarget, name: str, *, proven: bool = Fal
     )
 
 
-def _read(path: Path, limit: int, size_approved: bool) -> ArchiveMetadataReconciliation | None:
+def read_comic_identity(
+    path: Path, limit: int, size_approved: bool = False
+) -> ArchiveMetadataReconciliation | None:
     kind = archive_format(path)
     if kind == "pdf":
         return None
@@ -200,9 +210,15 @@ def _check_xml_fields(target: IssueSearchTarget, data: ArchiveMetadataReconcilia
                     )
 
 
-def _embedded_match(
-    target: IssueSearchTarget, data: ArchiveMetadataReconciliation, exact: bool
+def embedded_matches(
+    target: IssueSearchTarget,
+    data: ArchiveMetadataReconciliation,
+    exact: bool,
+    *,
+    unchanged_managed: bool = False,
+    reviewed_edition: bool = False,
 ) -> bool:
+    """Check both root documents, even when ownership is already established."""
     kind = matching_type(target)
     binding = expected_binding(target, kind)
     series = number = False
@@ -212,7 +228,7 @@ def _embedded_match(
     for source, values in (("ComicInfo.xml", data.comicinfo), ("MetronInfo.xml", data.metroninfo)):
         book = values.series
         if book.title:
-            if not same_series(book.title, target):
+            if not unchanged_managed and not same_series(book.title, target):
                 raise _reject(target, source, "The series does not match.")
             series = True
         if book.year_start and target.series_year:
@@ -222,17 +238,30 @@ def _embedded_match(
         if (
             book.publisher
             and target.publisher
+            and not unchanged_managed
             and not target.publisher_names.same(target.publisher, book.publisher)
         ):
             raise _reject(target, source, "The publisher differs.")
         language = language_code(book.language)
         if language and target.language and language != target.language:
             raise _reject(target, source, "The language differs.")
-        if book.series_type:
+        if book.series_type and not reviewed_edition:
             hint = publication_hint(book.series_type, label=True)
             if binding and hint.facts.binding and not binding_agrees(binding, hint.facts.binding):
                 raise _reject(target, source, "The binding differs from the library edition.")
-            if hint.issue_type:
+            if (
+                hint.facts.volume_number
+                and target.publication.volume_number
+                and hint.facts.volume_number != target.publication.volume_number
+            ):
+                raise _reject(target, source, "The book number differs from the library edition.")
+            # A generic series format can predate publication classification.
+            # Specific designations, bindings and editions still identify a different copy.
+            if hint.issue_type and (
+                not unchanged_managed
+                or hint.issue_type in {IssueType.ANNUAL, IssueType.SPECIAL}
+                or kind in {IssueType.ANNUAL, IssueType.SPECIAL}
+            ):
                 _check_kind(target, hint.issue_type, source)
             if (
                 hint.facts.edition_types
@@ -278,11 +307,11 @@ async def verify_comic(
     )
     embedded = False
     try:
-        data = await asyncio.to_thread(_read, path, limit, size_approved)
+        data = await asyncio.to_thread(read_comic_identity, path, limit, size_approved)
         if data:
             refs = tuple(dict.fromkeys(item.identity for item in data.evidence))
             matched = await check_identity_claims(session, issue, refs)
-            embedded = _embedded_match(target, data, MetadataEntityKind.ISSUE in matched)
+            embedded = embedded_matches(target, data, MetadataEntityKind.ISSUE in matched)
     except ManualIssueIdentityConflictError as exc:
         raise FileIdentityError(exc.detail) from exc
     except (ArchiveError, ValueError) as exc:

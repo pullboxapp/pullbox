@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import os
 import time
+from dataclasses import replace
 from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
 
+from pullbox.models.issue import IssueType
+from pullbox.services.manual_import_identity import VerifiedIdentities
+from pullbox.services.search_targets import IssueSearchTarget
 from pullbox.services.series_rescan import plan_series_rescan
 from pullbox.services.series_rescan_registration import apply_rescan_match
 
@@ -32,9 +36,18 @@ def context(tmp_path):
         "folder": str(folder),
         "roots": [{"id": 1, "path": str(tmp_path)}],
         "series": {"id": 1, "title": "Swamp Thing", "year_start": 1986, "comicvine_id": 123},
+        "identities": VerifiedIdentities(),
         "issues": [
-            {"id": 10, "number": 1.0, "text": "1", "cv_id": 1001, "type": "issue"},
-            {"id": 11, "number": 13.0, "text": "13A", "cv_id": 1002, "type": "issue"},
+            {
+                "id": iid,
+                "text": text,
+                "cv_id": cv_id,
+                "edition": [],
+                "target": IssueSearchTarget(
+                    iid, 1, "Swamp Thing", number, IssueType.ISSUE, text, series_year=1986
+                ),
+            }
+            for iid, number, text, cv_id in ((10, 1.0, "1", 1001), (11, 13.0, "13A", 1002))
         ],
         "files": [],
         "block_dangerous": True,
@@ -90,6 +103,17 @@ def test_letter_suffix_does_not_fall_back_to_plain_number(context):
     assert plan["Swamp Thing 013a (1986).cbz"]["issue_id"] == 11
     assert plan["Swamp Thing 013a (1986).cbz"]["outcome"] == "register"
     assert plan["Swamp Thing 013b (1986).cbz"]["outcome"] == "review"
+
+
+def test_alternative_number_requires_verification_and_exact_year(context):
+    file = comic(Path(context["folder"]), "Swamp Thing 688 (1989).cbz")
+    issue = context["issues"][0]
+    issue["target"] = replace(issue["target"], alternative_number="688", release_year=1989)
+    assert plan_series_rescan(context)[0]["outcome"] == "review"
+    issue["target"] = replace(issue["target"], verified_alternative=True)
+    assert plan_series_rescan(context)[0]["outcome"] == "register"
+    file.rename(file.with_name("Swamp Thing 688 (1988).cbz"))
+    assert plan_series_rescan(context)[0]["outcome"] == "review"
 
 
 def test_single_page_and_foreign_series_require_review(context):

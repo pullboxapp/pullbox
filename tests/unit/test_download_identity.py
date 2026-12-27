@@ -7,7 +7,7 @@ import pytest
 from pullbox.core.archive_metadata import ArchiveMetadataFiles, MetadataFile
 from pullbox.models.issue import IssueType
 from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
-from pullbox.services.download_identity import FileIdentityError, _embedded_match, filename_matches
+from pullbox.services.download_identity import FileIdentityError, embedded_matches, filename_matches
 from pullbox.services.search_targets import IssueSearchTarget
 
 TARGET = IssueSearchTarget(
@@ -77,10 +77,20 @@ def test_exact_issue_numbers_never_collapse(number):
 )
 def test_even_verified_id_does_not_override_contradictions(ci, mi, reason):
     with pytest.raises(FileIdentityError, match=reason):
-        _embedded_match(TARGET, xml(ci, mi), True)
+        embedded_matches(TARGET, xml(ci, mi), True)
 
 
 def test_no_identity_from_descriptive_values_or_file_page_count():
     data = xml("<PageCount>16</PageCount><Title>Different</Title>", "<PageCount>450</PageCount>")
-    assert not _embedded_match(TARGET, data, False)
-    assert _embedded_match(TARGET, data, True)
+    assert not embedded_matches(TARGET, data, False)
+    assert embedded_matches(TARGET, data, True)
+
+
+def test_checksum_does_not_override_a_different_embedded_book_number():
+    target = replace(
+        TARGET,
+        issue_type=IssueType.VOLUME,
+        publication=TARGET.publication.model_copy(update={"volume_number": 2}),
+    )
+    with pytest.raises(FileIdentityError, match="book number"):
+        embedded_matches(target, xml("<Format>Volume 3</Format>"), True, unchanged_managed=True)

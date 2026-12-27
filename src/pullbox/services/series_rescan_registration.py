@@ -30,6 +30,8 @@ from pullbox.services.import_placement_edition import (
     resolve_publication,
     target_facts,
 )
+from pullbox.services.manual_import_identity import ManualIssueIdentityConflictError
+from pullbox.services.series_rescan_identity import claims_still_valid
 from pullbox.utilities.import_guards import active_import_file_mutation_job_id
 
 
@@ -97,6 +99,11 @@ async def apply_rescan_match(session: Any, series_id: int, item: dict[str, Any])
             or issue.comicvine_id != item["target_cv_id"]
         ):
             return "review", "The catalog identity changed during inspection. Rescan again."
+        try:
+            if not await claims_still_valid(session, issue, item):
+                return "review", "A verified provider link changed during inspection. Rescan again."
+        except ManualIssueIdentityConflictError as exc:
+            return "review", exc.detail
         if await active_import_file_mutation_job_id(session) is not None:
             return "review", "An import is active. Wait for it to finish, then rescan."
         busy = await session.scalar(
@@ -146,13 +153,31 @@ async def apply_rescan_match(session: Any, series_id: int, item: dict[str, Any])
         )
         if [(f.id, f.file_path) for f in current] != existing_snapshot:
             return "review", "Ownership changed during the rescan. Rescan again."
+        if "placement_id" in item and (
+            not current
+            or current[0].id != item["placement_id"]
+            or not saved_publication(current[0].naming_snapshot, issue.id)
+            or proof is None
+        ):
+            return (
+                "review",
+                "Could not verify the previously placed edition. Review through Import.",
+            )
         if "registered_id" in item:
+            placed = (
+                saved_publication(path_record.naming_snapshot, issue.id) if path_record else None
+            )
             if (
                 not path_record
                 or path_record.id != item["registered_id"]
                 or path_record.issue_id != issue.id
-                or not (placed := saved_publication(path_record.naming_snapshot, issue.id))
-                or placed.model_dump(mode="json") != item["registered_publication"]
+                or (placed.model_dump(mode="json") if placed else None)
+                != item["registered_publication"]
+                or (
+                    "registered_managed" in item
+                    and (path_record.storage_mode == LibraryFileStorageMode.MANAGED)
+                    != item["registered_managed"]
+                )
                 or (
                     path_record.file_hash
                     or (path_record.source_signature or {}).get("content_digest")

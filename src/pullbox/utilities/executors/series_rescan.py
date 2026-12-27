@@ -15,11 +15,13 @@ from pullbox.core.file_safety import (
 )
 from pullbox.core.import_file_edition import saved_publication
 from pullbox.models.issue import Issue
-from pullbox.models.library import LibraryFile, LibraryRoot
+from pullbox.models.library import LibraryFile, LibraryFileStorageMode, LibraryRoot
 from pullbox.models.series import Series
 from pullbox.services.import_editions import edition_observations
 from pullbox.services.import_placement_edition import target_facts
+from pullbox.services.manual_import_identity import verified_identities
 from pullbox.services.series_rescan import plan_series_rescan
+from pullbox.services.series_rescan_identity import rescan_targets
 from pullbox.services.series_rescan_registration import apply_rescan_match
 from pullbox.utilities.base_executor import (
     ApplyResult,
@@ -67,6 +69,7 @@ class SeriesRescanExecutor(JobExecutor):
             (await session.scalars(select(Issue).where(Issue.series_id == series.id))).all()
         )
         observed = await edition_observations(session, {issue.id for issue in issues})
+        targets = await rescan_targets(session, series)
         files = list(
             (
                 await session.scalars(
@@ -82,6 +85,7 @@ class SeriesRescanExecutor(JobExecutor):
         )
         return {
             "folder": series.path,
+            "identities": await verified_identities(session, series.id),
             "roots": [{"id": root.id, "path": root.path} for root in roots],
             "series": {
                 "id": series.id,
@@ -92,15 +96,12 @@ class SeriesRescanExecutor(JobExecutor):
             "issues": [
                 {
                     "id": issue.id,
-                    "number": issue.issue_number,
+                    "target": targets[issue.id],
                     "text": issue.issue_number_text,
                     "cv_id": issue.comicvine_id,
-                    "type": issue.issue_type.value,
                     "edition": target_facts(
                         issue.issue_type.value, issue.title, observed.get(issue.id, [])
                     ),
-                    "title": issue.title,
-                    "year": issue.release_date.year if issue.release_date else None,
                 }
                 for issue in issues
             ],
@@ -109,6 +110,8 @@ class SeriesRescanExecutor(JobExecutor):
                     "id": record.id,
                     "path": record.file_path,
                     "issue_id": record.issue_id,
+                    "managed": record.storage_mode == LibraryFileStorageMode.MANAGED,
+                    "generated_name": (record.naming_snapshot or {}).get("target_file_name"),
                     "publication": placed.model_dump(mode="json")
                     if (placed := saved_publication(record.naming_snapshot, record.issue_id))
                     else None,
