@@ -282,6 +282,8 @@ async def _load_verified_library_adoption(
 async def _finish_library_adoption(
     session: AsyncSession, adoption: _VerifiedLibraryAdoption, file: LibraryFile, issue: Issue
 ) -> None:
+    from pullbox.services.story_arc_sync_queue import register_clean_library_change
+
     snapshot = adoption.rollback_snapshot
     if (
         file.id != snapshot["source_library_file_id"]
@@ -296,6 +298,13 @@ async def _finish_library_adoption(
     if adoption.original_metadata is not None:
         file.original_metadata = adoption.original_metadata
     await follow_verified_placement(session, file, adoption.previous_placement)
+    await register_clean_library_change(
+        session,
+        file,
+        before=str(snapshot["file_path"]),
+        previous_digest=adoption.checksum,
+        verified_digest=file.file_hash,
+    )
     series.path = str(Path(file.file_path).parent)
     series.library_root_id = file.library_root_id
     series.preferred_library_root_id = file.library_root_id

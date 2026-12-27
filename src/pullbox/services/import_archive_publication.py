@@ -224,6 +224,21 @@ async def acknowledge_import_archive_publication(
     action = await session.get(ImportJobAction, owner.action_id)
     file = await session.get(ImportedFile, owner.imported_file_id)
     assert action is not None and file is not None
+    if action.payload.get("adopted_reference") is not None:
+        # The deferred XML write can replace the inode before or after the first arc sync.
+        from pullbox.services.story_arc_sync_queue import register_clean_library_change
+
+        plan = receipt.plan
+        library_file = await session.get(LibraryFile, plan.target.binding.library_file_id)
+        if library_file is None or library_file.file_path != str(plan.target.path):
+            raise ArchivePublicationError("import_owner_changed")
+        await register_clean_library_change(
+            session,
+            library_file,
+            before=library_file.file_path,
+            previous_digest=plan.source_digest,
+            verified_digest=plan.output_digest,
+        )
     action.payload = {**action.payload, _SUCCESSOR: str(receipt.operation_id)}
     details = dict(file.diagnostics[_ENRICHMENT])
     details.update(

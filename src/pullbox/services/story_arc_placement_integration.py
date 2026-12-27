@@ -329,6 +329,7 @@ class _PlacementContext:
     canonical_path: str | None
     extension: str
     managed_signature: tuple[int, str] | None = None
+    reference_signature: tuple[int, str | None, dict[str, Any]] | None = None
 
     def naming_values(self) -> StoryArcNamingValues:
         return StoryArcNamingValues(
@@ -1360,6 +1361,15 @@ class StoryArcPlacementSyncService:
                 preparation = await asyncio.to_thread(
                     prepare_arc_file_change, plan, evidence, change.before, change.signature
                 )
+                if context.reference_signature is not None:
+                    _, _, original = context.reference_signature
+                    if any(
+                        original.get(key) != preparation.source_fingerprint.get(key)
+                        for key in ("device", "inode", "size", "mtime_ns")
+                    ):
+                        raise StoryArcPlacementSafetyError(
+                            "source_changed", "The restored reference no longer matches its scan."
+                        )
             elif recovered is None:
                 preparation = await asyncio.to_thread(
                     prepare_story_arc_placement,
@@ -1670,10 +1680,30 @@ async def _registered_change(
 ) -> _RegisteredChange:
     record = (placement.last_result or {}).get("canonical_change")
     signature = context.managed_signature
+    restored = context.reference_signature
+    if (
+        isinstance(record, dict)
+        and record.get("clean_library") is True
+        and record.get("restored_reference") is True
+        and restored is not None
+    ):
+        # A stat-only reference keeps its original database fields on rollback. Its
+        # verified content digest travels in the change record, not in the library row.
+        size, registered, original = restored
+        digest = record.get("digest")
+        if (
+            isinstance(digest, str)
+            and registered in (None, digest)
+            and original.get("content_digest") in (None, digest)
+            and original.get("resolved_path") == context.canonical_path
+            and original.get("schema_version") == 1
+        ):
+            signature = (size, digest)
     if (
         not isinstance(record, dict)
         or not isinstance(record.get("before"), str)
         or signature is None
+        or bool(record.get("restored_reference")) != (restored is not None)
         or not policy.synchronize
         or plan.destination_root is None
         or record.get("after") != context.canonical_path
@@ -1695,13 +1725,26 @@ async def _registered_change(
             "The registered file or arc policy changed. Review the arc file.",
         )
     before = Path(record["before"])
+    old_values = replace(
+        plan.values, original_filename=before.name, extension=before.suffix.lstrip(".").lower()
+    )
     previous = plan.destination_root / render_story_arc_relative_path(
-        replace(
-            plan.values, original_filename=before.name, extension=before.suffix.lstrip(".").lower()
-        ),
+        old_values,
         folder_template=policy.folder_template,
         file_template=policy.file_template,
     )
+    if (
+        str(previous) != placement.placement_path
+        and record.get("clean_library") is True
+        and old_values.issue_title
+    ):
+        # Clean Library can fill an absent issue title. Require an exact rendering
+        # under the same policy, not just a similar name or a matching extension.
+        previous = plan.destination_root / render_story_arc_relative_path(
+            replace(old_values, issue_title=None),
+            folder_template=policy.folder_template,
+            file_template=policy.file_template,
+        )
     if not before.is_absolute() or str(previous) != placement.placement_path:
         raise StoryArcPlacementIntegrationError(
             "policy_destination_changed",
@@ -2393,6 +2436,17 @@ def _context_from_row(
         canonical_path=library_file.file_path if library_file is not None else None,
         extension=extension,
         # Compared again after hashing and at reconciliation, not just when a job is queued.
+        reference_signature=(
+            (library_file.file_size, library_file.file_hash, dict(library_file.source_signature))
+            if library_file is not None
+            and library_file.storage_mode is LibraryFileStorageMode.REFERENCED
+            and library_file.source_signature
+            and arc.sync_enabled
+            and membership.sync_eligible
+            and membership.resolution_state is StoryArcResolutionState.RESOLVED
+            and not requires_order_review(membership)
+            else None
+        ),
         managed_signature=(
             (library_file.file_size, library_file.file_hash)
             if library_file is not None

@@ -108,6 +108,7 @@ class _ManagedPlacementRollbackPayload(TypedDict):
 @dataclass(frozen=True, slots=True)
 class _AdoptedReferenceRollback:
     source_imported_file: ImportedFile
+    source_checksum: str
     source_library_file_id: int
     file_path: str
     file_name: str
@@ -733,7 +734,7 @@ async def _prepare_adopted_reference_rollback(
             "preserved the managed file for review."
         )
     try:
-        await verify_adoption_source(
+        source_checksum = await verify_adoption_source(
             Path(file_path),
             source_signature,
             checksum,
@@ -753,6 +754,7 @@ async def _prepare_adopted_reference_rollback(
     return (
         _AdoptedReferenceRollback(
             source_imported_file=source_imported_file,
+            source_checksum=source_checksum,
             source_library_file_id=source_library_file_id,
             file_path=file_path,
             file_name=file_name,
@@ -789,6 +791,7 @@ async def _restore_adopted_reference(
     reusable_library_file: LibraryFile | None = None,
 ) -> None:
     restored = reusable_library_file or LibraryFile(id=adopted.source_library_file_id)
+    before, previous_digest = restored.file_path, restored.file_hash
     restored.file_path = adopted.file_path
     restored.file_name = adopted.file_name
     restored.file_size = adopted.file_size
@@ -811,7 +814,16 @@ async def _restore_adopted_reference(
     restored.issue_id = adopted.issue_id
     restored.library_root_id = adopted.library_root_id
     if adopted.installed_placement is not None:
+        from pullbox.services.story_arc_sync_queue import register_clean_library_change
+
         await follow_verified_placement(session, restored, adopted.installed_placement)
+        await register_clean_library_change(
+            session,
+            restored,
+            before=before,
+            previous_digest=previous_digest,
+            verified_digest=adopted.source_checksum,
+        )
     if reusable_library_file is None:
         session.add(restored)
     await session.flush()

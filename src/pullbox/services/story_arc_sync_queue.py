@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
 import structlog
-from sqlalchemy import and_, delete, exists, func, insert, or_, select, tuple_, update
+from sqlalchemy import BigInteger, and_, delete, exists, func, insert, or_, select, tuple_, update
 
 from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.database import get_session_factory
@@ -279,13 +279,43 @@ async def register_arc_file_changes(
     session: AsyncSession, changes: list[tuple[LibraryFile, str, str | None]]
 ) -> None:
     """Record the verified path/digest chain in the same transaction as the file change."""
-    from itertools import batched
-
     files = {
-        file.id: (file, before, digest)
+        file.id: (file, before, digest, file.file_hash)
         for file, before, digest in changes
         if file.storage_mode is LibraryFileStorageMode.MANAGED and file.file_hash and digest
     }
+    await _register_changes(session, files, clean_library=False)
+
+
+async def register_clean_library_change(
+    session: AsyncSession,
+    file: LibraryFile,
+    *,
+    before: str,
+    previous_digest: str | None,
+    verified_digest: str | None,
+) -> None:
+    """Carry Clean Library's verified adoption or restoration into the normal arc worker."""
+    if (
+        not previous_digest
+        or not verified_digest
+        or (file.file_hash is not None and file.file_hash != verified_digest)
+        or (file.storage_mode is LibraryFileStorageMode.MANAGED and not file.file_hash)
+    ):
+        return
+    await _register_changes(
+        session, {file.id: (file, before, previous_digest, verified_digest)}, clean_library=True
+    )
+
+
+async def _register_changes(
+    session: AsyncSession,
+    files: dict[int, tuple[LibraryFile, str, str, str]],
+    *,
+    clean_library: bool,
+) -> None:
+    from itertools import batched
+
     for ids in batched(files, 400):
         rows = await session.execute(
             select(StoryArcPlacement, IssueStoryArc, StoryArc)
@@ -294,7 +324,15 @@ async def register_arc_file_changes(
             .where(
                 StoryArcPlacement.library_file_id.in_(ids),
                 StoryArcPlacement.ownership == StoryArcPlacementOwnership.MANAGED,
-                StoryArcPlacement.state == StoryArcPlacementState.CURRENT,
+                StoryArcPlacement.state.in_(
+                    (
+                        StoryArcPlacementState.CURRENT,
+                        StoryArcPlacementState.FAILED,
+                        StoryArcPlacementState.DRIFTED,
+                    )
+                    if clean_library
+                    else (StoryArcPlacementState.CURRENT,)
+                ),
                 StoryArcPlacement.operation_token.is_(None),
                 StoryArcPlacement.creating_action_id.is_(None),
                 StoryArcPlacement.source_import_job_id.is_(None),
@@ -307,21 +345,37 @@ async def register_arc_file_changes(
         for row, member, arc in rows:
             if row.library_file_id is None:
                 continue
-            file, before, digest = files[row.library_file_id]
+            file, before, digest, after_digest = files[row.library_file_id]
             result = dict(row.last_result or {})
+            prior = result.get("canonical_change")
+            # A failed preflight retains the original ownership evidence. Carry it
+            # through rollback so a previous completion cannot hide a changed copy.
+            retry_change = (
+                clean_library
+                and isinstance(prior, dict)
+                and prior.get("clean_library") is True
+                and result.get("status") == "failed"
+                and isinstance(result.get("target_fingerprint"), dict)
+            )
             if (
                 member.issue_id != file.issue_id
                 or requires_order_review(member)
                 or not _automatic_sync_enabled(arc)
-                or result.get("status") != "complete"
+                or not (
+                    retry_change
+                    or (
+                        row.state is StoryArcPlacementState.CURRENT
+                        and result.get("status") == "complete"
+                    )
+                )
                 or result.get("outcome") == "kept_after_review"
                 or row.rendered_reading_order != member.sequence_number
             ):
                 continue
-            prior = result.get("canonical_change")
             if prior is not None:
                 if (
                     not isinstance(prior, dict)
+                    or not isinstance(prior.get("before"), str)
                     or prior.get("after") != before
                     or prior.get("digest") != digest
                     or prior.get("revision") != arc.revision
@@ -337,7 +391,9 @@ async def register_arc_file_changes(
                 "canonical_change": {
                     "before": before,
                     "after": file.file_path,
-                    "digest": file.file_hash,
+                    "digest": after_digest,
+                    "restored_reference": file.storage_mode is LibraryFileStorageMode.REFERENCED,
+                    "clean_library": clean_library or bool(prior and prior.get("clean_library")),
                     "revision": arc.revision,
                     "issue_id": file.issue_id,
                     "file_id": file.id,
@@ -1483,6 +1539,8 @@ async def enqueue_import_story_arc_sync_work(
 
 def current_story_arc_sync_conditions() -> Any:
     """Match current membership, policy and source evidence without reading files."""
+    # JSON.as_integer() emits a 32-bit PostgreSQL cast, too small for ns timestamps,
+    # large archives and filesystem identifiers. Cast the extracted text directly.
     return and_(
         StoryArcSyncWork.issue_story_arc_id == IssueStoryArc.id,
         StoryArcSyncWork.library_file_id == LibraryFile.id,
@@ -1517,34 +1575,34 @@ def current_story_arc_sync_conditions() -> Any:
         ),
         or_(
             StoryArcSyncWork.source_signature_size
-            == LibraryFile.source_signature["size"].as_integer(),
+            == LibraryFile.source_signature["size"].as_string().cast(BigInteger),
             and_(
                 StoryArcSyncWork.source_signature_size.is_(None),
-                LibraryFile.source_signature["size"].as_integer().is_(None),
+                LibraryFile.source_signature["size"].as_string().cast(BigInteger).is_(None),
             ),
         ),
         or_(
             StoryArcSyncWork.source_signature_mtime_ns
-            == LibraryFile.source_signature["mtime_ns"].as_integer(),
+            == LibraryFile.source_signature["mtime_ns"].as_string().cast(BigInteger),
             and_(
                 StoryArcSyncWork.source_signature_mtime_ns.is_(None),
-                LibraryFile.source_signature["mtime_ns"].as_integer().is_(None),
+                LibraryFile.source_signature["mtime_ns"].as_string().cast(BigInteger).is_(None),
             ),
         ),
         or_(
             StoryArcSyncWork.source_signature_device
-            == LibraryFile.source_signature["device"].as_integer(),
+            == LibraryFile.source_signature["device"].as_string().cast(BigInteger),
             and_(
                 StoryArcSyncWork.source_signature_device.is_(None),
-                LibraryFile.source_signature["device"].as_integer().is_(None),
+                LibraryFile.source_signature["device"].as_string().cast(BigInteger).is_(None),
             ),
         ),
         or_(
             StoryArcSyncWork.source_signature_inode
-            == LibraryFile.source_signature["inode"].as_integer(),
+            == LibraryFile.source_signature["inode"].as_string().cast(BigInteger),
             and_(
                 StoryArcSyncWork.source_signature_inode.is_(None),
-                LibraryFile.source_signature["inode"].as_integer().is_(None),
+                LibraryFile.source_signature["inode"].as_string().cast(BigInteger).is_(None),
             ),
         ),
     )

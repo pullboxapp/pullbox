@@ -19,8 +19,13 @@ from pullbox.services.story_arc_placement_integration import (
     StoryArcPlacementSyncService,
 )
 from pullbox.services.story_arc_service import StoryArcService
-from pullbox.services.story_arc_sync_queue import process_story_arc_sync_work
+from pullbox.services.story_arc_sync_queue import (
+    enqueue_story_arc_sync_work,
+    process_story_arc_sync_work,
+)
+from pullbox.services.story_arc_sync_recovery import current_story_arc_sync_work_ids
 from pullbox.utilities.base_executor import ItemResult, JobRunSummary
+from tests.file_preservation import file_preservation_snapshot
 from tests.integration.metadata_identity.test_archive_metadata_publication import seed_archive
 from tests.integration.metadata_identity.test_library_paired_conversion import (
     paired_conversion_setting,  # noqa: F401
@@ -78,6 +83,28 @@ async def drain(factory, source, mode):
         assert not path.is_symlink() and path.samefile(source) == (mode == "hardlink")
     assert (await process_story_arc_sync_work(session_factory=factory)).claimed == 0
     return path
+
+
+async def test_queue_preserves_full_width_source_evidence(identity_probe_db, tmp_path):
+    _, factory, _ = identity_probe_db
+    source, fid = await seed_archive(factory, tmp_path)
+    await setup_arc(factory, tmp_path, source, fid, "copy")
+    # Exercise the DB comparison without allocating a multi-gigabyte archive.
+    signature = {"size": 2**32 + 1, "device": 2**35, "inode": 2**54, "mtime_ns": 2**60}
+    async with factory.begin() as db:
+        file = await db.get(LibraryFile, fid)
+        file.file_size = signature["size"]
+        file.source_signature = signature
+        await db.flush()
+        await enqueue_story_arc_sync_work(db, file)
+    async with factory.begin() as db:
+        file = await db.get(LibraryFile, fid)
+        current = current_story_arc_sync_work_ids()
+        assert await db.scalar(current) is not None
+        for key, value in signature.items():
+            file.source_signature = {**signature, key: value + 1}
+            await db.flush()
+            assert await db.scalar(current) is None, key
 
 
 @pytest.mark.parametrize("mode", ["copy", "hardlink", "relative", "absolute"])
@@ -188,10 +215,25 @@ async def test_rename_never_adopts_unverified_entries(identity_probe_db, tmp_pat
                 )
             )
         await _sync_file_record(db, before_path=str(source), after_path=str(moved))
-    before = old.lstat(), old.read_bytes(), moved.read_bytes()
+
+    def snapshot():
+        # Read access may advance atime. For a symlink, check the entry as well as its target.
+        link = None
+        if old.is_symlink():
+            entry = old.lstat()
+            link = (
+                os.readlink(old),
+                entry.st_dev,
+                entry.st_ino,
+                entry.st_mtime_ns,
+                entry.st_ctime_ns,
+            )
+        return link, file_preservation_snapshot(old), file_preservation_snapshot(moved)
+
+    before = snapshot()
     result = await process_story_arc_sync_work(session_factory=factory)
     assert result.completed == 0 and result.claimed == 1
-    assert before == (old.lstat(), old.read_bytes(), moved.read_bytes())
+    assert before == snapshot()
     if hazard == "collision":
         assert new.read_bytes() == b"other file"
         new.rename(new.with_name("reserved.cbz"))
