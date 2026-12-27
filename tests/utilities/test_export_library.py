@@ -565,6 +565,10 @@ async def test_build_job_context_fetches_export_records(
     db_session: AsyncSession,
     tmp_path: Path,
 ) -> None:
+    from pullbox.core.metadata_identity import IdentityEvidenceKind, IdentityNamespace
+    from pullbox.core.metadata_identity_state import IdentityVerificationState
+    from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+
     root = LibraryRoot(name="Library", path=str(tmp_path), enabled=True)
     publisher = Publisher(name="DC Comics", comicvine_id=10)
     db_session.add_all([root, publisher])
@@ -600,6 +604,19 @@ async def test_build_job_context_fetches_export_records(
     )
     db_session.add(issue)
     await db_session.flush()
+    # A historical job still supports the original keys. Public links come from
+    # verified identities, not the obsolete addresses stored on the library rows.
+    verified = dict(
+        identity_namespace=IdentityNamespace.COMICVINE,
+        verification_state=IdentityVerificationState.VERIFIED,
+        evidence_kind=IdentityEvidenceKind.USER_SELECTION,
+    )
+    db_session.add_all(
+        [
+            SeriesExternalIdentity(series_id=series.id, external_id="1234", **verified),
+            IssueExternalIdentity(issue_id=issue.id, external_id="5678", **verified),
+        ]
+    )
     library_file = LibraryFile(
         issue_id=issue.id,
         library_root_id=root.id,
@@ -658,8 +675,8 @@ async def test_build_job_context_fetches_export_records(
             "series_status": "continuing",
             "series_type": "standard",
             "series_description": "Dark Knight",
-            "series_comicvine_id": 1234,
-            "series_comicvine_url": "https://comicvine.test/batman",
+            "series_comicvine_id": "1234",
+            "series_comicvine_url": "https://comicvine.gamespot.com/volume/4050-1234/",
             "series_monitored": True,
             "series_path": str(tmp_path / "Batman"),
             "issue_number": 1.0,
@@ -669,8 +686,8 @@ async def test_build_job_context_fetches_export_records(
             "release_date": "2016-06-15",
             "store_date": "2016-06-14",
             "page_count": 32,
-            "issue_comicvine_id": 5678,
-            "issue_comicvine_url": "https://comicvine.test/batman-1",
+            "issue_comicvine_id": "5678",
+            "issue_comicvine_url": "https://comicvine.gamespot.com/issue/4000-5678/",
             "file_path": str(tmp_path / "Batman" / "Batman 001.cbz"),
             "file_name": "Batman 001.cbz",
             "file_size": 123456,

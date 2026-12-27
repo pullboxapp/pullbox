@@ -8,11 +8,14 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import lazyload
 
+from pullbox.core.issue_numbers import format_issue_number
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import LibraryFile
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import Series
 from pullbox.services.rescan_checksums import digest_evidence
+from pullbox.utilities.export_links import provider_rows
+from pullbox.utilities.export_metadata import metadata_rows, normalized
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,26 +25,66 @@ _GROUPS: dict[str, dict[str, tuple[str, Any]]] = {
     "series": {
         "series_title": ("Series Title", Series.title),
         "series_sort_title": ("Sort Title", Series.sort_title),
+        "series_description": ("Series Description", Series.description),
         "series_year_start": ("Start Year", Series.year_start),
         "series_year_end": ("End Year", Series.year_end),
+        "series_volume_count": ("Total Volumes", Series.volume_count),
+        "series_issue_count": ("Issue Count", Series.issue_count),
+        "series_language": ("Language", Series.language),
+        "series_country": ("Country", Series.country),
+        "series_publication_frequency": (
+            "Series Publication Frequency",
+            Series.publication_frequency,
+        ),
         "series_status": ("Series Status", Series.status),
-        "series_type": ("Series Type", Series.series_type),
-        "series_description": ("Description", Series.description),
-        "series_comicvine_id": ("ComicVine ID", Series.comicvine_id),
-        "series_comicvine_url": ("ComicVine URL", Series.comicvine_url),
         "series_monitored": ("Monitored", Series.monitored),
         "series_path": ("Series Path", Series.path),
     },
+    "publisher": {
+        "publisher": ("Publisher", Publisher.name),
+        "series_imprint": ("Series Imprint", None),
+        "publisher_comicvine_id": ("Publisher CV ID", Publisher.comicvine_id),
+    },
     "issue": {
-        "issue_number": ("Issue Number", Issue.issue_number),
+        "issue_number_text": ("Issue Number", Issue.issue_number_text),
+        "alternative_number": ("Alternative Issue Number", None),
         "issue_title": ("Issue Title", Issue.title),
-        "issue_type": ("Issue Type", Issue.issue_type),
-        "issue_status": ("Issue Status", Issue.status),
-        "release_date": ("Release Date", Issue.release_date),
+        "issue_description": ("Issue Description", Issue.description),
+        "release_date": ("Cover Date", Issue.release_date),
         "store_date": ("Store Date", Issue.store_date),
-        "page_count": ("Page Count", Issue.page_count),
-        "issue_comicvine_id": ("ComicVine ID", Issue.comicvine_id),
-        "issue_comicvine_url": ("ComicVine URL", Issue.comicvine_url),
+        "publication_date": ("Publication Date", Issue.publication_date),
+        "foc_date": ("Final Order Cutoff", Issue.foc_date),
+        "content_rating": ("Content Rating", Issue.content_rating),
+        "issue_status": ("Issue Status", Issue.status),
+        "issue_owned": ("Owned", Issue.status == IssueStatus.OWNED),
+        "catalog_page_count": ("Catalog Page Count", None),
+    },
+    "publication": {
+        "issue_imprint": ("Issue Imprint", None),
+        "indicia_publisher": ("Indicia Publisher", Issue.indicia_publisher),
+        "cover_brands": ("Cover Brands", None),
+        "issue_publication_frequency": ("Issue Publication Frequency", Issue.publication_frequency),
+        "publication_type": ("Publication Type", None),
+        "issue_designation": ("Issue Designation", None),
+        "publication_edition": ("Edition", None),
+        "publication_binding": ("Binding", None),
+        "construction": ("Construction", None),
+        "distribution": ("Distribution", None),
+        "volume_designation": ("Volume Designation", None),
+        "volume_number": ("Volume Number", None),
+    },
+    "physical": {
+        "dimensions": ("Dimensions", None),
+        "cover_color": ("Cover Color", None),
+        "interior_color": ("Interior Color", None),
+        "paper_stock": ("Paper Stock", None),
+        "cover_type": ("Cover Type", None),
+    },
+    "commercial": {
+        "prices": ("Cover Prices", None),
+        "isbn": ("ISBN", None),
+        "upc": ("UPC", None),
+        "gtin": ("GTIN", None),
     },
     "file": {
         "file_path": ("File Path", LibraryFile.file_path),
@@ -49,6 +92,7 @@ _GROUPS: dict[str, dict[str, tuple[str, Any]]] = {
         "file_size": ("File Size", LibraryFile.file_size),
         "file_format": ("File Format", LibraryFile.file_format),
         "file_hash": ("File Hash", LibraryFile.file_hash),
+        "file_page_count": ("File Page Count", LibraryFile.page_count),
         "file_link_status": (
             "File link status",
             case(
@@ -58,32 +102,86 @@ _GROUPS: dict[str, dict[str, tuple[str, Any]]] = {
             ),
         ),
     },
-    "publisher": {
-        "publisher": ("Publisher", Publisher.name),
-        "publisher_comicvine_id": ("Publisher CV ID", Publisher.comicvine_id),
-    },
 }
-_COLUMNS = {key: column for group in _GROUPS.values() for key, (_, column) in group.items()}
+for _owner in ("series", "issue"):
+    _GROUPS[f"{_owner}_provider"] = {
+        f"{_owner}_{provider}_{part.lower()}": (f"{label} {_owner.title()} {part}", None)
+        for provider, label in (
+            ("comicvine", "Comic Vine"),
+            ("metron", "Metron"),
+            ("gcd", "GCD"),
+            ("locg", "LOCG"),
+        )
+        for part in ("ID", "URL")
+    }
+
+# Existing jobs can be replayed with their original columns, including numeric issue numbers.
+_LEGACY = {
+    "series_type": Series.series_type,
+    "issue_type": Issue.issue_type,
+    "issue_number": Issue.issue_number,
+    "page_count": Issue.page_count,
+}
+_COLUMNS = {
+    key: column for group in _GROUPS.values() for key, (_, column) in group.items()
+} | _LEGACY
+_SERIES = (
+    _GROUPS["series"].keys()
+    | _GROUPS["publisher"].keys()
+    | _GROUPS["series_provider"].keys()
+    | {"series_type"}
+)
+_PROVIDERS = _GROUPS["series_provider"].keys() | _GROUPS["issue_provider"].keys()
+_DESCRIPTIVE = (
+    _GROUPS["series"].keys()
+    | _GROUPS["publisher"].keys()
+    | _GROUPS["issue"].keys()
+    | _GROUPS["publication"].keys()
+    | _GROUPS["physical"].keys()
+    | _GROUPS["commercial"].keys()
+)
+_SOURCES = {
+    f"{key}_source": key
+    for key in _DESCRIPTIVE
+    - {"series_monitored", "series_path", "issue_status", "issue_owned", "publisher_comicvine_id"}
+}
 
 
 def _available(scope: str, key: str) -> bool:
     if key == "file_link_status":
         return scope == "files"
-    return scope != "series" or key in _GROUPS["series"] or key in _GROUPS["publisher"]
+    return scope != "series" or key in _SERIES
+
+
+def _description(key: str, column: Any) -> str:
+    if key in _PROVIDERS:
+        return "Verified provider link"
+    if key == "file_link_status":
+        return "Primary, additional copy or detached"
+    if key == "issue_owned":
+        return "Issue marked Owned"
+    if key == "file_hash":
+        return "Recorded file checksum"
+    if key == "catalog_page_count":
+        return "Published count, including fractions and uncertainty"
+    if key == "file_page_count":
+        return "Pages in the registered file"
+    if column is None:
+        return "Effective library value"
+    return f"{column.class_.__name__}.{column.key}"
 
 
 def field_groups() -> list[dict[str, Any]]:
     return [
         {
             "key": group,
-            "label": group.title(),
+            "label": group.replace("_", " ").title(),
             "fields": [
                 {
                     "key": key,
                     "label": label,
-                    "source": "Primary, additional copy or detached"
-                    if key == "file_link_status"
-                    else f"{column.class_.__name__}.{column.key}",
+                    "source": _description(key, column),
+                    "provenance": key + "_source" in _SOURCES,
                     "scopes": [scope for scope in SCOPES if _available(scope, key)],
                 }
                 for key, (label, column) in entries.items()
@@ -97,20 +195,23 @@ def export_scope(fields: list[str], scope: str | None) -> str:
     if not isinstance(fields, list) or not fields or not all(isinstance(k, str) for k in fields):
         raise ValueError("Select at least one export field.")
     selected = set(fields)
-    if len(selected) != len(fields) or not selected.issubset(_COLUMNS):
+    if len(selected) != len(fields) or not selected <= _COLUMNS.keys() | _SOURCES.keys():
         raise ValueError("Select supported export fields only once.")
+    for key in selected & _SOURCES.keys():
+        if _SOURCES[key] not in selected:
+            raise ValueError("Select the corresponding metadata field with its source.")
+    selected -= _SOURCES.keys()
     if scope is None:
-        # Older queued requests did not include a scope. Keep their catalog rows,
-        # but file-only selections must start from the file table.
+        needs_issue = selected - _SERIES - _GROUPS["file"].keys()
         if "file_link_status" in selected or (
-            not selected.isdisjoint(_GROUPS["file"]) and selected.isdisjoint(_GROUPS["issue"])
+            not needs_issue and selected & _GROUPS["file"].keys()
         ):
             scope = "files"
         else:
-            scope = "series" if selected.isdisjoint(_GROUPS["issue"]) else "issues"
+            scope = "issues" if needs_issue else "series"
     if not isinstance(scope, str) or scope not in SCOPES:
         raise ValueError("Choose a valid export scope.")
-    if any(not _available(scope, key) for key in fields):
+    if any(not _available(scope, key) for key in selected):
         raise ValueError("Choose fields that belong to this export scope.")
     return scope
 
@@ -134,8 +235,21 @@ async def export_records(
     session: AsyncSession, fields: list[str], scope: str | None = None
 ) -> list[dict[str, Any]]:
     scope = export_scope(fields, scope)
-    keys = [key for key in fields if key != "file_hash"]
+    selected = set(fields)
+    sources = {_SOURCES[key] for key in selected & _SOURCES.keys()}
+    keys = [key for key in fields if key != "file_hash" and _COLUMNS.get(key) is not None]
+    derived = selected - set(keys) - {"file_hash"} - _SOURCES.keys()
+    links = derived & _PROVIDERS
+    metadata = (
+        (derived - _PROVIDERS) | sources | (selected & {"series_description", "issue_description"})
+    )
     columns = [_COLUMNS[key].label(key) for key in keys]
+    if "issue_number_text" in fields:
+        columns.append(Issue.issue_number.label("_numeric"))
+    if metadata or links:
+        columns.append(Series.id.label("_series"))
+        if scope != "series":
+            columns.append(Issue.id.label("_issue"))
     if "file_hash" in fields:
         # The shared evidence resolver also understands historical conversion and
         # enrichment receipts. Never read an archive or create a checksum here.
@@ -183,13 +297,40 @@ async def export_records(
         files = [row[LibraryFile] for row in rows if row[LibraryFile] is not None]
         digests, _ = await digest_evidence(session, files)
 
+    series_ids = {r["_series"] for r in rows if r.get("_series") is not None}
+    issue_ids = {r["_issue"] for r in rows if r.get("_issue") is not None}
+    series_data: dict[int, dict[str, Any]] = {}
+    issue_data: dict[int, dict[str, Any]] = {}
+    if metadata:
+        series_data, issue_data = await metadata_rows(
+            session,
+            series_ids,
+            issue_ids if metadata - _SERIES else set(),
+            sources & _SERIES,
+            sources - _SERIES,
+        )
+    if links:
+        parents, issues = await provider_rows(
+            session, series_ids, issue_ids if links - _SERIES else set(), links
+        )
+        for sid, pages in parents.items():
+            series_data.setdefault(sid, {}).update(pages)
+        for iid, pages in issues.items():
+            issue_data.setdefault(iid, {}).update(pages)
     records = []
     for row in rows:
         record = {
-            key: value.isoformat() if isinstance(value, date) else value
+            key: value.isoformat() if isinstance(value, date) else normalized(key, value)
             for key in keys
             if (value := row[key]) is not None
         }
+        if "issue_number_text" in fields and row["_numeric"] is not None:
+            record.setdefault("issue_number_text", format_issue_number(row["_numeric"]))
+        for owner, lookup in (("_series", series_data), ("_issue", issue_data)):
+            if (owner_id := row.get(owner)) is None:
+                continue
+            extra = lookup.get(owner_id, {})
+            record.update({k: v for k, v in extra.items() if k in selected and v is not None})
         if "file_hash" in fields and (file := row[LibraryFile]) is not None:
             record["file_hash"] = digests[file.id]
         records.append(record)

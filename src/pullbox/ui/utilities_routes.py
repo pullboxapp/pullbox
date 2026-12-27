@@ -71,7 +71,7 @@ _UTILITY_EXPORT_DEFAULT_FIELDS = [
     "series_year_start",
     "series_status",
     "series_comicvine_id",
-    "issue_number",
+    "issue_number_text",
     "issue_title",
     "issue_status",
     "release_date",

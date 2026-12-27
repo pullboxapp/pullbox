@@ -56,6 +56,14 @@
         </div>
       </div>
 
+      <label class="utility-step-card flex items-center gap-3 cursor-pointer">
+        <input type="checkbox" class="checkbox-pb shrink-0" x-model="includeSources" data-testid="utilities-export-sources" />
+        <span class="min-w-0">
+          <span class="utility-export-field-label block">Include metadata sources</span>
+          <span class="utility-scan-mode-copy block">Add a source column beside each selected metadata value, including inherited values and protected blanks.</span>
+        </span>
+      </label>
+
       <div data-testid="utilities-export-field-grid" class="utility-export-group-grid">
           {% for group in export_field_groups %}
           <section class="utility-export-group-card" x-show='{{ group.fields[0].scopes|tojson }}.includes(scope)' x-cloak>

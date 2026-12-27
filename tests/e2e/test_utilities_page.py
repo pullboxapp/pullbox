@@ -3924,9 +3924,20 @@ class TestUtilitiesPage:
         page.choose_scope("series")
         expect(fields.get_by_text("File Name", exact=True)).to_be_hidden()
         root.get_by_test_id("utilities-export-select-all").click()
-        expect(fields.locator("input:checked")).to_have_count(13)
+        selected = fields.locator("input:checked")
+        assert selected.count() > 13
+        expect(selected).to_have_count(fields.locator("input:visible").count())
+        expect(fields.get_by_text("Series Type", exact=True)).to_have_count(0)
+        expect(fields.get_by_text("Catalog Page Count", exact=True)).to_be_hidden()
         page.choose_scope("files")
         expect(fields.locator("input:checked")).to_have_count(1)
+        fields.get_by_text("Binding", exact=True).click()
+        sources = root.get_by_test_id("utilities-export-sources")
+        expect(sources).not_to_be_checked()
+        sources.check()
+        expect(page.footer_dock.get_by_test_id("utilities-export-footer-fields")).to_contain_text(
+            "3"
+        )
         with page.page.expect_request("**/api/v1/utilities/jobs") as submitted:
             page.page.route(
                 "**/api/v1/utilities/jobs",
@@ -3937,7 +3948,11 @@ class TestUtilitiesPage:
             page.start_button.click()
         config = submitted.value.post_data_json["config"]
         assert config["scope"] == "files"
-        assert config["fields"] == ["file_name"]
+        assert config["fields"] == [
+            "file_name",
+            "publication_binding",
+            "publication_binding_source",
+        ]
 
     def test_export_json_multi_value_controls_select_and_clear_all(
         self,

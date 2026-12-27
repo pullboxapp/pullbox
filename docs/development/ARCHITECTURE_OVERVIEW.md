@@ -1152,6 +1152,17 @@ registration, with optional primary, additional copy or detached link status.
 The file hash is the stored checksum evidence used by Rescan, not a new scan.
 Older jobs without a scope infer it from their requested fields.
 
+CSV and JSON share a field catalog and read saved library values only. Issue
+numbers retain printed suffixes. Catalog page counts retain fractional and
+uncertain values; file page counts always belong to the individual file.
+Publication details use the editor's classification and inheritance rules,
+including protected blanks. Optional `_source` columns identify saved sources
+or series defaults; Library means no more specific source is known. Prices,
+cover brands and multiple publication labels use the exporter's pipe separator.
+Series and issue provider IDs require verified links. Public URLs are generated
+from these links or validated local addresses; missing addresses stay blank.
+Exports never refresh metadata or fetch artwork.
+
 Exports are staged in the destination folder and published under a unique name
 without overwriting another file. Rollback requires the original path, file
 identity and checksum. An absent output needs no action. Changed, linked or

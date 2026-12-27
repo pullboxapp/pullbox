@@ -12640,6 +12640,7 @@ function utilitiesExportPage(config) {
     exportFolder: cfg.exportFolder || cfg.exportFolderBrowsePath || "",
     exportFolderBrowsePath: cfg.exportFolderBrowsePath || "",
     fieldGroups: cfg.fieldGroups || [],
+    includeSources: false,
     scope: "issues",
     scopeSelections: {},
     selectedFields: (cfg.defaultFields || []).slice(),
@@ -12660,6 +12661,9 @@ function utilitiesExportPage(config) {
         });
         this.$watch("selectedFields", function () {
           self.validationError = "";
+          self.syncFooterDock();
+        });
+        this.$watch("includeSources", function () {
           self.syncFooterDock();
         });
         this.$watch("exportFolder", function () {
@@ -12765,8 +12769,20 @@ function utilitiesExportPage(config) {
       return this.availableFields().length;
     },
 
+    outputFields: function () {
+      if (!this.includeSources) return this.selectedFields.slice();
+      var eligible = new Set(this.availableFields().filter(function (field) {
+        return field.provenance;
+      }).map(function (field) { return field.key; }));
+      return this.selectedFields.flatMap(function (key) {
+        return eligible.has(key) ? [key, key + "_source"] : [key];
+      });
+    },
+
     selectedFieldSummaryLabel: function () {
-      return this.selectedFields.length + " of " + this.totalFieldCount();
+      var extra = this.outputFields().length - this.selectedFields.length;
+      return this.selectedFields.length + " of " + this.totalFieldCount()
+        + (extra ? " + " + extra + (extra === 1 ? " source" : " sources") : "");
     },
 
     formatLabel: function () {
@@ -12789,7 +12805,7 @@ function utilitiesExportPage(config) {
         new CustomEvent("utilities:export-footer", {
           detail: {
             format: this.formatLabel(),
-            fields: String(this.selectedFields.length),
+            fields: String(this.outputFields().length),
             dest: this.exportFolder || this.exportFolderBrowsePath || "",
           },
         })
@@ -12826,7 +12842,7 @@ function utilitiesExportPage(config) {
             config: {
               scope: this.scope,
               format: this.format,
-              fields: this.selectedFields,
+              fields: this.outputFields(),
               export_folder: this.exportFolder || undefined,
               pretty: this.format === "json" ? this.pretty : undefined,
               multi_value_fields: this.format === "json" ? this.multiValueFields : [],
