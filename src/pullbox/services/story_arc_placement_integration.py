@@ -18,7 +18,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 from itsdangerous import BadSignature, URLSafeTimedSerializer
@@ -45,7 +45,7 @@ from pullbox.models.import_job import (
     ImportJobStatus,
 )
 from pullbox.models.issue import Issue
-from pullbox.models.library import FileFormat, LibraryFile, LibraryFileStorageMode, LibraryRoot
+from pullbox.models.library import LibraryFile, LibraryFileStorageMode, LibraryRoot
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import Series
 from pullbox.models.story_arc import (
@@ -93,8 +93,10 @@ from pullbox.services.story_arc_placement_service import (
     execute_story_arc_placement,
     inspect_story_arc_placement,
     keep_reviewed_arc_copy,
+    prepare_arc_file_change,
     prepare_story_arc_placement,
     preview_changed_arc_copy,
+    publish_arc_file_change,
     recover_prepared_story_arc_placement,
     remove_managed_story_arc_placement,
     replace_reviewed_arc_copy,
@@ -326,7 +328,7 @@ class _PlacementContext:
     library_file_id: int | None
     canonical_path: str | None
     extension: str
-    managed_cbz_signature: tuple[int, str] | None = None
+    managed_signature: tuple[int, str] | None = None
 
     def naming_values(self) -> StoryArcNamingValues:
         return StoryArcNamingValues(
@@ -1240,6 +1242,18 @@ class StoryArcPlacementSyncService:
                 "Import-origin work cannot change an existing managed placement",
                 category="ownership",
             )
+        change = None
+        candidate = other_managed or existing
+        if (
+            candidate is not None
+            and (candidate.last_result or {}).get("canonical_change") is not None
+            and import_provenance is None
+            and replacement_digest is None
+        ):
+            change = await _registered_change(
+                session, context, policy, plan, candidate, target_path
+            )
+            existing, other_managed = candidate, None
         if other_managed is not None:
             other_managed.state = StoryArcPlacementState.DRIFTED
             other_managed.last_result = {
@@ -1302,6 +1316,7 @@ class StoryArcPlacementSyncService:
                 )
         elif (
             import_provenance is None
+            and change is None
             and not adopt_identical_existing
             and existing is not None
             and evidence is not None
@@ -1339,17 +1354,20 @@ class StoryArcPlacementSyncService:
                 if prepared_evidence is not None
                 else None
             )
-            preparation = (
-                replacement.copy.preparation
-                if replacement is not None
-                else await asyncio.to_thread(
+            if replacement is not None:
+                preparation = replacement.copy.preparation
+            elif change is not None and evidence is not None:
+                preparation = await asyncio.to_thread(
+                    prepare_arc_file_change, plan, evidence, change.before, change.signature
+                )
+            elif recovered is None:
+                preparation = await asyncio.to_thread(
                     prepare_story_arc_placement,
                     plan,
                     existing_managed=evidence,
                 )
-                if recovered is None
-                else None
-            )
+            else:
+                preparation = None
         except StoryArcPlacementError as exc:
             if existing_id is not None and prepared_evidence is not None:
                 await _persist_failure(
@@ -1452,6 +1470,15 @@ class StoryArcPlacementSyncService:
             )
 
         operation_token = uuid4().hex
+        if change is not None and (
+            existing is None
+            or _managed_evidence(existing) != evidence
+            or await _registered_change(session, context, policy, plan, existing, target_path)
+            != change
+        ):
+            raise StoryArcPlacementIntegrationError(
+                "canonical_context_changed", "Arc file ownership changed before synchronization."
+            )
         if replacement is not None and (
             existing is None
             or _managed_evidence(existing) != evidence
@@ -1510,7 +1537,11 @@ class StoryArcPlacementSyncService:
                 sa_update(StoryArcPlacement)
                 .where(StoryArcPlacement.id == existing.id, token_filter)
                 .values(
-                    source_fingerprint=dict(preparation.source_fingerprint),
+                    source_fingerprint=(
+                        existing.source_fingerprint
+                        if change is not None
+                        else dict(preparation.source_fingerprint)
+                    ),
                     operation_token=operation_token,
                     last_result={
                         **existing_last_result,
@@ -1548,7 +1579,19 @@ class StoryArcPlacementSyncService:
                 preparation=preparation,
                 cancellation_requested=cancellation_requested,
             )
-            if replacement is not None and evidence is not None:
+            if change is not None and evidence is not None:
+                publish = partial(
+                    publish_arc_file_change,
+                    plan,
+                    evidence,
+                    change.before,
+                    preparation,
+                    StoryArcPlacementTrash(change.trash_root, UUID(operation_token), False)
+                    if change.trash_root is not None
+                    else None,
+                    cancellation_requested,
+                )
+            elif replacement is not None and evidence is not None:
                 if keep_reviewed:
                     publish = partial(keep_reviewed_arc_copy, plan, evidence, replacement.copy)
                 else:
@@ -1610,6 +1653,98 @@ class StoryArcPlacementSyncService:
         return synchronized
 
 
+@dataclass(frozen=True, slots=True)
+class _RegisteredChange:
+    before: Path
+    signature: tuple[int, str]
+    trash_root: Path | None
+
+
+async def _registered_change(
+    session: AsyncSession,
+    context: _PlacementContext,
+    policy: StoryArcPlacementPolicy,
+    plan: StoryArcPlacementPlan,
+    placement: StoryArcPlacement,
+    target: Path,
+) -> _RegisteredChange:
+    record = (placement.last_result or {}).get("canonical_change")
+    signature = context.managed_signature
+    if (
+        not isinstance(record, dict)
+        or not isinstance(record.get("before"), str)
+        or signature is None
+        or not policy.synchronize
+        or plan.destination_root is None
+        or record.get("after") != context.canonical_path
+        or record.get("digest") != signature[1]
+        or record.get("issue_id") != context.issue_id
+        or record.get("revision") != policy.revision
+        or record.get("file_id") != context.library_file_id
+        or placement.library_file_id != context.library_file_id
+        or placement.library_root_id != policy.target_library_root_id
+        or placement.rendered_reading_order != context.sequence_number
+        or placement.operation_token is not None
+        or placement.creating_action_id is not None
+        or placement.source_import_job_id is not None
+        or _managed_evidence(placement) is None
+        or _kept_library_file_id(placement) is not None
+    ):
+        raise StoryArcPlacementIntegrationError(
+            "canonical_context_changed",
+            "The registered file or arc policy changed. Review the arc file.",
+        )
+    before = Path(record["before"])
+    previous = plan.destination_root / render_story_arc_relative_path(
+        replace(
+            plan.values, original_filename=before.name, extension=before.suffix.lstrip(".").lower()
+        ),
+        folder_template=policy.folder_template,
+        file_template=policy.file_template,
+    )
+    if not before.is_absolute() or str(previous) != placement.placement_path:
+        raise StoryArcPlacementIntegrationError(
+            "policy_destination_changed",
+            "The previous arc path does not match the current naming policy.",
+        )
+    await _validate_placement_destination(
+        session, policy.mode, policy.target_library_root_id, policy.destination_root
+    )
+    trash = await resolve_configured_utility_trash_dir(session)
+    if (
+        trash is not None
+        and await session.scalar(
+            select(LibraryRoot.id).where(LibraryRoot.path == str(trash)).limit(1)
+        )
+        is not None
+    ):
+        raise StoryArcPlacementIntegrationError(
+            "trash_required", "Configure a utility trash folder before updating arc files."
+        )
+    if (
+        await session.scalar(
+            select(LibraryFile.id)
+            .where(LibraryFile.file_path.in_([str(previous), str(target)]))
+            .limit(1)
+        )
+        is not None
+        or await session.scalar(
+            select(StoryArcPlacement.id)
+            .where(
+                StoryArcPlacement.id != placement.id,
+                (StoryArcPlacement.placement_path == str(target))
+                | (StoryArcPlacement.issue_story_arc_id == context.membership_id),
+            )
+            .limit(1)
+        )
+        is not None
+    ):
+        raise StoryArcPlacementIntegrationError(
+            "destination_exists", "Another library file or placement is registered here."
+        )
+    return _RegisteredChange(before, signature, trash)
+
+
 async def _automatic_metadata_update(
     session: AsyncSession,
     context: _PlacementContext,
@@ -1619,10 +1754,11 @@ async def _automatic_metadata_update(
     evidence: ManagedStoryArcPlacementEvidence,
 ) -> ArcCopyReview | None:
     """Only a previously identical managed copy may follow a verified XML-only change."""
-    registered = context.managed_cbz_signature
+    registered = context.managed_signature
     previous = evidence.source_fingerprint.get("sha256")
     if (
         registered is None
+        or context.extension != "cbz"
         or policy.mode is not StoryArcPlacementPolicyMode.COPY
         or not policy.synchronize
         or placement.library_file_id != context.library_file_id
@@ -2257,11 +2393,10 @@ def _context_from_row(
         canonical_path=library_file.file_path if library_file is not None else None,
         extension=extension,
         # Compared again after hashing and at reconciliation, not just when a job is queued.
-        managed_cbz_signature=(
+        managed_signature=(
             (library_file.file_size, library_file.file_hash)
             if library_file is not None
             and library_file.storage_mode is LibraryFileStorageMode.MANAGED
-            and library_file.file_format is FileFormat.CBZ
             and library_file.file_hash
             and arc.sync_enabled
             and membership.sync_eligible
@@ -3292,7 +3427,7 @@ async def _persist_preflight_failure(
                 .where(StoryArcPlacement.id == placement_id, token_filter)
                 .values(
                     state=StoryArcPlacementState.DRIFTED,
-                    last_result=failure,
+                    last_result=_retry_evidence(previous, failure),
                     operation_token=None,
                 )
             )
@@ -3305,6 +3440,13 @@ async def _persist_preflight_failure(
         .values(last_materialization_result=failure)
     )
     await session.commit()
+
+
+def _retry_evidence(previous: dict[str, Any], failure: dict[str, Any]) -> dict[str, Any]:
+    # Keep the registration proof on the placement only, not the chapter's public error.
+    if "canonical_change" in previous:
+        return {**failure, "canonical_change": previous["canonical_change"]}
+    return failure
 
 
 async def _persist_failure(
@@ -3361,7 +3503,7 @@ async def _persist_failure(
                     if category == "collision"
                     else StoryArcPlacementState.FAILED
                 ),
-                last_result=failure,
+                last_result=_retry_evidence(previous, failure),
                 operation_token=None,
             )
         )

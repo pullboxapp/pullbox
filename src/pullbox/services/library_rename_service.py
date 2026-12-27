@@ -73,6 +73,9 @@ async def _sync_file_record(session: AsyncSession, *, before_path: str, after_pa
     await preserve_rename_digests(session, [library_file])
     library_file.file_path = after_path
     library_file.file_name = Path(after_path).name
+    from pullbox.services.story_arc_sync_queue import register_arc_file_changes
+
+    await register_arc_file_changes(session, [(library_file, before_path, library_file.file_hash)])
 
 
 async def _sync_folder_records(session: AsyncSession, *, before_path: str, after_path: str) -> None:
@@ -102,13 +105,18 @@ async def _sync_folder_records(session: AsyncSession, *, before_path: str, after
     )
     files = list(file_result.scalars())
     await preserve_rename_digests(session, files)
+    changes = []
     for library_file in files:
         if not library_file.file_path:
             continue
+        changes.append((library_file, library_file.file_path, library_file.file_hash))
         suffix = library_file.file_path[len(old_prefix) :]
         next_path = f"{new_prefix}{suffix}"
         library_file.file_path = next_path
         library_file.file_name = Path(next_path).name
+    from pullbox.services.story_arc_sync_queue import register_arc_file_changes
+
+    await register_arc_file_changes(session, changes)
 
 
 async def _destination_is_registered(session: AsyncSession, target: Path, kind: str) -> bool:

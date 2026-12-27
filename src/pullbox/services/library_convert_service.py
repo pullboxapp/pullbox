@@ -86,6 +86,7 @@ async def _sync_converted_file_record(
     updated_path = Path(after_path)
     updated_format = FileFormat(updated_path.suffix.lstrip(".").casefold())
     previous = placement(library_file)
+    previous_digest = library_file.file_hash
     pages = restored_page_count
     if pages is None:
         pages = await asyncio.to_thread(inspect_archive_page_count, updated_path)
@@ -109,6 +110,9 @@ async def _sync_converted_file_record(
         library_file.file_size = stat.st_size
         library_file.file_modified_at = datetime.fromtimestamp(stat.st_mtime, tz=UTC)
     await follow_verified_conversion(session, library_file, previous)
+    from pullbox.services.story_arc_sync_queue import register_arc_file_changes
+
+    await register_arc_file_changes(session, [(library_file, before_path, previous_digest)])
     return library_file.id
 
 

@@ -23,7 +23,7 @@ from pullbox.models.import_job import (
     ImportJobActionStatus,
     ImportJobStatus,
 )
-from pullbox.models.library import LibraryFile
+from pullbox.models.library import LibraryFile, LibraryFileStorageMode
 from pullbox.models.story_arc import (
     IssueStoryArc,
     StoryArc,
@@ -273,6 +273,107 @@ def _automatic_sync_enabled(story_arc: StoryArc) -> bool:
         and isinstance(snapshot.get("target_library_root_id"), int)
         and not isinstance(snapshot.get("target_library_root_id"), bool)
     )
+
+
+async def register_arc_file_changes(
+    session: AsyncSession, changes: list[tuple[LibraryFile, str, str | None]]
+) -> None:
+    """Record the verified path/digest chain in the same transaction as the file change."""
+    from itertools import batched
+
+    files = {
+        file.id: (file, before, digest)
+        for file, before, digest in changes
+        if file.storage_mode is LibraryFileStorageMode.MANAGED and file.file_hash and digest
+    }
+    for ids in batched(files, 400):
+        rows = await session.execute(
+            select(StoryArcPlacement, IssueStoryArc, StoryArc)
+            .join(IssueStoryArc, StoryArcPlacement.issue_story_arc_id == IssueStoryArc.id)
+            .join(StoryArc, IssueStoryArc.story_arc_id == StoryArc.id)
+            .where(
+                StoryArcPlacement.library_file_id.in_(ids),
+                StoryArcPlacement.ownership == StoryArcPlacementOwnership.MANAGED,
+                StoryArcPlacement.state == StoryArcPlacementState.CURRENT,
+                StoryArcPlacement.operation_token.is_(None),
+                StoryArcPlacement.creating_action_id.is_(None),
+                StoryArcPlacement.source_import_job_id.is_(None),
+                IssueStoryArc.sync_eligible.is_(True),
+                IssueStoryArc.resolution_state == StoryArcResolutionState.RESOLVED,
+                StoryArc.sync_enabled.is_(True),
+            )
+            .with_for_update(of=StoryArcPlacement)
+        )
+        for row, member, arc in rows:
+            if row.library_file_id is None:
+                continue
+            file, before, digest = files[row.library_file_id]
+            result = dict(row.last_result or {})
+            if (
+                member.issue_id != file.issue_id
+                or requires_order_review(member)
+                or not _automatic_sync_enabled(arc)
+                or result.get("status") != "complete"
+                or result.get("outcome") == "kept_after_review"
+                or row.rendered_reading_order != member.sequence_number
+            ):
+                continue
+            prior = result.get("canonical_change")
+            if prior is not None:
+                if (
+                    not isinstance(prior, dict)
+                    or prior.get("after") != before
+                    or prior.get("digest") != digest
+                    or prior.get("revision") != arc.revision
+                    or prior.get("issue_id") != file.issue_id
+                    or prior.get("file_id") != file.id
+                ):
+                    continue
+                before = prior["before"]
+            elif (row.source_fingerprint or {}).get("sha256") != digest:
+                continue
+            row.last_result = {
+                **result,
+                "canonical_change": {
+                    "before": before,
+                    "after": file.file_path,
+                    "digest": file.file_hash,
+                    "revision": arc.revision,
+                    "issue_id": file.issue_id,
+                    "file_id": file.id,
+                },
+            }
+            # Discovery handles new generations. A rollback can revisit a completed
+            # generation: reactivate only that row, never a claimed or import job.
+            generation, _ = _desired_generation(file, member, arc)
+            await session.execute(
+                update(StoryArcSyncWork)
+                .where(
+                    StoryArcSyncWork.issue_story_arc_id == member.id,
+                    StoryArcSyncWork.library_file_id == file.id,
+                    StoryArcSyncWork.desired_generation == generation,
+                    StoryArcSyncWork.origin_import_job_id.is_(None),
+                    StoryArcSyncWork.origin_import_action_id.is_(None),
+                    StoryArcSyncWork.claimable.is_(True),
+                    StoryArcSyncWork.claim_token.is_(None),
+                    StoryArcSyncWork.cancel_requested_at.is_(None),
+                    (StoryArcSyncWork.state == StoryArcSyncWorkState.COMPLETED)
+                    | (
+                        (StoryArcSyncWork.state == StoryArcSyncWorkState.CANCELLED)
+                        & (StoryArcSyncWork.last_error_category == "superseded")
+                    ),
+                )
+                .values(
+                    state=StoryArcSyncWorkState.QUEUED,
+                    attempt_count=0,
+                    next_attempt_at=None,
+                    claimed_at=None,
+                    last_error_code=None,
+                    last_error_category=None,
+                    last_error_detail=None,
+                    last_result={},
+                )
+            )
 
 
 async def _eligible_memberships_for_issue(
