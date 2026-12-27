@@ -42,7 +42,7 @@
               inputmode="numeric"
               pattern="0?[0-7]{3}"
               class="input-pb mono-input w-full"
-              @input.debounce.250ms="schedulePreview()"
+              @input="schedulePreview({ delay: 250 })"
             />
           </label>
 
@@ -55,7 +55,7 @@
               inputmode="numeric"
               pattern="0?[0-7]{3}"
               class="input-pb mono-input w-full"
-              @input.debounce.250ms="schedulePreview()"
+              @input="schedulePreview({ delay: 250 })"
             />
           </label>
         </div>
@@ -83,7 +83,27 @@
             </span>
             <input x-model="includeFiles" type="checkbox" class="checkbox-pb utility-step-check" @change="syncFooterDock(); schedulePreview()" />
           </label>
+          <label class="utility-step-card utility-step-card-inline cursor-pointer"
+                 :class="includeArtwork && includeFiles ? 'utility-step-card-active' : ''">
+            <span class="utility-step-num">03</span>
+            <span class="utility-step-name">Artwork cache files</span>
+            <input x-model="includeArtwork" :disabled="!includeFiles" type="checkbox"
+                   data-testid="utilities-permissions-artwork"
+                   class="checkbox-pb utility-step-check" @change="schedulePreview()" />
+          </label>
+          <label class="utility-step-card utility-step-card-inline cursor-pointer"
+                 :class="includeArcCopies && includeFiles ? 'utility-step-card-active' : ''">
+            <span class="utility-step-num">04</span>
+            <span class="utility-step-name">Story Arc copies</span>
+            <input x-model="includeArcCopies" :disabled="!includeFiles" type="checkbox"
+                   data-testid="utilities-permissions-arc-copies"
+                   class="checkbox-pb utility-step-check" @change="schedulePreview()" />
+          </label>
         </div>
+        <p class="text-sm text-pb-text-sec">
+          Includes managed comics, their series folders and series.json. Referenced files, links,
+          Trash and temporary files are excluded. Optional files must be inside the selected scope.
+        </p>
 
         <label
           x-show="runMode === 'apply'"
@@ -97,7 +117,7 @@
             class="checkbox-pb mt-0.5 shrink-0"
           />
           <span class="leading-5">
-            I reviewed the dry-run output and want to apply chmod changes.
+            I reviewed the preview and want to apply these permission changes.
           </span>
         </label>
       </div>
@@ -193,9 +213,11 @@
 
         <div class="utility-tool-section-row">
           <p class="utility-tool-section-label !mb-0">Permission Preview</p>
-          <span class="pill pill-info">
-            <span x-text="previewCount()"></span> scope item<span x-show="previewCount() !== 1">s</span>
+          <span class="pill pill-info" x-show="previewLoaded" x-cloak aria-live="polite">
+            <span x-text="previewSummary()"></span>
           </span>
+          <button type="button" class="btn-ghost" :disabled="!canRunPreview() || previewLoading"
+                  @click="schedulePreview({delay: 0})">Update preview</button>
           <span
             x-show="previewLoading"
             x-cloak
@@ -213,6 +235,7 @@
                   <tr>
                     <th>Scope Item</th>
                     <th>Type</th>
+                    <th>Current</th>
                     <th>Target</th>
                     <th>Path</th>
                   </tr>
@@ -224,7 +247,8 @@
                         <div class="truncate utility-tool-table-mono" x-text="row.name"></div>
                       </td>
                       <td class="utility-tool-table-mono" x-text="row.type"></td>
-                      <td class="utility-tool-table-mono utility-tool-table-output" x-text="row.target"></td>
+                      <td class="utility-tool-table-mono" x-text="row.current"></td>
+                      <td class="utility-tool-table-mono" :class="row.current !== row.target ? 'utility-tool-table-output' : ''" x-text="row.target"></td>
                       <td class="max-w-[280px]">
                         <div class="truncate utility-tool-table-mono" x-text="row.path"></div>
                       </td>
@@ -238,6 +262,14 @@
           <div x-show="previewRows().length === 0" class="table-empty">
             <p class="table-empty-copy" x-text="previewEmptyMessage()"></p>
           </div>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-end gap-3" x-show="previewCount() > 100" x-cloak>
+          <button type="button" class="btn-ghost" :disabled="previewLoading || previewOffset === 0"
+                  @click="refreshPreview({offset: previewOffset - 100})">Previous</button>
+          <span class="text-sm text-pb-text-sec" x-text="previewRange()"></span>
+          <button type="button" class="btn-ghost" :disabled="previewLoading || previewOffset + 100 >= previewCount()"
+                  @click="refreshPreview({offset: previewOffset + 100})">Next</button>
         </div>
 
         <div class="utility-tool-action-footer utility-tool-action-footer-card">

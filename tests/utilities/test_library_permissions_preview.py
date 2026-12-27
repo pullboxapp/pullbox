@@ -33,7 +33,14 @@ class _FakeSession:
     async def execute(self, _stmt: Any) -> _SessionResult:
         self._execute_count += 1
         if self._execute_count == 1:
-            return _SessionResult([(1, str(self.root_path))])
+            return _SessionResult([(1, str(self.root_path), True, True)])
+        if self._execute_count == 3:
+            return _SessionResult(
+                [
+                    (index, str(path), "managed", 1)
+                    for index, path in enumerate(self.root_path.resolve().rglob("*.cbz"))
+                ]
+            )
         return _SessionResult([])
 
 
@@ -99,7 +106,7 @@ async def test_library_permissions_preview_respects_file_only_scope(
 
 @pytest.mark.skipif(not hasattr(os, "symlink"), reason="symlink support unavailable")
 @pytest.mark.asyncio
-async def test_library_permissions_preview_preserves_external_symlink_item(
+async def test_library_permissions_preview_excludes_external_symlink_item(
     tmp_path: Path,
 ) -> None:
     root = tmp_path / "library"
@@ -122,9 +129,8 @@ async def test_library_permissions_preview_preserves_external_symlink_item(
         session=_FakeSession(root),
     )
 
-    assert any(
-        item.name == "External Archive" and item.item_type == "symlink" for item in preview.items
-    )
+    assert preview.items == []
+    assert preview.change_count == 0
 
 
 @pytest.mark.skipif(not hasattr(os, "symlink"), reason="symlink support unavailable")

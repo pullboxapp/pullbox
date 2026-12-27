@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import stat
@@ -9,21 +10,20 @@ import time
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from pullbox.core.library_permission_engine import (
     PermissionAction,
-    PermissionCapabilityResult,
+    PermissionChangeResult,
+    PermissionReason,
+    PermissionTargetKind,
     apply_permission_change,
-    probe_permission_capability,
 )
 from pullbox.core.library_permissions import (
     PermissionPolicyError,
     format_mode,
     parse_permission_mode,
 )
-from pullbox.core.library_root_resolution import resolve_path_inside_roots
-from pullbox.models.library import LibraryFile, LibraryFileStorageMode, LibraryRoot
 from pullbox.utilities.base_executor import (
     ApplyResult,
     ExecutionMode,
@@ -33,6 +33,13 @@ from pullbox.utilities.base_executor import (
     JobRunSummary,
     ProcessedItem,
     RuntimeLogEntry,
+)
+from pullbox.utilities.permission_plan import (
+    PermissionScope,
+    fingerprint,
+    load_permission_scope,
+    plan_items,
+    target_owner,
 )
 
 _SCOPES = frozenset({"library", "root", "folder", "paths"})
@@ -61,6 +68,13 @@ class LibraryPermissionsExecutor(JobExecutor):
                 f"Invalid run_mode: {run_mode}. Must be one of: {', '.join(sorted(_RUN_MODES))}"
             )
 
+        if "items" in job_config:
+            errors.append("Use the permission preview instead of supplying items")
+        if run_mode == "apply" and not isinstance(job_config.get("preview_token"), str):
+            errors.append("Review the permission preview before applying changes")
+        for key in ("include_artwork", "include_arc_copies", "include_files", "include_folders"):
+            if key in job_config and not isinstance(job_config[key], bool):
+                errors.append(f"{key} must be true or false")
         if run_mode == "apply" and job_config.get("confirm_apply") is not True:
             errors.append("confirm_apply must be true for permission apply jobs")
 
@@ -78,7 +92,11 @@ class LibraryPermissionsExecutor(JobExecutor):
             errors.append("selected_path is required for folder scope")
         if scope == "root" and job_config.get("library_root_id") in (None, ""):
             errors.append("library_root_id is required for root scope")
-        if scope == "paths" and not isinstance(job_config.get("file_paths"), list):
+        if scope == "paths" and (
+            not isinstance(job_config.get("file_paths"), list)
+            or not job_config["file_paths"]
+            or not all(isinstance(i, str) and i for i in job_config["file_paths"])
+        ):
             errors.append("file_paths is required for paths scope")
 
         return errors
@@ -88,77 +106,48 @@ class LibraryPermissionsExecutor(JobExecutor):
         session: Any,
         job_config: dict[str, Any],
     ) -> dict[str, Any]:
-        result = await session.execute(
-            select(LibraryRoot.id, LibraryRoot.path).where(LibraryRoot.enabled.is_(True))
-        )
-        roots = [{"id": row[0], "path": row[1]} for row in result.all()]
-        root_entries = _library_root_entries({"library_roots": roots})
-        scoped_roots = _scoped_capability_roots(job_config, root_entries)
-        file_mode = parse_permission_mode(
-            str(job_config.get("file_mode", "644")),
-            target_kind="file",
-        )
-        folder_mode = parse_permission_mode(
-            str(job_config.get("folder_mode", "755")),
-            target_kind="folder",
-        )
-        capabilities = [
-            _serialize_capability(
-                probe_permission_capability(
-                    root,
-                    file_mode=file_mode,
-                    folder_mode=folder_mode,
-                )
-            )
-            for root in scoped_roots
-        ]
-        referenced_paths = list(
-            (
-                await session.execute(
-                    select(LibraryFile.file_path).where(
-                        LibraryFile.storage_mode == LibraryFileStorageMode.REFERENCED
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
-        return {
-            "library_roots": roots,
-            "permission_capabilities": capabilities,
-            "referenced_paths": referenced_paths,
-        }
+        scope = await load_permission_scope(session)
+        await asyncio.to_thread(scope.selections, job_config)
+        return {"scope": scope, "sessions": async_sessionmaker(session.bind)}
 
     async def generate_items(
         self,
         job_config: dict[str, Any],
         job_context: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
-        explicit_items = job_config.get("items")
-        if isinstance(explicit_items, list) and explicit_items:
-            return [item for item in explicit_items if isinstance(item, dict)]
+        # Apply jobs are frozen at admission, never discovered by a worker.
+        if job_config.get("run_mode") == "apply":
+            raise ValueError("Missing approved permission items. Preview again.")
+        if not job_context or not isinstance(job_context.get("scope"), PermissionScope):
+            raise ValueError("Missing permission scope.")
+        items = await asyncio.to_thread(plan_items, job_config, job_context["scope"])
+        return [
+            dict(i, operation="permission_dry_run")
+            for i in items
+            if i["previous_mode"] != i["requested_mode"]
+        ]
 
-        root_entries = _library_root_entries(job_context)
-        roots = [path for _, path in root_entries]
-        selected_roots = _selected_roots(job_config, root_entries, roots)
-        include_files = _bool_config(job_config.get("include_files", True))
-        include_folders = _bool_config(job_config.get("include_folders", True))
-        operation = (
-            "permission_apply" if job_config.get("run_mode") == "apply" else "permission_dry_run"
+    def get_execution_mode(
+        self, job_config: dict[str, Any], job_context: dict[str, Any] | None = None
+    ) -> ExecutionMode:
+        return (
+            ExecutionMode.ASYNC if job_config.get("run_mode") == "apply" else ExecutionMode.THREAD
         )
 
-        items: list[dict[str, Any]] = []
-        for root in selected_roots:
-            items.extend(
-                _scan_permission_items(
-                    root,
-                    operation=operation,
-                    include_files=include_files,
-                    include_folders=include_folders,
-                )
+    async def process_item_async(
+        self,
+        item_data: dict[str, Any],
+        job_config: dict[str, Any],
+        job_context: dict[str, Any] | None = None,
+    ) -> ProcessedItem:
+        if not job_context:
+            raise ValueError("Missing permission scope.")
+        path = Path(item_data["file_path"])
+        async with job_context["sessions"]() as session:
+            scope = await load_permission_scope(
+                session, target=path, is_file=item_data.get("target_kind") == "file"
             )
-
-        return sorted(items, key=lambda item: str(item["file_path"]))
+        return await asyncio.to_thread(self.process_item, item_data, job_config, {"scope": scope})
 
     def process_item(
         self,
@@ -172,30 +161,21 @@ class LibraryPermissionsExecutor(JobExecutor):
         run_mode = str(job_config.get("run_mode", "dry_run") or "dry_run")
 
         try:
-            if _path_would_mutate_reference(path, job_context):
-                return ProcessedItem(
-                    item_id=item_id,
-                    result=ItemResult.SKIPPED,
-                    before_state={"path": str(path)},
-                    after_state={"path": str(path), "reason": "referenced_file"},
-                    duration_ms=int((time.monotonic() - start) * 1000),
-                    warning_message="Referenced library paths cannot have permissions changed.",
-                    log_entries=[
-                        (
-                            "WARNING",
-                            f"Skipped referenced library path: {path}",
-                            {"reason": "referenced_file"},
-                        )
-                    ],
-                )
-            requested_mode = _requested_mode_for_path(path, job_config)
-            result = apply_permission_change(
-                path,
-                requested_mode,
-                dry_run=run_mode != "apply",
-                skip_hardlinks=True,
-                skip_symlinks=True,
-            )
+            scope = (job_context or {}).get("scope")
+            if run_mode == "apply":
+                if (
+                    not isinstance(scope, PermissionScope)
+                    or not item_data.get("owner")
+                    or not job_config.get("preview_token")
+                    or job_config.get("confirm_apply") is not True
+                    or item_data.get("operation") != "permission_apply"
+                    or target_owner(scope, path, job_config) != item_data["owner"]
+                ):
+                    raise _TargetChangedError
+                result = _apply_reviewed(path, item_data, job_config)
+            else:
+                requested_mode = _requested_mode_for_path(path, job_config)
+                result = apply_permission_change(path, requested_mode, dry_run=True)
             payload = result.serialized()
             duration_ms = int((time.monotonic() - start) * 1000)
             item_result = _item_result_for_action(result.action)
@@ -220,6 +200,17 @@ class LibraryPermissionsExecutor(JobExecutor):
                         payload,
                     )
                 ],
+            )
+        except (_TargetChangedError, FileNotFoundError, NotADirectoryError):
+            message = "File, permissions or library ownership changed. Preview again."
+            return ProcessedItem(
+                item_id=item_id,
+                result=ItemResult.SKIPPED,
+                before_state=item_data,
+                after_state={"path": str(path), "reason": "preview_changed"},
+                warning_message=message,
+                duration_ms=int((time.monotonic() - start) * 1000),
+                log_entries=[("WARNING", message, {"path": str(path)})],
             )
         except Exception as exc:
             duration_ms = int((time.monotonic() - start) * 1000)
@@ -366,165 +357,69 @@ def _append_mode_error(errors: list[str], value: object, target_kind: str) -> No
         errors.append(str(exc))
 
 
-def _serialize_capability(result: PermissionCapabilityResult) -> dict[str, object]:
-    return {
-        "path": str(result.path),
-        "supported": result.supported,
-        "reason": result.reason.value,
-        "can_stat_root": result.can_stat_root,
-        "can_create_file": result.can_create_file,
-        "can_create_directory": result.can_create_directory,
-        "file_chmod_supported": result.file_chmod_supported,
-        "directory_chmod_supported": result.directory_chmod_supported,
-        "restore_supported": result.restore_supported,
-        "error_message": result.error_message,
-    }
-
-
 def _bool_config(value: object) -> bool:
     if isinstance(value, bool):
         return value
     return str(value).strip().lower() in {"1", "true", "yes", "on"}
 
 
-def _path_would_mutate_reference(
-    path: Path,
-    job_context: dict[str, Any] | None,
-) -> bool:
-    referenced_paths = (job_context or {}).get("referenced_paths", [])
-    if not isinstance(referenced_paths, list):
-        return False
-    resolved_path = path.expanduser().resolve(strict=False)
-    for referenced_value in referenced_paths:
-        referenced = Path(str(referenced_value)).expanduser().resolve(strict=False)
-        if referenced == resolved_path or referenced.is_relative_to(resolved_path):
-            return True
-    return False
+class _TargetChangedError(Exception):
+    """The reviewed target can no longer be safely modified."""
 
 
-def _library_root_entries(job_context: dict[str, Any] | None) -> list[tuple[str, Path]]:
-    raw_roots = (job_context or {}).get("library_roots", [])
-    roots: list[tuple[str, Path]] = []
-    if not isinstance(raw_roots, list):
-        return roots
-    for root in raw_roots:
-        if not isinstance(root, dict):
-            continue
-        path = str(root.get("path", "") or "").strip()
-        if path:
-            roots.append((str(root.get("id", "") or ""), Path(path)))
-    return roots
-
-
-def _selected_roots(
-    job_config: dict[str, Any],
-    root_entries: list[tuple[str, Path]],
-    roots: list[Path],
-) -> list[Path]:
-    scope = str(job_config.get("scope", "") or "")
-    if scope == "library":
-        return roots
-    if scope == "root":
-        root_id = str(job_config.get("library_root_id", "") or "")
-        for candidate_id, path in root_entries:
-            if candidate_id == root_id:
-                return [path]
-        raise ValueError(f"Library root not found: {root_id}")
-    if scope == "folder":
-        selected_raw = Path(str(job_config.get("selected_path", "") or ""))
-        selected = resolve_path_inside_roots(selected_raw, roots, require_dir=True)
-        # The raw path has been constrained to enabled library roots above; this
-        # preserves the no-selected-symlink policy without probing arbitrary paths.
-        # codeql[py/path-injection]
-        if selected_raw.is_symlink():
-            raise ValueError("Selected folder cannot be a symlink")
-        return [selected]
-    if scope == "paths":
-        paths = []
-        for path_value in job_config.get("file_paths", []):
-            path = resolve_path_inside_roots(str(path_value), roots)
-            paths.append(path)
-        return paths
-    return []
-
-
-def _scoped_capability_roots(
-    job_config: dict[str, Any],
-    root_entries: list[tuple[str, Path]],
-) -> list[Path]:
-    roots = [path for _, path in root_entries]
-    scope = str(job_config.get("scope", "library") or "library")
-    if scope == "library":
-        return roots
-    if scope == "root":
-        root_id = str(job_config.get("library_root_id", "") or "")
-        for candidate_id, path in root_entries:
-            if candidate_id == root_id:
-                return [path]
-        raise ValueError(f"Library root not found: {root_id}")
-    if scope == "folder":
-        selected_raw = Path(str(job_config.get("selected_path", "") or ""))
-        selected = resolve_path_inside_roots(selected_raw, roots, require_dir=True)
-        # The raw path has been constrained to enabled library roots above; this
-        # preserves the no-selected-symlink policy without probing arbitrary paths.
-        # codeql[py/path-injection]
-        if selected_raw.is_symlink():
-            raise ValueError("Selected folder cannot be a symlink")
-        return [_containing_library_root(selected, roots)]
-    if scope == "paths":
-        scoped_roots: list[Path] = []
-        for path_value in job_config.get("file_paths", []):
-            path = resolve_path_inside_roots(str(path_value), roots)
-            root = _containing_library_root(path, roots)
-            if root not in scoped_roots:
-                scoped_roots.append(root)
-        return scoped_roots
-    return roots
-
-
-def _assert_inside_library_roots(path: Path, roots: list[Path]) -> None:
-    _containing_library_root(path, roots)
-
-
-def _containing_library_root(path: Path, roots: list[Path]) -> Path:
-    resolved_path = resolve_path_inside_roots(path, roots)
-    for root in roots:
-        resolved_root = root.resolve(strict=False)
-        if resolved_path == resolved_root or resolved_path.is_relative_to(resolved_root):
-            return root
-    raise ValueError(f"Selected path is outside enabled library roots: {path}")
-
-
-def _scan_permission_items(
-    root: Path,
-    *,
-    operation: str,
-    include_files: bool,
-    include_folders: bool,
-) -> list[dict[str, Any]]:
-    items: list[dict[str, Any]] = []
-    if root.is_file() or root.is_symlink():
-        if include_files or root.is_symlink():
-            return [{"file_path": str(root), "operation": operation}]
-        return []
-
-    for current, dirnames, filenames in os.walk(root, followlinks=False):
-        current_path = Path(current)
-        if include_folders:
-            items.append({"file_path": str(current_path), "operation": operation})
-
-        for dirname in sorted(list(dirnames)):
-            child = current_path / dirname
-            if child.is_symlink():
-                if include_folders:
-                    items.append({"file_path": str(child), "operation": operation})
-                dirnames.remove(dirname)
-
-        if include_files:
-            for filename in sorted(filenames):
-                items.append({"file_path": str(current_path / filename), "operation": operation})
-
-    return items
+def _apply_reviewed(
+    path: Path, item: dict[str, Any], config: dict[str, Any]
+) -> PermissionChangeResult:
+    folder = item.get("target_kind") == "folder"
+    kind = PermissionTargetKind.FOLDER if folder else PermissionTargetKind.FILE
+    mode = parse_permission_mode(
+        str(config.get("folder_mode", "755") if folder else config.get("file_mode", "644")),
+        target_kind="folder" if folder else "file",
+    )
+    if (
+        not path.is_absolute()
+        or ".." in path.parts
+        or not path.name
+        or not config.get("include_folders" if folder else "include_files", True)
+        or format_mode(mode) != item.get("requested_mode")
+        or path.resolve() != path
+    ):
+        raise _TargetChangedError
+    # Pin every directory and the final object. A path swap must never redirect chmod.
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    fd = os.open(path.anchor, flags | os.O_DIRECTORY)
+    try:
+        for part in path.parts[1:-1]:
+            child = os.open(part, flags | os.O_DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        with_fd = os.open(path.name, flags | (os.O_DIRECTORY if folder else 0), dir_fd=fd)
+        try:
+            st = os.fstat(with_fd)
+            if (
+                fingerprint(st) != item.get("identity")
+                or format_mode(st.st_mode) != item["previous_mode"]
+                or (folder and not stat.S_ISDIR(st.st_mode))
+                or (not folder and (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1))
+            ):
+                raise _TargetChangedError
+            previous = stat.S_IMODE(st.st_mode)
+            os.fchmod(with_fd, mode)
+            resulting = stat.S_IMODE(os.fstat(with_fd).st_mode)
+        finally:
+            os.close(with_fd)
+    finally:
+        os.close(fd)
+    applied = resulting == mode
+    return PermissionChangeResult(
+        path,
+        kind,
+        PermissionAction.APPLIED if applied else PermissionAction.UNSUPPORTED,
+        PermissionReason.APPLIED if applied else PermissionReason.CHMOD_IGNORED,
+        mode,
+        previous,
+        resulting,
+    )
 
 
 def _requested_mode_for_path(path: Path, job_config: dict[str, Any]) -> int:

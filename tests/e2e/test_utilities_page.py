@@ -800,6 +800,9 @@ class TestUtilitiesPage:
                     {
                         "scope": "folder",
                         "item_count": 4,
+                        "change_count": 2,
+                        "unchanged_count": 2,
+                        "preview_token": "signed-test-preview",
                         "folder_count": 2,
                         "file_count": 2,
                         "items": [
@@ -819,6 +822,7 @@ class TestUtilitiesPage:
                                 "file_path": "/library/Batman (2016)/Batman 001.cbz",
                                 "name": "Batman 001.cbz",
                                 "item_type": "file",
+                                "current_mode": "600",
                                 "target_mode": "644",
                             },
                         ],
@@ -873,13 +877,13 @@ class TestUtilitiesPage:
               });
               data.includeFolders = false;
               data.includeFiles = false;
-              data.validationError = "";
+              data.schedulePreview({delay: 0});
               data.submitting = false;
             }
             """
         )
 
-        page.start_button.click()
+        expect(page.start_button).to_be_disabled()
 
         expect(page.error_panel).to_contain_text("Choose files, folders, or both.")
 
@@ -902,6 +906,7 @@ class TestUtilitiesPage:
               ];
               data.selectedFolder = folder;
               data.runMode = "apply";
+              data.fileMode = "640";
               data.confirmApply = false;
               data.validationError = "";
               data.submitting = false;
@@ -910,9 +915,9 @@ class TestUtilitiesPage:
             str(seeded_library_dir() / "01-batman"),
         )
 
+        authed_page.get_by_role("button", name="Update preview").click()
         page.start_button.click()
-
-        expect(page.error_panel).to_contain_text("Confirm that the dry-run output was reviewed")
+        expect(page.error_panel).to_contain_text("Confirm that you reviewed the permission preview")
 
     def test_permissions_submit_posts_seed_safe_chmod_job_config(
         self,
@@ -952,6 +957,10 @@ class TestUtilitiesPage:
             str(seeded_library_dir() / "01-batman"),
         )
 
+        authed_page.get_by_role("button", name="Update preview").click()
+        expect(page.start_button).to_be_enabled()
+        expect(page.confirm_apply_checkbox).not_to_be_checked()
+        page.confirm_apply_checkbox.check()
         with authed_page.expect_response(
             lambda response: (
                 response.request.method == "POST" and "/api/v1/utilities/jobs" in response.url
@@ -961,6 +970,7 @@ class TestUtilitiesPage:
 
         payload = create_response.value.request.post_data_json or {}
         assert payload["job_type"] == "library_permissions"
+        assert payload["config"]["preview_token"]
         assert payload["display_name"] == "Library Permissions — Apply"
         assert payload["config"] == {
             "scope": "paths",
@@ -971,6 +981,9 @@ class TestUtilitiesPage:
             "include_files": True,
             "file_paths": [str(seeded_library_dir() / "01-batman")],
             "confirm_apply": True,
+            "include_artwork": False,
+            "include_arc_copies": False,
+            "preview_token": payload["config"]["preview_token"],
         }
 
     def test_utilities_log_download_uses_json_attachment(

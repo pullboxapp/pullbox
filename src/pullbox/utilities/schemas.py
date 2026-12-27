@@ -201,6 +201,10 @@ class LibraryPermissionsPreviewRequest(BaseModel):
     file_mode: str = Field("644", description="Target chmod mode for files")
     include_folders: bool = Field(True, description="Whether directories are in scope")
     include_files: bool = Field(True, description="Whether files are in scope")
+    include_artwork: bool = False
+    include_arc_copies: bool = False
+    offset: int = Field(0, ge=0)
+    preview_token: str | None = Field(None, max_length=512)
 
 
 class LibraryPermissionsPreviewItem(BaseModel):
@@ -208,7 +212,8 @@ class LibraryPermissionsPreviewItem(BaseModel):
 
     file_path: str
     name: str
-    item_type: str = Field(description="Preview item type: folder, file, or symlink")
+    item_type: str = Field(description="Preview item type: folder or file")
+    current_mode: str
     target_mode: str
 
 
@@ -219,6 +224,9 @@ class LibraryPermissionsPreviewResponse(BaseModel):
     item_count: int
     folder_count: int
     file_count: int
+    change_count: int
+    unchanged_count: int
+    preview_token: str
     items: list[LibraryPermissionsPreviewItem] = Field(default_factory=list)
 
 

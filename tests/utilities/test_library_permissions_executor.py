@@ -8,11 +8,10 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-import pullbox.utilities.executors.library_permissions as library_permissions_module
-from pullbox.core.library_permission_engine import PermissionCapabilityResult, PermissionReason
 from pullbox.models.library import LibraryRoot
 from pullbox.utilities.base_executor import ItemResult, JobRunSummary, ProcessedItem
 from pullbox.utilities.executors.library_permissions import LibraryPermissionsExecutor
+from pullbox.utilities.permission_plan import _inventory, plan_items
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -23,15 +22,14 @@ def _mode(path: Path) -> int:
 
 
 def _context_for(*roots: Path) -> dict[str, object]:
-    return {
-        "library_roots": [
-            {
-                "id": index + 1,
-                "path": str(root),
-            }
-            for index, root in enumerate(roots)
-        ]
-    }
+    records = []
+    for root_id, root in enumerate(roots, 1):
+        for path in root.rglob("*.cbz"):
+            records.append((len(records), str(path), "managed", root_id))
+    inventory = _inventory(
+        [(i, str(root), True, True) for i, root in enumerate(roots, 1)], {}, records, []
+    )
+    return {"scope": inventory}
 
 
 class TestValidateConfig:
@@ -95,140 +93,32 @@ class TestGenerateItems:
     """Discover recursive permission work without escaping library roots."""
 
     @pytest.mark.asyncio
-    async def test_build_job_context_includes_permission_capability_summary(
+    @pytest.mark.parametrize("scope", ["library", "root", "paths"])
+    async def test_build_job_context_never_writes_probe_files(
         self,
         db_session,
         tmp_path: Path,
+        scope: str,
     ) -> None:
         root = tmp_path / "library"
         root.mkdir()
-        db_session.add(LibraryRoot(name="Comics", path=str(root), enabled=True))
+        other = tmp_path / "other"
+        other.mkdir()
+        a = LibraryRoot(name="Comics", path=str(root), enabled=True)
+        db_session.add_all([a, LibraryRoot(name="Other", path=str(other), enabled=True)])
         await db_session.flush()
-
-        executor = LibraryPermissionsExecutor()
-        context = await executor.build_job_context(
-            db_session,
-            {
-                "folder_mode": "750",
-                "file_mode": "640",
-            },
+        before = (root.stat().st_mtime_ns, other.stat().st_mtime_ns)
+        config = {
+            "scope": scope,
+            "run_mode": "dry_run",
+            "library_root_id": a.id,
+            "file_paths": [str(root)],
+        }
+        context = await LibraryPermissionsExecutor().build_job_context(db_session, config)
+        assert set(context["scope"].selections(config)) == (
+            {root, other} if scope == "library" else {root}
         )
-
-        capabilities = context["permission_capabilities"]
-        assert len(capabilities) == 1
-        assert capabilities[0]["path"] == str(root)
-        assert capabilities[0]["supported"] is True
-
-    @pytest.mark.asyncio
-    async def test_build_job_context_probes_only_selected_root(
-        self,
-        db_session,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        root_a = tmp_path / "library-a"
-        root_b = tmp_path / "library-b"
-        root_a.mkdir()
-        root_b.mkdir()
-        root_a_record = LibraryRoot(name="Comics A", path=str(root_a), enabled=True)
-        root_b_record = LibraryRoot(name="Comics B", path=str(root_b), enabled=True)
-        db_session.add_all([root_a_record, root_b_record])
-        await db_session.flush()
-        probed_paths: list[Path] = []
-
-        def fake_probe(path: Path, **_: object) -> PermissionCapabilityResult:
-            probed_paths.append(path)
-            return PermissionCapabilityResult(
-                path=path,
-                supported=True,
-                reason=PermissionReason.CAPABILITY_SUPPORTED,
-                can_stat_root=True,
-                can_create_file=True,
-                can_create_directory=True,
-                file_chmod_supported=True,
-                directory_chmod_supported=True,
-                restore_supported=True,
-            )
-
-        monkeypatch.setattr(library_permissions_module, "probe_permission_capability", fake_probe)
-
-        executor = LibraryPermissionsExecutor()
-        context = await executor.build_job_context(
-            db_session,
-            {
-                "scope": "root",
-                "run_mode": "dry_run",
-                "library_root_id": root_b_record.id,
-                "folder_mode": "755",
-                "file_mode": "644",
-            },
-        )
-
-        assert probed_paths == [root_b]
-        assert [capability["path"] for capability in context["permission_capabilities"]] == [
-            str(root_b)
-        ]
-
-    @pytest.mark.asyncio
-    async def test_build_job_context_probes_only_roots_containing_selected_paths(
-        self,
-        db_session,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        root_a = tmp_path / "library-a"
-        root_b = tmp_path / "library-b"
-        root_c = tmp_path / "library-c"
-        root_a.mkdir()
-        root_b.mkdir()
-        root_c.mkdir()
-        issue_a = root_a / "Batman 001.cbz"
-        issue_b = root_b / "Superman 001.cbz"
-        issue_a.write_bytes(b"PK")
-        issue_b.write_bytes(b"PK")
-        db_session.add_all(
-            [
-                LibraryRoot(name="Comics A", path=str(root_a), enabled=True),
-                LibraryRoot(name="Comics B", path=str(root_b), enabled=True),
-                LibraryRoot(name="Comics C", path=str(root_c), enabled=True),
-            ]
-        )
-        await db_session.flush()
-        probed_paths: list[Path] = []
-
-        def fake_probe(path: Path, **_: object) -> PermissionCapabilityResult:
-            probed_paths.append(path)
-            return PermissionCapabilityResult(
-                path=path,
-                supported=True,
-                reason=PermissionReason.CAPABILITY_SUPPORTED,
-                can_stat_root=True,
-                can_create_file=True,
-                can_create_directory=True,
-                file_chmod_supported=True,
-                directory_chmod_supported=True,
-                restore_supported=True,
-            )
-
-        monkeypatch.setattr(library_permissions_module, "probe_permission_capability", fake_probe)
-
-        executor = LibraryPermissionsExecutor()
-        context = await executor.build_job_context(
-            db_session,
-            {
-                "scope": "paths",
-                "run_mode": "dry_run",
-                "file_paths": [str(issue_a), str(issue_b)],
-                "folder_mode": "755",
-                "file_mode": "644",
-            },
-        )
-
-        assert probed_paths == [root_a, root_b]
-        assert [capability["path"] for capability in context["permission_capabilities"]] == [
-            str(root_a),
-            str(root_b),
-        ]
+        assert before == (root.stat().st_mtime_ns, other.stat().st_mtime_ns)
 
     @pytest.mark.asyncio
     async def test_build_job_context_rejects_stale_root_id_even_with_one_enabled_root(
@@ -264,6 +154,10 @@ class TestGenerateItems:
         annual = nested / "Batman Annual 001.cbz"
         issue.write_bytes(b"PK")
         annual.write_bytes(b"PK")
+        series.chmod(0o700)
+        nested.chmod(0o700)
+        issue.chmod(0o600)
+        annual.chmod(0o600)
 
         executor = LibraryPermissionsExecutor()
         items = await executor.generate_items(
@@ -277,7 +171,7 @@ class TestGenerateItems:
         )
 
         discovered = {item["file_path"] for item in items}
-        assert str(root) in discovered
+        assert str(root) not in discovered
         assert str(series) in discovered
         assert str(nested) in discovered
         assert str(issue) in discovered
@@ -294,6 +188,8 @@ class TestGenerateItems:
         issue_b = root_b / "Superman 001.cbz"
         issue_a.write_bytes(b"PK")
         issue_b.write_bytes(b"PK")
+        issue_a.chmod(0o600)
+        issue_b.chmod(0o600)
 
         executor = LibraryPermissionsExecutor()
         items = await executor.generate_items(
@@ -322,7 +218,7 @@ class TestGenerateItems:
             await executor.generate_items(
                 {
                     "scope": "root",
-                    "run_mode": "apply",
+                    "run_mode": "dry_run",
                     "library_root_id": 999,
                     "include_folders": True,
                     "include_files": True,
@@ -358,7 +254,7 @@ class TestGenerateItems:
         selected.symlink_to(target, target_is_directory=True)
 
         executor = LibraryPermissionsExecutor()
-        with pytest.raises(ValueError, match="Selected folder cannot be a symlink"):
+        with pytest.raises(ValueError, match="symlink"):
             await executor.generate_items(
                 {
                     "scope": "folder",
@@ -369,7 +265,7 @@ class TestGenerateItems:
             )
 
     @pytest.mark.asyncio
-    async def test_scanner_includes_but_does_not_descend_symlinked_directories(
+    async def test_scanner_excludes_and_does_not_descend_symlinked_directories(
         self,
         tmp_path: Path,
     ) -> None:
@@ -394,7 +290,7 @@ class TestGenerateItems:
         )
 
         discovered = {item["file_path"] for item in items}
-        assert str(linked) in discovered
+        assert str(linked) not in discovered
         assert str(target_nested) not in discovered
 
 
@@ -422,15 +318,18 @@ class TestProcessItem:
         source.chmod(0o600)
 
         executor = LibraryPermissionsExecutor()
+        context = _context_for(tmp_path)
+        cfg = {
+            "scope": "library",
+            "run_mode": "apply",
+            "file_mode": "640",
+            "confirm_apply": True,
+            "preview_token": "approved",
+        }
+        [item] = plan_items(cfg, context["scope"])
         result = executor.process_item(
-            {"id": "item-1", "file_path": str(source), "operation": "permission_apply"},
-            {
-                "run_mode": "apply",
-                "file_mode": "640",
-                "confirm_apply": True,
-            },
+            dict(item, id="item-1", operation="permission_apply"), cfg, context
         )
-
         assert result.result == ItemResult.COMPLETED
         assert result.before_state["previous_mode"] == "600"
         assert result.after_state["resulting_mode"] == "640"
@@ -441,20 +340,22 @@ class TestProcessItem:
         linked = tmp_path / "linked.cbz"
         source.write_bytes(b"PK")
         source.chmod(0o600)
+        context = _context_for(tmp_path)
+        cfg = {
+            "scope": "library",
+            "run_mode": "apply",
+            "file_mode": "640",
+            "confirm_apply": True,
+            "preview_token": "approved",
+        }
+        [item] = plan_items(cfg, context["scope"])
         os.link(source, linked)
-
-        executor = LibraryPermissionsExecutor()
-        result = executor.process_item(
-            {"id": "item-1", "file_path": str(linked), "operation": "permission_apply"},
-            {
-                "run_mode": "apply",
-                "file_mode": "640",
-                "confirm_apply": True,
-            },
+        assert not plan_items(cfg, context["scope"])
+        result = LibraryPermissionsExecutor().process_item(
+            dict(item, id="item-1", operation="permission_apply"), cfg, context
         )
-
         assert result.result == ItemResult.SKIPPED
-        assert result.after_state["reason"] == "hardlink_skipped"
+        assert result.after_state["reason"] == "preview_changed"
         assert _mode(source) == 0o600
 
 

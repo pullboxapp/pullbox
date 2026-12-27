@@ -234,7 +234,13 @@ async def create_job(
         job_type=body.job_type,
         config=body.config,
     )
-    if body.job_type != JobType.DB_CHECK_CLEANUP:
+    changes = None
+    if body.job_type == JobType.LIBRARY_PERMISSIONS:
+        if body.config.get("run_mode") == "apply":
+            from pullbox.utilities.permission_plan import approved_changes
+
+            changes = await approved_changes(session, body.config)
+    elif body.job_type != JobType.DB_CHECK_CLEANUP:
         await _enforce_utility_trash_retention(session)
 
     job = await mgr.create_job(
@@ -245,6 +251,12 @@ async def create_job(
         created_by=_user.username,
     )
 
+    if changes is not None:
+        from pullbox.utilities.job_queue_items import build_generated_job_items
+
+        session.add_all(build_generated_job_items(job_id=job.id, items_data=changes))
+        job.total_items = len(changes)
+        await session.flush()
     _schedule_dispatch(mgr)
 
     return job_to_response(job)

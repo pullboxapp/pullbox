@@ -13148,6 +13148,9 @@ function utilitiesPermissionsPage(config) {
     fileMode: "644",
     includeFolders: true,
     includeFiles: true,
+    includeArtwork: false,
+    includeArcCopies: false,
+    previewOffset: 0,
     confirmApply: false,
     validationError: "",
     submitting: false,
@@ -13279,7 +13282,16 @@ function utilitiesPermissionsPage(config) {
       return message || "Preview failed.";
     },
 
+    optionalFiles: function () {
+      return {
+        include_artwork: !!this.includeFiles && !!this.includeArtwork,
+        include_arc_copies: !!this.includeFiles && !!this.includeArcCopies,
+      };
+    },
+
     clearPreviewState: function () {
+      this.confirmApply = false;
+      this.previewOffset = 0;
       if (this._previewSyncTimer) {
         window.clearTimeout(this._previewSyncTimer);
         this._previewSyncTimer = 0;
@@ -13292,6 +13304,9 @@ function utilitiesPermissionsPage(config) {
     },
 
     schedulePreview: function (options) {
+      this.confirmApply = false;
+      this.previewLoaded = false;
+      this._previewRequestSeq += 1;
       var opts = options || {};
       var preserveVisible = opts.preserveVisible !== false;
       var delay = typeof opts.delay === "number" ? opts.delay : 120;
@@ -13338,6 +13353,8 @@ function utilitiesPermissionsPage(config) {
       }
 
       var requestSeq = ++this._previewRequestSeq;
+      this.confirmApply = false;
+      this.previewLoaded = false;
       this.previewLoading = true;
       this.validationError = "";
       try {
@@ -13349,6 +13366,9 @@ function utilitiesPermissionsPage(config) {
           },
           body: JSON.stringify({
             scope: this.scope,
+            offset: opts.offset || 0,
+            preview_token: opts.offset !== undefined && this.preview ? this.preview.preview_token : null,
+            ...this.optionalFiles(),
             file_paths: this.selectedScopePaths(),
             folder_mode: String(this.folderMode || "").trim(),
             file_mode: String(this.fileMode || "").trim(),
@@ -13371,7 +13391,13 @@ function utilitiesPermissionsPage(config) {
           this.syncFooterDock();
           return;
         }
-        this.preview = await response.json();
+        var data = await response.json();
+        if (requestSeq !== this._previewRequestSeq) {
+          return;
+        }
+        this.preview = data;
+        this.previewOffset = opts.offset || 0;
+        this.confirmApply = false;
         this.previewLoaded = true;
         this.syncFooterDock();
       } catch (_) {
@@ -13413,9 +13439,21 @@ function utilitiesPermissionsPage(config) {
           name: item.name || basename(item.file_path),
           path: item.file_path,
           type: item.item_type,
+          current: item.current_mode,
           target: item.target_mode,
         };
       });
+    },
+
+    previewSummary: function () {
+      if (!this.previewLoaded || !this.preview) return "";
+      return (this.preview.change_count || 0) + " to change, " +
+        (this.preview.unchanged_count || 0) + " already correct";
+    },
+
+    previewRange: function () {
+      return (this.previewOffset + 1) + " to " +
+        Math.min(this.previewOffset + 100, this.previewCount()) + " of " + this.previewCount();
     },
 
     previewCount: function () {
@@ -13434,6 +13472,9 @@ function utilitiesPermissionsPage(config) {
       if (this.previewLoading) {
         return "Building the latest permissions preview…";
       }
+      if (this.previewLoaded) {
+        return "No eligible managed items in this selection.";
+      }
       if (this.scope === "folder") {
         return "Browse for folders to preview the permission scope.";
       }
@@ -13444,10 +13485,8 @@ function utilitiesPermissionsPage(config) {
     },
 
     canStart: function () {
-      if (this.scope === "folder" || this.scope === "files") {
-        return this.selectedScopePaths().length > 0;
-      }
-      return true;
+      return this.canRunPreview() && !this.previewLoading && this.previewLoaded &&
+        !!this.preview && this.preview.change_count > 0;
     },
 
     syncFooterDock: function () {
@@ -13488,13 +13527,14 @@ function utilitiesPermissionsPage(config) {
         return "Choose at least one file.";
       }
       if (this.runMode === "apply" && !this.confirmApply) {
-        return "Confirm that the dry-run output was reviewed before applying changes.";
+        return "Confirm that you reviewed the permission preview before applying changes.";
       }
       return "";
     },
 
     buildJobConfig: function () {
       var jobConfig = {
+        ...this.optionalFiles(),
         scope: this.scope,
         run_mode: this.runMode,
         folder_mode: String(this.folderMode || "").trim(),
@@ -13508,11 +13548,13 @@ function utilitiesPermissionsPage(config) {
       }
       if (this.runMode === "apply") {
         jobConfig.confirm_apply = true;
+        jobConfig.preview_token = this.preview.preview_token;
       }
       return jobConfig;
     },
 
     startPermissionsJob: async function () {
+      if (!this.canStart() || this.submitting) return;
       var validation = this.validate();
       if (validation) {
         this.validationError = validation;
@@ -13538,6 +13580,7 @@ function utilitiesPermissionsPage(config) {
         });
         if (!response.ok) {
           var error = await response.json();
+          this.confirmApply = false;
           this.validationError = this.permissionsErrorMessage(
             (error.error && error.error.message) || "Failed to queue permissions job."
           );

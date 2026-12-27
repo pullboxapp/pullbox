@@ -483,8 +483,10 @@ async def test_library_permissions_preview_counts_recursive_folder_scope(
     data = response.json()
     assert data["scope"] == "folder"
     assert data["folder_count"] == 1
-    assert data["file_count"] >= 4
+    assert data["file_count"] == 3
     assert data["item_count"] == data["folder_count"] + data["file_count"]
+    assert data["preview_token"]
+    assert "detective-002.cbr" not in {i["name"] for i in data["items"]}
     assert any(item["name"] == "batman-001.cbz" for item in data["items"])
     assert any(item["item_type"] == "folder" for item in data["items"])
 
@@ -537,7 +539,7 @@ async def test_library_permissions_preview_respects_include_toggles(
     assert response.status_code == 200
     data = response.json()
     assert data["folder_count"] == 0
-    assert data["file_count"] >= 4
+    assert data["file_count"] == 3
     assert all(item["item_type"] != "folder" for item in data["items"])
 
 

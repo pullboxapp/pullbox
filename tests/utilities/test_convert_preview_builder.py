@@ -294,43 +294,35 @@ async def test_library_permissions_preview_surfaces_executor_config_errors(
 
 
 @pytest.mark.asyncio
-async def test_library_permissions_preview_wraps_executor_generation_errors(
-    monkeypatch,  # type: ignore[no-untyped-def]
+async def test_library_permissions_preview_wraps_planning_errors(
+    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    from pullbox.utilities.executors import library_permissions
+    from pullbox.utilities import permission_plan
 
-    class FakeExecutor:
-        def validate_config(self, _config: dict[str, object]) -> list[str]:
-            return []
+    def fail_plan(*args: object) -> None:
+        raise ValueError("selected path is unsafe")
 
-        async def generate_items(
-            self,
-            _config: dict[str, object],
-            _context: dict[str, object],
-        ) -> list[dict[str, str]]:
-            raise ValueError("selected path is unsafe")
-
-    monkeypatch.setattr(library_permissions, "LibraryPermissionsExecutor", FakeExecutor)
-    session = _FakeSession(
-        _FakeResult(rows=[(1, str(tmp_path))]),
-        _FakeResult(scalars=[]),
-    )
-
+    monkeypatch.setattr(permission_plan, "plan_items", fail_plan)
     with pytest.raises(ValidationError, match="selected path is unsafe"):
         await build_library_permissions_preview(
-            LibraryPermissionsPreviewRequest(scope="library"),
-            session=session,
+            LibraryPermissionsPreviewRequest(), session=_permission_session(tmp_path, [])
         )
 
 
+def _permission_session(root: Path, paths: list[Path]) -> _FakeSession:
+    return _FakeSession(
+        _FakeResult(rows=[(1, str(root), True, True)]),
+        _FakeResult(),
+        _FakeResult(rows=[(i, str(p), "managed", 1) for i, p in enumerate(paths)]),
+        _FakeResult(),
+    )
+
+
 @pytest.mark.asyncio
-async def test_library_permissions_preview_counts_generated_file_folder_and_symlink_items(
-    monkeypatch,  # type: ignore[no-untyped-def]
+async def test_library_permissions_preview_counts_managed_files_and_folders_but_not_links(
     tmp_path: Path,
 ) -> None:
-    from pullbox.utilities.executors import library_permissions
-
     root = tmp_path / "library"
     folder = root / "Series"
     file_path = folder / "Issue 001.cbz"
@@ -338,85 +330,27 @@ async def test_library_permissions_preview_counts_generated_file_folder_and_syml
     folder.mkdir(parents=True)
     file_path.write_bytes(b"issue")
     symlink_path.symlink_to(file_path)
-
-    class FakeExecutor:
-        def validate_config(self, config: dict[str, object]) -> list[str]:
-            assert config["scope"] == "library"
-            assert config["run_mode"] == "dry_run"
-            return []
-
-        async def generate_items(
-            self,
-            _config: dict[str, object],
-            context: dict[str, object],
-        ) -> list[dict[str, str]]:
-            assert context == {
-                "library_roots": [{"id": 1, "path": str(root)}],
-                "referenced_paths": [],
-            }
-            return [
-                {"file_path": str(folder)},
-                {"file_path": str(file_path)},
-                {"file_path": str(symlink_path)},
-            ]
-
-    monkeypatch.setattr(library_permissions, "LibraryPermissionsExecutor", FakeExecutor)
-    session = _FakeSession(
-        _FakeResult(rows=[(1, str(root))]),
-        _FakeResult(scalars=[]),
-    )
-
     preview = await build_library_permissions_preview(
-        LibraryPermissionsPreviewRequest(
-            scope="library",
-            folder_mode="750",
-            file_mode="640",
-        ),
-        session=session,
+        LibraryPermissionsPreviewRequest(scope="library", folder_mode="750", file_mode="640"),
+        session=_permission_session(root, [file_path, symlink_path]),
     )
-
-    assert preview.scope == "library"
-    assert preview.item_count == 3
-    assert preview.folder_count == 1
-    assert preview.file_count == 2
-    assert [(item.name, item.item_type, item.target_mode) for item in preview.items] == [
+    assert preview.item_count == 2
+    assert preview.folder_count == preview.file_count == 1
+    assert {(i.name, i.item_type, i.target_mode) for i in preview.items} == {
         ("Series", "folder", "750"),
         ("Issue 001.cbz", "file", "640"),
-        ("linked.cbz", "symlink", "640"),
-    ]
+    }
 
 
 @pytest.mark.asyncio
-async def test_library_permissions_preview_rejects_generated_paths_outside_roots(
-    monkeypatch,  # type: ignore[no-untyped-def]
+async def test_library_permissions_preview_excludes_registrations_outside_roots(
     tmp_path: Path,
 ) -> None:
-    from pullbox.utilities.executors import library_permissions
-
     root = tmp_path / "library"
-    outside_file = tmp_path / "outside.cbz"
     root.mkdir()
-    outside_file.write_bytes(b"outside")
-
-    class FakeExecutor:
-        def validate_config(self, _config: dict[str, object]) -> list[str]:
-            return []
-
-        async def generate_items(
-            self,
-            _config: dict[str, object],
-            _context: dict[str, object],
-        ) -> list[dict[str, str]]:
-            return [{"file_path": str(outside_file)}]
-
-    monkeypatch.setattr(library_permissions, "LibraryPermissionsExecutor", FakeExecutor)
-    session = _FakeSession(
-        _FakeResult(rows=[(1, str(root))]),
-        _FakeResult(scalars=[]),
+    outside = tmp_path / "external.cbz"
+    outside.write_bytes(b"not managed here")
+    preview = await build_library_permissions_preview(
+        LibraryPermissionsPreviewRequest(), session=_permission_session(root, [outside])
     )
-
-    with pytest.raises(ValidationError, match="outside enabled library roots"):
-        await build_library_permissions_preview(
-            LibraryPermissionsPreviewRequest(scope="library"),
-            session=session,
-        )
+    assert not preview.items
