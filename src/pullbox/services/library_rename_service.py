@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import os
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -22,6 +21,7 @@ from pullbox.services.library_mutation_coordination import (
     lock_file_mutation_admission,
     require_no_archive_publication,
 )
+from pullbox.services.rescan_checksums import preserve_rename_digests
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -70,13 +70,9 @@ async def _sync_file_record(session: AsyncSession, *, before_path: str, after_pa
     if library_file is None:
         return
 
-    updated_path = Path(after_path)
+    await preserve_rename_digests(session, [library_file])
     library_file.file_path = after_path
-    library_file.file_name = updated_path.name
-    if updated_path.exists():
-        stat = updated_path.stat()
-        library_file.file_size = stat.st_size
-        library_file.file_modified_at = datetime.fromtimestamp(stat.st_mtime, tz=UTC)
+    library_file.file_name = Path(after_path).name
 
 
 async def _sync_folder_records(session: AsyncSession, *, before_path: str, after_path: str) -> None:
@@ -104,7 +100,9 @@ async def _sync_folder_records(session: AsyncSession, *, before_path: str, after
             )
         )
     )
-    for library_file in file_result.scalars().all():
+    files = list(file_result.scalars())
+    await preserve_rename_digests(session, files)
+    for library_file in files:
         if not library_file.file_path:
             continue
         suffix = library_file.file_path[len(old_prefix) :]

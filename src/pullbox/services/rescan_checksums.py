@@ -315,6 +315,31 @@ async def enrichment_records(
     return receipts
 
 
+async def preserve_rename_digests(session: AsyncSession, files: list[LibraryFile]) -> None:
+    """Retain the expected bytes before the old path stops matching import evidence."""
+    placements = {
+        file.id: (file, digest)
+        for file in files
+        if file.storage_mode == LibraryFileStorageMode.MANAGED
+        and file.issue_id is not None
+        and file.file_hash is None
+        and (digest := _digest(file.source_signature, file.file_path))
+    }
+    ids = list(placements)
+    for start in range(0, len(ids), 400):
+        batch = ids[start : start + 400]
+        receipts = await enrichment_records(session, batch)
+        for file_id in batch:
+            file, original = placements[file_id]
+            receipt = receipts.get(file_id)
+            # A legacy write without an output checksum still needs review.
+            # Never hash a possibly replaced file to establish new ownership.
+            if receipt:
+                file.file_hash = receipt.digest
+            elif file.source_signature["size"] == file.file_size:
+                file.file_hash = original
+
+
 async def current_digest(session: AsyncSession, file: LibraryFile) -> str | None:
     if file.file_hash:
         return file.file_hash

@@ -60,10 +60,15 @@ async def _iter_rollback_processed_items(
     payloads: list[dict[str, Any]],
     executor: JobExecutor,
     config: dict[str, Any],
+    job_context: dict[str, Any] | None,
 ) -> Any:
     """Run rollback work inline to preserve rollback executor DB boundaries."""
+    runner = getattr(executor, "run_process_item", None)
     for payload in payloads:
-        processed = executor.process_item(payload, config)
+        if runner is not None:
+            processed = runner(payload, config, job_context)
+        else:
+            processed = executor.process_item(payload, config)
         processed.worker_id = 1
         yield processed
 
@@ -100,6 +105,7 @@ def build_processed_item_stream(
             payloads=payloads,
             executor=executor,
             config=config,
+            job_context=job_context,
         )
 
     try:

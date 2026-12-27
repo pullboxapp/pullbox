@@ -47,6 +47,7 @@ from pullbox.services.library_mutation_coordination import (
     lock_file_mutation_admission,
     require_no_archive_publication,
 )
+from pullbox.services.library_rename_service import _sync_folder_records
 from pullbox.services.library_root_management import validate_managed_library_root
 from pullbox.services.metadata_writer_identity import ImportIdentityOrigin
 from pullbox.services.series_delete_targets import (
@@ -777,7 +778,9 @@ class SeriesService:
                     rename_path_without_overwrite(current_path, expected_path)
 
                 await finish_short_mutation(asyncio.create_task(asyncio.to_thread(rename)))
-                series.path = str(expected_path)
+                await _sync_folder_records(
+                    session, before_path=str(current_path), after_path=str(expected_path)
+                )
                 logger.info(
                     "series_folder_renamed",
                     series_id=series_id,

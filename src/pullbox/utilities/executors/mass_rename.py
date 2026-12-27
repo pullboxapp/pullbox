@@ -9,8 +9,8 @@ and rollback.
 from __future__ import annotations
 
 import json
-import os
 import re
+import stat
 import time
 from pathlib import Path
 from typing import Any
@@ -19,7 +19,11 @@ import structlog
 from sqlalchemy import select
 
 from pullbox.models.library import LibraryFile, LibraryFileStorageMode
-from pullbox.services.library_rename_service import _sync_file_record, _sync_folder_records
+from pullbox.services.library_rename_service import (
+    _rename_path,
+    _sync_file_record,
+    _sync_folder_records,
+)
 from pullbox.utilities.base_executor import (
     ApplyResult,
     ExecutionMode,
@@ -44,6 +48,14 @@ def _sanitize_name(name: str) -> str:
     sanitized = re.sub(r"\s{2,}", " ", sanitized).strip()
     sanitized = sanitized.rstrip(". ")
     return sanitized
+
+
+def _rename_identity(path: Path) -> dict[str, int]:
+    info = path.lstat()
+    identity = {"device": info.st_dev, "inode": info.st_ino}
+    if stat.S_ISREG(info.st_mode):
+        identity.update(size=info.st_size, mtime_ns=info.st_mtime_ns)
+    return identity
 
 
 def _path_would_mutate_reference(
@@ -204,27 +216,15 @@ class MassRenameExecutor(JobExecutor):
                     log_entries=[("INFO", f"No change needed: {source.name}", {})],
                 )
 
-            # Case-only rename detection (e.g., "batman" → "Batman")
-            is_case_only = source.name.lower() == sanitized.lower()
-
-            if not is_case_only and target.exists():
-                raise FileExistsError(f"Target already exists: {target}")
-
-            # Perform rename
-            if is_case_only:
-                # Two-step rename for case-insensitive filesystems
-                tmp_name = source.parent / f".rename_tmp_{os.urandom(8).hex()}"
-                source.rename(tmp_name)
-                tmp_name.rename(target)
-            else:
-                source.rename(target)
+            identity = _rename_identity(source)
+            _rename_path(source, target)
 
             duration_ms = int((time.monotonic() - start) * 1000)
             return ProcessedItem(
                 item_id=item_id,
                 result=ItemResult.COMPLETED,
                 before_state={"path": str(source), "name": source.name},
-                after_state={"path": str(target), "name": sanitized},
+                after_state={"path": str(target), "name": sanitized, "identity": identity},
                 duration_ms=duration_ms,
                 log_entries=[
                     ("INFO", f"Renamed: {source.name} \u2192 {sanitized}", {}),
@@ -268,14 +268,13 @@ class MassRenameExecutor(JobExecutor):
             if not renamed_path.exists():
                 raise FileNotFoundError(f"Renamed file/folder not found: {renamed_path}")
 
-            # Case-only rollback
-            is_case_only = renamed_path.name.lower() == original_path.name.lower()
-            if is_case_only:
-                tmp_name = renamed_path.parent / f".rollback_tmp_{os.urandom(8).hex()}"
-                renamed_path.rename(tmp_name)
-                tmp_name.rename(original_path)
-            else:
-                renamed_path.rename(original_path)
+            if _path_would_mutate_reference(renamed_path, job_context):
+                raise ValueError("Referenced library files cannot be renamed.")
+            if "identity" in after_state and after_state["identity"] != _rename_identity(
+                renamed_path
+            ):
+                raise ValueError("The renamed item changed. Review it before restoring its name.")
+            _rename_path(renamed_path, original_path)
 
             duration_ms = int((time.monotonic() - start) * 1000)
             return ProcessedItem(

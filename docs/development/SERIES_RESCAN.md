@@ -33,6 +33,19 @@ issue catalog. It is separate from metadata refresh and library organization.
 - Registration never moves, renames, converts, overwrites or deletes a comic.
   A separate, opt-in metadata job can update eligible managed files.
 
+## Renames and Rollback
+
+Library Rename, Series folder rename and Mass Rename keep the same registered
+file and issue IDs. Before changing paths, they retain an existing file hash
+or carry forward the expected checksum from the verified import placement or
+its documented enrichment output. They do not hash the current file to establish
+ownership, change the original import evidence, or transfer path-specific size
+approvals. Rescan verifies the actual bytes at the new path.
+
+Mass Rename rollback uses the same path updates in reverse. It cannot overwrite
+an occupied name or rename a referenced copy. New jobs also record the identity
+of the renamed file or folder to detect replacements before rollback.
+
 ## Comic File Synchronization
 
 When **Settings > Metadata > Synchronize comic files** is enabled, completing
@@ -85,5 +98,7 @@ conflicts and repeat scans on SQLite and PostgreSQL.
 `test_rescan_qualification.py` checks imported editions through rollback,
 independent hardcover and paperback ownership in a shared folder, all six
 supported file formats, and pause/resume across the synchronization handoff.
+`test_rescan_rename.py` exercises shared-folder editions after file and folder
+renames, rollback, changed files and deferred import enrichment.
 Migration coverage preserves dependent history. Browser coverage exercises
 progress, completion, saved results, keyboard focus, and stable page identity.

@@ -101,6 +101,12 @@ class RollbackExecutor(JobExecutor):
         )
         completed_items = list(result.scalars().all())
         parent_config = json.loads(parent.config or "{}")
+        rollback_context = None
+        if parent.job_type == JobType.MASS_RENAME:
+            # A copy may have become referenced since the original rename.
+            rename = self._executor_registry.get(parent.job_type)
+            if rename is not None:
+                rollback_context = await rename().build_job_context(session, parent_config)
 
         items = [
             {
@@ -120,6 +126,7 @@ class RollbackExecutor(JobExecutor):
             "items": items,
             "parent_job_id": parent.id,
             "parent_job_type": parent.job_type,
+            "rollback_context": rollback_context,
         }
 
     async def generate_items(
@@ -154,7 +161,9 @@ class RollbackExecutor(JobExecutor):
                 original_executor = executor_class()
                 rollback_runner = getattr(original_executor, "run_rollback_item", None)
                 if rollback_runner is not None:
-                    result: ProcessedItem = rollback_runner(item_data, job_config, None)
+                    result: ProcessedItem = rollback_runner(
+                        item_data, job_config, (job_context or {}).get("rollback_context")
+                    )
                     return result
                 return original_executor.rollback_item(item_data, job_config)
 
