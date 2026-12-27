@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from pullbox.models import LibraryFile, Series
 from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication, PublicationState
+from pullbox.models.issue import Issue, IssueType
 from pullbox.models.pending_match import PendingMatch
 from pullbox.models.series import SeriesType
 from pullbox.services.direct_metadata_recovery import prepare_direct_metadata_recovery
@@ -33,6 +34,11 @@ async def format_case(factory, tmp_path, label, *, suffix=".cbz"):
     attempt, artifact, issue_id, source = await direct_artifact(
         factory, tmp_path, conflict=True, suffix=suffix
     )
+    if label == "Hardcover":
+        # Match the requested edition; leave the series format for recovery to resolve.
+        async with factory.begin() as session:
+            issue = await session.get(Issue, issue_id)
+            issue.issue_type = IssueType.HC
     with ZipFile(source, "w") as archive:
         archive.writestr("page.jpg", b"page bytes")
         archive.writestr(

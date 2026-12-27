@@ -12,6 +12,10 @@ issue catalog. It is separate from metadata refresh and library organization.
 - Plans the complete candidate set before registration. Ambiguous copies, foreign
   series, weak matches, unsafe archives, one-page archives, and recently modified
   files require review instead of being silently chosen.
+- In a shared folder, Rescan excludes another series' owned, managed edition
+  only when its saved publication belongs to that issue and its path, library
+  root and checksum still match. Rescan the owning series to reconcile that
+  edition. An unregistered file or a changed checksum is never excluded this way.
 - Rechecks source signatures, root policy, catalog identity, current ownership,
   active imports, and downloads before registering a file. A nested library root
   has its own policy, even if it is disabled or managed-only.
@@ -78,5 +82,8 @@ downloads, durable queue execution, report counts, and duplicate start requests.
 `test_rescan_ownership.py` and `test_rescan_sync.py` exercise checksum-based
 relocation, managed admission, nested roots, paired writes, permission changes,
 conflicts and repeat scans on SQLite and PostgreSQL.
+`test_rescan_qualification.py` checks imported editions through rollback,
+independent hardcover and paperback ownership in a shared folder, all six
+supported file formats, and pause/resume across the synchronization handoff.
 Migration coverage preserves dependent history. Browser coverage exercises
 progress, completion, saved results, keyboard focus, and stable page identity.

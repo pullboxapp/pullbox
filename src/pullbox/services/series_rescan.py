@@ -301,6 +301,18 @@ def inspect_rescan_file(
         proof = size_proof
         if not registered:
             proof = content_proof(path, signature)
+            # Only the owning series can reconcile this edition. A path alone is not proof.
+            other_digest = context.get("shared_editions", {}).get(str(path))
+            if other_digest and can_manage(
+                path, context["folder"], context["series"].get("root_id"), root
+            ):
+                if proof["content_digest"] != other_digest:
+                    raise ValueError(
+                        "The checksum of another edition in this folder changed. "
+                        "Rescan its series to review the file."
+                    )
+                item["outcome"] = "other_edition"
+                return item
             registered = identify_move(context["files"], proof["content_digest"])
             if registered:
                 item["moved_from"] = registered["path"]
@@ -392,9 +404,11 @@ def plan_series_rescan(context: dict[str, Any]) -> list[dict[str, Any]]:
     paths.update(Path(record["path"]) for record in context["files"])
     paths.difference_update(Path(path) for path in context.get("copy_paths", []))
     registered = {record["path"]: record for record in context["files"]}
-    items = [
-        inspect_rescan_file(path, context, registered.get(str(path))) for path in sorted(paths)
-    ]
+    items = []
+    for path in sorted(paths):
+        item = inspect_rescan_file(path, context, registered.get(str(path)))
+        if item["outcome"] != "other_edition":
+            items.append(item)
     counts = Counter(item["candidate_issue_id"] for item in items if "candidate_issue_id" in item)
     registered_paths = {record["path"]: record["issue_id"] for record in context["files"]}
     for item in items:

@@ -48,21 +48,21 @@ async def _import(session, service, root, source, issue):
     return job_id, saved
 
 
-@pytest.mark.parametrize(
-    ("series_type", "kind", "label", "expected"),
-    [
-        (SeriesType.STANDARD, IssueType.ISSUE, "#1", "#001"),
-        (SeriesType.ANNUAL, IssueType.ANNUAL, "Annual #1", "Annual"),
-        (SeriesType.ONE_SHOT, IssueType.ONE_SHOT, "One-Shot", "One-Shot"),
-        (SeriesType.GRAPHIC_NOVEL, IssueType.GN, "Graphic Novel", "GN"),
-        (SeriesType.GRAPHIC_NOVEL, IssueType.OGN, "Original Graphic Novel", "OGN"),
-        (SeriesType.SPECIAL, IssueType.SPECIAL, "Special", "Special"),
-        (SeriesType.DELUXE, IssueType.DELUXE, "Deluxe Edition 1", "Deluxe 01"),
-        (SeriesType.COMPENDIUM, IssueType.COMPENDIUM, "Compendium 1", "Compendium 01"),
-        (SeriesType.VOLUME, IssueType.VOLUME, "Vol. 1", "Vol 01"),
-        (SeriesType.OMNIBUS, IssueType.OMNIBUS, "Omnibus HC Book 2", "Omnibus HC 02"),
-    ],
-)
+EDITION_CASES = [
+    (SeriesType.STANDARD, IssueType.ISSUE, "#1", "#001"),
+    (SeriesType.ANNUAL, IssueType.ANNUAL, "Annual #1", "Annual"),
+    (SeriesType.ONE_SHOT, IssueType.ONE_SHOT, "One-Shot", "One-Shot"),
+    (SeriesType.GRAPHIC_NOVEL, IssueType.GN, "Graphic Novel", "GN"),
+    (SeriesType.GRAPHIC_NOVEL, IssueType.OGN, "Original Graphic Novel", "OGN"),
+    (SeriesType.SPECIAL, IssueType.SPECIAL, "Special", "Special"),
+    (SeriesType.DELUXE, IssueType.DELUXE, "Deluxe Edition 1", "Deluxe 01"),
+    (SeriesType.COMPENDIUM, IssueType.COMPENDIUM, "Compendium 1", "Compendium 01"),
+    (SeriesType.VOLUME, IssueType.VOLUME, "Vol. 1", "Vol 01"),
+    (SeriesType.OMNIBUS, IssueType.OMNIBUS, "Omnibus HC Book 2", "Omnibus HC 02"),
+]
+
+
+@pytest.mark.parametrize(("series_type", "kind", "label", "expected"), EDITION_CASES)
 async def test_edition_import_repeat_and_rollback(
     identity_probe_db, tmp_path, series_type, kind, label, expected
 ):

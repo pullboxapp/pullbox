@@ -22,7 +22,7 @@ from pullbox.services.import_placement_edition import target_facts
 from pullbox.services.manual_import_identity import verified_identities
 from pullbox.services.metadata_sync import enabled
 from pullbox.services.registered_binding import binding_proofs
-from pullbox.services.rescan_checksums import enrichment_records
+from pullbox.services.rescan_checksums import enrichment_records, shared_edition_digests
 from pullbox.services.rescan_ownership import policy
 from pullbox.services.rescan_size import size_scope
 from pullbox.services.rescan_sync import queue_follow_up, sync_candidate
@@ -110,6 +110,7 @@ class SeriesRescanExecutor(JobExecutor):
         )
         return {
             "folder": series.path,
+            "shared_editions": await shared_edition_digests(session, series),
             "sync_comics": await enabled(session),
             "identities": identities,
             "roots": [policy(root) for root in roots],

@@ -12,6 +12,7 @@ from zipfile import BadZipFile, ZipFile
 from sqlalchemy import String, cast, select
 from sqlalchemy.orm import aliased
 
+from pullbox.core.import_file_edition import saved_publication
 from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication
 from pullbox.models.import_job import (
     ImportControlRequest,
@@ -75,6 +76,38 @@ def _digest(signature: Any, path: str) -> str | None:
         return None
     digest = signature.get("content_digest")
     return digest if isinstance(digest, str) and re.fullmatch("[a-f0-9]{64}", digest) else None
+
+
+async def shared_edition_digests(session: AsyncSession, series: Series) -> dict[str, str]:
+    """Find exact placements belonging to other editions in this series folder."""
+    if not series.path or series.library_root_id is None:
+        return {}
+    rows = await session.execute(
+        select(
+            LibraryFile.file_path,
+            LibraryFile.issue_id,
+            LibraryFile.naming_snapshot,
+            LibraryFile.file_hash,
+            LibraryFile.source_signature,
+        )
+        .select_from(Series)
+        .join(Issue, Issue.series_id == Series.id)
+        .join(LibraryFile, LibraryFile.issue_id == Issue.id)
+        .where(
+            Series.id != series.id,
+            Series.path == series.path,
+            Series.library_root_id == series.library_root_id,
+            Issue.status == IssueStatus.OWNED,
+            LibraryFile.library_root_id == series.library_root_id,
+            LibraryFile.storage_mode == LibraryFileStorageMode.MANAGED,
+        )
+    )
+    digests = {}
+    for path, issue_id, snapshot, file_hash, signature in rows:
+        digest = file_hash or _digest(signature, path)
+        if digest and saved_publication(snapshot, issue_id):
+            digests[path] = digest
+    return digests
 
 
 def _receipt(row: Any) -> Enrichment | None:
