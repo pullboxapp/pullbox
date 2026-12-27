@@ -3,6 +3,7 @@
 import os
 import time
 from collections import Counter
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -240,6 +241,8 @@ def inspect_rescan_file(
     approval: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     item: dict[str, Any] = {"file_path": str(path), "operation": "rescan", "outcome": "review"}
+    if registered:
+        item["linked_issue_id"] = registered["issue_id"]
     try:
         if path.is_symlink():
             raise ValueError("Symbolic links need manual review; the rescan does not follow them.")
@@ -250,7 +253,16 @@ def inspect_rescan_file(
         if path.suffix.lower() not in context.get("extensions", COMIC_EXTENSIONS):
             raise ValueError("This file type is not enabled in the import settings.")
         signature = build_file_identity_signature(path)
-        if time.time() - path.stat().st_mtime < 30:
+        # A freshly published managed CBZ can already be complete. Require its
+        # saved stat here and the full registered checksum below, never a new match.
+        modified = path.stat().st_mtime
+        if time.time() - modified < 30 and not (
+            registered
+            and registered.get("digest")
+            and registered.get("owned_stat")
+            == (signature["size"], datetime.fromtimestamp(modified, UTC))
+        ):
+            item["retry_later"] = True
             raise ValueError("File was modified recently. Wait for copying to finish, then rescan.")
         size_proof = None
         try:
@@ -321,6 +333,7 @@ def inspect_rescan_file(
                     "This root requires a verified managed copy. Review through Import."
                 )
         if signature != build_file_identity_signature(path):
+            item["retry_later"] = True
             raise ValueError(
                 "File changed during inspection. Wait for copying to finish, then rescan."
             )

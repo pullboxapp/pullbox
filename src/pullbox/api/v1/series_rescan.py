@@ -15,6 +15,7 @@ from pullbox.api.deps import AuthenticatedUser, DbSession, InteractiveOperatorUs
 from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.models.series import Series
 from pullbox.services.rescan_size import STALE
+from pullbox.services.rescan_sync import follow_up_id
 from pullbox.services.series_rescan import inspect_rescan_file
 from pullbox.services.series_rescan_registration import apply_rescan_match
 from pullbox.utilities.executors.series_rescan import SeriesRescanExecutor
@@ -173,19 +174,29 @@ async def series_rescan_report(
     outcome = type_coerce(cast(UtilityJobItem.after_state, _JSON_DOCUMENT), JSON)[
         "outcome"
     ].as_string()
-    counts: dict[str, int] = {
-        str(label): count
-        for label, count in (
-            await session.execute(
-                select(outcome, func.count())
-                .where(
-                    UtilityJobItem.job_id == job.id,
-                )
-                .group_by(outcome)
-            )
-        ).all()
-        if label is not None
-    }
+    sync_target = type_coerce(cast(UtilityJobItem.after_state, _JSON_DOCUMENT), JSON)[
+        "sync_target"
+    ]["file_id"].as_integer()
+    totals = (
+        await session.execute(
+            select(outcome, func.count(), func.count(sync_target))
+            .where(UtilityJobItem.job_id == job.id)
+            .group_by(outcome)
+        )
+    ).all()
+    counts = {str(label): count for label, count, _ in totals if label is not None}
+    sync_count = sum(count for _, _, count in totals)
+    sync = None
+    if sync_count and job.state == JobState.COMPLETED:
+        child = await session.get(UtilityJob, follow_up_id(job.id))
+        if child:
+            sync = {
+                "id": child.id,
+                "state": child.state,
+                "active": child.state in _ACTIVE,
+                "total": sync_count,
+                "attention": (child.failed_items or 0) + (child.skipped_items or 0),
+            }
     review = or_(outcome == "review", UtilityJobItem.state == "FAILED")
     total = int(
         await session.scalar(
@@ -220,6 +231,7 @@ async def series_rescan_report(
             "total": job.total_items,
         },
         "counts": counts,
+        "sync": sync,
         "page": page,
         "pages": (total + 24) // 25,
         "items": [
@@ -228,6 +240,8 @@ async def series_rescan_report(
                 "path": row.file_path,
                 "reason": row.error_message or state.get("reason", "Review required."),
                 "checksum_review": state.get("checksum_review") is True,
+                "issue_id": state.get("issue_id"),
+                "retry_later": state.get("retry_later") is True,
                 "size_review": {
                     key: state["size_review"][key]
                     for key in ("limit_bytes", "expanded_bytes", "sync_only")

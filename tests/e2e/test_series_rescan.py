@@ -129,6 +129,67 @@ def test_rescan_progress_completes_without_replacing_the_page(authed_page, seede
     ]
 
 
+def test_rescan_sync_review_opens_matching_file_report(authed_page, seeded_server):
+    page = authed_page
+    page.set_viewport_size({"width": 365, "height": 800})
+    sync = {"id": "b" * 32, "state": "COMPLETED", "active": False, "total": 1, "attention": 1}
+    page.route(
+        "**/api/v1/series/1/rescan**",
+        lambda route: route.fulfill(
+            json={
+                "job": {"id": "a" * 32, "state": "COMPLETED", "active": False, "percent": 100},
+                "sync": sync,
+                "counts": {"added": 1, "review": 1},
+                "page": 1,
+                "pages": 1,
+                "items": [
+                    {
+                        "id": "missing",
+                        "path": "/library/Gone.cbz",
+                        "reason": "File is missing.",
+                        "issue_id": 2,
+                        "retry_later": True,
+                    }
+                ],
+            }
+        ),
+    )
+    page.route(
+        "**/api/v1/series/1/metadata-propagation/job**",
+        lambda route: route.fulfill(
+            json={
+                "job": sync,
+                "mode": "sync",
+                "rescan": True,
+                "counts": {"attention": 1},
+                "page": 1,
+                "pages": 1,
+                "targets": [
+                    {
+                        "issue_id": 3,
+                        "label": "Issue 3",
+                        "outcome": "attention",
+                        "reason": "Review Summary in Edit metadata.",
+                    }
+                ],
+            }
+        ),
+    )
+    page.goto(f"{seeded_server}/series/1")
+    page.get_by_role("button", name="Rescan results").click()
+    scan = page.get_by_role("dialog", name="Rescan folder")
+    expect(scan.get_by_role("button", name="Review in Import")).to_have_count(0)
+    expect(scan.get_by_role("link", name="Review issue")).to_have_attribute("href", "/issues/2")
+    scan.get_by_role("button", name="Review comic files").click()
+    expect(scan).not_to_be_visible()
+    review = page.get_by_test_id("series-propagation-dialog")
+    expect(review.get_by_text("Review Summary in Edit metadata.")).to_be_visible()
+    expect(review.get_by_role("link", name="Review issue")).to_have_attribute("href", "/issues/3")
+    expect(review.get_by_role("button", name="Preview comic files")).to_have_count(0)
+    page.keyboard.press("Escape")
+    expect(review).not_to_be_visible()
+
+
 @pytest.mark.parametrize("remember", [False, True])
 def test_size_retry_checks_only_the_selected_file(authed_page, seeded_server, remember):
     from tests.e2e.accessibility import assert_no_axe_violations

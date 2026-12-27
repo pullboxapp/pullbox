@@ -1,4 +1,5 @@
-<div x-data="seriesMetadataPropagation({{ series.id }})" data-testid="series-metadata-propagation" @series-metadata-editor-saved.window="page = 1; load()">
+<div x-data="seriesMetadataPropagation({{ series.id }})" data-testid="series-metadata-propagation" @series-metadata-editor-saved.window="page = 1; load()"
+     @rescan-sync-ready.window="page = 1; load()" @review-rescan-sync.window="if (report?.job?.id === $event.detail) show()">
   <div class="flex flex-wrap items-center gap-2" x-cloak x-show="loadError || needsReview() || (active() && report.mode !== 'sync')">
     <p class="text-sm text-pb-text-sec" role="status" x-text="notice()"></p>
     <button type="button" class="btn-ghost btn-sm" x-show="loadError" @click="load()">Retry status check</button>
@@ -11,11 +12,12 @@
       <section class="modal-panel max-w-2xl max-h-[calc(100dvh-5rem)] min-h-0" role="dialog" aria-modal="true" aria-labelledby="series-propagation-title" tabindex="-1" x-ref="dialog" data-testid="series-propagation-dialog">
         <header class="modal-header shrink-0"><h2 class="modal-title" id="series-propagation-title">Update series comic metadata</h2></header>
         <div class="modal-body min-h-0 space-y-4 p-5" :aria-busy="busy" tabindex="0" role="region" aria-label="Comic metadata review">
-          <p class="text-sm text-pb-text-sec">Copy selected library series values into ComicInfo.xml and MetronInfo.xml in managed CBZ files. Preview first, then choose which files to update.</p>
-          <p class="text-sm text-pb-text-sec">Issue titles, summaries, dates, reading progress, pages, filenames, series.json and story arc copies stay unchanged. Empty selected values are cleared only where the preview permits it.</p>
+          <p x-show="report?.rescan" class="text-sm text-pb-text-sec">Rescan registered these files. Review any differences in Edit metadata on the issue before updating ComicInfo.xml and MetronInfo.xml.</p>
+          <p x-show="!report?.rescan" class="text-sm text-pb-text-sec">Copy selected library series values into ComicInfo.xml and MetronInfo.xml in managed CBZ files. Preview first, then choose which files to update.</p>
+          <p x-show="!report?.rescan" class="text-sm text-pb-text-sec">Issue titles, summaries, dates, reading progress, pages, filenames, series.json and story arc copies stay unchanged. Empty selected values are cleared only where the preview permits it.</p>
           <p class="text-sm text-pb-error" role="alert" x-show="error || loadError" x-text="error || loadError" x-cloak></p>
           <p class="text-sm text-pb-error" role="alert" x-show="report && report.job && report.job.error && !(report.targets || []).length" x-text="report && report.job ? report.job.error : ''" x-cloak></p>
-          <fieldset class="space-y-2" :disabled="busy || active()">
+          <fieldset x-show="!report?.rescan" class="space-y-2" :disabled="busy || active()">
             <legend class="field-label">Series fields to copy</legend>
             <template x-for="option in options" :key="option.key">
               <label class="flex items-center gap-2 text-sm text-pb-text"><input type="checkbox" class="checkbox-pb" :value="option.key" x-model="fields" @change="invalidate()"><span x-text="option.label"></span></label>
@@ -88,7 +90,7 @@
           <button type="button" class="btn-ghost" @click="close()">Close</button>
           <button type="button" class="btn-ghost" @click="control('cancel')" x-show="active()" :disabled="busy || (report && report.job && report.job.state === 'CANCELLING')">Cancel unfinished files</button>
           <button type="button" class="btn-primary" @click="control('resume')" x-show="paused()" :disabled="busy" x-text="report?.mode === 'preview' ? 'Resume preview' : 'Resume update'"></button>
-          <button type="button" class="btn-ghost" @click="preview()" x-show="!active()" :disabled="busy || !fields.length">Preview comic files</button>
+          <button type="button" class="btn-ghost" @click="preview()" x-show="!active() && !report?.rescan" :disabled="busy || !fields.length">Preview comic files</button>
           <button type="button" class="btn-primary" @click="retry()" x-show="report && report.retryable && !active()" :disabled="busy">Retry unfinished files</button>
           <button type="button" class="btn-primary" @click="write()" x-show="ready()" :disabled="busy || !selected.length" x-text="'Update ' + selected.length + ' selected file' + (selected.length === 1 ? '' : 's')"></button>
         </footer>

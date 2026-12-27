@@ -3,7 +3,7 @@ function seriesRescan(seriesId) {
   return {
     open: false, busy: false, loading: false, reviewing: false, error: "", sizeStatus: "",
     report: { job: null, counts: {}, items: [], page: 1, pages: 0 },
-    timer: null, disposed: false, trigger: null, pendingPage: null,
+    timer: null, disposed: false, trigger: null, pendingPage: null, fileReport: null,
     requestedJob: new URLSearchParams(window.location.search).get("rescan"),
     init: function () {
       this.loadReport(1);
@@ -27,6 +27,21 @@ function seriesRescan(seriesId) {
     closeReport: function () {
       this.open = false;
       if (this.trigger && this.trigger.isConnected) this.trigger.focus({ preventScroll: true });
+    },
+    syncStatus() {
+      const sync = this.report.sync;
+      if (!sync) return "";
+      const current = this.fileReport?.id === sync.id ? this.fileReport : sync;
+      if (current.state === "PAUSED") return "Comic file synchronization paused.";
+      if (current.active) return "Synchronizing metadata for " + sync.total + (sync.total === 1 ? " comic." : " comics.");
+      if (current.attention) return current.attention + (current.attention === 1 ? " comic file needs review." : " comic files need review.");
+      if (current.state !== "COMPLETED") return "Comic file synchronization did not finish. Registrations were kept.";
+      return "Comic file synchronization complete.";
+    },
+    reviewSync() {
+      const id = this.report.sync.id;
+      this.closeReport();
+      this.$nextTick(() => this.$dispatch("review-rescan-sync", id));
     },
     trapFocus: function (event) {
       if (!this.open) return;
@@ -74,6 +89,7 @@ function seriesRescan(seriesId) {
         this.error = "";
         if (finishedNewJob) {
           this.$dispatch("series-files-rescanned");
+          if (data.sync && data.sync.id !== this.fileReport?.id) this.$dispatch("rescan-sync-ready");
         }
       } catch (err) { this.error = err.message; }
       finally {

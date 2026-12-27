@@ -61,6 +61,8 @@ async def apply_rescan_match(
         file_format = FileFormat(await asyncio.to_thread(archive_format, path))
         page_count = await asyncio.to_thread(inspect_archive_page_count, path)
         signature = await asyncio.to_thread(build_file_identity_signature, path)
+        # Use the same microsecond rounding as the paired XML writer.
+        stat = await asyncio.to_thread(path.stat)
         if manage or relocating:
             proof = await asyncio.to_thread(content_proof, path, signature)
             if proof["content_digest"] != item.get("managed_digest", item.get("registered_digest")):
@@ -72,7 +74,7 @@ async def apply_rescan_match(
             "review",
             "File is unavailable. Check the mount and rescan; ownership was not changed.",
         )
-    if signature != item["signature"]:
+    if signature != item["signature"] or stat.st_mtime_ns != signature["mtime_ns"]:
         return "review", "File changed after inspection. Wait for copying to finish, then rescan."
     with session.no_autoflush:
         existing = list(
@@ -260,9 +262,7 @@ async def apply_rescan_match(
                     registered.file_path = str(path)
                     registered.file_name = path.name
                     registered.file_size = int(signature["size"])
-                    registered.file_modified_at = datetime.fromtimestamp(
-                        int(signature["mtime_ns"]) / 1e9, UTC
-                    )
+                    registered.file_modified_at = datetime.fromtimestamp(stat.st_mtime, UTC)
                     registered.page_count = page_count
                     registered.source_signature = proof
                     return (
@@ -317,7 +317,7 @@ async def apply_rescan_match(
             record.file_path = str(path)
             record.file_name = path.name
             record.file_size = signature["size"]
-            record.file_modified_at = datetime.fromtimestamp(int(signature["mtime_ns"]) / 1e9, UTC)
+            record.file_modified_at = datetime.fromtimestamp(stat.st_mtime, UTC)
             record.file_format = file_format
             record.page_count = page_count
             record.file_hash = None

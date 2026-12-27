@@ -120,6 +120,7 @@ async def size_retry_plan(
             raise ValueError(STALE)
         items.append(
             SyncSibling(
+                rescan_key=target.rescan_key,
                 item_id=item_id,
                 file_id=target.file_id,
                 issue_id=target.issue_id,
@@ -146,6 +147,7 @@ async def size_retry_plan(
         review, archive, review.review_key, await get_archive_size_limit_bytes(session)
     )
     retry = PropagationTarget(
+        rescan_key=selected.rescan_key,
         issue_id=selected.issue_id,
         file_id=selected.file_id,
         label=selected.label,

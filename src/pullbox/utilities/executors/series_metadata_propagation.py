@@ -151,6 +151,8 @@ async def process_projection(
         result = ProcessedItem(
             item_data["id"], ItemResult.FAILED, error_message=file_metadata_error(exc)
         )
+    if plan.mode == "sync" and result.result == ItemResult.SKIPPED and result.warning_message:
+        await _log_sync_attention(result, job_id, plan, target, context, error)
     if plan.mode == "sync" and result.result == ItemResult.FAILED:
         # A protected difference is a decision for the user, not a failed file write.
         if isinstance(error, ArchiveMetadataRenderError):
@@ -172,6 +174,15 @@ async def process_projection(
             result.after_state.update(outcome="attention", reason=result.warning_message)
         await _log_sync_attention(result, job_id, plan, target, context, error)
     return result
+
+
+def _rescan_review(item_id: str, reason: str) -> ProcessedItem:
+    return ProcessedItem(
+        item_id,
+        ItemResult.SKIPPED,
+        warning_message=reason,
+        after_state={"outcome": "attention", "reason": reason},
+    )
 
 
 async def _project(
@@ -212,7 +223,7 @@ async def _project(
         return ProcessedItem(item_data["id"], ItemResult.COMPLETED, after_state=data)
     review_key = target.review_key
     write_fields: frozenset[str] = plan.fields
-    pair = False
+    pair = target.rescan_key is not None
     limit = context["limit"]
     if plan.mode == "sync":
         from pullbox.core.file_safety import get_archive_size_limit_bytes
@@ -226,10 +237,15 @@ async def _project(
         from pullbox.services.metadata_sync_size import approved_sync_limit, measure_size_review
 
         async with context["factory"]() as session:
-            if (
-                not await enabled(session)
-                or await series_key(session, plan.series_id) != plan.series_key
-            ):
+            if not await enabled(session):
+                if target.rescan_key:
+                    return _rescan_review(
+                        item_data["id"],
+                        "Synchronize comic files was turned off in Metadata settings. "
+                        "The registered file was not changed.",
+                    )
+                raise ArchiveMetadataRenderError("approval_changed")
+            if await series_key(session, plan.series_id) != plan.series_key:
                 raise ArchiveMetadataRenderError("approval_changed")
             inspect_fields = REFRESH_FIELDS if plan.refresh_paths is not None else plan.fields
             verified = False
@@ -274,6 +290,7 @@ async def _project(
                         continue
                     if (
                         not verified
+                        and not target.rescan_key
                         and exc.code == "unverified_identity"
                         and target.file_id is not None
                     ):
@@ -294,6 +311,23 @@ async def _project(
                     raise
             if prepared.preview.file_id != target.file_id or plan.previous_xml is None:
                 raise ArchiveMetadataRenderError("approval_changed")
+            if target.rescan_key:
+                from pullbox.services.rescan_sync import still_matches
+
+                if not await still_matches(session, target, prepared.target):
+                    return _rescan_review(
+                        item_data["id"],
+                        "The registered comic changed after Rescan. "
+                        "Check the file and rescan the folder before syncing.",
+                    )
+                if (
+                    prepared.preview.ready
+                    and prepared.preview.unchanged
+                    and not prepared.preview.conflicts
+                ):
+                    return ProcessedItem(
+                        item_data["id"], ItemResult.COMPLETED, after_state={"outcome": "current"}
+                    )
             if pair and (reason := pair_review_reason(prepared)):
                 return ProcessedItem(
                     item_data["id"],

@@ -66,9 +66,15 @@ class SyncSibling(_PropagationIssue):
 
     item_id: str = Field(min_length=1, max_length=64)
     file_id: int = Field(gt=0, strict=True)
+    rescan_key: str | None = Field(
+        default=None, pattern=r"^[a-f0-9]{64}$", exclude_if=lambda v: v is None
+    )
 
 
 class PropagationTarget(_PropagationIssue):
+    rescan_key: str | None = Field(
+        default=None, pattern=r"^[a-f0-9]{64}$", exclude_if=lambda v: v is None
+    )
     file_id: int | None = Field(default=None, gt=0, strict=True, exclude_if=lambda v: v is None)
     review_key: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     operation_id: str = Field(pattern=r"^[a-f0-9]{32}$")

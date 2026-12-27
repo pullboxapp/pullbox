@@ -229,8 +229,8 @@ class JobQueueManager:
 
     # ── Job Creation ───────────────────────────────────────────
 
+    @staticmethod
     async def create_job(
-        self,
         session: AsyncSession,
         job_type: str,
         display_name: str,

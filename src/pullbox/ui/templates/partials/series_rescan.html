@@ -1,4 +1,5 @@
-<div x-data="seriesRescan({{ series.id }})" class="series-domain-action-form flex flex-col gap-2">
+<div x-data="seriesRescan({{ series.id }})" class="series-domain-action-form flex flex-col gap-2"
+     @series-file-report.window="fileReport = $event.detail">
   <button type="button" class="btn-ghost" data-testid="series-action-rescan"
           @click="start()" :disabled="{{ 'false' if series.path else 'true' }} || busy || (report.job && report.job.active)"
           {% if not series.path %}disabled title="This series has no configured folder"{% endif %}>Rescan folder</button>
@@ -9,7 +10,7 @@
       <section class="modal-panel max-w-2xl max-h-[90vh]" role="dialog" aria-modal="true" aria-labelledby="series-rescan-title" tabindex="-1" x-ref="dialog">
         <div class="modal-header"><h2 id="series-rescan-title" class="modal-title">Rescan folder</h2></div>
         <div class="modal-body min-h-0 space-y-4 p-5" role="region" aria-label="Rescan results" tabindex="0">
-          <p class="text-sm text-pb-text-sec">Checks this series folder and already-linked files. Proven matches are registered in place. Files are never moved, renamed, converted, or deleted.</p>
+          <p class="text-sm text-pb-text-sec">Checks this folder and linked files in place. When Synchronize comic files is enabled, Pullbox checks metadata in new or repaired managed CBZ files. Unchanged and referenced files are not rewritten.</p>
           <p class="text-sm text-pb-error" x-show="error || (report.job && report.job.error)" x-text="error || (report.job && report.job.error)" role="alert"></p>
           <p class="text-sm text-pb-text-sec" role="status" x-show="sizeStatus" x-text="sizeStatus"></p>
           <div x-show="report.job" class="space-y-3">
@@ -26,6 +27,15 @@
             <p class="text-sm text-pb-text-sec" x-text="(report.counts.added || 0) + ' added · ' + (report.counts.repaired || 0) + ' repaired · ' + (report.counts.unchanged || 0) + ' unchanged · ' + (report.counts.review || 0) + ' need review'"></p>
             <p class="text-xs text-pb-text-dim" x-show="report.job && report.job.active">You can close this window. The rescan continues in Background activity.</p>
           </div>
+          <template x-if="report.sync">
+            <div class="flex flex-wrap items-center gap-2">
+              <p class="text-sm text-pb-text-sec" role="status" x-text="syncStatus()"></p>
+              <button type="button" class="btn-ghost btn-sm" x-show="fileReport?.id === report.sync.id && fileReport.review"
+                      @click="reviewSync()">Review comic files</button>
+              <a class="btn-ghost btn-sm" href="/utilities?tab=queue" x-show="fileReport?.id === report.sync.id && fileReport.active">View queue</a>
+              <a class="btn-ghost btn-sm" href="/utilities?tab=history" x-show="fileReport?.id !== report.sync.id">View history</a>
+            </div>
+          </template>
           <template x-for="item in report.items" :key="item.id">
             <article class="rounded-lg border border-pb-border p-3 space-y-2">
               <p class="break-all text-sm font-medium text-pb-text" x-text="item.path"></p>
@@ -42,7 +52,10 @@
                   </div>
                 </div>
               </template>
-              <button x-show="!item.checksum_review && !item.size_review" type="button" class="btn-ghost" @click="reviewFile(item.path)" :disabled="busy || reviewing || (report.job && report.job.active)">Review in Import</button>
+              <div class="flex flex-wrap gap-2" x-show="!item.checksum_review && !item.size_review">
+                <a class="btn-ghost" x-show="item.issue_id" :href="'/issues/' + item.issue_id">Review issue</a>
+                <button x-show="!item.retry_later" type="button" class="btn-ghost" @click="reviewFile(item.path)" :disabled="busy || reviewing || (report.job && report.job.active)">Review in Import</button>
+              </div>
             </article>
           </template>
           <div class="flex items-center justify-between gap-2" x-show="report.pages > 1">

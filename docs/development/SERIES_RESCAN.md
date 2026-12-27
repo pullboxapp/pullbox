@@ -26,8 +26,29 @@ issue catalog. It is separate from metadata refresh and library organization.
   embedded metadata and checksum. A filename or sidecar alone cannot grant
   write access. Otherwise eligible files can be referenced where allowed;
   existing references stay referenced.
-- Rescans never move, rename, convert, overwrite, delete, or write metadata into
-  source files.
+- Registration never moves, renames, converts, overwrites or deletes a comic.
+  A separate, opt-in metadata job can update eligible managed files.
+
+## Comic File Synchronization
+
+When **Settings > Metadata > Synchronize comic files** is enabled, completing
+a rescan queues one file metadata job for newly managed CBZ files and verified
+managed moves. The job uses saved metadata, not provider requests. It does not
+target unchanged siblings, references, administrative repairs, missing files
+or files requiring identity or size review. A paused scan retains its completed
+items. Cancelling a scan does not enqueue a follow-up.
+
+Before writing, Pullbox rechecks the setting, ownership, managed folder, root
+policy and checksum. The paired writer applies its normal conflict, publication
+recovery and file-specific size checks to ComicInfo.xml and MetronInfo.xml.
+Approving a single rescan is not permission to write an oversized comic.
+An immediate repeat scan can recognize a completed managed write by its saved
+size, modification time and checksum without admitting a new file still copying.
+
+File registration and XML results are separate. **Review comic files** in
+Rescan results opens the matching synchronization report. Review conflicting
+values on the issue; a blocked write does not undo its registration. If a
+later job has replaced the report, check Utilities history.
 
 ## Progress and Review
 
@@ -54,7 +75,8 @@ history first rather than silently reclassifying or deleting its records.
 idempotence, stale ownership/link repair, duplicates, exact letter suffixes,
 one-page/unsafe archives, unavailable roots, linked files in mixed folders, active
 downloads, durable queue execution, report counts, and duplicate start requests.
-`test_rescan_ownership.py` exercises checksum-based relocation, managed admission,
-nested roots, permission changes and repeat scans on SQLite and PostgreSQL.
+`test_rescan_ownership.py` and `test_rescan_sync.py` exercise checksum-based
+relocation, managed admission, nested roots, paired writes, permission changes,
+conflicts and repeat scans on SQLite and PostgreSQL.
 Migration coverage preserves dependent history. Browser coverage exercises
 progress, completion, saved results, keyboard focus, and stable page identity.

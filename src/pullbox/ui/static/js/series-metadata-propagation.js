@@ -81,6 +81,10 @@ function seriesMetadataPropagation(seriesId) {
         this.loadError = "";
         const previous = this.report && this.report.job;
         this.report = data.job ? data : null;
+        this.$dispatch("series-file-report", data.job ? {
+          id: data.job.id, state: data.sync_resolved ? "COMPLETED" : data.job.state,
+          active: this.active(), attention: this.count("attention"), review: this.needsReview(),
+        } : null);
         if (data.job && (!previous || previous.id !== data.job.id)) {
           this.fields = data.fields || []; this.selected = data.ready_ids || []; this.approved = data.mode === "preview";
         } else if (data.job && data.mode === "preview" && previous && ["QUEUED","RUNNING","PAUSED","CANCELLING"].includes(previous.state)) {

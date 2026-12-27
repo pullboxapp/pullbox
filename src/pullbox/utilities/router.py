@@ -203,7 +203,14 @@ async def create_job(
     if (
         body.job_type == JobType.FILE_METADATA
         and isinstance(projection, dict)
-        and ("size_approval" in projection or "sync_siblings" in projection)
+        and (
+            "size_approval" in projection
+            or "sync_siblings" in projection
+            or (
+                isinstance(projection.get("targets"), list)
+                and any(isinstance(t, dict) and "rescan_key" in t for t in projection["targets"])
+            )
+        )
     ):
         raise ValidationError(
             "Approve the individual comic in Review comic files on the series page."

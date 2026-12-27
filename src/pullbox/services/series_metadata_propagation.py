@@ -46,6 +46,14 @@ def read_plan(config: dict[str, Any]) -> PropagationPlan:
         or ((plan.sync_siblings or plan.remember_size) and plan.size_approval is None)
         or (plan.include_rescan and not plan.remember_size)
         or (plan.refresh_paths is not None and plan.mode != "sync")
+        or (
+            any(t.rescan_key for t in plan.targets)
+            and (
+                plan.mode != "sync"
+                or plan.refresh_paths != frozenset()
+                or not all(t.rescan_key for t in plan.targets)
+            )
+        )
         or ((plan.previous_xml is not None) != (plan.mode == "sync"))
         or any((t.file_id is not None) != (plan.mode == "sync") for t in plan.targets)
         or any((t.review_key is not None) != (plan.mode == "write") for t in plan.targets)
@@ -304,9 +312,10 @@ async def _resolved_sync_files(
                 target.issue_id,
                 expected_series_id=plan.series_id,
                 check_catalog_count=plan.refresh_paths is not None,
-                propagation_fields=REFRESH_FIELDS
-                if plan.refresh_paths is not None
-                else plan.fields,
+                automatic_pair=target.rescan_key is not None,
+                propagation_fields=None
+                if target.rescan_key
+                else (REFRESH_FIELDS if plan.refresh_paths is not None else plan.fields),
             )
         except (ValueError, OSError):
             continue
@@ -452,6 +461,7 @@ async def job_details(session: AsyncSession, job: UtilityJob, page: int) -> dict
         targets.append(_summary_row(row, row.outcome))
     return {
         "mode": plan.mode,
+        "rescan": plan.targets[0].rescan_key is not None,
         "fields": sorted(plan.fields),
         "counts": dict(counts),
         "sync_resolved": bool(resolved)
