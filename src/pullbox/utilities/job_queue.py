@@ -148,6 +148,18 @@ class JobQueueManager:
             raise ValueError("Rescans do not support rollback; source files were not changed.")
         if job.job_type == JobType.STORY_ARC_CLEANUP:
             raise ValueError("Story Arc deletion does not support utility rollback.")
+        if job.job_type == JobType.LIBRARY_PERMISSIONS:
+            from pullbox.utilities.permission_recovery import (
+                NO_RECEIPT,
+                recoverable_permissions,
+                unpack,
+            )
+
+            if unpack(job.config).get("run_mode") != "apply" or (
+                job.state != JobState.CANCELLING
+                and job.id not in await recoverable_permissions(session, [job.id])
+            ):
+                raise ValueError(NO_RECEIPT)
         if job.job_type == JobType.DB_CHECK_CLEANUP:
             from pullbox.utilities.db_check_undo import recoverable_checks
 
@@ -443,6 +455,10 @@ class JobQueueManager:
 
         for job in interrupted:
             old_state = job.state
+            if job.job_type in {JobType.LIBRARY_PERMISSIONS, JobType.ROLLBACK}:
+                from pullbox.utilities.permission_recovery import recover_permissions
+
+                await recover_permissions(session, job)
             if old_state == JobState.CANCELLING:
                 uncertain_items = (
                     await session.scalars(

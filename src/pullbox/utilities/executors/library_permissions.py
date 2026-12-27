@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import stat
 import time
@@ -24,6 +23,7 @@ from pullbox.core.library_permissions import (
     format_mode,
     parse_permission_mode,
 )
+from pullbox.utilities import permission_recovery as recovery
 from pullbox.utilities.base_executor import (
     ApplyResult,
     ExecutionMode,
@@ -34,6 +34,7 @@ from pullbox.utilities.base_executor import (
     ProcessedItem,
     RuntimeLogEntry,
 )
+from pullbox.utilities.models import ItemState, UtilityJobItem
 from pullbox.utilities.permission_plan import (
     PermissionScope,
     fingerprint,
@@ -147,7 +148,20 @@ class LibraryPermissionsExecutor(JobExecutor):
             scope = await load_permission_scope(
                 session, target=path, is_file=item_data.get("target_kind") == "file"
             )
-        return await asyncio.to_thread(self.process_item, item_data, job_config, {"scope": scope})
+            if not (
+                item_data.get("owner")
+                and target_owner(scope, path, job_config) == item_data["owner"]
+                and await recovery.checkpoint(session, item_data["id"], item_data)
+            ):
+                return _changed(item_data)
+            result = await asyncio.to_thread(
+                self.process_item, item_data, job_config, {"scope": scope}
+            )
+            if result.result == ItemResult.COMPLETED:
+                await recovery.record_observed(
+                    session, result.item_id, result.after_state["identity"]
+                )
+            return result
 
     def process_item(
         self,
@@ -172,11 +186,13 @@ class LibraryPermissionsExecutor(JobExecutor):
                     or target_owner(scope, path, job_config) != item_data["owner"]
                 ):
                     raise _TargetChangedError
-                result = _apply_reviewed(path, item_data, job_config)
+                result, post = _apply_reviewed(path, item_data, job_config)
             else:
                 requested_mode = _requested_mode_for_path(path, job_config)
                 result = apply_permission_change(path, requested_mode, dry_run=True)
             payload = result.serialized()
+            if run_mode == "apply":
+                payload["identity"] = post
             duration_ms = int((time.monotonic() - start) * 1000)
             item_result = _item_result_for_action(result.action)
             log_level = _log_level_for_action(result.action)
@@ -184,11 +200,7 @@ class LibraryPermissionsExecutor(JobExecutor):
             return ProcessedItem(
                 item_id=item_id,
                 result=item_result,
-                before_state={
-                    "path": str(path),
-                    "previous_mode": payload["previous_mode"],
-                    "target_kind": payload["target_kind"],
-                },
+                before_state=dict(item_data, path=str(path)),
                 after_state=payload,
                 duration_ms=duration_ms,
                 error_message=result.error_message if item_result == ItemResult.FAILED else None,
@@ -202,16 +214,7 @@ class LibraryPermissionsExecutor(JobExecutor):
                 ],
             )
         except (_TargetChangedError, FileNotFoundError, NotADirectoryError):
-            message = "File, permissions or library ownership changed. Preview again."
-            return ProcessedItem(
-                item_id=item_id,
-                result=ItemResult.SKIPPED,
-                before_state=item_data,
-                after_state={"path": str(path), "reason": "preview_changed"},
-                warning_message=message,
-                duration_ms=int((time.monotonic() - start) * 1000),
-                log_entries=[("WARNING", message, {"path": str(path)})],
-            )
+            return _changed(item_data)
         except Exception as exc:
             duration_ms = int((time.monotonic() - start) * 1000)
             return ProcessedItem(
@@ -223,74 +226,69 @@ class LibraryPermissionsExecutor(JobExecutor):
                 log_entries=[("ERROR", f"Permission change failed for {path}: {exc}", {})],
             )
 
+    async def restore_item(
+        self, item_data: dict[str, Any], job_context: dict[str, Any]
+    ) -> ProcessedItem:
+        """Rebuild the reverse change from the original receipt, not the client payload."""
+        ctx = job_context["rollback_context"]
+        path = Path(item_data["file_path"])
+        async with ctx["sessions"]() as session:
+            source_id = item_data.get("source_id")
+            source = await session.get(UtilityJobItem, source_id) if source_id else None
+            if (
+                not source
+                or source.job_id != job_context["parent_job_id"]
+                or source.state != ItemState.COMPLETED
+                or source.operation != "permission_apply"
+                or source.file_path != str(path)
+            ):
+                return _failed_undo(item_data, recovery.NO_RECEIPT)
+            plan = recovery.undo_plan(str(path), source.before_state, source.after_state)
+            if not plan:
+                return _failed_undo(item_data, recovery.NO_RECEIPT)
+            scope = await load_permission_scope(
+                session, target=path, is_file=plan["target_kind"] == "file"
+            )
+            if target_owner(scope, path, ctx["config"]) != plan[
+                "owner"
+            ] or not await recovery.checkpoint(session, item_data["id"], plan, source=source):
+                return _failed_undo(item_data, recovery.CHANGED)
+            result = await asyncio.to_thread(
+                self.rollback_item, item_data, ctx["config"], {"plan": plan}
+            )
+            if result.result == ItemResult.COMPLETED:
+                await recovery.record_observed(
+                    session, result.item_id, result.after_state["identity"]
+                )
+            return result
+
     def rollback_item(
         self,
         item_data: dict[str, Any],
         job_config: dict[str, Any],
         job_context: dict[str, Any] | None = None,
     ) -> ProcessedItem:
-        start = time.monotonic()
-        item_id = str(item_data.get("id", "unknown"))
-        path = Path(str(item_data.get("file_path", "")))
-
+        plan = (job_context or {}).get("plan")
+        if not plan or plan.get("operation") != "rollback_permission_apply":
+            return _failed_undo(item_data, recovery.NO_RECEIPT)
+        path = Path(item_data["file_path"])
         try:
-            before_state = _state_dict(item_data.get("before_state"))
-            after_state = _state_dict(item_data.get("after_state"))
-            previous_mode = _parse_stored_mode(before_state.get("previous_mode"))
-            applied_mode = _parse_stored_mode(after_state.get("resulting_mode"))
-
-            if previous_mode is None or applied_mode is None:
-                return _rollback_skipped(
-                    item_id,
-                    start,
-                    "Permission item does not have rollback mode data",
-                    path,
-                )
-            if not path.exists() and not path.is_symlink():
-                return _rollback_skipped(item_id, start, "Path no longer exists", path)
-
-            current_mode = stat.S_IMODE(path.lstat().st_mode)
-            if current_mode != applied_mode:
-                return _rollback_skipped(
-                    item_id,
-                    start,
-                    "Path mode changed after apply; rollback skipped",
-                    path,
-                    current_mode=current_mode,
-                    applied_mode=applied_mode,
-                )
-
-            result = apply_permission_change(
-                path,
-                previous_mode,
-                dry_run=False,
-                skip_hardlinks=True,
-                skip_symlinks=True,
+            result, post = _apply_reviewed(path, plan, job_config, restore=True)
+        except (_TargetChangedError, FileNotFoundError, NotADirectoryError):
+            return _failed_undo(item_data, recovery.CHANGED)
+        except (PermissionPolicyError, OSError) as exc:
+            return _failed_undo(item_data, f"Permission rollback failed: {exc}")
+        if result.action != PermissionAction.APPLIED:
+            return _failed_undo(
+                item_data, "The filesystem did not restore the original permissions."
             )
-            payload = result.serialized()
-            duration_ms = int((time.monotonic() - start) * 1000)
-            item_result = _item_result_for_action(result.action)
-            return ProcessedItem(
-                item_id=item_id,
-                result=item_result,
-                before_state=after_state,
-                after_state=payload,
-                duration_ms=duration_ms,
-                error_message=result.error_message if item_result == ItemResult.FAILED else None,
-                warning_message=_warning_for_payload(payload, item_result),
-                log_entries=[
-                    (_log_level_for_action(result.action), _message_for_payload(payload), payload)
-                ],
-            )
-        except Exception as exc:
-            duration_ms = int((time.monotonic() - start) * 1000)
-            return ProcessedItem(
-                item_id=item_id,
-                result=ItemResult.FAILED,
-                duration_ms=duration_ms,
-                error_message=f"Permission rollback failed: {exc}",
-                log_entries=[("ERROR", f"Permission rollback failed for {path}: {exc}", {})],
-            )
+        payload = dict(result.serialized(), identity=post, source_id=item_data["source_id"])
+        return ProcessedItem(
+            item_id=item_data["id"],
+            result=ItemResult.COMPLETED,
+            after_state=payload,
+            log_entries=[("INFO", f"Restored permissions for {path}", payload)],
+        )
 
     async def apply_item_result(
         self,
@@ -368,12 +366,15 @@ class _TargetChangedError(Exception):
 
 
 def _apply_reviewed(
-    path: Path, item: dict[str, Any], config: dict[str, Any]
-) -> PermissionChangeResult:
+    path: Path, item: dict[str, Any], config: dict[str, Any], *, restore: bool = False
+) -> tuple[PermissionChangeResult, list[int]]:
     folder = item.get("target_kind") == "folder"
     kind = PermissionTargetKind.FOLDER if folder else PermissionTargetKind.FILE
     mode = parse_permission_mode(
-        str(config.get("folder_mode", "755") if folder else config.get("file_mode", "644")),
+        item["requested_mode"]
+        if restore
+        else str(config.get("folder_mode", "755") if folder else config.get("file_mode", "644")),
+        allow_file_execute=restore,
         target_kind="folder" if folder else "file",
     )
     if (
@@ -405,7 +406,8 @@ def _apply_reviewed(
                 raise _TargetChangedError
             previous = stat.S_IMODE(st.st_mode)
             os.fchmod(with_fd, mode)
-            resulting = stat.S_IMODE(os.fstat(with_fd).st_mode)
+            post = fingerprint(os.fstat(with_fd))
+            resulting = stat.S_IMODE(post[2])
         finally:
             os.close(with_fd)
     finally:
@@ -419,7 +421,7 @@ def _apply_reviewed(
         mode,
         previous,
         resulting,
-    )
+    ), post
 
 
 def _requested_mode_for_path(path: Path, job_config: dict[str, Any]) -> int:
@@ -461,47 +463,23 @@ def _message_for_payload(payload: dict[str, object]) -> str:
     return f"Permission {payload.get('action')} for {payload.get('path')} ({payload.get('reason')})"
 
 
-def _state_dict(raw: object) -> dict[str, Any]:
-    if isinstance(raw, dict):
-        return raw
-    if isinstance(raw, str) and raw:
-        parsed = json.loads(raw)
-        return parsed if isinstance(parsed, dict) else {}
-    return {}
-
-
-def _parse_stored_mode(value: object) -> int | None:
-    if value is None:
-        return None
-    raw = str(value).strip()
-    if raw.startswith("0") and len(raw) == 4:
-        raw = raw[1:]
-    if len(raw) != 3 or any(char not in "01234567" for char in raw):
-        return None
-    return int(raw, 8)
-
-
-def _rollback_skipped(
-    item_id: str,
-    start: float,
-    message: str,
-    path: Path,
-    *,
-    current_mode: int | None = None,
-    applied_mode: int | None = None,
-) -> ProcessedItem:
-    payload: dict[str, object] = {
-        "path": str(path),
-        "reason": "rollback_skipped",
-    }
-    if current_mode is not None:
-        payload["current_mode"] = format_mode(current_mode)
-    if applied_mode is not None:
-        payload["applied_mode"] = format_mode(applied_mode)
+def _changed(item: dict[str, Any]) -> ProcessedItem:
+    message = "File, permissions or library ownership changed. Preview again."
+    payload = {"path": item.get("file_path"), "reason": "preview_changed"}
     return ProcessedItem(
-        item_id=item_id,
+        item_id=str(item.get("id", "unknown")),
         result=ItemResult.SKIPPED,
-        duration_ms=int((time.monotonic() - start) * 1000),
+        before_state=item,
+        after_state=payload,
         warning_message=message,
         log_entries=[("WARNING", message, payload)],
+    )
+
+
+def _failed_undo(item: dict[str, Any], message: str) -> ProcessedItem:
+    return ProcessedItem(
+        item_id=item["id"],
+        result=ItemResult.FAILED,
+        error_message=message,
+        log_entries=[("ERROR", message, {"path": item.get("file_path")})],
     )

@@ -362,9 +362,7 @@ class TestProcessItem:
 class TestRollbackItem:
     """Rollback restores only safe, unchanged permission updates."""
 
-    def test_rollback_restores_previous_mode_when_current_matches_apply(
-        self, tmp_path: Path
-    ) -> None:
+    def test_rollback_refuses_legacy_modes_without_identity(self, tmp_path: Path) -> None:
         source = tmp_path / "issue.cbz"
         source.write_bytes(b"PK")
         source.chmod(0o640)
@@ -380,28 +378,9 @@ class TestRollbackItem:
             {},
         )
 
-        assert result.result == ItemResult.COMPLETED
-        assert _mode(source) == 0o600
-
-    def test_rollback_skips_when_user_changed_mode_after_apply(self, tmp_path: Path) -> None:
-        source = tmp_path / "issue.cbz"
-        source.write_bytes(b"PK")
-        source.chmod(0o644)
-
-        executor = LibraryPermissionsExecutor()
-        result = executor.rollback_item(
-            {
-                "id": "item-1",
-                "file_path": str(source),
-                "before_state": {"previous_mode": "600"},
-                "after_state": {"resulting_mode": "640"},
-            },
-            {},
-        )
-
-        assert result.result == ItemResult.SKIPPED
-        assert "changed after apply" in (result.warning_message or "")
-        assert _mode(source) == 0o644
+        assert result.result == ItemResult.FAILED
+        assert "No verified permission changes" in (result.error_message or "")
+        assert _mode(source) == 0o640
 
 
 class TestJobSummary:

@@ -16,7 +16,9 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from pullbox.utilities import permission_recovery
 from pullbox.utilities.base_executor import (
     ApplyResult,
     ExecutionMode,
@@ -123,6 +125,30 @@ class RollbackExecutor(JobExecutor):
                 raise ValueError(_MISSING_RECOVERY)
             return {"items": items, "parent_job_id": parent.id, "parent_job_type": parent.job_type}
         parent_config = json.loads(parent.config or "{}")
+        if parent.job_type == JobType.LIBRARY_PERMISSIONS:
+            if parent_config.get("run_mode") != "apply" or parent.state not in {
+                JobState.CANCELLED,
+                JobState.COMPLETED,
+            }:
+                raise ValueError(permission_recovery.NO_RECEIPT)
+            return {
+                "items": [
+                    dict(
+                        source_id=i.id,
+                        file_path=i.file_path,
+                        operation="rollback_permission_apply",
+                        original_job_type=parent.job_type,
+                    )
+                    for i in completed_items
+                ],
+                "parent_job_id": parent.id,
+                "parent_job_type": parent.job_type,
+                "rollback_context": {
+                    "defer_restore": True,
+                    "config": parent_config,
+                    "sessions": async_sessionmaker(session.bind),
+                },
+            }
         rollback_context = None
         if parent.job_type in {
             JobType.FILE_CONVERT,
@@ -169,6 +195,8 @@ class RollbackExecutor(JobExecutor):
         items = list(job_context.get("items", []))
         if not items and job_context.get("parent_job_type") == JobType.DB_CHECK_CLEANUP:
             raise ValueError(_MISSING_RECOVERY)
+        if not items and job_context.get("parent_job_type") == JobType.LIBRARY_PERMISSIONS:
+            raise ValueError(permission_recovery.NO_RECEIPT)
         return items
 
     def get_execution_mode(
@@ -186,6 +214,10 @@ class RollbackExecutor(JobExecutor):
         job_config: dict[str, Any],
         job_context: dict[str, Any] | None = None,
     ) -> ProcessedItem:
+        if job_context and job_context.get("parent_job_type") == JobType.LIBRARY_PERMISSIONS:
+            from pullbox.utilities.executors.library_permissions import LibraryPermissionsExecutor
+
+            return await LibraryPermissionsExecutor().restore_item(item_data, job_context)
         # Hash off the event loop. Only publish after the queue rechecks ownership.
         return await asyncio.to_thread(self.process_item, item_data, job_config, job_context)
 
@@ -277,6 +309,15 @@ class RollbackExecutor(JobExecutor):
         job_context: dict[str, Any] | None,
         summary: JobRunSummary,
     ) -> ApplyResult:
+        if job_context and job_context.get("parent_job_type") == JobType.LIBRARY_PERMISSIONS:
+            if processed.result == ItemResult.COMPLETED:
+                await permission_recovery.mark_restored(
+                    session,
+                    item_data["source_id"],
+                    job_context["parent_job_id"],
+                    item_data["file_path"],
+                )
+            return ApplyResult()
         original_job_type = str(item_data.get("original_job_type", "") or "")
         executor_class = self._executor_registry.get(original_job_type)
         if executor_class is None:
@@ -306,6 +347,8 @@ class RollbackExecutor(JobExecutor):
 
         configured_level = str(summary.metadata.get("utility_log_level", "INFO"))
         if JobState(job.state) == JobState.COMPLETED:
+            if parent_job.job_type == JobType.LIBRARY_PERMISSIONS:
+                await permission_recovery.verify_completion(session, job, parent_job)
             if parent_job.job_type == JobType.DB_CHECK_CLEANUP and not (job_context or {}).get(
                 "items"
             ):
