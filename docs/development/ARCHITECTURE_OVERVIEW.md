@@ -1115,9 +1115,10 @@ also restores eligible retries for previously inactive sweeps.
 SQLite restore is different from a routine restart. Before starting workers,
 Pullbox holds historical continuations, retries, utility and acquisition work
 and journals requiring review. The restore receipt and holds commit together.
-Interrupted read-only file and chapter checks retain the recovery marker; on
-restart the receipt prevents a second hold on newly created work. File reads
-run outside database transactions. No provider sweeps are started by the review.
+Interrupted read-only file and chapter checks retain the recovery marker. On
+restart, a receipt matching this restore lets workers recover newly queued jobs
+while the report resumes. Historical jobs stay held and startup backfills stay
+off. File reads run outside database transactions. The review starts no provider sweeps.
 
 ComicVine and Newznab clients share process-local account cooldowns, so creating a
 new client does not bypass a throttle response. Newznab also serializes request

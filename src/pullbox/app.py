@@ -262,8 +262,14 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Fail closed: a snapshot's queued work must be held before any worker starts.
     restore_recovery_pending = has_pending_restore_recovery()
-    if restore_recovery_pending and not await prepare_restore_recovery(get_session_factory()):
-        raise RuntimeError("Restore marker changed during startup.")
+    recover_jobs = True
+    if restore_recovery_pending:
+        hold = await prepare_restore_recovery(get_session_factory())
+        if hold is None:
+            raise RuntimeError("Restore marker changed during startup.")
+        # The report can outlive the first boot. A matching receipt means the
+        # restored jobs are already held and newer work needs normal recovery.
+        recover_jobs = hold.already_applied
 
     from pullbox.services.metadata_proxy import load_proxy
 
@@ -323,6 +329,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         except Exception:
             logger.warning("library_path_reconciliation_failed", exc_info=True)
 
+    if recover_jobs:
         # Restore uncommitted removals before conversion recovery or background writers.
         from pullbox.services.library_removal import recover_library_removals
 
@@ -335,6 +342,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         async with get_session_factory()() as session:
             await recover_library_conversions(session)
 
+    if not restore_recovery_pending:
         # One-time migration: move covers from series folders to .covers/
         from pullbox.core.cover_migration import migrate_covers_to_dotcovers
 
@@ -462,7 +470,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         set_import_runner(import_runner)
         # Reconcile durable import/control state before the scheduler can claim
         # Story Arc work. Dispatch itself remains asynchronous inside the runner.
-        recovered = 0 if restore_recovery_pending else await import_runner.recover_and_dispatch()
+        recovered = await import_runner.recover_and_dispatch() if recover_jobs else 0
         if recovered:
             logger.info("import_jobs_recovered_at_startup", count=recovered)
     except Exception as exc:
@@ -483,7 +491,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         direct_runtime = build_direct_acquisition_runtime()
         direct_runner = DirectAcquisitionRunner(factory, executor=direct_runtime)
         set_direct_acquisition_runner(direct_runner)
-        if not restore_recovery_pending:
+        if recover_jobs:
             direct_recovery_task = asyncio.create_task(direct_runner.recover_and_dispatch())
             _startup_background_tasks.add(direct_recovery_task)
 
@@ -533,7 +541,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         factory = get_session_factory()
 
         async def _resume_deferred_import_metadata() -> tuple[int, int]:
-            if restore_recovery_pending:
+            if not recover_jobs:
                 return 0, 0
             async with factory() as session:
                 import_service = await build_import_service(session)
@@ -707,7 +715,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     scheduler.register_tasks(overrides=overrides)
     await scheduler.load_persisted_stats()
     scheduler.start()
-    if not restore_recovery_pending:
+    if recover_jobs:
         try:
             from pullbox.tasks.search_task import recover_wanted_search_sweep_schedule
 
@@ -831,7 +839,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     set_queue_manager(queue_mgr)
     logger.debug("utility_queue_manager_initialized")
 
-    if not restore_recovery_pending:
+    if recover_jobs:
         utility_queue_task = asyncio.create_task(queue_mgr.recover_and_dispatch())
         _startup_background_tasks.add(utility_queue_task)
 

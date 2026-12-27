@@ -48,7 +48,9 @@ async def test_restore_review_retries_incomplete_checks_without_leaking_details(
 
     monkeypatch.setattr("pullbox.database.get_session_factory", lambda: object())
     monkeypatch.setattr(
-        restore_holds, "hold_restored_work", AsyncMock(return_value={"utilities": 0})
+        restore_holds,
+        "hold_restored_work",
+        AsyncMock(return_value=restore_holds.RestoreHold({"utilities": 0}, already_applied=True)),
     )
     files = AsyncMock(
         side_effect=[

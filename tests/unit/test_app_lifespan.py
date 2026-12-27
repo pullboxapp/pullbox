@@ -482,13 +482,23 @@ async def test_import_recovery_failure_prevents_scheduler_start(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("resuming_report", [False, True], ids=["fresh", "interrupted"])
 async def test_lifespan_runs_restore_recovery_instead_of_cover_backfill(
     patched_lifespan,
     monkeypatch: pytest.MonkeyPatch,
+    resuming_report: bool,
 ) -> None:
+    from unittest.mock import AsyncMock
+
+    from pullbox.services.restore_holds import RestoreHold
+
     app_module = patched_lifespan.app
     calls: list[str] = []
     patched_lifespan.settings.startup_update_check_enabled = False
+    utility_recovery = AsyncMock(return_value=0)
+    direct_recovery = AsyncMock(return_value=0)
+    monkeypatch.setattr(_FakeQueueManager, "recover_and_dispatch", utility_recovery)
+    monkeypatch.setattr(_FakeDirectRunner, "recover_and_dispatch", direct_recovery)
 
     monkeypatch.setattr(
         "pullbox.services.restore_recovery_service.has_pending_restore_recovery",
@@ -500,11 +510,11 @@ async def test_lifespan_runs_restore_recovery_instead_of_cover_backfill(
         calls.append("restore")
         return {"status": "completed"}
 
-    async def prepare_restore(factory) -> bool:
+    async def prepare_restore(factory) -> RestoreHold:
         assert "import_recovery_completed" not in _LIFESPAN_EVENTS
         assert "scheduler_started" not in _LIFESPAN_EVENTS
         calls.append("held")
-        return True
+        return RestoreHold({}, already_applied=resuming_report)
 
     monkeypatch.setattr(
         "pullbox.services.restore_recovery_service.prepare_restore_recovery", prepare_restore
@@ -525,9 +535,10 @@ async def test_lifespan_runs_restore_recovery_instead_of_cover_backfill(
         await asyncio.sleep(0)
 
     assert calls == ["held", "restore"]
-    assert "removal_recovery_completed" not in _LIFESPAN_EVENTS
-    assert "conversion_recovery_completed" not in _LIFESPAN_EVENTS
-    assert "import_recovery_completed" not in _LIFESPAN_EVENTS
+    assert utility_recovery.await_count == int(resuming_report)
+    assert direct_recovery.await_count == int(resuming_report)
+    for kind in ("removal", "conversion", "import"):
+        assert (f"{kind}_recovery_completed" in _LIFESPAN_EVENTS) is resuming_report
     assert not any(call.startswith("backfill:") for call in calls)
     assert app_module.get_update_check_service() is _FakeUpdateCheckService.instances[-1]
 

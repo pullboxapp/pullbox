@@ -23,6 +23,8 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+    from pullbox.services.restore_holds import RestoreHold
+
 logger = structlog.get_logger(__name__)
 
 RESTORE_RECOVERY_MARKER_FILENAME = "restore_recovery_pending.json"
@@ -158,16 +160,16 @@ def _pending(data_dir: Path | None) -> dict[str, Any] | None:
 
 async def prepare_restore_recovery(
     factory: async_sessionmaker[AsyncSession], *, data_dir: Path | None = None
-) -> bool:
+) -> RestoreHold | None:
     """Fence historical work synchronously, before any startup recovery or scheduling."""
     from pullbox.services.restore_holds import hold_restored_work
 
     marker = _pending(data_dir)
     if not marker:
-        return False
-    held = await hold_restored_work(factory, marker["requested_at"])
-    logger.info("restore_work_held", **held)
-    return True
+        return None
+    hold = await hold_restored_work(factory, marker["requested_at"])
+    logger.info("restore_work_held", already_applied=hold.already_applied, **hold.counts)
+    return hold
 
 
 def _describe(key: str, result: dict[str, Any]) -> tuple[bool, str]:
@@ -220,7 +222,7 @@ async def run_restore_recovery_if_pending(*, data_dir: Path | None = None) -> di
         _write_json(_status_path(data_dir), status)
         return True
 
-    held = await hold_restored_work(factory, token)
+    held = (await hold_restored_work(factory, token)).counts
     checks = {"files": check_files, "chapters": check_chapters}
     for step in status["steps"]:
         key = step["key"]

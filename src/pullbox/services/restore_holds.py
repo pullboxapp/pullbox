@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -312,9 +312,13 @@ async def _hold_file_work(db: AsyncSession) -> int:
     )
 
 
-async def hold_restored_work(
-    factory: async_sessionmaker[AsyncSession], token: str
-) -> dict[str, int]:
+@dataclass(frozen=True, slots=True)
+class RestoreHold:
+    counts: dict[str, int]
+    already_applied: bool
+
+
+async def hold_restored_work(factory: async_sessionmaker[AsyncSession], token: str) -> RestoreHold:
     # Commit the receipt with the holds, not with the slower file scan. If interrupted,
     # repeating the scan must not quarantine jobs created since the restore.
     async with factory.begin() as db:
@@ -322,7 +326,7 @@ async def hold_restored_work(
         if receipt:
             saved = json.loads(receipt.value)
             if saved["token"] == token:
-                return dict(saved["held"])
+                return RestoreHold(dict(saved["held"]), already_applied=True)
         now = datetime.now(UTC).isoformat()
         utilities = await _count(
             db,
@@ -365,4 +369,4 @@ async def hold_restored_work(
             receipt = SystemConfig(key=CHECKPOINT)
             db.add(receipt)
         receipt.value = json.dumps({"token": token, "held": held, "at": now})
-        return held
+        return RestoreHold(held, already_applied=False)
