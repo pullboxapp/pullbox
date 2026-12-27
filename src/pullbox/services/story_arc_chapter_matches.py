@@ -46,7 +46,7 @@ def can_preview(member: IssueStoryArc) -> bool:
     return bool(
         member.issue_id is None
         and member.source_kind == StoryArcSourceKind.PROVIDER
-        and member.resolution_state == StoryArcResolutionState.MISSING
+        and member.resolution_state.for_issue(member.issue_id) == StoryArcResolutionState.MISSING
         and member.source_series_id
         and chapter_namespace(member)
         and not requires_order_review(member)

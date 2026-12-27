@@ -20,7 +20,11 @@ from pullbox.models.story_arc import (
     StoryArcResolutionState,
 )
 from pullbox.models.story_arc_sync import StoryArcSyncWork, StoryArcSyncWorkState
-from pullbox.services.story_arc_membership_policy import order_review_filter
+from pullbox.services.story_arc_membership_policy import (
+    missing_chapter_filter,
+    order_review_filter,
+    resolved_chapter_filter,
+)
 from pullbox.services.story_arc_placement_integration import (
     StoryArcPlacementPolicyInput,
     StoryArcPlacementSyncService,
@@ -237,15 +241,12 @@ async def _load_review_count(session: AsyncSession, story_arc_id: int) -> int:
             IssueStoryArc.resolution_state.in_(
                 (
                     StoryArcResolutionState.PENDING,
-                    StoryArcResolutionState.MISSING,
                     StoryArcResolutionState.CONFLICT,
                     StoryArcResolutionState.AMBIGUOUS,
                 )
             )
-            | (
-                (IssueStoryArc.resolution_state == StoryArcResolutionState.RESOLVED)
-                & order_review_filter()
-            ),
+            | missing_chapter_filter()
+            | (resolved_chapter_filter() & order_review_filter()),
         )
         .scalar_subquery()
     )

@@ -16,7 +16,10 @@ from pullbox.models.story_arc import (
     StoryArcPlacement,
     StoryArcPlacementMode,
     StoryArcPlacementOwnership,
+    StoryArcResolutionState,
+    StoryArcSourceKind,
 )
+from pullbox.services.story_arc_chapter_matches import can_preview
 from pullbox.services.story_arc_service import (
     DuplicateStoryArcMembershipError,
     StoryArcConflictError,
@@ -420,7 +423,7 @@ async def test_reconcile_repairs_resolved_state_after_foreign_key_cleanup(db_ses
         number=1000000,
         exact_number="1000000",
     )
-    arc = await service.create(db_session, name="Recovered Arc")
+    arc = await service.create(db_session, name="Recovered Arc", sync_enabled=True)
     membership = await service.add_membership(
         db_session,
         arc.id,
@@ -440,7 +443,42 @@ async def test_reconcile_repairs_resolved_state_after_foreign_key_cleanup(db_ses
     assert membership.issue_id is None
     assert membership.resolution_state.value == "missing"
     assert membership.source_issue_number_text == "1000000"
+    assert not membership.sync_eligible
+    assert await service.reconcile_missing_issue_references(db_session, story_arc_id=arc.id) == 0
     assert arc.revision == 3
+
+
+async def test_detached_chapter_cannot_sync_and_archived_arc_is_not_repaired(db_session) -> None:
+    service = StoryArcService()
+    issue = await _issue(db_session, series_name="Detached", number=1, exact_number="1")
+    arc = await service.create(db_session, name="Detached")
+    member = await service.add_membership(db_session, arc.id, issue_id=issue.id, sequence_number=1)
+    member.issue_id = None
+    await db_session.flush()
+    await service.update(db_session, arc.id, expected_revision=arc.revision, sync_enabled=True)
+    await db_session.refresh(member)
+    assert not member.sync_eligible
+    await service.archive(db_session, arc.id, expected_revision=arc.revision)
+    revision = arc.revision
+    assert await service.reconcile_missing_issue_references(db_session) == 0
+    assert arc.revision == revision
+    assert member.resolution_state == StoryArcResolutionState.RESOLVED
+
+
+@pytest.mark.parametrize("state", list(StoryArcResolutionState))
+def test_detached_chapter_preview_preserves_review_and_skip_decisions(state) -> None:
+    member = IssueStoryArc(
+        issue_id=None,
+        resolution_state=state,
+        source_kind=StoryArcSourceKind.PROVIDER,
+        source_issue_id="71",
+        source_series_id="35",
+        evidence={"provider": "comicvine"},
+    )
+    eligible = state in {StoryArcResolutionState.RESOLVED, StoryArcResolutionState.MISSING}
+    assert can_preview(member) is eligible
+    member.evidence = {"provider": "comicvine", "catalog_review_required": True}
+    assert not can_preview(member)
 
 
 async def test_resolving_to_an_existing_arc_issue_rejects_duplicate(db_session) -> None:

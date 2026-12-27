@@ -35,9 +35,11 @@ from pullbox.services.reading_query_service import (
 from pullbox.services.story_arc_chapter_matches import can_preview
 from pullbox.services.story_arc_editing_policy import can_manually_edit_arc
 from pullbox.services.story_arc_membership_policy import (
+    missing_chapter_filter,
     order_review_filter,
     provider_issue_identity,
     requires_order_review,
+    resolved_chapter_filter,
 )
 from pullbox.services.story_arc_placement_integration import (
     StoryArcPlacementPolicy,
@@ -343,7 +345,7 @@ _CHAPTER_ORDER = (IssueStoryArc.sequence_number, IssueStoryArc.source_ordinal, I
 
 def _pending_review_filter() -> ColumnElement[bool]:
     return (IssueStoryArc.resolution_state == StoryArcResolutionState.PENDING) | (
-        (IssueStoryArc.resolution_state == StoryArcResolutionState.RESOLVED) & order_review_filter()
+        resolved_chapter_filter() & order_review_filter()
     )
 
 
@@ -353,17 +355,11 @@ def _membership_counts_subquery() -> Subquery:
         select(
             IssueStoryArc.story_arc_id.label("story_arc_id"),
             func.count(IssueStoryArc.id).label("membership_count"),
-            func.sum(
-                case(
-                    (IssueStoryArc.resolution_state == StoryArcResolutionState.RESOLVED, 1),
-                    else_=0,
-                )
-            ).label("resolved_count"),
+            func.count().filter(resolved_chapter_filter()).label("resolved_count"),
             func.sum(
                 case(
                     (
-                        (IssueStoryArc.resolution_state == StoryArcResolutionState.RESOLVED)
-                        & (Issue.status == IssueStatus.OWNED),
+                        resolved_chapter_filter() & (Issue.status == IssueStatus.OWNED),
                         1,
                     ),
                     else_=0,
@@ -378,12 +374,7 @@ def _membership_counts_subquery() -> Subquery:
                     else_=0,
                 )
             ).label("pending_count"),
-            func.sum(
-                case(
-                    (IssueStoryArc.resolution_state == StoryArcResolutionState.MISSING, 1),
-                    else_=0,
-                )
-            ).label("missing_count"),
+            func.count().filter(missing_chapter_filter()).label("missing_count"),
             func.sum(
                 case(
                     (IssueStoryArc.resolution_state == StoryArcResolutionState.AMBIGUOUS, 1),
@@ -756,6 +747,7 @@ def _present_membership(
         source_series_query = issue.series.title
     metadata_query = source_series_query
     add_params = {"q": metadata_query} if metadata_query else {}
+    state = membership.resolution_state.for_issue(membership.issue_id)
     exact_preview = can_preview(membership)
     if exact_preview:
         add_params.update(arc_id=str(membership.story_arc_id), chapter_id=str(membership.id))
@@ -770,21 +762,18 @@ def _present_membership(
         exact_issue_number=exact_issue_number,
         series_name=series_name or "Series not matched",
         issue_title=issue_title or "Untitled issue",
-        resolution_state=membership.resolution_state.value,
-        resolution_label=_resolution_label(membership.resolution_state),
+        resolution_state=state.value,
+        resolution_label=_resolution_label(state),
         issue_status=(
             issue.status.value
-            if issue is not None and membership.resolution_state is StoryArcResolutionState.RESOLVED
+            if issue is not None and state is StoryArcResolutionState.RESOLVED
             else None
         ),
         reading=reading,
         can_resolve=(
             membership.issue_id is None
-            or (
-                membership.resolution_state is StoryArcResolutionState.RESOLVED
-                and requires_order_review(membership)
-            )
-            or membership.resolution_state
+            or (state is StoryArcResolutionState.RESOLVED and requires_order_review(membership))
+            or state
             in {
                 StoryArcResolutionState.PENDING,
                 StoryArcResolutionState.MISSING,
@@ -856,30 +845,8 @@ async def load_story_arc_detail(
         await session.execute(
             select(
                 func.count(IssueStoryArc.id),
-                func.coalesce(
-                    func.sum(
-                        case(
-                            (
-                                IssueStoryArc.resolution_state == StoryArcResolutionState.RESOLVED,
-                                1,
-                            ),
-                            else_=0,
-                        )
-                    ),
-                    0,
-                ),
-                func.coalesce(
-                    func.sum(
-                        case(
-                            (
-                                IssueStoryArc.resolution_state == StoryArcResolutionState.MISSING,
-                                1,
-                            ),
-                            else_=0,
-                        )
-                    ),
-                    0,
-                ),
+                func.count().filter(resolved_chapter_filter()),
+                func.count().filter(missing_chapter_filter()),
                 func.coalesce(
                     func.sum(
                         case(
@@ -920,8 +887,7 @@ async def load_story_arc_detail(
                     func.sum(
                         case(
                             (
-                                (IssueStoryArc.resolution_state == StoryArcResolutionState.RESOLVED)
-                                & (Issue.status == IssueStatus.OWNED),
+                                resolved_chapter_filter() & (Issue.status == IssueStatus.OWNED),
                                 1,
                             ),
                             else_=0,

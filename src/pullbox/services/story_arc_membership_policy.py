@@ -6,6 +6,20 @@ from sqlalchemy.sql.elements import ColumnElement
 from pullbox.models.story_arc import IssueStoryArc, StoryArcResolutionState, StoryArcSourceKind
 
 
+def resolved_chapter_filter() -> ColumnElement[bool]:
+    """SQL counterpart of StoryArcResolutionState.for_issue for membership projections."""
+    return (IssueStoryArc.resolution_state == StoryArcResolutionState.RESOLVED) & (
+        IssueStoryArc.issue_id.is_not(None)
+    )
+
+
+def missing_chapter_filter() -> ColumnElement[bool]:
+    return (IssueStoryArc.resolution_state == StoryArcResolutionState.MISSING) | (
+        (IssueStoryArc.resolution_state == StoryArcResolutionState.RESOLVED)
+        & IssueStoryArc.issue_id.is_(None)
+    )
+
+
 def retain_missing_chapter(
     member: IssueStoryArc, *, number: str | None, title: str | None, series: str | None
 ) -> None:

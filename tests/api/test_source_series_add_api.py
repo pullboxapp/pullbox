@@ -141,14 +141,15 @@ async def test_add_native_series_uses_full_server_catalog_and_is_repeat_safe(
         assert await session.scalar(select(func.count()).select_from(Issue)) == 3
 
 
+@pytest.mark.parametrize("detached", [False, True])
 async def test_add_then_preview_and_confirm_only_exact_missing_chapters(
-    authenticated_client, source_add_setup, sec_db
+    authenticated_client, source_add_setup, sec_db, detached
 ):
     import re
 
     from pullbox.core.metadata_identity_state import IdentityVerificationState
     from pullbox.models.metadata_identity import IssueExternalIdentity
-    from pullbox.models.story_arc import IssueStoryArc, StoryArcSourceKind
+    from pullbox.models.story_arc import IssueStoryArc, StoryArcResolutionState, StoryArcSourceKind
     from pullbox.services.story_arc_service import StoryArcService
 
     service = StoryArcService()
@@ -175,9 +176,18 @@ async def test_add_then_preview_and_confirm_only_exact_missing_chapters(
             chapter.source_issue_id, chapter.source_series_id = key, parent
             chapter.source_series_name = "Fixture 8"
             chapter.evidence = {"provider": provider}
+            if detached:
+                chapter.resolution_state = StoryArcResolutionState.RESOLVED
+                chapter.sync_eligible = True
             members.append(chapter.id)
+        api = f"/api/v1/story-arcs/{arc.id}"
         url = f"/story-arcs/{arc.id}/memberships/{members[0]}/exact-matches"
     client = authenticated_client
+    counts = (await client.get(api)).json()
+    assert (counts["resolved_count"], counts["missing_count"]) == (0, 5)
+    rows = (await client.get(f"{api}/memberships")).json()["items"]
+    assert len(rows) == 5
+    assert all(row["resolution_state"] == "missing" and not row["sync_eligible"] for row in rows)
     direct = await client.get(url, follow_redirects=False)
     assert direct.status_code == 303 and f"review_member={members[0]}" in direct.headers["location"]
     inline = {"HX-Request": "true"}

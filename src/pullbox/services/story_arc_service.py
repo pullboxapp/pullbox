@@ -492,9 +492,14 @@ class StoryArcService:
         story_arc_id: int | None = None,
     ) -> int:
         """Repair resolved states whose canonical issue was deleted via FK cleanup."""
-        statement = select(IssueStoryArc).where(
-            IssueStoryArc.issue_id.is_(None),
-            IssueStoryArc.resolution_state == StoryArcResolutionState.RESOLVED,
+        statement = (
+            select(IssueStoryArc)
+            .join(StoryArc)
+            .where(
+                StoryArc.lifecycle == StoryArcLifecycle.ACTIVE,
+                IssueStoryArc.issue_id.is_(None),
+                IssueStoryArc.resolution_state == StoryArcResolutionState.RESOLVED,
+            )
         )
         if story_arc_id is not None:
             statement = statement.where(IssueStoryArc.story_arc_id == story_arc_id)
@@ -505,6 +510,7 @@ class StoryArcService:
         affected_arc_ids = {membership.story_arc_id for membership in memberships}
         for membership in memberships:
             membership.resolution_state = StoryArcResolutionState.MISSING
+            membership.sync_eligible = False
         await self._advance_arc_revisions(session, affected_arc_ids)
         await session.flush()
         return len(memberships)
@@ -671,7 +677,9 @@ class StoryArcService:
         await session.execute(statement.values(sync_eligible=False))
         if enabled:
             await session.execute(
-                statement.where(~order_review_filter()).values(sync_eligible=True)
+                statement.where(IssueStoryArc.issue_id.is_not(None), ~order_review_filter()).values(
+                    sync_eligible=True
+                )
             )
 
     @staticmethod

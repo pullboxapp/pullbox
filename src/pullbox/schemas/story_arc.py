@@ -150,6 +150,13 @@ class StoryArcMembershipResponse(BaseModel):
     source_publisher: str | None = None
     sync_eligible: bool
 
+    @model_validator(mode="after")
+    def project_issue_link(self) -> Self:
+        self.resolution_state = self.resolution_state.for_issue(self.issue_id)
+        if self.issue_id is None:
+            self.sync_eligible = False
+        return self
+
 
 class StoryArcMembershipOrderResponse(BaseModel):
     """A completed membership reorder and the arc's new revision."""

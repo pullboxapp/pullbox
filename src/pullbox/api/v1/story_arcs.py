@@ -34,6 +34,10 @@ from pullbox.services.story_arc_editing_policy import (
     require_manual_arc_edit,
 )
 from pullbox.services.story_arc_file_defaults import load_story_arc_file_defaults
+from pullbox.services.story_arc_membership_policy import (
+    missing_chapter_filter,
+    resolved_chapter_filter,
+)
 from pullbox.services.story_arc_placement_integration import (
     STORY_ARC_PLACEMENT_POLICY_SCHEMA_VERSION,
     StoryArcPlacementIntegrationError,
@@ -62,18 +66,8 @@ def _membership_counts_subquery() -> Subquery:
         select(
             IssueStoryArc.story_arc_id.label("story_arc_id"),
             func.count(IssueStoryArc.id).label("membership_count"),
-            func.sum(
-                case(
-                    (IssueStoryArc.resolution_state == StoryArcResolutionState.RESOLVED, 1),
-                    else_=0,
-                )
-            ).label("resolved_count"),
-            func.sum(
-                case(
-                    (IssueStoryArc.resolution_state == StoryArcResolutionState.MISSING, 1),
-                    else_=0,
-                )
-            ).label("missing_count"),
+            func.count().filter(resolved_chapter_filter()).label("resolved_count"),
+            func.count().filter(missing_chapter_filter()).label("missing_count"),
             func.sum(
                 case(
                     (IssueStoryArc.resolution_state == StoryArcResolutionState.CONFLICT, 1),

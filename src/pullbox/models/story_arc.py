@@ -65,6 +65,12 @@ class StoryArcResolutionState(enum.StrEnum):
     CONFLICT = "conflict"
     SKIPPED = "skipped"
 
+    def for_issue(self, issue_id: int | None) -> StoryArcResolutionState:
+        """ON DELETE SET NULL can detach the issue without updating the chapter."""
+        if self is StoryArcResolutionState.RESOLVED and issue_id is None:
+            return StoryArcResolutionState.MISSING
+        return self
+
 
 class ImportedStoryArcStatus(enum.StrEnum):
     """Review and execution state for staged story-arc evidence."""
