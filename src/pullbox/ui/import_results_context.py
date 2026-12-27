@@ -41,6 +41,7 @@ from pullbox.services.import_misplaced_source_cleanup import (
     count_misplaced_source_cleanup_files,
 )
 from pullbox.services.import_orphans import active_orphan_clause
+from pullbox.services.import_rollback_recovery import load_rollback_recovery
 from pullbox.services.import_safety_diagnostics import (
     ImportSafetyCategory,
     import_safety_category_label,
@@ -1046,6 +1047,13 @@ async def load_import_results_context(
     catalogs = await catalog_outcome_counts(session, job_id)
     manual_catalogs = catalogs.get("partial", 0) + catalogs.get("failed", 0)
     rollback_journal_summary = await _load_rollback_journal_summary(session, job_id)
+    recovery = None
+    failed_actions = rollback_journal_summary["rollback_manual_recovery_count"]
+    if failed_actions and (job.progress_snapshot or {}).get("clean_library_adoption") is True:
+        recovery = await load_rollback_recovery(session, job, failed_actions)
+        rollback_journal_summary["rollback_manual_recovery_count"] = recovery.count
+        rollback_journal_summary["rollback_manual_recovery_action_count"] = recovery.action_count
+        rollback_journal_summary["rollback_manual_recovery_file_count"] = recovery.file_count
     story_arc_results_summary = await _load_story_arc_results_summary(session, job_id)
     follow_up_group_count = (
         int(unmatched_queue_count > 0)
@@ -1060,18 +1068,23 @@ async def load_import_results_context(
         + int(manual_catalogs > 0)
         + int(archive_metadata_failed_count > 0)
     )
-    rollback_incomplete = bool(
-        rollback_journal_summary["rollback_manual_recovery_count"]
+    rollback_blocked = bool(
+        failed_actions
         and job.status == ImportJobStatus.FAILED
         and dict(job.progress_snapshot or {}).get("mode") == "rollback"
     )
-    can_rollback = bool(import_control_state_for_job(job).get("can_rollback")) and not (
-        rollback_incomplete
+    rollback_incomplete = rollback_blocked and bool(
+        rollback_journal_summary["rollback_manual_recovery_count"]
+    )
+    can_rollback = (
+        bool(import_control_state_for_job(job).get("can_rollback")) and not rollback_blocked
     )
 
     return {
         "can_rollback": can_rollback,
         "rollback_incomplete": rollback_incomplete,
+        "rollback_recovery_message": recovery.file_message if recovery else None,
+        "rollback_recovery_files": list(recovery.files) if recovery else [],
         "imported_count": imported_count,
         "failed_count": failed_count,
         "duplicate_count": duplicate_count,

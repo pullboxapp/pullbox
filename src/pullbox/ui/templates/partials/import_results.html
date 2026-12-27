@@ -27,6 +27,9 @@
       - rollback_managed_candidates: int (revalidated during rollback)
       - rollback_reference_candidates: int
       - rollback_manual_recovery_count: int
+      - rollback_manual_recovery_file_count: int
+      - rollback_recovery_message: str | None
+      - rollback_recovery_files: list[str]
       - rollback_incomplete: bool
       - rollback_actions_rolled_back: int
 -#}
@@ -185,8 +188,19 @@
     {% call inline_alert(tone="danger", icon="warning") %}
       <span>
         <strong>Rollback is incomplete.</strong>
+        {% if rollback_recovery_message %}
+        {{ rollback_recovery_message }}
+        {% for path in rollback_recovery_files %}
+        <span class="block break-all">{{ path }}</span>
+        {% endfor %}
+        {% set remaining = rollback_manual_recovery_file_count - rollback_recovery_files|length %}
+        {% if remaining > 0 %}
+        <span class="block">{{ remaining }} more file{{ '' if remaining == 1 else 's' }} not shown.</span>
+        {% endif %}
+        {% else %}
         {{ rollback_actions_rolled_back }} action{{ '' if rollback_actions_rolled_back == 1 else 's' }} rolled back safely;
         {{ rollback_manual_recovery_count }} require{{ 's' if rollback_manual_recovery_count == 1 else '' }} manual recovery.
+        {% endif %}
         Pullbox preserved the affected data. Review the import log before making changes by hand.
       </span>
     {% endcall %}

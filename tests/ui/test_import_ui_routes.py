@@ -1401,7 +1401,8 @@ class TestImportResultsPartial:
         assert 'data-testid="import-results-rollback-summary"' not in html
         assert 'data-testid="import-results-future-organization"' not in html
 
-    def test_results_template_identifies_incomplete_rollback(self) -> None:
+    @pytest.mark.parametrize("clean", [False, True])
+    def test_results_template_identifies_incomplete_rollback(self, clean: bool) -> None:
         from types import SimpleNamespace
 
         from pullbox.ui.routes import templates
@@ -1416,6 +1417,9 @@ class TestImportResultsPartial:
             rollback_incomplete=True,
             rollback_actions_rolled_back=2,
             rollback_manual_recovery_count=1,
+            rollback_recovery_message="1 file requires manual recovery." if clean else None,
+            rollback_recovery_files=["/library/A/<issue>.cbz"] if clean else [],
+            rollback_manual_recovery_file_count=1 if clean else 0,
             imported_count=1,
             failed_count=0,
             duplicate_count=0,
@@ -1439,8 +1443,13 @@ class TestImportResultsPartial:
 
         assert 'data-testid="import-results-rollback-incomplete"' in html
         assert "Rollback is incomplete" in html
-        assert "2 actions rolled back safely" in html
-        assert "1 requires manual recovery" in html
+        if clean:
+            assert "1 file requires manual recovery." in html
+            assert html.count("/library/A/&lt;issue&gt;.cbz") == 1
+            assert "2 actions rolled back safely" not in html
+        else:
+            assert "2 actions rolled back safely" in html
+            assert "1 requires manual recovery" in html
         assert 'data-testid="import-results-rollback-action"' not in html
 
     @pytest.mark.asyncio

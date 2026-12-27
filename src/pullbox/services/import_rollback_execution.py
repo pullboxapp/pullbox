@@ -24,6 +24,7 @@ from pullbox.services.import_file_edit_history import PRESERVED_EDIT_MESSAGE
 from pullbox.services.import_job_actions import (
     StoryArcManagedPlacementRollbackDeferredError,
 )
+from pullbox.services.import_rollback_recovery import load_rollback_recovery
 from pullbox.services.import_workflow_state import sync_progress_snapshot_state
 
 if TYPE_CHECKING:
@@ -448,25 +449,18 @@ async def _rollback_import_job_while_enrichment_fenced(
     action_status_counts = await _load_rollback_action_status_counts(session, job_id)
     rollback_action_count = sum(action_status_counts.values())
     rolled_back_count = action_status_counts.get(ImportJobActionStatus.ROLLED_BACK, 0)
-    manual_recovery_count = action_status_counts.get(ImportJobActionStatus.ROLLBACK_FAILED, 0)
-    if manual_recovery_count > 0:
-        preserved_count = int(
-            await session.scalar(
-                sa_select(func.count(ImportJobAction.id)).where(
-                    ImportJobAction.import_job_id == job_id,
-                    ImportJobAction.status == ImportJobActionStatus.ROLLBACK_FAILED,
-                    ImportJobAction.error_message == PRESERVED_EDIT_MESSAGE,
-                )
-            )
-            or 0
-        )
-        manual_recovery_count -= preserved_count
+    failed_count = action_status_counts.get(ImportJobActionStatus.ROLLBACK_FAILED, 0)
+    if failed_count > 0:
+        recovery = await load_rollback_recovery(session, job, failed_count)
+        preserved_count = recovery.preserved_count
+        manual_recovery_count = recovery.count
         await recompute_series_counters(session, job)
         await recompute_file_counters(session, job)
         message = _incomplete_rollback_message(
             rolled_back_count=rolled_back_count,
             manual_recovery_count=manual_recovery_count,
             preserved_count=preserved_count,
+            file_message=recovery.file_message,
         )
         progress = round(
             ((rolled_back_count + preserved_count) / max(rollback_action_count, 1)) * 100
@@ -490,6 +484,8 @@ async def _rollback_import_job_while_enrichment_fenced(
                 "rollback_action_count": rollback_action_count,
                 "rollback_actions_rolled_back": rolled_back_count,
                 "rollback_manual_recovery_count": manual_recovery_count,
+                "rollback_manual_recovery_action_count": recovery.action_count,
+                "rollback_manual_recovery_file_count": recovery.file_count,
                 "rollback_preserved_action_count": preserved_count,
             }
         )
@@ -506,6 +502,8 @@ async def _rollback_import_job_while_enrichment_fenced(
             action_count=rollback_action_count,
             rolled_back_count=rolled_back_count,
             manual_recovery_count=manual_recovery_count,
+            manual_recovery_action_count=recovery.action_count,
+            manual_recovery_file_count=recovery.file_count,
             preserved_action_count=preserved_count,
         )
         # True means the reverse walk reached a terminal state. The FAILED job
@@ -547,7 +545,10 @@ def _incomplete_rollback_message(
     rolled_back_count: int,
     manual_recovery_count: int,
     preserved_count: int = 0,
+    file_message: str | None = None,
 ) -> str:
+    if file_message:
+        return f"Rollback incomplete: {file_message} Pullbox preserved the affected data."
     if preserved_count:
         return (
             f"Rollback partially applied: {rolled_back_count} actions reversed; "

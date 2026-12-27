@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -44,6 +45,9 @@ from pullbox.services.import_safety_diagnostics import (
     ImportSafetyCategory,
     build_import_safety_diagnostics,
 )
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 
 @pytest.mark.asyncio
@@ -537,6 +541,100 @@ async def test_load_import_results_context_exposes_incomplete_rollback_truth(
     assert context["rollback_action_count"] == 2
     assert context["rollback_actions_rolled_back"] == 1
     assert context["rollback_manual_recovery_count"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("clean", [True, False])
+async def test_recovery_groups_only_known_clean_library_files(
+    db_session: AsyncSession,
+    clean: bool,
+) -> None:
+    from pullbox.services.import_file_edit_history import PRESERVED_EDIT_MESSAGE
+    from pullbox.ui.import_results_context import load_import_results_context
+
+    job = ImportJob(
+        source_path="/tmp/comics",
+        source_type=ImportSourceType.FILESYSTEM,
+        status=ImportJobStatus.FAILED,
+        progress_snapshot={"mode": "rollback", "clean_library_adoption": clean},
+    )
+    db_session.add(job)
+    await db_session.flush()
+    first, second = "/library/A/1.cbz", "/library/B/1.cbz"
+    started = "library_file_placement_started"
+    registered = "library_file_registered"
+    for sequence, (action, fid, path, message) in enumerate(
+        [
+            (started, 1, first, None),
+            (registered, 1, first, "Changed"),
+            (started, 2, second, "Changed"),
+            (registered, 2, second, "Changed"),
+            (registered, None, first, "Missing identity"),
+            (started, None, first, "Missing identity"),
+            ("series_created", 1, first, "Unrelated"),
+            (registered, 3, "/library/C/1.cbz", PRESERVED_EDIT_MESSAGE),
+        ],
+        start=1,
+    ):
+        db_session.add(
+            ImportJobAction(
+                import_job_id=job.id,
+                sequence_no=sequence,
+                phase="import",
+                action_type=action,
+                status=ImportJobActionStatus.ROLLBACK_FAILED,
+                payload={"imported_file_id": fid, "destination_path": path},
+                error_message=message,
+            )
+        )
+    await db_session.flush()
+    context = await load_import_results_context(db_session, job)
+    assert context["rollback_action_count"] == 8
+    assert context["rollback_manual_recovery_count"] == (5 if clean else 8)
+    if clean:
+        assert context["rollback_recovery_files"] == [first, second]
+        assert context["rollback_recovery_message"] == (
+            "2 files and 3 other actions require manual recovery."
+        )
+    else:
+        assert not context.get("rollback_recovery_files")
+
+
+@pytest.mark.asyncio
+async def test_clean_library_recovery_preview_counts_all_destinations(
+    db_session: AsyncSession,
+) -> None:
+    from pullbox.ui.import_results_context import load_import_results_context
+
+    job = ImportJob(
+        source_path="/imports",
+        source_type=ImportSourceType.MYLAR3,
+        status=ImportJobStatus.FAILED,
+        progress_snapshot={"mode": "rollback", "clean_library_adoption": True},
+    )
+    db_session.add(job)
+    await db_session.flush()
+    paths = [f"/library/{i:02d}/book.cbz" for i in range(12)]
+    # Different attempts can share an import ID, but leave different destinations.
+    for i, path in enumerate(paths):
+        for offset, action in enumerate(
+            ("library_file_placement_started", "library_file_registered")
+        ):
+            db_session.add(
+                ImportJobAction(
+                    import_job_id=job.id,
+                    sequence_no=i * 2 + offset + 1,
+                    phase="import",
+                    action_type=action,
+                    status=ImportJobActionStatus.ROLLBACK_FAILED,
+                    payload={"imported_file_id": 1, "destination_path": path},
+                )
+            )
+    await db_session.flush()
+    context = await load_import_results_context(db_session, job)
+    assert context["rollback_manual_recovery_count"] == 12
+    assert context["rollback_manual_recovery_action_count"] == 24
+    assert context["rollback_recovery_files"] == paths[:10]
 
 
 async def _add_story_arc_ownership_journal(

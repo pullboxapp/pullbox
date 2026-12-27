@@ -485,6 +485,10 @@ The operation is intentionally source-preserving:
 - A missing or changed source, occupied old identity/path, stale database
   lineage, or modified managed destination fails closed and preserves the clean
   managed file for review.
+- If rollback needs manual recovery, the summary counts a failed placement
+  and registration once when they share the same imported file ID and
+  destination. Results lists the first ten affected paths. Unidentified
+  actions remain separate, and the journal retains every action for diagnosis.
 
 Validate the managed library before disabling or retiring the legacy Mylar
 root. Source retirement is a separate operator decision; this workflow never
