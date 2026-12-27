@@ -35,6 +35,8 @@ from pullbox.utilities.models import (
     UtilityJobItem,
 )
 
+_MISSING_RECOVERY = "This job has no complete Database Check recovery record."
+
 
 class RollbackExecutor(JobExecutor):
     """Executor that undoes completed items by walking them in reverse.
@@ -113,12 +115,12 @@ class RollbackExecutor(JobExecutor):
                 for item in completed_items
                 if not item.warning_message
             ]
-            if not items or any(
+            if any(
                 not i.after_state or i.after_state == "{}"
                 for i in completed_items
                 if not i.warning_message
             ):
-                raise ValueError("This job has no complete Database Check recovery record.")
+                raise ValueError(_MISSING_RECOVERY)
             return {"items": items, "parent_job_id": parent.id, "parent_job_type": parent.job_type}
         parent_config = json.loads(parent.config or "{}")
         rollback_context = None
@@ -163,7 +165,11 @@ class RollbackExecutor(JobExecutor):
         if job_context is None:
             async with self._session_ctx() as session:
                 job_context = await self.build_job_context(session, job_config)
-        return list((job_context or {}).get("items", []))
+        # Only new jobs generate items. On resume the last undo can already be committed.
+        items = list(job_context.get("items", []))
+        if not items and job_context.get("parent_job_type") == JobType.DB_CHECK_CLEANUP:
+            raise ValueError(_MISSING_RECOVERY)
+        return items
 
     def get_execution_mode(
         self,
@@ -300,6 +306,15 @@ class RollbackExecutor(JobExecutor):
 
         configured_level = str(summary.metadata.get("utility_log_level", "INFO"))
         if JobState(job.state) == JobState.COMPLETED:
+            if parent_job.job_type == JobType.DB_CHECK_CLEANUP and not (job_context or {}).get(
+                "items"
+            ):
+                from pullbox.utilities.db_check_undo import verified_rollback_completion
+
+                if job_config.get(
+                    "parent_job_id"
+                ) != parent_job.id or not await verified_rollback_completion(session, job):
+                    raise ValueError(_MISSING_RECOVERY)
             parent_job.state = JobState.ROLLING_BACK
             parent_job.state = JobState.ROLLED_BACK
             parent_job.completed_at = datetime.now(UTC).isoformat()

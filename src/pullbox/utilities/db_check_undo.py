@@ -60,6 +60,50 @@ async def recoverable_checks(db: AsyncSession, job_ids: list[str]) -> set[str]:
     return set(ready)
 
 
+def _recovery_record(raw: str | None) -> dict[str, Any] | None:
+    try:
+        receipt = json.loads(raw or "{}")
+    except ValueError:
+        return None
+    return receipt if isinstance(receipt, dict) and receipt.get("db_check") == 1 else None
+
+
+async def verified_rollback_completion(db: AsyncSession, job: UtilityJob) -> bool:
+    """Verify a resumed child against the original items committed by undo_item."""
+    if not job.total_items or job.completed_items != job.total_items:
+        return False
+    item = UtilityJobItem
+    children = await db.execute(select(item.state, item.before_state).where(item.job_id == job.id))
+    restored: set[str] = set()
+    for state, payload in children:
+        if state != ItemState.COMPLETED:
+            return False
+        try:
+            original_id = json.loads(payload or "{}")["db_check_item"]
+        except (KeyError, TypeError, ValueError):
+            return False
+        if not isinstance(original_id, str) or original_id in restored:
+            return False
+        restored.add(original_id)
+    if len(restored) != job.total_items:
+        return False
+
+    # Receipts can contain original XML. Stream them and ignore items from earlier retries.
+    receipts = await db.stream(
+        select(item.id, item.after_state)
+        .where(
+            item.job_id == job.parent_job_id,
+            item.state == ItemState.ROLLED_BACK,
+            item.warning_message.is_(None),
+        )
+        .execution_options(yield_per=32)
+    )
+    async for original_id, raw in receipts:
+        if original_id in restored and _recovery_record(raw):
+            restored.remove(original_id)
+    return not restored
+
+
 def _details(saved: dict[str, Any]) -> dict[str, Any]:
     details = {k: saved[k] for k in DETAIL_FIELDS}
     details["file_modified_at"] = datetime.fromisoformat(details["file_modified_at"])
@@ -224,8 +268,8 @@ async def undo_item(db: AsyncSession, item: dict[str, Any]) -> None:
         or original.state != ItemState.COMPLETED
     ):
         raise ValidationError(_CHANGED)
-    receipt = json.loads(original.after_state or "{}")
-    if receipt.get("db_check") != 1:
+    receipt = _recovery_record(original.after_state)
+    if receipt is None:
         raise ValidationError("No verified Database Check recovery record is available.")
     try:
         await _undo(db, receipt)
