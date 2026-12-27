@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from pullbox.core.exceptions import ValidationError
 from pullbox.utilities.base_executor import ApplyResult, ItemResult
 from pullbox.utilities.job_queue_processed_result import (
     apply_processed_item_snapshot,
@@ -13,7 +14,7 @@ from pullbox.utilities.job_queue_processed_result import (
 )
 from pullbox.utilities.job_queue_runtime_logs import persist_runtime_log_entries
 from pullbox.utilities.job_queue_runtime_state import apply_job_counter_snapshot
-from pullbox.utilities.models import ItemState, UtilityJob, UtilityJobItem
+from pullbox.utilities.models import ItemState, JobType, UtilityJob, UtilityJobItem
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -193,11 +194,18 @@ async def persist_processed_item_failure(
     if item is None:
         return None
 
+    current_job = await session.get(UtilityJob, job_id)
+    blocked = (
+        isinstance(persist_error, ValidationError)
+        and current_job is not None
+        and current_job.job_type == JobType.ROLLBACK
+    )
+    message = f"Rollback blocked: {persist_error}" if blocked else None
     apply_processed_item_snapshot(
         item,
         processed,
         state=ItemState.FAILED,
-        error_message=f"Result persistence failed: {persist_error}",
+        error_message=message or f"Result persistence failed: {persist_error}",
         completed_at=completed_at,
     )
 
@@ -209,14 +217,13 @@ async def persist_processed_item_failure(
         job_id=job_id,
         item_id=item_id,
         level="ERROR",
-        message=f"Job result could not be persisted cleanly: {persist_error}",
+        message=message or f"Job result could not be persisted cleanly: {persist_error}",
         file_path=file_path,
         extra={"original_result": str(processed.result)},
         worker_id=processed.worker_id,
         duration_ms=processed.duration_ms,
     )
 
-    current_job = await session.get(UtilityJob, job_id)
     if current_job is not None:
         apply_job_counter_snapshot(
             current_job,

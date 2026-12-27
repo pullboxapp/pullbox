@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from pullbox.core.exceptions import ConfigurationError
 from pullbox.core.library_file_ownership import resolve_referenced_library_root
@@ -71,6 +71,25 @@ def placement(file: LibraryFile) -> str:
     )
     owner = file.issue_id if file.copy_issue_id is None else ("copy", file.copy_issue_id)
     return _digest((file.id, owner, str(file.created_at), signature))
+
+
+async def follow_verified_conversion(db: AsyncSession, file: LibraryFile, previous: str) -> None:
+    """Only carry an active choice across a verified rewrite of this same file."""
+    if file.source_signature or file.issue_id is None:
+        return
+    current = placement(file)
+    if current == previous:
+        return
+    # Keep the file update pending for the caller's registration transaction.
+    with db.no_autoflush:
+        await db.execute(
+            update(LibraryFileVariant)
+            .where(
+                LibraryFileVariant.library_file_id == file.id,
+                LibraryFileVariant.placement == previous,
+            )
+            .values(placement=current, revision=uuid4().hex)
+        )
 
 
 async def _states(db: AsyncSession, iid: int, *, lock_fid: int | None = None) -> dict[int, _State]:

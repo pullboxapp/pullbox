@@ -48,7 +48,6 @@ from pullbox.utilities.logging_config import persist_runtime_utility_log
 from pullbox.utilities.settings import (
     move_file_to_utility_trash,
     resolve_utility_directory,
-    restore_file_from_utility_trash,
 )
 
 logger = structlog.get_logger(__name__)
@@ -319,7 +318,7 @@ class IntegrityCheckerExecutor(JobExecutor):
             tracked = (job_context or {}).get("tracked_files", {}).get(file_path, {})
             expected = tracked.get("expected_digest")
             quarantine = corrupt_action == "quarantine" and not is_referenced
-            before = _fingerprint(path) if quarantine and expected else None
+            before = _fingerprint(path) if quarantine else None
             result = _check_sync(path, deep)
             archive_status = result.status
             checksum_status = "unverified"
@@ -379,7 +378,11 @@ class IntegrityCheckerExecutor(JobExecutor):
                     log_entries.append(("WARNING", f"  {warning}", {}))
             else:
                 error_detail = "; ".join(result.errors) if result.errors else "Unknown error"
-                if quarantine and (not expected or checksum_status == "matched"):
+                if (
+                    quarantine
+                    and result.file_hash
+                    and (not expected or checksum_status == "matched")
+                ):
                     trash_dir = _resolve_effective_trash_directory(
                         str(job_config.get("trash_folder", "") or "")
                     )
@@ -415,7 +418,7 @@ class IntegrityCheckerExecutor(JobExecutor):
                                 {"reason": "referenced_file"},
                             )
                         )
-                    elif corrupt_action == "quarantine" and expected:
+                    elif corrupt_action == "quarantine":
                         warning_message = (
                             "The damaged archive could not be verified against its saved checksum. "
                             "Review the file before quarantining it."
@@ -490,29 +493,9 @@ class IntegrityCheckerExecutor(JobExecutor):
                     log_entries=[("INFO", "Integrity metadata rolled back", {})],
                 )
 
-            original_path_str = str(before_state.get("path", "") or "")
-            trash_path_str = str(after_state.get("trash_path", "") or "")
-            if not original_path_str or not trash_path_str:
-                raise FileNotFoundError("Rollback metadata missing original or trash path")
+            from pullbox.utilities.executors.rollback_files import restore_item
 
-            original_path = Path(original_path_str)
-            trash_path = Path(trash_path_str)
-            restore_file_from_utility_trash(trash_path, original_path)
-            return ProcessedItem(
-                item_id=item_id,
-                result=ItemResult.COMPLETED,
-                duration_ms=int((time.monotonic() - start) * 1000),
-                log_entries=[
-                    (
-                        "INFO",
-                        f"Restored quarantined file: {original_path.name}",
-                        {
-                            "restored_path": str(original_path),
-                            "trash_path": str(trash_path),
-                        },
-                    )
-                ],
-            )
+            return restore_item(item_data, job_context, quarantine=True)
         except Exception as exc:
             return ProcessedItem(
                 item_id=item_id,
@@ -613,11 +596,15 @@ class IntegrityCheckerExecutor(JobExecutor):
             self._snapshot_library_file(library_file),
         )
 
+        from pullbox.utilities.executors.rollback_registration import registration
+
+        before_state["registration"] = registration(library_file)
         issue = library_file.issue
         if issue is not None:
             before_state.setdefault("issue_snapshot", self._snapshot_issue(issue))
             issue.integrity_status = str(after_state.get("status") or "unchecked")
             issue.integrity_checked_at = datetime.now(UTC).isoformat()
+            before_state["checked_at"] = issue.integrity_checked_at
             issue.integrity_details = json.dumps(
                 {
                     "action": str(after_state.get("action") or "report"),
@@ -646,6 +633,12 @@ class IntegrityCheckerExecutor(JobExecutor):
                     and issue.series_id is not None
                 ):
                     search_series_id = int(issue.series_id)
+            from pullbox.utilities.executors.integrity_recovery import remember_quarantine
+
+            await remember_quarantine(session, library_file, before_state)
+            if issue is not None:
+                before_state["status_after_quarantine"] = issue.status.value
+            item.before_state = json.dumps(before_state)
             await session.delete(library_file)
             payload: dict[str, Any] = {}
             if search_series_id is not None:
@@ -673,73 +666,9 @@ class IntegrityCheckerExecutor(JobExecutor):
         item_data: dict[str, Any],
         processed: ProcessedItem,
     ) -> ApplyResult:
-        from pullbox.models.issue import Issue, IssueStatus
-        from pullbox.models.library import (
-            FileFormat,
-            LibraryFile,
-            LibraryFileStorageMode,
-            MatchConfidence,
-        )
+        from pullbox.utilities.executors.integrity_recovery import restore_integrity
 
-        if processed.result != ItemResult.COMPLETED:
-            return ApplyResult()
-
-        before_state = item_data.get("before_state", {})
-        if isinstance(before_state, str):
-            before_state = json.loads(before_state or "{}")
-
-        issue_snapshot = before_state.get("issue_snapshot")
-        if isinstance(issue_snapshot, dict):
-            issue = await session.get(Issue, issue_snapshot.get("id"))
-            if issue is not None:
-                issue.status = IssueStatus(str(issue_snapshot.get("status") or IssueStatus.SKIPPED))
-                issue.integrity_status = issue_snapshot.get("integrity_status")
-                issue.integrity_checked_at = issue_snapshot.get("integrity_checked_at")
-                issue.integrity_details = issue_snapshot.get("integrity_details")
-
-        library_file_snapshot = before_state.get("library_file_snapshot")
-        if not isinstance(library_file_snapshot, dict):
-            return ApplyResult()
-
-        library_file = await session.get(LibraryFile, library_file_snapshot.get("id"))
-        file_modified_at = library_file_snapshot.get("file_modified_at")
-        modified_at = (
-            datetime.fromisoformat(str(file_modified_at)) if file_modified_at else datetime.now(UTC)
-        )
-        kwargs = {
-            "file_path": str(library_file_snapshot.get("file_path") or ""),
-            "file_name": str(library_file_snapshot.get("file_name") or ""),
-            "file_size": int(library_file_snapshot.get("file_size") or 0),
-            "file_format": FileFormat(str(library_file_snapshot.get("file_format") or "cbz")),
-            "file_hash": library_file_snapshot.get("file_hash"),
-            "file_modified_at": modified_at,
-            "match_confidence": MatchConfidence(
-                str(library_file_snapshot.get("match_confidence") or "unmatched")
-            ),
-            "parsed_series": library_file_snapshot.get("parsed_series"),
-            "parsed_issue_number": library_file_snapshot.get("parsed_issue_number"),
-            "parsed_year": library_file_snapshot.get("parsed_year"),
-            "parsed_publisher": library_file_snapshot.get("parsed_publisher"),
-            "has_comicinfo": bool(library_file_snapshot.get("has_comicinfo")),
-            "issue_id": library_file_snapshot.get("issue_id"),
-            "library_root_id": library_file_snapshot.get("library_root_id"),
-            "storage_mode": LibraryFileStorageMode(
-                str(library_file_snapshot.get("storage_mode") or "managed")
-            ),
-            "source_signature": dict(library_file_snapshot.get("source_signature") or {}),
-        }
-        if library_file is None:
-            session.add(
-                LibraryFile(
-                    id=str(library_file_snapshot.get("id")),
-                    **kwargs,
-                )
-            )
-            return ApplyResult()
-
-        for key, value in kwargs.items():
-            setattr(library_file, key, value)
-        return ApplyResult()
+        return await restore_integrity(session, item_data, processed)
 
     async def after_item_commit(
         self,

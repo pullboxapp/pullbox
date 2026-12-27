@@ -7,7 +7,6 @@ import json
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from threading import Event
 from typing import Any
 from uuid import UUID
 
@@ -23,9 +22,7 @@ from pullbox.services.archive_metadata_binding import (
     ArchiveMetadataBindingError,
     require_unowned_metadata_file,
 )
-from pullbox.services.archive_metadata_publication import _digest, _fingerprint
 from pullbox.services.library_conversion_files import (
-    check_directories,
     decode_plan,
     inspect_conversion,
     matches,
@@ -34,6 +31,7 @@ from pullbox.services.library_conversion_files import (
 from pullbox.services.library_conversion_recovery import read_conversion_binding, recover_conversion
 from pullbox.services.library_convert_service import convert_library_file
 from pullbox.utilities.base_executor import ItemResult, ProcessedItem
+from pullbox.utilities.executors.rollback_registration import registration
 from pullbox.utilities.import_guards import ensure_no_active_import_file_mutation
 from pullbox.utilities.models import ItemState, JobState, JobType, UtilityJob, UtilityJobItem
 
@@ -76,6 +74,9 @@ async def completed_receipt(factory: Any, item_id: str) -> ProcessedItem | None:
             plan.binding.root_id,
         ):
             raise ValidationError("The converted file's library match changed; review it first.")
+        owner = await session.get(LibraryFile, binding.file_id)
+        if not owner or owner.file_hash != plan.output.digest:
+            raise ValidationError("The converted file checksum needs review.")
         item = await session.get(UtilityJobItem, item_id)
         before = json.loads(item.before_state or "{}") if item else {}
         before.update(path=str(plan.original.path), format=plan.original.path.suffix.lstrip("."))
@@ -90,6 +91,7 @@ async def completed_receipt(factory: Any, item_id: str) -> ProcessedItem | None:
                 "metadata_embedded": True,
                 "verified": True,
                 "conversion_plan": encoded,
+                "registration": registration(owner),
             },
             log_entries=[
                 (
@@ -240,30 +242,6 @@ async def process_paired_mass(
             if receipt is not None:
                 return receipt
         return ProcessedItem(item_id, ItemResult.FAILED, error_message=str(exc))
-
-
-def guard_paired_rollback(before: dict[str, Any], after: dict[str, Any]) -> None:
-    encoded = after.get("conversion_plan")
-    if encoded is None:
-        return
-    plan = decode_plan(encoded)
-    if (before.get("path"), after.get("path"), after.get("original_path")) != (
-        str(plan.original.path),
-        str(plan.output.path),
-        str(plan.backup.path),
-    ):
-        raise ValidationError("Conversion rollback paths disagree with their durable evidence.")
-    check_directories(plan)
-    if not plan.same_path and _fingerprint(plan.original.path) is not None:
-        raise ValidationError("The original location is occupied; rollback was not applied.")
-    for artifact in (plan.output, plan.backup):
-        actual = _fingerprint(artifact.path)
-        if (
-            not matches(actual, artifact.fingerprint)
-            or actual is None
-            or _digest(artifact.path, actual, Event()) != artifact.digest
-        ):
-            raise ValidationError("Converted output or backup changed; rollback was not applied.")
 
 
 async def recover_paired_mass_jobs(factory: Any) -> None:

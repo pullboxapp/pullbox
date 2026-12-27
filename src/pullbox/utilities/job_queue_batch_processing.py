@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
+from pullbox.core.exceptions import ValidationError
 from pullbox.utilities.base_executor import ItemResult
 from pullbox.utilities.job_queue_batch_failure import (
     build_batch_dispatch_failure_item,
@@ -23,6 +24,7 @@ from pullbox.utilities.job_queue_item_persistence import (
 )
 from pullbox.utilities.job_queue_items import build_batch_payloads
 from pullbox.utilities.job_queue_worker_runtime import build_processed_item_stream
+from pullbox.utilities.models import JobType
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -99,7 +101,9 @@ async def process_dispatch_batch(
             except Exception as exc:
                 persist_error = exc
                 logger.error(
-                    "job_item_persist_failed",
+                    "utility_rollback_blocked"
+                    if job_type == JobType.ROLLBACK and isinstance(exc, ValidationError)
+                    else "job_item_persist_failed",
                     job_id=job_id,
                     item_id=matched_db_item.id,
                     error=str(exc),

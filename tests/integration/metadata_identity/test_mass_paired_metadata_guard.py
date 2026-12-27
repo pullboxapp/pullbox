@@ -1,5 +1,6 @@
 """The CI-only consumer must not publish competing paired metadata."""
 
+import hashlib
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -7,7 +8,7 @@ import pytest
 from defusedxml import ElementTree
 
 from pullbox.config import get_settings
-from pullbox.models import Issue
+from pullbox.models import Issue, LibraryFile
 from pullbox.services.library_convert_service import convert_library_file
 from pullbox.utilities.base_executor import ItemResult
 from pullbox.utilities.executors.mass_convert_pipeline import MassConvertPipelineExecutor
@@ -46,6 +47,10 @@ async def test_mass_comicinfo_step_preserves_existing_pair_until_coordinated(
                     archive.writestr(name, payload)
         original = source.read_bytes()
         async with factory.begin() as session:
+            # The XML layout above is the registered input, not an external edit.
+            file = await session.get(LibraryFile, file_id)
+            file.file_hash = hashlib.sha256(original).hexdigest()
+            file.file_size = len(original)
             issue = await session.get(Issue, issue_id)
             issue.issue_number_text = "50-o"
         monkeypatch.setenv(

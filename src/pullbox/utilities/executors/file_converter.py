@@ -42,7 +42,6 @@ from pullbox.utilities.base_executor import (
 from pullbox.utilities.settings import (
     move_file_to_utility_trash,
     resolve_trash_directory,
-    restore_file_from_utility_trash,
 )
 
 logger = structlog.get_logger(__name__)
@@ -666,24 +665,6 @@ class FileConverterExecutor(JobExecutor):
 
     execution_mode = ExecutionMode.PROCESS
 
-    @staticmethod
-    async def _apply_converted_path(
-        session: Any, processed: ProcessedItem, expected_file_id: int | None = None
-    ) -> int | None:
-        from pullbox.services.library_convert_service import _sync_converted_file_record
-
-        if processed.result == ItemResult.COMPLETED:
-            before = processed.before_state.get("path")
-            after = processed.after_state.get("path")
-            if before and after:
-                return await _sync_converted_file_record(
-                    session,
-                    before_path=before,
-                    after_path=after,
-                    expected_file_id=expected_file_id,
-                )
-        return None
-
     async def apply_item_result(
         self,
         session: Any,
@@ -711,10 +692,9 @@ class FileConverterExecutor(JobExecutor):
         item_data: dict[str, Any],
         processed: ProcessedItem,
     ) -> ApplyResult:
-        file_id = processed.before_state.get("library_file_id")
-        if isinstance(file_id, int):
-            await self._apply_converted_path(session, processed, file_id)
-        return ApplyResult()
+        from pullbox.utilities.executors.rollback_registration import restore_conversion
+
+        return await restore_conversion(session, item_data, processed)
 
     async def build_job_context(
         self,
@@ -943,50 +923,6 @@ class FileConverterExecutor(JobExecutor):
         job_config: dict[str, Any],
         job_context: dict[str, Any] | None = None,
     ) -> ProcessedItem:
-        """Restore original from trash and remove converted file."""
-        start = time.monotonic()
-        item_id = item_data.get("id", "unknown")
+        from pullbox.utilities.executors.rollback_files import restore_item
 
-        try:
-            after_state = item_data.get("after_state", {})
-            if isinstance(after_state, str):
-                after_state = json.loads(after_state)
-
-            converted_path = Path(after_state.get("path", ""))
-            original_trash = after_state.get("original_path", "")
-
-            if not original_trash:
-                raise FileNotFoundError("Rollback metadata missing original trash path")
-
-            trash_path = Path(original_trash)
-            before_state = item_data.get("before_state", {})
-            if isinstance(before_state, str):
-                before_state = json.loads(before_state)
-            original_path = Path(before_state.get("path", ""))
-            restore_file_from_utility_trash(
-                trash_path,
-                original_path,
-                converted_path=converted_path,
-            )
-
-            duration_ms = int((time.monotonic() - start) * 1000)
-            return ProcessedItem(
-                item_id=item_id,
-                result=ItemResult.COMPLETED,
-                before_state={
-                    "path": str(converted_path),
-                    "library_file_id": after_state.get("library_file_id"),
-                },
-                after_state={"path": str(original_path)},
-                duration_ms=duration_ms,
-                log_entries=[("INFO", f"Rolled back {item_id}", {})],
-            )
-        except Exception as exc:
-            duration_ms = int((time.monotonic() - start) * 1000)
-            return ProcessedItem(
-                item_id=item_id,
-                result=ItemResult.FAILED,
-                duration_ms=duration_ms,
-                error_message=f"Rollback failed: {exc}",
-                log_entries=[("ERROR", f"Rollback failed: {exc}", {})],
-            )
+        return restore_item(item_data, job_context)

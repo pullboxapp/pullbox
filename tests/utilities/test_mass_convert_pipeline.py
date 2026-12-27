@@ -633,33 +633,26 @@ class TestRollback:
     """Verify rollback restores original state."""
 
     def test_rollback_restores_original(self, tmp_path: Path) -> None:
-        # Simulate post-conversion state
-        converted = tmp_path / "comics" / "test.cbz"
-        converted.parent.mkdir(parents=True)
-        converted.write_text("converted")
-
-        trashed = tmp_path / ".trash" / "test.cb7"
-        trashed.parent.mkdir(parents=True)
-        trashed.write_text("original")
-
+        source = _create_test_cb7(tmp_path / "comics" / "test.cb7")
+        original = source.read_bytes()
         executor = MassConvertPipelineExecutor()
-        result = executor.rollback_item(
-            item_data={
-                "id": "rb-001",
-                "after_state": {
-                    "path": str(converted),
-                    "original_path": str(trashed),
-                },
-                "before_state": {
-                    "path": str(tmp_path / "comics" / "test.cb7"),
-                },
-            },
-            job_config={},
+        converted = executor.process_item(
+            {"id": "job-1", "file_path": str(source)},
+            {"steps": [1, 4], "trash_folder": str(tmp_path / ".trash")},
         )
-
-        assert result.result == ItemResult.COMPLETED
-        assert not converted.exists()
-        assert (tmp_path / "comics" / "test.cb7").exists()
+        assert converted.result == ItemResult.COMPLETED, converted.error_message
+        result = executor.rollback_item(
+            {
+                "id": "rb-001",
+                "before_state": converted.before_state,
+                "after_state": converted.after_state,
+            },
+            {},
+        )
+        assert result.result == ItemResult.COMPLETED, result.error_message
+        assert source.read_bytes() == original
+        assert not Path(converted.after_state["path"]).exists()
+        assert not Path(converted.after_state["original_path"]).exists()
 
     def test_rollback_restores_original_for_repacked_cbz(self, tmp_path: Path) -> None:
         source = _create_test_cbz(tmp_path / "batman.cbz", page_count=2)

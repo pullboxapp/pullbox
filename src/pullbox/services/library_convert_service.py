@@ -26,6 +26,7 @@ from pullbox.services.archive_metadata_binding import (
     require_unowned_metadata_file,
 )
 from pullbox.services.archive_metadata_publication import _fingerprint
+from pullbox.services.file_variants import follow_verified_conversion, placement
 from pullbox.services.library_conversion_files import ConversionFile, prepare_conversion
 from pullbox.services.library_conversion_recovery import (
     publish_conversion,
@@ -69,6 +70,7 @@ async def _sync_converted_file_record(
     restore_has_comicinfo: bool | None = None,
     expected_file_id: int | None = None,
     verified_output: ConversionFile | None = None,
+    restored_page_count: int | None = None,
 ) -> int | None:
     query = select(LibraryFile).where(
         LibraryFile.file_path == before_path,
@@ -83,16 +85,20 @@ async def _sync_converted_file_record(
 
     updated_path = Path(after_path)
     updated_format = FileFormat(updated_path.suffix.lstrip(".").casefold())
-    pages = await asyncio.to_thread(inspect_archive_page_count, updated_path)
-    if verified_output and (
-        verified_output.path != updated_path
+    previous = placement(library_file)
+    pages = restored_page_count
+    if pages is None:
+        pages = await asyncio.to_thread(inspect_archive_page_count, updated_path)
+    if (
+        not verified_output
+        or verified_output.path != updated_path
         or _fingerprint(updated_path) != verified_output.fingerprint
     ):
         raise ValidationError("The converted output changed. Review the file before retrying.")
     library_file.file_path = after_path
     library_file.file_name = updated_path.name
     library_file.file_format = updated_format
-    library_file.file_hash = verified_output.digest if verified_output else None
+    library_file.file_hash = verified_output.digest
     library_file.page_count = pages
     if restore_has_comicinfo is not None:
         library_file.has_comicinfo = restore_has_comicinfo
@@ -102,6 +108,7 @@ async def _sync_converted_file_record(
         stat = updated_path.stat()
         library_file.file_size = stat.st_size
         library_file.file_modified_at = datetime.fromtimestamp(stat.st_mtime, tz=UTC)
+    await follow_verified_conversion(session, library_file, previous)
     return library_file.id
 
 

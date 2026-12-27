@@ -19,6 +19,7 @@ from pullbox.services.library_conversion_files import (
 from pullbox.services.library_convert_service import _sync_converted_file_record
 from pullbox.services.rescan_checksums import digest_evidence
 from pullbox.utilities.cancellation import check_cancelled
+from pullbox.utilities.executors.rollback_registration import registration
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -109,7 +110,7 @@ async def register_output(
         return None
     if current["digest"] and current["digest"] != after["source_digest"]:
         raise ValidationError("The registered checksum changed. Review the converted file.")
-    return await _sync_converted_file_record(
+    file_id = await _sync_converted_file_record(
         session,
         before_path=before_path,
         after_path=after["path"],
@@ -117,3 +118,8 @@ async def register_output(
         metadata_embedded=bool(after.get("metadata_embedded")),
         verified_output=ConversionFile.model_validate(after["output_proof"]),
     )
+    file = await session.get(LibraryFile, file_id) if file_id is not None else None
+    if file is None:
+        raise ValidationError("The library registration changed during conversion.")
+    after["registration"] = registration(file)
+    return file_id

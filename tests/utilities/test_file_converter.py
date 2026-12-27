@@ -580,38 +580,40 @@ class TestFileConverterExecutor:
         assert len(trash_files) == 1
 
     def test_rollback_item_restores_original(self, tmp_path: Path) -> None:
-        """Rollback moves original back from trash and removes converted file."""
-        # Setup: simulate a completed conversion
-        source_dir = tmp_path / "comics"
-        trash_dir = tmp_path / ".trash"
-        source_dir.mkdir()
-        trash_dir.mkdir()
-
-        # "Converted" file exists
-        converted = source_dir / "test.cbz"
-        converted.write_text("converted content")
-
-        # "Original" is in trash
-        trashed = trash_dir / "test.cb7"
-        trashed.write_text("original content")
-
+        source = _create_test_cb7(tmp_path / "comics" / "test.cb7")
+        original = source.read_bytes()
         executor = FileConverterExecutor()
-        result = executor.rollback_item(
-            item_data={
-                "id": "rb-001",
-                "before_state": {
-                    "path": str(source_dir / "test.cb7"),
-                },
-                "after_state": {
-                    "path": str(converted),
-                    "original_path": str(trashed),
-                },
-            },
-            job_config={},
+        converted = executor.process_item(
+            {"id": "job-1", "file_path": str(source)},
+            {"target_format": "cbz", "trash_folder": str(tmp_path / ".trash")},
         )
+        assert converted.result == ItemResult.COMPLETED, converted.error_message
+        result = executor.rollback_item(
+            {
+                "id": "rb-001",
+                "before_state": converted.before_state,
+                "after_state": converted.after_state,
+            },
+            {},
+        )
+        assert result.result == ItemResult.COMPLETED, result.error_message
+        assert source.read_bytes() == original
+        assert not Path(converted.after_state["path"]).exists()
+        assert not Path(converted.after_state["original_path"]).exists()
 
-        assert result.result == ItemResult.COMPLETED
-        assert trashed.exists() is False or (source_dir / "test.cb7").exists()
+    def test_rollback_refuses_unverified_legacy_paths(self, tmp_path: Path) -> None:
+        backup, output = tmp_path / "trash.cb7", tmp_path / "test.cbz"
+        backup.write_bytes(b"original")
+        output.write_bytes(b"converted")
+        result = FileConverterExecutor().rollback_item(
+            {
+                "before_state": {"path": str(tmp_path / "test.cb7")},
+                "after_state": {"path": str(output), "original_path": str(backup)},
+            },
+            {},
+        )
+        assert result.result == ItemResult.FAILED and "checksum" in result.error_message.lower()
+        assert backup.read_bytes() == b"original" and output.read_bytes() == b"converted"
 
     def test_rollback_item_fails_when_original_missing_from_trash(self, tmp_path: Path) -> None:
         source_dir = tmp_path / "comics"

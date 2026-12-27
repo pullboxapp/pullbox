@@ -64,6 +64,25 @@ checksum and page count on the same library file, including when the path
 stays the same. Original import evidence is retained. A subsequent Rescan
 checks the converted bytes, not the original archive.
 
+## Utility Rollback
+
+Convert and Mass Convert verify the saved backup and output checksums before
+restoring the original. The queue rechecks the current file, issue, library
+root and managed storage policy before moving either copy. A changed output,
+changed backup, conflicting registration, occupied destination or missing
+proof blocks rollback for that item. A path alone is not proof of ownership.
+
+The original checksum follows the restored file. A manual cover choice on
+a legacy file without an import signature follows a verified conversion and
+its rollback only if the choice still belongs to that file. Unidentified
+files stay unidentified. Rollback does not infer a cover from the artwork.
+
+Undoing an Integrity Check report restores only the previous integrity
+result. It cannot undo a rename, overwrite a newer check or change issue
+ownership. Quarantine is separate: its rollback verifies the saved bytes
+and checks that the file and issue are still available before restoring
+the registration, page count, original metadata, naming and cover decision.
+
 ## Comic File Synchronization
 
 When **Settings > Metadata > Synchronize comic files** is enabled, completing

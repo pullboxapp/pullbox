@@ -33,7 +33,6 @@ from pullbox.core.filesystem_scan import iter_supported_files
 from pullbox.models.issue import Issue
 from pullbox.models.library import FileFormat, LibraryFile, LibraryFileStorageMode
 from pullbox.models.series import Series
-from pullbox.services.library_convert_service import _sync_converted_file_record
 from pullbox.utilities.base_executor import (
     ApplyResult,
     ExecutionMode,
@@ -54,7 +53,6 @@ from pullbox.utilities.executors.conversion_checksums import (
     register_output,
 )
 from pullbox.utilities.executors.mass_paired_conversion import (
-    guard_paired_rollback,
     paired_mass_enabled,
     process_paired_mass,
 )
@@ -66,7 +64,6 @@ from pullbox.utilities.executors.utility_archive_work import (
 from pullbox.utilities.settings import (
     move_file_to_utility_trash,
     resolve_utility_directory,
-    restore_file_from_utility_trash,
 )
 
 logger = structlog.get_logger(__name__)
@@ -764,70 +761,9 @@ class MassConvertPipelineExecutor(JobExecutor):
         job_config: dict[str, Any],
         job_context: dict[str, Any] | None = None,
     ) -> ProcessedItem:
-        """Restore original from trash and remove converted file."""
-        start = time.monotonic()
-        item_id = item_data.get("id", "unknown")
-        log_entries: list[tuple[str, str, dict[str, Any]]] = []
+        from pullbox.utilities.executors.rollback_files import restore_item
 
-        try:
-            after_state = item_data.get("after_state", {})
-            if isinstance(after_state, str):
-                after_state = json.loads(after_state)
-
-            converted_path = Path(after_state.get("path", ""))
-            original_trash = after_state.get("original_path", "")
-
-            if not original_trash:
-                raise FileNotFoundError("Rollback metadata missing original trash path")
-
-            trash_path = Path(original_trash)
-            before_state = item_data.get("before_state", {})
-            if isinstance(before_state, str):
-                before_state = json.loads(before_state)
-            original_path = Path(before_state.get("path", ""))
-            guard_paired_rollback(before_state, after_state)
-            had_converted_output = converted_path.exists()
-            restore_file_from_utility_trash(
-                trash_path,
-                original_path,
-                converted_path=converted_path,
-            )
-            log_entries.append(
-                (
-                    "INFO",
-                    f"Restored original from trash: {trash_path.name} -> {original_path.name}",
-                    {
-                        "trash_path": str(trash_path),
-                        "restored_path": str(original_path),
-                    },
-                )
-            )
-            if had_converted_output:
-                log_entries.append(
-                    (
-                        "INFO",
-                        f"Removed converted output: {converted_path.name}",
-                        {"converted_path": str(converted_path)},
-                    )
-                )
-
-            duration_ms = int((time.monotonic() - start) * 1000)
-            log_entries.append(("INFO", f"Rollback completed for {item_id}", {}))
-            return ProcessedItem(
-                item_id=item_id,
-                result=ItemResult.COMPLETED,
-                duration_ms=duration_ms,
-                log_entries=log_entries,
-            )
-        except Exception as exc:
-            duration_ms = int((time.monotonic() - start) * 1000)
-            return ProcessedItem(
-                item_id=item_id,
-                result=ItemResult.FAILED,
-                duration_ms=duration_ms,
-                error_message=f"Rollback failed: {exc}",
-                log_entries=[*log_entries, ("ERROR", f"Rollback failed: {exc}", {})],
-            )
+        return restore_item(item_data, job_context)
 
     async def apply_item_result(
         self,
@@ -847,7 +783,9 @@ class MassConvertPipelineExecutor(JobExecutor):
         if not before_path or not after_path:
             return ApplyResult()
 
-        await register_output(session, before_path, processed.after_state, job_context)
+        file_id = await register_output(session, before_path, processed.after_state, job_context)
+        if file_id is not None and item is not None:
+            item.after_state = json.dumps(processed.after_state)
         return ApplyResult(
             extra_logs=[
                 RuntimeLogEntry(
@@ -872,44 +810,6 @@ class MassConvertPipelineExecutor(JobExecutor):
         item_data: dict[str, Any],
         processed: ProcessedItem,
     ) -> ApplyResult:
-        if processed.result != ItemResult.COMPLETED:
-            return ApplyResult()
+        from pullbox.utilities.executors.rollback_registration import restore_conversion
 
-        before_state = item_data.get("before_state", {})
-        if isinstance(before_state, str):
-            before_state = json.loads(before_state or "{}")
-        original_path = str(before_state.get("path", "") or "")
-        after_state = item_data.get("after_state", {})
-        if isinstance(after_state, str):
-            after_state = json.loads(after_state or "{}")
-        converted_path = str(after_state.get("path") or item_data.get("file_path", "") or "")
-        if not original_path or not converted_path:
-            return ApplyResult()
-
-        original_has_comicinfo = before_state.get("has_comicinfo")
-        await _sync_converted_file_record(
-            session,
-            before_path=converted_path,
-            after_path=original_path,
-            metadata_embedded=False,
-            restore_has_comicinfo=(
-                original_has_comicinfo if isinstance(original_has_comicinfo, bool) else None
-            ),
-        )
-        return ApplyResult(
-            extra_logs=[
-                RuntimeLogEntry(
-                    level="INFO",
-                    message=(
-                        "Updated library record: "
-                        f"{Path(converted_path).name} -> {Path(original_path).name}"
-                    ),
-                    file_path=original_path,
-                    extra={
-                        "previous_path": converted_path,
-                        "updated_path": original_path,
-                        "metadata_embedded": False,
-                    },
-                )
-            ]
-        )
+        return await restore_conversion(session, item_data, processed)

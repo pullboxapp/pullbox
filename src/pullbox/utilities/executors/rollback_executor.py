@@ -8,6 +8,7 @@ continues with remaining items.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from contextlib import asynccontextmanager
@@ -102,6 +103,12 @@ class RollbackExecutor(JobExecutor):
         completed_items = list(result.scalars().all())
         parent_config = json.loads(parent.config or "{}")
         rollback_context = None
+        if parent.job_type in {
+            JobType.FILE_CONVERT,
+            JobType.MASS_CONVERT_PIPELINE,
+            JobType.INTEGRITY_CHECK,
+        }:
+            rollback_context = {"defer_restore": True}
         if parent.job_type == JobType.MASS_RENAME:
             # A copy may have become referenced since the original rename.
             rename = self._executor_registry.get(parent.job_type)
@@ -138,6 +145,24 @@ class RollbackExecutor(JobExecutor):
             async with self._session_ctx() as session:
                 job_context = await self.build_job_context(session, job_config)
         return list((job_context or {}).get("items", []))
+
+    def get_execution_mode(
+        self,
+        job_config: dict[str, Any],
+        job_context: dict[str, Any] | None = None,
+    ) -> ExecutionMode:
+        if ((job_context or {}).get("rollback_context") or {}).get("defer_restore"):
+            return ExecutionMode.ASYNC
+        return self.execution_mode
+
+    async def process_item_async(
+        self,
+        item_data: dict[str, Any],
+        job_config: dict[str, Any],
+        job_context: dict[str, Any] | None = None,
+    ) -> ProcessedItem:
+        # Hash off the event loop. Only publish after the queue rechecks ownership.
+        return await asyncio.to_thread(self.process_item, item_data, job_config, job_context)
 
     def process_item(
         self,
