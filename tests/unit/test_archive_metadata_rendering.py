@@ -1218,6 +1218,25 @@ def test_explicit_empty_credits_remain_explicit_in_both_formats():
     assert parsed.comicinfo.issue.credits == parsed.metroninfo.issue.credits == ()
 
 
+def test_explicit_credit_clear_is_byte_stable_with_verified_issue_link():
+    from pullbox.schemas.metadata_issue_links import ProviderIssueLink
+
+    series, issue = snapshots(credits=())
+    page = ProviderIssueLink(
+        namespace=Namespace.COMICVINE,
+        external_id="7",
+        url="https://comicvine.gamespot.com/issue/4000-7/",
+        primary=True,
+    )
+    issue = issue.model_copy(update={"reference_pages": (page,)})
+    first = render_archive_metadata(series, issue, files())
+    second = render_archive_metadata(
+        series, issue, files(first.comicinfo.decode(), first.metroninfo.decode())
+    )
+    assert second.comicinfo == first.comicinfo
+    assert second.metroninfo == first.metroninfo
+
+
 def test_real_archive_can_be_read_once_rendered_and_left_unchanged(tmp_path):
     import hashlib
     import zipfile

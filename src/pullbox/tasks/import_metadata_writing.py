@@ -3,7 +3,6 @@
 import asyncio
 from collections.abc import Mapping
 from dataclasses import replace
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from uuid import uuid4
 from zipfile import ZipFile
@@ -33,12 +32,11 @@ from pullbox.providers.base import IssueMetadata
 from pullbox.providers.metadata.comicvine_normalization import issue as normalize_comicvine_issue
 from pullbox.services.archive_metadata_binding import (
     ArchiveMetadataBindingError,
-    archive_primary_identity,
-    assemble_bound_archive_metadata,
     inspect_archive_metadata_target,
     read_archive_metadata_binding,
 )
 from pullbox.services.archive_metadata_finalization import finalize_archive_publication
+from pullbox.services.archive_metadata_preservation import ArchiveMetadataRenderError
 from pullbox.services.archive_metadata_publication import (
     ArchivePublicationError,
     inspect_archive_publication,
@@ -46,10 +44,15 @@ from pullbox.services.archive_metadata_publication import (
     publish_archive_publication,
     record_archive_publication,
 )
-from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
 from pullbox.services.catalog.reader import CatalogIssueMetadata
 from pullbox.services.import_archive_publication import bind_import_archive_publication
-from pullbox.utilities.executors.archive_metadata_staging import stage_cbz_metadata_interruptible
+from pullbox.services.issue_file_metadata import _for_render, resolve_import_pair
+from pullbox.services.metadata_assembly import MetadataAssemblyError
+from pullbox.services.verified_issue_sync import repair_fields
+from pullbox.utilities.executors.archive_metadata_staging import (
+    ArchiveMetadataStagingError,
+    stage_cbz_metadata_interruptible,
+)
 
 if TYPE_CHECKING:
     from pullbox.schemas.metadata_sources import ProviderIssueRead
@@ -148,18 +151,14 @@ async def write_imported_archive_metadata(
     await check_control()
     target = await inspect_archive_metadata_target(binding)
     files = await asyncio.to_thread(
-        read_archive_metadata, target.path, "cbz", max_solid_scan_bytes=MAX_METADATA_BYTES
+        read_archive_metadata,
+        target.path,
+        "cbz",
+        max_solid_scan_bytes=MAX_METADATA_BYTES,
+        inspect_pages=True,
     )
     if binding.verified_collection:
         files = replace(files, verified_collection=True)
-    archive = reconcile_archive_metadata(files, story_baseline=binding.metadata.issues[0].baseline)
-    if binding.verified_collection:
-        from pullbox.services.archive_metadata_preservation import preserved_roots
-        from pullbox.services.collection_titles import with_collection_title
-
-        archive = with_collection_title(
-            archive, binding.metadata.issues[0], preserved_roots(files)[1]
-        )
     cv_id = binding.metadata.issues[0].comicvine_id
     cached = prefetched.get(cv_id) if cv_id is not None else None
     candidates: tuple[ProviderIssueRead, ...] = ()
@@ -171,9 +170,17 @@ async def write_imported_archive_metadata(
         )
         if any(policy.source is source and policy.enabled for policy in binding.metadata.policies):
             candidates = (normalize_comicvine_issue(source, cached),)
-    series, issue = assemble_bound_archive_metadata(
-        binding, archive, now=datetime.now(UTC), issue_candidates=candidates
-    )
+    try:
+        resolved, projection = await asyncio.to_thread(
+            resolve_import_pair,
+            binding.metadata,
+            files,
+            binding=binding,
+            issue_candidates=candidates,
+        )
+    except (ArchiveMetadataRenderError, MetadataAssemblyError):
+        raise ArchiveMetadataStagingError("metadata_conflict") from None
+    series, issue = resolved.series, resolved.issue
     if allowed_resource_exception:
 
         def approved_budget() -> int:
@@ -189,20 +196,36 @@ async def write_imported_archive_metadata(
     async with stage_cbz_metadata_interruptible(
         target.path,
         target.path.parent,
-        series,
-        issue,
+        _for_render(series, resolved.corrections),
+        _for_render(issue, resolved.corrections),
         max_uncompressed_bytes=limit,
         block_dangerous=block_dangerous,
-        primary_identity=archive_primary_identity(binding, archive),
+        primary_identity=resolved.primary,
+        shared_choices=resolved.shared_choices,
+        preserve_genre_variants=resolved.preserve_genre_variants,
+        genre_projection=projection.genre_projection,
+        arc_projection=projection.arc_projection,
+        reviewed_xml_fields=repair_fields(resolved.corrections),
         previous_series=binding.metadata.series.baseline,
         previous_issue=binding.metadata.issues[0].baseline,
         verified_collection=binding.verified_collection,
         cancellation_check=check_control,
     ) as staged:
-        plan = await prepare_archive_publication(target, staged, series, issue)
+        plan = await prepare_archive_publication(
+            target,
+            staged,
+            series,
+            issue,
+            genre_projection=projection.genre_projection,
+            arc_projection=projection.arc_projection,
+            preserve_genre_variants=resolved.preserve_genre_variants,
+        )
         async with factory() as session:
             plan = await bind_import_archive_publication(
-                session, plan, imported_file_id=imported_file_id, action_id=actions[0]
+                session,
+                plan.model_copy(update={"issue_only": True}),
+                imported_file_id=imported_file_id,
+                action_id=actions[0],
             )
         operation = uuid4()
         async with factory.begin() as session:

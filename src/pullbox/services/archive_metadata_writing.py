@@ -7,7 +7,6 @@ import zipfile
 from collections.abc import Callable
 from copy import copy
 from dataclasses import replace
-from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
@@ -28,11 +27,7 @@ from pullbox.schemas.issue_metadata_editor import ComicInfoMerge, EditorXmlField
 from pullbox.schemas.metadata_issue_arcs import ArcProjection
 from pullbox.schemas.metadata_labels import GenreProjection
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
-from pullbox.services.archive_metadata_binding import (
-    assemble_archive_metadata_state,
-    select_archive_primary_identity,
-)
-from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
+from pullbox.services.acquisition_projection import InitialProjection
 from pullbox.services.archive_metadata_rendering import render_archive_metadata
 from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
 
@@ -60,6 +55,7 @@ def write_cbz_metadata(
     replace_managed: bool = False,
     pdf_quality: PdfQuality = "medium",
     metadata_state: SeriesRefreshState | None = None,
+    on_projection: Callable[[InitialProjection], None] | None = None,
     shared_choices: SharedXmlChoices | None = None,
     preserve_genre_variants: bool = False,
     preserve_hidden_fields: bool = False,
@@ -157,34 +153,33 @@ def write_cbz_metadata(
                     or metadata_state.issues[0].identities != issue.identities
                 ):
                     raise ValueError("Conversion metadata disagrees with its verified binding")
-                archive = reconcile_archive_metadata(
-                    files, story_baseline=metadata_state.issues[0].baseline
+                from pullbox.services.issue_file_metadata import resolve_import_pair
+
+                resolved, projection = resolve_import_pair(metadata_state, files)
+                pair = resolved.rendered
+                assert pair is not None
+                if on_projection and (projection.genre_projection or projection.arc_projection):
+                    on_projection(projection)
+            else:
+                pair = render_archive_metadata(
+                    series,
+                    issue,
+                    files,
+                    primary_identity=primary_identity,
+                    previous_series=previous_series,
+                    previous_issue=previous_issue,
+                    replace_managed=replace_managed,
+                    shared_choices=shared_choices,
+                    preserve_genre_variants=preserve_genre_variants,
+                    preserve_hidden_fields=preserve_hidden_fields,
+                    genre_projection=genre_projection,
+                    arc_projection=arc_projection,
+                    reviewed_xml_fields=reviewed_xml_fields,
+                    propagation_fields=propagation_fields,
+                    identity_only=identity_only,
+                    unlink_issue=unlink_issue,
+                    publisher_id_removal=publisher_id_removal,
                 )
-                series, issue = assemble_archive_metadata_state(
-                    metadata_state, archive, now=datetime.now(UTC)
-                )
-                primary_identity = select_archive_primary_identity(metadata_state, archive)
-                previous_series = metadata_state.series.baseline
-                previous_issue = metadata_state.issues[0].baseline
-            pair = render_archive_metadata(
-                series,
-                issue,
-                files,
-                primary_identity=primary_identity,
-                previous_series=previous_series,
-                previous_issue=previous_issue,
-                replace_managed=replace_managed,
-                shared_choices=shared_choices,
-                preserve_genre_variants=preserve_genre_variants,
-                preserve_hidden_fields=preserve_hidden_fields,
-                genre_projection=genre_projection,
-                arc_projection=arc_projection,
-                reviewed_xml_fields=reviewed_xml_fields,
-                propagation_fields=propagation_fields,
-                identity_only=identity_only,
-                unlink_issue=unlink_issue,
-                publisher_id_removal=publisher_id_removal,
-            )
             outputs = {"ComicInfo.xml": pair.comicinfo, "MetronInfo.xml": pair.metroninfo}
             members = [entry for entry in entries if not _metadata_member(entry)]
             if (

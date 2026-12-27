@@ -20,6 +20,7 @@ from pullbox.core.file_publication import publish_file_without_overwrite
 from pullbox.core.metadata_identity import ExternalIdentityRef
 from pullbox.schemas.issue_file_metadata import SharedXmlChoices
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
+from pullbox.services.acquisition_projection import InitialProjection
 from pullbox.services.archive_metadata_binding import (
     FileFingerprint,
     assemble_archive_metadata_state,
@@ -65,6 +66,8 @@ class ConversionPlan(BaseModel):
     directories: tuple[tuple[Path, int, int, int], ...]
     metadata_state_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     reviewed_metadata: tuple[MetadataSnapshot, MetadataSnapshot] | None = None
+    projection: InitialProjection | None = Field(default=None, exclude_if=lambda v: v is None)
+    issue_only: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
 
     @property
     def same_path(self) -> bool:
@@ -105,6 +108,8 @@ def decode_plan(encoded: str) -> ConversionPlan:
             for stage in (plan.output_stage, plan.backup_stage)
         )
         or (plan.reviewed_metadata is not None and plan.metadata_state_digest is None)
+        or (plan.projection is not None and plan.metadata_state_digest is None)
+        or (plan.issue_only and plan.reviewed_metadata is None)
     ):
         raise ValidationError("Conversion recovery evidence is invalid.")
     return plan
@@ -195,6 +200,9 @@ async def prepare_conversion(
     metadata_policy_limit: int | None = None,
     block_dangerous: bool = True,
     reviewed: tuple[MetadataSnapshot, MetadataSnapshot] | None = None,
+    projection: InitialProjection | None = None,
+    issue_only: bool = False,
+    corrections: frozenset[str] = frozenset(),
     shared_choices: SharedXmlChoices | None = None,
     primary_identity: ExternalIdentityRef | None = None,
     expected_source: FileFingerprint | None = None,
@@ -232,11 +240,18 @@ async def prepare_conversion(
             series, issue = reviewed or assemble_archive_metadata_state(
                 metadata_state, None, now=datetime.now(UTC)
             )
+            from pullbox.services.issue_file_metadata import _for_render
+            from pullbox.services.verified_issue_sync import repair_fields
+
             async with stage_cbz_metadata_interruptible(
                 source,
                 Path(output_dir),
-                series,
-                issue,
+                _for_render(series, corrections),
+                _for_render(issue, corrections),
+                reviewed_xml_fields=repair_fields(corrections),
+                preserve_genre_variants=issue_only,
+                genre_projection=projection.genre_projection if projection else None,
+                arc_projection=projection.arc_projection if projection else None,
                 max_uncompressed_bytes=max_uncompressed_bytes,
                 block_dangerous=block_dangerous,
                 metadata_state=metadata_state if reviewed is None else None,
@@ -248,6 +263,7 @@ async def prepare_conversion(
                 shared_choices=shared_choices,
             ) as staged:
                 staged.check_unchanged()
+                projection = staged.projection or projection
                 await asyncio.to_thread(publish_file_without_overwrite, staged.path, output_stage)
         await transfer_file_interruptible(
             source, backup_stage, "copy", cancellation_check=check_control
@@ -280,6 +296,8 @@ async def prepare_conversion(
                 directories=dirs,
                 metadata_state_digest=metadata_digest,
                 reviewed_metadata=reviewed,
+                projection=projection,
+                issue_only=issue_only,
             )
             check_directories(plan)
             return decode_plan(plan.model_dump_json())

@@ -76,6 +76,7 @@ if TYPE_CHECKING:
 
     from pullbox.schemas.issue_file_metadata import FileMetadataApproval
     from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
+    from pullbox.services.acquisition_projection import InitialProjection
     from pullbox.services.direct_pack_paired_metadata import StagedPackMember
     from pullbox.services.download_identity import VerifiedComic
 
@@ -429,6 +430,17 @@ async def execute_manual_issue_import(
         converter_with_progress if paired or preparation_progress_callback is not None else None
     )
 
+    projection = staged_pack_member.staged.projection if staged_pack_member else None
+    digest = (
+        str(staged_pack_member.output_signature["content_digest"])
+        if projection and staged_pack_member
+        else ""
+    )
+
+    def capture_projection(value: InitialProjection, sha256: str) -> None:
+        nonlocal projection, digest
+        projection, digest = value, sha256
+
     async def materialize_cbz_with_progress(
         source: Path,
         target: Path,
@@ -459,6 +471,7 @@ async def execute_manual_issue_import(
                     cancellation_check=cancellation_check,
                     progress_callback=paired_progress,
                     reviewed=reviewed,
+                    on_projection=capture_projection,
                 )
             except (ArchiveMetadataStagingError, ValueError) as exc:
                 if isinstance(exc, ArchiveMetadataStagingError) and str(exc) != "metadata_conflict":
@@ -588,6 +601,12 @@ async def execute_manual_issue_import(
     )
     if paired:
         library_file.has_comicinfo = True
+        if projection:
+            from pullbox.services.acquisition_projection import record_projection
+
+            source_plan = staged_pack_member.plan if staged_pack_member else plan
+            assert source_plan is not None
+            record_projection(library_file, source_plan.metadata, digest, projection)
     if manual_review is not None:
         manual_review.record(library_file)
 

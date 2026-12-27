@@ -185,6 +185,10 @@ async def record_verified_archive_file(
     from pullbox.services.metadata_sync_exemption import record_exemption
 
     record_exemption(file, plan)
+    if "initial_projection" in (file.naming_snapshot or {}):
+        snapshot = dict(file.naming_snapshot)
+        del snapshot["initial_projection"]
+        file.naming_snapshot = snapshot
     file.file_size = plan.stage_fingerprint[2]
     file.page_count = plan.file_page_count
     file.file_modified_at = modified_at

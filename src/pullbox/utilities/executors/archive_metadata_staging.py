@@ -22,6 +22,7 @@ from pullbox.schemas.issue_metadata_editor import ComicInfoMerge, EditorXmlField
 from pullbox.schemas.metadata_issue_arcs import ArcProjection
 from pullbox.schemas.metadata_labels import GenreProjection
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
+from pullbox.services.acquisition_projection import InitialProjection
 from pullbox.services.archive_metadata_rendering import ArchiveMetadataRenderError
 from pullbox.services.archive_metadata_writing import write_cbz_metadata
 from pullbox.services.metadata_assembly import MetadataAssemblyError
@@ -75,6 +76,7 @@ class _StagingResult(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     fingerprint: FileFingerprint
+    projection: InitialProjection | None = None
 
 
 class ArchiveMetadataStagingError(RuntimeError):
@@ -104,6 +106,7 @@ class StagedArchiveMetadata:
     source_path: Path
     source_fingerprint: FileFingerprint
     output_fingerprint: FileFingerprint
+    projection: InitialProjection | None = None
 
     def check_unchanged(self) -> None:
         """Recheck file evidence immediately before the owner's commit boundary."""
@@ -204,17 +207,25 @@ async def stage_cbz_metadata_interruptible(
         )
         try:
             # JSON transports the fixed tuple as a list; all six elements stay strict integers.
-            if not isinstance(result, dict) or set(result) != {"fingerprint"}:
+            if not isinstance(result, dict) or set(result) - {"fingerprint", "projection"}:
                 raise ValueError("Invalid worker result")
-            fingerprint = result["fingerprint"]
+            fingerprint = result.get("fingerprint")
             if not isinstance(fingerprint, list):
                 raise ValueError("Invalid worker fingerprint")
-            completed = _StagingResult(fingerprint=tuple(fingerprint))
+            projection = result.get("projection")
+            completed = _StagingResult(
+                fingerprint=tuple(fingerprint),
+                projection=InitialProjection.model_validate(projection) if projection else None,
+            )
         except (TypeError, ValueError):
             raise ArchiveMetadataStagingError("worker_failed") from None
         output = directory / "metadata.cbz"
         prepared = StagedArchiveMetadata(
-            output, source_path, request.source_fingerprint, completed.fingerprint
+            output,
+            source_path,
+            request.source_fingerprint,
+            completed.fingerprint,
+            completed.projection,
         )
         if progress_callback is not None:
             await _dispatch_progress_callback(progress_callback, "ready", 1, 1, "files")
@@ -304,6 +315,7 @@ def worker_stage_metadata(payload: dict[str, Any]) -> dict[str, Any]:
             unit,
         )
 
+    projections: list[InitialProjection] = []
     try:
         write_cbz_metadata(
             request.source_path,
@@ -320,6 +332,7 @@ def worker_stage_metadata(payload: dict[str, Any]) -> dict[str, Any]:
             replace_managed=request.replace_managed,
             pdf_quality=request.pdf_quality,
             metadata_state=request.metadata_state,
+            on_projection=projections.append,
             shared_choices=request.shared_choices,
             preserve_genre_variants=request.preserve_genre_variants,
             preserve_hidden_fields=request.preserve_hidden_fields,
@@ -346,4 +359,7 @@ def worker_stage_metadata(payload: dict[str, Any]) -> dict[str, Any]:
         raise ArchiveMetadataStagingError("unsafe_archive") from None
     except (OSError, ValueError, RuntimeError):
         raise ArchiveMetadataStagingError("worker_failed") from None
-    return {"fingerprint": list(_fingerprint(directory / "metadata.cbz"))}
+    return _StagingResult(
+        fingerprint=_fingerprint(directory / "metadata.cbz"),
+        projection=projections[0] if projections else None,
+    ).model_dump(mode="json", exclude_none=True)

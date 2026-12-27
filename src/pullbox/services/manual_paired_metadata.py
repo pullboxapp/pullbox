@@ -51,10 +51,11 @@ from pullbox.services.metadata_series_refresh_state import (
 from pullbox.utilities.executors.archive_metadata_staging import stage_cbz_metadata_interruptible
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Callable
 
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+    from pullbox.services.acquisition_projection import InitialProjection
     from pullbox.services.manual_import_metadata_review import ReviewedManualMetadata
     from pullbox.utilities.executors.archive_metadata_staging import StagedArchiveMetadata
     from pullbox.utilities.executors.archive_subprocess import ControlCheck, ProgressCallback
@@ -172,6 +173,7 @@ async def materialize_manual_metadata(
     cancellation_check: ControlCheck | None = None,
     progress_callback: ProgressCallback | None = None,
     reviewed: ReviewedManualMetadata | None = None,
+    on_projection: Callable[[InitialProjection, str], None] | None = None,
 ) -> bool:
     """Stage both XML files privately, revalidate, then publish without overwrite."""
     directories = await asyncio.to_thread(_directories, target, Path(plan.root_path))
@@ -196,6 +198,11 @@ async def materialize_manual_metadata(
                 reviewed.approved_pair.metroninfo,
             ):
                 raise ValueError("Staged metadata differs from the reviewed pair.")
+        if staged.projection and on_projection:
+            from pullbox.core.library_file_ownership import build_managed_placement_signature
+
+            signature = await asyncio.to_thread(build_managed_placement_signature, staged.path)
+            on_projection(staged.projection, str(signature["content_digest"]))
         await _lock_plan(reader, plan)
         if await read_manual_metadata_plan(reader, plan.metadata.issues[0].local_id) != plan:
             raise ValueError("Import metadata or library settings changed; review before retrying.")

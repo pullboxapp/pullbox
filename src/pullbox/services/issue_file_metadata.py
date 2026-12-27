@@ -59,14 +59,17 @@ from pullbox.schemas.metadata_snapshot import (
     paired_rating,
 )
 from pullbox.services.archive_metadata_binding import (
+    ArchiveMetadataBinding,
     ArchiveMetadataBindingError,
     ArchiveMetadataTarget,
     archive_primary_identity,
+    assemble_archive_metadata_state,
     assemble_bound_archive_metadata,
     inspect_archive_metadata_target,
     read_archive_metadata_binding,
     require_unowned_metadata_file,
     revalidate_archive_metadata_binding,
+    select_archive_primary_identity,
 )
 from pullbox.services.archive_metadata_finalization import finalize_archive_publication
 from pullbox.services.archive_metadata_preservation import (
@@ -139,7 +142,9 @@ if TYPE_CHECKING:
     from pullbox.schemas.metadata_issue_arcs import ArcProjection
     from pullbox.schemas.metadata_labels import GenreProjection
     from pullbox.schemas.metadata_snapshot import MetadataSnapshot
+    from pullbox.schemas.metadata_sources import ProviderIssueRead
     from pullbox.schemas.publication import PublicationRead
+    from pullbox.services.acquisition_projection import InitialProjection
     from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReconciliation
     from pullbox.services.archive_metadata_rendering import RenderedArchiveMetadata
     from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
@@ -490,6 +495,19 @@ class PreparedFileMetadata:
     verified_id_additions_only: bool = False
     verified_reference_fields: frozenset[str] = frozenset()
     managed_replacements: frozenset[str] = frozenset()
+
+
+async def prepare_acquired_metadata(
+    session: AsyncSession, issue_id: int, *, limit: int
+) -> PreparedFileMetadata:
+    """First write uses the same evidence as Refresh, under the import writer policy."""
+    return await prepare_file_metadata(
+        session,
+        issue_id,
+        check_catalog_count=True,
+        automatic_pair=True,
+        approved_resource_limit=limit,
+    )
 
 
 async def prepare_file_metadata(
@@ -1596,12 +1614,63 @@ def _only_verified_id_additions(
     return not missing
 
 
-def _prepare(
-    target: ArchiveMetadataTarget,
+@dataclass(frozen=True)
+class _ResolvedPair:
+    series: MetadataSnapshot
+    issue: MetadataSnapshot
+    primary: ExternalIdentityRef | None
+    rendered: RenderedArchiveMetadata | None
+    conflicts: list[FileMetadataConflict]
+    editor_fields: list[IssueMetadataEditorField]
+    effective: IssueMetadataEditorReview | None
+    choices: FileMetadataChoices
+    shared_choices: SharedXmlChoices
+    corrections: frozenset[str]
+    removal: PublisherIdRemoval | None
+    normalize_format: tuple[str, str] | None
+    preserve_genre_variants: bool
+    metron_root: ET.Element
+
+
+def resolve_import_pair(
+    state: SeriesRefreshState,
+    files: ArchiveMetadataFiles,
+    *,
+    binding: ArchiveMetadataBinding | None = None,
+    issue_candidates: tuple[ProviderIssueRead, ...] = (),
+) -> tuple[_ResolvedPair, InitialProjection]:
+    """Resolve the first paired write without assuming any file fields are managed."""
+    from pullbox.services.acquisition_projection import initial_projection
+
+    projection = initial_projection(state, *preserved_roots(files))
+    member = state.issues[0]
+    archive = reconcile_archive_metadata(
+        files, story_baseline=member.baseline, import_credits=member.values.credits
+    )
+    resolved = resolve_metadata_pair(
+        state,
+        archive,
+        {},
+        binding=binding,
+        issue_candidates=issue_candidates,
+        automatic_pair=True,
+        genre_projection=projection.genre_projection,
+        arc_projection=projection.arc_projection,
+    )
+    if resolved.rendered is None or any(c.selected is None for c in resolved.conflicts):
+        raise ArchiveMetadataRenderError("library_value_conflict")
+    return resolved, projection
+
+
+def resolve_metadata_pair(
+    state: SeriesRefreshState,
     archive: ArchiveMetadataReconciliation,
     choices: FileMetadataChoices,
     editor: IssueMetadataEditorReview | None = None,
     *,
+    binding: ArchiveMetadataBinding | None = None,
+    issue_candidates: tuple[ProviderIssueRead, ...] = (),
+    converts: bool = False,
     previous_count: int | None = None,
     automatic_pair: bool = False,
     paired_date: bool = False,
@@ -1611,8 +1680,9 @@ def _prepare(
     file_credits: tuple[MetadataCredit, ...] = (),
     publisher_change: PublisherIdRemoval | None = None,
     publication: PublicationRead | None = None,
-) -> PreparedFileMetadata:
-    binding = target.binding
+) -> _ResolvedPair:
+    """Reconcile a verified input, without requiring an already-registered file."""
+    file_state = binding.file_metadata if binding else state
     files = archive.files
     managed = editor if isinstance(editor, ManagedIssueReview) else None
     if managed and managed.series_choices:
@@ -1621,7 +1691,6 @@ def _prepare(
         choices = {key: source for key, source in managed.series_choices.items()}
     if previous_count is not None:
         choices = {**choices, "series.issue_count": "library"}
-    converts = target.path.suffix.casefold() in {".cbr", ".cb7", ".pdf"}
     removal = None
     if publisher_change and managed and managed.file_revision:
         source = managed.series_choices.get("series.publisher")
@@ -1634,12 +1703,12 @@ def _prepare(
     managed_sync = not converts and (automatic_pair or bool(managed and managed.library_revision))
     normalize_format = None
     if "series.series_type" not in choices and (managed_sync or formats[0] == "Series"):
-        normalize_format = equivalent_format_change(binding.file_metadata, *formats)
+        normalize_format = equivalent_format_change(file_state, *formats)
     # Agreed file-only edition labels never reclassify the shared library series.
     keep_format = (
         managed_sync
         and "series.series_type" not in choices
-        and preserve_edition_format(binding.file_metadata, *formats)
+        and preserve_edition_format(file_state, *formats)
     )
     if normalize_format:
         choices = {**choices, "series.series_type": "library"}
@@ -1649,15 +1718,25 @@ def _prepare(
     if managed_sync and files.verified_collection:
         from pullbox.services.collection_titles import with_collection_title
 
-        archive = with_collection_title(archive, binding.metadata.issues[0], roots[1])
-    series, issue = assemble_bound_archive_metadata(binding, archive, now=datetime.now(UTC))
-    primary = archive_primary_identity(binding, archive)
+        archive = with_collection_title(archive, state.issues[0], roots[1])
+    if binding:
+        series, issue = assemble_bound_archive_metadata(
+            binding, archive, now=datetime.now(UTC), issue_candidates=issue_candidates
+        )
+        primary = archive_primary_identity(binding, archive)
+    else:
+        series, issue = assemble_archive_metadata_state(state, archive, now=datetime.now(UTC))
+        primary = select_archive_primary_identity(state, archive)
+        if verified_publisher_alias(state, archive, series, issue, state.publisher_names):
+            repairs = repairs | {"series.publisher"}
+        if not archive.metroninfo.issue.credits and comicinfo_credit_additions(
+            state, archive, issue
+        ):
+            repairs = repairs | {"issue.credits"}
     corrections: frozenset[str] = frozenset()
     verified_summary = False
     if not converts:
-        corrections = (
-            verified_comicinfo_corrections(binding.metadata, archive, series, issue) | repairs
-        )
+        corrections = verified_comicinfo_corrections(state, archive, series, issue) | repairs
         if paired_date:
             corrections = corrections | {"issue.cover_date"}
         corrections = corrections.difference(choices)
@@ -1672,7 +1751,7 @@ def _prepare(
                 corrections = corrections | {"series.publisher"}
             from pullbox.services.managed_appearance_sync import provider_managed
 
-            member = binding.metadata.issues[0]
+            member = state.issues[0]
             ci_text = archive.comicinfo.issue.description
             mi_text = archive.metroninfo.issue.description
             description = issue.values.description
@@ -1686,7 +1765,7 @@ def _prepare(
                 and not (editor and "description" in editor.edits)
                 and not isinstance(editor, RefreshedIssueReview)
                 and provider_managed(member.baseline, member, "description")
-                and identified_comicinfo(binding.metadata, archive, issue)
+                and identified_comicinfo(state, archive, issue)
             )
             if automatic_pair:
                 series = projected
@@ -1711,7 +1790,7 @@ def _prepare(
     fill_gaps = not converts and (suggest or (automatic_pair and editor is None))
     sync_conflicts = set()
     if managed_sync:
-        saved_issue = binding.metadata.issues[0]
+        saved_issue = state.issues[0]
         prices = saved_issue.values.prices
         if prices and issue.values.prices == prices and not (editor and "prices" in editor.edits):
             price_state = price_sync_state(roots[1], prices)
@@ -1744,7 +1823,7 @@ def _prepare(
     repeated: dict[str, tuple[str, ...]] = {}
     if fill_gaps:
         for tag in ("Characters", "Locations"):
-            names = repeated_labels(*roots, binding.metadata.issues[0], issue, tag)
+            names = repeated_labels(*roots, state.issues[0], issue, tag)
             if names is None:
                 continue
             if automatic_pair and tag == "Characters" and names:
@@ -1754,7 +1833,7 @@ def _prepare(
                 repeated[tag] = names
     series, issue, editor_fields, conflicts, shared_choices, rendered, effective = (
         review_metadata_pair(
-            binding.file_metadata,
+            file_state,
             files,
             archive,
             series,
@@ -1779,7 +1858,7 @@ def _prepare(
         row = next((c for c in conflicts if c.key == f"xml.{tag}"), None)
         if row and suggest and names:
             suggest_distinct_labels(
-                binding.metadata.issues[0].local_id,
+                state.issues[0].local_id,
                 editor_fields,
                 row,
                 roots[0].findtext(tag) or "",
@@ -1800,7 +1879,7 @@ def _prepare(
     if normalize_format or keep_format:
         conflicts = [row for row in conflicts if row.key != "series.series_type"]
     if suggest:
-        member = binding.metadata.issues[0]
+        member = state.issues[0]
         content_rating_choices(member, editor_fields, conflicts)
         suggest_sync_choices(
             conflicts,
@@ -1810,6 +1889,67 @@ def _prepare(
             comicvine_id=member.comicvine_id,
             verified_summary=verified_summary,
         )
+    return _ResolvedPair(
+        series,
+        issue,
+        primary,
+        rendered,
+        conflicts,
+        editor_fields,
+        effective,
+        choices,
+        shared_choices,
+        corrections,
+        removal,
+        normalize_format,
+        preserve_genre_variants,
+        roots[1],
+    )
+
+
+def _prepare(
+    target: ArchiveMetadataTarget,
+    archive: ArchiveMetadataReconciliation,
+    choices: FileMetadataChoices,
+    editor: IssueMetadataEditorReview | None = None,
+    *,
+    previous_count: int | None = None,
+    automatic_pair: bool = False,
+    paired_date: bool = False,
+    genre_projection: GenreProjection | None = None,
+    arc_projection: ArcProjection | None = None,
+    repairs: frozenset[str] = frozenset(),
+    file_credits: tuple[MetadataCredit, ...] = (),
+    publisher_change: PublisherIdRemoval | None = None,
+    publication: PublicationRead | None = None,
+) -> PreparedFileMetadata:
+    binding = target.binding
+    files = archive.files
+    managed = editor if isinstance(editor, ManagedIssueReview) else None
+    converts = target.path.suffix.casefold() in {".cbr", ".cb7", ".pdf"}
+    pair = resolve_metadata_pair(
+        binding.metadata,
+        archive,
+        choices,
+        editor,
+        binding=binding,
+        converts=converts and not automatic_pair,
+        previous_count=previous_count,
+        automatic_pair=automatic_pair,
+        paired_date=paired_date,
+        genre_projection=genre_projection,
+        arc_projection=arc_projection,
+        repairs=repairs,
+        file_credits=file_credits,
+        publisher_change=publisher_change,
+        publication=publication,
+    )
+    series, issue, primary = pair.series, pair.issue, pair.primary
+    rendered, conflicts = pair.rendered, pair.conflicts
+    editor_fields, effective = pair.editor_fields, pair.effective
+    choices, shared_choices = pair.choices, pair.shared_choices
+    corrections, removal = pair.corrections, pair.removal
+    normalize_format, preserve_genre_variants = pair.normalize_format, pair.preserve_genre_variants
     credit_removals = []
     if (
         managed
@@ -1983,7 +2123,7 @@ def _prepare(
         verified_reference_fields=verified_urls,
         verified_id_additions_only=automatic_pair
         and _only_verified_id_additions(
-            roots[1], binding.metadata.issues[0].identities, other_changes
+            pair.metron_root, binding.metadata.issues[0].identities, other_changes
         ),
     )
 
@@ -2026,6 +2166,7 @@ async def write_file_metadata(
     editor: IssueMetadataEditorReview | None = None,
     propagation_fields: frozenset[str] | None = None,
     automatic_pair: bool = False,
+    acquisition: bool = False,
     series_sync: bool = False,
     remember_size_limit: int | None = None,
 ) -> str:
@@ -2035,6 +2176,15 @@ async def write_file_metadata(
     from pullbox.services.metadata_sync_exemption import checked_sync_limit, require_exemption
     from pullbox.services.native_file_metadata import write_native_file_metadata
 
+    if acquisition and (
+        choices is not None
+        or editor
+        or propagation_fields
+        or automatic_pair
+        or series_sync
+        or job_id
+    ):
+        raise ArchivePublicationError("approval_changed")
     async with factory() as reader:
         native_conversion = await reader.scalar(
             select(LibraryConversion.id).where(
@@ -2055,6 +2205,7 @@ async def write_file_metadata(
             check_control=check_control,
             progress=progress,
             limit=limit,
+            acquisition=acquisition,
         )
     recovered = await recover_file_metadata(factory, operation)
     if recovered is PublicationState.FINALIZED:
@@ -2063,15 +2214,18 @@ async def write_file_metadata(
         raise ArchivePublicationError("approval_changed")
     await check_control()
     async with factory() as session:
-        prepared = await prepare_file_metadata(
-            session,
-            issue_id,
-            choices=choices,
-            editor=editor,
-            propagation_fields=propagation_fields,
-            check_catalog_count=automatic_pair,
-            automatic_pair=automatic_pair,
-        )
+        if acquisition:
+            prepared = await prepare_acquired_metadata(session, issue_id, limit=limit)
+        else:
+            prepared = await prepare_file_metadata(
+                session,
+                issue_id,
+                choices=choices,
+                editor=editor,
+                propagation_fields=propagation_fields,
+                check_catalog_count=automatic_pair,
+                automatic_pair=automatic_pair,
+            )
         if automatic_pair:
             from pullbox.services.metadata_sync import enabled, pair_review_reason
 
@@ -2173,8 +2327,10 @@ async def write_file_metadata(
                 plan = plan.model_copy(
                     update={"legacy_series_title": prepared.verified_series_title}
                 )
-            if automatic_pair or (
-                isinstance(editor, ManagedIssueReview) and editor.library_revision
+            if (
+                acquisition
+                or automatic_pair
+                or (isinstance(editor, ManagedIssueReview) and editor.library_revision)
             ):
                 # Persist the scope before publishing so restart recovery honors the same decision.
                 plan = plan.model_copy(

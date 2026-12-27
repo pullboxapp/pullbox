@@ -19,6 +19,7 @@ from pullbox.models.library import FileFormat
 from pullbox.models.library_conversion import LibraryConversion
 from pullbox.services.issue_file_metadata import (
     file_metadata_error,
+    prepare_acquired_metadata,
     prepare_file_metadata,
     recover_file_metadata,
     write_file_metadata,
@@ -207,7 +208,11 @@ async def finish_download_metadata(
                 if review is not None and recovered is not PublicationState.FINALIZED
                 else None
             )
-            prepared = await prepare_file_metadata(reader, issue_id, choices=choices)
+            prepared = (
+                await prepare_acquired_metadata(reader, issue_id, limit=limit)
+                if choices is None
+                else await prepare_file_metadata(reader, issue_id, choices=choices)
+            )
         if (
             choices is not None
             and review is not None
@@ -241,6 +246,7 @@ async def finish_download_metadata(
             check_control=check_control,
             progress=progress,
             choices=choices,
+            acquisition=choices is None,
         )
         await check_control()
         return Path(final_path)

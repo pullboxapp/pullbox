@@ -138,6 +138,7 @@ async def convert_library_file(
     require_paired_metadata: bool = False,
     repack_cbz: bool = False,
     reviewed_metadata: PreparedFileMetadata | None = None,
+    acquisition: bool = False,
     check_control: ControlCheck | None = None,
     progress: ProgressCallback | None = None,
 ) -> LibraryConvertOutcome:
@@ -202,6 +203,16 @@ async def convert_library_file(
         if not same_path_repack and (target.exists() or target.is_symlink() or target == source):
             raise FileExistsError
         await session.commit()
+        from pullbox.services.acquisition_projection import InitialProjection
+
+        projection = None
+        if reviewed_metadata and (
+            reviewed_metadata.genre_projection or reviewed_metadata.arc_projection
+        ):
+            projection = InitialProjection(
+                genre_projection=reviewed_metadata.genre_projection,
+                arc_projection=reviewed_metadata.arc_projection,
+            )
         async with prepare_conversion(
             source,
             backup,
@@ -215,6 +226,11 @@ async def convert_library_file(
             else None,
             primary_identity=reviewed_metadata.primary if reviewed_metadata else None,
             shared_choices=reviewed_metadata.shared_choices if reviewed_metadata else None,
+            projection=projection,
+            issue_only=acquisition,
+            corrections=reviewed_metadata.comicinfo_corrections
+            if reviewed_metadata
+            else frozenset(),
             expected_source=reviewed_metadata.target.fingerprint if reviewed_metadata else None,
             check_control=check_control,
             progress=progress,

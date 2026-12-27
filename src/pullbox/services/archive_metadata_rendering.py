@@ -858,6 +858,11 @@ def _render_credits(
     else:
         projected = comicinfo_credits(credits, existing=billed)
         for tag, role in COMICINFO_ROLES.items():
+            if not projected and tag == "Writer":
+                # Retain the empty credit marker in place across verification renders.
+                writer = ci.find(tag)
+                if writer is not None and not writer.text and not writer.attrib and not len(writer):
+                    continue
             names = [credit.name for credit in projected if role in credit.role.split(", ")]
             # Canonical credits sort by name. Keep the comic's billing order and
             # spacing only when every complete name occurs in the same role.
@@ -875,7 +880,7 @@ def _render_credits(
                 else None
             )
             set_text(ci, tag, distinct or ", ".join(names))
-        if not projected:
+        if not projected and ci.find("Writer") is None:
             ET.SubElement(ci, "Writer")
     credits = xml_credits(credits)
     previous = archive.metroninfo.issue.credits

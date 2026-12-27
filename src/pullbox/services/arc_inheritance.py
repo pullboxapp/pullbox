@@ -51,6 +51,17 @@ def _desired(member: RefreshEntityState) -> ArcProjection | None:
     return None
 
 
+def initial_arcs(member: RefreshEntityState, ci: Element, mi: Element) -> ArcProjection | None:
+    if (
+        ci.find("StoryArc") is not None
+        or ci.find("StoryArcNumber") is not None
+        or mi.find("Arcs") is not None
+    ):
+        return None
+    desired = _desired(member)
+    return desired if desired and desired.entries else None
+
+
 def _matches(ci: Element, mi: Element, entries: tuple[IssueArcEntry, ...]) -> bool:
     from pullbox.services.archive_metadata_preservation import editor_arc_value
 
@@ -62,9 +73,9 @@ def _matches(ci: Element, mi: Element, entries: tuple[IssueArcEntry, ...]) -> bo
 async def file_arcs(
     session: AsyncSession, target: ArchiveMetadataTarget, files: ArchiveMetadataFiles, *, sync: bool
 ) -> ArcProjection | None:
+    from pullbox.services.acquisition_projection import prior_projection
     from pullbox.services.archive_metadata_preservation import preserved_roots
     from pullbox.services.archive_metadata_publication import verified_source_digest
-    from pullbox.services.managed_appearance_sync import last_managed_write
 
     desired = _desired(target.binding.metadata.issues[0])
     if desired is None:
@@ -77,7 +88,7 @@ async def file_arcs(
     ):
         return desired if sync and desired.entries else None
     # Only a receipt for these exact bytes authorizes replacing inherited tags.
-    previous = await last_managed_write(session, target)
+    previous = await prior_projection(session, target)
     await session.commit()
     if not previous or not (prior := previous.arc_projection) or not prior.inherited:
         return None
@@ -106,14 +117,14 @@ def project_arcs(ci: Element, mi: Element, projection: ArcProjection) -> None:
 
 
 async def require_arc_proof(session: AsyncSession, plan: ArchivePublicationPlan) -> None:
+    from pullbox.services.acquisition_projection import prior_projection
     from pullbox.services.archive_metadata_publication import ArchivePublicationError
-    from pullbox.services.managed_appearance_sync import last_managed_write
 
     projection = plan.arc_projection
     if not projection:
         return
     if projection.previous:
-        previous = await last_managed_write(session, plan.target)
+        previous = await prior_projection(session, plan.target)
         if not (
             previous
             and previous.output_digest == plan.source_digest

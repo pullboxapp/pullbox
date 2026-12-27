@@ -376,12 +376,21 @@ async def _apply_inspected_conversion(
         await finish_short_mutation(
             asyncio.create_task(remove_original(plan, inspected["original"]))
         )
-    if plan.reviewed_metadata is not None:
+    if plan.reviewed_metadata is not None or plan.projection:
         assert plan.binding.file_id is not None and plan.binding.issue_id is not None
         binding = await read_archive_metadata_binding(
             session, plan.binding.file_id, expected_issue_id=plan.binding.issue_id
         )
-        await apply_bound_archive_metadata(session, binding, *plan.reviewed_metadata)
+        if plan.reviewed_metadata is not None:
+            await apply_bound_archive_metadata(
+                session, binding, *plan.reviewed_metadata, issue_only=plan.issue_only
+            )
+        if plan.projection:
+            from pullbox.services.acquisition_projection import record_projection
+
+            file = await session.get(LibraryFile, plan.binding.file_id)
+            assert file is not None
+            record_projection(file, binding.metadata, plan.output.digest, plan.projection)
     row.state, row.active = "complete", False
     await session.commit()
     return "complete"

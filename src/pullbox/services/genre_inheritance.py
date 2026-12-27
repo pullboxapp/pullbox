@@ -40,16 +40,16 @@ def _projection(state: SeriesRefreshState, *, previously_inherited: bool) -> Gen
 async def file_genres(
     session: AsyncSession, target: ArchiveMetadataTarget, files: ArchiveMetadataFiles, *, sync: bool
 ) -> GenreProjection | None:
+    from pullbox.services.acquisition_projection import prior_projection
     from pullbox.services.archive_metadata_preservation import embedded_labels, preserved_roots
     from pullbox.services.archive_metadata_publication import verified_source_digest
-    from pullbox.services.managed_appearance_sync import last_managed_write
 
     state = target.binding.metadata
     ci, mi = await asyncio.to_thread(preserved_roots, files, allow_price_review=True)
     if ci.find("Genre") is None and mi.find("Genres") is None:
         return inherited_genres(state) if sync else None
     # Matching text alone is not provenance. Never adopt an existing native list.
-    previous = await last_managed_write(session, target)
+    previous = await prior_projection(session, target)
     await session.commit()
     if not previous or not (prior := previous.genre_projection) or not prior.names:
         return None
@@ -71,14 +71,14 @@ async def file_genres(
 
 
 async def require_genre_proof(session: AsyncSession, plan: ArchivePublicationPlan) -> None:
+    from pullbox.services.acquisition_projection import prior_projection
     from pullbox.services.archive_metadata_publication import ArchivePublicationError
-    from pullbox.services.managed_appearance_sync import last_managed_write
 
     projection = plan.genre_projection
     if not projection:
         return
     if projection.previous:
-        previous = await last_managed_write(session, plan.target)
+        previous = await prior_projection(session, plan.target)
         if not (
             previous
             and previous.output_digest == plan.source_digest

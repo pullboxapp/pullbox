@@ -31,7 +31,7 @@ from pullbox.services.direct_metadata_file_proof import (
 )
 from pullbox.services.issue_file_metadata import (
     file_metadata_error,
-    prepare_file_metadata,
+    prepare_acquired_metadata,
     recover_file_metadata,
     write_file_metadata,
 )
@@ -173,7 +173,7 @@ class DirectMetadataHandoff:
                         "The saved direct-download path changed. Review it before retrying."
                     )
                 limit = await get_archive_size_limit_bytes(reader)
-                prepared = await prepare_file_metadata(reader, self.issue_id)
+                prepared = await prepare_acquired_metadata(reader, self.issue_id, limit=limit)
                 limit = max(limit, prepared.approved_resource_limit or 0)
             if not prepared.preview.ready:
                 raise DirectMetadataReviewError(
@@ -196,6 +196,7 @@ class DirectMetadataHandoff:
                     limit=limit,
                     check_control=control,
                     progress=progress,
+                    acquisition=True,
                 )
             async with factory.begin() as writer:
                 _, current_history = await self.owner(writer)

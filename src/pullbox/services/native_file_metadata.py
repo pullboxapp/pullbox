@@ -59,8 +59,12 @@ async def write_native_file_metadata(
     check_control: ControlCheck,
     progress: ProgressCallback,
     limit: int,
+    acquisition: bool = False,
 ) -> str:
-    from pullbox.services.issue_file_metadata import prepare_file_metadata
+    from pullbox.services.issue_file_metadata import (
+        prepare_acquired_metadata,
+        prepare_file_metadata,
+    )
 
     conversion_id = uuid5(operation, "native-metadata")
     await check_control()
@@ -70,8 +74,12 @@ async def write_native_file_metadata(
         )
         recovered = row is not None
         if row is None:
-            prepared = await prepare_file_metadata(
-                session, issue_id, choices=choices, approved_resource_limit=limit
+            prepared = (
+                await prepare_acquired_metadata(session, issue_id, limit=limit)
+                if acquisition
+                else await prepare_file_metadata(
+                    session, issue_id, choices=choices, approved_resource_limit=limit
+                )
             )
             if not prepared.preview.ready:
                 raise ArchivePublicationError("unresolved_conflicts")
@@ -90,6 +98,7 @@ async def write_native_file_metadata(
                     operation_id=conversion_id,
                     require_paired_metadata=True,
                     reviewed_metadata=prepared,
+                    acquisition=acquisition,
                     check_control=check_control,
                     progress=progress,
                 )
