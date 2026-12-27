@@ -234,7 +234,8 @@ async def create_job(
         job_type=body.job_type,
         config=body.config,
     )
-    await _enforce_utility_trash_retention(session)
+    if body.job_type != JobType.DB_CHECK_CLEANUP:
+        await _enforce_utility_trash_retention(session)
 
     job = await mgr.create_job(
         session=session,

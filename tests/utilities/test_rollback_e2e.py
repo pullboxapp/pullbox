@@ -255,7 +255,7 @@ class TestRollbackEdgeCases:
             mgr.transition(job, JobState.ROLLING_BACK)
 
     def test_db_check_rollback(self, tmp_path: Path) -> None:
-        """DB check execute then rollback: verify action recorded."""
+        """A legacy log entry is not evidence for a Database Check rollback."""
         from pullbox.utilities.executors.db_check_cleanup import DBCheckCleanupExecutor
 
         executor = DBCheckCleanupExecutor()
@@ -284,10 +284,8 @@ class TestRollbackEdgeCases:
             },
             job_config={},
         )
-        assert rollback_result.result == ItemResult.COMPLETED
-        # Check rollback log entry recorded
-        assert len(rollback_result.log_entries) >= 1
-        assert "rollback" in rollback_result.log_entries[0][1].lower()
+        assert rollback_result.result == ItemResult.FAILED
+        assert "recovery record" in rollback_result.error_message
 
 
 # ── Rollback State Machine Edge Cases ──────────────────────────

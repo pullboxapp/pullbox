@@ -116,3 +116,25 @@ async def test_create_job_enforces_trash_retention_cleanup(
     assert response.status_code == 201
     assert not old_file.exists()
     assert new_file.exists()
+
+
+@pytest.mark.asyncio
+async def test_database_check_does_not_purge_trash(
+    authenticated_client,
+    utility_trash_dir: Path,
+) -> None:  # type: ignore[no-untyped-def]
+    old = utility_trash_dir / "backup.cbz"
+    old.write_bytes(b"needed for recovery")
+    stamp = (datetime.now(tz=UTC) - timedelta(days=45)).timestamp()
+    os.utime(old, (stamp, stamp))
+    response = await authenticated_client.post(
+        "/api/v1/utilities/jobs",
+        json={
+            "job_type": "db_check_cleanup",
+            "display_name": "Database Check",
+            "config": {"mode": "execute", "checks": ["orphans"], "actions": []},
+        },
+        headers=_csrf_header_for(authenticated_client),
+    )
+    assert response.status_code == 201
+    assert old.read_bytes() == b"needed for recovery"

@@ -101,6 +101,25 @@ class RollbackExecutor(JobExecutor):
             .order_by(UtilityJobItem.item_index.desc())
         )
         completed_items = list(result.scalars().all())
+        if parent.job_type == JobType.DB_CHECK_CLEANUP:
+            # Keep original metadata in its parent row, not in worker payloads.
+            items = [
+                dict(
+                    db_check_item=item.id,
+                    file_path=item.file_path,
+                    operation=f"rollback_{item.operation}",
+                    original_job_type=parent.job_type,
+                )
+                for item in completed_items
+                if not item.warning_message
+            ]
+            if not items or any(
+                not i.after_state or i.after_state == "{}"
+                for i in completed_items
+                if not i.warning_message
+            ):
+                raise ValueError("This job has no complete Database Check recovery record.")
+            return {"items": items, "parent_job_id": parent.id, "parent_job_type": parent.job_type}
         parent_config = json.loads(parent.config or "{}")
         rollback_context = None
         if parent.job_type in {

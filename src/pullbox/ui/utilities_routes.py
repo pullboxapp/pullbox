@@ -452,6 +452,11 @@ async def load_utility_history_context(
         or 0
     )
 
+    from pullbox.utilities.db_check_undo import recoverable_checks
+
+    available_checks = await recoverable_checks(
+        session, [j.id for j in jobs if j.job_type == JobType.DB_CHECK_CLEANUP]
+    )
     history_jobs = [
         _utility_job_payload(
             job,
@@ -467,6 +472,7 @@ async def load_utility_history_context(
                 }
                 and job.state in (JobState.COMPLETED, JobState.CANCELLED)
                 and job.id not in blocked_rollback_parent_ids
+                and (job.job_type != JobType.DB_CHECK_CLEANUP or job.id in available_checks)
             ),
         )
         for job in jobs

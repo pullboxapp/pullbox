@@ -7,6 +7,7 @@ from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import joinedload
 
 from pullbox.core.exceptions import ConfigurationError, ValidationError
 from pullbox.core.file_safety import (
@@ -15,10 +16,19 @@ from pullbox.core.file_safety import (
     run_safety_checks,
 )
 from pullbox.core.library_file_ownership import build_file_identity_signature
+from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile, LibraryRoot
 from pullbox.models.series import Series
 from pullbox.services import db_check_service
 from pullbox.services.db_check_files import Scope, apply_moves, plan_moves, proof, scan_scope
+from pullbox.services.db_check_missing import (
+    DETAIL_FIELDS,
+    file_details,
+    ownership,
+    removal_options,
+    remove_missing,
+)
+from pullbox.services.file_variants import follow_verified_placement, placement
 from pullbox.services.rescan_checksums import digest_evidence
 from pullbox.services.rescan_ownership import missing
 from pullbox.services.series_rescan import inspect_rescan_file
@@ -129,7 +139,9 @@ async def _untracked(
     return findings
 
 
-async def _reindex(db: AsyncSession, scope: Scope, item: dict[str, Any], limit: int) -> str | None:
+async def _reindex(
+    db: AsyncSession, scope: Scope, item: dict[str, Any], limit: int, receipt: dict[str, Any]
+) -> str | None:
     file = await db.get(LibraryFile, item["record_id"], populate_existing=True)
     if not file or file.file_path != item["file_path"] or file.library_root_id != scope.root["id"]:
         return "File registration changed. Run preview again."
@@ -154,19 +166,12 @@ async def _reindex(db: AsyncSession, scope: Scope, item: dict[str, Any], limit: 
             return "File changed during inspection. Run preview again."
     except (ConfigurationError, FileSafetyError, ValueError, OSError):
         return "Archive could not be safely inspected. Run Integrity Check or Rescan."
-    for key in (
-        "file_name",
-        "file_size",
-        "page_count",
-        "file_modified_at",
-        "file_format",
-        "parsed_series",
-        "parsed_issue_number",
-        "parsed_year",
-        "parsed_publisher",
-        "has_comicinfo",
-    ):
+    previous = placement(file)
+    receipt.update(details=file_details(file), path=file.file_path, digest=digest, file_id=file.id)
+    for key in DETAIL_FIELDS:
         setattr(file, key, getattr(refreshed, key))
+    await follow_verified_placement(db, file, previous)
+    receipt.update(after=file_details(file), placement=placement(file))
     return None
 
 
@@ -186,10 +191,10 @@ async def execution_plan(db: AsyncSession, config: dict[str, Any]) -> dict[str, 
     approved = {}
     reindex = []
     for row in rows:
-        if row.suggested_action == "skip":
+        if row.suggested_action == "skip" and "remove" not in row.allowed_actions:
             continue
         action = dict(
-            operation=row.suggested_action,
+            operation="remove" if "remove" in row.allowed_actions else row.suggested_action,
             record_type=row.record_type,
             record_id=row.record_id,
             file_path=row.file_path,
@@ -227,7 +232,7 @@ async def execution_plan(db: AsyncSession, config: dict[str, Any]) -> dict[str, 
 
 
 async def apply_checked(
-    db: AsyncSession, item: dict[str, Any], context: dict[str, Any]
+    db: AsyncSession, item: dict[str, Any], context: dict[str, Any], receipt: dict[str, Any]
 ) -> str | None:
     changed = "The file, root or proposed action changed. Run Database Check preview again."
     expected = context.get("approved", {}).get(key(item))
@@ -237,10 +242,17 @@ async def apply_checked(
         scope = await scan_scope(db, str(context["scope"].folder))
         if scope != context["scope"] or await active_import_file_mutation_job_id(db) is not None:
             return changed
+        receipt.update(
+            db_check=1, kind=item["operation"], root=scope.root, folder=str(scope.folder)
+        )
+        if item["operation"] == "remove":
+            async with db.begin_nested():
+                await remove_missing(db, scope, item, receipt)
+            return None
         if item["operation"] == "reindex":
             if item["record_type"] != "library_file":
                 return changed
-            return await _reindex(db, scope, item, context["limit"])
+            return await _reindex(db, scope, item, context["limit"], receipt)
         if item["operation"] == "add":
             path = Path(item["file_path"])
             if not scope.safe(path):
@@ -250,16 +262,41 @@ async def apply_checked(
                 evidence = await asyncio.to_thread(proof, path)
                 if not evidence or evidence["content_digest"] != expected["digest"]:
                     return changed
-            outcome, reason = await apply_rescan_match(db, expected["series_id"], match)
-            return reason if outcome == "review" else None
+            issue = await db.scalar(
+                select(Issue)
+                .options(joinedload(Issue.series))
+                .where(Issue.id == expected["issue_id"])
+            )
+            if not issue:
+                return changed
+            receipt["status"] = issue.status
+            async with db.begin_nested():
+                outcome, reason = await apply_rescan_match(db, expected["series_id"], match)
+                if outcome == "review":
+                    return reason
+                if outcome != "added":
+                    raise ValidationError(changed)
+                file = (
+                    await db.scalars(select(LibraryFile).where(LibraryFile.file_path == str(path)))
+                ).one()
+                receipt.update(
+                    path=str(path),
+                    file_id=file.id,
+                    digest=expected["digest"],
+                    placement=placement(file),
+                    owner=ownership(issue),
+                )
+            return None
         if expected.get("repair_kind") == "verified_move":
             # A late placement failure becomes a warning, not a partially saved move.
             async with db.begin_nested():
                 if await apply_moves(db, scope, item["record_id"], expected):
+                    receipt.update(series_id=item["record_id"], move=expected)
                     return None
             return changed
         if expected.get("repair_kind") in {"library_file_root_id", "series_root_id"}:
             await db_check_service.apply_db_check_repair(db, item)
+            receipt.clear()
             return None
     except (OSError, ValidationError, ConfigurationError):
         return changed
@@ -283,9 +320,18 @@ async def plan(
     files = list(await db.scalars(select(LibraryFile).order_by(LibraryFile.id)))
     series = list(await db.scalars(select(Series)))
     moves = {}
-    if "stale" in checks:
+    possible_moves: set[int] = set()
+    absent = (
+        [f for f in files if scope.safe(Path(f.file_path)) and missing(Path(f.file_path))]
+        if "orphans" in checks
+        else []
+    )
+    # Even an orphans-only check must not release ownership of a renamed file.
+    if "stale" in checks or absent:
         paths = await asyncio.to_thread(scope.discover, {f.file_path for f in files})
-        moves = await plan_moves(db, scope, files, paths, series)
+        detected = await plan_moves(db, scope, files, paths, series, possible_moves)
+    if "stale" in checks:
+        moves = detected
         for sid, move in moves.items():
             items = move["files"]
             new = items[0]["new"] if len(items) == 1 else move["target_path"]
@@ -315,20 +361,32 @@ async def plan(
         )
     if "orphans" in checks:
         repaired = {item["id"] for m in moves.values() for item in m["files"]}
-        for f in files:
-            path = Path(f.file_path)
-            if f.id not in repaired and scope.safe(path) and missing(path):
-                findings.append(
-                    _finding(
-                        f"orphans-{f.id}",
-                        "orphans",
-                        "library_file",
-                        f.file_path,
-                        "File not found. Check the mount or restore the file, then run "
-                        "preview again. Registration retained.",
-                        record=f.id,
-                    )
+        options = await removal_options(db, scope, files, absent, possible_moves)
+        for f in absent:
+            if f.id in repaired:
+                continue
+            evidence = options.get(f.id, {})
+            message = "Check the folder, checksum and other copies. Registration retained."
+            if f.id in possible_moves:
+                message = "Possible move. Check untracked files before removing this record."
+            if evidence:
+                status = evidence["next_status"].title()
+                message = (
+                    f"Missing file. Remove record sets #{evidence['number']} to {status}. "
+                    "No files will be deleted."
                 )
+            finding = _finding(
+                f"orphans-{f.id}",
+                "orphans",
+                "library_file",
+                f.file_path,
+                message,
+                record=f.id,
+                **evidence,
+            )
+            if evidence:
+                finding.allowed_actions.append("remove")
+            findings.append(finding)
     if "referential" in checks:
         for raw in await db_check_service.build_referential_findings(db):
             item = DBCheckPreviewFinding(**raw)
@@ -351,6 +409,8 @@ async def plan(
                 item.suggested_action = "skip"
             if item.suggested_action == "skip":
                 item.allowed_actions = ["skip"]
+            elif item.context.get("repair_kind") in {"library_file_root_id", "series_root_id"}:
+                item.description += " Run root repairs separately. They cannot be rolled back."
             findings.append(item)
     if "reindex" in checks:
         findings.append(

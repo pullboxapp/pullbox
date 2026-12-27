@@ -68,7 +68,11 @@ def _prior_path(row: StoryArcPlacement, file: VerifiedFile, arc: StoryArc) -> st
 
 
 async def detach_arc_sources(
-    db: AsyncSession, file_ids: list[int], verified: dict[int, VerifiedFile]
+    db: AsyncSession,
+    file_ids: list[int],
+    verified: dict[int, VerifiedFile],
+    *,
+    saved_checksum_only: bool = False,
 ) -> None:
     """Keep the arc artifact and chapter. Only a current, proven source may return."""
     for ids in batched(file_ids, 400):
@@ -127,7 +131,9 @@ async def detach_arc_sources(
                 and before is not None
                 and _eligible(row, member, arc)
                 and file.issue_id == member.issue_id
-                and file.stamp is not None
+                # Database Check can no longer stat a missing source. The prior
+                # arc fingerprint and the returning bytes must both match.
+                and (file.stamp is not None or saved_checksum_only)
                 and file.checksum
                 and (row.source_fingerprint or {}).get("sha256") == file.checksum
                 and isinstance(result.get("target_fingerprint"), dict)

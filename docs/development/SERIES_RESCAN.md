@@ -116,6 +116,28 @@ ownership. Quarantine is separate: its rollback verifies the saved bytes
 and checks that the file and issue are still available before restoring
 the registration, page count, original metadata, naming and cover decision.
 
+## Database Check
+
+Database Check scopes a preview to one enabled library root. It skips nested
+roots, hidden staging folders, Trash and Story Arc placements. Untracked files
+must pass Rescan identity and edition checks before registration. Otherwise
+**Review in Import** opens the folder in place without starting a scan.
+
+**Remove record** is opt-in. The default is **Skip**, including when a
+registered file is missing. A missing folder, uncertain checksum, competing
+copy or possible move is not proof of a lost file. A verified move repairs
+the existing registration instead. Removing a registration never deletes
+physical files or purges Trash. Monitored issues return to Wanted unless
+manually skipped; unmonitored issues return to Skipped.
+
+Database Check rollback uses the recovery data in Utilities history. Keep
+the job until recovery is complete. Return missing or moved comics to their
+original paths before rolling back. Pullbox checks the bytes, location and
+ownership again; rollback does not move files or replace a newer acquisition.
+Retrying a partial rollback only revisits outstanding items. Older jobs,
+warning-only checks and corrections to invalid root assignments do not have
+a complete recovery record. Run root corrections separately.
+
 ## Comic File Synchronization
 
 When **Settings > Metadata > Synchronize comic files** is enabled, completing

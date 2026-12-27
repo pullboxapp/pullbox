@@ -168,6 +168,25 @@ class TestStaleFileDetection:
 class TestValidateConfig:
     """Verify config validation."""
 
+    @pytest.mark.parametrize("actions", [None, ["remove"], [{"context": "bad"}]])
+    def test_invalid_actions(self, actions: object) -> None:
+        errors = DBCheckCleanupExecutor().validate_config(
+            {"checks": ["orphans"], "actions": actions}
+        )
+        assert any("actions" in error for error in errors)
+
+    def test_root_correction_cannot_disable_recovery_for_other_actions(self) -> None:
+        executor = DBCheckCleanupExecutor()
+        root = {"operation": "repair", "context": {"repair_kind": "series_root_id"}}
+        checks = ["referential", "orphans"]
+        assert not executor.validate_config(
+            {"checks": checks, "actions": [root, {"operation": "skip"}]}
+        )
+        errors = executor.validate_config(
+            {"checks": checks, "actions": [root, {"operation": "remove"}]}
+        )
+        assert any("separately" in error for error in errors)
+
     def test_valid_config(self) -> None:
         executor = DBCheckCleanupExecutor()
         errors = executor.validate_config(
@@ -247,8 +266,8 @@ class TestProcessItem:
 class TestRollback:
     """Verify rollback behavior."""
 
-    def test_rollback_returns_completed(self) -> None:
-        """DB cleanup rollback records the undo action."""
+    def test_rollback_without_receipt_fails_closed(self) -> None:
+        """A record ID alone cannot authorize an ownership change."""
         executor = DBCheckCleanupExecutor()
         result = executor.rollback_item(
             item_data={
@@ -259,7 +278,8 @@ class TestRollback:
             job_config={},
         )
         assert result.item_id == "rb-001"
-        assert isinstance(result.result, ItemResult)
+        assert result.result == ItemResult.FAILED
+        assert "recovery record" in result.error_message
 
 
 # ── DB Check Edge Cases ──────────────────────────────────────

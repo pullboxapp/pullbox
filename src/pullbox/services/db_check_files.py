@@ -143,6 +143,7 @@ async def plan_moves(
     files: list[LibraryFile],
     paths: list[Path],
     series: list[Series],
+    possible_moves: set[int],
 ) -> dict[int, dict[str, Any]]:
     """Pair unique saved checksums only. Never split a folder move into delete and add."""
     missing_files = [
@@ -159,14 +160,24 @@ async def plan_moves(
     counts = Counter(digests.values())
     sizes = {f.file_size for f in missing_files if digests[f.id]}
     candidates: dict[str, list[Path]] = defaultdict(list)
+    unreadable_sizes = set()
     for path in paths:
         try:
-            if path.stat().st_size not in sizes:
+            size = path.stat().st_size
+            if size not in sizes:
                 continue
         except OSError:
+            possible_moves.update(f.id for f in missing_files)
             continue
         if signature := await asyncio.to_thread(proof, path):
             candidates[signature["content_digest"]].append(path)
+        else:
+            unreadable_sizes.add(size)
+    possible_moves.update(
+        f.id
+        for f in missing_files
+        if digests[f.id] in candidates or f.file_size in unreadable_sizes
+    )
     owners = dict(
         (
             await db.execute(

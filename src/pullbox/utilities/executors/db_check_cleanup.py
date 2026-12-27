@@ -8,6 +8,7 @@ and metadata refresh work for tracked library files.
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from pullbox.utilities.base_executor import (
     RuntimeLogEntry,
 )
 from pullbox.utilities.db_check_plan import apply_checked, execution_plan, key
+from pullbox.utilities.db_check_undo import undo_item
 
 logger = structlog.get_logger(__name__)
 
@@ -122,6 +124,21 @@ class DBCheckCleanupExecutor(JobExecutor):
                     errors.append(
                         f"Unknown check type: {check}. Valid: {', '.join(sorted(_VALID_CHECKS))}"
                     )
+        submitted = job_config.get("actions", [])
+        if not isinstance(submitted, list) or any(
+            not isinstance(a, dict) or not isinstance(a.get("context", {}), dict) for a in submitted
+        ):
+            return [*errors, "Invalid actions. Run Database Check preview again."]
+        actions = [a for a in submitted if a.get("operation") != "skip"]
+        root_repairs = [
+            a
+            for a in actions
+            if a.get("context", {}).get("repair_kind") in {"library_file_root_id", "series_root_id"}
+        ]
+        if root_repairs and len(root_repairs) != len(actions):
+            errors.append(
+                "Run library root repairs separately so other changes can be rolled back."
+            )
         return errors
 
     async def build_job_context(self, session: Any, job_config: dict[str, Any]) -> dict[str, Any]:
@@ -193,23 +210,22 @@ class DBCheckCleanupExecutor(JobExecutor):
         job_config: dict[str, Any],
         job_context: dict[str, Any] | None = None,
     ) -> ProcessedItem:
-        """Record rollback intent for DB cleanup actions.
-
-        Full DB rollback would re-insert deleted records from before_state.
-        For now, records the rollback action.
-        """
-        start = time.monotonic()
+        """Defer ownership validation and reversal to the job item transaction."""
         item_id = item_data.get("id", "unknown")
-        duration_ms = int((time.monotonic() - start) * 1000)
+        if not item_data.get("db_check_item"):
+            return ProcessedItem(
+                item_id=item_id,
+                result=ItemResult.FAILED,
+                error_message="No verified Database Check recovery record is available.",
+            )
+        return ProcessedItem(item_id=item_id, result=ItemResult.COMPLETED)
 
-        return ProcessedItem(
-            item_id=item_id,
-            result=ItemResult.COMPLETED,
-            duration_ms=duration_ms,
-            log_entries=[
-                ("INFO", f"Rollback recorded for {item_id}", {}),
-            ],
-        )
+    async def apply_rollback_result(
+        self, session: Any, item_data: dict[str, Any], processed: ProcessedItem
+    ) -> ApplyResult:
+        if processed.result == ItemResult.COMPLETED:
+            await undo_item(session, item_data)
+        return ApplyResult()
 
     async def apply_item_result(
         self,
@@ -227,7 +243,8 @@ class DBCheckCleanupExecutor(JobExecutor):
         operation = item_data.get("operation", "skip")
         if operation == "skip":
             return ApplyResult()
-        reason = await apply_checked(session, item_data, job_context or {})
+        receipt: dict[str, Any] = {}
+        reason = await apply_checked(session, item_data, job_context or {}, receipt)
         if reason:
             item.warning_message = reason
             return ApplyResult(
@@ -239,6 +256,8 @@ class DBCheckCleanupExecutor(JobExecutor):
                     )
                 ],
             )
+        if receipt:
+            item.after_state = json.dumps(receipt)
         return ApplyResult(
             extra_logs=[
                 RuntimeLogEntry(

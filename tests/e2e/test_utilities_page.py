@@ -3749,6 +3749,50 @@ class TestUtilitiesPage:
         authed_page.reload()
         expect(authed_page.get_by_test_id("import-collection-source-path")).to_have_value("")
 
+    def test_db_check_removal_requires_confirmation(
+        self,
+        authed_page,
+        seeded_server: str,  # type: ignore[no-untyped-def]
+    ) -> None:
+        page = UtilitiesDbCheckPage(authed_page, seeded_server)
+        page.goto()
+        authed_page.route(
+            "**/api/v1/utilities/db-check/preview",
+            lambda route: route.fulfill(
+                json={
+                    "findings": [
+                        {
+                            "finding_id": "missing-1",
+                            "check_type": "orphans",
+                            "file_path": "/comics/Example/Example 001.cbz",
+                            "description": "Missing file. Removing this record sets issue #1 to Wanted.",
+                            "suggested_action": "skip",
+                            "allowed_actions": ["skip", "remove"],
+                            "context": {"next_status": "wanted"},
+                        }
+                    ]
+                }
+            ),
+        )
+        queued = []
+        authed_page.route(
+            "**/api/v1/utilities/jobs",
+            lambda route: (queued.append(route.request.post_data_json), route.fulfill(json={})),
+        )
+        page.run_preview()
+        start = page.workspace.get_by_role("button", name="Start cleanup")
+        expect(start).to_be_disabled()
+        page.findings.get_by_role("button", name="Remove record").click(timeout=2500)
+        start.click()
+        expect(authed_page.get_by_text("Remove missing file records?")).to_be_visible()
+        authed_page.keyboard.press("Escape")
+        expect(authed_page.get_by_text("Remove missing file records?")).to_be_hidden()
+        assert not queued
+        start.click()
+        authed_page.get_by_role("button", name="Remove records", exact=True).click()
+        expect(page.findings).to_be_hidden()
+        assert queued[0]["config"]["actions"][0]["operation"] == "remove"
+
     def test_db_check_preview_path_uses_shared_tooltip_and_findings_spacing(
         self,
         authed_page,

@@ -12947,6 +12947,7 @@ function utilitiesDbCheckPage(config) {
     },
 
     formatActionLabel: function (action) {
+      if (action === "remove") return "Remove record";
       if (action === "delete") return "Delete";
       if (action === "add") return "Add";
       if (action === "repair") return "Repair";
@@ -13086,6 +13087,29 @@ function utilitiesDbCheckPage(config) {
           this.findings = [];
           this.previewLoaded = false;
           return;
+        }
+        var roots = otherActions.filter(function (finding) {
+          return ["series_root_id", "library_file_root_id"].includes(finding.context?.repair_kind);
+        });
+        if (roots.length && roots.length !== otherActions.length) {
+          this.validationError = "Run library root repairs separately so other changes can be rolled back.";
+          return;
+        }
+        var removals = otherActions.filter(function (finding) {
+          return finding.current_action === "remove";
+        });
+        if (removals.length) {
+          var wanted = removals.filter(function (finding) {
+            return finding.context.next_status === "wanted";
+          }).length;
+          var approved = await pbConfirm({
+            title: "Remove missing file records?",
+            message: "Wanted: " + wanted + ". Skipped: " + (removals.length - wanted) +
+              ". Wanted issues can be downloaded again. No files will be deleted. " +
+              "Rollback requires the original files at their saved paths.",
+            confirmText: "Remove records",
+          });
+          if (!approved) return;
         }
         var response = await fetch("/api/v1/utilities/jobs", {
           method: "POST",
