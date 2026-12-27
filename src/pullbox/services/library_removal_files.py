@@ -11,7 +11,7 @@ from threading import Event
 
 from pullbox.core.exceptions import ValidationError
 from pullbox.services.archive_metadata_binding import FileFingerprint
-from pullbox.services.archive_metadata_publication import _fingerprint
+from pullbox.services.archive_metadata_publication import _digest, _fingerprint
 from pullbox.services.library_conversion_files import matches, sync_directory
 from pullbox.services.library_mutation_coordination import finish_short_mutation
 from pullbox.services.library_removal import RemovalPlan, _check_locations
@@ -151,6 +151,16 @@ def copy_payload(plan: RemovalPlan, stop: Event) -> tuple[FileFingerprint, str]:
     result = _fingerprint(plan.trash_stage)
     assert result is not None
     return result, digest
+
+
+def library_digest(path: Path, stop: Event) -> str:
+    """Use the registered SHA-256 for files and a content manifest for entire trees."""
+    before = _fingerprint(path)
+    if before is None:
+        raise ValidationError("The removal payload is missing.")
+    if stat.S_ISREG(before[5]):
+        return _digest(path, before, stop)
+    return payload_digest(path, stop)
 
 
 def payload_digest(path: Path, stop: Event) -> str:

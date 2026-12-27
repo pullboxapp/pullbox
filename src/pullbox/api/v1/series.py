@@ -326,33 +326,20 @@ async def bulk_delete_series(
     session: DbSession,
 ) -> dict[str, int]:
     """Bulk-delete multiple series."""
-    from pullbox.services.story_arc_series_detachment import (
-        check_series_arc_work,
-        reserve_series_arc_work,
-    )
+    from pullbox.services.story_arc_series_detachment import check_series_arc_work
 
-    verified = None
+    staged = None
     trash_dir = None
     if body.delete_files or body.delete_folder:
         trash_dir = await resolve_configured_utility_trash_dir(
             session, expected_trash_enabled=body.expected_trash_enabled
         )
-    if len(body.series_ids) > 1:
+        if len(body.series_ids) > 1:
+            staged = await SeriesService.stage_series_files(
+                session, body.series_ids, delete_folder=body.delete_folder, trash_dir=trash_dir
+            )
+    elif len(body.series_ids) > 1:
         await check_series_arc_work(session, body.series_ids)
-        if body.delete_files or body.delete_folder:
-            from pullbox.models.issue import Issue
-            from pullbox.models.library import LibraryFile
-            from pullbox.services.library_disposal import verify_files
-
-            files = (
-                await session.scalars(
-                    select(LibraryFile)
-                    .join(Issue, LibraryFile.issue_id == Issue.id)
-                    .where(Issue.series_id.in_(body.series_ids))
-                )
-            ).all()
-            verified = await verify_files(session, files)
-            await reserve_series_arc_work(session, body.series_ids)
     deleted = 0
     skipped = 0
     for sid in body.series_ids:
@@ -362,7 +349,7 @@ async def bulk_delete_series(
                 sid,
                 delete_files=body.delete_files,
                 delete_folder=body.delete_folder,
-                verified_files=verified,
+                staged=staged,
                 trash_dir=trash_dir,
             )
             deleted += 1

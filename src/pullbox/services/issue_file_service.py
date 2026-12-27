@@ -14,14 +14,11 @@ from pullbox.core.config_resolver import load_system_config_values
 from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import LibraryFile
-from pullbox.services.library_disposal import dispose_files, verify_files
-from pullbox.services.library_mutation_coordination import lock_file_mutation_admission
+from pullbox.services.library_disposal import dispose_files
 from pullbox.utilities.settings import resolve_trash_directory
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
-
-    from pullbox.models.series import Series
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,28 +71,15 @@ async def delete_issue_library_file(
     if issue.library_file is None:
         raise ValidationError("Issue does not have a linked library file.")
     library_file = issue.library_file
-    root = library_file.library_root
-    verified = await verify_files(session, [library_file])
-    await lock_file_mutation_admission(session)
-    if await session.scalar(
-        select(LibraryFile.id).where(LibraryFile.copy_issue_id == issue_id).limit(1)
-    ):
-        raise ValidationError(
-            "Unlink the additional digital copies before removing the primary file."
-        )
-
     file_path = Path(library_file.file_path)
     trash_dir = await resolve_configured_utility_trash_dir(
         session, expected_trash_enabled=expected_trash_enabled
     )
-    removed = await dispose_files(
-        session, [library_file], root=root, trash=trash_dir, verified=verified
-    )
+    removed = await dispose_files(session, [library_file], trash=trash_dir)
     trash_path = removed.get(file_path)
 
     await session.delete(library_file)
-    issue.status = IssueStatus.WANTED if _series_is_monitored(issue.series) else IssueStatus.SKIPPED
-    issue.manual_skip = False
+    issue.status = status_after_removal(issue)
     await session.flush()
 
     return IssueFileDeleteResult(
@@ -107,5 +91,8 @@ async def delete_issue_library_file(
     )
 
 
-def _series_is_monitored(series: Series | None) -> bool:
-    return bool(series is not None and series.monitored)
+def status_after_removal(issue: Issue) -> IssueStatus:
+    """Preserve a manual skip, otherwise follow the parent series."""
+    if issue.manual_skip or issue.series is None or not issue.series.monitored:
+        return IssueStatus.SKIPPED
+    return IssueStatus.WANTED

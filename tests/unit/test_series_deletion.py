@@ -263,6 +263,9 @@ class TestBasicDeletion:
         ):
             await SeriesService.delete(session, series.id)
             await session.flush()
+            assert (active_base / str(series.id) / "series.jpg").is_file()
+            assert (legacy_base / str(series.id) / "series.jpg").is_file()
+            await session.commit()
 
         assert not (active_base / str(series.id)).exists()
         assert not (legacy_base / str(series.id)).exists()
@@ -351,10 +354,10 @@ class TestFileDeletion:
         assert await session.get(Series, series.id) is None
 
     @pytest.mark.asyncio
-    async def test_delete_files_handles_unlink_os_error(
+    async def test_delete_files_handles_staging_os_error(
         self, session: AsyncSession, library_root: LibraryRoot
     ) -> None:
-        """An unlink failure must not silently detach an owned file."""
+        """A staging failure must not silently detach an owned file."""
         series = await _seed_series(session)
         issue = await _seed_issue(session, series.id)
         path = Path(library_root.path) / "Batman 001.cbz"
@@ -362,7 +365,10 @@ class TestFileDeletion:
         file = await _seed_library_file(session, issue.id, library_root.id, file_path=str(path))
 
         with (
-            patch("pathlib.Path.unlink", side_effect=OSError("Permission denied")),
+            patch(
+                "pullbox.services.library_removal.rename_path_without_overwrite",
+                side_effect=OSError("Permission denied"),
+            ),
             pytest.raises(ValidationError, match="permissions"),
         ):
             await SeriesService.delete(session, series.id, delete_files=True)
@@ -474,7 +480,10 @@ class TestFolderDeletion:
         series = await _seed_series(session, path=str(folder))
 
         with (
-            patch("shutil.rmtree", side_effect=PermissionError("read-only")),
+            patch(
+                "pullbox.services.library_removal.rename_path_without_overwrite",
+                side_effect=PermissionError("read-only"),
+            ),
             pytest.raises(ValidationError, match="permissions"),
         ):
             await SeriesService.delete(session, series.id, delete_folder=True)
@@ -718,7 +727,26 @@ class TestFolderDeletion:
 
 
 class TestDownloadCancellation:
-    """Active downloads are cancelled on the client before series deletion."""
+    """Only committed deletions can cancel active downloads."""
+
+    @pytest.mark.asyncio
+    async def test_rollback_keeps_download_and_cover(self, session: AsyncSession) -> None:
+        series = await _seed_series(session)
+        issue = await _seed_issue(session, series.id)
+        download = await _seed_download(session, issue.id)
+        await session.commit()
+        download_id = download.id
+        with (
+            patch("pullbox.services.series_service._cancel_download_on_client") as cancel,
+            patch("pullbox.services.series_service.purge_series_cover_cache") as purge,
+            patch("pullbox.tasks.download_task._clear_progress") as clear,
+        ):
+            await SeriesService.delete(session, series.id)
+            await session.rollback()
+        cancel.assert_not_awaited()
+        purge.assert_not_awaited()
+        clear.assert_not_called()
+        assert (await session.get(DownloadHistory, download_id)).state == DownloadState.DOWNLOADING
 
     @pytest.mark.asyncio
     async def test_active_download_cancelled_on_sabnzbd(self, session: AsyncSession) -> None:
@@ -745,7 +773,7 @@ class TestDownloadCancellation:
             patch("pullbox.tasks.download_task._clear_progress"),
         ):
             await SeriesService.delete(session, series.id)
-            await session.flush()
+            await session.commit()
 
         mock_client.remove_download.assert_called_once_with("nzo_abc", delete_files=True)
 
@@ -774,7 +802,7 @@ class TestDownloadCancellation:
             patch("pullbox.tasks.download_task._clear_progress"),
         ):
             await SeriesService.delete(session, series.id)
-            await session.flush()
+            await session.commit()
 
         mock_client.remove_download.assert_called_once_with("hash_abc", delete_files=True)
 
@@ -795,6 +823,7 @@ class TestDownloadCancellation:
             )
             mock_reg_cls.return_value = mock_reg
             await SeriesService.delete(session, series.id)
+            await session.commit()
 
         # Download record cascades with the series, so we can't check it after delete.
         # The important thing is it didn't raise.
@@ -817,6 +846,7 @@ class TestDownloadCancellation:
             )
             mock_reg_cls.return_value = mock_reg
             await SeriesService.delete(session, series.id)
+            await session.commit()
 
         mock_clear.assert_called_once_with(dl_id)
 
@@ -842,7 +872,7 @@ class TestDownloadCancellation:
             mock_reg.get_nzb_client.return_value = mock_client
             mock_reg_cls.return_value = mock_reg
             await SeriesService.delete(session, series.id)
-            await session.flush()
+            await session.commit()
 
         assert mock_client.remove_download.call_count == 2
 
@@ -860,7 +890,7 @@ class TestDownloadCancellation:
             patch("pullbox.tasks.download_task._clear_progress"),
         ):
             await SeriesService.delete(session, series.id)
-            await session.flush()
+            await session.commit()
 
         # register_download_clients not called since no external_id
         mock_reg_dl.assert_not_called()
@@ -886,7 +916,7 @@ class TestDownloadCancellation:
             mock_reg.get_nzb_client.return_value = mock_client
             mock_reg_cls.return_value = mock_reg
             await SeriesService.delete(session, series.id)
-            await session.flush()
+            await session.commit()
 
         assert await session.get(Series, series.id) is None
 
@@ -905,7 +935,7 @@ class TestDownloadCancellation:
             patch("pullbox.tasks.download_task._clear_progress") as mock_clear,
         ):
             await SeriesService.delete(session, series.id)
-            await session.flush()
+            await session.commit()
 
         mock_reg_dl.assert_not_called()
         mock_clear.assert_not_called()
@@ -937,7 +967,7 @@ class TestDownloadCancellation:
             mock_reg.get_nzb_client.return_value = mock_client
             mock_reg_cls.return_value = mock_reg
             await SeriesService.delete(session, series.id)
-            await session.flush()
+            await session.commit()
 
         assert mock_client.remove_download.call_count == 5
 
@@ -977,7 +1007,7 @@ class TestCombinedScenarios:
             mock_reg.get_nzb_client.return_value = mock_client
             mock_reg_cls.return_value = mock_reg
             await SeriesService.delete(session, series.id, delete_files=True, delete_folder=True)
-            await session.flush()
+            await session.commit()
 
         mock_client.remove_download.assert_called_once()
         assert not folder.exists()
@@ -1011,7 +1041,7 @@ class TestCombinedScenarios:
             mock_reg.get_nzb_client.return_value = mock_client
             mock_reg_cls.return_value = mock_reg
             await SeriesService.delete(session, series.id)
-            await session.flush()
+            await session.commit()
 
         # Only the DOWNLOADING one should trigger client cancel
         mock_client.remove_download.assert_called_once_with("active_1", delete_files=True)

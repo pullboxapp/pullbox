@@ -238,7 +238,7 @@ def recent_trash_batch(path: Path, trash_dir: Path, cutoff_ns: int) -> bool:
     return moved.timestamp() * 1e9 > cutoff_ns
 
 
-def move_path_to_utility_trash(
+def utility_trash_destination(
     source: Path,
     trash_dir: Path,
     *,
@@ -260,6 +260,20 @@ def move_path_to_utility_trash(
     )
     if not trash_dest.resolve().is_relative_to(trash_dir) or trash_dest.resolve() != trash_dest:
         raise ValueError("Invalid destination in Trash.")
+    return trash_dest
+
+
+def move_path_to_utility_trash(
+    source: Path,
+    trash_dir: Path,
+    *,
+    relative_path: str | Path | None = None,
+) -> Path:
+    """Move utility work outside the managed deletion journal."""
+    trash_dest = utility_trash_destination(source, trash_dir, relative_path=relative_path)
+    info = source.lstat()
+    grouped = not stat.S_ISREG(info.st_mode) or info.st_nlink > 1
+    now = datetime.now(UTC)
     trash_dest.parent.mkdir(parents=True, exist_ok=True)
 
     shutil.move(str(source), str(trash_dest))

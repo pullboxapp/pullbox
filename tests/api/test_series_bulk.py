@@ -707,7 +707,7 @@ class TestBulkDelete:
             delete_files=True,
             delete_folder=False,
             trash_dir=None,
-            verified_files=None,
+            staged=None,
         )
 
     @pytest.mark.asyncio

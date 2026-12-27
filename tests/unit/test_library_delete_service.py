@@ -88,13 +88,10 @@ async def _seed_series_issue_file(
     return series, issue, library_file
 
 
-def test_path_helpers_and_permanent_delete(tmp_path: Path) -> None:
+def test_path_helpers(tmp_path: Path) -> None:
     root = tmp_path / "library"
     child = root / "Series"
     child.mkdir(parents=True)
-    file_path = child / "issue.cbz"
-    file_path.write_bytes(b"comic")
-
     assert library_delete_service._is_relative_to(child, root) is True
     assert library_delete_service._is_relative_to(root, child) is False
     assert library_delete_service._path_prefix(Path("/tmp/library/")) == "/tmp/library"
@@ -102,18 +99,6 @@ def test_path_helpers_and_permanent_delete(tmp_path: Path) -> None:
     assert library_delete_service._normalize_series_path(str(child)) == str(
         child.resolve(strict=False)
     )
-
-    library_disposal.delete_path_permanently(file_path)
-    assert not file_path.exists()
-
-    nested = child / "nested"
-    nested.mkdir()
-    (nested / "issue.cbz").write_bytes(b"comic")
-    library_disposal.delete_path_permanently(nested)
-    assert not nested.exists()
-
-    with pytest.raises(ValidationError, match="no longer exists"):
-        library_disposal.delete_path_permanently(nested)
 
 
 def test_status_after_library_file_removed_respects_issue_intent() -> None:
@@ -556,7 +541,6 @@ async def test_delete_library_entry_preserves_referenced_file_in_mixed_folder(
 async def test_delete_library_entry_trashes_folder_and_clears_nested_series_paths(
     db_session: AsyncSession,
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root_path = tmp_path / "library"
     folder = root_path / "Loose"
@@ -575,22 +559,6 @@ async def test_delete_library_entry_trashes_folder_and_clears_nested_series_path
     library_file.issue_id = None
     await db_session.flush()
 
-    def fake_move_path_to_utility_trash(
-        source: Path,
-        trash_root: Path,
-        *,
-        relative_path: Path,
-    ) -> Path:
-        assert source == folder
-        assert trash_root == trash_dir
-        return trash_root / relative_path
-
-    monkeypatch.setattr(
-        library_disposal,
-        "move_path_to_utility_trash",
-        fake_move_path_to_utility_trash,
-    )
-
     outcome = await delete_library_entry(
         db_session,
         target=folder,
@@ -602,7 +570,13 @@ async def test_delete_library_entry_trashes_folder_and_clears_nested_series_path
     await db_session.flush()
 
     assert outcome.deleted_via_trash is True
-    assert outcome.result_path == str(trash_dir / "Comics" / "Loose")
+    assert outcome.result_path is not None
+    destination = Path(outcome.result_path)
+    assert destination.is_relative_to(trash_dir)
+    assert destination.parts[-2:] == ("Comics", "Loose")
+    assert not destination.exists() and not folder.exists()
+    await db_session.commit()
+    assert (destination / file_path.name).read_bytes() == b"comic"
     assert series.path is None
     assert await db_session.get(LibraryFile, library_file.id) is None
 
@@ -629,11 +603,11 @@ async def test_delete_library_entry_wraps_trash_name_collisions(
 
     monkeypatch.setattr(
         library_disposal,
-        "move_path_to_utility_trash",
+        "utility_trash_destination",
         fake_move_path_to_utility_trash,
     )
 
-    with pytest.raises(ValidationError, match="trash already has that file"):
+    with pytest.raises(ValidationError, match="move to Trash"):
         await delete_library_entry(
             db_session,
             target=tmp_path / "file.cbz",

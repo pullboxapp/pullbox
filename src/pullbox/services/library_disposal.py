@@ -3,27 +3,32 @@
 from __future__ import annotations
 
 import asyncio
-import shutil
 import stat
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Event
 from typing import TYPE_CHECKING
 
 from sqlalchemy import or_, select
 
 from pullbox.core.exceptions import ConfigurationError, ValidationError
 from pullbox.core.library_file_ownership import build_managed_placement_signature
+from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile, LibraryFileStorageMode, LibraryRoot
 from pullbox.models.series import Series
 from pullbox.models.story_arc import StoryArcPlacement
+from pullbox.services.deletion_recovery import pending_deletion, reserve
 from pullbox.services.library_mutation_coordination import (
     finish_short_mutation,
     lock_file_mutation_admission,
-    require_no_archive_publication,
 )
+from pullbox.services.library_removal import RemovalPlan, prepare_removal, stage_removal
+from pullbox.services.library_removal_files import library_digest
+from pullbox.services.library_removal_workspaces import prune_workspaces
 from pullbox.services.rescan_checksums import digest_evidence
 from pullbox.services.series_delete_targets import trash_relative_path
-from pullbox.utilities.settings import move_path_to_utility_trash
+from pullbox.services.story_arc_series_detachment import reserve_series_arc_work
+from pullbox.utilities.settings import utility_trash_destination
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -166,26 +171,18 @@ def _check_directory(folder: Path, managed: set[Path]) -> bool:
     return True
 
 
-def delete_path_permanently(target: Path) -> None:
-    if target.is_symlink() or target.is_file():
-        target.unlink()
-    elif target.is_dir():
-        shutil.rmtree(target)
-    else:
-        raise ValidationError("Selected library item no longer exists on disk.")
-
-
-def _dispose(
-    proofs: list[VerifiedFile], folders: list[Path], root: LibraryRoot | None, trash: Path | None
-) -> dict[Path, Path | None]:
-    removed: dict[Path, Path | None] = {}
-    paths = {p.path: p.stamp for p in proofs if p.stamp is not None}
+def _targets(
+    proofs: list[VerifiedFile],
+    folders: list[Path],
+    roots: dict[int, LibraryRoot],
+    trash: Path | None,
+) -> list[RemovalPlan]:
+    paths = {p.path: p for p in proofs if p.stamp is not None}
+    plans: list[RemovalPlan] = []
     try:
         selected: list[Path] = []
         for folder in sorted(folders, key=lambda p: len(p.parts)):
             if any(folder.is_relative_to(parent) for parent in selected):
-                continue
-            if root and not folder.is_relative_to(Path(root.path).resolve()):
                 continue
             if trash and trash.is_relative_to(folder):
                 continue
@@ -197,45 +194,114 @@ def _dispose(
         for target in [*selected, *sorted(paths)]:
             if target in paths and any(target.is_relative_to(parent) for parent in selected):
                 continue
-            if target in paths and _stamp(target) != paths[target]:
+            if target in paths:
+                root = roots[paths[target].root_id]
+                digest = paths[target].checksum
+            else:
+                root = max(
+                    (r for r in roots.values() if Path(r.path) in target.parents),
+                    key=lambda r: len(Path(r.path).parts),
+                )
+                digest = library_digest(target, Event())
+            if not digest:
                 raise ValidationError(_CHANGED)
+            destination = None
             if trash is not None:
-                removed[target] = move_path_to_utility_trash(
+                destination = utility_trash_destination(
                     target, trash, relative_path=trash_relative_path(target, root)
                 )
-            elif target in paths:
-                target.unlink()
-                removed[target] = None
-            else:
-                delete_path_permanently(target)
-                removed[target] = None
-    except FileExistsError as exc:
-        raise ValidationError(str(exc)) from exc
-    except (OSError, ValueError) as exc:
-        action = "move to Trash" if trash is not None else "delete"
-        raise ValidationError(
-            f"Could not {action}. Check the file and folder permissions before retrying."
-        ) from exc
-    return removed
+            plans.append(
+                prepare_removal(
+                    target,
+                    root_id=root.id,
+                    root_path=Path(root.path),
+                    disposition="trash" if trash else "delete",
+                    trash_path=destination,
+                    library_digest=digest,
+                )
+            )
+        return plans
+    except BaseException:
+        for plan in plans:
+            prune_workspaces(plan)
+        raise
 
 
 async def dispose_files(
     session: AsyncSession,
     files: Sequence[LibraryFile],
     *,
-    root: LibraryRoot | None,
     trash: Path | None,
     folders: Sequence[Path] = (),
-    series_id: int | None = None,
+    series_folders: dict[int, tuple[Path, ...]] | None = None,
     verified: dict[int, VerifiedFile] | None = None,
 ) -> dict[Path, Path | None]:
-    """Recheck ownership under the shared lock, then remove only the verified paths."""
+    """Reserve the entire selection before the first rename, including bulk requests."""
     if verified is None:
         verified = await verify_files(session, files)
-    await lock_file_mutation_admission(session)
     ids = {f.id for f in files if f.storage_mode == LibraryFileStorageMode.MANAGED}
-    if not ids.issubset(verified):
+    if ids != set(verified):
         raise ValidationError(_CHANGED)
+    owners: dict[Path, int | None] = {p: None for p in folders}
+    for sid, candidates in (series_folders or {}).items():
+        for folder in candidates:
+            owners[folder] = sid
+    exclusive = [
+        folder
+        for folder, sid in owners.items()
+        if await _exclusive_folder(session, folder, ids, sid)
+    ]
+    roots = {root.id: root for root in await session.scalars(select(LibraryRoot))}
+    proofs = list(verified.values())
+    pending = pending_deletion(session)
+    pending.unfinished += 1
+    pending.file_ids.update(ids)
+
+    async def prepare() -> list[RemovalPlan]:
+        plans = await asyncio.to_thread(_targets, proofs, exclusive, roots, trash)
+        await reserve(session, plans)
+        return plans
+
+    try:
+        plans = await finish_short_mutation(asyncio.create_task(prepare()))
+        await lock_file_mutation_admission(session)
+        if series_folders is not None:
+            await reserve_series_arc_work(session, list(series_folders))
+            linked = set(
+                await session.scalars(
+                    select(LibraryFile.id)
+                    .join(Issue, LibraryFile.issue_id == Issue.id)
+                    .where(Issue.series_id.in_(series_folders.keys()))
+                )
+            )
+            if linked != {file.id for file in files}:
+                raise ValidationError(_CHANGED)
+        else:
+            issue_ids = [f.issue_id for f in files if f.issue_id is not None]
+            if issue_ids and await session.scalar(
+                select(LibraryFile.id).where(LibraryFile.copy_issue_id.in_(issue_ids)).limit(1)
+            ):
+                raise ValidationError(
+                    "Unlink the additional digital copies before removing the primary file."
+                )
+        await _recheck_files(session, verified)
+        for plan in plans:
+            if plan.source in owners and not await _exclusive_folder(
+                session, plan.source, ids, owners[plan.source]
+            ):
+                raise ValidationError("The folder is now shared. Review the selection again.")
+            await stage_removal(session, plan.operation_id)
+    except (OSError, ValueError) as exc:
+        action = "move to Trash" if trash is not None else "delete"
+        raise ValidationError(
+            f"Could not {action}. Check the file and folder permissions before retrying."
+        ) from exc
+    pending.unfinished -= 1
+    return {plan.source: plan.trash_path for plan in plans}
+
+
+async def _recheck_files(session: AsyncSession, verified: dict[int, VerifiedFile]) -> None:
+    ids = set(verified)
     if ids:
         current = (
             await session.scalars(
@@ -258,14 +324,7 @@ async def dispose_files(
                 or digests[file.id] != proof.checksum
             ):
                 raise ValidationError(_CHANGED)
-    proofs = [verified[i] for i in ids]
-    exclusive = [
-        folder for folder in folders if await _exclusive_folder(session, folder, ids, series_id)
-    ]
-    if exclusive or proofs:
-        await require_no_archive_publication(
-            session, *exclusive, *(p.path for p in proofs), include_descendants=bool(exclusive)
-        )
-    return await finish_short_mutation(
-        asyncio.create_task(asyncio.to_thread(_dispose, proofs, exclusive, root, trash))
-    )
+
+    for proof in verified.values():
+        if _stamp(proof.path) != proof.stamp:
+            raise ValidationError(_CHANGED)

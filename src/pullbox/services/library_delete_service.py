@@ -11,9 +11,12 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import selectinload
 
 from pullbox.core.exceptions import ValidationError
-from pullbox.models.issue import Issue, IssueStatus
+from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile, LibraryFileStorageMode, LibraryRoot
 from pullbox.models.series import Series
+from pullbox.services.issue_file_service import (
+    status_after_removal as _status_after_library_file_removed,
+)
 from pullbox.services.library_disposal import dispose_files
 from pullbox.services.series_service import SeriesService
 
@@ -80,15 +83,6 @@ async def _match_series_folder_record(
         return int(series_record.id), str(series_record.title or target.name)
 
     return None
-
-
-def _status_after_library_file_removed(issue: Issue) -> IssueStatus:
-    """Restore an issue to its pre-owned intent once the linked file is removed."""
-    if issue.manual_skip:
-        return IssueStatus.SKIPPED
-    if issue.series is not None and issue.series.monitored:
-        return IssueStatus.WANTED
-    return IssueStatus.SKIPPED
 
 
 @dataclass(slots=True)
@@ -338,7 +332,6 @@ async def delete_library_entry(
     removed = await dispose_files(
         session,
         tracked_files,
-        root=root,
         trash=trash_dir,
         folders=[target] if kind == "folder" and not referenced_files else [],
     )

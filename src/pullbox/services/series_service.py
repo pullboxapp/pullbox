@@ -40,8 +40,9 @@ from pullbox.services.cover_cache_service import (
     find_imported_series_cover,
     purge_series_cover_cache,
 )
+from pullbox.services.deletion_recovery import pending_deletion
 from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
-from pullbox.services.library_disposal import VerifiedFile, dispose_files, verify_files
+from pullbox.services.library_disposal import dispose_files, verify_files
 from pullbox.services.library_mutation_coordination import (
     finish_short_mutation,
     lock_file_mutation_admission,
@@ -99,6 +100,7 @@ class SeriesDeletionResult:
     trashed: bool
     managed_files_deleted: int
     referenced_files_detached: int
+    folder_removed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -993,6 +995,62 @@ class SeriesService:
         return series
 
     @staticmethod
+    async def stage_series_files(
+        session: AsyncSession,
+        series_ids: list[int],
+        *,
+        delete_folder: bool,
+        trash_dir: Path | None,
+        folder_path_override: Path | None = None,
+    ) -> dict[int, SeriesDeletionResult]:
+        """Plan every selected series before any client, arc or disk mutation."""
+        await check_series_arc_work(session, series_ids)
+        rows = (
+            await session.execute(
+                select(LibraryFile, Issue.series_id)
+                .join(Issue, LibraryFile.issue_id == Issue.id)
+                .where(Issue.series_id.in_(series_ids))
+            )
+        ).all()
+        files = [file for file, _ in rows]
+        verified = await verify_files(session, files)
+        folders: dict[int, tuple[Path, ...]] = {}
+        for series in await session.scalars(select(Series).where(Series.id.in_(series_ids))):
+            target = await SeriesService.build_delete_target(session, series)
+            folders[series.id] = (
+                ()
+                if not delete_folder
+                else (
+                    dedupe_existing_paths([folder_path_override.expanduser()])
+                    if folder_path_override is not None
+                    else target.folder_paths
+                )
+            )
+        await check_series_arc_work(session, series_ids)
+        removed = await dispose_files(
+            session, files, trash=trash_dir, series_folders=folders, verified=verified
+        )
+        results = {}
+        for sid, paths in folders.items():
+            managed = sum(
+                file.id in verified and verified[file.id].stamp is not None
+                for file, owner in rows
+                if owner == sid
+            )
+            folder_removed = any(folder in removed for folder in paths)
+            results[sid] = SeriesDeletionResult(
+                trashed=trash_dir is not None and (managed > 0 or folder_removed),
+                managed_files_deleted=managed,
+                referenced_files_detached=sum(
+                    file.storage_mode == LibraryFileStorageMode.REFERENCED
+                    for file, owner in rows
+                    if owner == sid
+                ),
+                folder_removed=folder_removed,
+            )
+        return results
+
+    @staticmethod
     async def delete(
         session: AsyncSession,
         series_id: int,
@@ -1001,16 +1059,9 @@ class SeriesService:
         delete_folder: bool = False,
         trash_dir: Path | None = None,
         folder_path_override: Path | None = None,
-        verified_files: dict[int, VerifiedFile] | None = None,
+        staged: dict[int, SeriesDeletionResult] | None = None,
     ) -> SeriesDeletionResult:
-        """Delete a series with optional file/folder cleanup and download cancellation.
-
-        Handles:
-        1. Cancelling active downloads on the client (SABnzbd/qBittorrent)
-        2. Removing physical library files from disk (when delete_files=True)
-        3. Removing the series folder from disk (when delete_folder=True)
-        4. Deleting the series record (cascades to issues and download history)
-        """
+        """Stage verified files, remove the records and defer external effects to commit."""
         series = await session.get(Series, series_id)
         if not series:
             raise NotFoundError("Series", series_id)
@@ -1025,12 +1076,20 @@ class SeriesService:
         ).all()
         effective_delete_files = delete_files or delete_folder
         if effective_delete_files:
-            if trash_dir is None:
-                trash_dir = await resolve_configured_utility_trash_dir(session)
-            if verified_files is None:
-                verified_files = await verify_files(session, linked_files)
-
-        # ── 1. Cancel active downloads on client ────────────────────
+            if staged is None:
+                if trash_dir is None:
+                    trash_dir = await resolve_configured_utility_trash_dir(session)
+                staged = await SeriesService.stage_series_files(
+                    session,
+                    [series_id],
+                    delete_folder=delete_folder,
+                    trash_dir=trash_dir,
+                    folder_path_override=folder_path_override,
+                )
+            if series_id not in staged:
+                raise ValidationError("The selected series changed. Review the deletion again.")
+            await detach_series_arc_entries(session, series)
+        # Capture client references before the download rows cascade away.
         cancellable = frozenset(
             {
                 DownloadState.QUEUED,
@@ -1050,46 +1109,27 @@ class SeriesService:
         )
         active_downloads = list(dl_result.scalars().all())
 
-        for dl in active_downloads:
-            # Best-effort client cancellation
-            if dl.external_id:
-                await _cancel_download_on_client(dl, session)
-
-            # Clear progress cache
+        async def on_commit(db: AsyncSession) -> None:
             from pullbox.tasks.download_task import _clear_progress
 
-            _clear_progress(dl.id)
+            # A rolled-back delete must not cancel transfers or purge cached artwork.
+            if await db.get(Series, series_id) is None:
+                await purge_series_cover_cache(db, series_id)
+            for dl in active_downloads:
+                _clear_progress(dl.id)
+                if dl.external_id:
+                    try:
+                        await _cancel_download_on_client(dl, db)
+                    except Exception:
+                        logger.warning(
+                            "series_download_cancel_failed",
+                            series_id=series_id,
+                            download_id=dl.id,
+                            exc_info=True,
+                        )
 
-            dl.state = DownloadState.FAILED
-            dl.error_message = "Cancelled: series deleted"
-
-        # ── 2. Delete library files from disk ───────────────────────
-        removed: dict[Path, Path | None] = {}
-        folder_paths: tuple[Path, ...] = ()
-        if effective_delete_files:
-            root = (
-                await session.get(LibraryRoot, series.library_root_id)
-                if series.library_root_id is not None
-                else None
-            )
-            delete_target = await SeriesService.build_delete_target(session, series)
-            if delete_folder:
-                folder_paths = (
-                    dedupe_existing_paths([folder_path_override.expanduser()])
-                    if folder_path_override is not None
-                    else delete_target.folder_paths
-                )
-            # Discovery can take time. Recheck arc work before changing any files.
-            await detach_series_arc_entries(session, series)
-            removed = await dispose_files(
-                session,
-                linked_files,
-                root=root,
-                trash=trash_dir,
-                folders=folder_paths,
-                series_id=series_id,
-                verified=verified_files,
-            )
+        pending_deletion(session).callbacks.append(on_commit)
+        # File placement and ownership changes commit together.
         referenced = 0
         for lf in linked_files:
             if lf.storage_mode == LibraryFileStorageMode.REFERENCED:
@@ -1104,7 +1144,7 @@ class SeriesService:
                 continue
             await session.delete(lf)
 
-        # ── 3. Delete series record (cascades to issues) ────────────
+        # Delete the series record and retire its download history.
         from pullbox.services.character_lifecycle import removing_links, series_links
         from pullbox.services.download_operation_reconciliation import retire_download_operations
 
@@ -1113,27 +1153,17 @@ class SeriesService:
         )
         for download_id in download_ids:
             await retire_download_operations(session, download_id)
-        await purge_series_cover_cache(session, series_id)
         if not effective_delete_files:
             await detach_series_arc_entries(session, series)
         async with removing_links(session, series_links([series_id])):
             await session.delete(series)
-        result = SeriesDeletionResult(
-            trashed=bool(removed) and trash_dir is not None,
-            managed_files_deleted=sum(
-                f.id in verified_files and verified_files[f.id].stamp is not None
-                for f in linked_files
-            )
-            if verified_files
-            else 0,
-            referenced_files_detached=referenced,
-        )
+        result = staged[series_id] if staged else SeriesDeletionResult(False, 0, referenced)
         logger.info(
             "series_deleted",
             series_id=series_id,
             title=series_title,
             files_deleted=bool(result.managed_files_deleted),
-            folder_deleted=any(folder in removed for folder in folder_paths),
+            folder_deleted=result.folder_removed,
             trashed=result.trashed,
             managed_files_deleted=result.managed_files_deleted,
             referenced_files_detached=result.referenced_files_detached,

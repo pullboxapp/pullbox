@@ -10,7 +10,7 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 import structlog
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,7 +20,7 @@ from pullbox.core.library_file_ownership import require_mutable_library_target
 from pullbox.models import LibraryRoot
 from pullbox.models.library_removal import LibraryRemoval
 from pullbox.services.archive_metadata_binding import FileFingerprint
-from pullbox.services.archive_metadata_publication import _fingerprint
+from pullbox.services.archive_metadata_publication import _file_work, _fingerprint
 from pullbox.services.library_conversion_files import directories, matches, sync_directory
 from pullbox.services.library_mutation_coordination import (
     finish_short_mutation,
@@ -48,6 +48,8 @@ class RemovalPlan(BaseModel):
     disposition: Literal["retain", "delete", "trash"] = "retain"
     trash_path: Path | None = None
     trash_stage: Path | None = None
+    # Present only for ordinary library deletions, never for job-owned arc work.
+    library_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 def prepare_removal(
@@ -57,16 +59,21 @@ def prepare_removal(
     root_path: Path,
     disposition: Literal["retain", "delete", "trash"] = "retain",
     trash_path: Path | None = None,
+    library_digest: str | None = None,
 ) -> RemovalPlan:
     """Create an empty private sibling; caller owns recording or discarding intent."""
     source, root_path = source.absolute(), root_path.resolve()
     before = _fingerprint(source)
     if (
         before is None
-        or source.resolve() != source
+        or source.parent.resolve() != source.parent
         or source == root_path
         or not source.is_relative_to(root_path)
-        or not (stat.S_ISREG(before[5]) or stat.S_ISDIR(before[5]))
+        or not (
+            stat.S_ISREG(before[5])
+            or stat.S_ISDIR(before[5])
+            or (library_digest and stat.S_ISLNK(before[5]))
+        )
     ):
         raise ValidationError("Library removal requires a regular file or folder inside its root.")
     if (disposition == "trash") != (trash_path is not None):
@@ -93,6 +100,7 @@ def prepare_removal(
         trash_stage = trash_private / "payload" if trash_private else None
         plan = RemovalPlan(
             operation_id=operation,
+            library_digest=library_digest,
             source=source,
             stage=private / "payload",
             root_id=root_id,
@@ -121,7 +129,7 @@ def prepare_removal(
 
 
 async def recover_library_removals(session: AsyncSession) -> int:
-    """Bounded startup pass restoring uncommitted intent, never deleting artifacts."""
+    """Restore uncommitted work, then finish committed ordinary deletions only."""
     if session.new or session.dirty or session.deleted or session.in_nested_transaction():
         raise ValidationError("Library removal recovery requires a clean session.")
     last_id = restored = 0
@@ -140,8 +148,10 @@ async def recover_library_removals(session: AsyncSession) -> int:
         ).all()
         await session.commit()
         if not rows:
+            from pullbox.services.deletion_recovery import resume_detached
             from pullbox.services.library_removal_workspaces import prune_terminal_removals
 
+            await resume_detached(session)
             await prune_terminal_removals(session)
             return restored
         for row_id, operation in rows:
@@ -191,7 +201,11 @@ def decode_removal(encoded: str, *, operation_id: str | None = None) -> RemovalP
         or not plan.source.is_relative_to(plan.root_path)
         or len(plan.directories) != len(expected_dirs)
         or {entry[0] for entry in plan.directories} != expected_dirs
-        or not (stat.S_ISREG(plan.fingerprint[5]) or stat.S_ISDIR(plan.fingerprint[5]))
+        or not (
+            stat.S_ISREG(plan.fingerprint[5])
+            or stat.S_ISDIR(plan.fingerprint[5])
+            or (plan.library_digest and stat.S_ISLNK(plan.fingerprint[5]))
+        )
         or any(not stat.S_ISDIR(mode) for _, _, _, mode in plan.directories)
     ):
         raise ValidationError("Library removal evidence is invalid.")
@@ -278,16 +292,23 @@ async def _locked_removal(session: AsyncSession, operation_id: UUID) -> LibraryR
 
 async def stage_removal(session: AsyncSession, operation_id: UUID) -> None:
     """Short rename; owner detaches matching DB records in this same transaction."""
-    if (
-        session.in_transaction()
-        and session.info.get(f"removal_intent:{operation_id}")
-        is session.sync_session.get_transaction()
-    ):
-        raise ValidationError("Library removal intent must commit before staging.")
     row = await _locked_removal(session, operation_id)
     if row is None or not row.active or row.state != "intended":
         raise ValidationError("Library removal has already been recovered; retry the operation.")
     plan = decode_removal(row.plan_json, operation_id=row.operation_id)
+    if session.info.get(f"removal_intent:{operation_id}") is session.sync_session.get_transaction():
+        from sqlalchemy.ext.asyncio import AsyncEngine
+
+        from pullbox.services.deletion_recovery import ephemeral
+
+        # An in-memory database has no separate durable connection. Never relax
+        # the commit barrier for persistent libraries or job-owned removals.
+        if (
+            not plan.library_digest
+            or not isinstance(session.bind, AsyncEngine)
+            or not ephemeral(session.bind)
+        ):
+            raise ValidationError("Library removal intent must commit before staging.")
     await _check_authority(session, plan)
 
     def stage() -> None:
@@ -303,6 +324,20 @@ async def stage_removal(session: AsyncSession, operation_id: UUID) -> None:
     await session.flush()
 
 
+def restore_payload(plan: RemovalPlan) -> bool:
+    """Restore only the exact staged object into a still-empty original path."""
+    _check_locations(plan)
+    source, stage = _fingerprint(plan.source), _fingerprint(plan.stage)
+    if matches(source, plan.fingerprint) and stage is None:
+        return True
+    if source is None and matches(stage, plan.fingerprint):
+        rename_path_without_overwrite(plan.stage, plan.source)
+        sync_directory(plan.source.parent)
+        sync_directory(plan.stage.parent)
+        return True
+    return False
+
+
 async def recover_uncommitted_removal(session: AsyncSession, operation_id: UUID) -> str:
     """Own a clean session; restore an uncommitted removal, never resume deletion."""
     if session.new or session.dirty or session.deleted or session.in_nested_transaction():
@@ -314,19 +349,25 @@ async def recover_uncommitted_removal(session: AsyncSession, operation_id: UUID)
         return state
     plan = decode_removal(row.plan_json, operation_id=row.operation_id)
 
-    def restore() -> bool:
-        _check_locations(plan)
-        source, stage = _fingerprint(plan.source), _fingerprint(plan.stage)
-        if matches(source, plan.fingerprint) and stage is None:
-            return True
-        if source is None and matches(stage, plan.fingerprint):
-            rename_path_without_overwrite(plan.stage, plan.source)
-            sync_directory(plan.source.parent)
-            sync_directory(plan.stage.parent)
-            return True
-        return False
+    intact = True
+    if plan.library_digest and _fingerprint(plan.stage) is not None:
+        from pullbox.services.library_removal_files import library_digest
 
-    restored = await finish_short_mutation(asyncio.create_task(asyncio.to_thread(restore)))
+        # Do not hold the admission lock while reading a large book or a folder.
+        encoded = row.plan_json
+        await session.commit()
+        _check_locations(plan)
+        intact = (
+            await _file_work(lambda stop: library_digest(plan.stage, stop)) == plan.library_digest
+        )
+        row = await _locked_removal(session, operation_id)
+        if row is None or not row.active or row.state != "intended" or row.plan_json != encoded:
+            state = row.state if row else "missing"
+            await session.rollback()
+            return state
+    restored = intact and await finish_short_mutation(
+        asyncio.create_task(asyncio.to_thread(restore_payload, plan))
+    )
     row.state, row.active = ("abandoned", False) if restored else ("review", True)
     state = row.state
     await finish_short_mutation(asyncio.create_task(session.commit()))

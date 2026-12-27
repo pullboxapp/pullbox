@@ -553,7 +553,7 @@ class IntegrityCheckerExecutor(JobExecutor):
     ) -> ApplyResult:
         from pullbox.models.issue import Issue, IssueStatus
         from pullbox.models.library import LibraryFile
-        from pullbox.services.library_delete_service import _status_after_library_file_removed
+        from pullbox.services.issue_file_service import status_after_removal
 
         after_state = processed.after_state or {}
         if not after_state:
@@ -626,7 +626,7 @@ class IntegrityCheckerExecutor(JobExecutor):
         ):
             search_series_id: int | None = None
             if issue is not None:
-                issue.status = _status_after_library_file_removed(issue)
+                issue.status = status_after_removal(issue)
                 if (
                     bool(job_config.get("requeue_search"))
                     and issue.status == IssueStatus.WANTED

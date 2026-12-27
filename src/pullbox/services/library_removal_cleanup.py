@@ -25,6 +25,7 @@ from pullbox.services.library_removal import RemovalPlan, _check_locations, deco
 from pullbox.services.library_removal_files import (
     copy_payload,
     create_backup_stage,
+    library_digest,
     payload_digest,
     removal_claim,
     remove_payload,
@@ -169,11 +170,17 @@ async def _backup(
     assert proof.backup_fingerprint is not None
     assert proof.trash_mtime_ns is not None
     expected_backup, expected_digest = proof.backup_fingerprint, proof.backup_digest
+    # Ordinary deletions use the durable retention receipt. Do not stamp a
+    # shared inode (or follow a symlink) merely to give Trash a new age.
     published_backup: FileFingerprint = (
-        *expected_backup[:3],
-        proof.trash_mtime_ns,
-        expected_backup[4],
-        expected_backup[5],
+        expected_backup
+        if plan.library_digest
+        else (
+            *expected_backup[:3],
+            proof.trash_mtime_ns,
+            expected_backup[4],
+            expected_backup[5],
+        )
     )
 
     def publish_and_check(stop: Event) -> None:
@@ -190,7 +197,7 @@ async def _backup(
             sync_directory(plan.trash_path.parent)
             sync_directory(source.parent)
         actual = _fingerprint(plan.trash_path)
-        if matches(actual, expected_backup):
+        if not plan.library_digest and matches(actual, expected_backup):
             info = plan.trash_path.lstat()
             os.utime(
                 plan.trash_path, ns=(info.st_atime_ns, published_backup[3]), follow_symlinks=False
@@ -246,6 +253,22 @@ async def _complete_removal(session: AsyncSession, operation_id: UUID) -> str:
             previous = row.cleanup_json
             proof = _decode_proof(previous, plan)
             await session.commit()
+            if plan.library_digest and _fingerprint(plan.stage) is not None:
+                _check_locations(plan)
+                if (
+                    await _file_work(lambda stop: library_digest(plan.stage, stop))
+                    != plan.library_digest
+                ):
+                    await lock_file_mutation_admission(session)
+                    current = await _read(session, operation_id)
+                    if (
+                        current.active
+                        and current.state == "detached"
+                        and current.plan_json == encoded
+                    ):
+                        current.state = "review"
+                        await session.commit()
+                    raise ValidationError("Staged library checksum changed. Review before cleanup.")
             if proof is None or proof.phase == "copying":
                 _check_locations(plan)
                 require_payload(plan.stage, plan.fingerprint)
