@@ -1,4 +1,4 @@
-"""Explicit, file-bound approval of legacy import checksums. Never rewrite an archive."""
+"""Explicit, file-bound approval of legacy checksums. Never rewrite an archive."""
 
 from __future__ import annotations
 
@@ -13,11 +13,16 @@ from itsdangerous import BadData, URLSafeTimedSerializer
 from sqlalchemy import select
 
 from pullbox.core.config_resolver import get_application_secret
-from pullbox.core.exceptions import ConfigurationError
-from pullbox.core.library_file_ownership import build_file_identity_signature
 from pullbox.models.download import DownloadHistory, DownloadState
 from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile, LibraryRoot
+from pullbox.services.archive_metadata_publication import _fingerprint
+from pullbox.services.conversion_history import ConversionReceipt, conversion_records
+from pullbox.services.file_variants import follow_verified_conversion, placement
+from pullbox.services.library_mutation_coordination import (
+    lock_file_mutation_admission,
+    require_no_archive_publication,
+)
 from pullbox.services.manual_import_identity import ManualIssueIdentityConflictError
 from pullbox.services.metadata_writer_identity import metadata_write_scope
 from pullbox.services.rescan_checksums import Enrichment, enrichment_records
@@ -29,6 +34,8 @@ from pullbox.utilities.import_guards import ensure_no_active_import_file_mutatio
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from pullbox.services.archive_metadata_binding import FileFingerprint
+
 BATCH_SIZE = 25
 
 
@@ -38,12 +45,16 @@ def _signer() -> URLSafeTimedSerializer:
 
 @dataclass(frozen=True)
 class Change:
-    receipt: Enrichment
+    receipt: Enrichment | ConversionReceipt
     title: str
     number: str
     digest: str
-    signature: dict[str, int | str]
+    signature: FileFingerprint
     claims: list[tuple[str, str, str, bool]]
+
+    @property
+    def converted(self) -> bool:
+        return isinstance(self.receipt, ConversionReceipt)
 
     def fingerprint(self) -> str:
         return hashlib.sha256(
@@ -60,7 +71,9 @@ async def _eligible(session: AsyncSession, change: Change) -> bool:
     if not issue or issue.series_id != r.series_id or issue.issue_number_text != change.number:
         return False
     root = await session.get(LibraryRoot, r.root_id, populate_existing=True)
-    if not root or not root.enabled or not root.allow_referenced_registrations:
+    if not root or not root.enabled:
+        return False
+    if not (root.allow_managed_writes if change.converted else root.allow_referenced_registrations):
         return False
     if not Path(r.path).is_relative_to(Path(root.path).resolve()):
         return False
@@ -83,12 +96,29 @@ async def _eligible(session: AsyncSession, change: Change) -> bool:
         return False
 
 
+async def _receipts(
+    session: AsyncSession, file_ids: list[int] | None
+) -> dict[int, Enrichment | ConversionReceipt]:
+    imported = await enrichment_records(session, file_ids)
+    result: dict[int, Enrichment | ConversionReceipt] = {
+        fid: r for fid, r in imported.items() if not r.digest
+    }
+    result.update(await conversion_records(session, file_ids))
+    return result
+
+
+def _stamp(path: Path) -> FileFingerprint | None:
+    # Pin ctime too: an in-place edit can preserve both size and modification time.
+    try:
+        return _fingerprint(path) if path.resolve(strict=True) == path else None
+    except (OSError, RuntimeError):
+        return None
+
+
 async def preview(session: AsyncSession, file_ids: list[int] | None = None) -> tuple[Change, ...]:
     """Inspect only the registered files, never scan folders or run a rescan job."""
-    receipts = await enrichment_records(session, file_ids)
-    candidates = sorted(
-        (r for r in receipts.values() if not r.digest), key=lambda r: (r.series_id, r.file_id)
-    )
+    receipts = await _receipts(session, file_ids)
+    candidates = sorted(receipts.values(), key=lambda r: (r.series_id, r.file_id))
     executor = SeriesRescanExecutor()
     rows = []
     ctx: dict[str, Any] = {}
@@ -99,17 +129,37 @@ async def preview(session: AsyncSession, file_ids: list[int] | None = None) -> t
             except ValueError:
                 continue
         record = next((f for f in ctx["files"] if f["id"] == r.file_id), None)
-        if not record or record["enrichment"] != r:
+        if not record or record["path"] != r.path:
             continue
-        item = await asyncio.to_thread(inspect_rescan_file, Path(r.path), ctx, record)
-        if not item.get("checksum_review") or item["issue_id"] != r.issue_id:
+        if isinstance(r, Enrichment) and record["enrichment"] != r:
+            continue
+        path = Path(r.path)
+        stamp = await asyncio.to_thread(_stamp, path)
+        if stamp is None:
+            continue
+        item = await asyncio.to_thread(inspect_rescan_file, path, ctx, record)
+        if item.get("issue_id") != r.issue_id or item.get("root_id") != r.root_id:
+            continue
+        if stamp != await asyncio.to_thread(_stamp, path):
+            continue
+        if isinstance(r, ConversionReceipt):
+            if (
+                item["outcome"] != "register"
+                or item.get("registered_id") != r.file_id
+                or item.get("registered_digest") != r.digest
+            ):
+                continue
+            digest = r.digest
+        elif item.get("checksum_review"):
+            digest = item["proposed_digest"]
+        else:
             continue
         change = Change(
             r,
             ctx["series"]["title"],
             item["target_number"],
-            item["proposed_digest"],
-            item["signature"],
+            digest,
+            stamp,
             item["identity_claims"],
         )
         if await _eligible(session, change):
@@ -144,7 +194,11 @@ async def apply(session: AsyncSession, user_id: int, tokens: list[str]) -> int:
     rows = await preview(session, ids)
     if {row.receipt.file_id: row.fingerprint() for row in rows} != selected:
         raise ValueError("The checksum review changed.")
+    await lock_file_mutation_admission(session)
     async with metadata_write_scope(session):
+        await require_no_archive_publication(
+            session, *(Path(row.receipt.path) for row in rows), include_descendants=False
+        )
         files = {
             f.id: f
             for f in await session.scalars(
@@ -156,21 +210,18 @@ async def apply(session: AsyncSession, user_id: int, tokens: list[str]) -> int:
             )
         }
         await ensure_no_active_import_file_mutation(session)
-        if await enrichment_records(session, ids) != {
-            row.receipt.file_id: row.receipt for row in rows
-        }:
-            raise ValueError("The import evidence changed.")
+        if await _receipts(session, ids) != {row.receipt.file_id: row.receipt for row in rows}:
+            raise ValueError("The checksum evidence changed.")
         for row in rows:
             if not await _eligible(session, row):
                 raise ValueError("The issue is no longer eligible.")
         for row in rows:
             path = Path(row.receipt.path)
-            try:
-                signature = await asyncio.to_thread(build_file_identity_signature, path)
-            except (ConfigurationError, OSError) as exc:
-                raise ValueError("The file is no longer available.") from exc
-            if row.signature != signature or path.is_symlink():
+            if row.signature != await asyncio.to_thread(_stamp, path):
                 raise ValueError("The file changed during confirmation.")
-            files[row.receipt.file_id].file_hash = row.digest
+            file = files[row.receipt.file_id]
+            previous = placement(file)
+            file.file_hash = row.digest
+            await follow_verified_conversion(session, file, previous)
         await session.flush()
     return len(rows)

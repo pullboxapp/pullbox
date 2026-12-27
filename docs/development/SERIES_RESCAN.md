@@ -37,8 +37,8 @@ issue catalog. It is separate from metadata refresh and library organization.
 
 Library Rename, Series folder rename and Mass Rename keep the same registered
 file and issue IDs. Before changing paths, they retain an existing file hash
-or carry forward the expected checksum from the verified import placement or
-its documented enrichment output. They do not hash the current file to establish
+or carry forward the expected checksum from a verified conversion, import
+placement or documented enrichment output. They do not hash the current file to establish
 ownership, change the original import evidence, or transfer path-specific size
 approvals. Rescan verifies the actual bytes at the new path.
 
@@ -49,8 +49,9 @@ of the renamed file or folder to detect replacements before rollback.
 ## Integrity Check and Conversion
 
 Rescan, Integrity Check and conversion use the current registered checksum
-first, then a verified post-import metadata write, then the original placement
-checksum. These checks are local and do not fetch provider metadata.
+first, then a completed conversion bound to the current registration, then
+a verified post-import metadata write, then the original placement checksum.
+These checks are local and do not fetch provider metadata.
 
 Quick and Deep Integrity Check report archive health separately from checksum
 agreement. A readable but changed file gets a warning. Checking a file never
@@ -63,6 +64,22 @@ if a known checksum disagrees. On success they register the final output
 checksum and page count on the same library file, including when the path
 stays the same. Original import evidence is retained. A subsequent Rescan
 checks the converted bytes, not the original archive.
+
+## Historical Checksum Recovery
+
+For older conversions that omitted the library checksum, Pullbox can compare
+the file against the output SHA-256 recorded at conversion time. The completed
+record must match the owned file, issue, managed root, path, size and recorded
+modification time. A remount can change the device and inode. A detached,
+ambiguous or rolled-back record, a scan result or a filename alone cannot
+establish a conversion checksum.
+
+**Utilities > Reconcile metadata > Legacy file checksums** distinguishes a
+verified conversion from an older import without a recorded output checksum.
+Only matching conversion outputs that also pass Rescan checks are offered.
+Confirmation rechecks the selected files and history before saving the
+checksums. It does not rewrite archives, replace import evidence, enable
+rollback of older jobs or reassign covers. No library-wide backfill runs.
 
 ## Utility Rollback
 
@@ -137,5 +154,7 @@ independent hardcover and paperback ownership in a shared folder, all six
 supported file formats, and pause/resume across the synchronization handoff.
 `test_rescan_rename.py` exercises shared-folder editions after file and folder
 renames, rollback, changed files and deferred import enrichment.
+`test_conversion_checksum_recovery.py` covers conversion evidence after
+remounts, older imports, rollback, stale confirmations and same-size edits.
 Migration coverage preserves dependent history. Browser coverage exercises
 progress, completion, saved results, keyboard focus, and stable page identity.

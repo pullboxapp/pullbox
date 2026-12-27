@@ -1,7 +1,7 @@
 {% from "components/comicvine_search_loading.html" import comicvine_search_loading %}
 <section id="legacy-checksums" aria-label="Legacy file checksums">
   {% call section_card(title="Legacy file checksums", eyebrow="One-time review", title_style="plain",
-      description="Some older imports recorded a checksum before Pullbox updated ComicInfo.xml, but not afterward. Confirm only copies you trust. This saves a new checksum without changing the comic or its original import record.") %}
+      description="Recover missing checksums from older conversions and imports. Confirming saves the checksum in the library without changing the comic or its history.") %}
     {% if checksum_error %}
       {% call inline_alert(attrs='role="alert"') %}{{ checksum_error }}{% endcall %}
     {% elif applied_checksums %}
@@ -14,7 +14,7 @@
             hx-select="#legacy-checksums" hx-target="#legacy-checksums" hx-swap="outerHTML show:top"
             hx-sync="this:drop" hx-disabled-elt="find button[type='submit']" hx-indicator="#checking-checksums"
             x-data='{ selected: [], codes: {{ checksum_items|map(attribute=1)|list|tojson }} }'>
-        <p class="text-sm text-pb-text-sec">The import history, issue and series IDs, page count and archive checks agree. These checks cannot prove the original pages are unchanged. Review up to 25 files at a time.</p>
+        <p class="text-sm text-pb-text-sec">Review up to 25 files at a time. Pullbox checks each selected file again before saving.</p>
         <div class="mt-3 flex flex-wrap items-center gap-2">
           <button type="button" class="btn-ghost btn-sm" @click="selected = [...codes]" :disabled="selected.length === codes.length">Select all</button>
           <button type="button" class="btn-ghost btn-sm" @click="selected = []" :disabled="!selected.length">Clear selection</button>
@@ -28,10 +28,19 @@
                 <a class="text-pb-accent hover:underline break-words" id="comic-{{ row.receipt.file_id }}"
                    href="/issues/{{ row.receipt.issue_id }}" target="_blank" rel="noopener">{{ row.title }} #{{ row.number }}</a>
                 <span> &middot; {{ row.receipt.pages }} pages &middot; {{ row.receipt.size|filesizeformat(true) }}</span>
+                {% if row.converted|default(false) %}
+                  <p><strong class="text-pb-success">Verified conversion</strong> &middot; The current file matches the checksum recorded after conversion.</p>
+                {% else %}
+                  <p><strong>Original import</strong> &middot; Pullbox updated ComicInfo.xml without recording a new checksum. The issue and archive checks agree, but cannot prove the pages are unchanged. Confirm only copies you trust.</p>
+                {% endif %}
                 <label for="checksum-{{ row.receipt.file_id }}" class="block break-all">{{ row.receipt.path }}</label>
                 <details>
                   <summary class="cursor-pointer text-xs text-pb-text-sec">Compare SHA-256 checksums</summary>
-                  <p class="break-all">At import: <code>{{ row.receipt.original }}</code></p>
+                  {% if row.converted|default(false) %}
+                    <p class="break-all">After conversion: <code>{{ row.receipt.digest }}</code></p>
+                  {% else %}
+                    <p class="break-all">At import: <code>{{ row.receipt.original }}</code></p>
+                  {% endif %}
                   <p class="break-all">Current file: <code>{{ row.digest }}</code></p>
                 </details>
               </div>

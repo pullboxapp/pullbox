@@ -31,6 +31,7 @@ from pullbox.models.import_job import (
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import FileFormat, LibraryFile, LibraryFileStorageMode
 from pullbox.models.series import Series
+from pullbox.services.conversion_history import ConversionReceipt, conversion_records
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -317,21 +318,31 @@ async def enrichment_records(
 
 
 async def preserve_rename_digests(session: AsyncSession, files: list[LibraryFile]) -> None:
-    """Retain the expected bytes before the old path stops matching import evidence."""
+    """Retain the expected bytes before the old path stops matching the journal."""
+    from pullbox.services.file_variants import follow_verified_conversion, placement
+
     placements = {
-        file.id: (file, digest)
+        file.id: file
         for file in files
         if file.storage_mode == LibraryFileStorageMode.MANAGED
         and file.issue_id is not None
         and file.file_hash is None
-        and (digest := _digest(file.source_signature, file.file_path))
     }
     ids = list(placements)
     for start in range(0, len(ids), 400):
         batch = ids[start : start + 400]
+        converted = await conversion_records(session, batch)
         receipts = await enrichment_records(session, batch)
         for file_id in batch:
-            file, original = placements[file_id]
+            file = placements[file_id]
+            if conversion := converted.get(file_id):
+                previous = placement(file)
+                file.file_hash = conversion.digest
+                await follow_verified_conversion(session, file, previous)
+                continue
+            original = _digest(file.source_signature, file.file_path)
+            if not original:
+                continue
             receipt = receipts.get(file_id)
             # A legacy write without an output checksum still needs review.
             # Never hash a possibly replaced file to establish new ownership.
@@ -341,7 +352,9 @@ async def preserve_rename_digests(session: AsyncSession, files: list[LibraryFile
                 file.file_hash = original
 
 
-def expected_digest(file: LibraryFile, receipt: Enrichment | None) -> str | None:
+def expected_digest(
+    file: LibraryFile, receipt: Enrichment | ConversionReceipt | None
+) -> str | None:
     """Prefer the latest verified write, never the bytes a scan just observed."""
     return (
         file.file_hash
@@ -355,9 +368,16 @@ async def digest_evidence(
 ) -> tuple[dict[int, str | None], dict[int, Enrichment]]:
     ids = [f.id for f in files if f.issue_id is not None and not f.file_hash]
     receipts: dict[int, Enrichment] = {}
+    outputs: dict[int, ConversionReceipt] = {}
     for start in range(0, len(ids), 400):
-        receipts.update(await enrichment_records(session, ids[start : start + 400]))
-    return {f.id: expected_digest(f, receipts.get(f.id)) for f in files}, receipts
+        batch = ids[start : start + 400]
+        converted = await conversion_records(session, batch)
+        outputs.update(converted)
+        receipts.update(
+            await enrichment_records(session, [fid for fid in batch if fid not in converted])
+        )
+    digests = {f.id: expected_digest(f, outputs.get(f.id) or receipts.get(f.id)) for f in files}
+    return digests, receipts
 
 
 async def current_digest(session: AsyncSession, file: LibraryFile) -> str | None:

@@ -4,8 +4,14 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 from pullbox.models.library import LibraryFile
 from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
+from tests.integration.metadata_identity.test_conversion_checksum_recovery import _historical
+from tests.integration.metadata_identity.test_library_paired_conversion import (
+    paired_conversion_setting,  # noqa: F401
+)
 from tests.integration.metadata_identity.test_rescan_checksums import _import
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -25,6 +31,7 @@ async def test_checksum_review_requires_preview_selection_and_csrf(
     assert "Review legacy checksums" in landing.text and 'name="checksum"' not in landing.text
     page = await authenticated_client.get(URL + "?checksums=true")
     assert path.name in page.text and "Confirm selected checksums" in page.text
+    assert "Original import" in page.text and "Verified conversion" not in page.text
     token = re.search(r'name="checksum" value="([^"]+)"', page.text).group(1)
     headers = {"HX-Request": "true", "Origin": "http://testserver"}
     data = {"checksum": token}
@@ -42,3 +49,17 @@ async def test_checksum_review_requires_preview_selection_and_csrf(
     assert "Nothing was changed" in retry.text
     async with sec_db() as session:
         assert (await session.get(LibraryFile, lid)).file_hash == output["content_digest"]
+
+
+@pytest.mark.usefixtures("paired_conversion_setting")
+async def test_conversion_checksum_review_identifies_verification_source(
+    authenticated_client, sec_db, tmp_path
+):
+    copy = await _historical(sec_db, tmp_path)
+    page = await authenticated_client.get(URL + "?checksums=true")
+    assert copy.path.name in page.text
+    assert "Verified conversion" in page.text and "Original import" not in page.text
+    assert "After conversion:" in page.text and copy.digest in page.text
+    assert "At import:" not in page.text
+    async with sec_db() as session:
+        assert (await session.get(LibraryFile, copy.fid)).file_hash is None
