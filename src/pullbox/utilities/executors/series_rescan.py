@@ -20,6 +20,7 @@ from pullbox.models.series import Series
 from pullbox.services.import_editions import edition_observations
 from pullbox.services.import_placement_edition import target_facts
 from pullbox.services.manual_import_identity import verified_identities
+from pullbox.services.rescan_checksums import enrichment_records
 from pullbox.services.series_rescan import plan_series_rescan
 from pullbox.services.series_rescan_identity import rescan_targets
 from pullbox.services.series_rescan_registration import apply_rescan_match
@@ -83,6 +84,9 @@ class SeriesRescanExecutor(JobExecutor):
                 )
             ).all()
         )
+        receipts = await enrichment_records(
+            session, [f.id for f in files if f.issue_id is not None and not f.file_hash]
+        )
         return {
             "folder": series.path,
             "identities": await verified_identities(session, series.id),
@@ -115,7 +119,9 @@ class SeriesRescanExecutor(JobExecutor):
                     "publication": placed.model_dump(mode="json")
                     if (placed := saved_publication(record.naming_snapshot, record.issue_id))
                     else None,
+                    "enrichment": receipts.get(record.id),
                     "digest": record.file_hash
+                    or (receipt.digest if (receipt := receipts.get(record.id)) else None)
                     or (record.source_signature or {}).get("content_digest"),
                 }
                 for record in files
@@ -153,7 +159,13 @@ class SeriesRescanExecutor(JobExecutor):
         summary: JobRunSummary,
     ) -> ApplyResult:
         outcome, reason = await apply_rescan_match(session, job_config["series_id"], item_data)
-        item.after_state = json.dumps({"outcome": outcome, "reason": reason})
+        item.after_state = json.dumps(
+            {
+                "outcome": outcome,
+                "reason": reason,
+                "checksum_review": bool(item_data.get("checksum_review")),
+            }
+        )
         return ApplyResult(
             warning_increment=int(outcome == "review"),
             warning_message=reason if outcome == "review" else None,

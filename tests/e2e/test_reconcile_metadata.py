@@ -316,3 +316,55 @@ def test_apply_selected_publication_field(
     button.click()
     expect(button).to_have_count(0)
     expect(panel).to_contain_text("Verified fields: 0")
+
+
+def test_legacy_checksum_review_requires_selection(authed_page, seeded_server, monkeypatch):
+    from types import SimpleNamespace
+
+    from pullbox.services import checksum_reconciliation
+
+    confirmed = []
+
+    async def preview(session):
+        return [
+            SimpleNamespace(
+                title="Harbor Lights",
+                number=str(n),
+                digest="c" * 64,
+                receipt=SimpleNamespace(
+                    file_id=n,
+                    issue_id=n,
+                    pages=32,
+                    size=23000000,
+                    original="a" * 64,
+                    path=f"/comics/Harbor Lights (2024)/Harbor Lights {n}.cbz",
+                ),
+                confirmation=lambda user_id, number=n: f"signed-{number}",
+            )
+            for n in (1, 2)
+        ]
+
+    async def apply(session, user_id, tokens):
+        confirmed.extend(tokens)
+        return len(tokens)
+
+    monkeypatch.setattr(checksum_reconciliation, "preview", preview)
+    monkeypatch.setattr(checksum_reconciliation, "apply", apply)
+    page = authed_page
+    page.set_viewport_size({"width": 320, "height": 844})
+    page.goto(f"{seeded_server}/utilities/reconcile-metadata")
+    panel = page.locator("#legacy-checksums")
+    panel.get_by_role("button", name="Review legacy checksums").click()
+    confirm = panel.get_by_role("button", name="Confirm selected checksums")
+    expect(confirm).to_be_disabled()
+    panel.get_by_role("button", name="Select all").click()
+    expect(confirm).to_be_enabled()
+    panel.get_by_role("button", name="Clear selection").click()
+    expect(confirm).to_be_disabled()
+    panel.get_by_role("checkbox", name="Harbor Lights #2").check()
+    panel.get_by_text("Compare SHA-256 checksums").first.click()
+    assert panel.evaluate("e => e.scrollWidth <= e.clientWidth")
+    assert_no_axe_violations(page, name="legacy-checksums", include=["#legacy-checksums"])
+    confirm.click()
+    expect(panel).to_contain_text("Confirmed 1 checksum. No files were changed.")
+    assert confirmed == ["signed-2"]

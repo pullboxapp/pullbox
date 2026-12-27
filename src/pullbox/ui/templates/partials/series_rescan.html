@@ -29,7 +29,8 @@
             <article class="rounded-lg border border-pb-border p-3 space-y-2">
               <p class="break-all text-sm font-medium text-pb-text" x-text="item.path"></p>
               <p class="text-sm text-pb-text-sec" x-text="item.reason"></p>
-              <button type="button" class="btn-ghost" @click="reviewFile(item.path)" :disabled="reviewing || (report.job && report.job.active)">Review in Import</button>
+              <a x-show="item.checksum_review" class="btn-ghost" href="/utilities/reconcile-metadata?checksums=true#legacy-checksums">Review legacy checksums</a>
+              <button x-show="!item.checksum_review" type="button" class="btn-ghost" @click="reviewFile(item.path)" :disabled="reviewing || (report.job && report.job.active)">Review in Import</button>
             </article>
           </template>
           <div class="flex items-center justify-between gap-2" x-show="report.pages > 1">

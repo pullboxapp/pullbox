@@ -15,7 +15,7 @@ from starlette.responses import Response
 
 from pullbox.api.deps import AuthenticatedUser, DbSession, InteractiveOperatorUser
 from pullbox.config import get_settings
-from pullbox.core.exceptions import NotFoundError
+from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.core.issue_numbers import format_issue_number, parse_issue_number_text
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import LibraryFile, LibraryRoot
@@ -25,6 +25,7 @@ from pullbox.services import (
     character_discovery,
     character_enrichment,
     character_matches,
+    checksum_reconciliation,
     creator_matches,
     enrichment_jobs,
     imprint_reconciliation,
@@ -969,6 +970,9 @@ async def _reconciliation_page(
     applied_relationships: int | None = None,
     applied_imprints: int | None = None,
     applied_languages: int | None = None,
+    checksums: bool = False,
+    checksum_error: str = "",
+    applied_checksums: int | None = None,
     applied_publications: int | None = None,
     publication_error: str = "",
     publication_page: int | None = None,
@@ -979,6 +983,15 @@ async def _reconciliation_page(
     relationships = await publisher_relationships.preview(session)
     imprints = await imprint_reconciliation.preview(session, relationships)
     languages = await language_reconciliation.preview(session)
+    checksum_items = None
+    if checksums:
+        try:
+            rows = await checksum_reconciliation.preview(session)
+            checksum_items = [(row, row.confirmation(user.id)) for row in rows]
+        except ValidationError:
+            checksum_error = (
+                "An import is writing to the library. Review checksums after it finishes."
+            )
     publications = (
         await publication_reconciliation.preview(
             session, page=publication_page, query=publication_q
@@ -1006,6 +1019,9 @@ async def _reconciliation_page(
             languages=languages,
             language_token=languages.confirmation(user.id) if languages.ready_ids else "",
             applied_languages=applied_languages,
+            checksum_items=checksum_items,
+            checksum_error=checksum_error,
+            applied_checksums=applied_checksums,
             relationship_token=relationships.confirmation(user.id)
             if relationships.ready_ids
             else "",
@@ -1025,10 +1041,42 @@ async def reconcile_metadata(
     session: DbSession,
     publication_page: int | None = Query(None, ge=1, lt=2**31),
     publication_q: str = Query("", max_length=500),
+    checksums: bool = False,
 ) -> Response:
     return await _reconciliation_page(
-        request, user, session, publication_page=publication_page, publication_q=publication_q
+        request,
+        user,
+        session,
+        publication_page=publication_page,
+        publication_q=publication_q,
+        checksums=checksums,
     )
+
+
+@page_router.post(
+    _RECONCILE_URL + "/checksums", response_class=HTMLResponse, include_in_schema=False
+)
+async def confirm_legacy_checksums(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    checksum: Annotated[list[str], Form()],
+) -> Response:
+    if user in session:
+        session.expunge(user)
+    try:
+        count = await checksum_reconciliation.apply(session, user.id, checksum)
+        await session.commit()
+    except (ValueError, ValidationError, IntegrityError):
+        await session.rollback()
+        return await _reconciliation_page(
+            request,
+            user,
+            session,
+            checksum_error="The review expired or a file could not be verified. "
+            "Nothing was changed. Review the checksums again.",
+        )
+    return await _reconciliation_page(request, user, session, applied_checksums=count)
 
 
 @page_router.post(_RECONCILE_URL, response_class=HTMLResponse, include_in_schema=False)

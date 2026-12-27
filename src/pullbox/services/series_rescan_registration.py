@@ -31,6 +31,7 @@ from pullbox.services.import_placement_edition import (
     target_facts,
 )
 from pullbox.services.manual_import_identity import ManualIssueIdentityConflictError
+from pullbox.services.rescan_checksums import current_digest
 from pullbox.services.series_rescan_identity import claims_still_valid
 from pullbox.utilities.import_guards import active_import_file_mutation_job_id
 
@@ -178,11 +179,7 @@ async def apply_rescan_match(session: Any, series_id: int, item: dict[str, Any])
                     and (path_record.storage_mode == LibraryFileStorageMode.MANAGED)
                     != item["registered_managed"]
                 )
-                or (
-                    path_record.file_hash
-                    or (path_record.source_signature or {}).get("content_digest")
-                )
-                != item["registered_digest"]
+                or await current_digest(session, path_record) != item["registered_digest"]
             ):
                 return "review", "The registered edition changed during the rescan. Rescan again."
             if issue.status == IssueStatus.OWNED and path_record.file_format == file_format:
@@ -216,7 +213,7 @@ async def apply_rescan_match(session: Any, series_id: int, item: dict[str, Any])
         if current:
             record = current[0]
             if saved_publication(record.naming_snapshot, issue.id):
-                expected = record.file_hash or (record.source_signature or {}).get("content_digest")
+                expected = await current_digest(session, record)
                 if proof is None or not expected or proof["content_digest"] != expected:
                     return "review", (
                         "Could not verify the same edition. Review the file through Import."

@@ -139,9 +139,10 @@ async def series_rescan_report(
             {
                 "id": row.id,
                 "path": row.file_path,
-                "reason": row.error_message
-                or json.loads(row.after_state or "{}").get("reason", "Review required."),
+                "reason": row.error_message or state.get("reason", "Review required."),
+                "checksum_review": state.get("checksum_review") is True,
             }
             for row in rows
+            for state in [json.loads(row.after_state or "{}")]
         ],
     }

@@ -46,13 +46,19 @@ def test_rescan_progress_completes_without_replacing_the_page(authed_page, seede
         route.fulfill(
             json={
                 "job": job,
-                "counts": {"added": 1, "review": 1} if state["complete"] else {},
+                "counts": {"added": 1, "review": 2} if state["complete"] else {},
                 "items": [
                     {
                         "id": "file-1",
                         "path": "/comics/Batman/mystery.cbz",
                         "reason": "No unique issue matches.",
-                    }
+                    },
+                    {
+                        "id": "file-2",
+                        "path": "/comics/Batman/legacy.cbz",
+                        "reason": "Review the current file before confirming its checksum.",
+                        "checksum_review": True,
+                    },
                 ]
                 if state["complete"]
                 else [],
@@ -78,6 +84,9 @@ def test_rescan_progress_completes_without_replacing_the_page(authed_page, seede
     expect(dialog.get_by_role("progressbar")).to_have_attribute("aria-valuenow", "100")
     expect(dialog.get_by_text("1 added", exact=False)).to_be_visible()
     expect(dialog.get_by_role("button", name="Review in Import")).to_be_visible()
+    expect(dialog.get_by_role("link", name="Review legacy checksums")).to_have_attribute(
+        "href", "/utilities/reconcile-metadata?checksums=true#legacy-checksums"
+    )
     expect(page.get_by_test_id("series-action-rescan")).to_be_enabled()
     assert page.evaluate(
         "window.rescanPageSentinel === document.querySelector('[data-testid=series-detail-page]')"

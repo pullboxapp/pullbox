@@ -6,13 +6,18 @@ from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from pullbox.core.archive import ArchiveError
+from pullbox.core.archive import ArchiveError, inspect_archive_page_count
 from pullbox.core.exceptions import ConfigurationError
 from pullbox.core.file_safety import FileSafetyError, run_safety_checks
 from pullbox.core.import_publication import merge_publication_evidence
 from pullbox.core.library_file_ownership import (
     build_file_identity_signature,
     build_managed_placement_signature,
+)
+from pullbox.core.metadata_identity import (
+    ExternalIdentityRef,
+    IdentityNamespace,
+    MetadataEntityKind,
 )
 from pullbox.core.name_matcher import NameMatcher
 from pullbox.core.partial_issue import is_story_extract
@@ -31,10 +36,12 @@ from pullbox.services.import_source_metadata import (
     corroborated_import_title_conflict,
 )
 from pullbox.services.manual_import_identity import ManualIssueIdentityConflictError
+from pullbox.services.rescan_checksums import verify_legacy_archive
 from pullbox.services.search_matching import release_identifiers
 from pullbox.services.series_rescan_identity import record_claims, rescan_claims, select_issue
 
 if TYPE_CHECKING:
+    from pullbox.services.rescan_checksums import Enrichment
     from pullbox.services.search_targets import IssueSearchTarget
 
 COMIC_EXTENSIONS = frozenset({".cbz", ".cbr", ".cb7", ".cbt", ".pdf", ".epub"})
@@ -54,22 +61,30 @@ def _verify(
     registered: dict[str, Any] | None,
     content: dict[str, Any],
     item: dict[str, Any],
-) -> None:
+) -> str | None:
+    """Return a proposed digest only for explicit review, never registration."""
     unchanged = False
+    receipt: Enrichment | None = registered.get("enrichment") if registered else None
+    proposed = None
     if (
         registered
         and registered.get("digest")
         and (registered.get("managed") or registered.get("publication"))
     ):
         proof = build_managed_placement_signature(path)
-        if proof["content_digest"] != registered["digest"] or any(
-            proof[k] != v for k, v in signature.items()
-        ):
+        if any(proof[k] != v for k, v in signature.items()):
+            raise ValueError("File changed during checksum verification. Rescan again.")
+        if receipt and not receipt.matches_stat(signature):
+            raise ValueError("The file changed after ComicInfo enrichment. Review through Import.")
+        if proof["content_digest"] == registered["digest"]:
+            unchanged = True
+        elif receipt and not receipt.digest and receipt.root_id == item["root_id"]:
+            proposed = str(proof["content_digest"])
+        else:
             raise ValueError(
                 "The file checksum changed. Review the file before registering again. "
                 "Ownership and the stored checksum were not changed."
             )
-        unchanged = True
 
     data = read_comic_identity(path, context["max_archive_size"])
     metadata = SourceMetadataExtractor().from_archive_path(path)
@@ -94,6 +109,25 @@ def _verify(
     target: IssueSearchTarget = issue["target"]
     item.update(issue_id=issue["id"], target_number=issue["text"], target_cv_id=issue["cv_id"])
     exact = record_claims(item, context["identities"], target, refs)
+    if proposed and receipt:
+        expected = {
+            ExternalIdentityRef(IdentityNamespace.COMICVINE, kind, str(value))
+            for kind, value in (
+                (MetadataEntityKind.ISSUE, receipt.cv_id),
+                (MetadataEntityKind.SERIES, receipt.series_cv_id),
+            )
+        }
+        if (
+            not data
+            or not expected.issubset(e.identity for e in data.comicinfo.evidence)
+            or not expected.issubset(
+                context["identities"].check(target.series_id, target.issue_id, refs)
+            )
+            or data.comicinfo.issue.issue_number_text != target.effective_issue_number_text
+            or inspect_archive_page_count(path) != receipt.pages
+            or not verify_legacy_archive(path, receipt)
+        ):
+            raise ValueError("Could not verify the legacy ComicInfo update. Review through Import.")
     if (
         metadata.comicvine_issue_id
         and issue["cv_id"]
@@ -104,7 +138,7 @@ def _verify(
     # Preserve explicit Import Review decisions only for the same bytes. A
     # generated file name (Book 2 for catalog #1, for example) is not a new claim.
     placement = (registered or {}).get("publication") if unchanged else None
-    generated = unchanged and (registered or {}).get("generated_name") == path.name
+    generated = (unchanged or proposed) and (registered or {}).get("generated_name") == path.name
     embedded = bool(
         data
         and embedded_matches(
@@ -162,19 +196,24 @@ def _verify(
                 raise ValueError(str(conflict["rejection_reason"]))
 
     item["candidate_issue_id"] = issue["id"]
+    if proposed:
+        return proposed
     if unchanged and registered:
         item.update(
             registered_id=registered["id"],
             registered_digest=registered["digest"],
             registered_managed=registered["managed"],
             registered_publication=placement,
-            reason="Verified the registered file by checksum.",
+            reason="Verified the post-enrichment checksum."
+            if receipt and receipt.digest
+            else "Verified the registered file by checksum.",
         )
     else:
         item["reason"] = "Verified the provider issue ID." if exact else "Proven local match."
+    return None
 
 
-def _inspect(
+def inspect_rescan_file(
     path: Path, context: dict[str, Any], registered: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     item: dict[str, Any] = {"file_path": str(path), "operation": "rescan", "outcome": "review"}
@@ -199,12 +238,21 @@ def _inspect(
             raise ValueError(
                 "Archive has fewer than two pages. Review it through Import before adding it."
             )
-        _verify(path, signature, context, registered, content, item)
+        proposed = _verify(path, signature, context, registered, content, item)
         if signature != build_file_identity_signature(path):
             raise ValueError(
                 "File changed during inspection. Wait for copying to finish, then rescan."
             )
-        item.update(outcome="register", signature=signature)
+        if proposed:
+            item.update(
+                checksum_review=True,
+                proposed_digest=proposed,
+                signature=signature,
+                reason="Pullbox updated ComicInfo.xml after import without saving a new checksum. "
+                "Review the current file before confirming its checksum.",
+            )
+        else:
+            item.update(outcome="register", signature=signature)
     except ManualIssueIdentityConflictError as exc:
         item["reason"] = exc.detail
     except FileIdentityError as exc:
@@ -250,7 +298,9 @@ def plan_series_rescan(context: dict[str, Any]) -> list[dict[str, Any]]:
     paths.update(Path(record["path"]) for record in context["files"])
     paths.difference_update(Path(path) for path in context.get("copy_paths", []))
     registered = {record["path"]: record for record in context["files"]}
-    items = [_inspect(path, context, registered.get(str(path))) for path in sorted(paths)]
+    items = [
+        inspect_rescan_file(path, context, registered.get(str(path))) for path in sorted(paths)
+    ]
     counts = Counter(item["candidate_issue_id"] for item in items if "candidate_issue_id" in item)
     registered_paths = {record["path"]: record["issue_id"] for record in context["files"]}
     for item in items:
