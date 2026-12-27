@@ -17,6 +17,31 @@ from tests.integration.metadata_identity.test_series_adoption import (
 linked = test_variant_artwork.linked
 
 
+async def test_export_keeps_credits_and_identifier_confidence_on_the_cover(linked):
+    from pullbox.services.variant_facts import record_gcd, record_primary
+    from pullbox.utilities.export_catalog import export_records
+
+    factory, _, iid, *_ = linked
+    async with factory.begin() as db:
+        await synchronize(db, [iid])
+        await record_gcd(
+            db,
+            iid,
+            "9000",
+            {"9001": billing(92, "Artist", "Penciller", scope="cover", content="110")},
+        )
+        await record_primary(db, iid, "locg", "4149670", "75960620427400141", None, None)
+        results = await export_records(db, ["variants", "creators"], "issues")
+        row = next(r for r in results if any(v["credits"] for v in r["variants"]))
+        (cover,) = [v for v in row["variants"] if v["credits"]]
+        assert cover["credits"][0]["name"] == "Artist"
+        assert cover["credits"][0]["source"] == "gcd_local"
+        assert not any(c["name"] == "Artist" for c in row["creators"])
+        codes = [c for v in row["variants"] for c in v["identifiers"]]
+        assert len(codes) == 2
+        assert all(c["confidence"] == "shared" and c["supplement"] == "00141" for c in codes)
+
+
 async def test_identifier_confidence_tracks_primary_sharing_and_provider_disagreement(linked):
     from pullbox.services.variant_artwork import variants
     from pullbox.services.variant_confidence import identifier_confidence

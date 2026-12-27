@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import replace
 from itertools import batched
 from typing import TYPE_CHECKING, Any
 
@@ -22,15 +23,19 @@ from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueCoverBrand
 from pullbox.models.publisher import Imprint, Publisher
 from pullbox.schemas.metadata_snapshot import ContentRating, MetadataValues
+from pullbox.services.arc_inheritance import inherited_arcs
 from pullbox.services.issue_inheritance import issue_defaults
 from pullbox.services.issue_number_consolidation import consolidate
 from pullbox.services.metadata_baselines import load_metadata_baselines
 from pullbox.services.metadata_editions import EDITION_FIELDS, read_editions
 from pullbox.services.metadata_editor_origins import publication_source, saved_field_sources
 from pullbox.services.metadata_imprints import saved_imprint
+from pullbox.services.metadata_issue_labels import read_labels
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState, SeriesRefreshState
 from pullbox.services.publication_classification import PublicationTarget, classifications
 from pullbox.services.publisher_registry import publisher_names
+from pullbox.utilities.export_relationships import issue_lists
+from pullbox.utilities.export_stories import read_contents
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,6 +43,7 @@ if TYPE_CHECKING:
     from pullbox.core.publisher_names import PublisherNames
     from pullbox.schemas.publication import PublicationRead
     from pullbox.services.metadata_baselines import SavedMetadataBaseline
+    from pullbox.utilities.export_links import Links
 
 type Data = dict[str, Any]
 
@@ -69,6 +75,7 @@ def _source_columns(
     result: Data = {}
     for key in fields:
         field = {
+            "creators": "credits",
             "release_date": "cover_date",
             "catalog_page_count": "page_count",
             "issue_designation": "issue_designation",
@@ -77,7 +84,7 @@ def _source_columns(
         if key == "series_issue_count":
             field = "issue_count"
         value = values.get(key, getattr(state.values, field, None))
-        if value is not None:
+        if value is not None and value != []:
             result[key + "_source"] = labels.get(field) or (
                 "Custom" if field in state.overrides else "Library"
             )
@@ -87,12 +94,17 @@ def _source_columns(
 
 
 async def _parents(
-    session: AsyncSession, ids: set[int], names: PublisherNames, sources: set[str]
+    session: AsyncSession, ids: set[int], names: PublisherNames, sources: set[str], fields: set[str]
 ) -> tuple[dict[int, SeriesRefreshState], dict[int, Data]]:
     parents: dict[int, SeriesRefreshState] = {}
     result: dict[int, Data] = {}
     for batch in batched(ids, 400):
         saved = await load_metadata_baselines(session, MetadataEntityKind.SERIES, set(batch))
+        labels = (
+            await read_labels(session, list(batch), series=True)
+            if fields & {"genres", "keywords", "series_genres", "series_keywords"}
+            else {}
+        )
         rows = await session.execute(
             select(Series, Publisher.name, Imprint.name, Imprint.publisher_id)
             .options(lazyload("*"))
@@ -132,11 +144,15 @@ async def _parents(
                     paper_stock=row.paper_stock,
                     binding=row.binding,
                     series_type=row.series_type.value,
+                    genres=tuple(labels.get((row.id, "genres"), ())) or None,
+                    keywords=tuple(labels.get((row.id, "keywords"), ())) or None,
                 ),
             )
             parents[row.id] = SeriesRefreshState(parent, (), (), series_imprint=inherited)
             data: Data = {
                 "series_imprint": inherited or imprint,
+                "series_genres": list(parent.values.genres or ()),
+                "series_keywords": list(parent.values.keywords or ()),
                 "series_description": plain_description(parent.baseline, row.description),
             }
             data.update(_source_columns(parent, sources, saved_field_sources(parent), data))
@@ -149,7 +165,31 @@ def _issue_data(state: SeriesRefreshState, facts: PublicationRead, sources: set[
     v = member.values
     labels = saved_field_sources(member)
     defaults = issue_defaults(state, facts)
+    inherited = inherited_arcs(member)
+    if inherited:
+        labels["story_arcs"] = "Story arcs"
     data: Data = {
+        "creators": [
+            {"name": c.name, "roles": c.role.split(", ") if c.role else []} for c in v.credits or ()
+        ],
+        "universes": [u.model_dump() for u in v.universes or ()],
+        "story_arcs": [arc.model_dump() for arc in inherited or v.story_arcs or ()],
+        "arc_memberships": [
+            {"name": c.name, "position": c.position, "total": c.total}
+            for c in member.tracked_chapters
+        ],
+        **{
+            key: list(getattr(v, key) or ())
+            for key in (
+                "story_titles",
+                "reprints",
+                "characters",
+                "teams",
+                "locations",
+                "genres",
+                "keywords",
+            )
+        },
         "alternative_number": v.alternative_number,
         "issue_description": plain_description(member.baseline, v.description),
         "catalog_page_count": v.page_count
@@ -157,12 +197,12 @@ def _issue_data(state: SeriesRefreshState, facts: PublicationRead, sources: set[
         else str(v.page_count)
         if v.page_count is not None
         else None,
-        "cover_brands": " | ".join(v.cover_brands) if v.cover_brands else None,
+        "cover_brands": list(v.cover_brands or ()),
         "issue_imprint": v.imprint,
         "isbn": v.isbn,
         "upc": v.upc,
         "gtin": v.gtin,
-        "prices": " | ".join(p.label() for p in v.prices) if v.prices else None,
+        "prices": [p.label() for p in v.prices or ()],
         "dimensions": normalize_dimensions(v.dimensions) or v.dimensions,
         "cover_color": v.cover_color,
         "interior_color": interior_color(v.interior_color, v.black_and_white),
@@ -179,7 +219,9 @@ def _issue_data(state: SeriesRefreshState, facts: PublicationRead, sources: set[
     for key, default in defaults.items():
         column = "issue_imprint" if key == "imprint" else key
         if column in data:
-            data[column] = default.value
+            data[column] = (
+                default.value.split("\n") if key in {"genres", "keywords"} else default.value
+            )
             labels[key] = default.label
     for key, options in COLOR_OPTIONS.items():
         if color := data[key]:
@@ -200,7 +242,7 @@ def _issue_data(state: SeriesRefreshState, facts: PublicationRead, sources: set[
         elif label := publication_source(facts, key):
             labels.setdefault(key, label)
         if isinstance(value, tuple):
-            data[key] = " | ".join(publication_label(code) for code in value)
+            data[key] = [publication_label(code) for code in value]
         elif isinstance(value, str):
             data[key] = publication_label(value)
         else:
@@ -215,9 +257,12 @@ async def metadata_rows(
     issue_ids: set[int],
     series_sources: set[str],
     issue_sources: set[str],
+    fields: set[str],
+    series_links: Links,
+    issue_links: Links,
 ) -> tuple[dict[int, Data], dict[int, Data]]:
     names = await publisher_names(session)
-    parents, series_data = await _parents(session, series_ids, names, series_sources)
+    parents, series_data = await _parents(session, series_ids, names, series_sources, fields)
     issues: dict[int, Data] = {}
     for batch in batched(issue_ids, 400):
         saved = await load_metadata_baselines(session, MetadataEntityKind.ISSUE, set(batch))
@@ -246,6 +291,18 @@ async def metadata_rows(
         ):
             brands[iid].append(name)
         editions = await read_editions(session, list(batch))
+        related, chapters = await issue_lists(session, list(batch), fields)
+        entries, consensus = (
+            await read_contents(
+                session,
+                {row.id: row.series_id for row, _ in rows},
+                series_links,
+                issue_links,
+                include_entries="stories" in fields,
+            )
+            if fields & {"stories", "genres", "keywords"}
+            else ({}, {})
+        )
         for (row, label), publication in zip(rows, facts, strict=True):
             parent = parents[row.series_id]
             baseline = saved.get(row.id)
@@ -282,13 +339,37 @@ async def metadata_rows(
                     cover_brands=tuple(brands[row.id]) or None,
                     imprint=imprint or (previous.values.imprint if previous else None),
                     black_and_white=row.black_and_white,
+                    **{
+                        k: related.get(row.id, {}).get(k)
+                        for k in (
+                            "credits",
+                            "characters",
+                            "teams",
+                            "locations",
+                            "universes",
+                            "story_titles",
+                            "reprints",
+                            "genres",
+                            "keywords",
+                            "story_arcs",
+                        )
+                    },
                     **{key: edition.get(key) for key in EDITION_FIELDS},
                 ),
+            )
+            story = consensus.get(row.id)
+            member = replace(
+                member,
+                tracked_chapters=tuple(chapters.get(row.id, ())),
+                story_genres=story.genres if story else (),
+                story_keywords=story.keywords if story else (),
             )
             state = SeriesRefreshState(
                 parent.series, (member,), (), series_imprint=parent.series_imprint
             )
             issues[row.id] = _issue_data(state, publication, issue_sources)
+            if "stories" in fields:
+                issues[row.id]["stories"] = entries.get(row.id, [])
     return series_data, issues
 
 

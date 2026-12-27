@@ -2,7 +2,7 @@
 
 Exports library metadata to CSV (UTF-8 with BOM, comma-delimited) or
 JSON (with optional pretty-printing). Supports field subset selection,
-multi-value field splitting, and scope filtering.
+native lists, and scope filtering.
 """
 
 from __future__ import annotations
@@ -54,6 +54,8 @@ def export_records_csv(
                 value = record.get(field)
                 if value is None:
                     row.append("")
+                elif isinstance(value, (list, dict)):
+                    row.append(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
                 else:
                     row.append(str(value))
             writer.writerow(row)
@@ -121,11 +123,17 @@ class ExportLibraryExecutor(JobExecutor):
         session: Any,
         job_config: dict[str, Any],
     ) -> dict[str, Any]:
-        return {
-            "records": await self._fetch_export_records(
-                session, job_config.get("fields", []), job_config.get("scope")
-            )
-        }
+        records = await self._fetch_export_records(
+            session, job_config.get("fields", []), job_config.get("scope")
+        )
+        # The original page always sent this option, even for CSV. Replay
+        # those jobs with their original delimiter and optional JSON splitting.
+        if "multi_value_fields" in job_config:
+            for row in records:
+                for key in ("prices", "cover_brands", "distribution", "publication_edition"):
+                    if isinstance(items := row.get(key), list):
+                        row[key] = " | ".join(items) or None
+        return {"records": records}
 
     async def generate_items(
         self,

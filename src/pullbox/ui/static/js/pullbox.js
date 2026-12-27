@@ -12644,7 +12644,6 @@ function utilitiesExportPage(config) {
     scope: "issues",
     scopeSelections: {},
     selectedFields: (cfg.defaultFields || []).slice(),
-    multiValueFields: [],
     exportRecordCounts: cfg.exportRecordCounts || {},
     validationError: "",
     submitting: false,
@@ -12690,15 +12689,12 @@ function utilitiesExportPage(config) {
 
     setScope: function (scope) {
       if (this.scope === scope) return;
-      this.scopeSelections[this.scope] = {
-        fields: this.selectedFields.slice(), multi: this.multiValueFields.slice(),
-      };
+      this.scopeSelections[this.scope] = this.selectedFields.slice();
       this.scope = scope;
       var saved = this.scopeSelections[scope];
       var available = this.availableFields().map(function (field) { return field.key; });
-      this.selectedFields = saved ? saved.fields.slice() : (cfg.defaultFields || [])
+      this.selectedFields = saved ? saved.slice() : (cfg.defaultFields || [])
         .concat(["file_link_status"]).filter(function (key) { return available.includes(key); });
-      this.multiValueFields = saved ? saved.multi.slice() : [];
       this.validationError = "";
     },
 
@@ -12718,7 +12714,6 @@ function utilitiesExportPage(config) {
     toggleField: function (fieldKey) {
       if (this.isFieldSelected(fieldKey)) {
         this.selectedFields = this.selectedFields.filter(function (value) { return value !== fieldKey; });
-        this.multiValueFields = this.multiValueFields.filter(function (value) { return value !== fieldKey; });
       } else {
         this.selectedFields = this.selectedFields.concat([fieldKey]);
       }
@@ -12732,37 +12727,7 @@ function utilitiesExportPage(config) {
 
     clearAllFields: function () {
       this.selectedFields = [];
-      this.multiValueFields = [];
       this.validationError = "";
-    },
-
-    selectedFieldOptions: function () {
-      var selected = [];
-      for (var i = 0; i < this.fieldGroups.length; i++) {
-        var fields = this.fieldGroups[i].fields || [];
-        for (var j = 0; j < fields.length; j++) {
-          if (this.isFieldSelected(fields[j].key)) {
-            selected.push(fields[j]);
-          }
-        }
-      }
-      return selected;
-    },
-
-    toggleMultiValueField: function (fieldKey) {
-      if (this.multiValueFields.indexOf(fieldKey) >= 0) {
-        this.multiValueFields = this.multiValueFields.filter(function (value) { return value !== fieldKey; });
-      } else {
-        this.multiValueFields = this.multiValueFields.concat([fieldKey]);
-      }
-    },
-
-    selectAllMultiValueFields: function () {
-      this.multiValueFields = this.selectedFieldOptions().map(function (field) { return field.key; });
-    },
-
-    clearAllMultiValueFields: function () {
-      this.multiValueFields = [];
     },
 
     totalFieldCount: function () {
@@ -12845,7 +12810,6 @@ function utilitiesExportPage(config) {
               fields: this.outputFields(),
               export_folder: this.exportFolder || undefined,
               pretty: this.format === "json" ? this.pretty : undefined,
-              multi_value_fields: this.format === "json" ? this.multiValueFields : [],
             },
           }),
         });

@@ -24,7 +24,11 @@ from pullbox.services.library_mutation_coordination import lock_file_mutation_ad
 from pullbox.services.variant_catalog import catalog
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from sqlalchemy.ext.asyncio import AsyncSession
+
+    from pullbox.services.variant_catalog import Group
 
 
 class CoverChangedError(Exception):
@@ -152,10 +156,22 @@ async def _states(
     if not members and not decisions:
         return {}
 
+    groups = (await catalog(db, None, issue_ids=[iid])).get(iid, [])
+    return catalog_states(files, decisions, variants, members, groups)[1]
+
+
+def catalog_states(
+    files: Sequence[LibraryFile],
+    decisions: dict[int, LibraryFileVariant],
+    variants: dict[int, IssueVariant],
+    members: dict[int, set[int]],
+    groups: list[Group],
+) -> tuple[dict[int, Group], dict[int, _State]]:
+    """Validate a single issue's registry and decisions against its current listings."""
     # Only accept complete, current groups. A reused registry ID after a
     # provider split is not evidence that the user chose either new cover.
-    groups = (await catalog(db, None, issue_ids=[iid])).get(iid, [])
     live = {frozenset(r.id for r in g.rows): g for g in groups}
+    matched: dict[int, Group] = {}
     options: list[Option] = []
     evidence: dict[int, str] = {}
     listings: dict[int, str] = {}
@@ -166,9 +182,10 @@ async def _states(
             providers = ""
             keys: list[str] = []
         else:
-            group = live.get(frozenset(members[vid]))
+            group = live.get(frozenset(members.get(vid, ())))
             if not group:
                 continue
+            matched[vid] = group
             keys = sorted({row.key for row in group.rows})
             providers = ", ".join(
                 "Metron" if name == "metron" else name.upper()
@@ -185,7 +202,7 @@ async def _states(
         state = _file_state(file, decisions.get(file.id), options, listings, evidence, variants)
         if state:
             states[file.id] = state
-    return states
+    return matched, states
 
 
 def _file_state(

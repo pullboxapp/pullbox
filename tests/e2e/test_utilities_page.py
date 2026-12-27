@@ -3883,8 +3883,8 @@ class TestUtilitiesPage:
         page.choose_format("json")
         assert page.json_options.is_visible()
         assert page.pretty_option.is_visible()
-        assert page.multi_value_select_all.is_visible()
-        assert page.multi_value_clear_all.is_visible()
+        expect(page.list_format).to_contain_text("JSON arrays")
+        expect(page.page_root.get_by_test_id("utilities-export-multi-value-grid")).to_have_count(0)
 
     def test_export_footer_dock_tracks_format_scope_and_fields(
         self,
@@ -3954,7 +3954,7 @@ class TestUtilitiesPage:
             "publication_binding_source",
         ]
 
-    def test_export_json_multi_value_controls_select_and_clear_all(
+    def test_export_lists_follow_scope_and_format_without_manual_splitting(
         self,
         authed_page,
         seeded_server: str,  # type: ignore[no-untyped-def]
@@ -3962,15 +3962,27 @@ class TestUtilitiesPage:
         page = UtilitiesExportPage(authed_page, seeded_server)
         page.goto()
 
+        grid = page.page_root.get_by_test_id("utilities-export-field-grid")
+        page.choose_format("csv")
+        expect(page.list_format).to_contain_text("one CSV cell")
+        expect(page.list_format).to_contain_text("spreadsheets may truncate")
+        page.choose_scope("series")
+        expect(grid.get_by_text("Series Genres", exact=True)).to_be_visible()
+        expect(grid.get_by_text("Creator Credits", exact=True)).to_be_hidden()
+        page.choose_scope("issues")
         page.choose_format("json")
-        page.multi_value_select_all.click()
-
-        checked_count = page.multi_value_grid.locator("input[type='checkbox']:checked").count()
-        assert checked_count > 1
-
-        page.multi_value_clear_all.click()
-
-        checked_after_clear = page.multi_value_grid.locator(
-            "input[type='checkbox']:checked"
-        ).count()
-        assert checked_after_clear == 0
+        expect(page.list_format).to_contain_text("JSON arrays")
+        page.page_root.get_by_test_id("utilities-export-clear-all").click()
+        grid.get_by_text("Creator Credits", exact=True).click()
+        grid.get_by_text("Story Arc Memberships", exact=True).click()
+        with page.page.expect_request("**/api/v1/utilities/jobs") as submitted:
+            page.page.route(
+                "**/api/v1/utilities/jobs",
+                lambda route: route.fulfill(
+                    status=422, json={"error": {"message": "Export submission intercepted"}}
+                ),
+            )
+            page.start_button.click()
+        config = submitted.value.post_data_json["config"]
+        assert config["fields"] == ["creators", "arc_memberships"]
+        assert "multi_value_fields" not in config

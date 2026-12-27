@@ -428,16 +428,8 @@ class UtilitiesExportPage(UtilityWorkflowPage):
         return self.page.locator("[data-testid='utilities-export-json-pretty-option']").first
 
     @property
-    def multi_value_select_all(self) -> Locator:
-        return self.page.locator("[data-testid='utilities-export-multi-value-select-all']").first
-
-    @property
-    def multi_value_clear_all(self) -> Locator:
-        return self.page.locator("[data-testid='utilities-export-multi-value-clear-all']").first
-
-    @property
-    def multi_value_grid(self) -> Locator:
-        return self.page.locator("[data-testid='utilities-export-multi-value-grid']").first
+    def list_format(self) -> Locator:
+        return self.page.get_by_test_id("utilities-export-list-format")
 
     def choose_format(self, value: str) -> None:
         self.page.locator(f"[data-testid='utilities-export-format-{value}']").first.click()

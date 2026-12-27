@@ -64,6 +64,8 @@
         </span>
       </label>
 
+      <p class="utility-scan-mode-copy" data-testid="utilities-export-list-format"
+         x-text="format === 'json' ? 'Lists export as JSON arrays, including single entries.' : 'Each list stays in one CSV cell as JSON. For large lists, use JSON because spreadsheets may truncate long cells.'"></p>
       <div data-testid="utilities-export-field-grid" class="utility-export-group-grid">
           {% for group in export_field_groups %}
           <section class="utility-export-group-card" x-show='{{ group.fields[0].scopes|tojson }}.includes(scope)' x-cloak>
@@ -94,50 +96,12 @@
             <input x-model="pretty" type="checkbox" class="checkbox-pb" />
             <span>Pretty print output</span>
           </label>
-
-          <div class="space-y-3">
-            <div class="utility-tool-section-row">
-              <p class="utility-export-inline-label">Multi-value fields → split into JSON arrays</p>
-              <div class="flex items-center gap-2">
-                <button type="button"
-                        @click="selectAllMultiValueFields()"
-                        data-testid="utilities-export-multi-value-select-all"
-                        class="btn-ghost btn-sm">
-                  All
-                </button>
-                <button type="button"
-                        @click="clearAllMultiValueFields()"
-                        data-testid="utilities-export-multi-value-clear-all"
-                        class="btn-ghost btn-sm">
-                  None
-                </button>
-              </div>
-            </div>
-
-            <div x-show="selectedFieldOptions().length > 0"
-                 data-testid="utilities-export-multi-value-grid"
-                 class="utility-export-multi-grid">
-              <template x-for="field in selectedFieldOptions()" :key="field.key">
-                <label class="utility-step-card cursor-pointer transition-colors hover:border-pb-border-strong" :class="multiValueFields.indexOf(field.key) >= 0 ? 'utility-step-card-active' : ''">
-                  <div class="flex items-center gap-3">
-                    <input type="checkbox" :checked="multiValueFields.indexOf(field.key) >= 0" @change="toggleMultiValueField(field.key)" class="checkbox-pb" />
-                    <div class="min-w-0">
-                      <div class="truncate utility-export-field-label" x-text="field.label"></div>
-                      <div class="truncate utility-export-field-sub" x-text="field.key"></div>
-                    </div>
-                  </div>
-                </label>
-              </template>
-            </div>
-
-            <p x-show="selectedFieldOptions().length === 0" class="text-xs text-pb-text-dim">Select one or more export fields first.</p>
-          </div>
         </div>
       </div>
 
       <div class="space-y-3">
         <label class="utility-tool-field-label">Export Folder</label>
-        <p class="text-[0.78rem] text-pb-text-sec">Exports are written on the server as <span class="font-mono text-[0.72rem] text-pb-text">pullbox_export_YYYYMMDD_HHMMSS.json</span> in the chosen folder.</p>
+        <p class="text-[0.78rem] text-pb-text-sec">Pullbox saves the export in the selected folder on the server.</p>
         <div class="flex flex-col gap-3 sm:flex-row">
           <input x-model="exportFolder" data-testid="utilities-export-folder" type="text" class="input-pb flex-1 font-mono text-[0.78rem]" placeholder="/path/to/exports" />
           <button type="button"

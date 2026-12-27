@@ -1157,11 +1157,29 @@ numbers retain printed suffixes. Catalog page counts retain fractional and
 uncertain values; file page counts always belong to the individual file.
 Publication details use the editor's classification and inheritance rules,
 including protected blanks. Optional `_source` columns identify saved sources
-or series defaults; Library means no more specific source is known. Prices,
-cover brands and multiple publication labels use the exporter's pipe separator.
+or series defaults; Library means no more specific source is known.
 Series and issue provider IDs require verified links. Public URLs are generated
 from these links or validated local addresses; missing addresses stay blank.
 Exports never refresh metadata or fetch artwork.
+
+List fields always use arrays, including single values and empty lists. CSV
+stores each array or object as compact JSON in one quoted cell. Choose JSON
+for large story or variant lists to avoid spreadsheet cell limits. Only
+older jobs with `multi_value_fields` retain the historical pipe formatting
+and optional splitting. Plain text in new exports is never split at a pipe.
+
+Creator roles, appearances and universe designations follow the saved issue
+metadata. Genres and keywords can inherit from the series or verified story
+consensus. Story Arc tags can inherit confirmed chapters; membership exports
+list only those chapters, not manually entered tags. Stories are separate
+provider occurrences, including previews and supplements, with their own
+credits, appearances, labels, arc references and reprints. Both provider IDs
+must match the current issue and parent series.
+
+Cover variants describe the verified catalog, including provider evidence,
+cover-only credits and identifier confidence. Digital Cover describes only
+the selected file, using the same placement and evidence checks as the cover
+editor. Catalog entries never establish ownership or identify a file.
 
 Exports are staged in the destination folder and published under a unique name
 without overwriting another file. Rollback requires the original path, file

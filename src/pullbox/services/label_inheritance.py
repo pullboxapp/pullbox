@@ -64,7 +64,7 @@ def inherited_keywords(state: SeriesRefreshState) -> KeywordDefault | None:
 type Stories = dict[str, dict[int, dict[str, list[str]]]]
 
 
-def _consensus(stories: Stories, kind: LabelKind) -> tuple[str, ...]:
+def story_label_consensus(stories: Stories, kind: LabelKind) -> tuple[str, ...]:
     # Local and API records for the same GCD story are copies, not separate stories.
     # Each story needs evidence; every populated copy must agree on the entire set.
     first: tuple[str, ...] = ()
@@ -148,7 +148,7 @@ async def story_consensus(
                 labels.setdefault(kind, []).append(name)
         for iid, stories in rows.items():
             result[iid] = StoryLabels(
-                _consensus(stories, "genres") if iid in genre_ids else (),
-                _consensus(stories, "keywords") if iid in keyword_ids else (),
+                story_label_consensus(stories, "genres") if iid in genre_ids else (),
+                story_label_consensus(stories, "keywords") if iid in keyword_ids else (),
             )
     return result

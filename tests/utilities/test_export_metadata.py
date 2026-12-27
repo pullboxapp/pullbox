@@ -175,10 +175,18 @@ async def test_export_inheritance_protection_edition_and_exact_counts(
     assert one["series_language"] == "en" and one["series_country"] == "US"
     assert one["series_volume_count"] == 3 and one["issue_number_text"] == "0.5"
     assert one["alternative_number"] == "007" and one["catalog_page_count"] == "32.5?"
-    assert one["publication_date"] == "May 2020" and one["cover_brands"] == "Black Label"
+    assert one["publication_date"] == "May 2020" and one["cover_brands"] == ["Black Label"]
     assert one["publication_binding"] == "Hardcover"
     assert one["dimensions"] == "Digest" and one["dimensions_source"].startswith("Series")
-    assert one["prices"] == "3.99 USD" and one["isbn"] == "9781401238964"
+    assert one["prices"] == ["3.99 USD"] and one["isbn"] == "9781401238964"
+    from pullbox.utilities.executors.export_library import ExportLibraryExecutor
+
+    legacy = await ExportLibraryExecutor().build_job_context(
+        db_session,
+        {"scope": "issues", "fields": ["prices", "cover_brands"], "multi_value_fields": []},
+    )
+    assert legacy["records"][0] == {"prices": "3.99 USD", "cover_brands": "Black Label"}
+    assert legacy["records"][1] == {"prices": None, "cover_brands": None}
     assert not two.get("dimensions") and two["dimensions_source"] == "Protected blank"
     assert two["issue_number_text"] == "2A"
     assert two["issue_title_source"] == "Library"

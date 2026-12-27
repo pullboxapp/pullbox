@@ -718,8 +718,8 @@ class TestUtilitiesRouteContracts:
         assert 'data-testid="utilities-export-summary-fields"' in response.text
         assert 'data-testid="utilities-export-folder"' in response.text
         assert 'data-testid="utilities-export-json-pretty-option"' in response.text
-        assert 'data-testid="utilities-export-multi-value-select-all"' in response.text
-        assert 'data-testid="utilities-export-multi-value-clear-all"' in response.text
+        assert 'data-testid="utilities-export-list-format"' in response.text
+        assert 'data-testid="utilities-export-multi-value-grid"' not in response.text
         assert 'data-testid="utilities-export-browse-folder"' in response.text
         assert 'data-testid="utilities-export-start"' in response.text
         assert "Start export" in response.text
@@ -736,7 +736,8 @@ class TestUtilitiesRouteContracts:
         assert "Publisher fields" in response.text
         assert "Select all" in response.text
         assert "Deselect all" in response.text
-        assert "Multi-value fields" in response.text
+        assert "Story Arc Memberships" in response.text
+        assert "Digital Cover" in response.text
         assert ">tool<" in response.text.lower()
         assert ">format<" in response.text.lower()
         assert ">fields<" in response.text.lower()

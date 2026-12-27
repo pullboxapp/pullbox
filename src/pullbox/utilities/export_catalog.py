@@ -14,7 +14,8 @@ from pullbox.models.library import LibraryFile
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import Series
 from pullbox.services.rescan_checksums import digest_evidence
-from pullbox.utilities.export_links import provider_rows
+from pullbox.utilities.export_covers import cover_rows
+from pullbox.utilities.export_links import Links, provider_rows
 from pullbox.utilities.export_metadata import metadata_rows, normalized
 
 if TYPE_CHECKING:
@@ -26,6 +27,8 @@ _GROUPS: dict[str, dict[str, tuple[str, Any]]] = {
         "series_title": ("Series Title", Series.title),
         "series_sort_title": ("Sort Title", Series.sort_title),
         "series_description": ("Series Description", Series.description),
+        "series_genres": ("Series Genres", None),
+        "series_keywords": ("Series Keywords", None),
         "series_year_start": ("Start Year", Series.year_start),
         "series_year_end": ("End Year", Series.year_end),
         "series_volume_count": ("Total Volumes", Series.volume_count),
@@ -86,7 +89,23 @@ _GROUPS: dict[str, dict[str, tuple[str, Any]]] = {
         "upc": ("UPC", None),
         "gtin": ("GTIN", None),
     },
+    "relationships": {
+        "genres": ("Issue Genres", None),
+        "keywords": ("Issue Keywords", None),
+        "creators": ("Creator Credits", None),
+        "characters": ("Characters", None),
+        "teams": ("Teams", None),
+        "locations": ("Locations", None),
+        "universes": ("Universes", None),
+        "story_titles": ("Story Titles", None),
+        "reprints": ("Reprints", None),
+        "story_arcs": ("Story Arcs", None),
+        "arc_memberships": ("Story Arc Memberships", None),
+        "stories": ("Stories and Other Content", None),
+        "variants": ("Cover Variants", None),
+    },
     "file": {
+        "digital_cover": ("Digital Cover", None),
         "file_path": ("File Path", LibraryFile.file_path),
         "file_name": ("File Name", LibraryFile.file_name),
         "file_size": ("File Size", LibraryFile.file_size),
@@ -132,6 +151,14 @@ _SERIES = (
     | {"series_type"}
 )
 _PROVIDERS = _GROUPS["series_provider"].keys() | _GROUPS["issue_provider"].keys()
+LIST_FIELDS = _GROUPS["relationships"].keys() | {
+    "series_genres",
+    "series_keywords",
+    "prices",
+    "cover_brands",
+    "publication_edition",
+    "distribution",
+}
 _DESCRIPTIVE = (
     _GROUPS["series"].keys()
     | _GROUPS["publisher"].keys()
@@ -139,6 +166,7 @@ _DESCRIPTIVE = (
     | _GROUPS["publication"].keys()
     | _GROUPS["physical"].keys()
     | _GROUPS["commercial"].keys()
+    | (_GROUPS["relationships"].keys() - {"arc_memberships", "stories", "variants"})
 )
 _SOURCES = {
     f"{key}_source": key
@@ -154,6 +182,17 @@ def _available(scope: str, key: str) -> bool:
 
 
 def _description(key: str, column: Any) -> str:
+    descriptions = {
+        "creators": "Saved names and roles",
+        "story_arcs": "Descriptive or inherited",
+        "arc_memberships": "Confirmed chapters only",
+        "stories": "Verified provider entries",
+        "variants": "Catalog, not ownership",
+        "digital_cover": "Selection for this file",
+        "universes": "Names and designations",
+    }
+    if key in descriptions:
+        return descriptions[key]
     if key in _PROVIDERS:
         return "Verified provider link"
     if key == "file_link_status":
@@ -240,17 +279,25 @@ async def export_records(
     keys = [key for key in fields if key != "file_hash" and _COLUMNS.get(key) is not None]
     derived = selected - set(keys) - {"file_hash"} - _SOURCES.keys()
     links = derived & _PROVIDERS
+    if selected & {"genres", "keywords", "stories"}:
+        links.update({"issue_gcd_id", "series_gcd_id"})
+    if "stories" in selected:
+        links.update({"issue_locg_id", "series_locg_id"})
+    covers = selected & {"variants", "digital_cover"}
     metadata = (
-        (derived - _PROVIDERS) | sources | (selected & {"series_description", "issue_description"})
+        (derived - _PROVIDERS - covers)
+        | sources
+        | (selected & {"series_description", "issue_description"})
     )
     columns = [_COLUMNS[key].label(key) for key in keys]
     if "issue_number_text" in fields:
         columns.append(Issue.issue_number.label("_numeric"))
-    if metadata or links:
+    if metadata or links or covers:
         columns.append(Series.id.label("_series"))
         if scope != "series":
             columns.append(Issue.id.label("_issue"))
-    if "file_hash" in fields:
+    need_file = bool(selected & {"file_hash", "digital_cover"})
+    if need_file:
         # The shared evidence resolver also understands historical conversion and
         # enrichment receipts. Never read an archive or create a checksum here.
         columns.append(LibraryFile)
@@ -289,18 +336,24 @@ async def export_records(
             )
     if _GROUPS["publisher"].keys() & set(fields):
         query = query.outerjoin(Publisher, Publisher.id == Series.publisher_id)
-    if "file_hash" in fields:
+    if need_file:
         query = query.options(lazyload("*"))
     rows = (await session.execute(query)).mappings().all()
     digests: dict[int, str | None] = {}
+    files = [row[LibraryFile] for row in rows if row[LibraryFile] is not None] if need_file else []
     if "file_hash" in fields:
-        files = [row[LibraryFile] for row in rows if row[LibraryFile] is not None]
         digests, _ = await digest_evidence(session, files)
 
     series_ids = {r["_series"] for r in rows if r.get("_series") is not None}
     issue_ids = {r["_issue"] for r in rows if r.get("_issue") is not None}
     series_data: dict[int, dict[str, Any]] = {}
     issue_data: dict[int, dict[str, Any]] = {}
+    parents: Links = {}
+    issues: Links = {}
+    if links:
+        parents, issues = await provider_rows(
+            session, series_ids, issue_ids if links - _SERIES else set(), links
+        )
     if metadata:
         series_data, issue_data = await metadata_rows(
             session,
@@ -308,15 +361,26 @@ async def export_records(
             issue_ids if metadata - _SERIES else set(),
             sources & _SERIES,
             sources - _SERIES,
+            selected,
+            parents,
+            issues,
         )
     if links:
-        parents, issues = await provider_rows(
-            session, series_ids, issue_ids if links - _SERIES else set(), links
-        )
         for sid, pages in parents.items():
             series_data.setdefault(sid, {}).update(pages)
         for iid, pages in issues.items():
             issue_data.setdefault(iid, {}).update(pages)
+    choices: dict[int, dict[str, Any]] = {}
+    if covers:
+        variants, choices = await cover_rows(
+            session,
+            issue_ids,
+            files if "digital_cover" in covers else [],
+            include_variants="variants" in covers,
+        )
+        for iid, entries in variants.items():
+            issue_data.setdefault(iid, {})["variants"] = entries
+    lists = selected & LIST_FIELDS
     records = []
     for row in rows:
         record = {
@@ -333,5 +397,13 @@ async def export_records(
             record.update({k: v for k, v in extra.items() if k in selected and v is not None})
         if "file_hash" in fields and (file := row[LibraryFile]) is not None:
             record["file_hash"] = digests[file.id]
+        if (
+            "digital_cover" in covers
+            and (file := row[LibraryFile]) is not None
+            and file.id in choices
+        ):
+            record["digital_cover"] = choices[file.id]
+        for key in lists:
+            record.setdefault(key, [])
         records.append(record)
     return records

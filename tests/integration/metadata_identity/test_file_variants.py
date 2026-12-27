@@ -65,6 +65,42 @@ def _book(path):
     return path.read_bytes()
 
 
+async def test_export_preserves_independent_digital_cover_selections(digital, tmp_path):
+    from pullbox.services import digital_copies as copies
+    from pullbox.utilities.export_catalog import export_records
+
+    db, iid, primary = digital
+    path = tmp_path / "second.cbz"
+    _book(path)
+    copy = await copies.add(db, iid, primary.id, str(path))
+    review = await covers.review(db, iid, copy.id)
+    chosen = next(o for o in review.options if "Momoko" in o.name)
+    await covers.choose(db, iid, copy.id, review.revision, str(chosen.id))
+    fields = ["file_name", "digital_cover", "variants"]
+    rows = {r["file_name"]: r for r in await export_records(db, fields, "files")}
+    assert rows[primary.file_name]["digital_cover"] == {"status": "unidentified"}
+    selected = rows[copy.file_name]["digital_cover"]
+    assert selected["status"] == "manual" and selected["name"] == chosen.name
+    variants = rows[primary.file_name]["variants"]
+    assert variants == rows[copy.file_name]["variants"]
+    assert variants[0]["category"] == "primary"
+    assert any(v["name"] == chosen.name and v["providers"] for v in variants)
+    assert (
+        next(
+            r
+            for r in await export_records(db, fields, "owned")
+            if r["file_name"] == primary.file_name
+        )
+        == rows[primary.file_name]
+    )
+    copy.source_signature = {"inode": 999}
+    await db.flush()
+    replaced = await export_records(db, ["file_name", "digital_cover"], "files")
+    assert next(r["digital_cover"] for r in replaced if r["file_name"] == copy.file_name) == {
+        "status": "unidentified"
+    }
+
+
 async def test_independent_copies_preserve_originals_and_primary(digital, tmp_path):
     from base64 import b64decode
 
