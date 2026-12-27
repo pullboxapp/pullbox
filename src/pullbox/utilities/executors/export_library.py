@@ -7,20 +7,26 @@ native lists, and scope filtering.
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import json
 import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
+from sqlalchemy import update
 
 from pullbox.utilities.base_executor import ExecutionMode, ItemResult, JobExecutor, ProcessedItem
 from pullbox.utilities.export_catalog import export_records, export_scope
-from pullbox.utilities.export_output import publish_export, undo_export
+from pullbox.utilities.export_output import discard_stage, plan_export, publish_export, undo_export
+from pullbox.utilities.models import ItemState, UtilityJobItem
 from pullbox.utilities.settings import resolve_export_directory
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 logger = structlog.get_logger(__name__)
 
@@ -103,7 +109,10 @@ def export_records_json(
 class ExportLibraryExecutor(JobExecutor):
     """Executor for library data export to CSV or JSON."""
 
-    execution_mode = ExecutionMode.SERIAL
+    execution_mode = ExecutionMode.ASYNC
+
+    def __init__(self, factory: async_sessionmaker[AsyncSession] | None = None) -> None:
+        self._factory = factory
 
     def validate_config(self, job_config: dict[str, Any]) -> list[str]:
         errors: list[str] = []
@@ -123,6 +132,15 @@ class ExportLibraryExecutor(JobExecutor):
         session: Any,
         job_config: dict[str, Any],
     ) -> dict[str, Any]:
+        # Queued work must inspect the leased item's checkpoint before reading
+        # the catalog. A resumed snapshot may predate the current library.
+        if self._factory is not None:
+            return {}
+        return {"records": await self._records(session, job_config)}
+
+    async def _records(
+        self, session: AsyncSession, job_config: dict[str, Any]
+    ) -> list[dict[str, Any]]:
         records = await self._fetch_export_records(
             session, job_config.get("fields", []), job_config.get("scope")
         )
@@ -133,7 +151,7 @@ class ExportLibraryExecutor(JobExecutor):
                 for key in ("prices", "cover_brands", "distribution", "publication_edition"):
                     if isinstance(items := row.get(key), list):
                         row[key] = " | ".join(items) or None
-        return {"records": records}
+        return records
 
     async def generate_items(
         self,
@@ -148,72 +166,126 @@ class ExportLibraryExecutor(JobExecutor):
             }
         ]
 
+    @staticmethod
+    def _stage(records: list[dict[str, Any]], config: dict[str, Any]) -> dict[str, Any]:
+        fmt = config.get("format", "csv")
+        fields = config.get("fields", [])
+        if fmt not in _VALID_FORMATS:
+            raise ValueError("Choose CSV or JSON.")
+        folder = resolve_export_directory(config.get("export_folder"))
+        folder.mkdir(parents=True, exist_ok=True)
+        # Once journaled, a complete stage belongs to the item across restarts.
+        stage = (
+            Path(tempfile.mkdtemp(dir=folder.resolve(strict=True), prefix=".pullbox-export-"))
+            / "output"
+        )
+        try:
+            if fmt == "csv":
+                export_records_csv(records, fields, stage)
+            else:
+                export_records_json(
+                    records,
+                    fields,
+                    stage,
+                    pretty=config.get("pretty", False),
+                    multi_value_fields=set(config.get("multi_value_fields", [])),
+                )
+            return {
+                **plan_export(stage, datetime.now(UTC).strftime("%Y%m%d_%H%M%S"), fmt),
+                "format": fmt,
+                "record_count": len(records),
+                "field_count": len(fields),
+            }
+        except Exception:
+            stage.unlink(missing_ok=True)
+            stage.parent.rmdir()
+            raise
+
+    async def _checkpoint(self, item: dict[str, Any], output: dict[str, Any]) -> None:
+        assert self._factory is not None
+        async with self._factory.begin() as db:
+            saved = await db.scalar(
+                update(UtilityJobItem)
+                .where(
+                    UtilityJobItem.id == item["id"], UtilityJobItem.state == ItemState.IN_PROGRESS
+                )
+                .values(before_state=json.dumps({**item, "export": output}))
+                .returning(UtilityJobItem.id)
+            )
+            if saved is None:
+                raise ValueError("Export is no longer active. Review the export folder.")
+
+    async def process_item_async(
+        self,
+        item_data: dict[str, Any],
+        job_config: dict[str, Any],
+        job_context: dict[str, Any] | None = None,
+    ) -> ProcessedItem:
+        start = time.monotonic()
+        item_id = item_data["id"]
+        staged = None
+        try:
+            assert self._factory is not None
+            recovering = "export" in item_data
+            if recovering:
+                plan = item_data["export"]
+            else:
+                async with self._factory() as db:
+                    records = await self._records(db, job_config)
+                staged = await asyncio.to_thread(self._stage, records, job_config)
+                await self._checkpoint(item_data, staged)
+                plan = staged
+            output = await asyncio.to_thread(publish_export, plan, recovering=recovering)
+            # Retain the post-rename change time even if the queue is interrupted
+            # before committing its normal completed-item receipt.
+            await self._checkpoint(item_data, output)
+            return self._completed(item_id, start, output)
+        except Exception as exc:
+            if staged is not None:
+                await asyncio.to_thread(discard_stage, staged)
+            return self._failure(item_id, start, exc)
+
     def process_item(
         self,
         item_data: dict[str, Any],
         job_config: dict[str, Any],
         job_context: dict[str, Any] | None = None,
     ) -> ProcessedItem:
-        """Execute the export."""
+        """Standalone export without a queue lease."""
         start = time.monotonic()
         item_id = item_data.get("id", "unknown")
-
+        plan = None
         try:
-            fmt = job_config.get("format", "csv")
-            fields = job_config.get("fields", [])
-            export_folder = job_config.get("export_folder")
-            pretty = job_config.get("pretty", False)
-            records = list((job_context or {}).get("records", item_data.get("records", [])))
-
-            timestamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
-            export_dir = resolve_export_directory(export_folder)
-            export_dir.mkdir(parents=True, exist_ok=True)
-            export_dir = export_dir.resolve(strict=True)
-            if fmt not in _VALID_FORMATS:
-                raise ValueError("Choose CSV or JSON.")
-            with tempfile.TemporaryDirectory(dir=export_dir, prefix=".pullbox-export-") as folder:
-                stage = Path(folder) / "output"
-                if fmt == "csv":
-                    export_records_csv(records, fields, stage)
-                else:
-                    export_records_json(
-                        records,
-                        fields,
-                        stage,
-                        pretty=pretty,
-                        multi_value_fields=set(job_config.get("multi_value_fields", [])),
-                    )
-                output = publish_export(stage, export_dir, timestamp, fmt)
-
-            duration_ms = int((time.monotonic() - start) * 1000)
-            return ProcessedItem(
-                item_id=item_id,
-                result=ItemResult.COMPLETED,
-                after_state={
-                    **output,
-                    "format": fmt,
-                    "record_count": len(records),
-                    "field_count": len(fields),
-                },
-                duration_ms=duration_ms,
-                log_entries=[
-                    (
-                        "INFO",
-                        f"Exported {len(records)} records to {Path(output['path']).name}",
-                        {"format": fmt, "fields": len(fields)},
-                    ),
-                ],
-            )
-
+            records = (job_context or {}).get("records", item_data.get("records", []))
+            plan = self._stage(records, job_config)
+            return self._completed(item_id, start, publish_export(plan, recovering=False))
         except Exception as exc:
-            duration_ms = int((time.monotonic() - start) * 1000)
-            return ProcessedItem(
-                item_id=item_id,
-                result=ItemResult.FAILED,
-                duration_ms=duration_ms,
-                error_message=str(exc),
-                log_entries=[("ERROR", f"Export failed: {exc}", {})],
-            )
+            if plan is not None:
+                discard_stage(plan)
+            return self._failure(item_id, start, exc)
+
+    @staticmethod
+    def _completed(item_id: str, start: float, output: dict[str, Any]) -> ProcessedItem:
+        message = f"Exported {output['record_count']} records to {Path(output['path']).name}"
+        return ProcessedItem(
+            item_id=item_id,
+            result=ItemResult.COMPLETED,
+            after_state=output,
+            duration_ms=int((time.monotonic() - start) * 1000),
+            log_entries=[
+                ("INFO", message, {"format": output["format"], "fields": output["field_count"]})
+            ],
+        )
+
+    @staticmethod
+    def _failure(item_id: str, start: float, exc: Exception) -> ProcessedItem:
+        return ProcessedItem(
+            item_id=item_id,
+            result=ItemResult.FAILED,
+            duration_ms=int((time.monotonic() - start) * 1000),
+            error_message=str(exc),
+            log_entries=[("ERROR", f"Export failed: {exc}", {})],
+        )
 
     def rollback_item(
         self,

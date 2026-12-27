@@ -1161,6 +1161,10 @@ or series defaults; Library means no more specific source is known.
 Series and issue provider IDs require verified links. Public URLs are generated
 from these links or validated local addresses; missing addresses stay blank.
 Exports never refresh metadata or fetch artwork.
+Standalone LOCG editions are resolved in series batches. Count all issues
+before filtering for verified links, honor existing series claims, and
+validate the latest exact confirmation before using its parent catalog.
+Cached discovery data can supply an address, never an identity.
 
 List fields always use arrays, including single values and empty lists. CSV
 stores each array or object as compact JSON in one quoted cell. Choose JSON
@@ -1182,7 +1186,12 @@ the selected file, using the same placement and evidence checks as the cover
 editor. Catalog entries never establish ownership or identify a file.
 
 Exports are staged in the destination folder and published under a unique name
-without overwriting another file. Rollback requires the original path, file
+without overwriting another file. Before publication the queue checkpoints
+the stage, destination, file identity, checksum and counts in the leased
+item, not the exported rows. Resume verifies and publishes that same stage
+or recognizes the original output after an interrupted rename. It never
+rebuilds a checkpointed export from newer metadata. Missing or changed
+evidence requires review. Rollback requires the original path, file
 identity and checksum. An absent output needs no action. Changed, linked or
 replaced outputs and older exports without proof are left for manual review.
 

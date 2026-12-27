@@ -11,8 +11,8 @@ from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models.issue import Issue
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.schemas.metadata_issue_links import ProviderIssueLink
-from pullbox.services.locg_edition_parents import context
-from pullbox.services.locg_editions import linked_edition
+from pullbox.services.locg_edition_parents import parent_slugs
+from pullbox.services.locg_editions import linked_editions
 from pullbox.services.metadata_provider_pages import provider_page
 from pullbox.services.metadata_read_cache import cached_issue_details
 from pullbox.services.metadata_sources import read_source_policies
@@ -59,23 +59,15 @@ async def provider_rows(
         if not fields & {"series_locg_id", "series_locg_url", "issue_locg_url"}:
             continue
         # Only standalone editions can have a verified parent without a series claim.
-        candidates = await session.scalars(
-            select(Issue.series_id)
-            .join(IssueExternalIdentity)
-            .where(
-                Issue.series_id.in_(batch),
-                IssueExternalIdentity.identity_namespace == locg,
-                IssueExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
-            )
-            .distinct()
+        editions = await linked_editions(session, batch)
+        slugs = (
+            await parent_slugs(session, list(editions.values()))
+            if "series_locg_url" in fields
+            else {}
         )
-        for sid in candidates:
-            if "series_locg_id" in parents[sid] or not (
-                edition := await linked_edition(session, sid)
-            ):
-                continue
+        for sid, edition in editions.items():
             parents[sid]["series_locg_id"] = edition.parent_id
-            if "series_locg_url" in fields and (slug := (await context(session, edition)).slug):
+            if slug := slugs.get(edition.identity_id):
                 parents[sid]["series_locg_url"] = (
                     f"https://leagueofcomicgeeks.com/comics/series/{edition.parent_id}/{slug}"
                 )

@@ -107,6 +107,11 @@ class JobQueueManager:
             return None
         if job_type == JobType.ROLLBACK:
             return cls(executor_registry=self._registry)  # type: ignore[call-arg]
+        if job_type == JobType.EXPORT_LIBRARY:
+            from pullbox.utilities.executors.export_library import ExportLibraryExecutor
+
+            if cls is ExportLibraryExecutor:
+                return ExportLibraryExecutor(self._session_factory)
         return cls()
 
     async def _project_dispatch_progress(

@@ -37,16 +37,32 @@ def reference(edition: Edition, slug: str | None) -> Parent:
     )
 
 
-async def _read(db: AsyncSession, edition: Edition) -> Parent | None:
-    return await db.scalar(
-        select(Parent).where(
-            Parent.issue_identity_id == edition.identity_id,
-            Parent.identity_revision == edition.revision,
-            Parent.confirmation_id == edition.event_id,
-            Parent.external_id == edition.external_id,
-            Parent.parent_external_id == edition.parent_id,
-        )
+def _current(row: Parent, edition: Edition) -> bool:
+    return (
+        row.issue_identity_id == edition.identity_id
+        and row.identity_revision == edition.revision
+        and row.confirmation_id == edition.event_id
+        and row.external_id == edition.external_id
+        and row.parent_external_id == edition.parent_id
     )
+
+
+async def _read(db: AsyncSession, edition: Edition) -> Parent | None:
+    row = await db.scalar(select(Parent).where(Parent.issue_identity_id == edition.identity_id))
+    return row if row and _current(row, edition) else None
+
+
+async def parent_slugs(db: AsyncSession, books: Sequence[Edition]) -> dict[int, str]:
+    """Read verified addresses by edition identity, never by shared catalog ID."""
+    if not books:
+        return {}
+    editions = {book.identity_id: book for book in books}
+    rows = await db.scalars(select(Parent).where(Parent.issue_identity_id.in_(editions.keys())))
+    return {
+        row.issue_identity_id: row.slug
+        for row in rows
+        if row.slug and _SLUG.fullmatch(row.slug) and _current(row, editions[row.issue_identity_id])
+    }
 
 
 async def remember_address(db: AsyncSession, edition: Edition, slug: str) -> None:

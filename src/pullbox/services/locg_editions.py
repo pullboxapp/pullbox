@@ -3,11 +3,11 @@
 import hashlib
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from itertools import batched
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
@@ -170,24 +170,31 @@ def edition_locator(request: str, row: Publication, publisher: str | None) -> st
     )
 
 
-async def _legacy_publication(db: AsyncSession, parent: int, key: str) -> Publication | None:
+async def _legacy_publications(
+    db: AsyncSession, parents: set[str]
+) -> dict[tuple[str, str], Publication]:
     # Before address retention, Add Series only saved the exact IDs. The matching
     # discovery row is an address hint, never authority to establish a new link.
-    data = await db.scalar(
-        select(Entry.payload).where(
+    if not parents:
+        return {}
+    rows = await db.execute(
+        select(Entry.cache_key, Entry.payload).where(
             Entry.provider_name == "locg",
             Entry.cache_kind == "locg-search-v1",
-            Entry.cache_key == f"editions:{parent}",
+            Entry.cache_key.in_([f"editions:{parent}" for parent in parents]),
         )
     )
-    if data:
+    addresses: dict[tuple[str, str], Publication] = {}
+    for cache_key, data in rows:
         try:
             page = PublicationPage.model_validate_json(json.dumps(data))
         except ValueError:
-            return None
-        if page.series_id == parent:
-            return next((r for r in page.items if str(r.id) == key and r.format_label), None)
-    return None
+            continue
+        if cache_key == f"editions:{page.series_id}":
+            for row in page.items:
+                if row.format_label:
+                    addresses.setdefault((str(page.series_id), str(row.id)), row)
+    return addresses
 
 
 async def remember_volumes(db: AsyncSession, rows: Mapping[int, Publication]) -> None:
@@ -228,6 +235,24 @@ async def _verified(db: AsyncSession, link: Link, *, volume: bool = False) -> Ed
         .order_by(Event.id.desc())
         .limit(1)
     )
+    book = _confirmed_edition(link, event, volume=volume)
+    if book and book.legacy:
+        rows = await _legacy_publications(db, {book.parent_id})
+        return _legacy_address(book, link, rows)
+    return book
+
+
+def _legacy_address(book: Edition, link: Link, rows: dict[tuple[str, str], Publication]) -> Edition:
+    row = rows.get((book.parent_id, book.external_id))
+    url = book.url
+    if row and row.slug and not link.resource_url:
+        url = ProviderIssueLink.page(
+            LOCG, book.external_id, f"https://leagueofcomicgeeks.com/comic/{row.id}/{row.slug}"
+        )
+    return replace(book, publication=row, url=url)
+
+
+def _confirmed_edition(link: Link, event: Event | None, *, volume: bool = False) -> Edition | None:
     if (
         not event
         or event.verification_state != VERIFIED
@@ -273,7 +298,7 @@ async def _verified(db: AsyncSession, link: Link, *, volume: bool = False) -> Ed
                 id=int(parent_id), title=row.title, publisher=details["publisher"]
             ).publisher
         else:
-            row = await _legacy_publication(db, int(parent_id), link.external_id)
+            row = None
     except (KeyError, ValueError, TypeError):
         return None
     url = link.resource_url
@@ -292,6 +317,23 @@ async def _verified(db: AsyncSession, link: Link, *, volume: bool = False) -> Ed
         publisher,
         ProviderIssueLink.page(LOCG, link.external_id, url),
     )
+
+
+def _edition_kind(kind: SeriesType, issue_type: IssueType | None) -> SeriesType | None:
+    if kind == SeriesType.STANDARD or (
+        kind == SeriesType.VOLUME
+        and issue_type
+        in (IssueType.TPB, IssueType.HC, IssueType.OMNIBUS, IssueType.DELUXE, IssueType.COMPENDIUM)
+    ):
+        # Older imports sometimes only classified the publication, not its folder.
+        if issue_type is None or issue_type == IssueType.ISSUE:
+            return None
+        return {
+            IssueType.HC: SeriesType.HARDCOVER,
+            IssueType.GN: SeriesType.GRAPHIC_NOVEL,
+            IssueType.OGN: SeriesType.GRAPHIC_NOVEL,
+        }.get(issue_type) or SeriesType(issue_type.value)
+    return kind
 
 
 async def target(db: AsyncSession, sid: int, *, kind: SeriesType | None = None) -> Target:
@@ -320,19 +362,10 @@ async def target(db: AsyncSession, sid: int, *, kind: SeriesType | None = None) 
     if len(rows) != 1:
         return Target(kind, collected=collected_series(kind, len(rows)))
     issue, link = rows[0]
-    if kind == SeriesType.STANDARD or (
-        kind == SeriesType.VOLUME
-        and issue.issue_type
-        in (IssueType.TPB, IssueType.HC, IssueType.OMNIBUS, IssueType.DELUXE, IssueType.COMPENDIUM)
-    ):
-        # Older imports sometimes only classified the publication, not its folder.
-        if issue.issue_type in (None, IssueType.ISSUE):
-            return Target(kind)
-        kind = {
-            IssueType.HC: SeriesType.HARDCOVER,
-            IssueType.GN: SeriesType.GRAPHIC_NOVEL,
-            IssueType.OGN: SeriesType.GRAPHIC_NOVEL,
-        }.get(issue.issue_type) or SeriesType(issue.issue_type.value)
+    standalone = _edition_kind(kind, issue.issue_type)
+    if standalone is None:
+        return Target(kind)
+    kind = standalone
     if link is None:
         return Target(kind, issue)
     verified = await _verified(db, link)
@@ -358,6 +391,65 @@ async def linked_edition(db: AsyncSession, sid: int) -> Edition | None:
     ):
         return None
     return (await target(db, sid)).edition
+
+
+async def linked_editions(db: AsyncSession, series_ids: tuple[int, ...]) -> dict[int, Edition]:
+    """Resolve a catalog batch with the same proof as linked_edition."""
+    # Count every issue before filtering for a LOCG identity. A partially
+    # linked run is not a standalone publication.
+    singletons = (
+        select(Issue.series_id)
+        .where(Issue.series_id.in_(series_ids))
+        .group_by(Issue.series_id)
+        .having(func.count() == 1)
+    )
+    claimed = select(SeriesExternalIdentity.id).where(
+        SeriesExternalIdentity.series_id == Series.id,
+        SeriesExternalIdentity.identity_namespace == LOCG,
+    )
+    # Do not filter by verification state here: a newer rejection supersedes
+    # an earlier confirmation, even if the old fingerprint still checks out.
+    latest = (
+        select(Event.id)
+        .where(
+            Event.issue_id == Link.issue_id,
+            Event.identity_namespace == LOCG,
+            Event.external_id == Link.external_id,
+        )
+        .order_by(Event.id.desc())
+        .limit(1)
+        .correlate(Link)
+        .scalar_subquery()
+    )
+    rows = await db.execute(
+        select(Series.id, Series.series_type, Series.metadata_source, Issue.issue_type, Link, Event)
+        .select_from(Series)
+        .join(Issue, Issue.series_id == Series.id)
+        .join(Link, Link.issue_id == Issue.id)
+        .join(Event, Event.id == latest)
+        .where(
+            Series.id.in_(singletons),
+            ~claimed.exists(),
+            Link.identity_namespace == LOCG,
+            Link.verification_state == VERIFIED,
+        )
+    )
+    books: dict[int, Edition] = {}
+    legacy: dict[int, Link] = {}
+    for sid, kind, source, issue_type, link, event in rows:
+        standalone = _edition_kind(kind, issue_type)
+        if standalone is None or not (book := _confirmed_edition(link, event)):
+            continue
+        if book.legacy:
+            if standalone not in EDITION_ONLY or source != "locg":
+                continue
+            legacy[sid] = link
+        books[sid] = book
+    if legacy:
+        addresses = await _legacy_publications(db, {books[sid].parent_id for sid in legacy})
+        for sid, link in legacy.items():
+            books[sid] = _legacy_address(books[sid], link, addresses)
+    return books
 
 
 async def reviewed_printing(

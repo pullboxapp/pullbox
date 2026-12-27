@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import stat
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -16,23 +17,66 @@ _CHANGED = (
 )
 
 
-def publish_export(stage: Path, folder: Path, timestamp: str, fmt: str) -> dict[str, Any]:
+def plan_export(stage: Path, timestamp: str, fmt: str) -> dict[str, Any]:
     signature = build_managed_placement_signature(stage)
-    path = folder / f"pullbox_export_{timestamp}_{uuid4().hex}.{fmt}"
-    publish_file_without_overwrite(stage, path)
-    info = path.lstat()
-    if (info.st_dev, info.st_ino) != (signature["device"], signature["inode"]):
-        raise ValueError(_CHANGED)
+    path = stage.parent.parent / f"pullbox_export_{timestamp}_{uuid4().hex}.{fmt}"
     signature["resolved_path"] = str(path)
-    return {"path": str(path), "signature": signature, "ctime_ns": info.st_ctime_ns}
+    return {"path": str(path), "stage": str(stage), "signature": signature}
 
 
 def _matches_output(path: Path, signature: dict[str, Any]) -> bool:
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         return False
-    # The private quarantine name is different, but the file must not be.
+    # The staging and quarantine names differ, but the file must not.
     return build_managed_placement_signature(path) == {**signature, "resolved_path": str(path)}
+
+
+def discard_stage(plan: dict[str, Any]) -> None:
+    """An ordinary failure can release a fresh stage, never the destination."""
+    stage = Path(plan["stage"])
+    with suppress(FileNotFoundError):
+        if stage.resolve() == stage and _matches_output(stage, plan["signature"]):
+            stage.unlink()
+            stage.parent.rmdir()
+
+
+def publish_export(plan: dict[str, Any], *, recovering: bool) -> dict[str, Any]:
+    """Finish the recorded publication, never infer ownership from the filename."""
+    path = Path(plan["path"])
+    signature = plan["signature"]
+    if not path.is_absolute() or path.resolve() != path or signature["resolved_path"] != str(path):
+        raise ValueError(_CHANGED)
+    if "stage" in plan:
+        stage = Path(plan["stage"])
+        if (
+            stage.parent.parent != path.parent
+            or not stage.parent.name.startswith(".pullbox-export-")
+            or stage.name != "output"
+            or stage.resolve() != stage
+        ):
+            raise ValueError(_CHANGED)
+        if not recovering or stage.exists():
+            if recovering and (path.exists() or not _matches_output(stage, signature)):
+                raise ValueError(_CHANGED)
+            publish_file_without_overwrite(stage, path)
+    try:
+        info = path.lstat()
+        if (
+            (info.st_dev, info.st_ino) != (signature["device"], signature["inode"])
+            or not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or ("ctime_ns" in plan and plan["ctime_ns"] != info.st_ctime_ns)
+            or (recovering and not _matches_output(path, signature))
+        ):
+            raise ValueError(_CHANGED)
+    except FileNotFoundError as exc:
+        raise ValueError("The recorded export is missing. Review the export folder.") from exc
+    if "stage" in plan:
+        # A crash can leave just the empty private directory after the rename.
+        with suppress(FileNotFoundError):
+            Path(plan["stage"]).parent.rmdir()
+    return {k: v for k, v in plan.items() if k != "stage"} | {"ctime_ns": info.st_ctime_ns}
 
 
 def undo_export(state: dict[str, Any]) -> bool:
