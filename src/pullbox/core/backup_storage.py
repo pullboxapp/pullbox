@@ -5,6 +5,9 @@ from pathlib import Path
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
+DB_FILENAME = "pullbox.db"
+METADATA_FILENAME = "backup_info.json"
+
 ZIP_BACKUP_UNAVAILABLE = (
     "ZIP restore points require a file-backed SQLite database. "
     "For PostgreSQL, use pg_dump for backups and pg_restore into a new, empty database."

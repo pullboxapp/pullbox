@@ -30,6 +30,7 @@ from pullbox.api.middleware import (
     SetupDetectionMiddleware,
 )
 from pullbox.config import PullboxSettings
+from pullbox.core.backup_storage import sqlite_backup_path
 from pullbox.core.config_resolver import (
     get_int_setting,
     get_runtime_settings,
@@ -984,6 +985,12 @@ def create_app() -> FastAPI:
         log_size_limit_mb=1,
         log_backup_count=5,
     )
+
+    # The session factory probes SQLite even before lifespan runs dev migrations.
+    if (db_path := sqlite_backup_path(settings.db_url)) is not None:
+        from pullbox.services.backup_restore import recover_interrupted_restore
+
+        recover_interrupted_restore(db_path, settings.data_dir)
 
     app = FastAPI(
         title="Pullbox",

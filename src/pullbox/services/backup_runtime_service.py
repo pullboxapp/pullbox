@@ -5,7 +5,11 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
-from pullbox.database import await_maintenance_worker, database_maintenance_window
+from pullbox.database import (
+    await_maintenance_worker,
+    database_maintenance_window,
+    require_restart_after_restore,
+)
 from pullbox.services.backup_service import BackupInfo, BackupService
 
 if TYPE_CHECKING:
@@ -33,9 +37,14 @@ class BackupRuntimeService:
     async def restore_backup(self, filename: str) -> bool:
         """Restore a backup while the database is paused for maintenance."""
         async with database_maintenance_window(reason="restore_backup"):
-            return await await_maintenance_worker(
-                asyncio.to_thread(self._service.restore_backup, filename)
-            )
+            try:
+                return await await_maintenance_worker(
+                    asyncio.to_thread(self._service.restore_backup, filename)
+                )
+            finally:
+                # The worker can finish the swap after its caller was cancelled.
+                if self._service.restart_required:
+                    require_restart_after_restore()
 
     async def cleanup_old_backups(self, *, retention_days: int) -> int:
         """Run retention cleanup off the event loop."""

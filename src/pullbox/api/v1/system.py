@@ -406,7 +406,7 @@ async def restore_backup(
     return RestoreResponse(
         message=(
             f"Database restored from {filename}. "
-            "Restart the application for changes to take effect. "
+            "Restart the application service or container to resume access. "
             "Post-restore recovery will run after restart."
         ),
         restart_required=True,

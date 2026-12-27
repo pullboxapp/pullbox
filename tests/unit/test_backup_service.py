@@ -28,15 +28,17 @@ from pullbox.services.backup_service import (
     BackupInfo,
     BackupService,
 )
+from tests.backup_fixtures import create_backup_db
 
 
 @pytest.fixture
 def db_path(tmp_path: Path) -> Path:
     """Create a small SQLite database for testing."""
-    path = tmp_path / "pullbox.db"
+    path = create_backup_db(tmp_path / "pullbox.db")
     conn = sqlite3.connect(str(path))
-    conn.execute("CREATE TABLE test (id INTEGER PRIMARY KEY, name TEXT)")
-    conn.execute("INSERT INTO test VALUES (1, 'hello')")
+    conn.execute(
+        "INSERT INTO system_config(key,value,value_type) VALUES ('first','hello','string')"
+    )
     conn.commit()
     conn.close()
     return path
@@ -195,6 +197,7 @@ class TestCleanupOldBackups:
         backup_dir: Path,
     ) -> None:
         self._create_backup_zip(backup_dir, f"{BACKUP_PREFIX}old{BACKUP_EXTENSION}", age_days=30)
+        svc.create_backup("scheduled")
         deleted = svc.cleanup_old_backups(retention_days=28)
         assert deleted == 1
 
@@ -249,6 +252,7 @@ class TestCleanupOldBackups:
             age_days=60,
             created_at="not-a-date",
         )
+        svc.create_backup("scheduled")
 
         deleted = svc.cleanup_old_backups(retention_days=28)
 
@@ -304,13 +308,17 @@ class TestRestoreBackup:
         info = svc.create_backup()
         # Modify the original DB
         conn = sqlite3.connect(str(db_path))
-        conn.execute("INSERT INTO test VALUES (2, 'modified')")
+        conn.execute(
+            "INSERT INTO system_config(key,value,value_type) VALUES ('other','modified','string')"
+        )
         conn.commit()
         conn.close()
         # Restore should overwrite with the backup version
         assert svc.restore_backup(info.filename) is True
         conn = sqlite3.connect(str(db_path))
-        rows = conn.execute("SELECT COUNT(*) FROM test").fetchone()[0]
+        rows = conn.execute(
+            "SELECT COUNT(*) FROM system_config WHERE key IN ('first','other')"
+        ).fetchone()[0]
         conn.close()
         assert rows == 1  # Only the original row
 
@@ -358,30 +366,19 @@ class TestRestoreBackup:
         with pytest.raises(BackupError, match="failed validation"):
             svc.restore_backup(corrupt_zip.name)
 
-    def test_verify_restore_database_rejects_failed_quick_check(
-        self,
-        svc: BackupService,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        class _FakeCursor:
-            def fetchone(self) -> tuple[str]:
-                return ("not ok",)
-
-        class _FakeConnection:
-            def execute(self, _sql: str) -> _FakeCursor:
-                return _FakeCursor()
-
-            def close(self) -> None:
-                return None
-
-        monkeypatch.setattr(
-            "pullbox.services.backup_service.sqlite3.connect",
-            lambda _path: _FakeConnection(),
-        )
-
-        with pytest.raises(BackupError, match="quick_check did not return ok"):
-            svc._verify_restore_database(tmp_path / "restore.db")
+    def test_rejects_failed_integrity_check(self, db_path: Path, svc: BackupService) -> None:
+        # Damage a non-schema page without changing the Alembic version.
+        with sqlite3.connect(db_path) as conn:
+            page = conn.execute(
+                "SELECT rootpage FROM sqlite_schema WHERE name='series'"
+            ).fetchone()[0]
+            page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+        conn.close()
+        with db_path.open("r+b") as stream:
+            stream.seek((page - 1) * page_size)
+            stream.write(b"\x00")
+        with pytest.raises(BackupError, match="failed validation"):
+            svc.create_backup()
 
     def test_invalid_filename_returns_false(self, svc: BackupService) -> None:
         assert svc.restore_backup("nonexistent.zip") is False

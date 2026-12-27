@@ -12,6 +12,7 @@ import pytest
 
 from pullbox.core.encryption import _get_fernet, decrypt_secret, encrypt_secret
 from pullbox.services.backup_service import BackupService
+from tests.backup_fixtures import create_backup_db
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -30,17 +31,15 @@ def _deterministic_application_secret() -> None:
 def test_backup_restore_preserves_decryptable_direct_provider_ciphertext(
     tmp_path: Path,
 ) -> None:
-    db_path = tmp_path / "pullbox.db"
+    db_path = create_backup_db(tmp_path / "pullbox.db")
     backup_dir = tmp_path / "backups"
     original_ciphertext = encrypt_secret("provider-bearer-token")
 
     with closing(sqlite3.connect(db_path)) as connection, connection:
         connection.execute(
-            "CREATE TABLE direct_provider_configs "
-            "(id INTEGER PRIMARY KEY, encrypted_bearer_token TEXT)"
-        )
-        connection.execute(
-            "INSERT INTO direct_provider_configs VALUES (?, ?)",
+            "INSERT INTO direct_provider_configs "
+            "(id,provider_id,display_name,endpoint,encrypted_bearer_token) "
+            "VALUES (?, 'sample', 'Sample', 'https://example.invalid', ?)",
             (1, original_ciphertext),
         )
 
@@ -67,17 +66,13 @@ def test_backup_restore_preserves_decryptable_direct_provider_ciphertext(
 def test_backup_restore_preserves_decryptable_resolver_auth_headers(
     tmp_path: Path,
 ) -> None:
-    db_path = tmp_path / "pullbox.db"
+    db_path = create_backup_db(tmp_path / "pullbox.db")
     backup_dir = tmp_path / "backups"
     original_ciphertext = encrypt_secret("resolver-auth-token")
 
     with closing(sqlite3.connect(db_path)) as connection, connection:
         connection.execute(
-            "CREATE TABLE direct_resolver_configs "
-            "(id INTEGER PRIMARY KEY, encrypted_auth_headers JSON)"
-        )
-        connection.execute(
-            "INSERT INTO direct_resolver_configs VALUES (?, ?)",
+            "INSERT INTO direct_resolver_configs (id,encrypted_auth_headers) VALUES (?, ?)",
             (1, json.dumps({"Authorization": original_ciphertext})),
         )
 

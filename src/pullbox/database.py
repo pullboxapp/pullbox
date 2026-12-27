@@ -45,6 +45,10 @@ _maintenance_gate = asyncio.Event()
 _maintenance_gate.set()
 _maintenance_lock = asyncio.Lock()
 _maintenance_reason: str | None = None
+_restore_restart_required = False
+RESTORE_RESTART_MESSAGE = (
+    "Database restore pending. Restart the Pullbox service or container before continuing."
+)
 _MAINTENANCE_DRAIN_SECONDS = 5.0
 _active_sessions: WeakSet["GateAwareAsyncSession"] = WeakSet()
 _draining_transactions: dict["GateAwareAsyncSession", AsyncSessionTransaction] = {}
@@ -362,6 +366,7 @@ def _build_engine_kwargs(db_url: str, *, echo: bool) -> dict[str, object]:
 def get_engine() -> AsyncEngine:
     """Return the async engine, creating it on first call."""
     global _engine
+    _check_restore_fence()
     if _engine is None:
         settings = get_settings()
         echo = getattr(settings, "sql_echo", False)
@@ -370,6 +375,9 @@ def get_engine() -> AsyncEngine:
         _engine = create_async_engine(settings.db_url, **kwargs)
         if _engine.dialect.name == "postgresql" and _engine.dialect.driver == "asyncpg":
             event.listen(_engine.sync_engine, "do_connect", _connect_postgres)
+        elif _engine.dialect.name == "sqlite":
+            # Cached engines can reconnect after dispose(), even without a session.
+            event.listen(_engine.sync_engine, "do_connect", _check_restore_fence)
         _set_db_permissions(settings.db_url)
         logger.debug("database_engine_created", database=database_backend_label(settings.db_url))
     return _engine
@@ -391,11 +399,23 @@ def get_session_factory() -> async_sessionmaker[AsyncSession]:
 async def wait_for_database_ready() -> None:
     """Block until database maintenance work has finished."""
     await _maintenance_gate.wait()
+    _check_restore_fence()
+
+
+def require_restart_after_restore() -> None:
+    """Called inside maintenance. Only a fresh process may use the replaced database."""
+    global _restore_restart_required
+    _restore_restart_required = True
+
+
+def _check_restore_fence(*_connect_args: object) -> None:
+    if _restore_restart_required:
+        raise DatabaseMaintenanceBusyError(RESTORE_RESTART_MESSAGE)
 
 
 def database_maintenance_reason() -> str | None:
     """Return the active exclusive-maintenance reason, if any."""
-    return _maintenance_reason
+    return "restore_restart" if _restore_restart_required else _maintenance_reason
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
@@ -408,7 +428,9 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
     async with factory() as session:
         try:
             yield session
-            await session.commit()
+            # Restore explicitly commits and closes its request before replacing the DB.
+            if not _restore_restart_required or session.in_transaction():
+                await session.commit()
         except Exception:
             await session.rollback()
             raise
@@ -448,6 +470,7 @@ async def database_maintenance_window(*, reason: str) -> AsyncGenerator[None, No
     global _maintenance_reason
 
     async with _maintenance_lock:
+        _check_restore_fence()
         _maintenance_reason = reason
         _maintenance_gate.clear()
         try:

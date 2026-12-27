@@ -24,7 +24,13 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 
 from pullbox.config import get_settings
 from pullbox.core.local_auth_bypass import LocalAuthBypassResolution, resolve_local_auth_bypass
-from pullbox.database import DatabaseConnectionUnavailableError, get_session_factory
+from pullbox.database import (
+    RESTORE_RESTART_MESSAGE,
+    DatabaseConnectionUnavailableError,
+    DatabaseMaintenanceBusyError,
+    database_maintenance_reason,
+    get_session_factory,
+)
 from pullbox.models.user import User
 from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
 
@@ -175,7 +181,13 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
         try:
             start = time.monotonic()
             try:
+                if database_maintenance_reason() == "restore_restart":
+                    return _restart_required_response()
                 response = await call_next(request)
+            except DatabaseMaintenanceBusyError:
+                if database_maintenance_reason() != "restore_restart":
+                    raise
+                return _restart_required_response()
             except DatabaseConnectionUnavailableError:
                 response = _database_unavailable_response(request)
             except PoolCheckoutTimeout:
@@ -209,6 +221,14 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
             return response
         finally:
             structlog.contextvars.unbind_contextvars("request_id")
+
+
+def _restart_required_response() -> Response:
+    return JSONResponse(
+        {"error": {"code": "RESTORE_RESTART_REQUIRED", "message": RESTORE_RESTART_MESSAGE}},
+        status_code=503,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 def _database_unavailable_response(request: Request, *, busy: bool = False) -> Response:

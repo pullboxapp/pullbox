@@ -260,8 +260,8 @@ def _verified_tables(db: sqlite3.Connection, revision: str) -> set[str]:
     return public - {"alembic_version"}
 
 
-def inspect_snapshot_connection(db: sqlite3.Connection, report: PreflightReport) -> None:
-    """Inspect the same immutable backup connection that an offline rehearsal will read."""
+def verified_sqlite_layout(db: sqlite3.Connection) -> tuple[str, set[str]]:
+    """Require an exact Pullbox schema, including for historical restore points."""
     db.execute("PRAGMA trusted_schema=OFF")
     db.execute("PRAGMA query_only=ON")
     if not db.execute(
@@ -270,16 +270,22 @@ def inspect_snapshot_connection(db: sqlite3.Connection, report: PreflightReport)
     ).fetchone():
         raise BackupInputError("unsupported_revision")
     versions = db.execute("SELECT version_num FROM alembic_version LIMIT 2").fetchall()
-    if (
+    if not (
         len(versions) == 1
         and isinstance(versions[0][0], str)
         and re.fullmatch(r"[a-z0-9]{12}", versions[0][0])
     ):
-        report.source_revision = versions[0][0]
-    revision = report.source_revision
-    if revision is None or revision not in _SQLITE_LAYOUTS:
         raise BackupInputError("unsupported_revision")
-    tables = _verified_tables(db, revision)
+    revision = versions[0][0]
+    if revision not in _SQLITE_LAYOUTS:
+        raise BackupInputError("unsupported_revision")
+    return revision, _verified_tables(db, revision)
+
+
+def inspect_snapshot_connection(db: sqlite3.Connection, report: PreflightReport) -> None:
+    """Inspect the same immutable backup connection that an offline rehearsal will read."""
+    revision, tables = verified_sqlite_layout(db)
+    report.source_revision = revision
     names = tuple(kind.name for kind in IssueType)
     if revision in {"n5h6i7j8k901", "n1b23456789a", "o2c3456789ab"}:
         names += tuple(kind.value for kind in IssueType)

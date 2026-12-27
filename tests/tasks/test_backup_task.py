@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
 import sys
 import time
 from datetime import UTC, datetime, timedelta
@@ -39,6 +38,7 @@ from pullbox.services.backup_service import (
     METADATA_FILENAME,
     BackupService,
 )
+from tests.backup_fixtures import create_backup_db
 from tests.sqlite_schema import create_test_schema
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -65,12 +65,7 @@ async def db_factory() -> AsyncGenerator[async_sessionmaker[AsyncSession], None]
 @pytest.fixture
 def real_db(tmp_path: Path) -> Path:
     """Create a real SQLite database file for BackupService to back up."""
-    path = tmp_path / "pullbox.db"
-    conn = sqlite3.connect(str(path))
-    conn.execute("CREATE TABLE test (id INTEGER PRIMARY KEY)")
-    conn.commit()
-    conn.close()
-    return path
+    return create_backup_db(tmp_path / "pullbox.db")
 
 
 @pytest.fixture

@@ -82,6 +82,14 @@ def _upgrade(path: Path, target: str) -> None:
         engine.dispose()
 
 
+def upgrade_restore_copy(path: Path, target: str) -> None:
+    """Run migrations only against the private, disposable restore candidate."""
+    try:
+        _upgrade(path, target)
+    except Exception as exc:
+        raise BackupInputError("upgrade_failed") from exc
+
+
 @contextmanager
 def upgraded_copy(snapshot: Path, plan: UpgradePlan, confirmation: str) -> Iterator[Path]:
     if confirmation != plan.confirmation:
@@ -92,11 +100,7 @@ def upgraded_copy(snapshot: Path, plan: UpgradePlan, confirmation: str) -> Itera
         shutil.copyfile(snapshot, copy)
         if _digest(copy) != plan.source_sha256:
             raise BackupInputError("backup_changed")
-        try:
-            _upgrade(copy, plan.revisions[-1])
-        except Exception as exc:
-            # Migration errors may contain private record values or SQL parameters.
-            raise BackupInputError("upgrade_failed") from exc
+        upgrade_restore_copy(copy, plan.revisions[-1])
         yield copy
 
 

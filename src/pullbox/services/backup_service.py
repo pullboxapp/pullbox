@@ -8,10 +8,10 @@ while the application is running.
 from __future__ import annotations
 
 import json
-import shutil
 import sqlite3
 import tempfile
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,15 +20,24 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import structlog
 
 import pullbox
+from pullbox.core.backup_storage import DB_FILENAME, METADATA_FILENAME
 from pullbox.core.exceptions import BackupError
 from pullbox.core.timezone import get_timezone
+from pullbox.services.backup_restore import (
+    digest,
+    extract_verified,
+    install_restore,
+    prepare_restore,
+    publish_snapshot,
+    restore_intent,
+    verify_snapshot,
+)
+from pullbox.services.migration_backup_input import BackupInputError, verify_archive
 
 logger = structlog.get_logger(__name__)
 
 BACKUP_PREFIX = "pullbox_backup_"
 BACKUP_EXTENSION = ".zip"
-DB_FILENAME = "pullbox.db"
-METADATA_FILENAME = "backup_info.json"
 PRE_RESTORE_PREFIX = "pullbox_pre_restore_"
 PRE_RESTORE_EXTENSION = ".db"
 _BACKUP_BUSY_TIMEOUT_PRAGMA = "PRAGMA busy_timeout=30000"
@@ -58,7 +67,9 @@ class BackupService:
         self._backup_dir = backup_dir
         self._db_path = db_path
 
-    _MIN_BACKUP_SIZE = 512  # Minimum valid backup ZIP size in bytes
+    @property
+    def restart_required(self) -> bool:
+        return restore_intent(self._db_path).exists()
 
     def create_backup(self, backup_type: str = "manual") -> BackupInfo:
         """Create a new backup archive.
@@ -82,24 +93,18 @@ class BackupService:
 
         timestamp = datetime.now(get_timezone()).strftime("%Y%m%d_%H%M%S")
         filename = f"{BACKUP_PREFIX}{timestamp}{BACKUP_EXTENSION}"
-        zip_path = self._backup_dir / filename
-
         try:
-            with tempfile.TemporaryDirectory() as tmp_dir:
-                tmp_path = Path(tmp_dir)
-                tmp_db = tmp_path / DB_FILENAME
-
-                # Verify source database exists before attempting backup
+            with tempfile.TemporaryDirectory(dir=self._backup_dir, prefix=".backup-") as work:
+                scratch = Path(work)
+                tmp_db = scratch / DB_FILENAME
                 if not self._db_path.is_file():
                     raise BackupError(f"Database file not found: {self._db_path}")
-
-                # Safe hot copy using SQLite backup API
                 self._backup_database(tmp_db)
-
+                revision = verify_snapshot(tmp_db)
                 db_size = tmp_db.stat().st_size
-
-                # Write metadata file
                 metadata = {
+                    "schema_revision": revision,
+                    "db_sha256": digest(tmp_db),
                     "pullbox_version": pullbox.__version__,
                     "created_at": datetime.now(UTC).isoformat(),
                     "backup_type": backup_type,
@@ -115,23 +120,19 @@ class BackupService:
                         "and invalidates existing browser sessions."
                     ),
                 }
-                metadata_path = tmp_path / METADATA_FILENAME
-                metadata_path.write_text(json.dumps(metadata, indent=2))
-
-                # Create zip archive
-                with ZipFile(zip_path, "w", ZIP_DEFLATED) as zf:
-                    zf.write(tmp_db, DB_FILENAME)
-                    zf.write(metadata_path, METADATA_FILENAME)
-
-            # Verify the created backup
-            self._verify_backup(zip_path)
-
-        except BackupError:
-            # Clean up partial ZIP on failure
-            zip_path.unlink(missing_ok=True)
-            raise
+                staged = scratch / "snapshot.zip"
+                with ZipFile(staged, "x", ZIP_DEFLATED) as archive:
+                    archive.write(tmp_db, DB_FILENAME)
+                    archive.writestr(METADATA_FILENAME, json.dumps(metadata, indent=2))
+                if verify_archive(staged) != metadata:
+                    raise BackupError("Backup manifest changed during verification.")
+                zip_path = publish_snapshot(staged, self._backup_dir / filename)
+                filename = zip_path.name
+        except BackupInputError as exc:
+            raise BackupError(
+                "Backup ZIP failed verification. Previous backups were kept."
+            ) from exc
         except (sqlite3.Error, OSError) as exc:
-            zip_path.unlink(missing_ok=True)
             logger.error("backup_creation_failed", error=str(exc), exc_info=True)
             raise BackupError(f"Backup creation failed: {exc}") from exc
 
@@ -226,39 +227,43 @@ class BackupService:
         if not self._is_valid_backup_path(path):
             return False
 
-        self._verify_backup(path)
-
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = Path(tmp_dir)
-
-            # Extract the database from the zip
-            with ZipFile(path, "r") as zf:
-                zf.extract(DB_FILENAME, tmp_path)
-
-            extracted_db = tmp_path / DB_FILENAME
-            self._verify_restore_database(extracted_db)
-
-            # Create a backup of the current database before overwriting
-            if self._db_path.exists():
-                timestamp = datetime.now(get_timezone()).strftime("%Y%m%d_%H%M%S")
-                safety_backup = (
-                    self._backup_dir / f"{PRE_RESTORE_PREFIX}{timestamp}{PRE_RESTORE_EXTENSION}"
-                )
-                self._backup_dir.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(self._db_path, safety_backup)
-                logger.info("pre_restore_backup_created", path=str(safety_backup))
-
-            # Replace the database
-            shutil.copy2(extracted_db, self._db_path)
-
-            # Also remove WAL and SHM files so SQLite starts clean
-            for suffix in (".db-wal", ".db-shm"):
-                wal_path = self._db_path.with_suffix(suffix)
-                if wal_path.exists():
-                    wal_path.unlink()
-
+        if self.restart_required:
+            raise BackupError("Restart Pullbox to finish the previous restore.")
+        if not self._db_path.is_file() or self._db_path.is_symlink():
+            raise BackupError("The current database is unavailable for a safety copy.")
+        try:
+            with tempfile.TemporaryDirectory(dir=self._db_path.parent, prefix=".restore-") as work:
+                candidate = Path(work) / DB_FILENAME
+                prepare_restore(path, candidate)
+                safety = self._safety_snapshot()
+                install_restore(self._db_path, candidate, filename, safety)
+        except (OSError, sqlite3.Error) as exc:
+            if self.restart_required:
+                raise BackupError(
+                    "Restore interrupted. Restart Pullbox to verify the database."
+                ) from exc
+            raise BackupError("Restore could not finish. The current database was kept.") from exc
         logger.info("backup_restored", filename=filename)
         return True
+
+    def _safety_snapshot(self) -> Path:
+        stamp = datetime.now(get_timezone()).strftime("%Y%m%d_%H%M%S")
+        name = f"{PRE_RESTORE_PREFIX}{stamp}{PRE_RESTORE_EXTENSION}"
+        with (
+            tempfile.TemporaryDirectory(dir=self._backup_dir, prefix=".safety-") as work,
+            closing(sqlite3.connect(self._db_path.resolve().as_uri() + "?mode=rw", uri=True)) as db,
+        ):
+            version = db.execute("PRAGMA data_version").fetchone()
+            staged = Path(work) / DB_FILENAME
+            self._backup_database(staged)
+            verify_snapshot(staged)
+            safety = publish_snapshot(staged, self._backup_dir / name)
+            logger.info("pre_restore_backup_created", filename=safety.name)
+            # Let SQLite drain committed WAL writes, never unlink a live journal.
+            busy, *_ = db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            if busy or db.execute("PRAGMA data_version").fetchone() != version:
+                raise BackupError("The current database is busy or changed. Retry restore later.")
+            return safety
 
     def cleanup_old_backups(self, retention_days: int) -> int:
         """Delete scheduled backups older than the retention period.
@@ -277,21 +282,28 @@ class BackupService:
         cutoff = datetime.now(UTC).timestamp() - (retention_days * 86400)
         deleted = 0
 
+        scheduled: list[tuple[float, Path]] = []
         for path in self._backup_dir.glob(f"{BACKUP_PREFIX}*{BACKUP_EXTENSION}"):
-            try:
-                info = self._read_backup_info(path)
-                # Only auto-delete scheduled backups
-                if info and info.backup_type != "scheduled":
-                    continue
-                if info is None:
-                    # Metadata missing — skip to be safe
-                    continue
-            except Exception:
-                # Corrupted metadata — skip rather than risk deleting a manual backup
-                logger.warning("backup_cleanup_skipped_corrupt", filename=path.name)
+            if not self._is_valid_backup_path(path):
                 continue
+            info = self._read_backup_info(path)
+            if info and info.backup_type == "scheduled":
+                scheduled.append((self._backup_created_timestamp(path, info), path))
+        if not any(created < cutoff for created, _ in scheduled):
+            return 0
 
-            if self._backup_created_timestamp(path, info) < cutoff:
+        # Never age out the last usable scheduled backup, even if a newer ZIP is corrupt.
+        retained = False
+        for created, path in sorted(scheduled, reverse=True):
+            if not retained:
+                try:
+                    with tempfile.TemporaryDirectory(dir=self._backup_dir) as work:
+                        extract_verified(path, Path(work) / DB_FILENAME)
+                    retained = True
+                except (BackupError, OSError):
+                    logger.warning("backup_cleanup_skipped_unverified", filename=path.name)
+                continue
+            if created < cutoff:
                 path.unlink()
                 deleted += 1
                 logger.info("backup_retention_cleanup", filename=path.name)
@@ -302,20 +314,6 @@ class BackupService:
         return deleted
 
     # ── Private helpers ────────────────────────────────────────────
-
-    def _verify_backup(self, zip_path: Path) -> None:
-        """Verify a backup ZIP is valid and contains expected files."""
-        if zip_path.stat().st_size < self._MIN_BACKUP_SIZE:
-            raise BackupError(f"Backup too small ({zip_path.stat().st_size} bytes), likely corrupt")
-        with ZipFile(zip_path, "r") as zf:
-            bad_file = zf.testzip()
-            if bad_file is not None:
-                raise BackupError(f"Backup ZIP corrupt: bad file {bad_file}")
-            names = zf.namelist()
-            if DB_FILENAME not in names:
-                raise BackupError("Backup ZIP missing database file")
-            if METADATA_FILENAME not in names:
-                raise BackupError("Backup ZIP missing metadata file")
 
     def _backup_database(self, dest: Path) -> None:
         """Use SQLite's backup API for a safe online copy."""
@@ -389,10 +387,11 @@ class BackupService:
 
         try:
             with ZipFile(path, "r") as zf:
-                if METADATA_FILENAME not in zf.namelist():
+                if zf.getinfo(METADATA_FILENAME).file_size > 64 * 1024:
                     return None
-                raw = zf.read(METADATA_FILENAME)
-                meta = json.loads(raw)
+                meta = json.loads(zf.read(METADATA_FILENAME))
+                if not isinstance(meta, dict):
+                    return None
         except Exception:
             return None
 
@@ -404,21 +403,6 @@ class BackupService:
             db_size_bytes=meta.get("db_size_bytes", 0),
             backup_type=meta.get("backup_type", "unknown"),
         )
-
-    def _verify_restore_database(self, db_path: Path) -> None:
-        """Verify the extracted database can be opened and passes quick_check."""
-        conn: sqlite3.Connection | None = None
-        try:
-            conn = sqlite3.connect(str(db_path))
-            result = conn.execute("PRAGMA quick_check").fetchone()
-        except sqlite3.Error as exc:
-            raise BackupError(f"Backup database failed validation: {exc}") from exc
-        finally:
-            if conn is not None:
-                conn.close()
-
-        if not result or str(result[0]).lower() != "ok":
-            raise BackupError("Backup database failed validation: quick_check did not return ok")
 
     @staticmethod
     def _backup_created_timestamp(path: Path, info: BackupInfo | None) -> float:
@@ -440,7 +424,9 @@ class BackupService:
             resolved = path.resolve()
             backup_dir_resolved = self._backup_dir.resolve()
             return (
-                resolved.parent == backup_dir_resolved
+                not path.is_symlink()
+                and path.parent == self._backup_dir
+                and resolved.parent == backup_dir_resolved
                 and resolved.name.startswith(BACKUP_PREFIX)
                 and resolved.name.endswith(BACKUP_EXTENSION)
                 and resolved.is_file()

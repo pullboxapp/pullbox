@@ -96,6 +96,14 @@ def _install_startup_log_mirror(startup_log: Path) -> StartupLogMirror:
 
 def _run_migrations() -> None:
     """Run database migrations before application launch."""
+    from pullbox.config import get_settings
+    from pullbox.core.backup_storage import sqlite_backup_path
+
+    settings = get_settings()
+    if (db_path := sqlite_backup_path(settings.db_url)) is not None:
+        from pullbox.services.backup_restore import recover_interrupted_restore
+
+        recover_interrupted_restore(db_path, settings.data_dir)
     print(render_migration_start(), flush=True)
     exit_code = _run_process(
         [sys.executable, "-m", "alembic", "-c", "alembic/alembic.ini", "upgrade", "head"]

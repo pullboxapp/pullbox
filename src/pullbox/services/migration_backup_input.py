@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -10,7 +11,7 @@ import shutil
 import stat
 import tempfile
 import zlib
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
@@ -19,7 +20,7 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
-from pullbox.services.backup_service import DB_FILENAME, METADATA_FILENAME
+from pullbox.core.backup_storage import DB_FILENAME, METADATA_FILENAME
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -90,15 +91,16 @@ def database_snapshot(path: Path, configured_url: str) -> Iterator[tuple[Path, s
     elif header.startswith(b"PK\x03\x04"):
         with tempfile.TemporaryDirectory(prefix="pullbox-preflight-") as scratch:
             dest = Path(scratch) / DB_FILENAME
-            version = _unpack(path, dest)
-            yield dest, version
+            manifest = verify_archive(path, dest)
+            yield dest, str(manifest["pullbox_version"])
     else:
         raise BackupInputError("invalid_database")
     if _signature(path) != before:
         raise BackupInputError("backup_changed")
 
 
-def _unpack(path: Path, dest: Path) -> str:
+def verify_archive(path: Path, dest: Path | None = None) -> dict[str, object]:
+    """Verify both ZIP members while streaming the database, optionally to private scratch."""
     try:
         with _ArchiveReader(io.FileIO(path, "r")) as reader, ZipFile(reader) as archive:
             reader.reading_directory = False
@@ -123,18 +125,28 @@ def _unpack(path: Path, dest: Path) -> str:
                 or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]{1,32})?", version)
                 or type(manifest.get("db_size_bytes")) is not int
                 or manifest["db_size_bytes"] != db.file_size
+                or manifest.get("contents", [DB_FILENAME]) != [DB_FILENAME]
+                or ("schema_revision" in manifest) != ("db_sha256" in manifest)
             ):
                 raise BackupInputError("invalid_backup_archive")
-            if (
-                db.file_size > 32 * 1024 * _MIB
-                or shutil.disk_usage(dest.parent).free < db.file_size + 256 * _MIB
+            if db.file_size > 32 * 1024 * _MIB or (
+                dest is not None and shutil.disk_usage(dest.parent).free < db.file_size + 256 * _MIB
             ):
                 raise BackupInputError("scratch_space")
             # Fixed local filename inside a private directory; never extract member paths.
-            with archive.open(db) as source, dest.open("xb") as target:
-                shutil.copyfileobj(source, target, length=_MIB)
-            if dest.stat().st_size != db.file_size:
+            digest = hashlib.sha256()
+            with (
+                archive.open(db) as source,
+                dest.open("xb") if dest is not None else nullcontext() as target,
+            ):
+                while chunk := source.read(_MIB):
+                    digest.update(chunk)
+                    if target is not None:
+                        target.write(chunk)
+            if dest is not None and dest.stat().st_size != db.file_size:
                 raise BackupInputError("invalid_backup_archive")
-            return version
+            if "db_sha256" in manifest and manifest["db_sha256"] != digest.hexdigest():
+                raise BackupInputError("invalid_backup_archive")
+            return manifest
     except (BadZipFile, UnicodeError, ValueError, zlib.error, EOFError, RecursionError) as exc:
         raise BackupInputError("invalid_backup_archive") from exc
