@@ -12,6 +12,18 @@
         {% endcall %}
       </div>
 
+      <p class="utility-tool-section-label" id="export-scope-label">Export scope</p>
+      <div class="utility-scope-chip-row" role="group" aria-labelledby="export-scope-label">
+        {% for key, label in export_scopes.items() %}
+        <button type="button" class="utility-scope-chip"
+                data-testid="utilities-export-scope-{{ key }}"
+                @click="setScope('{{ key }}')"
+                :aria-pressed="scope === '{{ key }}'"
+                :class="scope === '{{ key }}' ? 'utility-scope-chip-active' : ''">{{ label }}</button>
+        {% endfor %}
+      </div>
+      <p class="utility-scan-mode-copy" x-text="scopeDescription()"></p>
+
       <p class="utility-tool-section-label">Output Format</p>
       <div class="utility-export-chip-row">
         <button
@@ -46,11 +58,12 @@
 
       <div data-testid="utilities-export-field-grid" class="utility-export-group-grid">
           {% for group in export_field_groups %}
-          <section class="utility-export-group-card">
+          <section class="utility-export-group-card" x-show='{{ group.fields[0].scopes|tojson }}.includes(scope)' x-cloak>
             <p class="utility-export-group-title">{{ group.label }} fields</p>
             <div class="utility-export-group-fields">
               {% for field in group.fields %}
-              <label class="utility-step-card cursor-pointer transition-colors hover:border-pb-border-strong" :class="isFieldSelected('{{ field.key }}') ? 'utility-step-card-active' : ''">
+              <label class="utility-step-card cursor-pointer transition-colors hover:border-pb-border-strong" :class="isFieldSelected('{{ field.key }}') ? 'utility-step-card-active' : ''"
+                     x-show='{{ field.scopes|tojson }}.includes(scope)' x-cloak>
                 <div class="flex items-center gap-3 min-w-0">
                   <input type="checkbox" :checked="isFieldSelected('{{ field.key }}')" @change="toggleField('{{ field.key }}')" class="checkbox-pb shrink-0" />
                   <div class="utility-export-field-meta">
@@ -135,7 +148,7 @@
       <div class="utility-export-summary-grid">
         <div data-testid="utilities-export-summary-records" class="utility-export-summary-card">
           <p class="utility-export-summary-label">Estimated Records</p>
-          <p class="utility-export-summary-value" x-text="estimatedRecordCountLabel()">0</p>
+          <p class="utility-export-summary-value" aria-live="polite" x-text="estimatedRecordCountLabel()">0</p>
         </div>
         <div data-testid="utilities-export-summary-fields" class="utility-export-summary-card">
           <p class="utility-export-summary-label">Fields Selected</p>

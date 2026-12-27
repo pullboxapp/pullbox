@@ -1144,6 +1144,19 @@ Terminal job state and activity progress are committed together. Startup recover
 finishes abandoned `CANCELLING` jobs as `CANCELLED`, preserving completed results
 and rollback records without replaying unfinished files.
 
+Export Library uses the selected scope for both the estimate and the CSV or
+JSON row count. Series includes empty series. Issues (the default) and Owned
+issues use the issue catalog and ownership status, not the presence of a file.
+They expose only an unambiguous primary file. Library files includes every
+registration, with optional primary, additional copy or detached link status.
+The file hash is the stored checksum evidence used by Rescan, not a new scan.
+Older jobs without a scope infer it from their requested fields.
+
+Exports are staged in the destination folder and published under a unique name
+without overwriting another file. Rollback requires the original path, file
+identity and checksum. An absent output needs no action. Changed, linked or
+replaced outputs and older exports without proof are left for manual review.
+
 Composition helpers make event-bus intent explicit:
 
 - `build_domain_event_bus()` returns the shared application event bus.

@@ -710,6 +710,9 @@ class TestUtilitiesRouteContracts:
         assert 'data-testid="utilities-export-footer-dock"' in response.text
         assert 'data-testid="utilities-export-format-csv"' in response.text
         assert 'data-testid="utilities-export-format-json"' in response.text
+        for scope in ("series", "issues", "owned", "files"):
+            assert f'data-testid="utilities-export-scope-{scope}"' in response.text
+        assert "file_link_status" in response.text
         assert 'data-testid="utilities-export-select-all"' in response.text
         assert 'data-testid="utilities-export-summary-records"' in response.text
         assert 'data-testid="utilities-export-summary-fields"' in response.text

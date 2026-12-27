@@ -12640,6 +12640,8 @@ function utilitiesExportPage(config) {
     exportFolder: cfg.exportFolder || cfg.exportFolderBrowsePath || "",
     exportFolderBrowsePath: cfg.exportFolderBrowsePath || "",
     fieldGroups: cfg.fieldGroups || [],
+    scope: "issues",
+    scopeSelections: {},
     selectedFields: (cfg.defaultFields || []).slice(),
     multiValueFields: [],
     exportRecordCounts: cfg.exportRecordCounts || {},
@@ -12675,6 +12677,36 @@ function utilitiesExportPage(config) {
       this.validationError = "";
     },
 
+    availableFields: function () {
+      var scope = this.scope;
+      return this.fieldGroups.flatMap(function (group) {
+        return group.fields.filter(function (field) { return field.scopes.includes(scope); });
+      });
+    },
+
+    setScope: function (scope) {
+      if (this.scope === scope) return;
+      this.scopeSelections[this.scope] = {
+        fields: this.selectedFields.slice(), multi: this.multiValueFields.slice(),
+      };
+      this.scope = scope;
+      var saved = this.scopeSelections[scope];
+      var available = this.availableFields().map(function (field) { return field.key; });
+      this.selectedFields = saved ? saved.fields.slice() : (cfg.defaultFields || [])
+        .concat(["file_link_status"]).filter(function (key) { return available.includes(key); });
+      this.multiValueFields = saved ? saved.multi.slice() : [];
+      this.validationError = "";
+    },
+
+    scopeDescription: function () {
+      return {
+        series: "One row per series, including series with no issues.",
+        issues: "One row per issue, including wanted and skipped issues. File fields describe the primary file.",
+        owned: "One row per issue marked Owned. File fields describe the primary file.",
+        files: "One row per registered file. File link status identifies primary files, additional copies and detached files.",
+      }[this.scope];
+    },
+
     isFieldSelected: function (fieldKey) {
       return this.selectedFields.indexOf(fieldKey) >= 0;
     },
@@ -12690,14 +12722,7 @@ function utilitiesExportPage(config) {
     },
 
     selectAllFields: function () {
-      var all = [];
-      for (var i = 0; i < this.fieldGroups.length; i++) {
-        var fields = this.fieldGroups[i].fields || [];
-        for (var j = 0; j < fields.length; j++) {
-          all.push(fields[j].key);
-        }
-      }
-      this.selectedFields = all;
+      this.selectedFields = this.availableFields().map(function (field) { return field.key; });
       this.validationError = "";
     },
 
@@ -12737,11 +12762,7 @@ function utilitiesExportPage(config) {
     },
 
     totalFieldCount: function () {
-      var total = 0;
-      for (var i = 0; i < this.fieldGroups.length; i++) {
-        total += (this.fieldGroups[i].fields || []).length;
-      }
-      return total;
+      return this.availableFields().length;
     },
 
     selectedFieldSummaryLabel: function () {
@@ -12755,32 +12776,8 @@ function utilitiesExportPage(config) {
       return "CSV";
     },
 
-    totalCountFor: function (kind) {
-      var counts = this.exportRecordCounts || {};
-      var bucket = counts[kind] || {};
-      return bucket.all || 0;
-    },
-
     estimatedRecordCount: function () {
-      var needsFiles = this.selectedFields.some(function (field) {
-        return field.indexOf("file_") === 0;
-      });
-      if (needsFiles) {
-        return this.totalCountFor("file");
-      }
-
-      var needsIssues = this.selectedFields.some(function (field) {
-        return (
-          field.indexOf("issue_") === 0 ||
-          field === "release_date" ||
-          field === "store_date" ||
-          field === "page_count"
-        );
-      });
-      if (needsIssues) {
-        return this.totalCountFor("issue");
-      }
-      return this.totalCountFor("series");
+      return this.exportRecordCounts[this.scope] || 0;
     },
 
     estimatedRecordCountLabel: function () {
@@ -12827,6 +12824,7 @@ function utilitiesExportPage(config) {
             job_type: "export_library",
             display_name: "Export Library — " + this.format.toUpperCase(),
             config: {
+              scope: this.scope,
               format: this.format,
               fields: this.selectedFields,
               export_folder: this.exportFolder || undefined,

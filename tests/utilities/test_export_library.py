@@ -269,7 +269,7 @@ class TestValidateConfig:
         errors = executor.validate_config(
             {
                 "format": "csv",
-                "fields": ["series_name", "issue_number"],
+                "fields": ["series_title", "issue_number"],
             }
         )
         assert errors == []
@@ -293,6 +293,23 @@ class TestValidateConfig:
         executor = ExportLibraryExecutor()
         errors = executor.validate_config({"format": "csv", "fields": []})
         assert any("field" in e.lower() for e in errors)
+
+    @pytest.mark.parametrize(
+        "scope,fields",
+        [
+            ("invalid", ["series_title"]),
+            ("series", ["issue_number"]),
+            ("series", ["file_path"]),
+            ("issues", ["not_a_field"]),
+            ("files", ["file_hash", "file_hash"]),
+            ("owned", "issue_number"),
+            ("issues", ["file_link_status"]),
+        ],
+    )
+    def test_invalid_selection_is_not_a_successful_blank_export(self, scope, fields) -> None:
+        assert ExportLibraryExecutor().validate_config(
+            {"format": "json", "scope": scope, "fields": fields}
+        )
 
 
 # ── Process Item ───────────────────────────────────────────────
@@ -414,7 +431,7 @@ class TestProcessItem:
 class TestRollbackItem:
     """Verify export rollback behavior."""
 
-    def test_rollback_deletes_export_file_from_dict_after_state(self, tmp_path: Path) -> None:
+    def test_legacy_rollback_without_proof_preserves_existing_file(self, tmp_path: Path) -> None:
         output_path = tmp_path / "export.csv"
         output_path.write_text("data", encoding="utf-8")
         executor = ExportLibraryExecutor()
@@ -424,22 +441,104 @@ class TestRollbackItem:
             job_config={},
         )
 
-        assert result.result == ItemResult.COMPLETED
-        assert not output_path.exists()
-        assert "Deleted export file" in result.log_entries[0][1]
+        assert result.result == ItemResult.FAILED
+        assert output_path.read_text() == "data"
 
     def test_rollback_accepts_json_encoded_after_state(self, tmp_path: Path) -> None:
-        output_path = tmp_path / "export.json"
-        output_path.write_text("[]", encoding="utf-8")
         executor = ExportLibraryExecutor()
+        exported = executor.process_item(
+            {}, {"format": "json", "fields": ["series_title"], "export_folder": str(tmp_path)}
+        )
+        output_path = Path(exported.after_state["path"])
 
         result = executor.rollback_item(
-            item_data={"id": "rollback-002", "after_state": json.dumps({"path": str(output_path)})},
+            item_data={"id": "rollback-002", "after_state": json.dumps(exported.after_state)},
             job_config={},
         )
 
         assert result.result == ItemResult.COMPLETED
         assert not output_path.exists()
+
+    @pytest.mark.parametrize("fmt", ["csv", "json"])
+    def test_two_exports_in_same_second_survive_independently(
+        self, tmp_path: Path, fmt: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        frozen = datetime(2026, 12, 25, tzinfo=UTC)
+        monkeypatch.setattr(export_library, "datetime", SimpleNamespace(now=lambda tz: frozen))
+        executor = ExportLibraryExecutor()
+        config = {"format": fmt, "fields": ["series_title"], "export_folder": str(tmp_path)}
+        first, second = [
+            executor.process_item({"records": [{"series_title": name}]}, config)
+            for name in ("First", "Second")
+        ]
+        a, b = [Path(item.after_state["path"]) for item in (first, second)]
+        assert a != b
+        assert "First" in a.read_text() and "Second" in b.read_text()
+        result = executor.rollback_item({"after_state": first.after_state}, {})
+        assert result.result == ItemResult.COMPLETED
+        assert not a.exists() and b.exists()
+
+    @pytest.mark.parametrize("change", ["edited", "replaced", "symlink", "retargeted", "hardlink"])
+    def test_rollback_requires_original_unchanged_output(self, tmp_path: Path, change: str) -> None:
+        import os
+
+        executor = ExportLibraryExecutor()
+        result = executor.process_item(
+            {}, {"format": "json", "fields": ["series_title"], "export_folder": str(tmp_path)}
+        )
+        path = Path(result.after_state["path"])
+        other = tmp_path / "other.json"
+        other.write_bytes(path.read_bytes())
+        stamp = path.stat().st_mtime_ns
+        if change == "edited":
+            path.write_bytes(b"{}")
+            os.utime(path, ns=(stamp, stamp))
+        elif change == "replaced":
+            other.replace(path)
+            os.utime(path, ns=(stamp, stamp))
+        elif change == "symlink":
+            path.unlink()
+            path.symlink_to(other)
+        elif change == "hardlink":
+            (tmp_path / "other-link").hardlink_to(path)
+        else:
+            result.after_state["path"] = str(other)
+            path = other
+        rollback = executor.rollback_item({"after_state": result.after_state}, {})
+        assert rollback.result == ItemResult.FAILED
+        assert path.exists()
+
+    def test_incomplete_json_is_never_published(self, tmp_path: Path) -> None:
+        result = ExportLibraryExecutor().process_item(
+            {"records": [{"series_title": object()}]},
+            {"format": "json", "fields": ["series_title"], "export_folder": str(tmp_path)},
+        )
+        assert result.result == ItemResult.FAILED
+        assert not list(tmp_path.iterdir())
+
+    def test_replacement_during_rollback_survives(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pullbox.utilities import export_output
+
+        executor = ExportLibraryExecutor()
+        exported = executor.process_item(
+            {}, {"format": "csv", "fields": ["file_name"], "export_folder": str(tmp_path)}
+        )
+        original = Path(exported.after_state["path"])
+        replacement = tmp_path / "updated.csv"
+        replacement.write_text("new content")
+        publish = export_output.publish_file_without_overwrite
+
+        def replace_before_claim(source: Path, target: Path) -> None:
+            if source == original:
+                replacement.replace(source)
+            publish(source, target)
+
+        monkeypatch.setattr(export_output, "publish_file_without_overwrite", replace_before_claim)
+        result = executor.rollback_item({"after_state": exported.after_state}, {})
+        assert result.result == ItemResult.FAILED
+        assert original.read_text() == "new content"
 
     def test_rollback_reports_invalid_after_state_json(self) -> None:
         executor = ExportLibraryExecutor()
@@ -604,6 +703,71 @@ async def test_fetch_export_records_returns_series_only_rows(
 
 
 # ── Additional Export Edge Cases ───────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_export_scope_controls_rows_and_includes_detached_and_extra_files(
+    db_session: AsyncSession, tmp_path: Path
+) -> None:
+    from pullbox.models.library import LibraryFileStorageMode
+
+    root = LibraryRoot(name="Library", path=str(tmp_path), enabled=True)
+    series = Series(title="Test", sort_title="test")
+    db_session.add_all([root, series, Series(title="Empty", sort_title="empty")])
+    await db_session.flush()
+    owned = Issue(series_id=series.id, issue_number=1, status=IssueStatus.OWNED)
+    db_session.add_all(
+        [owned, Issue(series_id=series.id, issue_number=2, status=IssueStatus.WANTED)]
+    )
+    await db_session.flush()
+    for name in ("primary", "extra", "detached"):
+        path = tmp_path / (name + ".cbz")
+        db_session.add(
+            LibraryFile(
+                issue_id=owned.id if name == "primary" else None,
+                copy_issue_id=owned.id if name == "extra" else None,
+                storage_mode=LibraryFileStorageMode.MANAGED
+                if name == "primary"
+                else LibraryFileStorageMode.REFERENCED,
+                library_root_id=root.id,
+                file_path=str(path),
+                file_name=path.name,
+                file_size=10,
+                file_format=FileFormat.CBZ,
+                file_modified_at=datetime.now(UTC),
+                match_confidence=MatchConfidence.HIGH,
+                source_signature={"content_digest": "a" * 64} if name == "primary" else {},
+            )
+        )
+    await db_session.flush()
+
+    async def rows(scope: str | None, *fields: str) -> list[dict[str, Any]]:
+        config: dict[str, Any] = {"fields": list(fields)}
+        if scope is not None:
+            config["scope"] = scope
+        result = await ExportLibraryExecutor().build_job_context(db_session, config)
+        return result["records"]
+
+    assert len(await rows("series", "series_title")) == 2
+    assert len(await rows("issues", "series_title")) == 2
+    assert len(await rows("owned", "series_title")) == 1
+    issues = await rows("issues", "issue_number", "file_name", "file_hash")
+    assert [(r["issue_number"], r.get("file_name"), r.get("file_hash")) for r in issues] == [
+        (1, "primary.cbz", "a" * 64),
+        (2, None, None),
+    ]
+    assert len(await rows(None, "file_name")) == 3
+    assert len(await rows(None, "series_title", "file_name")) == 3
+    assert len(await rows(None, "issue_number", "file_name")) == 2
+    files = await rows("files", "file_name", "series_title", "issue_number", "file_link_status")
+    assert [
+        (r["file_name"], r.get("series_title"), r.get("issue_number"), r["file_link_status"])
+        for r in files
+    ] == [
+        ("primary.cbz", "Test", 1, "primary"),
+        ("extra.cbz", "Test", 1, "additional_copy"),
+        ("detached.cbz", None, None, "detached"),
+    ]
 
 
 class TestExportAdditionalEdgeCases:

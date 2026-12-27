@@ -397,7 +397,12 @@ async def test_utility_workflow_pages_render_contexts(
     export = await utilities_routes.utilities_export(_request(), _user(), db_session)
     assert export.template_name == "pages/utilities_export.html"
     assert export.context["utility_export_folder"] == "/exports"
-    assert export.context["export_record_counts"]["file"]["all"] == 1  # type: ignore[index]
+    assert export.context["export_record_counts"] == {
+        "series": 1,
+        "issues": 1,
+        "owned": 0,
+        "files": 1,
+    }
     assert configured_utilities_routes.calls[-1][0] == "pages/utilities_export.html"
 
 

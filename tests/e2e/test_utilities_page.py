@@ -3906,6 +3906,39 @@ class TestUtilitiesPage:
             .is_visible()
         )
 
+    def test_export_scope_drives_estimate_and_selected_fields(
+        self,
+        authed_page,
+        seeded_server: str,  # type: ignore[no-untyped-def]
+    ) -> None:
+        page = UtilitiesExportPage(authed_page, seeded_server)
+        page.goto()
+        root = page.page_root
+        fields = root.get_by_test_id("utilities-export-field-grid")
+        page.choose_scope("files")
+        expect(fields.get_by_text("File link status", exact=True)).to_be_visible()
+        count = root.get_by_test_id("utilities-export-summary-records").inner_text()
+        root.get_by_test_id("utilities-export-clear-all").click()
+        fields.get_by_text("File Name", exact=True).click()
+        assert root.get_by_test_id("utilities-export-summary-records").inner_text() == count
+        page.choose_scope("series")
+        expect(fields.get_by_text("File Name", exact=True)).to_be_hidden()
+        root.get_by_test_id("utilities-export-select-all").click()
+        expect(fields.locator("input:checked")).to_have_count(13)
+        page.choose_scope("files")
+        expect(fields.locator("input:checked")).to_have_count(1)
+        with page.page.expect_request("**/api/v1/utilities/jobs") as submitted:
+            page.page.route(
+                "**/api/v1/utilities/jobs",
+                lambda route: route.fulfill(
+                    status=422, json={"error": {"message": "Export submission intercepted"}}
+                ),
+            )
+            page.start_button.click()
+        config = submitted.value.post_data_json["config"]
+        assert config["scope"] == "files"
+        assert config["fields"] == ["file_name"]
+
     def test_export_json_multi_value_controls_select_and_clear_all(
         self,
         authed_page,

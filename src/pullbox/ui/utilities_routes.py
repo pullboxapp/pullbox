@@ -18,7 +18,7 @@ from pullbox.config import get_settings
 from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.core.issue_numbers import format_issue_number, parse_issue_number_text
 from pullbox.models.issue import Issue, IssueStatus
-from pullbox.models.library import LibraryFile, LibraryRoot
+from pullbox.models.library import LibraryRoot
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import Series
 from pullbox.services import (
@@ -47,6 +47,7 @@ from pullbox.services.metadata_enrichment import (
     preview_series_enrichment,
 )
 from pullbox.ui.metadata_job_details import metadata_exceptions
+from pullbox.utilities import export_catalog
 from pullbox.utilities.models import JobState, JobType, UtilityJob
 
 page_router = APIRouter()
@@ -63,80 +64,7 @@ _UTILITY_HISTORY_TERMINAL_STATES = (
 _UTILITY_HISTORY_SORT_OPTIONS = {"job", "status", "items", "completed_at"}
 _UTILITY_HISTORY_STATUS_OPTIONS = {"completed", "partial", "failed", "cancelled", "rolled_back"}
 
-_UTILITY_EXPORT_FIELD_GROUPS: list[dict[str, object]] = [
-    {
-        "key": "series",
-        "label": "Series",
-        "description": "Series-level metadata pulled from the library catalog.",
-        "fields": [
-            {"key": "series_title", "label": "Series Title", "source": "Series.title"},
-            {"key": "series_sort_title", "label": "Sort Title", "source": "Series.sort_title"},
-            {"key": "series_year_start", "label": "Start Year", "source": "Series.year_start"},
-            {"key": "series_year_end", "label": "End Year", "source": "Series.year_end"},
-            {"key": "series_status", "label": "Series Status", "source": "Series.status"},
-            {"key": "series_type", "label": "Series Type", "source": "Series.series_type"},
-            {"key": "series_description", "label": "Description", "source": "Series.description"},
-            {
-                "key": "series_comicvine_id",
-                "label": "ComicVine ID",
-                "source": "Series.comicvine_id",
-            },
-            {
-                "key": "series_comicvine_url",
-                "label": "ComicVine URL",
-                "source": "Series.comicvine_url",
-            },
-            {"key": "series_monitored", "label": "Monitored", "source": "Series.monitored"},
-            {"key": "series_path", "label": "Series Path", "source": "Series.path"},
-        ],
-    },
-    {
-        "key": "issue",
-        "label": "Issue",
-        "description": "Issue-level metadata and release data.",
-        "fields": [
-            {"key": "issue_number", "label": "Issue Number", "source": "Issue.issue_number"},
-            {"key": "issue_title", "label": "Issue Title", "source": "Issue.title"},
-            {"key": "issue_type", "label": "Issue Type", "source": "Issue.issue_type"},
-            {"key": "issue_status", "label": "Issue Status", "source": "Issue.status"},
-            {"key": "release_date", "label": "Release Date", "source": "Issue.release_date"},
-            {"key": "store_date", "label": "Store Date", "source": "Issue.store_date"},
-            {"key": "page_count", "label": "Page Count", "source": "Issue.page_count"},
-            {"key": "issue_comicvine_id", "label": "ComicVine ID", "source": "Issue.comicvine_id"},
-            {
-                "key": "issue_comicvine_url",
-                "label": "ComicVine URL",
-                "source": "Issue.comicvine_url",
-            },
-        ],
-    },
-    {
-        "key": "file",
-        "label": "File",
-        "description": "On-disk file information tracked by Pullbox.",
-        "fields": [
-            {"key": "file_path", "label": "File Path", "source": "LibraryFile.file_path"},
-            {"key": "file_name", "label": "File Name", "source": "LibraryFile.file_name"},
-            {"key": "file_size", "label": "File Size", "source": "LibraryFile.file_size"},
-            {"key": "file_format", "label": "File Format", "source": "LibraryFile.file_format"},
-            {"key": "file_hash", "label": "File Hash", "source": "LibraryFile.file_hash"},
-        ],
-    },
-    {
-        "key": "publisher",
-        "label": "Publisher",
-        "description": "Publisher metadata reachable from each series.",
-        "fields": [
-            {"key": "publisher", "label": "Publisher", "source": "Publisher.name"},
-            {
-                "key": "publisher_comicvine_id",
-                "label": "Publisher CV ID",
-                "source": "Publisher.comicvine_id",
-            },
-        ],
-    },
-]
-
+_UTILITY_EXPORT_FIELD_GROUPS = export_catalog.field_groups()
 _UTILITY_EXPORT_DEFAULT_FIELDS = [
     "series_title",
     "publisher",
@@ -754,9 +682,6 @@ async def utilities_export(
     export_folder = (
         configs.get("utility_export_folder", "") or utility_browse_paths["export_folder"]
     )
-    total_series = int((await session.scalar(select(func.count(Series.id)))) or 0)
-    total_issues = int((await session.scalar(select(func.count(Issue.id)))) or 0)
-    total_files = int((await session.scalar(select(func.count(LibraryFile.id)))) or 0)
     return _templates().TemplateResponse(
         request,
         "pages/utilities_export.html",
@@ -767,11 +692,8 @@ async def utilities_export(
             utility_export_folder_browse_path=utility_browse_paths["export_folder"],
             export_field_groups=_UTILITY_EXPORT_FIELD_GROUPS,
             export_default_fields=_UTILITY_EXPORT_DEFAULT_FIELDS,
-            export_record_counts={
-                "series": {"all": total_series},
-                "issue": {"all": total_issues},
-                "file": {"all": total_files},
-            },
+            export_scopes=export_catalog.SCOPES,
+            export_record_counts=await export_catalog.record_counts(session),
         ),
     )
 
