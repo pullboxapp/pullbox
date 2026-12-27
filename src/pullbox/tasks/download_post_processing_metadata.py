@@ -32,6 +32,7 @@ from pullbox.services.post_processing_metadata_review import (
     DOWNLOAD_METADATA_CONFLICT,
     saved_download_metadata_review,
 )
+from pullbox.services.post_processing_recovery import matches_registration, require_claim
 from pullbox.services.post_processing_size_approval import approved_metadata_budget
 from pullbox.tasks.post_processing_progress import PostProcessingPhase
 
@@ -76,6 +77,9 @@ async def finish_download_metadata(
     review = saved_download_metadata_review(download)
     if not final_path:
         raise ValidationError("The download has no registered library copy to update.")
+    if not claim:
+        raise ValidationError("The post-processing claim is missing.")
+    await require_claim(session, download_id, claim)
     await session.commit()
     factory = async_sessionmaker(session.bind, expire_on_commit=False)
     operation = uuid5(NAMESPACE_URL, f"pullbox:download-metadata:{download_id}")
@@ -141,6 +145,11 @@ async def finish_download_metadata(
             if file is None or file.file_path != final_path:
                 raise ValidationError(
                     "The registered download copy changed; review before retrying."
+                )
+            if not matches_registration(download, file):
+                raise ValidationError(
+                    "The library copy no longer belongs to this download. "
+                    "Review the current file on the issue. No replacement was written."
                 )
             if review is not None and (
                 file.file_format is not FileFormat.CBZ or file.id != approval.get("library_file_id")

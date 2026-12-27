@@ -114,6 +114,20 @@ def build_post_processing_operation_update(
     rate = _snapshot_value(snapshot, "transfer_speed_bytes")
     eta = _snapshot_value(snapshot, "transfer_eta_seconds")
     message = getattr(download, "error_message", None) if is_failed else _phase_label(snapshot)
+    if is_failed and not superseded:
+        from pullbox.services.post_processing_recovery import last_processing_reason
+
+        reason = last_processing_reason(download)
+        if reason in {"file_metadata", "file_conversion"}:
+            phase = reason
+            tone = OperationProgressTone.WARNING
+            message = (
+                "Library copy saved. Check conversion settings in Post-processing."
+                if reason == "file_conversion"
+                else "Library copy saved. Review metadata in Post-processing."
+            )
+        else:
+            phase = "failed"
     return OperationProgressUpdate(
         operation_type=OperationProgressType.POST_PROCESSING,
         operation_key=str(download.id),
@@ -125,8 +139,6 @@ def build_post_processing_operation_update(
             if superseded and download.error_message == INCOMPLETE_RECOVERY_DISMISSED
             else "superseded"
             if superseded
-            else "failed"
-            if is_failed
             else phase
         ),
         title=download.title,

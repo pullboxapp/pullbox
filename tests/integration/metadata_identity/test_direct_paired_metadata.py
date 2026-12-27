@@ -174,6 +174,8 @@ async def test_direct_executor_completes_only_after_reconciled_writing(
 async def test_direct_conflict_keeps_copy_for_review_and_retry(
     identity_probe_db, tmp_path, suffix, large
 ):
+    from pullbox.services.submission_history import recovery_events
+
     _, factory, _ = identity_probe_db
     attempt_id, artifact_id, issue_id, source = await direct_artifact(
         factory, tmp_path, conflict=True, suffix=suffix, large=large
@@ -198,6 +200,7 @@ async def test_direct_conflict_keeps_copy_for_review_and_retry(
         )
         assert pending_id is not None
         assert await pending_direct_metadata_reviews(session, [history]) == {history.id: pending_id}
+        assert recovery_events(history)[0].label == "Metadata needs review"
         path = Path(history.final_path)
         assert path.read_bytes() == original == source.read_bytes()
         prepared = await prepare_file_metadata(
@@ -230,6 +233,10 @@ async def test_direct_conflict_keeps_copy_for_review_and_retry(
         attempt = await session.get(DirectAcquisitionAttempt, attempt_id)
         assert attempt.library_file_id == prepared.preview.file_id
         assert history.imported_at is not None and history.final_path == str(path)
+        assert [event.label for event in recovery_events(history)][:2] == [
+            "Post-processing recovered",
+            "Metadata needs review",
+        ]
     assert (path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns) == reviewed
 
 

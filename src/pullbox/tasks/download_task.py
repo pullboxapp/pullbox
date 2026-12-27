@@ -534,8 +534,17 @@ async def _run_post_processing(
         review_queued = isinstance(download, DownloadHistory) and (
             "metadata_review" in (download.post_processing_size_approval or {})
         )
-        if review_queued and not download.final_path:
+        from pullbox.services.post_processing_recovery import registration
+
+        retained = isinstance(download, DownloadHistory) and registration(download) is not None
+        if (review_queued or retained) and not download.final_path:
+            await require_unpublished_download(session, download)
             raise RuntimeError("The reviewed library copy is missing. No files were changed.")
+        if retained and not (paired_metadata or review_queued):
+            raise RuntimeError(
+                "This library copy still needs paired metadata. Enable metadata writing "
+                "on import before retrying. The file was not changed."
+            )
         if (paired_metadata or review_queued) and download.final_path is not None:
             dest_path = await finish_metadata(session, download, runtime)
             download.final_path = str(dest_path)
@@ -573,7 +582,7 @@ async def _run_post_processing(
         issue = issue_result.scalar_one_or_none()
         if issue is None:
             log.error("post_processing_issue_not_found")
-            return
+            raise RuntimeError("The requested issue no longer exists. Review the download.")
 
         # Check skip_existing_files — if enabled, skip issues that already have a file
         from pullbox.core.file_ops import register_library_file, resolve_library_destination
@@ -629,7 +638,7 @@ async def _run_post_processing(
         series = series_result.scalar_one_or_none()
         if series is None:
             log.error("post_processing_series_not_found", series_id=issue.series_id)
-            return
+            raise RuntimeError("The requested series no longer exists. Review the download.")
 
         from pullbox.services.download_identity import verify_comic
 

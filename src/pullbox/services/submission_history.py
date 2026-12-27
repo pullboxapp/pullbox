@@ -29,6 +29,29 @@ _REASONS = {
     "user_cleared": "You released the local hold. No cancellation or new request was sent.",
 }
 
+_PROCESSING = {
+    "file_metadata": (
+        "Metadata needs review",
+        "The download finished. Review the library copy in Post-processing.",
+    ),
+    "file_conversion": (
+        "Conversion needs review",
+        "Check the conversion settings and the registered comic.",
+    ),
+    "file_registration": ("Library copy changed", "Verify the file on the issue before retrying."),
+    "file_identity": (
+        "Issue match needs review",
+        "Check the series, issue and edition before retrying.",
+    ),
+    "file_discovery": ("Files need review", "Check the completed download and its path mapping."),
+    "file_safety": ("Archive needs review", "Check the archive safety details in Post-processing."),
+    "file_processing": (
+        "Processing needs review",
+        "Inspect the retained download in Post-processing.",
+    ),
+    "recovered": ("Post-processing recovered", "Processing finished without a new download."),
+}
+
 
 def record_recovery(
     row: DownloadHistory,
@@ -56,8 +79,11 @@ def recovery_events(row: DownloadHistory) -> list[RecoveryEvent]:
     events = []
     for entry in reversed(row.recovery_history or []):
         try:
-            label = _ACTIONS[entry["action"]]
-            reason = _REASONS[entry["reason"]]
+            if entry["action"] == "post_processing":
+                label, reason = _PROCESSING[entry["reason"]]
+            else:
+                label = _ACTIONS[entry["action"]]
+                reason = _REASONS[entry["reason"]]
             at = datetime.fromisoformat(entry["at"])
         except (KeyError, TypeError, ValueError):
             continue

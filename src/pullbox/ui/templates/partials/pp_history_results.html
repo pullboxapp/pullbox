@@ -64,6 +64,12 @@
       {% for dl in history_items %}
         {% set effective_completed = dl.imported_at or dl.completed_at or dl.updated_at %}
         {% set is_failed = dl.state.value == 'failed' %}
+        {% set current = current_paths.get(dl.id) if current_paths is defined else none %}
+        {% set changed = is_failed and dl.id in changed_copies %}
+        {% set pending = dl.id in open_recoveries %}
+        {% set saved = is_failed and current and not changed %}
+        {% set trash_required = saved and dl.error_message == 'Configure a library trash directory before converting this download.' %}
+        {% set review_metadata = dl.id in metadata_reviews or dl.id in direct_metadata_reviews %}
         {% set row_tone = "downloads-led-green" if not is_failed else "downloads-led-amber" %}
         <tbody
           x-data="{ expanded: (window._ppHistExpanded || new Set()).has({{ dl.id }}), toggle() { this.expanded = !this.expanded; window._ppHistExpanded = window._ppHistExpanded || new Set(); this.expanded ? window._ppHistExpanded.add({{ dl.id }}) : window._ppHistExpanded.delete({{ dl.id }}) } }"
@@ -76,6 +82,17 @@
                 <span class="block truncate" data-tooltip-measure>{{ dl.title }}</span>
               </span>
               {% include "partials/download_recovery_events.html" %}
+              {% if dl.final_path and (history_id == dl.id or (current and current != dl.final_path)) %}
+              <details class="downloads-release-meta whitespace-normal">
+                <summary class="cursor-pointer text-pb-interactive">File locations</summary>
+                <dl class="break-all">
+                  <dt>Path at processing</dt><dd>{{ dl.final_path }}</dd>
+                  {% if current and current != dl.final_path %}
+                  <dt>Current issue file</dt><dd>{{ current }}</dd>
+                  {% endif %}
+                </dl>
+              </details>
+              {% endif %}
             </td>
             <td>
               {% if dl.issue and dl.issue.series %}
@@ -85,8 +102,16 @@
               {% endif %}
             </td>
             <td>
-              <span class="pill{% if is_failed %} pill-error{% else %} pill-success{% endif %}">
-                {% if is_failed %}
+              <span class="pill{% if saved or changed %} pill-warning{% elif is_failed %} pill-error{% else %} pill-success{% endif %}">
+                {% if changed %}
+                  Check library copy
+                {% elif saved %}
+                  {% if dl.id in publication_recoveries %}Verify saved copy
+                  {% elif review_metadata %}Metadata review
+                  {% elif trash_required %}Conversion needed
+                  {% elif current.lower().endswith('.cbz') %}Check metadata
+                  {% else %}Check conversion{% endif %}
+                {% elif is_failed %}
                   <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>
                   </svg>
@@ -111,6 +136,7 @@
             <td class="is-right">
               <div class="downloads-action-group">
                 {% if is_failed %}
+                  {% if not (saved or changed) %}
                   <button
                     @click="blockFailedDownload({{ dl.id }}, $el)"
                     data-testid="pp-history-block-{{ dl.id }}"
@@ -124,7 +150,10 @@
                       <path stroke-linecap="round" stroke-linejoin="round" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/>
                     </svg>
                   </button>
-                  {% if dl.id in publication_recoveries %}
+                  {% endif %}
+                  {% if changed %}
+                  <a href="/issues/{{ dl.issue_id }}" hx-boost="false" class="btn-ghost btn-sm">View issue</a>
+                  {% elif dl.id in publication_recoveries %}
                   <button
                     @click="finishRecovery({{ dl.id }}, $el)"
                     data-testid="pp-history-recover-{{ dl.id }}"
@@ -139,7 +168,9 @@
                       <path stroke-linecap="round" stroke-linejoin="round" d="M22 11.08V12a10 10 0 1 1-5.93-9.14M22 4 12 14.01l-3-3"/>
                     </svg>
                   </button>
-                  {% elif dl.id in metadata_reviews or dl.id in direct_metadata_reviews %}
+                  {% elif trash_required %}
+                  <a href="/settings?tab=utilities" hx-boost="false" class="btn-ghost btn-sm">Trash folder</a>
+                  {% elif review_metadata %}
                   <button
                     {% if dl.id in direct_metadata_reviews %}
                     @click="$dispatch('review-direct-metadata', { pendingId: {{ direct_metadata_reviews[dl.id] }} })"
@@ -158,7 +189,7 @@
                     </svg>
                   </button>
                   {% endif %}
-                  {% if dl.id in size_approvals and dl.id not in publication_recoveries %}
+                  {% if not changed and dl.id in size_approvals and dl.id not in publication_recoveries %}
                   {% set expanded_bytes, limit_bytes = size_approvals[dl.id] %}
                   <button
                     @click="allowSizeAndProcess({{ dl.id }}, $el)"
@@ -177,7 +208,7 @@
                     </svg>
                   </button>
                   {% endif %}
-                  {% if dl.id not in direct_metadata_reviews and dl.id not in publication_recoveries %}
+                  {% if not changed and dl.download_client.value != 'direct' and dl.id not in publication_recoveries %}
                   <button
                     @click="retryProcessing({{ dl.id }}, $el)"
                     data-testid="pp-history-retry-{{ dl.id }}"
@@ -207,6 +238,7 @@
                     </button>
                   {% endif %}
                 {% endif %}
+                {% if not pending %}
                 <button
                   @click="removeHistory({{ dl.id }}, $el)"
                   data-testid="pp-history-remove-{{ dl.id }}"
@@ -220,6 +252,7 @@
                     <path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0"/>
                   </svg>
                 </button>
+                {% endif %}
               </div>
             </td>
           </tr>
@@ -235,7 +268,21 @@
                   <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z"/>
                   </svg>
-                  <span>{% if dl.id in publication_recoveries %}The metadata write was not confirmed. Choose Finish recovery to verify the existing library copy without downloading or rewriting it.{% elif dl.id in direct_metadata_reviews %}{{ dl.error_message|replace("Review file metadata on the issue, then retry this direct acquisition.", "Choose Review metadata to finish recovery. No new download is needed.") }}{% else %}{{ dl.error_message }}{% endif %}</span>
+                  <span>
+                    {% if changed %}
+                      The registered file changed. Check the current file on the issue. This download cannot update a replacement.
+                    {% elif dl.id in publication_recoveries %}
+                      The metadata write was not confirmed. Choose Finish recovery to verify the existing library copy without downloading or rewriting it.
+                    {% elif dl.id in direct_metadata_reviews %}
+                      {{ dl.error_message|replace("Review file metadata on the issue, then retry this direct acquisition.", "Choose Review metadata to finish recovery. No new download is needed.") }}
+                    {% elif dl.id in metadata_reviews %}
+                      The download finished. Choose Review metadata to resolve differences on the saved copy. No new download is needed.
+                    {% elif trash_required %}
+                      The library copy was saved. Check Trash Folder in Settings &gt; Utilities, then retry processing.
+                    {% else %}
+                      {{ dl.error_message }}
+                    {% endif %}
+                  </span>
                 </div>
               </td>
             </tr>

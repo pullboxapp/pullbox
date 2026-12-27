@@ -15,6 +15,10 @@ from pullbox.models.direct_acquisition import (
 )
 from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
 from pullbox.models.issue import Issue, IssueStatus
+from pullbox.services.post_processing_recovery import (
+    last_processing_reason,
+    record_processing_event,
+)
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -121,7 +125,16 @@ async def sync_direct_download_history(
     history.next_retry_at = attempt.next_retry_at
     history.error_message = attempt.error_message
 
+    if (
+        attempt.state is DirectAcquisitionState.INTERVENTION
+        and attempt.failure_code == "direct_metadata_review_required"
+        and history.final_path
+        and attempt.library_file_id
+    ):
+        record_processing_event(history, "file_metadata")
     if attempt.state is DirectAcquisitionState.COMPLETED:
+        if last_processing_reason(history) == "file_metadata":
+            record_processing_event(history, "recovered")
         history.completed_at = at
         history.imported_at = at
         history.final_path = final_path

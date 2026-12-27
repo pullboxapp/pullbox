@@ -52,6 +52,7 @@ from pullbox.services.post_processing_metadata_review import (
     preview_download_metadata,
     queue_download_metadata_review,
 )
+from pullbox.services.post_processing_recovery import pending_file_review, retry_target_changed
 from pullbox.services.post_processing_size_approval import (
     PostProcessingSizeApprovalError,
     queue_approved_post_processing,
@@ -242,7 +243,7 @@ async def clear_post_processing_history(
 ) -> dict[str, int]:
     """Delete imported and failed post-processing history entries."""
     cursor_result = await session.execute(
-        delete(DownloadHistory).where(_POST_PROCESSING_HISTORY_FILTER)
+        delete(DownloadHistory).where(_POST_PROCESSING_HISTORY_FILTER, ~pending_file_review())
     )
     count: int = cursor_result.rowcount  # type: ignore[attr-defined]
     logger.info("post_processing_history_cleared", count=count)
@@ -539,7 +540,14 @@ async def retry_post_processing(
     if not download:
         raise NotFoundError("Download", download_id)
 
-    if download.state != DownloadState.FAILED or not download.downloaded_path:
+    if (
+        download.state != DownloadState.FAILED
+        or not download.downloaded_path
+        or download.imported_at is not None
+        or download.error_message == "Cancelled by user"
+        or download.download_client == DownloadClientType.DIRECT
+        or download.post_processing_claim_token is not None
+    ):
         raise HTTPException(
             status_code=409,
             detail="Only failed post-processing items can be retried.",
@@ -549,6 +557,11 @@ async def retry_post_processing(
         raise HTTPException(
             status_code=409,
             detail="Choose Finish recovery in Post-processing History to verify the library copy.",
+        )
+    if await retry_target_changed(session, download):
+        raise HTTPException(
+            status_code=409,
+            detail="The registered library copy changed. Check the current file on the issue.",
         )
     download.state = DownloadState.COMPLETED
     download.post_processing_size_approval = None
@@ -1144,6 +1157,15 @@ async def cancel_download(
     else:
         from pullbox.services.download_operation_reconciliation import retire_download_operations
 
+        if await session.scalar(
+            select(DownloadHistory.id).where(
+                DownloadHistory.id == download_id, pending_file_review()
+            )
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Resolve or dismiss the recovery in Intervention before removing history.",
+            )
         await retire_download_operations(session, download_id)
         await session.delete(download)
         logger.info("download_history_removed", download_id=download_id)

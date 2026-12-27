@@ -16,6 +16,7 @@ from pullbox.core.file_safety import (
 from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
 from pullbox.schemas.issue_file_metadata import DownloadMetadataApproval, DownloadMetadataPreview
 from pullbox.services.issue_file_metadata import prepare_file_metadata
+from pullbox.services.post_processing_recovery import retry_target_changed
 from pullbox.services.post_processing_size_approval import (
     PostProcessingSizeApprovalError,
     approved_metadata_budget,
@@ -73,6 +74,10 @@ async def preview_download_metadata(
             "This download has no library copy awaiting metadata review."
         )
     path = download.final_path
+    if await retry_target_changed(session, download):
+        raise PostProcessingSizeApprovalError(
+            "The library copy no longer belongs to this download. No files were changed."
+        )
     limit = await get_archive_size_limit_bytes(session)
     prepared = await prepare_file_metadata(session, download.issue_id, choices=choices)
     if prepared.preview.converts_to_cbz or prepared.target.binding.file_path != path:

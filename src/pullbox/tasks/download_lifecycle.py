@@ -56,6 +56,13 @@ def download_lifecycle_summary_payload(
 
 def classify_post_processing_error(exc: Exception) -> str:
     """Classify post-processing failures for troubleshooting summaries."""
+    from pullbox.services.download_identity import FileIdentityError
+    from pullbox.tasks.download_post_processing_sources import DiscoveryReviewError
+
+    if isinstance(exc, FileIdentityError):
+        return "file_identity"
+    if isinstance(exc, DiscoveryReviewError):
+        return "file_discovery"
     if isinstance(exc, FileNotFoundError):
         lowered = str(exc).lower()
         if "quick integrity check" in lowered or "unreadable" in lowered:

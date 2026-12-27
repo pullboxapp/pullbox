@@ -129,7 +129,7 @@
                     {% else %}
                     {% if meta.lane == 'recovery' %}
                     {% if details.get('source_kind') == 'client_file' %}
-                    <a class="btn-ghost btn-sm" href="/post-processing?tab=history&amp;history_id={{ details.download_id }}" hx-boost="false">View post-processing</a>
+                    <a class="btn-ghost btn-sm" href="/post-processing?tab=history&amp;history_id={{ details.download_id }}#pp-history-item-{{ details.download_id }}" hx-boost="false">View post-processing</a>
                     {% elif pm.match_details.get('source_kind') == 'dc' %}
                     {% for action, label in [('recheck', 'Recheck AirDC++'), ('retry', 'Retry request'), ('cancel', 'Cancel request')] %}
                     {% if action != 'retry' or details.get('failure_code') not in ['queue_hash_mismatch', 'queue_client_failed'] %}

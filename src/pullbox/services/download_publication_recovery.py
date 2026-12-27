@@ -43,6 +43,7 @@ from pullbox.services.metadata_writer_identity import metadata_write_scope
 from pullbox.services.post_processing_operation_progress import (
     project_post_processing_operation_progress,
 )
+from pullbox.services.post_processing_recovery import finish_file_review, matches_registration
 
 _HELD = (PublicationState.REVIEW, PublicationState.PUBLISHED)
 
@@ -184,6 +185,7 @@ async def finish_download_publication(session: AsyncSession, download_id: int) -
             issue is None
             or issue.status != IssueStatus.OWNED
             or file is None
+            or not matches_registration(download, file)
             or file.file_hash not in (None, plan.source_digest, plan.output_digest)
         ):
             raise ArchivePublicationError("binding_changed")
@@ -193,6 +195,7 @@ async def finish_download_publication(session: AsyncSession, download_id: int) -
         download.imported_at = datetime.now(UTC)
         download.error_message = None
         download.post_processing_size_approval = None
+        await finish_file_review(session, download)
         await project_post_processing_operation_progress(
             session,
             download,

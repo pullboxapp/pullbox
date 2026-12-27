@@ -7,6 +7,7 @@ import secrets
 import time as _time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 import structlog
@@ -14,16 +15,24 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.database import get_session_factory
-from pullbox.models.download import DownloadHistory, DownloadState
+from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
 from pullbox.models.issue import Issue, IssueStatus
+from pullbox.models.library import LibraryFile
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
-from pullbox.services.download_identity import FileIdentityError
 from pullbox.services.post_processing_metadata_review import DOWNLOAD_METADATA_CONFLICT
 from pullbox.services.post_processing_operation_progress import (
     project_post_processing_operation_progress,
 )
+from pullbox.services.post_processing_recovery import (
+    finish_file_review,
+    lock_claim,
+    matches_registration,
+    record_processing_event,
+    registration,
+    require_claim,
+)
 from pullbox.services.story_arc_sync_queue import request_story_arc_sync_now
-from pullbox.tasks.download_post_processing_sources import DiscoveryReviewError
+from pullbox.tasks.download_lifecycle import classify_post_processing_error
 from pullbox.tasks.post_processing_progress import (
     PostProcessingPhase,
     _clear_post_processing,
@@ -45,24 +54,14 @@ _POST_PROCESSING_CLAIM_LEASE = timedelta(minutes=15)
 async def _file_review(
     session: AsyncSession,
     download: DownloadHistory,
-    reason: str | None = None,
+    reason: str,
     *,
-    failure_class: str = "file_discovery",
+    failure_class: str,
+    library_file_id: int | None,
 ) -> None:
     """A retained job is actionable in Recovery, never as a new search result."""
     key = f"pullbox-file://download/{download.id}"
     identity = (PendingMatch.issue_id == download.issue_id, PendingMatch.download_url == key)
-    if reason is None:
-        await session.execute(
-            update(PendingMatch)
-            .where(*identity, PendingMatch.status == PendingMatchStatus.PENDING)
-            .values(
-                status=PendingMatchStatus.APPROVED,
-                resolved_at=datetime.now(UTC),
-                resolved_by="post-processing",
-            )
-        )
-        return
     review = await session.scalar(select(PendingMatch).where(*identity))
     if review is None:
         review = PendingMatch(
@@ -78,13 +77,49 @@ async def _file_review(
     review.match_details = {
         "source_kind": "client_file",
         "failure_class": failure_class,
+        "library_file_id": library_file_id,
         "provider_name": download.download_client.value,
         "download_id": download.id,
         "review_reason": reason,
     }
+    record_processing_event(download, failure_class)
     review.status = PendingMatchStatus.PENDING
     review.resolved_at = None
     review.resolved_by = None
+
+
+async def _record_failure(
+    session: AsyncSession, dl: DownloadHistory, exc: Exception
+) -> tuple[str, int | None]:
+    failure = classify_post_processing_error(exc)
+    file = await session.scalar(select(LibraryFile).where(LibraryFile.issue_id == dl.issue_id))
+    owned = file is not None and matches_registration(dl, file) and dl.final_path == file.file_path
+    issue = await session.get(Issue, dl.issue_id)
+    if issue and issue.status == IssueStatus.DOWNLOADING:
+        issue.status = IssueStatus.OWNED if file is not None else IssueStatus.WANTED
+    if dl.final_path or registration(dl):
+        if not owned:
+            failure = "file_registration"
+        elif not str(dl.final_path).casefold().endswith(".cbz"):
+            failure = "file_conversion"
+        else:
+            failure = "file_metadata"
+    elif failure in {"source_visibility", "source_unreadable", "path_not_found"}:
+        failure = "file_discovery"
+    elif failure == "bad_release":
+        failure = "file_safety"
+    elif failure not in {"file_discovery", "file_identity", "file_safety"}:
+        failure = "file_processing"
+    owned_file_id = file.id if owned and file else None
+    if dl.download_client != DownloadClientType.DIRECT and dl.downloaded_path:
+        await _file_review(
+            session,
+            dl,
+            dl.error_message or "Post-processing failed",
+            failure_class=failure,
+            library_file_id=owned_file_id,
+        )
+    return failure, owned_file_id
 
 
 async def _claim_completed_download(
@@ -182,6 +217,7 @@ async def process_completed(
             for dl_id in download_ids:
                 completed_age_ms: float | None = None
                 handoff_start: float | None = None
+                claim_token = None
                 async with factory(autoflush=False) as session:
                     try:
                         claim_token = await _claim_completed_download(
@@ -208,9 +244,12 @@ async def process_completed(
                             else None
                         )
                         handoff_start = _time.monotonic()
+                        issue_id, client = download.issue_id, download.download_client.value
                         log.info(
                             "post_processing_handoff_started",
                             download_id=dl_id,
+                            issue_id=issue_id,
+                            download_client=client,
                             completed_age_ms=round(completed_age_ms, 1)
                             if completed_age_ms is not None
                             else None,
@@ -218,24 +257,29 @@ async def process_completed(
                         _set_post_processing_phase(dl_id, PostProcessingPhase.RESOLVING_SOURCE)
                         await run_post_processing(session, download)
 
+                        await require_claim(session, dl_id, claim_token)
                         # State stays at COMPLETED; imported_at marks success.
                         download.imported_at = datetime.now(UTC)
                         if download.error_message:
-                            await _file_review(session, download)
+                            await finish_file_review(session, download)
                         download.error_message = None
                         download.post_processing_size_approval = None
                         download.post_processing_claim_token = None
                         download.post_processing_claimed_at = None
-                        _mark_post_processing_complete(dl_id)
+                        complete = PostProcessingPhase.IMPORT_COMPLETE
                         await project_post_processing_operation_progress(
                             session,
                             download,
-                            get_all_post_processing_progress().get(dl_id),
+                            SimpleNamespace(phase=complete, phase_label=complete.label),
                         )
+                        await session.commit()
+                        _mark_post_processing_complete(dl_id)
                         processed += 1
                         log.info(
                             "post_processing_handoff_complete",
                             download_id=dl_id,
+                            issue_id=issue_id,
+                            download_client=client,
                             completed_age_ms=round(completed_age_ms, 1)
                             if completed_age_ms is not None
                             else None,
@@ -245,13 +289,12 @@ async def process_completed(
                             ),
                         )
 
-                        await session.commit()
                         try:
                             from pullbox.services.direct_metadata_recovery import (
                                 reconcile_metadata_replacements,
                             )
 
-                            await reconcile_metadata_replacements(session, download.issue_id)
+                            await reconcile_metadata_replacements(session, issue_id)
                         except Exception:
                             # Recovery follow-up must not fail an already committed import.
                             log.warning(
@@ -275,53 +318,56 @@ async def process_completed(
                             if handoff_start is not None
                             else None
                         )
+                        snapshot = get_all_post_processing_progress().get(dl_id)
                         _clear_post_processing(dl_id)
                         await session.rollback()
                         failed += 1
                         # Mark failed in a fresh mini-session so the error is persisted.
                         async with factory() as err_session:
                             try:
-                                dl = await err_session.get(DownloadHistory, dl_id)
-                                if dl:
-                                    dl.state = DownloadState.FAILED
-                                    dl.error_message = str(exc) or "Post-processing failed"
-                                    if isinstance(exc, DiscoveryReviewError):
-                                        await _file_review(err_session, dl, dl.error_message)
-                                    elif isinstance(exc, FileIdentityError):
-                                        await _file_review(
-                                            err_session,
-                                            dl,
-                                            dl.error_message,
-                                            failure_class="file_identity",
-                                        )
-                                    if "metadata_review" in (
-                                        dl.post_processing_size_approval or {}
-                                    ) and not dl.error_message.startswith(
-                                        DOWNLOAD_METADATA_CONFLICT
-                                    ):
-                                        dl.error_message = (
-                                            f"{DOWNLOAD_METADATA_CONFLICT} {dl.error_message}"
-                                        )
-                                    dl.post_processing_size_approval = None
-                                    dl.post_processing_claim_token = None
-                                    dl.post_processing_claimed_at = None
-
-                                    issue = await err_session.get(Issue, dl.issue_id)
-                                    if issue and issue.status == IssueStatus.DOWNLOADING:
-                                        issue.status = IssueStatus.WANTED
-
-                                    await project_post_processing_operation_progress(
-                                        err_session,
-                                        dl,
+                                if not claim_token:
+                                    log.exception("post_processing_claim_failed", download_id=dl_id)
+                                    raise
+                                dl = await lock_claim(err_session, dl_id, claim_token)
+                                if dl is None:
+                                    log.warning("post_processing_claim_lost", download_id=dl_id)
+                                    continue
+                                dl.state = DownloadState.FAILED
+                                dl.error_message = str(exc) or "Post-processing failed"
+                                if "metadata_review" in (
+                                    dl.post_processing_size_approval or {}
+                                ) and not dl.error_message.startswith(DOWNLOAD_METADATA_CONFLICT):
+                                    dl.error_message = (
+                                        f"{DOWNLOAD_METADATA_CONFLICT} {dl.error_message}"
                                     )
+                                dl.post_processing_size_approval = None
+                                dl.post_processing_claim_token = None
+                                dl.post_processing_claimed_at = None
+
+                                category, library_file_id = await _record_failure(
+                                    err_session, dl, exc
+                                )
+                                issue_id, client = dl.issue_id, dl.download_client.value
+                                await project_post_processing_operation_progress(
+                                    err_session,
+                                    dl,
+                                )
 
                                 await err_session.commit()
                             except Exception:
                                 await err_session.rollback()
+                                log.exception("post_processing_recovery_failed", download_id=dl_id)
+                                raise
 
                         log.info(
                             "post_processing_handoff_failed",
                             download_id=dl_id,
+                            issue_id=issue_id,
+                            download_client=client,
+                            failure_class=category,
+                            phase=snapshot.phase.value if snapshot else "unknown",
+                            library_file_id=library_file_id,
+                            error_type=type(exc).__name__,
                             completed_age_ms=round(completed_age_ms, 1)
                             if completed_age_ms is not None
                             else None,

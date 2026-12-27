@@ -101,6 +101,12 @@ async def transfer_and_register_library_file(
         **metadata_options,
     )
     review.record(library_file)
+    if paired_metadata:
+        from pullbox.models.download import DownloadHistory
+        from pullbox.services.post_processing_recovery import remember_registration
+
+        if isinstance(download, DownloadHistory):
+            remember_registration(download, library_file)
     dest_path = Path(library_file.file_path)
     trace.final_path = str(dest_path)
     trace.source_preserved = await get_running_loop().run_in_executor(

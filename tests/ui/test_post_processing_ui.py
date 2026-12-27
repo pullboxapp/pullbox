@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
@@ -659,6 +660,96 @@ class TestPostProcessingPage:
         assert response.status_code == 200
         assert rows["imported_batman"] in response.text
         assert "/data/library/Batman/Deluxe Release.cbz" not in response.text
+
+    async def test_history_distinguishes_registered_copy_and_protects_recovery(
+        self, client: AsyncClient, _db_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        from pullbox.models.library import FileFormat, LibraryFile, LibraryRoot
+        from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
+
+        iid = await _ensure_issue(_db_factory)
+        old = "/comics/Example [Unknown]/001.cbz"
+        current = "/comics/Example 123/001.cbz"
+        did = await _seed_download(
+            _db_factory,
+            iid,
+            DownloadState.FAILED,
+            downloaded_path="/downloads/001.cbz",
+            final_path=old,
+            error_message="The download's embedded metadata disagrees with its library metadata.",
+        )
+        async with _db_factory.begin() as session:
+            root = LibraryRoot(name="Library", path="/comics")
+            session.add(root)
+            await session.flush()
+            session.add(
+                LibraryFile(
+                    issue_id=iid,
+                    library_root_id=root.id,
+                    file_path=current,
+                    file_name="001.cbz",
+                    file_format=FileFormat.CBZ,
+                    file_size=100,
+                    file_modified_at=datetime.now(UTC),
+                )
+            )
+            session.add(
+                PendingMatch(
+                    issue_id=iid,
+                    download_url=f"pullbox-file://download/{did}",
+                    release_title="Test",
+                    confidence="low",
+                    is_torrent=False,
+                    status=PendingMatchStatus.PENDING,
+                    match_details={
+                        "source_kind": "client_file",
+                        "failure_class": "file_metadata",
+                        "download_id": did,
+                    },
+                )
+            )
+        response = await client.get(f"/post-processing?tab=history&history_id={did}")
+        assert "Path at processing" in response.text and old in response.text
+        assert "Current issue file" in response.text and current in response.text
+        assert "Check library copy" in response.text
+        for action in ("remove", "retry", "review-metadata", "block"):
+            assert f'data-testid="pp-history-{action}-{did}"' not in response.text
+        assert (await client.delete(f"/api/v1/downloads/{did}")).status_code == 409
+        assert (await client.delete("/api/v1/downloads/history/post-processing")).json() == {
+            "deleted": 0
+        }
+        async with _db_factory() as session:
+            assert (await session.get(DownloadHistory, did)).final_path == old
+
+        async with _db_factory.begin() as session:
+            dl = await session.get(DownloadHistory, did)
+            dl.final_path = current
+            dl.error_message = (
+                "Configure a library trash directory before converting this download."
+            )
+        response = await client.get(f"/post-processing?tab=history&history_id={did}")
+        assert "Conversion needed" in response.text
+        assert 'href="/settings?tab=utilities"' in response.text
+        assert f'data-testid="pp-history-retry-{did}"' in response.text
+        assert f'data-testid="pp-history-remove-{did}"' not in response.text
+        async with _db_factory.begin() as session:
+            dl = await session.get(DownloadHistory, did)
+            dl.error_message = "The embedded metadata could not be safely reconciled."
+        response = await client.get(f"/post-processing?tab=history&history_id={did}")
+        assert "Check metadata" in response.text
+        assert f'href="/issues/{iid}"' in response.text
+        assert f'data-testid="pp-history-review-metadata-{did}"' not in response.text
+
+        # An unrelated, newer registration can reuse a legacy download's exact path.
+        async with _db_factory.begin() as session:
+            file = await session.scalar(select(LibraryFile).where(LibraryFile.issue_id == iid))
+            file.naming_snapshot = {"download_registration": {"download_id": str(did + 1)}}
+        response = await client.get(f"/post-processing?tab=history&history_id={did}")
+        assert "Check library copy" in response.text
+        assert f'data-testid="pp-history-retry-{did}"' not in response.text
+        response = await client.post(f"/api/v1/downloads/{did}/retry-processing")
+        assert response.status_code == 409
+        assert "library copy" in response.json()["detail"]
 
     async def test_history_empty_state_respects_filters(
         self,

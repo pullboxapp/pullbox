@@ -16,6 +16,7 @@ from starlette.responses import Response
 from pullbox.api.deps import AuthenticatedUser, DbSession
 from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
 from pullbox.models.issue import Issue
+from pullbox.models.library import LibraryFile
 from pullbox.models.operation_progress import (
     OperationProgress,
     OperationProgressState,
@@ -29,6 +30,10 @@ from pullbox.services.download_history_classification import (
 )
 from pullbox.services.download_history_classification import (
     post_processing_failure_clause as shared_post_processing_failure_clause,
+)
+from pullbox.services.post_processing_recovery import (
+    pending_file_review,
+    registration_changed,
 )
 
 router = APIRouter()
@@ -450,16 +455,30 @@ async def load_post_processing_history_context(
     offset = (page - 1) * _POST_PROCESSING_HISTORY_PER_PAGE
 
     history_result = await session.execute(
-        select(DownloadHistory)
+        select(DownloadHistory, pending_file_review())
         .join(Issue, DownloadHistory.issue_id == Issue.id)
         .join(Series, Issue.series_id == Series.id)
-        .options(joinedload(DownloadHistory.issue).joinedload(Issue.series))
+        .options(
+            joinedload(DownloadHistory.issue).joinedload(Issue.series),
+            joinedload(DownloadHistory.issue)
+            .joinedload(Issue.library_file)
+            .load_only(LibraryFile.file_path, LibraryFile.issue_id, LibraryFile.naming_snapshot),
+        )
         .where(*history_filters)
         .order_by(*get_post_processing_history_order_by(normalized_sort))
         .limit(_POST_PROCESSING_HISTORY_PER_PAGE)
         .offset(offset)
     )
-    history_items = list(history_result.unique().scalars().all())
+    history_rows = history_result.unique().all()
+    history_items = [item for item, _ in history_rows]
+    current_paths = {}
+    changed_copies = set()
+    for item in history_items:
+        file = item.issue.library_file
+        if item.final_path and file:
+            current_paths[item.id] = file.file_path
+        if item.download_client != DownloadClientType.DIRECT and registration_changed(item, file):
+            changed_copies.add(item.id)
     from pullbox.services.download_publication_recovery import pending_download_publications
     from pullbox.services.post_processing_metadata_review import has_download_metadata_review
     from pullbox.services.post_processing_size_approval import size_approval_details
@@ -476,6 +495,9 @@ async def load_post_processing_history_context(
 
     return {
         "history_items": history_items,
+        "current_paths": current_paths,
+        "changed_copies": changed_copies,
+        "open_recoveries": {item.id for item, pending in history_rows if pending},
         "history_id": history_id,
         "size_approvals": size_approvals,
         "publication_recoveries": await pending_download_publications(session, history_items),

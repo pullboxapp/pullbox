@@ -76,6 +76,21 @@ def test_failed_post_processing_requires_attention() -> None:
     assert update.message == "Destination is not writable"
 
 
+def test_review_of_registered_copy_is_not_a_transfer_failure() -> None:
+    from pullbox.models.operation_progress import OperationProgressTone
+    from pullbox.services.post_processing_recovery import record_processing_event
+
+    row = _download(state=DownloadState.FAILED)
+    row.final_path = "/library/Issue.cbz"
+    row.error_message = "Metadata differs"
+    record_processing_event(row, "file_metadata")
+    update = build_post_processing_operation_update(row)
+    assert update.phase == "file_metadata"
+    assert update.attention_required and update.tone == OperationProgressTone.WARNING
+    assert "Library copy saved" in update.message
+    assert "history_id=17" in update.detail_url
+
+
 def test_completed_post_processing_reports_terminal_completion() -> None:
     download = _download(state=DownloadState.COMPLETED)
     snapshot = SimpleNamespace(
