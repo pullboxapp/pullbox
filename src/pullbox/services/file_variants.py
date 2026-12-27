@@ -77,6 +77,11 @@ async def follow_verified_conversion(db: AsyncSession, file: LibraryFile, previo
     """Only carry an active choice across a verified rewrite of this same file."""
     if file.source_signature or file.issue_id is None:
         return
+    await follow_verified_placement(db, file, previous)
+
+
+async def follow_verified_placement(db: AsyncSession, file: LibraryFile, previous: str) -> None:
+    """Move only the decision still bound to the proven prior placement."""
     current = placement(file)
     if current == previous:
         return

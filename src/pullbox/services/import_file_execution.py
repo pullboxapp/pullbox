@@ -15,7 +15,7 @@ import structlog
 from sqlalchemy import func as sa_func
 from sqlalchemy import select as sa_select
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import joinedload, undefer
 
 from pullbox.config import get_settings
 from pullbox.core.exceptions import (
@@ -53,6 +53,8 @@ from pullbox.models.import_job import (
 from pullbox.models.issue import Issue, IssueStatus, IssueType
 from pullbox.models.library import LibraryFile, LibraryFileStorageMode, MatchConfidence
 from pullbox.models.series import Series
+from pullbox.services.file_variants import follow_verified_placement, placement
+from pullbox.services.import_adoption_evidence import originals_digest, verify_adoption_source
 from pullbox.services.import_comicinfo_pair import ImportPairReviewError
 from pullbox.services.import_file_match_targets import (
     PROVIDER_MISSING_ISSUE_PLACEHOLDER_KIND,
@@ -130,6 +132,10 @@ class _PlaceholderIssueTarget:
 @dataclass(frozen=True, slots=True)
 class _VerifiedLibraryAdoption:
     rollback_snapshot: dict[str, object]
+    previous_placement: str
+    original_metadata: dict[str, str] | None
+    source_signature: dict[str, object]
+    checksum: str
 
 
 def _library_adoption_mapping(value: object) -> dict[str, object] | None:
@@ -182,6 +188,7 @@ async def _load_verified_library_adoption(
     if (
         job.file_handling_mode is not ImportFileHandlingMode.MANAGED_COPY
         or not job.source_preserved
+        or (job.effective_transfer_method or job.transfer_method) != "copy"
     ):
         raise ConfigurationError(
             "Clean-library adoption evidence is attached to the wrong import job."
@@ -194,7 +201,12 @@ async def _load_verified_library_adoption(
         raise ConfigurationError("Clean-library adoption source evidence is missing.")
 
     source_imported_file = await session.get(ImportedFile, source_imported_file_id)
-    source_library_file = await session.get(LibraryFile, source_library_file_id)
+    source_library_file = await session.get(
+        LibraryFile,
+        source_library_file_id,
+        options=(undefer(LibraryFile.original_metadata),),
+        populate_existing=True,
+    )
     source_series = await session.get(Series, issue.series_id)
     if (
         source_imported_file is None
@@ -220,15 +232,26 @@ async def _load_verified_library_adoption(
         raise ConfigurationError(
             "The referenced library file changed after preview. Preview it again."
         )
-    current_signature = await asyncio.to_thread(
-        build_file_identity_signature,
+    checksum = await verify_adoption_source(
         Path(source_path),
+        expected_signature,
+        source_library_file.file_hash,
+        source_imported_file.content_hash,
+        imported_file.content_hash,
     )
-    validate_file_identity_signature(expected_signature, current_signature)
-
+    # The placement-start journal commits this with the new import row. A
+    # resumed copy must verify the same bytes, even for a stat-only reference.
+    imported_file.content_hash = checksum
     return _VerifiedLibraryAdoption(
+        previous_placement=placement(source_library_file),
+        original_metadata=source_library_file.original_metadata,
+        source_signature=expected_signature,
+        checksum=checksum,
         rollback_snapshot={
-            "schema_version": 1,
+            "schema_version": 2,
+            "source_checksum": checksum,
+            "page_count": source_library_file.page_count,
+            "had_original_metadata": source_library_file.original_metadata is not None,
             "source_imported_file_id": source_imported_file_id,
             "source_library_file_id": source_library_file_id,
             "file_path": source_library_file.file_path,
@@ -252,6 +275,37 @@ async def _load_verified_library_adoption(
             "previous_series_path": source_series.path,
             "previous_series_library_root_id": source_series.library_root_id,
             "previous_series_preferred_library_root_id": (source_series.preferred_library_root_id),
+        },
+    )
+
+
+async def _finish_library_adoption(
+    session: AsyncSession, adoption: _VerifiedLibraryAdoption, file: LibraryFile, issue: Issue
+) -> None:
+    snapshot = adoption.rollback_snapshot
+    if (
+        file.id != snapshot["source_library_file_id"]
+        or file.storage_mode is not LibraryFileStorageMode.MANAGED
+        or file.issue_id != issue.id
+        or issue.series_id != snapshot["source_series_id"]
+    ):
+        raise ConfigurationError("The clean-library file owner changed. Review the reference.")
+    series = await session.get(Series, issue.series_id)
+    if series is None:  # pragma: no cover - issue FK guarantees this
+        raise ConfigurationError("The clean-library series no longer exists.")
+    if adoption.original_metadata is not None:
+        file.original_metadata = adoption.original_metadata
+    await follow_verified_placement(session, file, adoption.previous_placement)
+    series.path = str(Path(file.file_path).parent)
+    series.library_root_id = file.library_root_id
+    series.preferred_library_root_id = file.library_root_id
+    snapshot.update(
+        {
+            "installed_placement": placement(file),
+            "installed_originals_digest": originals_digest(file.original_metadata),
+            "installed_series_path": series.path,
+            "installed_series_library_root_id": series.library_root_id,
+            "installed_series_preferred_library_root_id": series.preferred_library_root_id,
         }
     )
 
@@ -1447,22 +1501,6 @@ async def process_import_series_files(
                     strict_import_target=not in_place,
                 )
             library_file, registration = _registration_outcome(registration_result)
-            if library_adoption is not None:
-                adopted_series = await session.get(Series, resolved_issue.series_id)
-                if adopted_series is None:  # pragma: no cover - issue FK guarantees this
-                    raise ConfigurationError("The clean-library series no longer exists.")
-                adopted_series.path = str(Path(library_file.file_path).parent)
-                adopted_series.library_root_id = library_file.library_root_id
-                adopted_series.preferred_library_root_id = library_file.library_root_id
-                library_adoption.rollback_snapshot.update(
-                    {
-                        "installed_series_path": adopted_series.path,
-                        "installed_series_library_root_id": adopted_series.library_root_id,
-                        "installed_series_preferred_library_root_id": (
-                            adopted_series.preferred_library_root_id
-                        ),
-                    }
-                )
             library_file.has_comicinfo = bool(
                 library_file.has_comicinfo
                 or imp_file.has_comicinfo
@@ -1486,6 +1524,28 @@ async def process_import_series_files(
                 registration.directory_ownership_boundary_path if registration is not None else None
             )
             final_file_name = placed_destination_path.name
+            if library_adoption is not None:
+                # Do not discard a potentially sole intact copy if the source
+                # changed or disappeared while conversion or transfer ran.
+                placed_destination_signature = None
+                await verify_adoption_source(
+                    Path(imp_file.file_path),
+                    library_adoption.source_signature,
+                    library_adoption.checksum,
+                )
+                if (
+                    not prepared.converted
+                    and prepared.registration_source == prepared.original_source
+                    and comicinfo_payload is None
+                    and library_file.file_hash != library_adoption.checksum
+                ):
+                    raise ConfigurationError(
+                        "Clean-library copy differs from the original. Review both files."
+                    )
+                placed_destination_signature = dict(library_file.source_signature or {})
+                await _finish_library_adoption(
+                    session, library_adoption, library_file, resolved_issue
+                )
             if comicinfo_payload is not None:
                 await log_event(
                     session,

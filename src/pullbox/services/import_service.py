@@ -533,6 +533,11 @@ class ImportService(
                 phase="import",
                 action_type="library_file_placement_started",
                 payload={
+                    **(
+                        {"clean_library_adoption": True}
+                        if kwargs.get("preserve_replaced_artifact")
+                        else {}
+                    ),
                     "imported_file_id": recovery_imported_file_id,
                     "issue_id": issue.id,
                     "destination_path": str(target_path),

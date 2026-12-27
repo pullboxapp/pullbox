@@ -18,10 +18,7 @@ from sqlalchemy import select as sa_select
 from sqlalchemy import update as sa_update
 
 from pullbox.core.exceptions import ConfigurationError, NotFoundError
-from pullbox.core.library_file_ownership import (
-    build_file_identity_signature,
-    build_managed_placement_signature,
-)
+from pullbox.core.library_file_ownership import build_managed_placement_signature
 from pullbox.core.metadata_identity import IdentityNamespace
 from pullbox.models.blocklist import BlocklistEntry
 from pullbox.models.direct_acquisition import DirectAcquisitionAttempt
@@ -59,6 +56,8 @@ from pullbox.models.story_arc import (
 )
 from pullbox.models.story_arc_import import ImportedStoryArc, ImportedStoryArcEntry
 from pullbox.models.story_arc_sync import StoryArcSyncWork, StoryArcSyncWorkState
+from pullbox.services.file_variants import follow_verified_placement, placement
+from pullbox.services.import_adoption_evidence import originals_digest, verify_adoption_source
 from pullbox.services.import_story_arc_identity import (
     IDENTITY_VERIFIED_ACTION,
     require_owned_arc_identity_history,
@@ -115,6 +114,9 @@ class _AdoptedReferenceRollback:
     file_size: int
     file_format: FileFormat
     file_hash: str | None
+    page_count: int | None
+    clear_originals: bool
+    installed_placement: str | None
     file_modified_at: datetime
     match_confidence: MatchConfidence
     parsed_series: str | None
@@ -569,7 +571,7 @@ async def _prepare_adopted_reference_rollback(
     raw_snapshot = payload.get("adopted_reference")
     if raw_snapshot is None:
         return None, None
-    if not isinstance(raw_snapshot, dict) or raw_snapshot.get("schema_version") != 1:
+    if not isinstance(raw_snapshot, dict) or raw_snapshot.get("schema_version") not in (1, 2):
         raise ValueError("Invalid adopted_reference in clean-library rollback action")
     snapshot: dict[str, object] = dict(raw_snapshot)
     source_imported_file_id = _positive_int(
@@ -599,6 +601,23 @@ async def _prepare_adopted_reference_rollback(
     if file_modified_at.tzinfo is None:
         raise ValueError("Invalid file_modified_at in clean-library rollback action")
     file_hash = _adopted_reference_string(snapshot, "file_hash", optional=True)
+    checksum = file_hash
+    installed_placement = None
+    original_digest = None
+    page_count = None
+    if snapshot["schema_version"] == 2:
+        checksum = _adopted_reference_string(snapshot, "source_checksum")
+        installed_placement = _adopted_reference_string(snapshot, "installed_placement")
+        if (
+            "page_count" not in snapshot
+            or "installed_originals_digest" not in snapshot
+            or not isinstance(snapshot.get("had_original_metadata"), bool)
+        ):
+            raise ValueError("Incomplete clean-library rollback evidence")
+        page_count = _adopted_reference_optional_int(snapshot, "page_count")
+        original_digest = _adopted_reference_string(
+            snapshot, "installed_originals_digest", optional=True
+        )
     parsed_series = _adopted_reference_string(snapshot, "parsed_series", optional=True)
     parsed_publisher = _adopted_reference_string(snapshot, "parsed_publisher", optional=True)
     parsed_issue_number = _adopted_reference_optional_float(snapshot, "parsed_issue_number")
@@ -660,6 +679,10 @@ async def _prepare_adopted_reference_rollback(
     if (
         managed_library_file is None
         or managed_library_file.issue_id != issue_id
+        or managed_library_file.storage_mode is not LibraryFileStorageMode.MANAGED
+        or managed_library_file.file_path != payload.get("destination_path")
+        or payload.get("transfer_method") != "copy"
+        or payload.get("storage_mode") != LibraryFileStorageMode.MANAGED.value
         or source_imported_file is None
         or source_imported_file.status is not ImportedFileStatus.IMPORTED
         or source_imported_file.matched_issue_id != issue_id
@@ -667,6 +690,7 @@ async def _prepare_adopted_reference_rollback(
         or source_imported_file.library_file_id not in {None, source_library_file_id}
         or source_root is None
         or issue is None
+        or issue.status is not IssueStatus.OWNED
         or issue.series_id != source_series_id
         or series is None
         or managed_library_file.library_root_id != installed_series_library_root_id
@@ -678,6 +702,19 @@ async def _prepare_adopted_reference_rollback(
             "The original Mylar reference no longer matches its clean-library rollback "
             "record. Pullbox preserved the managed file for review."
         )
+    if installed_placement is not None:
+        if (
+            not source_row_reused
+            or source_imported_file.library_file_id != source_library_file_id
+            or installed_placement != placement(managed_library_file)
+            or payload.get("original_source_path") != file_path
+        ):
+            return None, "Ownership changed. Pullbox preserved the managed file for review."
+        documents = await session.scalar(
+            sa_select(LibraryFile.original_metadata).where(LibraryFile.id == source_library_file_id)
+        )
+        if originals_digest(documents) != original_digest:
+            return None, "Original metadata changed. Pullbox preserved the managed file."
     installed_series_state = _series_matches_folder_state(
         series,
         path=installed_series_path,
@@ -696,13 +733,19 @@ async def _prepare_adopted_reference_rollback(
             "preserved the managed file for review."
         )
     try:
-        current_signature = build_file_identity_signature(Path(file_path))
-    except (ConfigurationError, OSError, RuntimeError, ValueError):
+        await verify_adoption_source(
+            Path(file_path),
+            source_signature,
+            checksum,
+            file_hash,
+            source_imported_file.content_hash,
+        )
+    except (OSError, RuntimeError, ValueError):
         return None, (
             "The original Mylar source is unavailable. Pullbox preserved the managed file "
             "for review."
         )
-    if current_signature != source_signature:
+    except ConfigurationError:
         return None, (
             "The original Mylar source changed after adoption. Pullbox preserved the "
             "managed file for review."
@@ -716,6 +759,9 @@ async def _prepare_adopted_reference_rollback(
             file_size=file_size,
             file_format=file_format,
             file_hash=file_hash,
+            page_count=page_count,
+            clear_originals=snapshot.get("had_original_metadata") is False,
+            installed_placement=installed_placement,
             file_modified_at=file_modified_at,
             match_confidence=match_confidence,
             parsed_series=parsed_series,
@@ -748,6 +794,10 @@ async def _restore_adopted_reference(
     restored.file_size = adopted.file_size
     restored.file_format = adopted.file_format
     restored.file_hash = adopted.file_hash
+    if adopted.installed_placement is not None:
+        restored.page_count = adopted.page_count
+        if adopted.clear_originals:
+            restored.original_metadata = None
     restored.file_modified_at = adopted.file_modified_at
     restored.match_confidence = adopted.match_confidence
     restored.parsed_series = adopted.parsed_series
@@ -760,6 +810,8 @@ async def _restore_adopted_reference(
     restored.source_signature = adopted.source_signature
     restored.issue_id = adopted.issue_id
     restored.library_root_id = adopted.library_root_id
+    if adopted.installed_placement is not None:
+        await follow_verified_placement(session, restored, adopted.installed_placement)
     if reusable_library_file is None:
         session.add(restored)
     await session.flush()
@@ -1007,6 +1059,27 @@ async def rollback_action(
             and os.path.lexists(partial_destination_path)
             and not destination_is_original_source
         ):
+            # Only the later registration action can prove the reference is
+            # safe to restore. Never undo its refusal via the transfer journal.
+            adoption = payload.get("clean_library_adoption")
+            imported_id = payload.get("imported_file_id")
+            if adoption is None and isinstance(imported_id, int):
+                # Older transfers predate the explicit adoption marker.
+                imported = await session.get(ImportedFile, imported_id)
+                adoption = (
+                    imported is not None
+                    and imported.import_job_id == action.import_job_id
+                    and "library_adoption" in (imported.diagnostics or {})
+                )
+            if adoption:
+                action.status = ImportJobActionStatus.ROLLBACK_FAILED
+                action.error_message = (
+                    "Clean Library could not safely restore the original reference. "
+                    "Pullbox preserved the destination for review."
+                )
+                action.rolled_back_at = None
+                await session.flush()
+                return
             placement_completed = payload.get("placement_completed") is True
             destination_signature = payload.get("destination_signature")
             if not placement_completed or not _path_matches_signature(

@@ -470,9 +470,18 @@ The operation is intentionally source-preserving:
   preflight, including conversion workspace reserve when conversion is enabled.
 - The preview token is actor-bound, expires after 15 minutes, and covers the
   exact source rows and destination root. Changed scope requires a new preview.
-- Each completed placement records the prior reference and source identity.
-  Rollback removes only an unchanged Pullbox-managed destination, restores the
-  original referenced library record, and leaves the Mylar file in place.
+- The background worker verifies the source's SHA-256 checksum before and
+  after transfer. For a reference with no saved checksum, the first check
+  establishes a baseline for this transfer, retries and rollback. It cannot
+  detect changes that predate that check. Plain copies must match the source;
+  conversion and embedded metadata updates produce their own output checksum.
+- The same library file record keeps its original embedded metadata and
+  current manual digital cover selection. Rollback carries a later cover
+  selection back to the reference, including a decision to clear it. It
+  restores the prior file page count, even when that count was unknown.
+- Rollback verifies the original source again before removing the unchanged
+  managed destination. It leaves the Mylar file in place. Earlier transfer
+  records cannot independently delete a surviving Clean Library copy.
 - A missing or changed source, occupied old identity/path, stale database
   lineage, or modified managed destination fails closed and preserves the clean
   managed file for review.

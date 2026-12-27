@@ -3144,6 +3144,9 @@ class TestMoveToLibraryPassedThrough:
             **_kwargs: object,
         ) -> LibraryFile:
             target_path.write_bytes(source_file.read_bytes())
+            signature = build_managed_placement_signature(target_path)
+            referenced_file.source_signature = signature
+            referenced_file.file_hash = str(signature["content_digest"])
             referenced_file.file_path = str(target_path)
             referenced_file.file_name = target_path.name
             referenced_file.library_root_id = target_root.id
