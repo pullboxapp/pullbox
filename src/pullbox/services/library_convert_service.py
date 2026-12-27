@@ -25,7 +25,8 @@ from pullbox.services.archive_metadata_binding import (
     read_archive_metadata_binding,
     require_unowned_metadata_file,
 )
-from pullbox.services.library_conversion_files import prepare_conversion
+from pullbox.services.archive_metadata_publication import _fingerprint
+from pullbox.services.library_conversion_files import ConversionFile, prepare_conversion
 from pullbox.services.library_conversion_recovery import (
     publish_conversion,
     read_conversion_binding,
@@ -67,6 +68,7 @@ async def _sync_converted_file_record(
     metadata_embedded: bool = False,
     restore_has_comicinfo: bool | None = None,
     expected_file_id: int | None = None,
+    verified_output: ConversionFile | None = None,
 ) -> int | None:
     query = select(LibraryFile).where(
         LibraryFile.file_path == before_path,
@@ -81,11 +83,17 @@ async def _sync_converted_file_record(
 
     updated_path = Path(after_path)
     updated_format = FileFormat(updated_path.suffix.lstrip(".").casefold())
+    pages = await asyncio.to_thread(inspect_archive_page_count, updated_path)
+    if verified_output and (
+        verified_output.path != updated_path
+        or _fingerprint(updated_path) != verified_output.fingerprint
+    ):
+        raise ValidationError("The converted output changed. Review the file before retrying.")
     library_file.file_path = after_path
     library_file.file_name = updated_path.name
     library_file.file_format = updated_format
-    library_file.file_hash = None
-    library_file.page_count = await asyncio.to_thread(inspect_archive_page_count, updated_path)
+    library_file.file_hash = verified_output.digest if verified_output else None
+    library_file.page_count = pages
     if restore_has_comicinfo is not None:
         library_file.has_comicinfo = restore_has_comicinfo
     elif metadata_embedded:

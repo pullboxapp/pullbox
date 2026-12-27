@@ -33,6 +33,7 @@ from pullbox.models.library import FileFormat, LibraryFile, LibraryFileStorageMo
 from pullbox.models.series import Series
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -340,13 +341,28 @@ async def preserve_rename_digests(session: AsyncSession, files: list[LibraryFile
                 file.file_hash = original
 
 
+def expected_digest(file: LibraryFile, receipt: Enrichment | None) -> str | None:
+    """Prefer the latest verified write, never the bytes a scan just observed."""
+    return (
+        file.file_hash
+        or (receipt.digest if receipt else None)
+        or (file.source_signature or {}).get("content_digest")
+    )
+
+
+async def digest_evidence(
+    session: AsyncSession, files: Sequence[LibraryFile]
+) -> tuple[dict[int, str | None], dict[int, Enrichment]]:
+    ids = [f.id for f in files if f.issue_id is not None and not f.file_hash]
+    receipts: dict[int, Enrichment] = {}
+    for start in range(0, len(ids), 400):
+        receipts.update(await enrichment_records(session, ids[start : start + 400]))
+    return {f.id: expected_digest(f, receipts.get(f.id)) for f in files}, receipts
+
+
 async def current_digest(session: AsyncSession, file: LibraryFile) -> str | None:
-    if file.file_hash:
-        return file.file_hash
-    receipt = (await enrichment_records(session, [file.id])).get(file.id)
-    if receipt and receipt.digest:
-        return receipt.digest
-    return (file.source_signature or {}).get("content_digest")
+    digests, _ = await digest_evidence(session, [file])
+    return digests[file.id]
 
 
 def verify_legacy_archive(path: Path, receipt: Enrichment) -> bool:

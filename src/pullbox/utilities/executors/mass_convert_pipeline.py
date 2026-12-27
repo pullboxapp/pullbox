@@ -46,6 +46,13 @@ from pullbox.utilities.base_executor import (
 from pullbox.utilities.cancellation import check_cancelled
 from pullbox.utilities.comicinfo import issue_web_fields, preserve_archive_mode
 from pullbox.utilities.comicinfo_creators import load_batch_comicinfo_creator_fields
+from pullbox.utilities.executors.conversion_checksums import (
+    check_input,
+    check_output,
+    conversion_claims,
+    published_output,
+    register_output,
+)
 from pullbox.utilities.executors.mass_paired_conversion import (
     guard_paired_rollback,
     paired_mass_enabled,
@@ -383,7 +390,7 @@ class MassConvertPipelineExecutor(JobExecutor):
                     item["metadata"] = metadata
                     item["metadata_source"] = "library"
                 items.append(item)
-            return {"items": items, "referenced_paths": referenced_paths, **runtime_context}
+            return await self._context(session, items, referenced_paths, runtime_context)
 
         deduped_paths = list(dict.fromkeys(candidate_paths))
         try:
@@ -410,6 +417,20 @@ class MassConvertPipelineExecutor(JobExecutor):
                 Path(item["file_path"]),
                 relative_to,
             )
+        return await self._context(session, items, referenced_paths, runtime_context)
+
+    @staticmethod
+    async def _context(
+        session: Any,
+        items: list[dict[str, Any]],
+        referenced_paths: list[str],
+        runtime_context: dict[str, Any],
+    ) -> dict[str, Any]:
+        if "factory" not in runtime_context:
+            claims = await conversion_claims(session, [item["file_path"] for item in items])
+            for item in items:
+                item["conversion_claim"] = claims.get(item["file_path"])
+            runtime_context["conversion_claims"] = claims
         return {"items": items, "referenced_paths": referenced_paths, **runtime_context}
 
     def get_execution_mode(
@@ -482,6 +503,7 @@ class MassConvertPipelineExecutor(JobExecutor):
             if 1 not in steps:
                 raise ValueError("Step 1 (convert to CBZ) is required for mass conversion")
 
+            original = check_input(source, item_data, job_context)
             current_path = source
             target_path = source.with_suffix(".cbz")
             embed_metadata = 2 in steps and bool(item_data.get("metadata"))
@@ -638,6 +660,8 @@ class MassConvertPipelineExecutor(JobExecutor):
             if embed_metadata:
                 with current_path.open("rb") as output:
                     preserve_archive_mode(output.fileno(), source.stat().st_mode)
+            output_proof = check_output(original, current_path)
+            check_cancelled()
             original_trash_path: str | None = None
             trash_dir = _resolve_effective_trash_directory(job_config.get("trash_folder"))
             trash_dest = move_file_to_utility_trash(
@@ -660,6 +684,7 @@ class MassConvertPipelineExecutor(JobExecutor):
             if current_path != target_path:
                 current_path.rename(target_path)
                 current_path = target_path
+            created_paths.clear()
 
             duration_ms = int((time.monotonic() - start) * 1000)
             before_state: dict[str, Any] = {
@@ -677,6 +702,8 @@ class MassConvertPipelineExecutor(JobExecutor):
                     "path": str(current_path),
                     "format": "cbz",
                     "original_path": original_trash_path,
+                    "source_digest": original.digest,
+                    "output_proof": published_output(output_proof, current_path),
                     "metadata_embedded": bool(2 in steps and item_data.get("metadata")),
                     "verified": bool(4 in steps),
                 },
@@ -820,12 +847,7 @@ class MassConvertPipelineExecutor(JobExecutor):
         if not before_path or not after_path:
             return ApplyResult()
 
-        await _sync_converted_file_record(
-            session,
-            before_path=before_path,
-            after_path=after_path,
-            metadata_embedded=bool(processed.after_state.get("metadata_embedded")),
-        )
+        await register_output(session, before_path, processed.after_state, job_context)
         return ApplyResult(
             extra_logs=[
                 RuntimeLogEntry(

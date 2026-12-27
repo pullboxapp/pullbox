@@ -52,6 +52,7 @@ class ConversionBinding(BaseModel):
     file_format: str | None
     file_size: int | None
     file_modified_at: datetime | None
+    expected_digest: str | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class ConversionPlan(BaseModel):
@@ -72,6 +73,14 @@ class ConversionPlan(BaseModel):
     @property
     def same_path(self) -> bool:
         return self.original.path == self.output.path
+
+    def matches_original(self, current: ConversionBinding) -> bool:
+        # Older journals predate expected_digest, but still prove the original bytes.
+        if current.expected_digest and current.expected_digest != self.original.digest:
+            return False
+        if self.binding.expected_digest is None:
+            current = current.model_copy(update={"expected_digest": None})
+        return current == self.binding
 
     @property
     def paths(self) -> tuple[Path, ...]:
@@ -128,6 +137,17 @@ def _regular(path: Path) -> FileFingerprint:
     if evidence is None or not stat.S_ISREG(evidence[5]) or path.resolve() != path:
         raise ValidationError("Conversion requires an unchanged regular file.")
     return evidence
+
+
+def verify_conversion_source(source: Path, expected: str | None, stop: Event) -> ConversionFile:
+    fingerprint = _regular(source)
+    digest = _digest(source, fingerprint, stop)
+    if expected and digest != expected:
+        raise ValidationError(
+            "The file checksum changed. Review the source before converting it. "
+            "The original was left unchanged."
+        )
+    return ConversionFile(path=source, fingerprint=fingerprint, digest=digest)
 
 
 def require_writable_conversion_source(source: Path) -> None:
@@ -225,6 +245,11 @@ async def prepare_conversion(
             metadata_policy_limit if metadata_policy_limit is not None else max_uncompressed_bytes,
             block_dangerous,
         )
+    original = await _file_work(
+        lambda stop: verify_conversion_source(source, binding.expected_digest, stop)
+    )
+    if original.fingerprint != before:
+        raise ValidationError("The original changed before conversion.")
     backup.parent.mkdir(parents=True, exist_ok=True)
     dirs = directories(source, backup)
     with (
@@ -276,15 +301,14 @@ async def prepare_conversion(
             os.chmod(output_stage, stat.S_IMODE(before[5]) & 0o777)
             now = datetime.now(UTC).timestamp()
             os.utime(backup_stage, (now, now))
-            files = []
-            for path in (source, output_stage, backup_stage):
+            files = [original]
+            for path in (output_stage, backup_stage):
                 info = _regular(path)
                 digest = _digest(path, info, stop)
-                if path != source:
-                    with path.open("rb") as stream:
-                        os.fsync(stream.fileno())
+                with path.open("rb") as stream:
+                    os.fsync(stream.fileno())
                 files.append(ConversionFile(path=path, fingerprint=info, digest=digest))
-            if files[0].digest != files[2].digest or files[0].fingerprint != before:
+            if original.digest != files[2].digest or _regular(source) != before:
                 raise ValidationError("The original changed while its backup was prepared.")
             plan = ConversionPlan(
                 binding=binding,

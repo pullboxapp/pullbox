@@ -46,6 +46,24 @@ Mass Rename rollback uses the same path updates in reverse. It cannot overwrite
 an occupied name or rename a referenced copy. New jobs also record the identity
 of the renamed file or folder to detect replacements before rollback.
 
+## Integrity Check and Conversion
+
+Rescan, Integrity Check and conversion use the current registered checksum
+first, then a verified post-import metadata write, then the original placement
+checksum. These checks are local and do not fetch provider metadata.
+
+Quick and Deep Integrity Check report archive health separately from checksum
+agreement. A readable but changed file gets a warning. Checking a file never
+replaces a saved checksum or establishes a missing one. With quarantine enabled,
+a damaged file with a known checksum must still match before it can be moved.
+Referenced files stay in place.
+
+Library Convert, File Type Converter and Mass Convert stop before conversion
+if a known checksum disagrees. On success they register the final output
+checksum and page count on the same library file, including when the path
+stays the same. Original import evidence is retained. A subsequent Rescan
+checks the converted bytes, not the original archive.
+
 ## Comic File Synchronization
 
 When **Settings > Metadata > Synchronize comic files** is enabled, completing

@@ -22,7 +22,7 @@ from pullbox.services.import_placement_edition import target_facts
 from pullbox.services.manual_import_identity import verified_identities
 from pullbox.services.metadata_sync import enabled
 from pullbox.services.registered_binding import binding_proofs
-from pullbox.services.rescan_checksums import enrichment_records, shared_edition_digests
+from pullbox.services.rescan_checksums import digest_evidence, shared_edition_digests
 from pullbox.services.rescan_ownership import policy
 from pullbox.services.rescan_size import size_scope
 from pullbox.services.rescan_sync import queue_follow_up, sync_candidate
@@ -81,18 +81,10 @@ class SeriesRescanExecutor(JobExecutor):
                 )
             ).all()
         )
-        receipts = await enrichment_records(
-            session, [f.id for f in files if f.issue_id is not None and not f.file_hash]
-        )
+        digests, receipts = await digest_evidence(session, files)
         limit = await get_archive_size_limit_bytes(session)
         issue_by_id = {issue.id: issue for issue in issues}
         root_by_id = {root.id: root for root in roots}
-        digests = {
-            record.id: record.file_hash
-            or (receipt.digest if (receipt := receipts.get(record.id)) else None)
-            or (record.source_signature or {}).get("content_digest")
-            for record in files
-        }
         identities = await verified_identities(session, series.id)
         bindings = await binding_proofs(
             session,

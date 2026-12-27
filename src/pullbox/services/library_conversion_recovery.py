@@ -45,6 +45,7 @@ from pullbox.services.library_mutation_coordination import (
     finish_short_mutation,
     lock_file_mutation_admission,
 )
+from pullbox.services.rescan_checksums import current_digest
 
 logger = structlog.get_logger(__name__)
 
@@ -142,6 +143,7 @@ async def read_conversion_binding(session: AsyncSession, source: Path) -> Conver
         file_format=file.file_format.value if file else None,
         file_size=file.file_size if file else None,
         file_modified_at=file.file_modified_at if file else None,
+        expected_digest=await current_digest(session, file) if file else None,
     )
 
 
@@ -199,7 +201,7 @@ async def record_conversion(
         await lock_import_file_history(session, plan.binding.file_id)
         await require_unowned_metadata_file(session, plan.binding.file_id)
     await require_no_archive_publication(session, *plan.paths, include_descendants=False)
-    if await read_conversion_binding(session, plan.original.path) != plan.binding:
+    if not plan.matches_original(await read_conversion_binding(session, plan.original.path)):
         raise ValidationError("The library registration changed during conversion.")
     await _require_conversion_metadata(session, plan)
     if not plan.same_path and await session.scalar(
@@ -240,7 +242,7 @@ async def publish_conversion(session: AsyncSession, operation_id: UUID) -> None:
     if plan.binding.file_id is not None:
         await lock_import_file_history(session, plan.binding.file_id)
         await require_unowned_metadata_file(session, plan.binding.file_id)
-    if await read_conversion_binding(session, plan.original.path) != plan.binding:
+    if not plan.matches_original(await read_conversion_binding(session, plan.original.path)):
         raise ValidationError("The library registration changed during conversion.")
     await _require_conversion_metadata(session, plan)
     await finish_short_mutation(asyncio.create_task(asyncio.to_thread(publish, plan)))
@@ -322,7 +324,9 @@ async def _apply_inspected_conversion(
     if row.state == "intended":
         try:
             current = await read_conversion_binding(session, plan.original.path)
-            if current != plan.binding or (not plan.same_path and not proven["original"]):
+            if not plan.matches_original(current) or (
+                not plan.same_path and not proven["original"]
+            ):
                 raise ValidationError("Conversion registration changed.")
             # Proven output and backup already exist. Finish their accounting even
             # if rollback was requested after publication; preserve the edit there.
@@ -336,6 +340,7 @@ async def _apply_inspected_conversion(
                 before_path=str(plan.original.path),
                 after_path=str(plan.output.path),
                 metadata_embedded=plan.metadata_state_digest is not None,
+                verified_output=inspected["output"],
             )
             if plan.binding.file_id is not None:
                 await record_post_import_edit(

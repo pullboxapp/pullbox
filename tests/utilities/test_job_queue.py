@@ -11,6 +11,7 @@ Run:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import time
 import zipfile
@@ -1079,8 +1080,16 @@ class TestIntegrityQueueIntegration:
         assert job.state == JobState.COMPLETED
         assert issue.integrity_status == "healthy"
         assert issue.integrity_checked_at is not None
-        assert library_file.file_hash is not None
-        assert json.loads(issue.integrity_details or "{}")["page_count"] == 1
+        details = json.loads(issue.integrity_details or "{}")
+        assert details["page_count"] == 1
+        assert details["checksum_status"] == "unverified"
+        assert library_file.file_hash is None
+        item = await db_session.scalar(
+            select(UtilityJobItem).where(UtilityJobItem.job_id == job.id)
+        )
+        assert item is not None
+        observed = json.loads(item.after_state or "{}")
+        assert observed["file_hash"] == hashlib.sha256(source.read_bytes()).hexdigest()
 
     @pytest.mark.asyncio
     async def test_dispatch_quarantines_corrupt_tracked_file_and_requeues_search(

@@ -11,6 +11,7 @@ Run:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import zipfile
 from pathlib import Path
@@ -69,15 +70,21 @@ async def test_standalone_conversion_and_rollback_follow_the_tracked_issue(db_se
     original = source.read_bytes()
     tracked = await _create_tracked_library_file(db_session, source, library_root_path=tmp_path)
     issue_id = tracked.issue_id
-    tracked.file_hash = "old-hash"
+    tracked.file_hash = hashlib.sha256(original).hexdigest()
     executor = FileConverterExecutor()
-    config = {"target_format": "cbz", "trash_folder": str(tmp_path / ".trash")}
-    item = {"file_path": str(source)}
-    converted = executor.process_item(item, config)
+    config = {
+        "target_format": "cbz",
+        "trash_folder": str(tmp_path / ".trash"),
+        "file_paths": [str(source)],
+    }
+    await db_session.flush()
+    context = await executor.build_job_context(db_session, config)
+    (item,) = await executor.generate_items(config, context)
+    converted = executor.process_item(item, config, context)
     assert converted.result == ItemResult.COMPLETED, converted.error_message
     queue_row = SimpleNamespace(after_state=json.dumps(converted.after_state))
     await executor.apply_item_result(
-        db_session, queue_row, item, converted, config, {}, JobRunSummary()
+        db_session, queue_row, item, converted, config, context, JobRunSummary()
     )
     await db_session.flush()
     await db_session.refresh(tracked)
@@ -87,7 +94,8 @@ async def test_standalone_conversion_and_rollback_follow_the_tracked_issue(db_se
         target.name,
         "cbz",
     )
-    assert tracked.issue_id == issue_id and tracked.file_hash is None
+    assert tracked.issue_id == issue_id
+    assert tracked.file_hash == hashlib.sha256(target.read_bytes()).hexdigest()
     assert tracked.file_size == target.stat().st_size and not source.exists()
     with zipfile.ZipFile(tracked.file_path) as archive:
         assert archive.read("page_000.jpg") == b"FAKE_JPEG_DATA_0"

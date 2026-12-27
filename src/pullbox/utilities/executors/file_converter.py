@@ -694,7 +694,13 @@ class FileConverterExecutor(JobExecutor):
         job_context: dict[str, Any] | None,
         summary: JobRunSummary,
     ) -> ApplyResult:
-        file_id = await self._apply_converted_path(session, processed)
+        from pullbox.utilities.executors.conversion_checksums import register_output
+
+        if processed.result != ItemResult.COMPLETED:
+            return ApplyResult()
+        file_id = await register_output(
+            session, processed.before_state["path"], processed.after_state, job_context
+        )
         if file_id is not None:
             item.after_state = json.dumps({**processed.after_state, "library_file_id": file_id})
         return ApplyResult()
@@ -715,7 +721,8 @@ class FileConverterExecutor(JobExecutor):
         session: Any,
         job_config: dict[str, Any],
     ) -> dict[str, Any]:
-        _ = job_config
+        from pullbox.utilities.executors.conversion_checksums import conversion_claims
+
         referenced_paths = list(
             (
                 await session.execute(
@@ -727,7 +734,11 @@ class FileConverterExecutor(JobExecutor):
             .scalars()
             .all()
         )
-        return {"referenced_paths": referenced_paths}
+        paths = [str(Path(path)) for path in job_config.get("file_paths", [])]
+        return {
+            "referenced_paths": referenced_paths,
+            "conversion_claims": await conversion_claims(session, paths),
+        }
 
     def validate_config(self, job_config: dict[str, Any]) -> list[str]:
         errors: list[str] = []
@@ -780,6 +791,9 @@ class FileConverterExecutor(JobExecutor):
                         }
                     )
 
+        if job_context and "conversion_claims" in job_context:
+            for item in items:
+                item["conversion_claim"] = job_context["conversion_claims"].get(item["file_path"])
         return items
 
     def process_item(
@@ -797,6 +811,11 @@ class FileConverterExecutor(JobExecutor):
 
         try:
             from pullbox.utilities.cancellation import check_cancelled
+            from pullbox.utilities.executors.conversion_checksums import (
+                check_input,
+                check_output,
+                published_output,
+            )
             from pullbox.utilities.executors.utility_archive_work import convert_utility_file
 
             check_cancelled()
@@ -824,6 +843,7 @@ class FileConverterExecutor(JobExecutor):
             if not source.exists():
                 raise FileNotFoundError(f"Source file not found: {source}")
 
+            original = check_input(source, item_data, job_context)
             target_format = job_config.get("target_format", "cbz")
             source_format = job_config.get("source_format", source.suffix.lstrip("."))
             pdf_quality = job_config.get("pdf_quality", "medium")
@@ -847,6 +867,7 @@ class FileConverterExecutor(JobExecutor):
                     source, target_format, target_path, pdf_quality=pdf_quality
                 )
 
+            output_proof = check_output(original, result_path)
             # Move original to trash
             check_cancelled()
             original_trash_path: str | None = None
@@ -880,6 +901,8 @@ class FileConverterExecutor(JobExecutor):
                     "path": str(result_path),
                     "format": target_format,
                     "original_path": original_trash_path,
+                    "source_digest": original.digest,
+                    "output_proof": published_output(output_proof, result_path),
                 },
                 duration_ms=duration_ms,
                 log_entries=[

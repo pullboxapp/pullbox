@@ -1,6 +1,7 @@
 """The actual Mass Convert lane shares paired conversion and exact rollback evidence."""
 
 import asyncio
+import hashlib
 import json
 import shutil
 from datetime import UTC, datetime
@@ -135,6 +136,8 @@ async def test_mass_lane_publishes_pair_and_rolls_back_exact_source(
         await executor.apply_item_result(
             session, None, item, result, config, context, JobRunSummary()
         )
+        file = await session.get(LibraryFile, file_id)
+        assert file.file_hash == hashlib.sha256(output.read_bytes()).hexdigest()
     rollback = {
         "id": item["id"],
         "file_path": str(output),

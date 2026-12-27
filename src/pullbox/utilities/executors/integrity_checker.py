@@ -13,6 +13,7 @@ import os
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Event
 from typing import Any
 
 import structlog
@@ -20,6 +21,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from pullbox.core.filesystem_scan import iter_supported_files
+from pullbox.services.archive_metadata_publication import (
+    ArchivePublicationError,
+    _digest,
+    _fingerprint,
+)
+from pullbox.services.rescan_checksums import digest_evidence
 from pullbox.utilities.base_executor import (
     ApplyResult,
     ExecutionMode,
@@ -100,22 +107,23 @@ class IntegrityCheckerExecutor(JobExecutor):
         job_config: dict[str, Any],
     ) -> dict[str, Any]:
         """Preload tracked library-file metadata using the caller's session."""
-        from pullbox.models.library import LibraryFile
+        from pullbox.models.library import LibraryFile, LibraryRoot
 
         result = await session.execute(
-            select(LibraryFile)
-            .options(selectinload(LibraryFile.library_root))
+            select(LibraryFile, LibraryRoot.path)
+            .outerjoin(LibraryFile.library_root)
             .order_by(LibraryFile.file_path)
         )
 
         tracked_files: dict[str, dict[str, Any]] = {}
         library_items: list[dict[str, Any]] = []
-        for library_file in result.scalars():
-            root_path = (
-                library_file.library_root.path if library_file.library_root is not None else None
-            )
+        rows = result.all()
+        digests, _ = await digest_evidence(session, [file for file, _ in rows])
+        for library_file, root_path in rows:
             payload = {
                 "library_file_id": library_file.id,
+                "issue_id": library_file.issue_id,
+                "expected_digest": digests[library_file.id],
                 "library_root_path": root_path,
                 "storage_mode": library_file.storage_mode.value,
             }
@@ -308,7 +316,30 @@ class IntegrityCheckerExecutor(JobExecutor):
 
         try:
             path = Path(file_path)
+            tracked = (job_context or {}).get("tracked_files", {}).get(file_path, {})
+            expected = tracked.get("expected_digest")
+            quarantine = corrupt_action == "quarantine" and not is_referenced
+            before = _fingerprint(path) if quarantine and expected else None
             result = _check_sync(path, deep)
+            archive_status = result.status
+            checksum_status = "unverified"
+            # The archive reader normally skips hashing broken files. Do not move a
+            # replacement just because it occupies the path of a registered copy.
+            if before and archive_status == "corrupt":
+                try:
+                    result.file_hash = _digest(path, before, Event())
+                except (ArchivePublicationError, OSError):
+                    result.file_hash = None
+            if expected and result.file_hash:
+                checksum_status = "matched" if expected == result.file_hash else "mismatch"
+                if checksum_status == "mismatch":
+                    if archive_status != "corrupt":
+                        result.status = "warning"
+                    result.warnings.insert(
+                        0,
+                        "The file checksum changed. Review this copy before replacing it. "
+                        "The saved checksum and file were left unchanged.",
+                    )
             duration_ms = int((time.monotonic() - start) * 1000)
 
             item_result = (
@@ -322,6 +353,8 @@ class IntegrityCheckerExecutor(JobExecutor):
             before_state: dict[str, Any] = {"path": file_path}
             after_state: dict[str, Any] = {
                 "status": result.status,
+                "archive_status": archive_status,
+                "checksum_status": checksum_status,
                 "page_count": result.page_count,
                 "file_hash": result.file_hash,
                 "warnings": result.warnings,
@@ -346,7 +379,7 @@ class IntegrityCheckerExecutor(JobExecutor):
                     log_entries.append(("WARNING", f"  {warning}", {}))
             else:
                 error_detail = "; ".join(result.errors) if result.errors else "Unknown error"
-                if corrupt_action == "quarantine" and not is_referenced:
+                if quarantine and (not expected or checksum_status == "matched"):
                     trash_dir = _resolve_effective_trash_directory(
                         str(job_config.get("trash_folder", "") or "")
                     )
@@ -382,6 +415,13 @@ class IntegrityCheckerExecutor(JobExecutor):
                                 {"reason": "referenced_file"},
                             )
                         )
+                    elif corrupt_action == "quarantine" and expected:
+                        warning_message = (
+                            "The damaged archive could not be verified against its saved checksum. "
+                            "Review the file before quarantining it."
+                        )
+                        after_state["quarantine_blocked_reason"] = f"checksum_{checksum_status}"
+                        log_entries.append(("WARNING", warning_message, {}))
                     log_entries.append(("ERROR", f"{path.name}: CORRUPT — {error_detail}", {}))
                     log_entries.append(("ERROR", f"  Path: {file_path}", {}))
                     log_entries.append(
@@ -554,6 +594,20 @@ class IntegrityCheckerExecutor(JobExecutor):
             item.before_state = json.dumps(before_state)
             return ApplyResult()
 
+        tracked = (job_context or {}).get("tracked_files", {}).get(original_path)
+        if library_file.file_path != original_path or (
+            tracked
+            and (
+                tracked["library_file_id"] != library_file.id
+                or tracked["issue_id"] != library_file.issue_id
+                or tracked["storage_mode"] != library_file.storage_mode.value
+            )
+        ):
+            return ApplyResult(
+                warning_increment=1,
+                warning_message="The library match changed. Run Integrity Check again.",
+            )
+
         before_state.setdefault(
             "library_file_snapshot",
             self._snapshot_library_file(library_file),
@@ -569,15 +623,13 @@ class IntegrityCheckerExecutor(JobExecutor):
                     "action": str(after_state.get("action") or "report"),
                     "errors": list(after_state.get("errors") or []),
                     "warnings": list(after_state.get("warnings") or []),
+                    "archive_status": after_state.get("archive_status"),
+                    "checksum_status": after_state.get("checksum_status"),
                     "file_path": original_path,
                     "page_count": int(after_state.get("page_count") or 0),
                     "trash_path": str(after_state.get("trash_path") or ""),
                 }
             )
-
-        file_hash = after_state.get("file_hash")
-        if file_hash:
-            library_file.file_hash = str(file_hash)
 
         item.before_state = json.dumps(before_state)
 
