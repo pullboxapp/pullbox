@@ -7,16 +7,19 @@ import hashlib
 import json
 from collections import defaultdict
 from dataclasses import dataclass
+from itertools import batched
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 
 from pullbox.core.exceptions import ConfigurationError
 from pullbox.core.library_file_ownership import resolve_referenced_library_root
 from pullbox.models import Issue, IssueVariant, IssueVariantSource, LibraryFile, LibraryFileVariant
 from pullbox.models.issue import IssueStatus
+from pullbox.models.issue_variant import IssueCoverRecovery
+from pullbox.models.library import LibraryFileStorageMode
 from pullbox.services.library_mutation_coordination import lock_file_mutation_admission
 from pullbox.services.variant_catalog import catalog
 
@@ -97,13 +100,15 @@ async def follow_verified_placement(db: AsyncSession, file: LibraryFile, previou
         )
 
 
-async def _states(db: AsyncSession, iid: int, *, lock_fid: int | None = None) -> dict[int, _State]:
+async def _states(
+    db: AsyncSession, iid: int, *, lock_fid: int | None = None, refresh_files: bool = True
+) -> dict[int, _State]:
     # Additional copies never disambiguate conflicting primary registrations.
     file_query = (
         select(LibraryFile)
         .join(Issue, (Issue.id == LibraryFile.issue_id) | (Issue.id == LibraryFile.copy_issue_id))
         .where(Issue.id == iid, Issue.status == IssueStatus.OWNED)
-        .execution_options(populate_existing=True)
+        .execution_options(populate_existing=refresh_files)
     )
     if lock_fid is not None:
         await db.scalar(select(Issue.id).where(Issue.id == iid).with_for_update())
@@ -229,6 +234,71 @@ def _file_state(
         binding,
         evidence,
         decision,
+    )
+
+
+async def remember_cover_choices(db: AsyncSession, checksums: dict[int, str]) -> None:
+    """Snapshot only active, catalog-backed choices for verified managed deletions."""
+    for ids in batched(checksums, 400):
+        pairs = await db.execute(
+            select(LibraryFile.id, LibraryFile.issue_id)
+            .join(LibraryFileVariant, LibraryFileVariant.library_file_id == LibraryFile.id)
+            .where(
+                LibraryFile.id.in_(ids),
+                LibraryFile.issue_id.is_not(None),
+                LibraryFileVariant.variant_id.is_not(None),
+            )
+        )
+        for fid, iid in pairs:
+            if iid is None:
+                continue
+            state = (await _states(db, iid)).get(fid)
+            if not state or state.view.status != "manual" or state.view.variant_id is None:
+                continue
+            vid = state.view.variant_id
+            db.add(
+                IssueCoverRecovery(
+                    issue_id=iid,
+                    variant_id=vid,
+                    file_hash=checksums[fid],
+                    evidence=state.evidence[vid],
+                )
+            )
+
+
+async def recover_cover_choice(db: AsyncSession, file: LibraryFile) -> None:
+    """Consume the receipt on the next primary registration, even for different bytes."""
+    if file.issue_id is None:
+        return
+    saved = (
+        await db.execute(
+            delete(IssueCoverRecovery)
+            .where(IssueCoverRecovery.issue_id == file.issue_id)
+            .returning(
+                IssueCoverRecovery.file_hash,
+                IssueCoverRecovery.variant_id,
+                IssueCoverRecovery.evidence,
+            )
+        )
+    ).one_or_none()
+    if (
+        not saved
+        or file.storage_mode is not LibraryFileStorageMode.MANAGED
+        or saved.file_hash != file.file_hash
+    ):
+        return
+    # The just-flushed placement is authoritative. Reloading it expires original XML.
+    state = (await _states(db, file.issue_id, refresh_files=False)).get(file.id)
+    if not state or state.decision or state.evidence.get(saved.variant_id) != saved.evidence:
+        return
+    db.add(
+        LibraryFileVariant(
+            library_file_id=file.id,
+            variant_id=saved.variant_id,
+            evidence=saved.evidence,
+            placement=state.placement,
+            revision=uuid4().hex,
+        )
     )
 
 

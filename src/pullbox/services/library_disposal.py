@@ -18,6 +18,7 @@ from pullbox.models.library import LibraryFile, LibraryFileStorageMode, LibraryR
 from pullbox.models.series import Series
 from pullbox.models.story_arc import StoryArcPlacement
 from pullbox.services.deletion_recovery import pending_deletion, reserve
+from pullbox.services.file_variants import remember_cover_choices
 from pullbox.services.library_mutation_coordination import (
     finish_short_mutation,
     lock_file_mutation_admission,
@@ -27,6 +28,7 @@ from pullbox.services.library_removal_files import library_digest
 from pullbox.services.library_removal_workspaces import prune_workspaces
 from pullbox.services.rescan_checksums import digest_evidence
 from pullbox.services.series_delete_targets import trash_relative_path
+from pullbox.services.story_arc_reacquisition import detach_arc_sources
 from pullbox.services.story_arc_series_detachment import reserve_series_arc_work
 from pullbox.utilities.settings import utility_trash_destination
 
@@ -227,6 +229,15 @@ def _targets(
         raise
 
 
+async def _require_no_additional_copies(session: AsyncSession, issue_ids: list[int]) -> None:
+    if issue_ids and await session.scalar(
+        select(LibraryFile.id).where(LibraryFile.copy_issue_id.in_(issue_ids)).limit(1)
+    ):
+        raise ValidationError(
+            "Unlink the additional digital copies before removing the primary file."
+        )
+
+
 async def dispose_files(
     session: AsyncSession,
     files: Sequence[LibraryFile],
@@ -242,6 +253,9 @@ async def dispose_files(
     ids = {f.id for f in files if f.storage_mode == LibraryFileStorageMode.MANAGED}
     if ids != set(verified):
         raise ValidationError(_CHANGED)
+    issue_ids = [f.issue_id for f in files if f.issue_id is not None]
+    if series_folders is None:
+        await _require_no_additional_copies(session, issue_ids)
     owners: dict[Path, int | None] = {p: None for p in folders}
     for sid, candidates in (series_folders or {}).items():
         for folder in candidates:
@@ -277,14 +291,18 @@ async def dispose_files(
             if linked != {file.id for file in files}:
                 raise ValidationError(_CHANGED)
         else:
-            issue_ids = [f.issue_id for f in files if f.issue_id is not None]
-            if issue_ids and await session.scalar(
-                select(LibraryFile.id).where(LibraryFile.copy_issue_id.in_(issue_ids)).limit(1)
-            ):
-                raise ValidationError(
-                    "Unlink the additional digital copies before removing the primary file."
-                )
+            await _require_no_additional_copies(session, issue_ids)
         await _recheck_files(session, verified)
+        if series_folders is None:
+            await detach_arc_sources(session, [file.id for file in files], verified)
+            await remember_cover_choices(
+                session,
+                {
+                    fid: proof.checksum
+                    for fid, proof in verified.items()
+                    if proof.stamp and proof.checksum
+                },
+            )
         for plan in plans:
             if plan.source in owners and not await _exclusive_folder(
                 session, plan.source, ids, owners[plan.source]

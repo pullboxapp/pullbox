@@ -53,6 +53,7 @@ from pullbox.services.story_arc_placement_integration import (
     StoryArcPlacementIntegrationError,
     StoryArcPlacementSyncService,
 )
+from pullbox.services.story_arc_reacquisition import reconnect_arc_sources
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -475,6 +476,7 @@ async def _enqueue_pairs(
     if not proposals:
         return 0
 
+    await reconnect_arc_sources(session, library_file, pairs)
     membership_ids = [membership.id for membership, _arc, _generation, _hash in proposals]
     desired_generations = [generation for _membership, _arc, generation, _hash in proposals]
     existing = set(

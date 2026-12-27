@@ -89,6 +89,7 @@ from pullbox.models.issue_edition import (
     IssueEditionPrice,
 )
 from pullbox.models.issue_variant import (
+    IssueCoverRecovery,
     IssueVariant,
     IssueVariantCredit,
     IssueVariantIdentifier,
@@ -253,6 +254,7 @@ __all__ = [
     "IssueContent",
     "IssueCoverBrand",
     "IssueCoverListing",
+    "IssueCoverRecovery",
     "IssueCreator",
     "IssueEdition",
     "IssueEditionIdentifier",

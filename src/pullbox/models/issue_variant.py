@@ -43,6 +43,24 @@ class IssueVariant(Base, IdentityMixin, TimestampMixin):
     treatment: Mapped[str | None] = mapped_column(String(128))
 
 
+class IssueCoverRecovery(Base, IdentityMixin, TimestampMixin):
+    """One-use evidence of a manual selection, never proof of ownership."""
+
+    __tablename__ = "issue_cover_recoveries"
+    __table_args__ = (
+        UniqueConstraint("issue_id", name="uq_cover_recovery_issue"),
+        Index("ix_cover_recovery_variant", "variant_id"),
+        CheckConstraint(
+            "length(file_hash) = 64 AND length(evidence) = 64", name="ck_cover_recovery_proof"
+        ),
+    )
+
+    issue_id: Mapped[int] = mapped_column(ForeignKey("issues.id", ondelete="CASCADE"))
+    variant_id: Mapped[int] = mapped_column(ForeignKey("issue_variants.id", ondelete="CASCADE"))
+    file_hash: Mapped[str] = mapped_column(String(64))
+    evidence: Mapped[str] = mapped_column(String(64))
+
+
 class LibraryFileVariant(Base, IdentityMixin, TimestampMixin):
     """One operator decision per digital file, never a claim about a print copy.
 

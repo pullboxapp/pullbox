@@ -87,6 +87,7 @@ from pullbox.models.library import (
     MatchConfidence,
 )
 from pullbox.models.series import Series
+from pullbox.services.file_variants import recover_cover_choice
 from pullbox.services.library_root_management import validate_managed_library_root
 from pullbox.services.series_delete_targets import trash_relative_path
 from pullbox.utilities.executors.file_converter import convert_file
@@ -922,6 +923,7 @@ async def register_library_file_with_metadata(
                     registered_file=existing,
                 )
                 await session.flush()
+                await recover_cover_choice(session, existing)
                 await _enqueue_story_arc_sync_safely(session, existing)
                 _defer_replacement_stash_cleanup(session, replacement_stash)
                 replacement_finalized = True
@@ -1016,6 +1018,7 @@ async def register_library_file_with_metadata(
         )
 
         await session.flush()
+        await recover_cover_choice(session, lf)
         await _enqueue_story_arc_sync_safely(session, lf)
         _defer_replacement_stash_cleanup(session, replacement_stash)
         replacement_finalized = True

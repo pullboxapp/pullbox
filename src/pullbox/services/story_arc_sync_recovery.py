@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import func, or_, select, true, update
+from sqlalchemy import func, select, true, update
 
 from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.models.issue import Issue
@@ -186,18 +186,18 @@ def _changed_copy_conditions(story_arc_id: int | None) -> tuple[ColumnElement[bo
 
 
 def separate_placement_review(arc_id: int | None = None) -> ColumnElement[bool]:
-    """A changed copy and its current failed sync describe a single decision."""
-    return or_(
-        StoryArcPlacement.last_result["error_code"]
-        .as_string()
-        .is_distinct_from("managed_copy_review_required"),
+    """Count the same chapter and failure once, even when both records report it."""
+    return (
         ~select(StoryArcSyncWork.id)
         .where(
             StoryArcSyncWork.issue_story_arc_id == StoryArcPlacement.issue_story_arc_id,
-            *_changed_copy_conditions(arc_id),
+            StoryArcSyncWork.id.in_(current_story_arc_sync_work_ids(arc_id, include_imports=True)),
+            StoryArcSyncWork.state == StoryArcSyncWorkState.FAILED,
+            StoryArcSyncWork.last_error_code
+            == StoryArcPlacement.last_result["error_code"].as_string(),
         )
         .correlate(StoryArcPlacement)
-        .exists(),
+        .exists()
     )
 
 
