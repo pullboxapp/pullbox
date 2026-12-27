@@ -1,7 +1,11 @@
 {% from "components/dropdown_select.html" import dropdown_select %}
 
 <div
-  x-data="importSourceData({ libraryRoots: {{ library_root_options|default([])|tojson|forceescape }} })"
+  x-data="importSourceData({
+    libraryRoots: {{ library_root_options|default([])|tojson|forceescape }},
+    fromDatabaseCheck: {{ (request is defined and request.query_params.get('from') == 'db-check' and not resume_job_id)|tojson }}
+  })"
+  x-init="if (sourcePath) scheduleLayoutPreview()"
   data-testid="import-collection-source"
   class="space-y-4"
 >

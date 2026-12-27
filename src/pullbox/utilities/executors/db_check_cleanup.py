@@ -13,21 +13,18 @@ from pathlib import Path
 from typing import Any
 
 import structlog
-from sqlalchemy import select
 
 from pullbox.core.filesystem_scan import iter_supported_files
-from pullbox.models.library import LibraryRoot
-from pullbox.services.db_check_service import apply_db_check_repair, register_stale_library_file
 from pullbox.utilities.base_executor import (
     ApplyResult,
     ExecutionMode,
-    FinalizeResult,
     ItemResult,
     JobExecutor,
     JobRunSummary,
     ProcessedItem,
     RuntimeLogEntry,
 )
+from pullbox.utilities.db_check_plan import apply_checked, execution_plan, key
 
 logger = structlog.get_logger(__name__)
 
@@ -127,29 +124,24 @@ class DBCheckCleanupExecutor(JobExecutor):
                     )
         return errors
 
-    async def generate_items(
-        self,
-        job_config: dict[str, Any],
-        job_context: dict[str, Any] | None = None,
-    ) -> list[dict[str, Any]]:
-        """Generate check items based on configured checks.
+    async def build_job_context(self, session: Any, job_config: dict[str, Any]) -> dict[str, Any]:
+        return await execution_plan(session, job_config)
 
-        Preview already builds a concrete set of actions, so the queued
-        execution phase simply persists that action list as job items.
-        """
-        actions = job_config.get("actions", [])
-        items: list[dict[str, Any]] = []
-        for action in actions:
-            items.append(
-                {
-                    "file_path": action.get("file_path"),
-                    "operation": action.get("operation", "check"),
-                    "record_id": action.get("record_id"),
-                    "record_type": action.get("record_type"),
-                    "description": action.get("description", ""),
-                    "context": action.get("context") or {},
-                }
-            )
+    async def generate_items(
+        self, job_config: dict[str, Any], job_context: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        items = []
+        current = job_context or {}
+        for action in job_config.get("actions", []):
+            if (
+                action.get("operation") == "reindex"
+                and action.get("record_type") == "library"
+                and current.get("approved", {}).get(key(action)) == action.get("context")
+                and current.get("reindex")
+            ):
+                items.extend(current["reindex"])
+            else:
+                items.append(action)
         return items
 
     def process_item(
@@ -186,99 +178,14 @@ class DBCheckCleanupExecutor(JobExecutor):
                     log_entries=[("INFO", "Skipped by user", {})],
                 )
 
-            # Execute the action
-            # In a full implementation, this would modify the DB.
-            # For now, we record the action as completed.
-            record_type = item_data.get("record_type", "unknown")
-            record_id = item_data.get("record_id", "?")
-            file_path = item_data.get("file_path", "")
-            description = item_data.get("description", "")
-            raw_context = item_data.get("context")
-            context = raw_context if isinstance(raw_context, dict) else {}
-            duration_ms = int((time.monotonic() - start) * 1000)
-
-            log_entries: list[tuple[str, str, dict[str, Any]]] = []
-
-            # Summary log entry
-            if operation == "delete":
-                log_entries.append(
-                    (
-                        "INFO",
-                        f"Deleted {record_type} #{record_id}"
-                        + (f": {file_path}" if file_path else ""),
-                        {"record_type": record_type, "record_id": record_id},
-                    )
-                )
-            elif operation == "add":
-                log_entries.append(
-                    (
-                        "INFO",
-                        f"Registered {record_type}" + (f": {file_path}" if file_path else ""),
-                        {"record_type": record_type},
-                    )
-                )
-            elif operation == "repair":
-                log_entries.append(
-                    (
-                        "INFO",
-                        f"Repaired {record_type}" + (f": {file_path}" if file_path else ""),
-                        {
-                            "record_type": record_type,
-                            "repair_kind": context.get("repair_kind"),
-                        },
-                    )
-                )
-            elif operation == "reindex":
-                log_entries.append(
-                    (
-                        "INFO",
-                        "Metadata refresh completed",
-                        {"target_root_path": context.get("target_root_path") or file_path},
-                    )
-                )
-            else:
-                log_entries.append(
-                    (
-                        "INFO",
-                        f"Executed {operation} on {record_type} #{record_id}",
-                        {},
-                    )
-                )
-
-            # Debug-level detail
-            if description:
-                log_entries.append(
-                    (
-                        "DEBUG",
-                        f"Detail: {description}",
-                        {"file_path": file_path},
-                    )
-                )
-
             return ProcessedItem(
                 item_id=item_id,
                 result=ItemResult.COMPLETED,
-                before_state={
-                    "record_id": record_id,
-                    "record_type": record_type,
-                    "operation": operation,
-                    "file_path": file_path,
-                    "context": context,
-                },
-                after_state={"action_taken": operation, "repair_kind": context.get("repair_kind")},
-                duration_ms=duration_ms,
-                log_entries=log_entries,
+                before_state=item_data,
+                duration_ms=int((time.monotonic() - start) * 1000),
             )
-
-        except Exception as exc:
-            duration_ms = int((time.monotonic() - start) * 1000)
-            return ProcessedItem(
-                item_id=item_id,
-                result=ItemResult.FAILED,
-                duration_ms=duration_ms,
-                error_message=str(exc),
-                log_entries=[("ERROR", f"Action failed: {exc}", {})],
-            )
+        except (KeyError, ValueError) as exc:
+            return ProcessedItem(item_id=item_id, result=ItemResult.FAILED, error_message=str(exc))
 
     def rollback_item(
         self,
@@ -317,100 +224,27 @@ class DBCheckCleanupExecutor(JobExecutor):
         if processed.result != ItemResult.COMPLETED:
             return ApplyResult()
 
-        operation = str(item_data.get("operation", "skip") or "skip")
-        record_type = item_data.get("record_type")
-        record_id = item_data.get("record_id")
-        file_path = str(item_data.get("file_path", "") or "")
-
-        if operation == "skip" or not record_type:
+        operation = item_data.get("operation", "skip")
+        if operation == "skip":
             return ApplyResult()
-
-        if operation == "delete" and record_id is not None and record_type == "library_file":
-            from pullbox.models.library import LibraryFile
-
-            obj = await session.get(LibraryFile, record_id)
-            if obj is not None:
-                await session.delete(obj)
-            return ApplyResult()
-
-        unresolved: dict[str, Any] | None = None
-        if operation == "add" and record_type == "file" and file_path:
-            unresolved = await register_stale_library_file(session, file_path_str=file_path)
-        elif operation in {"repair", "reindex"}:
-            await apply_db_check_repair(session, item_data)
-
-        if not unresolved:
-            return ApplyResult()
-
-        item.warning_message = unresolved.get("reason", "Unresolvable")
-        summary.metadata.setdefault("unresolvable", []).append(unresolved)
+        reason = await apply_checked(session, item_data, job_context or {})
+        if reason:
+            item.warning_message = reason
+            return ApplyResult(
+                warning_increment=1,
+                warning_message=reason,
+                extra_logs=[
+                    RuntimeLogEntry(
+                        level="WARNING", message=reason, file_path=item_data.get("file_path")
+                    )
+                ],
+            )
         return ApplyResult(
-            warning_increment=1,
-            warning_message=item.warning_message,
             extra_logs=[
                 RuntimeLogEntry(
-                    level="WARNING",
-                    message=f"Unresolvable: {unresolved.get('reason', '')}",
-                    file_path=unresolved.get("file_path"),
-                    extra=unresolved,
+                    level="INFO",
+                    message=f"Database Check: {operation} completed.",
+                    file_path=item_data.get("file_path"),
                 )
-            ],
-        )
-
-    async def finalize_job(
-        self,
-        session: Any,
-        job: Any,
-        summary: JobRunSummary,
-        job_config: dict[str, Any],
-        job_context: dict[str, Any] | None,
-    ) -> FinalizeResult:
-        unresolvable = list(summary.metadata.get("unresolvable", []))
-        if not unresolvable:
-            return FinalizeResult()
-
-        roots_result = await session.execute(
-            select(LibraryRoot.path).where(LibraryRoot.enabled.is_(True))
-        )
-        root_paths = {row[0] for row in roots_result.all()}
-
-        importable_folders: dict[str, list[str]] = {}
-        loose_files: list[str] = []
-
-        for unresolved_item in unresolvable:
-            folder = str(unresolved_item.get("folder", "") or "")
-            file_path = str(unresolved_item.get("file_path", "") or "")
-            if folder in root_paths:
-                loose_files.append(file_path)
-            else:
-                importable_folders.setdefault(folder, []).append(file_path)
-
-        extra_data: dict[str, object] = {}
-        msg_parts: list[str] = []
-        if importable_folders:
-            extra_data["unresolvable_folders"] = importable_folders
-            msg_parts.append(
-                f"{sum(len(v) for v in importable_folders.values())} files in "
-                f"{len(importable_folders)} folders"
-            )
-        if loose_files:
-            extra_data["loose_files"] = loose_files
-            msg_parts.append(
-                f"{len(loose_files)} loose file{'s' if len(loose_files) != 1 else ''} "
-                "in library root"
-            )
-
-        job.error_message = (
-            f"NEEDS_ATTENTION:{len(unresolvable)} files could not be matched to a series."
-        )
-        return FinalizeResult(
-            extra_logs=[
-                RuntimeLogEntry(
-                    level="WARNING",
-                    message="Unresolvable: " + ", ".join(msg_parts),
-                    extra=extra_data,
-                )
-            ],
-            final_parts=[f"{len(unresolvable)} unresolvable"],
-            final_log_level="WARNING",
+            ]
         )

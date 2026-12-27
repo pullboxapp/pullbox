@@ -3304,6 +3304,15 @@ function importCollectionFooterData(config) {
 
 function importSourceData(config) {
   var cfg = config || {};
+  var reviewFolder = "";
+  try {
+    if (cfg.fromDatabaseCheck) {
+      reviewFolder = window.sessionStorage.getItem("pb-db-check-folder") || "";
+      window.sessionStorage.removeItem("pb-db-check-folder");
+    }
+  } catch (_) {
+    // Storage is optional. Leave the regular folder picker available.
+  }
   var libraryRoots = Array.isArray(cfg.libraryRoots) ? cfg.libraryRoots : [];
   var initialManagedRoots = libraryRoots.filter(function (root) {
     return !!(
@@ -3355,15 +3364,15 @@ function importSourceData(config) {
   };
 
   return Object.assign(fileBrowserMixin(cfg), {
-    sourceType: "",
-    sourcePath: "",
+    sourceType: reviewFolder ? "filesystem" : "",
+    sourcePath: reviewFolder,
     scanning: false,
     scanError: "",
     advancedOpen: false,
     minFilesPerSeries: 1,
     fileFormats: "cbz, cbr, cb7, cbt, pdf, epub",
     cvMatchThreshold: 70,
-    fileHandlingMode: "managed_copy",
+    fileHandlingMode: reviewFolder ? "in_place" : "managed_copy",
     layoutChoice: "auto",
     layoutFallbackToAuto: true,
     customSeriesPathTemplate: "{Publisher}/{Series} ({Year})",
@@ -12890,6 +12899,8 @@ function utilitiesDbCheckPage(config) {
         });
         this.$watch("libraryRoot", function () {
           self.validationError = "";
+          self.findings = [];
+          self.previewLoaded = false;
           self.syncFooterDock();
         });
       }
@@ -12924,6 +12935,15 @@ function utilitiesDbCheckPage(config) {
         title: "Select Library Root",
         confirmLabel: "Use Folder",
       });
+    },
+
+    prepareImport: function (path) {
+      // Pass a folder to the next page without putting a local path in the URL.
+      try {
+        window.sessionStorage.setItem("pb-db-check-folder", path.slice(0, path.lastIndexOf("/")));
+      } catch (_) {
+        // The operator can still choose the folder in Import.
+      }
     },
 
     formatActionLabel: function (action) {
@@ -13011,7 +13031,7 @@ function utilitiesDbCheckPage(config) {
     },
 
     canApplyFixes: function () {
-      return this.previewLoaded && this.findings.some(function (finding) {
+      return !this.previewLoading && this.previewLoaded && this.findings.some(function (finding) {
         return finding.current_action && finding.current_action !== "skip";
       });
     },

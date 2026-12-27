@@ -692,9 +692,10 @@ async def utilities_db_check(
     check: str | None = Query(default=None),
 ) -> Response:
     """Render the DB check & cleanup workflow page."""
-    default_root = await session.scalar(
+    roots = await session.scalars(
         select(LibraryRoot.path).where(LibraryRoot.enabled.is_(True)).order_by(LibraryRoot.id)
     )
+    root_options = [(path, path) for path in roots if path]
     configs = await _config_values(session, ["comics_directory"])
     return _templates().TemplateResponse(
         request,
@@ -702,7 +703,10 @@ async def utilities_db_check(
         _ctx(
             request,
             user,
-            db_check_default_root=default_root or configs.get("comics_directory", ""),
+            db_check_default_root=root_options[0][0]
+            if root_options
+            else configs.get("comics_directory", ""),
+            db_check_roots=root_options,
             db_check_initial_optimize=check == "optimize",
         ),
     )

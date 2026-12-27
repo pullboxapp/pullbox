@@ -643,102 +643,20 @@ async def db_check_preview(
     session: DbSession,
 ) -> DBCheckPreviewResponse:
     """Preview DB cleanup findings before the execute step is queued."""
-    from pullbox.services.db_check_service import build_referential_findings
-    from pullbox.utilities.executors.db_check_cleanup import (
-        DBCheckCleanupExecutor,
-        detect_orphaned_records,
-        detect_stale_files,
-    )
+    from pullbox.utilities.db_check_plan import plan
+    from pullbox.utilities.executors.db_check_cleanup import DBCheckCleanupExecutor
 
-    executor = DBCheckCleanupExecutor()
-    errors = executor.validate_config({"checks": body.checks})
+    errors = DBCheckCleanupExecutor().validate_config({"checks": body.checks})
     if errors:
         raise ValidationError(f"Invalid config: {'; '.join(errors)}")
-
     checks = list(dict.fromkeys(body.checks))
-    if any(check in checks for check in {"stale", "reindex"}) and not body.library_root:
+    if any(check in checks for check in ("stale", "reindex")) and not body.library_root:
         raise ValidationError(
             "library_root is required when stale-file or metadata refresh checks are selected."
         )
-
-    findings: list[DBCheckPreviewFinding] = []
-
-    if "orphans" in checks:
-        orphan_result = await session.execute(
-            select(LibraryFile.id, LibraryFile.file_path, LibraryFile.file_name)
-        )
-        orphan_candidates = [
-            {
-                "id": row.id,
-                "file_path": row.file_path,
-                "file_name": row.file_name,
-            }
-            for row in orphan_result.all()
-        ]
-        orphaned = detect_orphaned_records(orphan_candidates)
-        for row in orphaned:
-            file_path = str(row.get("file_path") or "")
-            findings.append(
-                DBCheckPreviewFinding(
-                    finding_id=f"orphans-{row['id']}",
-                    check_type="orphans",
-                    record_id=int(row["id"]),
-                    record_type="library_file",
-                    file_path=file_path,
-                    description=(
-                        f"Orphaned library record: {Path(file_path).name} is missing from disk."
-                    ),
-                    suggested_action="delete",
-                    allowed_actions=["delete", "skip"],
-                )
-            )
-
-    if "stale" in checks and body.library_root:
-        known_paths_result = await session.execute(select(LibraryFile.file_path))
-        known_paths = {row[0] for row in known_paths_result.all()}
-        scan_root = await _resolve_enabled_library_scan_root(session, body.library_root)
-        stale_files = detect_stale_files(scan_root, known_paths)
-        for idx, stale in enumerate(stale_files, start=1):
-            file_path = str(stale.get("path") or "")
-            findings.append(
-                DBCheckPreviewFinding(
-                    finding_id=f"stale-{idx}",
-                    check_type="stale",
-                    record_id=None,
-                    record_type="file",
-                    file_path=file_path,
-                    description=(
-                        f"Stale file on disk: {Path(file_path).name} "
-                        "is not registered in the database."
-                    ),
-                    suggested_action="add",
-                    allowed_actions=["add", "skip"],
-                )
-            )
-
-    if "referential" in checks:
-        for finding in await build_referential_findings(session):
-            findings.append(DBCheckPreviewFinding(**finding))
-
-    if "reindex" in checks and body.library_root:
-        findings.append(
-            DBCheckPreviewFinding(
-                finding_id="reindex-1",
-                check_type="reindex",
-                record_id=None,
-                record_type="library",
-                file_path=body.library_root,
-                description=(
-                    "Refresh tracked file metadata and parsed fields for the selected root."
-                ),
-                suggested_action="reindex",
-                allowed_actions=["reindex", "skip"],
-                context={
-                    "repair_kind": "reindex_root",
-                    "target_root_path": body.library_root,
-                },
-            )
-        )
+    if body.library_root and set(checks) - {"optimize"}:
+        await _resolve_enabled_library_scan_root(session, body.library_root)
+    findings = await plan(session, checks, body.library_root or "", {})
 
     if "optimize" in checks:
         db_path = _sqlite_database_path(session)

@@ -6,7 +6,11 @@ import asyncio
 import json
 import threading
 import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
+from zipfile import ZipFile
 
 import pytest
 from playwright.sync_api import expect
@@ -28,7 +32,18 @@ from tests.e2e.pages.utilities import (
     UtilitiesPermissionsPage,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
 pytestmark = pytest.mark.e2e
+
+
+@pytest.fixture
+def db_check_review_folder(seeded_server: str) -> Iterator[Path]:
+    with TemporaryDirectory(dir=seeded_library_dir(), prefix="Untracked comics ") as folder:
+        with ZipFile(Path(folder) / "Unknown 001.cbz", "w") as comic:
+            comic.writestr("001.jpg", b"page")
+        yield Path(folder)
 
 
 def _normalize_font_family(value: str) -> str:
@@ -3672,7 +3687,9 @@ class TestUtilitiesPage:
         ).is_visible()
         assert page.workspace.get_by_text("Checks to Run", exact=True).is_visible()
         assert page.workspace.get_by_text("Library root", exact=False).is_visible()
-        assert page.page.locator("[data-testid='utilities-db-check-library-root']").is_disabled()
+        root = page.page.get_by_test_id("utilities-db-check-library-root")
+        expect(root).not_to_have_value(str(seeded_library_dir()))
+        expect(page.page.get_by_test_id("db-check-root-trigger")).to_be_enabled()
         assert (
             page.page.locator("[data-testid='utilities-db-check-browse-library-root']").count() == 0
         )
@@ -3686,21 +3703,33 @@ class TestUtilitiesPage:
 
         page.run_preview()
         assert page.findings.is_visible()
+        page.page.get_by_test_id("db-check-root-trigger").click()
+        page.page.get_by_role("option", name=str(seeded_library_dir())).click()
+        expect(page.findings).to_be_hidden()
+        expect(root).to_have_value(str(seeded_library_dir()))
 
     def test_db_check_preview_actions_render_side_by_side(
         self,
         authed_page,
+        db_check_review_folder: Path,
+        monkeypatch: pytest.MonkeyPatch,
         seeded_server: str,  # type: ignore[no-untyped-def]
     ) -> None:
+        # The shared server normally resumes its seeded scanning job instead of showing step 1.
+        monkeypatch.setattr(
+            "pullbox.ui.import_routes._load_active_collection_resume_context",
+            AsyncMock(return_value=None),
+        )
         page = UtilitiesDbCheckPage(authed_page, seeded_server)
         page.goto()
-
+        authed_page.get_by_test_id("db-check-root-trigger").click()
+        authed_page.get_by_role("option", name=str(seeded_library_dir())).click()
         page.run_preview()
 
-        action_buttons = (
-            page.findings.locator("tbody tr").first.locator("td").last.locator("button")
-        )
-        assert action_buttons.count() >= 2
+        row = page.findings.locator("tbody tr").filter(has_text=db_check_review_folder.name)
+        action_buttons = row.locator("td").last.locator("a, button")
+        expect(action_buttons).to_have_count(2)
+        expect(row.locator("button.chip-btn-selected")).to_have_text("Skip")
 
         first_box = action_buttons.nth(0).bounding_box()
         second_box = action_buttons.nth(1).bounding_box()
@@ -3709,14 +3738,28 @@ class TestUtilitiesPage:
         assert second_box is not None
         assert abs(first_box["y"] - second_box["y"]) < 4
 
+        row.get_by_role("link", name="Review in Import").click()
+        expect(authed_page.get_by_test_id("import-collection-source-path")).to_have_value(
+            str(db_check_review_folder)
+        )
+        expect(authed_page.get_by_test_id("import-file-handling-in-place")).to_have_attribute(
+            "aria-pressed", "true"
+        )
+        expect(authed_page.get_by_test_id("import-start-scan")).to_be_enabled()
+        authed_page.reload()
+        expect(authed_page.get_by_test_id("import-collection-source-path")).to_have_value("")
+
     def test_db_check_preview_path_uses_shared_tooltip_and_findings_spacing(
         self,
         authed_page,
+        db_check_review_folder: Path,
         seeded_server: str,  # type: ignore[no-untyped-def]
     ) -> None:
         authed_page.set_viewport_size({"width": 1100, "height": 1200})
         page = UtilitiesDbCheckPage(authed_page, seeded_server)
         page.goto()
+        authed_page.get_by_test_id("db-check-root-trigger").click()
+        authed_page.get_by_role("option", name=str(db_check_review_folder.parent)).click()
         page.run_preview()
 
         finding_measure = (

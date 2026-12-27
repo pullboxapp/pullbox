@@ -687,12 +687,13 @@ async def test_db_check_preview_returns_orphan_and_stale_findings(
     assert "reindex" in check_types
 
     orphan = next(finding for finding in data["findings"] if finding["check_type"] == "orphans")
-    assert orphan["suggested_action"] == "delete"
-    assert orphan["allowed_actions"] == ["delete", "skip"]
+    assert orphan["suggested_action"] == "skip"
+    assert orphan["allowed_actions"] == ["skip"]
 
     stale = next(finding for finding in data["findings"] if finding["check_type"] == "stale")
-    assert stale["suggested_action"] == "add"
-    assert stale["allowed_actions"] == ["add", "skip"]
+    assert stale["suggested_action"] == "skip"
+    assert stale["allowed_actions"] == ["skip"]
+    assert stale["context"]["import_review"] is True
     assert all(
         "/.trash/" not in (finding.get("file_path") or "")
         for finding in data["findings"]
@@ -790,13 +791,25 @@ async def test_db_check_preview_returns_repairable_path_consistency_findings(
         finding
         for finding in data["findings"]
         if finding["record_type"] == "series"
-        and finding["suggested_action"] == "repair"
         and "stored series path" in finding["description"].lower()
     )
-    assert stale_series["allowed_actions"] == ["repair", "skip"]
+    # The fixture contains a text file with no registered checksum.
+    assert stale_series["suggested_action"] == "skip"
+    assert stale_series["allowed_actions"] == ["skip"]
     assert stale_series["context"]["repair_kind"] == "series_path"
     assert stale_series["context"]["target_path"] == preview_paths["stale_series_folder"]
 
+    assert all(
+        not str(f["file_path"]).startswith(preview_paths["alternate_root"])
+        for f in data["findings"]
+    )
+    response = await authenticated_client.post(
+        "/api/v1/utilities/db-check/preview",
+        json={"checks": ["referential"], "library_root": preview_paths["alternate_root"]},
+        headers=_csrf_header_for(authenticated_client),
+    )
+    assert response.status_code == 200
+    data = response.json()
     root_fix = next(
         finding
         for finding in data["findings"]

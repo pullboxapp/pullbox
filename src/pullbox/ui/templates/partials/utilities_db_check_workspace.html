@@ -1,4 +1,5 @@
 {% from "components/settings_shell.html" import inline_alert, section_card %}
+{% from "components/dropdown_select.html" import dropdown_select %}
 
 <div data-testid="utilities-db-check-workspace" class="space-y-6">
   <section>
@@ -86,8 +87,22 @@
       </div>
 
       <div class="space-y-2">
-        <label class="utility-tool-field-label">Library root</label>
+        <label class="utility-tool-field-label" for="db-check-root">Library root</label>
+        {% if db_check_roots|default([])|length > 1 %}
+        {{ dropdown_select(
+          name="db_check_root",
+          value=db_check_default_root,
+          options=db_check_roots,
+          trigger_id="db-check-root",
+          trigger_testid="db-check-root-trigger",
+          input_testid="utilities-db-check-library-root",
+          class_name="w-full utility-tool-select",
+          local_model="libraryRoot",
+          disabled_expression="previewLoading || submitting"
+        ) }}
+        {% else %}
         <input
+          id="db-check-root"
           x-model="libraryRoot"
           data-testid="utilities-db-check-library-root"
           type="text"
@@ -95,6 +110,7 @@
           placeholder="/comics"
           disabled
         />
+        {% endif %}
       </div>
 
       <div x-show="previewLoaded" x-cloak data-testid="utilities-db-check-findings" class="space-y-3">
@@ -157,6 +173,10 @@
                     </td>
                     <td class="r">
                       <div class="flex flex-nowrap items-center justify-end gap-2">
+                        <template x-if="finding.context?.import_review">
+                          <a class="chip-btn chip-btn-neutral whitespace-nowrap" href="/import?tab=collection&amp;from=db-check"
+                            @click="prepareImport(finding.file_path)">Review in Import</a>
+                        </template>
                         <template x-for="action in finding.allowed_actions" :key="action">
                           <button
                             type="button"
