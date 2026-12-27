@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
-from sqlalchemy import select, update
+from sqlalchemy import ColumnElement, or_, select, update
 
 from pullbox.core.exceptions import ValidationError
 from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
@@ -28,6 +28,25 @@ UNCONFIRMED = (
 
 class SubmissionHeldError(ValidationError):
     """Another request for the same issue could already be at the client."""
+
+
+def download_automation_allowed() -> ColumnElement[bool]:
+    """Client pauses are polled; a historical backup is not a client pause."""
+    held: ColumnElement[bool] = DownloadHistory.submission_hold["restore_hold"].as_boolean()
+    return held.is_not(True)
+
+
+def recoverable_filesystem_failure() -> ColumnElement[bool]:
+    return (
+        (DownloadHistory.state == DownloadState.FAILED)
+        & (DownloadHistory.download_client != DownloadClientType.DIRECT)
+        & DownloadHistory.imported_at.is_(None)
+        & or_(
+            DownloadHistory.error_message.contains("Operation not permitted"),
+            DownloadHistory.error_message.contains("Input/output error"),
+            DownloadHistory.error_message.contains("Not a directory"),
+        )
+    )
 
 
 def is_submission_hold(row: DownloadHistory) -> bool:

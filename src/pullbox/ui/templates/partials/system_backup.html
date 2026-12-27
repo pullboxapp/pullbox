@@ -92,6 +92,29 @@
                 ></span>
               </div>
               <p x-show="step.message" class="mt-2 text-xs leading-5 text-pb-text-sec" x-text="step.message"></p>
+              <template x-if="step.key === 'files' && restoreRecovery.files?.examples?.length">
+                <details class="mt-2 text-xs leading-5">
+                  <summary class="cursor-pointer text-pb-interactive">Review files (up to 100)</summary>
+                  <ul class="mt-1 max-h-56 space-y-1 overflow-y-auto break-words">
+                    <template x-for="file in restoreRecovery.files.examples" :key="file.file_id">
+                      <li>
+                        <template x-if="file.issue_id">
+                          <a class="text-pb-interactive hover:underline" :href="'/issues/' + file.issue_id" x-text="file.name"></a>
+                        </template>
+                        <span x-show="!file.issue_id" x-text="file.name"></span>
+                        <span class="text-pb-text-sec" x-text="' (' + file.status + ')'"></span>
+                      </li>
+                    </template>
+                  </ul>
+                </details>
+              </template>
+              <template x-if="step.key === 'chapters' && restoreRecovery.chapters?.arcs?.length">
+                <ul class="mt-2 max-h-56 overflow-y-auto break-words text-xs leading-5">
+                  <template x-for="arc in restoreRecovery.chapters.arcs" :key="arc.id">
+                    <li><a class="text-pb-interactive hover:underline" :href="'/story-arcs/' + arc.id" x-text="arc.name"></a></li>
+                  </template>
+                </ul>
+              </template>
             </div>
           </template>
         </div>
@@ -202,6 +225,7 @@
           <div class="space-y-2 text-xs leading-6 text-pb-text-sec">
             <p><span class="font-semibold text-pb-text">Current database:</span> a safety backup is created before overwrite.</p>
             <p><span class="font-semibold text-pb-text">After restore:</span> Pullbox will pause all access. Restart the service or container to continue.</p>
+            <p><span class="font-semibold text-pb-text">After restart:</span> Unfinished work stays on hold. Review file and chapter differences here before making repairs.</p>
             <p><span class="font-semibold text-pb-text">Encrypted credentials:</span> keep the original <span class="font-mono">/data/config.xml</span> or unchanged <span class="font-mono">PULLBOX_SECRET_KEY</span>, otherwise saved API keys and passwords cannot be decrypted.</p>
           </div>
         </div>
@@ -317,6 +341,7 @@ function backupManager() {
 
     restoreRecoveryStepPillClass(step) {
       const status = step?.status || 'pending';
+      if (status === 'attention') return 'pill-warning';
       if (status === 'failed') return 'pill-error';
       if (status === 'completed') return 'pill-success';
       if (status === 'running') return 'pill-info';

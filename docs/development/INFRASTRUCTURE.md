@@ -501,13 +501,14 @@ TZ
 - Fresh-install restores must preserve the original `config.xml` or reuse the
   same env-managed `PULLBOX_SECRET_KEY` before restoring the database, otherwise
   encrypted credentials remain present but cannot be decrypted.
-- After a database restore, Pullbox should mark post-restore recovery pending.
-  The next startup runs derived-state aftercare for cover backfill, ComicVine
-  issue catalog sync, and stale metadata refresh. Recovery status is exposed from
-  System > Backup.
-- Post-restore recovery is metadata aftercare, not filesystem repair. Operators
-  should run Utilities > Database Check after restoring onto different storage,
-  changing library roots, or moving library files.
+- After a database restore, restart Pullbox. Before workers start, Pullbox
+  holds unfinished jobs, retries and file operations from the snapshot.
+  Verify current download-client and filesystem state before resuming work.
+- System > Backup shows the post-restore review. Pullbox compares registered
+  files against saved checksum evidence and previews exact Story Arc matches.
+  It does not establish new baselines, repair files, relink chapters or request
+  provider updates as part of the review. Run Utilities > Database Check if
+  library roots or paths have changed.
 - SQLite deployments should use storage that safely supports the configured
   journal mode.
 - Download-client remote paths must map to files visible under `/downloads`
@@ -809,10 +810,9 @@ tar xzf pullbox-state-backup.tgz -C "$PULLBOX_DATA_PATH"
 ```
 
 After restoring only a database restore point, restart Pullbox and watch System >
-Backup for post-restore recovery. Recovery rebuilds cover cache entries, syncs
-ComicVine issue catalogs, and refreshes stale series metadata. It does not repair
-filesystem path drift, so run Utilities > Database Check when the restored
-library lives on different storage.
+Backup for post-restore recovery. Select Refresh status to check the review.
+An inaccessible root is not proof that its files are missing. Check mounts
+before running Utilities > Database Check or resuming jobs.
 
 ```bash
 ls -la "$PULLBOX_DATA_PATH"

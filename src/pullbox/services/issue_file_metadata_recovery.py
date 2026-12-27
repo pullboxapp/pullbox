@@ -214,6 +214,7 @@ async def recover_file_metadata_jobs(factory: async_sessionmaker[AsyncSession]) 
                         .where(
                             ArchiveMetadataPublication.id > cursor,
                             ArchiveMetadataPublication.active_path_key.is_not(None),
+                            ArchiveMetadataPublication.state != PublicationState.REVIEW,
                         )
                         .order_by(ArchiveMetadataPublication.id)
                         .limit(100)

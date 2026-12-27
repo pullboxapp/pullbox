@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
+from pullbox.services.submission_guard import download_automation_allowed
 
 ACTIVE_DOWNLOAD_STATES = (
     DownloadState.SENT,
@@ -58,6 +59,7 @@ async def load_monitor_poll_items(
     result = await session.execute(
         select(DownloadHistory).where(
             DownloadHistory.state.in_(ACTIVE_DOWNLOAD_STATES),
+            download_automation_allowed(),
             DownloadHistory.download_client != DownloadClientType.DIRECT,
         )
     )

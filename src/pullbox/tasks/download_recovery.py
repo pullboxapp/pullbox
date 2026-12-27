@@ -11,6 +11,10 @@ from sqlalchemy.orm import selectinload
 
 from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
 from pullbox.models.issue import Issue, IssueStatus
+from pullbox.services.submission_guard import (
+    download_automation_allowed,
+    recoverable_filesystem_failure,
+)
 from pullbox.tasks.direct_acquisition_task import get_direct_acquisition_runner
 from pullbox.tasks.download_stall_recovery import _recover_stalled_downloads
 
@@ -63,13 +67,8 @@ async def _recover_orphaned_downloads(
 
     result = await session.execute(
         select(DownloadHistory).where(
-            DownloadHistory.state == DownloadState.FAILED,
-            DownloadHistory.download_client != DownloadClientType.DIRECT,
-            or_(
-                DownloadHistory.error_message.contains("Operation not permitted"),
-                DownloadHistory.error_message.contains("Input/output error"),
-                DownloadHistory.error_message.contains("Not a directory"),
-            ),
+            recoverable_filesystem_failure(),
+            download_automation_allowed(),
         )
     )
     perm_failed = list(result.scalars().all())

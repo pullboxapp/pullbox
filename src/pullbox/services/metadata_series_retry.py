@@ -12,6 +12,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models import MetadataSeriesRetry, Series
 from pullbox.models.base import UTCDateTime
+from pullbox.models.metadata_series_retry import RESTORED_RETRY
 from pullbox.models.metadata_source_account import MetadataSourceAccount
 from pullbox.models.series import IssueCatalogState
 from pullbox.schemas.metadata_sources import SourceOutcome, SourceStatus
@@ -88,6 +89,7 @@ async def retry_candidates(
             .join(Series, Series.id == MetadataSeriesRetry.series_id)
             .where(
                 MetadataSeriesRetry.task_id == task_id,
+                MetadataSeriesRetry.config_key != RESTORED_RETRY,
                 Series.issue_catalog_state != IssueCatalogState.HYDRATING,
                 MetadataSeriesRetry.source != MetadataSource.METRON_API.value if hold else true(),
                 or_(MetadataSeriesRetry.retry_at <= datetime.now(UTC), _changed(runtime)),
@@ -117,7 +119,8 @@ async def retry_deadline(
         )
     return await session.scalar(
         select(type_coerce(func.min(deadline), UTCDateTime())).where(
-            MetadataSeriesRetry.task_id == task_id
+            MetadataSeriesRetry.task_id == task_id,
+            MetadataSeriesRetry.config_key != RESTORED_RETRY,
         )
     )
 
@@ -158,7 +161,8 @@ async def admit_retry(
     held = frozenset(
         row.source
         for row in rows
-        if (hold and row.source == MetadataSource.METRON_API.value)
+        if (retry_only and row.config_key == RESTORED_RETRY)
+        or (hold and row.source == MetadataSource.METRON_API.value)
         or (
             row.source != "*"
             and row.config_key == keys.get(row.source)

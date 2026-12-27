@@ -7,6 +7,10 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from pullbox.models.base import Base, IdentityMixin, TimestampMixin, UTCDateTime
 
+# Not a provider fingerprint. A new sweep can replace this held timer, but it
+# must not be treated as a configuration change that makes a retry due now.
+RESTORED_RETRY = "restore_review"
+
 
 class MetadataSeriesRetry(Base, IdentityMixin, TimestampMixin):
     __tablename__ = "metadata_series_retries"

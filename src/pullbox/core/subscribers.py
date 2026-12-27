@@ -349,6 +349,8 @@ async def load_recent_search_on_add_misses(
     This query limits recovery to fresh additions to avoid surprising users by
     sweeping old monitored libraries on startup.
     """
+    from pullbox.models.config import SystemConfig
+    from pullbox.services.restore_holds import CHECKPOINT
     from pullbox.services.search_targets import missing_issue_filter
 
     cutoff = datetime.now(UTC) - timedelta(hours=window_hours)
@@ -366,6 +368,10 @@ async def load_recent_search_on_add_misses(
             Series.monitored.is_(True),
             Series.issue_catalog_state == IssueCatalogState.COMPLETE,
             Series.created_at >= cutoff,
+            # Recent additions in a restored backup are not new search requests.
+            ~select(SystemConfig.key)
+            .where(SystemConfig.key == CHECKPOINT, SystemConfig.updated_at >= Series.created_at)
+            .exists(),
             Issue.status == IssueStatus.WANTED,
             missing_issue_filter(),
             ~existing_search,

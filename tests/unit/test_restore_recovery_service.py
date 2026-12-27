@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from typing import Any
 
 import pytest
 
@@ -34,82 +33,53 @@ def test_mark_restore_recovery_pending_writes_marker_and_status(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_restore_recovery_runs_steps_and_clears_marker(tmp_path, monkeypatch):
-    from pullbox.services import restore_recovery_service as service
+async def test_restore_review_retries_incomplete_checks_without_leaking_details(
+    tmp_path, monkeypatch
+):
+    from unittest.mock import AsyncMock
 
-    calls: list[str] = []
+    from pullbox.services import (
+        restore_holds,
+        restore_reconciliation,
+    )
+    from pullbox.services import (
+        restore_recovery_service as service,
+    )
 
-    async def _cover_step() -> str:
-        calls.append("covers")
-        return "Cover cache checked."
-
-    async def _issue_step() -> str:
-        calls.append("issues")
-        return "Issue catalog sync checked."
-
-    async def _metadata_step() -> str:
-        calls.append("metadata")
-        return "Series metadata refresh checked."
-
-    monkeypatch.setattr(service, "_run_cover_backfill_step", _cover_step)
-    monkeypatch.setattr(service, "_run_issue_sync_step", _issue_step)
-    monkeypatch.setattr(service, "_run_metadata_refresh_step", _metadata_step)
-
-    service.mark_restore_recovery_pending("pullbox_backup.zip", data_dir=tmp_path)
-
-    status = await service.run_restore_recovery_if_pending(data_dir=tmp_path)
-
-    assert calls == ["covers", "issues", "metadata"]
-    assert status is not None
-    assert status["status"] == "completed"
-    assert status["message"] == "Post-restore recovery completed."
-    assert [step["status"] for step in status["steps"]] == [
-        "completed",
-        "completed",
-        "completed",
-    ]
-    assert not (tmp_path / service.RESTORE_RECOVERY_MARKER_FILENAME).exists()
-    assert service.get_restore_recovery_status(data_dir=tmp_path)["status"] == "completed"
+    monkeypatch.setattr("pullbox.database.get_session_factory", lambda: object())
+    monkeypatch.setattr(
+        restore_holds, "hold_restored_work", AsyncMock(return_value={"utilities": 0})
+    )
+    files = AsyncMock(
+        side_effect=[
+            OSError("/private/path"),
+            dict(verified=2, missing=0, changed=0, unverified=0, unavailable=0, detached=0),
+        ]
+    )
+    chapters = AsyncMock(return_value={"missing": 0, "exact": 0})
+    monkeypatch.setattr(restore_reconciliation, "check_files", files)
+    monkeypatch.setattr(restore_reconciliation, "check_chapters", chapters)
+    service.mark_restore_recovery_pending("restore.zip", data_dir=tmp_path)
+    result = await service.run_restore_recovery_if_pending(data_dir=tmp_path)
+    assert result["status"] == "attention"
+    assert result["steps"][1]["status"] == "failed"
+    assert result["steps"][2]["status"] == "completed"
+    assert "/private/path" not in json.dumps(result)
+    assert service.has_pending_restore_recovery(data_dir=tmp_path)
+    result = await service.run_restore_recovery_if_pending(data_dir=tmp_path)
+    assert result["status"] == "completed"
+    assert all(step["status"] == "completed" for step in result["steps"])
+    assert not service.has_pending_restore_recovery(data_dir=tmp_path)
+    assert service.get_restore_recovery_status(data_dir=tmp_path) == result
 
 
 @pytest.mark.asyncio
-async def test_restore_recovery_records_attention_and_continues(tmp_path, monkeypatch):
+async def test_invalid_marker_blocks_startup(tmp_path):
     from pullbox.services import restore_recovery_service as service
 
-    calls: list[str] = []
-
-    async def _cover_step() -> str:
-        calls.append("covers")
-        return "Cover cache checked."
-
-    async def _issue_step() -> str:
-        calls.append("issues")
-        raise RuntimeError("ComicVine unavailable")
-
-    async def _metadata_step() -> str:
-        calls.append("metadata")
-        return "Series metadata refresh checked."
-
-    monkeypatch.setattr(service, "_run_cover_backfill_step", _cover_step)
-    monkeypatch.setattr(service, "_run_issue_sync_step", _issue_step)
-    monkeypatch.setattr(service, "_run_metadata_refresh_step", _metadata_step)
-
-    service.mark_restore_recovery_pending("pullbox_backup.zip", data_dir=tmp_path)
-
-    status = await service.run_restore_recovery_if_pending(data_dir=tmp_path)
-
-    assert calls == ["covers", "issues", "metadata"]
-    assert status is not None
-    assert status["status"] == "attention"
-    assert "needs attention" in status["message"].lower()
-    assert [step["status"] for step in status["steps"]] == [
-        "completed",
-        "failed",
-        "completed",
-    ]
-    failed_step: dict[str, Any] = status["steps"][1]
-    assert "ComicVine unavailable" in failed_step["message"]
-    assert not (tmp_path / service.RESTORE_RECOVERY_MARKER_FILENAME).exists()
+    (tmp_path / service.RESTORE_RECOVERY_MARKER_FILENAME).write_text("{")
+    with pytest.raises(RuntimeError, match="Invalid restore marker"):
+        await service.prepare_restore_recovery(None, data_dir=tmp_path)
 
 
 @pytest.mark.asyncio

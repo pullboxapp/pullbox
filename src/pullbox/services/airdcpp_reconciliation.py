@@ -21,6 +21,7 @@ from pullbox.services.airdcpp_recovery import (
     record_queue_recovery,
 )
 from pullbox.services.download_operation_progress import project_download_operation_progress
+from pullbox.services.submission_guard import download_automation_allowed
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -180,6 +181,7 @@ class AirDcppReconciler:
                 .where(
                     AirDcppAcquisition.client_config_id == client_config_id,
                     DownloadHistory.imported_at.is_(None),
+                    download_automation_allowed(),
                     or_(DownloadHistory.state.not_in(_TERMINAL_STATES), legacy_failed_owner),
                 )
                 .order_by(AirDcppAcquisition.id)
@@ -549,6 +551,7 @@ class AirDcppReconciler:
                         ),
                         AirDcppAcquisition.next_retry_at <= now,
                         DownloadHistory.state.not_in(_TERMINAL_STATES),
+                        download_automation_allowed(),
                         DownloadHistory.imported_at.is_(None),
                     )
                     .order_by(AirDcppAcquisition.id)
@@ -595,6 +598,7 @@ class AirDcppReconciler:
                     .where(
                         AirDcppAcquisition.client_config_id == client_config_id,
                         AirDcppAcquisition.client_state == "source_search_pending",
+                        AirDcppAcquisition.download_history.has(download_automation_allowed()),
                         AirDcppAcquisition.bundle_id.is_not(None),
                         or_(
                             AirDcppAcquisition.next_retry_at.is_(None),

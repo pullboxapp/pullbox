@@ -496,8 +496,19 @@ async def test_lifespan_runs_restore_recovery_instead_of_cover_backfill(
     )
 
     async def recover_restore() -> dict[str, str]:
+        assert calls == ["held"]
         calls.append("restore")
         return {"status": "completed"}
+
+    async def prepare_restore(factory) -> bool:
+        assert "import_recovery_completed" not in _LIFESPAN_EVENTS
+        assert "scheduler_started" not in _LIFESPAN_EVENTS
+        calls.append("held")
+        return True
+
+    monkeypatch.setattr(
+        "pullbox.services.restore_recovery_service.prepare_restore_recovery", prepare_restore
+    )
 
     async def backfill(*, limit: int) -> int:
         calls.append(f"backfill:{limit}")
@@ -513,7 +524,10 @@ async def test_lifespan_runs_restore_recovery_instead_of_cover_backfill(
         await asyncio.sleep(0)
         await asyncio.sleep(0)
 
-    assert "restore" in calls
+    assert calls == ["held", "restore"]
+    assert "removal_recovery_completed" not in _LIFESPAN_EVENTS
+    assert "conversion_recovery_completed" not in _LIFESPAN_EVENTS
+    assert "import_recovery_completed" not in _LIFESPAN_EVENTS
     assert not any(call.startswith("backfill:") for call in calls)
     assert app_module.get_update_check_service() is _FakeUpdateCheckService.instances[-1]
 

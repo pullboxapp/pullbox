@@ -1,9 +1,8 @@
 """Post-restore aftercare for database restore-point recovery.
 
 Database restore points intentionally contain only the SQLite database. This
-service records a durable filesystem marker during restore so the next startup
-can rebuild derived state, such as local cover files and stale ComicVine
-metadata, once the restored database is active.
+service uses a durable marker to hold historical work before startup, then
+checks current files and chapter links without changing them.
 """
 
 from __future__ import annotations
@@ -22,25 +21,23 @@ from pullbox.core.backup_storage import sqlite_backup_path
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
 logger = structlog.get_logger(__name__)
 
 RESTORE_RECOVERY_MARKER_FILENAME = "restore_recovery_pending.json"
 RESTORE_RECOVERY_STATUS_FILENAME = "restore_recovery_status.json"
-_SWEEP_POLL_SECONDS = 5.0
 
 _STEP_DEFINITIONS = (
-    ("cover_backfill", "Backfill series cover cache"),
-    ("issue_catalog_sync", "Sync ComicVine issue catalogs"),
-    ("metadata_refresh", "Refresh stale series metadata"),
+    ("held", "Historical work"),
+    ("files", "Library files"),
+    ("chapters", "Story Arc chapters"),
 )
 
 _DB_CHECK_RECOMMENDATION = {
     "key": "db_check",
-    "label": "Run Utilities > Database Check",
-    "message": (
-        "Database restore points do not inspect your library files. Run Database Check "
-        "when restoring onto a different filesystem or after moving library paths."
-    ),
+    "label": "Utilities > Database Check",
+    "message": "Review library registrations and file paths before making repairs.",
 }
 
 
@@ -149,120 +146,119 @@ def get_restore_recovery_status(*, data_dir: Path | None = None) -> dict[str, An
     return status
 
 
-async def _run_cover_backfill_step() -> str:
-    from pullbox.tasks.cover_backfill_task import backfill_series_covers
+def _pending(data_dir: Path | None) -> dict[str, Any] | None:
+    path = _marker_path(data_dir)
+    if sqlite_backup_path(get_settings().db_url) is None or not path.exists():
+        return None
+    marker = _read_json(path)
+    if not marker or not marker.get("requested_at") or not marker.get("restore_filename"):
+        raise RuntimeError("Invalid restore marker. Cannot safely resume historical work.")
+    return marker
 
-    stats = await backfill_series_covers()
-    return (
-        f"Processed {stats.processed} series covers; downloaded {stats.downloaded}, "
-        f"linked {stats.linked_existing}, failed {stats.failed}."
+
+async def prepare_restore_recovery(
+    factory: async_sessionmaker[AsyncSession], *, data_dir: Path | None = None
+) -> bool:
+    """Fence historical work synchronously, before any startup recovery or scheduling."""
+    from pullbox.services.restore_holds import hold_restored_work
+
+    marker = _pending(data_dir)
+    if not marker:
+        return False
+    held = await hold_restored_work(factory, marker["requested_at"])
+    logger.info("restore_work_held", **held)
+    return True
+
+
+def _describe(key: str, result: dict[str, Any]) -> tuple[bool, str]:
+    if key == "held":
+        if not any(result.values()):
+            return False, "No unfinished work found."
+        counts = ", ".join(f"{k.replace('_', ' ')}: {n}" for k, n in result.items() if n)
+        return True, f"Held for review: {counts}. Check Queue and History before resuming."
+    if key == "files":
+        message = (
+            f"{result['verified']} verified, {result['changed']} changed, "
+            f"{result['missing']} missing, "
+            f"{result['unverified']} without a checksum, {result['unavailable']} inaccessible. "
+            f"Registrations without an issue: {result['detached']}."
+        )
+        return any(
+            result[k] for k in ("changed", "missing", "unverified", "unavailable", "detached")
+        ), message
+    return bool(result["missing"]), (
+        f"{result['missing']} missing chapter links. "
+        f"Exact matches available for review: {result['exact']}."
     )
 
 
-async def _run_issue_sync_step() -> str:
-    from pullbox.tasks.metadata_task import sync_new_issues
-
-    result = await sync_new_issues()
-    if result.status == "waiting":
-        await _wait_for_metadata_sweep("sync_new_issues")
-    return "ComicVine issue catalog sync completed."
-
-
-async def _run_metadata_refresh_step() -> str:
-    from pullbox.tasks.metadata_task import refresh_metadata
-
-    result = await refresh_metadata()
-    if result.status == "waiting":
-        await _wait_for_metadata_sweep("refresh_metadata")
-    return "Series metadata refresh completed."
-
-
-async def _wait_for_metadata_sweep(task_id: str) -> None:
-    """Observe scheduled continuation batches without holding a database transaction."""
+async def run_restore_recovery_if_pending(*, data_dir: Path | None = None) -> dict[str, Any] | None:
+    """Report differences only. A restart may repeat the read, never the queue hold."""
     from pullbox.database import get_session_factory
-    from pullbox.tasks.metadata_sweep_state import load_sweep
+    from pullbox.services.restore_holds import hold_restored_work
+    from pullbox.services.restore_reconciliation import check_chapters, check_files
 
+    marker = _pending(data_dir)
+    if not marker:
+        return None
     factory = get_session_factory()
-    while True:
-        async with factory() as session:
-            state = await load_sweep(session, task_id)
-        if not state.active:
-            return
-        # The scheduler owns remaining work and provider cooldowns. Cancellation
-        # leaves the restore marker and durable sweep checkpoint for startup.
-        await asyncio.sleep(_SWEEP_POLL_SECONDS)
-
-
-async def run_restore_recovery_if_pending(
-    *,
-    data_dir: Path | None = None,
-) -> dict[str, Any] | None:
-    """Run post-restore aftercare once when a restore marker is present."""
-    if sqlite_backup_path(get_settings().db_url) is None:
-        return None
-    marker_path = _marker_path(data_dir)
-    marker = _read_json(marker_path)
-    if marker is None:
-        return None
-
-    restore_filename = str(marker.get("restore_filename") or "")
-    requested_at = str(marker.get("requested_at") or _utc_now())
-    status: dict[str, Any] = {
+    token = marker["requested_at"]
+    status = {
+        **_idle_status(),
+        **marker,
         "status": "running",
-        "restore_filename": restore_filename,
-        "requested_at": requested_at,
         "started_at": _utc_now(),
-        "completed_at": None,
-        "current_step": None,
-        "message": "Post-restore recovery is rebuilding derived metadata.",
+        "message": "Checking restored records against your library. No repairs will be made.",
         "steps": _empty_step_status(),
-        "recommendations": [_DB_CHECK_RECOMMENDATION],
+        "recommendations": [],
     }
-    _write_json(_status_path(data_dir), status)
-    logger.info("restore_recovery_started", restore_filename=restore_filename)
 
-    runners = (
-        _run_cover_backfill_step,
-        _run_issue_sync_step,
-        _run_metadata_refresh_step,
-    )
-    failed = 0
-    for index, runner in enumerate(runners):
-        step = status["steps"][index]
+    def save() -> bool:
+        # A new restore supersedes an unfinished report.
+        if _pending(data_dir) != marker:
+            return False
+        _write_json(_status_path(data_dir), status)
+        return True
+
+    held = await hold_restored_work(factory, token)
+    checks = {"files": check_files, "chapters": check_chapters}
+    for step in status["steps"]:
+        key = step["key"]
         step["status"] = "running"
-        status["current_step"] = step["key"]
-        _write_json(_status_path(data_dir), status)
-
+        status["current_step"] = key
+        if not save():
+            return None
         try:
-            step["message"] = await runner()
-            step["status"] = "completed"
-        except Exception as exc:
-            failed += 1
-            step["status"] = "failed"
-            step["message"] = str(exc)
-            logger.warning(
-                "restore_recovery_step_failed",
-                step=step["key"],
-                restore_filename=restore_filename,
-                exc_info=exc,
+            result = held if key == "held" else await checks[key](factory)
+            attention, step["message"] = _describe(key, result)
+            status[key] = result
+            step["status"] = "attention" if attention else "completed"
+            if key == "files" and attention:
+                status["recommendations"].append(_DB_CHECK_RECOMMENDATION)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("restore_review_step_failed", step=key)
+            step.update(
+                status="failed",
+                message="Check incomplete. See the application log and restart to retry.",
             )
-        _write_json(_status_path(data_dir), status)
-
-    status["completed_at"] = _utc_now()
-    status["current_step"] = None
-    if failed:
-        status["status"] = "attention"
-        status["message"] = "Post-restore recovery completed but needs attention."
-    else:
-        status["status"] = "completed"
-        status["message"] = "Post-restore recovery completed."
-
-    _write_json(_status_path(data_dir), status)
-    marker_path.unlink(missing_ok=True)
-    logger.info(
-        "restore_recovery_completed",
-        restore_filename=restore_filename,
-        status=status["status"],
-        failed_steps=failed,
+    failed = any(s["status"] == "failed" for s in status["steps"])
+    review = any(s["status"] == "attention" for s in status["steps"])
+    status.update(
+        status="attention" if failed or review else "completed",
+        current_step=None,
+        completed_at=None if failed else _utc_now(),
+        message=(
+            "Some checks did not finish."
+            if failed
+            else "Review the differences below."
+            if review
+            else "Post-restore checks complete."
+        )
+        + " No files, checksums or chapter links were changed.",
     )
+    if save() and not failed:
+        _marker_path(data_dir).unlink(missing_ok=True)
+    logger.info("restore_review_finished", status=status["status"])
     return status

@@ -73,67 +73,32 @@ def _sync_patches(factory, service, scheduler, *, search=False):
 
 
 @pytest.mark.parametrize("task_id", ["sync_new_issues", "refresh_metadata"])
-@pytest.mark.parametrize("restart", [False, True])
-async def test_restore_waits_for_remaining_metadata_batches(
-    restore_db_factory, tmp_path, monkeypatch, task_id, restart
+async def test_restore_holds_historical_batches_without_starting_provider_requests(
+    restore_db_factory, tmp_path, monkeypatch, task_id
 ):
     from pullbox.services import restore_recovery_service as service
-    from pullbox.tasks import metadata_task
-    from pullbox.tasks.metadata_sweep_state import load_sweep
 
-    db_factory = restore_db_factory
     for identifier in (91001, 91002, 91003):
-        await _create_series(db_factory, comicvine_id=identifier)
-    monkeypatch.setattr(metadata_task, "_METADATA_BATCH_SIZE", 2)
-    monkeypatch.setattr(
-        service, "_run_cover_backfill_step", AsyncMock(return_value="Covers checked")
-    )
-    other_step = (
-        "_run_metadata_refresh_step" if task_id == "sync_new_issues" else "_run_issue_sync_step"
-    )
-    monkeypatch.setattr(service, other_step, AsyncMock(return_value="Other step checked"))
-    monkeypatch.setattr("pullbox.database.get_session_factory", lambda: db_factory)
-    # The observer must await the scheduler's next batch, not run a second sweep itself.
-    monkeypatch.setattr(service, "_SWEEP_POLL_SECONDS", 0.01, raising=False)
+        await _create_series(restore_db_factory, comicvine_id=identifier)
+    async with restore_db_factory.begin() as session:
+        await save_sweep(session, task_id, MetadataSweep(cursor=2, upper_bound=3, active=True))
+    monkeypatch.setattr("pullbox.database.get_session_factory", lambda: restore_db_factory)
     svc = _make_metadata_svc([])
     service.mark_restore_recovery_pending("restore.zip", data_dir=tmp_path)
-    restore_task = None
-    try:
-        with _sync_patches(db_factory, svc, _make_scheduler()):
-            restore_task = asyncio.create_task(
-                service.run_restore_recovery_if_pending(data_dir=tmp_path)
-            )
-            async with asyncio.timeout(3):
-                while True:
-                    async with db_factory() as session:
-                        state = await load_sweep(session, task_id)
-                    if state.active and state.cursor == 2:
-                        break
-                    await asyncio.sleep(0.01)
-            await asyncio.sleep(0.03)
-            assert not restore_task.done(), "Restore must not finish with a pending metadata batch"
-            assert service.has_pending_restore_recovery(data_dir=tmp_path)
-            assert service.get_restore_recovery_status(data_dir=tmp_path)["status"] == "running"
-            if restart:
-                restore_task.cancel()
-                with pytest.raises(asyncio.CancelledError):
-                    await restore_task
-                assert service.has_pending_restore_recovery(data_dir=tmp_path)
-                restore_task = asyncio.create_task(
-                    service.run_restore_recovery_if_pending(data_dir=tmp_path)
-                )
-            else:
-                await getattr(metadata_task, task_id)()
-            result = await asyncio.wait_for(restore_task, 3)
-        assert result["status"] == "completed"
-        assert not service.has_pending_restore_recovery(data_dir=tmp_path)
+    with _sync_patches(restore_db_factory, svc, _make_scheduler()):
+        await service.prepare_restore_recovery(restore_db_factory, data_dir=tmp_path)
+        report = await service.run_restore_recovery_if_pending(data_dir=tmp_path)
+        assert report["held"]["continuations"] == 1
+        async with restore_db_factory() as db:
+            state = await load_sweep(db, task_id)
+            assert not state.active and state.cursor == 2
+        assert not svc.mock_calls
+        # A subsequent normal sweep starts from the beginning, not the old checkpoint.
+        monkeypatch.setattr(metadata_task, "_METADATA_BATCH_SIZE", 2)
+        await getattr(metadata_task, task_id)()
+        await getattr(metadata_task, task_id)()
         calls = svc.fetch_series if task_id == "sync_new_issues" else svc.refresh_series
         assert calls.await_count == 3
-    finally:
-        if restore_task is not None and not restore_task.done():
-            restore_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await restore_task
 
 
 @pytest.mark.parametrize("task_id", ["sync_new_issues", "refresh_metadata"])

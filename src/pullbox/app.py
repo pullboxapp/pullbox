@@ -254,6 +254,17 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
 
     await _run_dev_auto_migrations_if_enabled()
 
+    from pullbox.services.restore_recovery_service import (
+        has_pending_restore_recovery,
+        prepare_restore_recovery,
+        run_restore_recovery_if_pending,
+    )
+
+    # Fail closed: a snapshot's queued work must be held before any worker starts.
+    restore_recovery_pending = has_pending_restore_recovery()
+    if restore_recovery_pending and not await prepare_restore_recovery(get_session_factory()):
+        raise RuntimeError("Restore marker changed during startup.")
+
     from pullbox.services.metadata_proxy import load_proxy
 
     async with get_session_factory()() as session:
@@ -290,47 +301,50 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     event_bus.subscribe(SeriesAdded, on_series_added)
     logger.debug("event_subscribers_registered", count=4)
 
-    # Reconcile persisted library paths to the active runtime root before any
-    # startup task touches tracked series or library files.
-    try:
-        from pullbox.services.library_service import reconcile_runtime_library_paths
+    if not restore_recovery_pending:
+        # Reconcile persisted library paths to the active runtime root before any
+        # startup task touches tracked series or library files.
+        try:
+            from pullbox.services.library_service import reconcile_runtime_library_paths
 
-        factory = get_session_factory()
-        async with factory() as session:
-            reconciliation = await reconcile_runtime_library_paths(session, settings.library_root)
-            if reconciliation:
-                if reconciliation.get("rebind_required") is True:
-                    logger.warning("library_path_rebind_required", **reconciliation)
-                elif reconciliation.get("status") == "root_unavailable":
-                    logger.warning("runtime_library_root_unavailable", **reconciliation)
-                else:
-                    await session.commit()
-                    logger.info("runtime_library_root_bootstrapped", **reconciliation)
-    except Exception:
-        logger.warning("library_path_reconciliation_failed", exc_info=True)
+            factory = get_session_factory()
+            async with factory() as session:
+                reconciliation = await reconcile_runtime_library_paths(
+                    session, settings.library_root
+                )
+                if reconciliation:
+                    if reconciliation.get("rebind_required") is True:
+                        logger.warning("library_path_rebind_required", **reconciliation)
+                    elif reconciliation.get("status") == "root_unavailable":
+                        logger.warning("runtime_library_root_unavailable", **reconciliation)
+                    else:
+                        await session.commit()
+                        logger.info("runtime_library_root_bootstrapped", **reconciliation)
+        except Exception:
+            logger.warning("library_path_reconciliation_failed", exc_info=True)
 
-    # Restore uncommitted removals before conversion recovery or background writers.
-    from pullbox.services.library_removal import recover_library_removals
+        # Restore uncommitted removals before conversion recovery or background writers.
+        from pullbox.services.library_removal import recover_library_removals
 
-    async with get_session_factory()() as session:
-        await recover_library_removals(session)
+        async with get_session_factory()() as session:
+            await recover_library_removals(session)
 
-    # Retained conversion intent must be reconciled before background file writers.
-    from pullbox.services.library_conversion_recovery import recover_library_conversions
+        # Retained conversion intent must be reconciled before background file writers.
+        from pullbox.services.library_conversion_recovery import recover_library_conversions
 
-    async with get_session_factory()() as session:
-        await recover_library_conversions(session)
+        async with get_session_factory()() as session:
+            await recover_library_conversions(session)
 
-    # One-time migration: move covers from series folders to .covers/
-    from pullbox.core.cover_migration import migrate_covers_to_dotcovers
+        # One-time migration: move covers from series folders to .covers/
+        from pullbox.core.cover_migration import migrate_covers_to_dotcovers
 
-    try:
-        factory = get_session_factory()
-        migrated = await migrate_covers_to_dotcovers(factory)
-        if migrated:
-            logger.info("covers_migrated_at_startup", files_moved=migrated)
-    except Exception:
-        logger.warning("cover_migration_failed", subsystem="cover_migration", exc_info=True)
+        try:
+            factory = get_session_factory()
+            migrated = await migrate_covers_to_dotcovers(factory)
+            if migrated:
+                logger.info("covers_migrated_at_startup", files_moved=migrated)
+        except Exception:
+            logger.warning("cover_migration_failed", subsystem="cover_migration", exc_info=True)
 
     # Ensure utility directories (trash and export) exist
     from pullbox.services.library_trash_cleanup import cleanup_trash
@@ -373,10 +387,12 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
             library_root=settings.library_root,
             data_dir=settings.data_dir,
         )
-        await ensure_utility_directories(trash_dir, export_dir)
-        retention_days = int(util_cfg.get("utility_trash_retention_days", "30") or "30")
-        async with factory() as session:
-            await cleanup_trash(session, trash_dir, retention_days=retention_days)
+        if not restore_recovery_pending:
+            await ensure_utility_directories(trash_dir, export_dir)
+            retention_days = int(util_cfg.get("utility_trash_retention_days", "30") or "30")
+            async with factory() as session:
+                await cleanup_trash(session, trash_dir, retention_days=retention_days)
+
     except Exception:
         logger.warning("utility_directory_creation_failed", subsystem="utility_dirs", exc_info=True)
 
@@ -446,7 +462,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         set_import_runner(import_runner)
         # Reconcile durable import/control state before the scheduler can claim
         # Story Arc work. Dispatch itself remains asynchronous inside the runner.
-        recovered = await import_runner.recover_and_dispatch()
+        recovered = 0 if restore_recovery_pending else await import_runner.recover_and_dispatch()
         if recovered:
             logger.info("import_jobs_recovered_at_startup", count=recovered)
     except Exception as exc:
@@ -467,21 +483,23 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         direct_runtime = build_direct_acquisition_runtime()
         direct_runner = DirectAcquisitionRunner(factory, executor=direct_runtime)
         set_direct_acquisition_runner(direct_runner)
-        direct_recovery_task = asyncio.create_task(direct_runner.recover_and_dispatch())
-        _startup_background_tasks.add(direct_recovery_task)
+        if not restore_recovery_pending:
+            direct_recovery_task = asyncio.create_task(direct_runner.recover_and_dispatch())
+            _startup_background_tasks.add(direct_recovery_task)
 
-        def _cleanup_direct_recovery_task(task: asyncio.Task[object]) -> None:
-            _startup_background_tasks.discard(task)
-            with suppress(asyncio.CancelledError):
-                exc = task.exception()
-                if exc is not None:
-                    logger.warning("direct_acquisition_recovery_failed", exc_info=exc)
-                    return
-                recovered = task.result()
-                if isinstance(recovered, int) and recovered:
-                    logger.info("direct_acquisitions_recovered_at_startup", count=recovered)
+            def _cleanup_direct_recovery_task(task: asyncio.Task[object]) -> None:
+                _startup_background_tasks.discard(task)
+                with suppress(asyncio.CancelledError):
+                    exc = task.exception()
+                    if exc is not None:
+                        logger.warning("direct_acquisition_recovery_failed", exc_info=exc)
+                        return
+                    recovered = task.result()
+                    if isinstance(recovered, int) and recovered:
+                        logger.info("direct_acquisitions_recovered_at_startup", count=recovered)
 
-        direct_recovery_task.add_done_callback(_cleanup_direct_recovery_task)
+            direct_recovery_task.add_done_callback(_cleanup_direct_recovery_task)
+
     except Exception:
         set_direct_acquisition_runner(None)
         logger.warning(
@@ -515,6 +533,8 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         factory = get_session_factory()
 
         async def _resume_deferred_import_metadata() -> tuple[int, int]:
+            if restore_recovery_pending:
+                return 0, 0
             async with factory() as session:
                 import_service = await build_import_service(session)
             # Each lane owns its sessions and already shares provider rate limiting.
@@ -687,42 +707,37 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     scheduler.register_tasks(overrides=overrides)
     await scheduler.load_persisted_stats()
     scheduler.start()
-    try:
-        from pullbox.tasks.search_task import recover_wanted_search_sweep_schedule
+    if not restore_recovery_pending:
+        try:
+            from pullbox.tasks.search_task import recover_wanted_search_sweep_schedule
 
-        await recover_wanted_search_sweep_schedule()
-    except Exception:
-        logger.warning("search_wanted_sweep_recovery_failed", exc_info=True)
+            await recover_wanted_search_sweep_schedule()
+        except Exception:
+            logger.warning("search_wanted_sweep_recovery_failed", exc_info=True)
 
-    try:
-        from pullbox.tasks.metadata_sweep_state import recover_metadata_sweep_schedules
+        try:
+            from pullbox.tasks.metadata_sweep_state import recover_metadata_sweep_schedules
 
-        await recover_metadata_sweep_schedules()
-    except Exception:
-        logger.warning("metadata_sweep_recovery_failed", exc_info=True)
+            await recover_metadata_sweep_schedules()
+        except Exception:
+            logger.warning("metadata_sweep_recovery_failed", exc_info=True)
 
-    search_on_add_recovery_task = asyncio.create_task(recover_recent_search_on_add_misses())
-    _startup_background_tasks.add(search_on_add_recovery_task)
+        search_on_add_recovery_task = asyncio.create_task(recover_recent_search_on_add_misses())
+        _startup_background_tasks.add(search_on_add_recovery_task)
 
-    def _cleanup_search_on_add_recovery_task(task: asyncio.Task[object]) -> None:
-        _startup_background_tasks.discard(task)
-        with suppress(asyncio.CancelledError):
-            exc = task.exception()
-            if exc is not None:
-                logger.warning("search_on_add_recovery_startup_failed", exc_info=exc)
-                return
-            recovered = task.result()
-            if isinstance(recovered, int) and recovered:
-                logger.info("search_on_add_recovered_at_startup", count=recovered)
+        def _cleanup_search_on_add_recovery_task(task: asyncio.Task[object]) -> None:
+            _startup_background_tasks.discard(task)
+            with suppress(asyncio.CancelledError):
+                exc = task.exception()
+                if exc is not None:
+                    logger.warning("search_on_add_recovery_startup_failed", exc_info=exc)
+                    return
+                recovered = task.result()
+                if isinstance(recovered, int) and recovered:
+                    logger.info("search_on_add_recovered_at_startup", count=recovered)
 
-    search_on_add_recovery_task.add_done_callback(_cleanup_search_on_add_recovery_task)
+        search_on_add_recovery_task.add_done_callback(_cleanup_search_on_add_recovery_task)
 
-    from pullbox.services.restore_recovery_service import (
-        has_pending_restore_recovery,
-        run_restore_recovery_if_pending,
-    )
-
-    restore_recovery_pending = has_pending_restore_recovery()
     if restore_recovery_pending:
         restore_recovery_task = asyncio.create_task(run_restore_recovery_if_pending())
         _startup_background_tasks.add(restore_recovery_task)
@@ -769,19 +784,20 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         _startup_background_tasks.add(number_task)
         number_task.add_done_callback(_cleanup_startup_task)
 
-    from pullbox.services.whats_new_refresh_queue import refresh_whats_new_cache_if_needed
+    if not restore_recovery_pending:
+        from pullbox.services.whats_new_refresh_queue import refresh_whats_new_cache_if_needed
 
-    startup_whats_new_task = asyncio.create_task(refresh_whats_new_cache_if_needed())
-    _startup_background_tasks.add(startup_whats_new_task)
+        startup_whats_new_task = asyncio.create_task(refresh_whats_new_cache_if_needed())
+        _startup_background_tasks.add(startup_whats_new_task)
 
-    def _cleanup_whats_new_startup_task(task: asyncio.Task[object]) -> None:
-        _startup_background_tasks.discard(task)
-        with suppress(asyncio.CancelledError):
-            exc = task.exception()
-            if exc is not None:
-                logger.warning("whats_new_startup_task_failed", exc_info=exc)
+        def _cleanup_whats_new_startup_task(task: asyncio.Task[object]) -> None:
+            _startup_background_tasks.discard(task)
+            with suppress(asyncio.CancelledError):
+                exc = task.exception()
+                if exc is not None:
+                    logger.warning("whats_new_startup_task_failed", exc_info=exc)
 
-    startup_whats_new_task.add_done_callback(_cleanup_whats_new_startup_task)
+        startup_whats_new_task.add_done_callback(_cleanup_whats_new_startup_task)
 
     # Initialize the utility job queue manager
     from pullbox.utilities.executors.db_check_cleanup import DBCheckCleanupExecutor
@@ -815,22 +831,23 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     set_queue_manager(queue_mgr)
     logger.debug("utility_queue_manager_initialized")
 
-    utility_queue_task = asyncio.create_task(queue_mgr.recover_and_dispatch())
-    _startup_background_tasks.add(utility_queue_task)
+    if not restore_recovery_pending:
+        utility_queue_task = asyncio.create_task(queue_mgr.recover_and_dispatch())
+        _startup_background_tasks.add(utility_queue_task)
 
-    def _cleanup_utility_queue_task(task: asyncio.Task[object]) -> None:
-        _startup_background_tasks.discard(task)
-        with suppress(asyncio.CancelledError):
-            exc = task.exception()
-            if exc is not None:
-                logger.warning("utility_queue_startup_failed", exc_info=exc)
-                return
+        def _cleanup_utility_queue_task(task: asyncio.Task[object]) -> None:
+            _startup_background_tasks.discard(task)
+            with suppress(asyncio.CancelledError):
+                exc = task.exception()
+                if exc is not None:
+                    logger.warning("utility_queue_startup_failed", exc_info=exc)
+                    return
 
-            recovered = task.result()
-            if isinstance(recovered, int) and recovered:
-                logger.info("utility_jobs_recovered_at_startup", count=recovered)
+                recovered = task.result()
+                if isinstance(recovered, int) and recovered:
+                    logger.info("utility_jobs_recovered_at_startup", count=recovered)
 
-    utility_queue_task.add_done_callback(_cleanup_utility_queue_task)
+        utility_queue_task.add_done_callback(_cleanup_utility_queue_task)
 
     # Initialize update check service — check on startup, then daily
     from pullbox.services.update_check import UpdateCheckService
