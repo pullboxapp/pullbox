@@ -3,11 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from typing import Any
 
+import structlog
+from sqlalchemy.exc import OperationalError
+
+from pullbox.core.sqlite_lock import is_sqlite_locked_error
 from pullbox.services.utility_operation_progress import project_utility_operation_progress
 from pullbox.utilities.job_queue_state import transition_job_state
 from pullbox.utilities.models import JobState, UtilityJob
+
+logger = structlog.get_logger()
+_MAX_BUSY_POLLS = 3
 
 
 async def drain_task(task: asyncio.Task[Any]) -> Any:
@@ -30,15 +38,33 @@ async def wait_for_dispatch_batch(
 ) -> None:
     """Signal cooperative workers, then wait for all source mutations and journals."""
     request_cancel = getattr(worker_pool, "request_cancel", lambda: None)
+    busy_polls = 0
     try:
         while not task.done():
             done, _ = await asyncio.wait({task}, timeout=0.2)
             if done:
                 break
-            async with session_factory() as session:
-                job = await session.get(UtilityJob, job_id)
-                if job is None or job.state in {JobState.CANCELLING, JobState.CANCELLED}:
-                    request_cancel()
+            try:
+                async with session_factory() as session:
+                    job = await session.get(UtilityJob, job_id)
+                    cancelling = job is None or job.state in {
+                        JobState.CANCELLING,
+                        JobState.CANCELLED,
+                    }
+            except OperationalError as exc:
+                if not isinstance(exc.orig, sqlite3.OperationalError) or not is_sqlite_locked_error(
+                    exc.orig
+                ):
+                    raise
+                busy_polls += 1
+                if busy_polls >= _MAX_BUSY_POLLS:
+                    raise
+                # Recheck task completion before the next poll. Never replay the batch.
+                logger.warning("utility_control_poll_busy", job_id=job_id, attempt=busy_polls)
+                continue
+            busy_polls = 0
+            if cancelling:
+                request_cancel()
         await task
     except asyncio.CancelledError:
         request_cancel()

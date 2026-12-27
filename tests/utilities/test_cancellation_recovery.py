@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import sys
 import time
 import zipfile
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from pullbox.models.operation_progress import OperationProgress
@@ -23,6 +25,7 @@ from pullbox.utilities.executors.file_converter import FileConverterExecutor
 from pullbox.utilities.executors.mass_convert_pipeline import MassConvertPipelineExecutor
 from pullbox.utilities.job_queue import JobQueueManager
 from pullbox.utilities.job_queue_batch_state import lease_dispatch_batch
+from pullbox.utilities.job_queue_cancellation import wait_for_dispatch_batch
 from pullbox.utilities.models import (
     ItemState,
     JobState,
@@ -196,6 +199,56 @@ async def test_repeated_cancel_does_not_duplicate_rollback(session_factory: Any)
             ).scalars()
         )
         assert len(children) == 1
+
+
+@pytest.mark.parametrize("scenario", ["finished", "cancel", "persistent", "other"])
+async def test_locked_control_poll_does_not_replay_or_lose_a_batch(scenario: str) -> None:
+    """A connection can be busy while the worker commits its result."""
+    finish = asyncio.Event()
+    calls = polls = cancels = 0
+
+    class Worker:
+        def request_cancel(self) -> None:
+            nonlocal cancels
+            cancels += 1
+            finish.set()
+
+    async def batch() -> None:
+        nonlocal calls
+        calls += 1
+        await finish.wait()
+
+    @asynccontextmanager
+    async def poll() -> AsyncIterator[Any]:
+        nonlocal polls
+        polls += 1
+        if scenario == "cancel" and polls == 2:
+            yield session
+            return
+        if scenario == "finished":
+            finish.set()
+        reason = "disk I/O error" if scenario == "other" else "database is locked"
+        raise OperationalError("PRAGMA journal_mode=WAL", (), sqlite3.OperationalError(reason))
+
+    class Cancelling:
+        async def get(self, model: Any, job_id: str) -> UtilityJob:
+            assert model is UtilityJob and job_id == "test"
+            return UtilityJob(state=JobState.CANCELLING)
+
+    session = Cancelling()
+    task = asyncio.create_task(batch())
+    control = wait_for_dispatch_batch(
+        task, session_factory=poll, job_id="test", worker_pool=Worker()
+    )
+    async with asyncio.timeout(6):
+        if scenario in {"persistent", "other"}:
+            with pytest.raises(OperationalError):
+                await control
+        else:
+            await control
+    assert task.done() and calls == 1
+    assert polls == {"finished": 1, "cancel": 2, "persistent": 3, "other": 1}[scenario]
+    assert cancels == (0 if scenario == "finished" else 1)
 
 
 class BrokenFinalizer(StubExecutor):

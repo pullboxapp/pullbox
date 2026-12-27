@@ -10,7 +10,7 @@ from sqlalchemy import delete, func, select, update
 
 from pullbox.core.archive_metadata import read_archive_metadata
 from pullbox.core.metadata_identity import MetadataEntityKind
-from pullbox.models import Issue, LibraryFile, LibraryRoot, Series
+from pullbox.models import Issue, IssueVariant, LibraryFile, LibraryFileVariant, LibraryRoot, Series
 from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication
 from pullbox.models.library import LibraryFileStorageMode
 from pullbox.models.metadata_identity import IssueExternalIdentity
@@ -32,6 +32,7 @@ from pullbox.services.archive_metadata_publication import (
     record_archive_publication,
 )
 from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
+from pullbox.services.file_variants import _digest, placement
 from pullbox.services.metadata_baselines import load_metadata_baseline
 from tests.integration.metadata_identity.test_archive_metadata_publication import (
     load,
@@ -59,6 +60,54 @@ async def finish(factory, receipt, inspection):
         assert result is not None, "Published metadata must be finalized durably"
         assert result.state.value == "finalized"
         return result
+
+
+@pytest.mark.parametrize("case", ["legacy", "stale", "different_hash", "signed", "unidentified"])
+async def test_xml_rewrite_preserves_only_a_current_cover_choice(identity_probe_db, tmp_path, case):
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path, comicinfo=XML) as (_, _, plan):
+        fid = plan.target.binding.library_file_id
+        async with factory.begin() as db:
+            file = await db.get(LibraryFile, fid)
+            file.file_hash = "b" * 64 if case == "different_hash" else plan.source_digest
+            file.source_signature = {"original": "signature"} if case == "signed" else {}
+            previous = "0" * 64 if case == "stale" else placement(file)
+            cover = await db.scalar(
+                select(IssueVariant).where(IssueVariant.issue_id == file.issue_id)
+            )
+            if case != "unidentified":
+                db.add(
+                    LibraryFileVariant(
+                        library_file_id=fid,
+                        variant_id=cover.id,
+                        placement=previous,
+                        evidence=_digest(cover.variant_key),
+                        revision="a" * 32,
+                    )
+                )
+        receipt, inspection = await published(factory, plan)
+        async with factory() as db:
+            await finalize_archive_publication(db, receipt, inspection)
+            await db.rollback()
+        async with factory() as db:
+            choice = await db.scalar(select(LibraryFileVariant))
+            assert (choice.placement if choice else None) == (
+                None if case == "unidentified" else previous
+            )
+        await finish(factory, receipt, inspection)
+        async with factory() as db:
+            file = await db.get(LibraryFile, fid)
+            assert file.file_hash == plan.output_digest != plan.source_digest
+            choice = await db.scalar(select(LibraryFileVariant))
+            if case == "unidentified":
+                assert not choice
+                return
+            assert (choice.variant_id, choice.evidence) == (cover.id, _digest(cover.variant_key))
+            if case in {"legacy", "signed"}:
+                assert choice.placement == placement(file)
+            else:
+                assert choice.placement == previous != placement(file)
+            assert (choice.revision != "a" * 32) is (case == "legacy")
 
 
 @pytest.mark.parametrize(

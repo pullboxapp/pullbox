@@ -26,6 +26,7 @@ from pullbox.services.archive_metadata_publication import (
     load_archive_publication,
 )
 from pullbox.services.archive_series_metadata import project_archive_series
+from pullbox.services.file_variants import follow_verified_conversion, placement
 from pullbox.services.import_archive_publication import (
     acknowledge_import_archive_publication,
     require_import_archive_owner,
@@ -189,10 +190,19 @@ async def record_verified_archive_file(
         snapshot = dict(file.naming_snapshot)
         del snapshot["initial_projection"]
         file.naming_snapshot = snapshot
+    # Legacy placements depend on the archive bytes. A different pre-write
+    # checksum may indicate a replacement, not the file the user identified.
+    previous = (
+        placement(file)
+        if not file.source_signature and file.file_hash == plan.source_digest
+        else None
+    )
     file.file_size = plan.stage_fingerprint[2]
     file.page_count = plan.file_page_count
     file.file_modified_at = modified_at
     file.file_hash = plan.output_digest
+    if previous is not None:
+        await follow_verified_conversion(session, file, previous)
     file.has_comicinfo = True
     if (
         not plan.identity_only
