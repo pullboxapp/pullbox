@@ -212,6 +212,8 @@ async def test_bulk_delete_and_delete_context_branches(
         *,
         delete_files: bool = False,
         delete_folder: bool = False,
+        trash_dir=None,
+        verified_files=None,
     ) -> None:
         assert delete_files is True
         assert delete_folder is True

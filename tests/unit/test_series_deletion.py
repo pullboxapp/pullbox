@@ -19,6 +19,7 @@ Run:
 
 from __future__ import annotations
 
+import hashlib
 import os
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,7 +30,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from pullbox.core.exceptions import NotFoundError
+from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.models.download import (
     DownloadClientType,
     DownloadHistory,
@@ -79,11 +80,11 @@ async def session(
 
 
 @pytest.fixture
-async def library_root(session: AsyncSession) -> LibraryRoot:
+async def library_root(session: AsyncSession, tmp_path: Path) -> LibraryRoot:
     """Create a LibraryRoot record for LibraryFile FK."""
     root = LibraryRoot(
         name="Test Root",
-        path="/comics",
+        path=str(tmp_path),
         enabled=True,
         last_scan_at=datetime.now(tz=UTC),
     )
@@ -147,7 +148,10 @@ async def _seed_library_file(
     lf = LibraryFile(
         file_path=file_path,
         file_name=Path(file_path).name,
-        file_size=10_000_000,
+        file_hash=hashlib.sha256(Path(file_path).read_bytes()).hexdigest()
+        if Path(file_path).is_file()
+        else None,
+        file_size=Path(file_path).stat().st_size if Path(file_path).is_file() else 10_000_000,
         file_format=FileFormat.CBZ,
         match_confidence=MatchConfidence.HIGH,
         issue_id=issue_id,
@@ -350,19 +354,22 @@ class TestFileDeletion:
     async def test_delete_files_handles_unlink_os_error(
         self, session: AsyncSession, library_root: LibraryRoot
     ) -> None:
-        """OSError on unlink is logged but doesn't abort deletion."""
+        """An unlink failure must not silently detach an owned file."""
         series = await _seed_series(session)
         issue = await _seed_issue(session, series.id)
-        await _seed_library_file(session, issue.id, library_root.id)
+        path = Path(library_root.path) / "Batman 001.cbz"
+        path.write_bytes(b"kept")
+        file = await _seed_library_file(session, issue.id, library_root.id, file_path=str(path))
 
         with (
-            patch("pathlib.Path.is_file", return_value=True),
             patch("pathlib.Path.unlink", side_effect=OSError("Permission denied")),
+            pytest.raises(ValidationError, match="permissions"),
         ):
             await SeriesService.delete(session, series.id, delete_files=True)
-            await session.flush()
 
-        assert await session.get(Series, series.id) is None
+        assert path.read_bytes() == b"kept"
+        assert await session.get(Series, series.id) is series
+        assert await session.get(LibraryFile, file.id) is file
 
     @pytest.mark.asyncio
     async def test_delete_without_delete_files_preserves_files(
@@ -411,6 +418,7 @@ class TestFolderDeletion:
     """Series folder removal from disk."""
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("library_root")
     async def test_delete_folder_removes_directory(
         self, session: AsyncSession, tmp_path: Path
     ) -> None:
@@ -434,6 +442,7 @@ class TestFolderDeletion:
         assert await session.get(Series, series.id) is None
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("library_root")
     async def test_delete_folder_symlink_removed_not_followed(
         self, session: AsyncSession, tmp_path: Path
     ) -> None:
@@ -454,23 +463,27 @@ class TestFolderDeletion:
         assert (target / "file.txt").exists()
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("library_root")
     async def test_delete_folder_permission_error(
         self, session: AsyncSession, tmp_path: Path
     ) -> None:
-        """PermissionError on rmtree is logged but deletion proceeds."""
+        """A filesystem error must not be reported as a successful deletion."""
         folder = tmp_path / "Batman (2020)"
         folder.mkdir()
 
         series = await _seed_series(session, path=str(folder))
 
-        with patch("shutil.rmtree", side_effect=PermissionError("read-only")):
+        with (
+            patch("shutil.rmtree", side_effect=PermissionError("read-only")),
+            pytest.raises(ValidationError, match="permissions"),
+        ):
             await SeriesService.delete(session, series.id, delete_folder=True)
-            await session.flush()
 
-        # Series record still deleted even if folder removal failed
-        assert await session.get(Series, series.id) is None
+        assert folder.is_dir()
+        assert await session.get(Series, series.id) is series
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("library_root")
     async def test_delete_folder_with_non_pullbox_files(
         self, session: AsyncSession, tmp_path: Path
     ) -> None:
@@ -487,6 +500,7 @@ class TestFolderDeletion:
         assert not folder.exists()
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("library_root")
     async def test_delete_folder_special_characters_in_path(
         self, session: AsyncSession, tmp_path: Path
     ) -> None:
@@ -618,7 +632,7 @@ class TestFolderDeletion:
 
         folder = tmp_path / "Batman (2020)"
         folder.mkdir()
-        (folder / "Batman 001.cbz").write_bytes(b"data")
+        (folder / "series.json").write_bytes(b"{}")
 
         series = Series(
             title="Batman",
@@ -654,7 +668,7 @@ class TestFolderDeletion:
 
         folder = tmp_path / "Batman (2020) [cv-12345]"
         folder.mkdir()
-        (folder / "Batman 001.cbz").write_bytes(b"data")
+        (folder / "series.json").write_bytes(b"{}")
 
         series = Series(
             title="Batman",

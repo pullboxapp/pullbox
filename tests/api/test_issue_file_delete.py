@@ -134,6 +134,7 @@ async def _seed_owned_issue(
                 file_path=str(file_path),
                 file_name=file_path.name,
                 file_size=file_path.stat().st_size,
+                file_hash=hashlib.sha256(file_path.read_bytes()).hexdigest(),
                 file_format=FileFormat.CBZ,
                 file_modified_at=datetime.now(UTC),
                 match_confidence=MatchConfidence.HIGH,

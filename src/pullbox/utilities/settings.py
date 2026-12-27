@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -203,7 +204,7 @@ def build_trash_destination(
 
 def _dedupe_destination_path(path: Path) -> Path:
     """Return a non-conflicting filesystem path by appending a numeric suffix."""
-    if not path.exists():
+    if not os.path.lexists(path):
         return path
 
     parent = path.parent
@@ -217,9 +218,24 @@ def _dedupe_destination_path(path: Path) -> Path:
     counter = 1
     while True:
         candidate = parent / f"{stem} ({counter}){suffix}"
-        if not candidate.exists():
+        if not os.path.lexists(candidate):
             return candidate
         counter += 1
+
+
+_TRASH_BATCH = "Pullbox Trash %Y-%m-%d %H%M%S.%f UTC"
+
+
+def recent_trash_batch(path: Path, trash_dir: Path, cutoff_ns: int) -> bool:
+    """Only new grouped moves carry a timestamp; legacy loose files use their mtime."""
+    name = path.relative_to(trash_dir).parts[0]
+    if not name.startswith("Pullbox Trash "):
+        return False
+    try:
+        moved = datetime.strptime(name, _TRASH_BATCH).replace(tzinfo=UTC)
+    except ValueError:
+        return False
+    return moved.timestamp() * 1e9 > cutoff_ns
 
 
 def move_path_to_utility_trash(
@@ -228,20 +244,27 @@ def move_path_to_utility_trash(
     *,
     relative_path: str | Path | None = None,
 ) -> Path:
-    """Move a file or folder into utility trash and stamp it with the move time.
-
-    Retention cleanup operates on the trash path's modification time, so we
-    explicitly refresh the timestamp after moving to avoid immediately deleting
-    older sources that were just trashed.
-    """
+    """Give old descendants a full retention interval without touching shared inodes."""
+    trash_dir = trash_dir.absolute()
+    if trash_dir == Path(trash_dir.anchor) or trash_dir.resolve() != trash_dir:
+        raise ValueError("Trash must be a separate directory without symbolic links.")
+    if source.absolute().is_relative_to(trash_dir) or trash_dir.is_relative_to(source.absolute()):
+        raise ValueError("Trash must be separate from the selected file or folder.")
+    info = source.lstat()
+    grouped = not stat.S_ISREG(info.st_mode) or info.st_nlink > 1
+    now = datetime.now(UTC)
+    if grouped:
+        trash_dir = trash_dir / now.strftime(_TRASH_BATCH)
     trash_dest = _dedupe_destination_path(
         build_trash_destination(trash_dir, source, relative_path=relative_path)
     )
+    if not trash_dest.resolve().is_relative_to(trash_dir) or trash_dest.resolve() != trash_dest:
+        raise ValueError("Invalid destination in Trash.")
     trash_dest.parent.mkdir(parents=True, exist_ok=True)
 
     shutil.move(str(source), str(trash_dest))
-    now = datetime.now(UTC).timestamp()
-    os.utime(trash_dest, (now, now))
+    if not grouped:
+        os.utime(trash_dest, (now.timestamp(), now.timestamp()), follow_symlinks=False)
     return trash_dest
 
 

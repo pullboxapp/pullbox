@@ -1448,9 +1448,12 @@ async def delete_file_for_issue(
     issue_id: int,
     _user: AuthenticatedUser,
     session: DbSession,
+    expected_trash_enabled: bool | None = None,
 ) -> IssueFileDeleteResponse:
     """Delete or trash the library file linked to an issue."""
-    result = await delete_issue_library_file(session, issue_id)
+    result = await delete_issue_library_file(
+        session, issue_id, expected_trash_enabled=expected_trash_enabled
+    )
     logger.info(
         "issue_file_deleted",
         issue_id=result.issue_id,

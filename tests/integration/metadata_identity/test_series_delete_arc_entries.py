@@ -1,5 +1,6 @@
 """Deleting a series preserves accurate, reviewable entries in surviving reading orders."""
 
+import hashlib
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -91,6 +92,7 @@ async def test_series_delete_retains_surviving_reading_order(
             file_name=path.name,
             file_format=FileFormat.CBZ,
             file_size=path.stat().st_size,
+            file_hash=hashlib.sha256(path.read_bytes()).hexdigest(),
             file_modified_at=datetime.now(UTC),
         )
         db.add(f)

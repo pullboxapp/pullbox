@@ -36,6 +36,7 @@ Are you sure you want to delete {{ series.title }}? This removes the series and 
         body: JSON.stringify({
           delete_files: this.deleteFiles,
           delete_folder: this.deleteFolder,
+          expected_trash_enabled: {{ delete_trash_enabled|default(false)|tojson }},
         }),
       })
         .then(async (response) => {
@@ -72,13 +73,10 @@ Are you sure you want to delete {{ series.title }}? This removes the series and 
   {% set delete_files_disabled_expr = "deleteFolder" %}
   {% set folders_change_handler = "syncDeleteOptions()" %}
   {% set files_option_label = "Delete " ~ delete_managed_file_count ~ " file" ~ ("s" if delete_managed_file_count != 1 else "") ~ " from disk" %}
-  {% set files_option_copy = "This permanently removes Pullbox-managed comic files. Referenced files always stay on disk." %}
+  {% set disposition = "Move to Trash." if delete_trash_enabled else "Trash is off. Delete permanently." %}
+  {% set files_option_copy = disposition ~ " Only verified managed files are removed. Referenced files stay on disk." %}
   {% set folders_option_label = "Delete the series folder from disk" %}
-  {% if delete_referenced_file_count %}
-    {% set folders_option_copy = "Folders containing referenced files stay in place. Pullbox removes only eligible managed folders and files." %}
-  {% else %}
-    {% set folders_option_copy = "This permanently deletes the folder and everything inside it." %}
-  {% endif %}
+  {% set folders_option_copy = disposition ~ " Includes remaining folder contents. Shared folders and folders with referenced or unregistered comics stay in place." %}
   {% set modal_testid = "series-detail-delete-modal" %}
 
   {% include "components/series_delete_modal.html" %}

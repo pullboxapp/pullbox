@@ -11794,13 +11794,7 @@ function libraryBrowserPage(config) {
         (this.modalEntry && this.modalEntry.name) ||
         "this series";
       var base = "This folder is associated with the series " + title + " in Pullbox.";
-      if (this.deleteReferencedFileCount() > 0) {
-        return base + " Referenced files will stay on disk and be detached from Pullbox. Any folder containing them will also stay in place.";
-      }
-      if (this.deleteUsesTrash()) {
-        return base + " Deleting it will move the folder into the configured trash folder and remove the series and all issue records from the database.";
-      }
-      return base + " Deleting it will permanently remove the folder and delete the series and all issue records from the database.";
+      return base + " The series and its issue records will be removed. " + this.deleteFolderMessage();
     },
 
     deleteSeriesDispositionLabel: function () {
@@ -11808,18 +11802,15 @@ function libraryBrowserPage(config) {
         return "Detach referenced files; remove managed files only";
       }
       return this.deleteUsesTrash()
-        ? "Move folder to trash and delete series"
-        : "Permanent folder delete and series removal";
+        ? "Move to Trash and delete series"
+        : "Permanently delete and remove series";
     },
 
     deleteFolderMessage: function () {
-      if (this.deleteReferencedFileCount() > 0) {
-        return "Referenced files and any folder containing them will stay in place. Pullbox will detach their records and remove only managed files in this folder.";
-      }
-      if (this.deleteUsesTrash()) {
-        return "This will move the selected folder and everything inside it into the configured trash folder.";
-      }
-      return "This will permanently delete the selected folder and everything inside it.";
+      var action = this.deleteUsesTrash()
+        ? "Eligible files and folders will move to Trash."
+        : "Trash is off. Eligible files and folders will be permanently deleted.";
+      return action + " Shared folders, referenced files and unregistered comics stay on disk.";
     },
 
     deleteFileMessage: function () {
@@ -12395,6 +12386,7 @@ function libraryBrowserPage(config) {
             path: this.modalEntry.path,
             delete_files: this.deleteFiles,
             delete_folder: this.deleteFolder,
+            expected_trash_enabled: this.deleteUsesTrash(),
           }),
         });
         this.queueToastForNextPage("Delete completed.", "success");
@@ -20685,9 +20677,12 @@ function issueDetailPage(config) {
 
       var confirmed = await pbConfirm({
         title: "Delete Issue File",
-        message:
-          "This removes the linked file from your library and makes the issue importable again. This action cannot be rolled back.",
-        confirmText: "Delete File",
+        message: cfg.deleteReferenced
+          ? "The referenced file will stay on disk. Only its link to this issue will be removed."
+          : cfg.deleteTrashEnabled
+            ? "The verified comic file will move to Trash. You can import the issue again."
+            : "Trash is off. The verified comic file will be permanently deleted.",
+        confirmText: cfg.deleteReferenced ? "Detach file" : cfg.deleteTrashEnabled ? "Move to Trash" : "Delete File",
         destructive: true,
       });
       if (!confirmed) {
@@ -20704,7 +20699,7 @@ function issueDetailPage(config) {
           var data = await response.json().catch(function () {
             return {};
           });
-          throw new Error(data.detail || "Failed to delete issue file.");
+          throw new Error(_extractApiErrorMessage(response, data, "Failed to delete issue file."));
         }
         this.dispatchToast("Issue file deleted", "success");
         window.location.reload();

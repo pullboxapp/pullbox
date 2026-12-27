@@ -37,6 +37,7 @@ from pullbox.schemas.series import (
     SourceSeriesCreate,
 )
 from pullbox.services.cover_url_service import build_series_cover_url
+from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
 from pullbox.services.metadata_catalog_review import approve_catalog_review
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_identity_attachment import IdentityAttachmentConflictError
@@ -330,11 +331,28 @@ async def bulk_delete_series(
         reserve_series_arc_work,
     )
 
+    verified = None
+    trash_dir = None
+    if body.delete_files or body.delete_folder:
+        trash_dir = await resolve_configured_utility_trash_dir(
+            session, expected_trash_enabled=body.expected_trash_enabled
+        )
     if len(body.series_ids) > 1:
+        await check_series_arc_work(session, body.series_ids)
         if body.delete_files or body.delete_folder:
+            from pullbox.models.issue import Issue
+            from pullbox.models.library import LibraryFile
+            from pullbox.services.library_disposal import verify_files
+
+            files = (
+                await session.scalars(
+                    select(LibraryFile)
+                    .join(Issue, LibraryFile.issue_id == Issue.id)
+                    .where(Issue.series_id.in_(body.series_ids))
+                )
+            ).all()
+            verified = await verify_files(session, files)
             await reserve_series_arc_work(session, body.series_ids)
-        else:
-            await check_series_arc_work(session, body.series_ids)
     deleted = 0
     skipped = 0
     for sid in body.series_ids:
@@ -344,6 +362,8 @@ async def bulk_delete_series(
                 sid,
                 delete_files=body.delete_files,
                 delete_folder=body.delete_folder,
+                verified_files=verified,
+                trash_dir=trash_dir,
             )
             deleted += 1
         except NotFoundError:
@@ -361,6 +381,7 @@ async def build_series_delete_context(
     """Build truthful delete-modal context from the real filesystem state."""
     context = await SeriesService.build_delete_context(session, body.series_ids)
     return SeriesDeleteContextResponse(
+        trash_enabled=await resolve_configured_utility_trash_dir(session) is not None,
         series_count=context.series_count,
         linked_file_count=context.linked_file_count,
         managed_file_count=context.managed_file_count,

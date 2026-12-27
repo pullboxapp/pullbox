@@ -139,6 +139,7 @@ class LibraryBrowserDeleteRequest(BaseModel):
     path: str = Field(..., min_length=1, description="Absolute library path to trash")
     delete_files: bool = False
     delete_folder: bool = False
+    expected_trash_enabled: bool | None = None
 
 
 class LibraryBrowserConvertRequest(BaseModel):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -19,7 +20,7 @@ from pullbox.models.library import (
     MatchConfidence,
 )
 from pullbox.models.series import Series, SeriesStatus
-from pullbox.services import library_delete_service
+from pullbox.services import library_delete_service, library_disposal, series_delete_targets
 from pullbox.services.library_delete_service import (
     LibraryDeleteContext,
     build_delete_context,
@@ -74,6 +75,9 @@ async def _seed_series_issue_file(
         file_path=str(file_path),
         file_name=file_path.name,
         file_size=file_path.stat().st_size if file_path.exists() else 10,
+        file_hash=hashlib.sha256(file_path.read_bytes()).hexdigest()
+        if file_path.is_file()
+        else None,
         file_format=FileFormat.CBZ,
         file_modified_at=datetime.now(tz=UTC),
         match_confidence=MatchConfidence.HIGH,
@@ -99,17 +103,17 @@ def test_path_helpers_and_permanent_delete(tmp_path: Path) -> None:
         child.resolve(strict=False)
     )
 
-    library_delete_service._delete_path_permanently(file_path)
+    library_disposal.delete_path_permanently(file_path)
     assert not file_path.exists()
 
     nested = child / "nested"
     nested.mkdir()
     (nested / "issue.cbz").write_bytes(b"comic")
-    library_delete_service._delete_path_permanently(nested)
+    library_disposal.delete_path_permanently(nested)
     assert not nested.exists()
 
     with pytest.raises(ValidationError, match="no longer exists"):
-        library_delete_service._delete_path_permanently(nested)
+        library_disposal.delete_path_permanently(nested)
 
 
 def test_status_after_library_file_removed_respects_issue_intent() -> None:
@@ -141,10 +145,10 @@ def test_trash_relative_path_uses_root_name_for_in_root_paths(tmp_path: Path) ->
     source = root_path / "Series" / "issue.cbz"
     root = LibraryRoot(name="Main Library", path=str(root_path))
 
-    assert library_delete_service._trash_relative_path(source, root) == Path(
+    assert series_delete_targets.trash_relative_path(source, root) == Path(
         "Main Library/Series/issue.cbz"
     )
-    assert library_delete_service._trash_relative_path(tmp_path / "outside.cbz", root) == Path(
+    assert series_delete_targets.trash_relative_path(tmp_path / "outside.cbz", root) == Path(
         "outside.cbz"
     )
 
@@ -398,7 +402,9 @@ async def test_delete_library_entry_delegates_series_deletion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root = LibraryRoot(name="Library", path=str(tmp_path))
-    delete = AsyncMock()
+    from pullbox.services.series_service import SeriesDeletionResult
+
+    delete = AsyncMock(return_value=SeriesDeletionResult(True, 1, 0))
     monkeypatch.setattr(library_delete_service.SeriesService, "delete", delete)
 
     outcome = await delete_library_entry(
@@ -580,7 +586,7 @@ async def test_delete_library_entry_trashes_folder_and_clears_nested_series_path
         return trash_root / relative_path
 
     monkeypatch.setattr(
-        library_delete_service,
+        library_disposal,
         "move_path_to_utility_trash",
         fake_move_path_to_utility_trash,
     )
@@ -607,7 +613,10 @@ async def test_delete_library_entry_wraps_trash_name_collisions(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    root = LibraryRoot(name="Library", path=str(tmp_path))
+    root = await _seed_root(db_session, tmp_path)
+    path = tmp_path / "file.cbz"
+    path.write_bytes(b"unchanged")
+    await _seed_series_issue_file(db_session, root, path)
 
     def fake_move_path_to_utility_trash(
         source: Path,
@@ -619,7 +628,7 @@ async def test_delete_library_entry_wraps_trash_name_collisions(
         raise FileExistsError("trash already has that file")
 
     monkeypatch.setattr(
-        library_delete_service,
+        library_disposal,
         "move_path_to_utility_trash",
         fake_move_path_to_utility_trash,
     )

@@ -44,6 +44,7 @@ from pullbox.schemas.library import (
     ManualMatchRequest,
 )
 from pullbox.schemas.pagination import PaginatedResponse
+from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
 from pullbox.services.library_convert_service import convert_library_file
 from pullbox.services.library_delete_service import (
     LibraryDeleteContext,
@@ -51,7 +52,7 @@ from pullbox.services.library_delete_service import (
     delete_library_entry,
 )
 from pullbox.services.library_rename_service import rename_library_entry
-from pullbox.utilities.settings import resolve_trash_directory, resolve_utility_directory
+from pullbox.utilities.settings import resolve_utility_directory
 
 router = APIRouter(prefix="/library", tags=["library"], include_in_schema=False)
 
@@ -459,16 +460,7 @@ async def _build_library_rename_context(
 
 
 async def _load_configured_utility_trash_dir(session: DbSession) -> Path | None:
-    result = await session.execute(
-        select(SystemConfig).where(SystemConfig.key.in_(["utility_trash_folder"]))
-    )
-    configs = {cfg.key: cfg.value for cfg in result.scalars().all()}
-    settings = get_settings()
-    return resolve_trash_directory(
-        trash_folder=configs.get("utility_trash_folder", ""),
-        library_root=settings.library_root,
-        data_dir=settings.data_dir,
-    )
+    return await resolve_configured_utility_trash_dir(session)
 
 
 async def _load_library_convert_trash_dir(session: DbSession) -> Path:
@@ -736,15 +728,17 @@ async def delete_library_browser_entry(
     """Delete a single library browser target, optionally routing it through trash."""
     roots = await _load_enabled_library_roots(session)
     target, root = _resolve_library_target(body.path, roots=roots)
+    if Path(body.path).absolute() != target:
+        raise ValidationError("Choose the original file or folder, not a symbolic link.")
     root_path = _enabled_root_path(root)
     kind = _library_entry_kind(target, root_path=root_path)
 
     if kind == "root":
         raise ValidationError("Library roots cannot be deleted from the browser.")
 
-    trash_dir = await _load_configured_utility_trash_dir(session)
-    if trash_dir is not None:
-        trash_dir.mkdir(parents=True, exist_ok=True)
+    trash_dir = await resolve_configured_utility_trash_dir(
+        session, expected_trash_enabled=body.expected_trash_enabled
+    )
 
     delete_context = await build_delete_context(
         session,

@@ -87,6 +87,7 @@
     deleteFolder: false,
     deleteLinkedFileCount: 0,
     deleteManagedFileCount: 0,
+    deleteTrashEnabled: false,
     deleteReferencedFileCount: 0,
     deleteContextLoading: false,
     deleteMode: null,
@@ -306,6 +307,7 @@
         const payload = await response.json();
         this.deleteLinkedFileCount = Number(payload.linked_file_count) || 0;
         this.deleteManagedFileCount = Number(payload.managed_file_count) || 0;
+        this.deleteTrashEnabled = payload.trash_enabled === true;
         this.deleteReferencedFileCount = Number(payload.referenced_file_count) || 0;
         return true;
       } catch (_) {
@@ -324,17 +326,14 @@
       }
       return `Delete ${this.deleteManagedFileCount} files from disk`;
     },
+    deleteDisposition() {
+      return this.deleteTrashEnabled ? 'Move to Trash.' : 'Trash is off. Delete permanently.';
+    },
     deleteFileOptionCopy() {
-      if (this.deleteReferencedFileCount > 0) {
-        return 'Referenced files stay on disk and are only detached from Pullbox. This option removes Pullbox-managed files.';
-      }
-      return 'Also remove any Pullbox-managed library files associated with the selected series.';
+      return this.deleteDisposition() + ' Only verified managed files are removed. Referenced files stay on disk.';
     },
     deleteFolderOptionCopy() {
-      if (this.deleteReferencedFileCount > 0) {
-        return 'Folders containing referenced files stay in place. Pullbox removes only eligible managed folders and files.';
-      }
-      return 'Remove the series folders and any remaining contents from disk. This also requires deleting linked files.';
+      return this.deleteDisposition() + ' Includes remaining folder contents. Shared folders and folders with referenced or unregistered comics stay in place.';
     },
     async openDeleteConfirm() {
       if (this.bulkBusy || this.deleteContextLoading || this.selectedIds.length === 0) {
@@ -393,7 +392,7 @@
       if (this.deleteMode === 'single') {
         return 'This removes the series and its issue records from the database.' + referenceNotice + ' Review the disk deletion options below before continuing.';
       }
-      return 'This removes the selected series and their issue records from the database.' + referenceNotice + ' Managed-file deletion is optional and cannot be undone.';
+      return 'This removes the selected series and their issue records from the database.' + referenceNotice + ' Review the disk deletion options below before continuing.';
     },
     deleteSubmitLabel() {
       if (this.bulkBusy) {
@@ -432,6 +431,7 @@
             series_ids: seriesIds,
             delete_files: this.deleteFiles || this.deleteFolder,
             delete_folder: this.deleteFolder,
+            expected_trash_enabled: this.deleteTrashEnabled,
           }),
         });
 

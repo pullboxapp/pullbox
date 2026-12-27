@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import shutil
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,7 +15,6 @@ from pullbox.core.events import EventBus, IssueWanted, SeriesAdded
 from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.core.file_publication import rename_path_without_overwrite
 from pullbox.core.library_file_ownership import (
-    referenced_library_files_for_target,
     require_mutable_library_target,
 )
 from pullbox.core.library_naming import build_series_relative_path
@@ -42,6 +40,8 @@ from pullbox.services.cover_cache_service import (
     find_imported_series_cover,
     purge_series_cover_cache,
 )
+from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
+from pullbox.services.library_disposal import VerifiedFile, dispose_files, verify_files
 from pullbox.services.library_mutation_coordination import (
     finish_short_mutation,
     lock_file_mutation_admission,
@@ -60,16 +60,12 @@ from pullbox.services.series_delete_targets import (
     build_series_delete_context,
     build_series_delete_target,
     dedupe_existing_paths,
-    is_relative_to,
-    path_key,
     reclaim_transient_series_folder,
-    trash_relative_path,
 )
 from pullbox.services.story_arc_series_detachment import (
     check_series_arc_work,
     detach_series_arc_entries,
 )
-from pullbox.utilities.settings import move_path_to_utility_trash
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -96,6 +92,13 @@ async def want_auto_skipped_issues(
         .returning(Issue.id, Issue.series_id)
     )
     return [(issue_id, series_id) for issue_id, series_id in changed]
+
+
+@dataclass(frozen=True, slots=True)
+class SeriesDeletionResult:
+    trashed: bool
+    managed_files_deleted: int
+    referenced_files_detached: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -998,7 +1001,8 @@ class SeriesService:
         delete_folder: bool = False,
         trash_dir: Path | None = None,
         folder_path_override: Path | None = None,
-    ) -> None:
+        verified_files: dict[int, VerifiedFile] | None = None,
+    ) -> SeriesDeletionResult:
         """Delete a series with optional file/folder cleanup and download cancellation.
 
         Handles:
@@ -1013,11 +1017,18 @@ class SeriesService:
 
         series_title = series.title
         await check_series_arc_work(session, [series_id])
-        root = (
-            await session.get(LibraryRoot, series.library_root_id)
-            if trash_dir is not None and series.library_root_id is not None
-            else None
-        )
+        issue_ids_subq = select(Issue.id).where(Issue.series_id == series_id)
+        linked_files = (
+            await session.scalars(
+                select(LibraryFile).where(LibraryFile.issue_id.in_(issue_ids_subq))
+            )
+        ).all()
+        effective_delete_files = delete_files or delete_folder
+        if effective_delete_files:
+            if trash_dir is None:
+                trash_dir = await resolve_configured_utility_trash_dir(session)
+            if verified_files is None:
+                verified_files = await verify_files(session, linked_files)
 
         # ── 1. Cancel active downloads on client ────────────────────
         cancellable = frozenset(
@@ -1031,7 +1042,6 @@ class SeriesService:
             }
         )
 
-        issue_ids_subq = select(Issue.id).where(Issue.series_id == series_id)
         dl_result = await session.execute(
             select(DownloadHistory).where(
                 DownloadHistory.issue_id.in_(issue_ids_subq),
@@ -1054,106 +1064,45 @@ class SeriesService:
             dl.error_message = "Cancelled: series deleted"
 
         # ── 2. Delete library files from disk ───────────────────────
-        effective_delete_files = delete_files or delete_folder
-        file_result = await session.execute(
-            select(LibraryFile).where(LibraryFile.issue_id.in_(issue_ids_subq))
-        )
-        linked_files = list(file_result.scalars().all())
-        managed_files = [
-            library_file
-            for library_file in linked_files
-            if library_file.storage_mode == LibraryFileStorageMode.MANAGED
-        ]
-        referenced_files = [
-            library_file
-            for library_file in linked_files
-            if library_file.storage_mode == LibraryFileStorageMode.REFERENCED
-        ]
-
-        delete_target = await SeriesService.build_delete_target(session, series)
-        folder_paths = (
-            dedupe_existing_paths([folder_path_override.expanduser()])
-            if folder_path_override is not None
-            else delete_target.folder_paths
-        )
-        moved_folder_keys: set[str] = set()
+        removed: dict[Path, Path | None] = {}
+        folder_paths: tuple[Path, ...] = ()
         if effective_delete_files:
-            # Target discovery can take time. Recheck before unlinking anything,
-            # not after a later database rollback can no longer help.
-            await detach_series_arc_entries(session, series)
-        if delete_folder:
-            for folder_path in folder_paths:
-                folder_references = await referenced_library_files_for_target(
-                    session, folder_path, include_descendants=True
+            root = (
+                await session.get(LibraryRoot, series.library_root_id)
+                if series.library_root_id is not None
+                else None
+            )
+            delete_target = await SeriesService.build_delete_target(session, series)
+            if delete_folder:
+                folder_paths = (
+                    dedupe_existing_paths([folder_path_override.expanduser()])
+                    if folder_path_override is not None
+                    else delete_target.folder_paths
                 )
-                if folder_references:
-                    logger.info(
-                        "referenced_folder_preserved",
-                        series_id=series_id,
-                        path=str(folder_path),
-                    )
-                    continue
-                if trash_dir is not None:
-                    try:
-                        move_path_to_utility_trash(
-                            folder_path,
-                            trash_dir,
-                            relative_path=trash_relative_path(folder_path, root),
-                        )
-                    except FileExistsError as exc:
-                        raise ValidationError(str(exc)) from exc
-                    moved_folder_keys.add(path_key(folder_path))
-                    continue
-                if folder_path.is_symlink():
-                    folder_path.unlink()
-                    continue
-                if folder_path.is_dir():
-                    try:
-                        shutil.rmtree(folder_path)
-                    except PermissionError:
-                        logger.exception("folder_delete_permission_error", path=str(folder_path))
-
-        if effective_delete_files:
-            for lf in linked_files:
-                file_path = Path(lf.file_path)
-                if lf.storage_mode == LibraryFileStorageMode.REFERENCED:
-                    await session.delete(lf)
-                    logger.info(
-                        "referenced_file_detached",
-                        series_id=series_id,
-                        library_file_id=lf.id,
-                        path=str(file_path),
-                    )
-                    continue
-                if moved_folder_keys and any(
-                    path_key(folder_path) in moved_folder_keys
-                    and is_relative_to(file_path, folder_path)
-                    for folder_path in folder_paths
-                ):
-                    await session.delete(lf)
-                    continue
-                if file_path.is_file():
-                    try:
-                        if trash_dir is not None:
-                            move_path_to_utility_trash(
-                                file_path,
-                                trash_dir,
-                                relative_path=trash_relative_path(file_path, root),
-                            )
-                        else:
-                            file_path.unlink()
-                    except OSError:
-                        logger.exception("file_delete_failed", path=str(file_path))
-                await session.delete(lf)
-        else:
-            for lf in referenced_files:
-                await session.delete(lf)
+            # Discovery can take time. Recheck arc work before changing any files.
+            await detach_series_arc_entries(session, series)
+            removed = await dispose_files(
+                session,
+                linked_files,
+                root=root,
+                trash=trash_dir,
+                folders=folder_paths,
+                series_id=series_id,
+                verified=verified_files,
+            )
+        referenced = 0
+        for lf in linked_files:
+            if lf.storage_mode == LibraryFileStorageMode.REFERENCED:
+                referenced += 1
                 logger.info(
                     "referenced_file_detached",
                     series_id=series_id,
                     library_file_id=lf.id,
                     path=lf.file_path,
                 )
+            elif not effective_delete_files:
+                continue
+            await session.delete(lf)
 
         # ── 3. Delete series record (cascades to issues) ────────────
         from pullbox.services.character_lifecycle import removing_links, series_links
@@ -1169,16 +1118,27 @@ class SeriesService:
             await detach_series_arc_entries(session, series)
         async with removing_links(session, series_links([series_id])):
             await session.delete(series)
+        result = SeriesDeletionResult(
+            trashed=bool(removed) and trash_dir is not None,
+            managed_files_deleted=sum(
+                f.id in verified_files and verified_files[f.id].stamp is not None
+                for f in linked_files
+            )
+            if verified_files
+            else 0,
+            referenced_files_detached=referenced,
+        )
         logger.info(
             "series_deleted",
             series_id=series_id,
             title=series_title,
-            files_deleted=delete_files,
-            folder_deleted=delete_folder,
-            trashed=trash_dir is not None,
-            managed_files_deleted=len(managed_files) if effective_delete_files else 0,
-            referenced_files_detached=len(referenced_files),
+            files_deleted=bool(result.managed_files_deleted),
+            folder_deleted=any(folder in removed for folder in folder_paths),
+            trashed=result.trashed,
+            managed_files_deleted=result.managed_files_deleted,
+            referenced_files_detached=result.referenced_files_detached,
         )
+        return result
 
     async def _apply_monitoring_on(
         self,

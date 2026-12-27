@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -15,8 +14,8 @@ from pullbox.core.exceptions import ValidationError
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import LibraryFile, LibraryFileStorageMode, LibraryRoot
 from pullbox.models.series import Series
+from pullbox.services.library_disposal import dispose_files
 from pullbox.services.series_service import SeriesService
-from pullbox.utilities.settings import move_path_to_utility_trash
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -49,19 +48,20 @@ async def _match_series_folder_record(
 ) -> tuple[int, str] | None:
     """Resolve a folder target back to a series record, even if the stored path is stale."""
     prefix = _path_prefix(target)
-    exact_match = (
-        await session.execute(select(Series.id, Series.title).where(Series.path == prefix))
-    ).one_or_none()
-    if exact_match is not None:
-        return int(exact_match[0]), str(exact_match[1] or target.name)
-
-    normalized_target = _normalize_series_path(prefix)
-    if normalized_target is not None:
-        for series in (
-            (await session.execute(select(Series).where(Series.path.is_not(None)))).scalars().all()
-        ):
-            if _normalize_series_path(series.path) == normalized_target:
-                return int(series.id), str(series.title or target.name)
+    normalized = _normalize_series_path(prefix)
+    matches = [
+        (int(sid), str(title or target.name))
+        for sid, title, path in await session.execute(
+            select(Series.id, Series.title, Series.path).where(Series.path.is_not(None))
+        )
+        if _normalize_series_path(path) == normalized
+    ]
+    if len(matches) > 1:
+        raise ValidationError(
+            "This folder is shared. Choose the edition to remove on Series Details."
+        )
+    if matches:
+        return matches[0]
 
     suffix_match = _CV_SUFFIX_RE.match(target.name)
     if suffix_match is None:
@@ -89,23 +89,6 @@ def _status_after_library_file_removed(issue: Issue) -> IssueStatus:
     if issue.series is not None and issue.series.monitored:
         return IssueStatus.WANTED
     return IssueStatus.SKIPPED
-
-
-def _trash_relative_path(source: Path, root: LibraryRoot) -> Path:
-    root_path = Path(root.path).expanduser().resolve(strict=False)
-    if source == root_path or _is_relative_to(source, root_path):
-        return Path(root.name) / source.relative_to(root_path)
-    return Path(source.name)
-
-
-def _delete_path_permanently(target: Path) -> None:
-    if target.is_symlink() or target.is_file():
-        target.unlink()
-        return
-    if target.is_dir():
-        shutil.rmtree(target)
-        return
-    raise ValidationError("Selected library item no longer exists on disk.")
 
 
 @dataclass(slots=True)
@@ -278,15 +261,13 @@ async def delete_library_entry(
         raise ValidationError("Library roots cannot be deleted from the browser.")
 
     if delete_context.mode == "series":
-        effective_delete_folder = True
-        effective_delete_files = True
         if delete_context.series_id is None:
             raise ValidationError("Tracked series information is missing for this folder.")
-        await SeriesService.delete(
+        result = await SeriesService.delete(
             session,
             delete_context.series_id,
-            delete_files=effective_delete_files,
-            delete_folder=effective_delete_folder,
+            delete_files=True,
+            delete_folder=True,
             trash_dir=trash_dir,
             folder_path_override=target,
         )
@@ -294,9 +275,9 @@ async def delete_library_entry(
             kind=kind,
             mode="series",
             source_path=str(target),
-            deleted_via_trash=(
-                trash_dir is not None and (effective_delete_files or effective_delete_folder)
-            ),
+            deleted_via_trash=result.trashed,
+            managed_files_deleted=result.managed_files_deleted,
+            referenced_files_detached=result.referenced_files_detached,
         )
 
     prefix = _path_prefix(target)
@@ -348,48 +329,27 @@ async def delete_library_entry(
         if library_file.storage_mode == LibraryFileStorageMode.REFERENCED
     ]
 
-    result_path: str | None = None
-    deleted_via_trash = False
-    if referenced_files:
-        # A whole-file or whole-folder operation could mutate a referenced artifact.
-        # Preserve the target and remove only Pullbox-owned files individually.
-        for library_file in managed_files:
-            managed_path = Path(library_file.file_path)
-            if not (managed_path.exists() or managed_path.is_symlink()):
-                continue
-            if trash_dir is not None:
-                try:
-                    move_path_to_utility_trash(
-                        managed_path,
-                        trash_dir,
-                        relative_path=_trash_relative_path(managed_path, root),
-                    )
-                except FileExistsError as exc:
-                    raise ValidationError(str(exc)) from exc
-                deleted_via_trash = True
-            else:
-                _delete_path_permanently(managed_path)
-    elif trash_dir is not None:
-        try:
-            result_path = str(
-                move_path_to_utility_trash(
-                    target,
-                    trash_dir,
-                    relative_path=_trash_relative_path(target, root),
-                )
-            )
-            deleted_via_trash = True
-        except FileExistsError as exc:
-            raise ValidationError(str(exc)) from exc
-    else:
-        _delete_path_permanently(target)
+    if kind == "file" and not tracked_files:
+        raise ValidationError(
+            "No managed file checksum is available. Rescan the folder before deleting."
+        )
+    # Checksum receipt queries can refresh the file rows, expiring their relationships.
+    linked_issues = [file.issue for file in tracked_files if file.issue is not None]
+    removed = await dispose_files(
+        session,
+        tracked_files,
+        root=root,
+        trash=trash_dir,
+        folders=[target] if kind == "folder" and not referenced_files else [],
+    )
+    result_path = removed.get(target)
 
+    for issue in linked_issues:
+        issue.status = _status_after_library_file_removed(issue)
     for library_file in tracked_files:
-        if library_file.issue is not None:
-            library_file.issue.status = _status_after_library_file_removed(library_file.issue)
         await session.delete(library_file)
 
-    if not referenced_files:
+    if target in removed:
         for series in tracked_series:
             series.path = None
 
@@ -397,8 +357,8 @@ async def delete_library_entry(
         kind=kind,
         mode=delete_context.mode,
         source_path=str(target),
-        deleted_via_trash=deleted_via_trash,
-        result_path=result_path,
+        deleted_via_trash=bool(removed) and trash_dir is not None,
+        result_path=str(result_path) if result_path is not None else None,
         managed_files_deleted=len(managed_files),
         referenced_files_detached=len(referenced_files),
     )

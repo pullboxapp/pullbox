@@ -22,6 +22,7 @@ from pullbox.services.library_mutation_coordination import (
 from pullbox.services.library_removal import decode_removal, trash_path_key
 from pullbox.services.library_removal_cleanup import _decode_proof
 from pullbox.services.library_trash_files import TrashEntry, remove_entry, walk_trash
+from pullbox.utilities.settings import recent_trash_batch
 
 logger = structlog.get_logger(__name__)
 _PAGE_SIZE = 64
@@ -107,6 +108,8 @@ async def cleanup_trash(
             asyncio.create_task(asyncio.to_thread(lambda: list(islice(entries, _PAGE_SIZE))))
         ):
             for entry in page:
+                if cutoff is not None and recent_trash_batch(entry.path, trash_dir, cutoff):
+                    continue
                 if entry.protected:
                     result.retained_entries += 1
                     continue

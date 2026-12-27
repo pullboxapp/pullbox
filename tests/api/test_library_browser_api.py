@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sys
 import zipfile
@@ -145,6 +146,7 @@ async def seeded_library_browser_data(
                     file_path=str(loose_file),
                     file_name=loose_file.name,
                     file_size=loose_file.stat().st_size,
+                    file_hash=hashlib.sha256(loose_file.read_bytes()).hexdigest(),
                     file_format=FileFormat.CBZ,
                     file_modified_at=datetime.fromtimestamp(loose_file.stat().st_mtime, tz=UTC),
                     match_confidence=MatchConfidence.UNMATCHED,
@@ -168,6 +170,7 @@ async def seeded_library_browser_data(
                     file_path=str(series_file),
                     file_name=series_file.name,
                     file_size=series_file.stat().st_size,
+                    file_hash=hashlib.sha256(series_file.read_bytes()).hexdigest(),
                     file_format=FileFormat.CBZ,
                     file_modified_at=datetime.fromtimestamp(series_file.stat().st_mtime, tz=UTC),
                     match_confidence=MatchConfidence.MANUAL,
@@ -753,6 +756,8 @@ async def test_library_delete_series_folder_routes_to_series_delete_behavior(
     assert response.status_code == 200
     payload = response.json()
     assert payload["mode"] == "series"
+    assert payload["deleted_via_trash"] is True
+    assert payload["managed_files_deleted"] == 1
     assert folder.exists() is False
     assert child_file.exists() is False
 
@@ -764,7 +769,7 @@ async def test_library_delete_series_folder_routes_to_series_delete_behavior(
 
 
 @pytest.mark.asyncio
-async def test_library_delete_series_folder_without_issues_uses_series_path(
+async def test_library_delete_series_without_issues_preserves_unregistered_comic(
     authenticated_client,
     seeded_library_browser_data: dict[str, Path],
     sec_db: async_sessionmaker,
@@ -782,7 +787,8 @@ async def test_library_delete_series_folder_without_issues_uses_series_path(
     assert response.status_code == 200
     payload = response.json()
     assert payload["mode"] == "series"
-    assert folder.exists() is False
+    assert payload["deleted_via_trash"] is False
+    assert [item.read_bytes() for item in folder.glob("*.cbz")] == [b"stale-series-file"]
 
     async with sec_db() as session:
         series = (

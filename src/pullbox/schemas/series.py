@@ -158,6 +158,7 @@ class SeriesBulkDelete(BaseModel):
     series_ids: list[int] = Field(..., min_length=1, max_length=100, description="IDs to delete")
     delete_files: bool = Field(False, description="Also delete library files from disk")
     delete_folder: bool = Field(False, description="Also delete series folders from disk")
+    expected_trash_enabled: bool | None = None
 
 
 class SeriesDeleteContextRequest(BaseModel):
@@ -169,6 +170,7 @@ class SeriesDeleteContextRequest(BaseModel):
 class SeriesDeleteContextResponse(BaseModel):
     """Delete-modal preview context for one or more series."""
 
+    trash_enabled: bool
     series_count: int = Field(..., description="Number of resolved series in the request")
     linked_file_count: int = Field(..., ge=0, description="Linked files that still exist on disk")
     managed_file_count: int = Field(..., ge=0, description="Pullbox-owned files in scope")

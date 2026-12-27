@@ -425,6 +425,7 @@ async def test_delete_and_alternate_name_routes_cover_success_and_missing_branch
         series.id,
         delete_files=True,
         delete_folder=True,
+        trash_dir=None,
     )
 
     blank = await series_detail_routes.htmx_add_alternate_name(

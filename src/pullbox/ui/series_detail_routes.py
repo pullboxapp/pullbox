@@ -58,6 +58,7 @@ from pullbox.services.airdcpp_route_tokens import (
 )
 from pullbox.services.airdcpp_search_types import AirDcppSearchProgress
 from pullbox.services.character_matches import LABELS as CHARACTER_LABELS
+from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
 from pullbox.services.metadata_sources import read_source_policies
 from pullbox.services.metadata_sync import sync_settings
 from pullbox.services.reader_arc_order import reader_arc_exists
@@ -392,6 +393,7 @@ async def series_detail(
             series_read_action=series_read_action,
             delete_file_count=delete_context.linked_file_count,
             delete_managed_file_count=delete_context.managed_file_count,
+            delete_trash_enabled=await resolve_configured_utility_trash_dir(session) is not None,
             delete_referenced_file_count=delete_context.referenced_file_count,
             detail_origin=source if source == "pull-list" else None,
             detail_back_url=(
@@ -591,6 +593,8 @@ async def issue_detail(
             user,
             issue=issue,
             file_cover=asdict(cover_review) if cover_review else None,
+            delete_trash_enabled=bool(issue.library_file)
+            and await resolve_configured_utility_trash_dir(session) is not None,
             copy_roots=copy_roots,
             digital_copies=extra_copies,
             issue_cover_fallback=await _issue_cover_fallback(session, issue),
@@ -1147,6 +1151,11 @@ async def htmx_delete_series(
     body = await request.json()
     delete_files: bool = body.get("delete_files", False)
     delete_folder: bool = body.get("delete_folder", False)
+    trash_dir = None
+    if delete_files or delete_folder:
+        trash_dir = await resolve_configured_utility_trash_dir(
+            session, expected_trash_enabled=body.get("expected_trash_enabled")
+        )
 
     from pullbox.core.exceptions import NotFoundError
     from pullbox.services.series_service import SeriesService
@@ -1157,6 +1166,7 @@ async def htmx_delete_series(
             series_id,
             delete_files=delete_files,
             delete_folder=delete_folder,
+            trash_dir=trash_dir,
         )
         await session.flush()
     except NotFoundError:

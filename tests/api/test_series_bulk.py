@@ -590,6 +590,7 @@ class TestBulkDelete:
         assert response.json() == {
             "series_count": 1,
             "linked_file_count": 1,
+            "trash_enabled": False,
             "managed_file_count": 1,
             "referenced_file_count": 0,
         }
@@ -649,6 +650,7 @@ class TestBulkDelete:
         assert response.json() == {
             "series_count": 1,
             "linked_file_count": 0,
+            "trash_enabled": False,
             "managed_file_count": 0,
             "referenced_file_count": 0,
         }
@@ -704,6 +706,8 @@ class TestBulkDelete:
             ids[0],
             delete_files=True,
             delete_folder=False,
+            trash_dir=None,
+            verified_files=None,
         )
 
     @pytest.mark.asyncio
