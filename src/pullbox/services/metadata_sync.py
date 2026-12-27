@@ -45,6 +45,7 @@ from pullbox.services.metadata_series_refresh_state import (
     RefreshEntityState,
     read_series_refresh_state,
 )
+from pullbox.services.registered_binding import FORMAT_PATHS
 from pullbox.services.series_metadata_propagation import KEY, series_key
 from pullbox.services.series_title_sync import TITLE_PATHS
 from pullbox.utilities.import_guards import ensure_no_active_import_file_mutation
@@ -244,6 +245,10 @@ def proven_count_change(prepared: PreparedFileMetadata, change: FileMetadataChan
 
 
 def _verified_file_projection(prepared: PreparedFileMetadata, change: FileMetadataChange) -> bool:
+    if prepared.binding_proof and change.field in FORMAT_PATHS:
+        return bool(
+            change.after and change.after == _format(prepared.target.binding.metadata.series.values)
+        )
     if measured_page_change(change, prepared.preview.file_page_count):
         return True
     return (

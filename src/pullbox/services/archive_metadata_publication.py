@@ -82,6 +82,9 @@ class ArchivePublicationPlan(BaseModel):
         default=None, gt=0, strict=True, exclude_if=lambda v: v is None
     )
     legacy_artist_projection: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
+    binding_proof: str | None = Field(
+        default=None, pattern=r"^[a-f0-9]{64}$", exclude_if=lambda v: v is None
+    )
     legacy_series_title: str | None = Field(
         default=None, min_length=1, max_length=500, exclude_if=lambda v: v is None
     )
@@ -585,6 +588,18 @@ async def publish_archive_publication(
 
             await require_unowned_metadata_file(session, plan.target.binding.library_file_id)
         await revalidate_archive_metadata_target(session, plan.target)
+        if plan.binding_proof:
+            from pullbox.services.registered_binding import still_verified
+
+            bound = plan.target.binding
+            if not await still_verified(
+                session,
+                bound.library_file_id,
+                bound.metadata.issues[0].local_id,
+                plan.source_digest,
+                plan.binding_proof,
+            ):
+                raise ArchivePublicationError("approval_changed")
         if plan.unlink is not None:
             from pullbox.services.issue_unlink_library import project_unlink
 

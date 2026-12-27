@@ -32,6 +32,7 @@ from pullbox.services.import_placement_edition import (
 )
 from pullbox.services.library_mutation_coordination import lock_file_mutation_admission
 from pullbox.services.manual_import_identity import ManualIssueIdentityConflictError
+from pullbox.services.registered_binding import still_verified
 from pullbox.services.rescan_checksums import current_digest
 from pullbox.services.rescan_size import validate_size_use
 from pullbox.services.series_rescan_identity import claims_still_valid
@@ -171,6 +172,14 @@ async def apply_rescan_match(
                 "Could not verify the previously placed edition. Review through Import.",
             )
         if "registered_id" in item:
+            if "binding_proof" in item and not await still_verified(
+                session,
+                item["registered_id"],
+                issue.id,
+                item["registered_digest"],
+                item["binding_proof"],
+            ):
+                return "review", "The verified binding changed during inspection. Rescan again."
             placed = (
                 saved_publication(path_record.naming_snapshot, issue.id) if path_record else None
             )

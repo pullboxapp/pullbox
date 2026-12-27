@@ -217,6 +217,7 @@ def embedded_matches(
     *,
     unchanged_managed: bool = False,
     reviewed_edition: bool = False,
+    reconcile_binding: bool = False,
 ) -> bool:
     """Check both root documents, even when ownership is already established."""
     kind = matching_type(target)
@@ -247,7 +248,12 @@ def embedded_matches(
             raise _reject(target, source, "The language differs.")
         if book.series_type and not reviewed_edition:
             hint = publication_hint(book.series_type, label=True)
-            if binding and hint.facts.binding and not binding_agrees(binding, hint.facts.binding):
+            if (
+                binding
+                and hint.facts.binding
+                and not binding_agrees(binding, hint.facts.binding)
+                and not (reconcile_binding and unchanged_managed and exact)
+            ):
                 raise _reject(target, source, "The binding differs from the library edition.")
             if (
                 hint.facts.volume_number

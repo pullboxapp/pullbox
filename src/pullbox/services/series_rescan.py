@@ -40,6 +40,7 @@ from pullbox.services.import_source_metadata import (
     corroborated_import_title_conflict,
 )
 from pullbox.services.manual_import_identity import ManualIssueIdentityConflictError
+from pullbox.services.registered_binding import stale_binding
 from pullbox.services.rescan_checksums import verify_legacy_archive
 from pullbox.services.rescan_size import inspect_size
 from pullbox.services.search_matching import release_identifiers
@@ -145,6 +146,16 @@ def _verify(
     # generated file name (Book 2 for catalog #1, for example) is not a new claim.
     placement = (registered or {}).get("publication") if unchanged else None
     generated = (unchanged or proposed) and (registered or {}).get("generated_name") == path.name
+    if (
+        unchanged
+        and registered
+        and registered.get("managed")
+        and registered.get("binding_proof")
+        and exact
+        and data
+        and stale_binding(path, target, data, context["identities"])
+    ):
+        item["binding_proof"] = registered["binding_proof"]
     embedded = bool(
         data
         and embedded_matches(
@@ -153,6 +164,7 @@ def _verify(
             exact,
             unchanged_managed=unchanged,
             reviewed_edition=bool(placement and placement.get("reviewed")),
+            reconcile_binding="binding_proof" in item,
         )
     )
     if generated or placement:
@@ -214,6 +226,10 @@ def _verify(
             if receipt and receipt.digest
             else "Verified the registered file by checksum.",
         )
+        if "binding_proof" in item:
+            item["reason"] = (
+                "Verified the registered edition. Metadata sync can correct the embedded binding."
+            )
     else:
         item["reason"] = "Verified the provider issue ID." if exact else "Proven local match."
     return None

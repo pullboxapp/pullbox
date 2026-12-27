@@ -487,6 +487,7 @@ class PreparedFileMetadata:
     verified_series_title: str | None = None
     title_from_import: bool = False
     equivalent_format_change: tuple[str, str] | None = None
+    binding_proof: str | None = None
     preserve_genre_variants: bool = False
     genre_projection: GenreProjection | None = None
     arc_projection: ArcProjection | None = None
@@ -784,6 +785,7 @@ async def prepare_file_metadata(
                 previous_count=previous_count,
                 automatic_pair=automatic_pair,
             )
+        from pullbox.services.registered_binding import FORMAT_PATHS, inspect_binding
         from pullbox.services.series_title_sync import TITLE_PATHS, inspect_title
 
         paired_date = False
@@ -806,6 +808,23 @@ async def prepare_file_metadata(
         file_credits: tuple[MetadataCredit, ...] = ()
         reviewable = (managed or automatic_pair) and not isinstance(editor, RefreshedIssueReview)
         unresolved: set[str] = {c.key for c in prepared.preview.conflicts if not c.fill_source}
+        binding_proof = None
+        if (
+            (managed or automatic_pair or propagation_fields)
+            and "series.series_type" not in (choices or {})
+            and not (
+                isinstance(editor, ManagedIssueReview)
+                and "series.series_type" in editor.series_choices
+            )
+            and not (
+                editor and {"publication_binding", "edition_format"}.intersection(editor.edits)
+            )
+            and (
+                "series.series_type" in unresolved
+                or any(c.field in FORMAT_PATHS and c.before for c in prepared.preview.changes)
+            )
+        ):
+            binding_proof = await inspect_binding(session, target, files)
         if (
             archive is not None
             and kind in {"cbz", "zip"}
@@ -904,6 +923,8 @@ async def prepare_file_metadata(
         ):
             verified_title, from_import = await inspect_title(session, target, files)
         # Rebuild a blocked preview once, with the independently checked corrections.
+        if binding_proof and archive is not None:
+            repairs = repairs | {"series.series_type"}
         if archive is not None and (paired_date or repairs or (verified_title and title_conflict)):
             prepared = await asyncio.to_thread(
                 _prepare,
@@ -933,6 +954,14 @@ async def prepare_file_metadata(
                 prepared.preview.verified_repair = "summary_note"
             elif "issue.age_rating" in repairs:
                 prepared.preview.verified_repair = "mature_rating"
+        if binding_proof and prepared.preview.ready:
+            # A new file, changed provider link or lost proof requires a new preview.
+            key = hashlib.sha256((prepared.preview.review_key + binding_proof).encode()).hexdigest()
+            prepared = replace(
+                prepared,
+                binding_proof=binding_proof,
+                preview=prepared.preview.model_copy(update={"review_key": key}),
+            )
         prepared = replace(
             prepared,
             genre_projection=genre_projection,
@@ -1710,7 +1739,8 @@ def resolve_metadata_pair(
         and "series.series_type" not in choices
         and preserve_edition_format(file_state, *formats)
     )
-    if normalize_format:
+    correct_binding = "series.series_type" in repairs
+    if normalize_format or correct_binding:
         choices = {**choices, "series.series_type": "library"}
     elif keep_format:
         choices = {**choices, "series.series_type": "ComicInfo.xml"}
@@ -1876,7 +1906,7 @@ def resolve_metadata_pair(
             )
     if previous_count is not None:
         conflicts = [row for row in conflicts if row.key != "series.issue_count"]
-    if normalize_format or keep_format:
+    if normalize_format or keep_format or correct_binding:
         conflicts = [row for row in conflicts if row.key != "series.series_type"]
     if suggest:
         member = state.issues[0]
@@ -2324,6 +2354,8 @@ async def write_file_metadata(
                 legacy_artist_projection=prepared.legacy_artist_projection,
                 identity_only=identity_only,
             )
+            if prepared.binding_proof:
+                plan = plan.model_copy(update={"binding_proof": prepared.binding_proof})
             if prepared.title_from_import:
                 plan = plan.model_copy(
                     update={"legacy_series_title": prepared.verified_series_title}
