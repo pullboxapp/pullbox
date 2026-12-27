@@ -391,6 +391,7 @@ async def _project(
             propagation_fields=None if pair else write_fields,
             automatic_pair=pair,
             series_sync=plan.mode == "sync",
+            include_rescan=plan.include_rescan,
             remember_size_limit=(
                 plan.size_approval.limit_bytes
                 if plan.remember_size and plan.size_approval

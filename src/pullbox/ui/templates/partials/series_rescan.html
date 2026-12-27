@@ -8,9 +8,10 @@
       <div class="modal-backdrop" @click="closeReport()"></div>
       <section class="modal-panel max-w-2xl max-h-[90vh]" role="dialog" aria-modal="true" aria-labelledby="series-rescan-title" tabindex="-1" x-ref="dialog">
         <div class="modal-header"><h2 id="series-rescan-title" class="modal-title">Rescan folder</h2></div>
-        <div class="modal-body space-y-4 p-5">
+        <div class="modal-body min-h-0 space-y-4 p-5" role="region" aria-label="Rescan results" tabindex="0">
           <p class="text-sm text-pb-text-sec">Checks this series folder and already-linked files. Proven matches are registered in place. Files are never moved, renamed, converted, or deleted.</p>
           <p class="text-sm text-pb-error" x-show="error || (report.job && report.job.error)" x-text="error || (report.job && report.job.error)" role="alert"></p>
+          <p class="text-sm text-pb-text-sec" role="status" x-show="sizeStatus" x-text="sizeStatus"></p>
           <div x-show="report.job" class="space-y-3">
             <p class="text-sm text-pb-text" aria-live="polite" x-text="report.job && (report.job.state === 'COMPLETED' ? 'Rescan complete' : report.job.state === 'RUNNING' && report.job.percent === null ? 'Inspecting local files and checking for duplicates...' : report.job.state)"></p>
             <div class="app-progress">
@@ -30,13 +31,24 @@
               <p class="break-all text-sm font-medium text-pb-text" x-text="item.path"></p>
               <p class="text-sm text-pb-text-sec" x-text="item.reason"></p>
               <a x-show="item.checksum_review" class="btn-ghost" href="/utilities/reconcile-metadata?checksums=true#legacy-checksums">Review legacy checksums</a>
-              <button x-show="!item.checksum_review" type="button" class="btn-ghost" @click="reviewFile(item.path)" :disabled="reviewing || (report.job && report.job.active)">Review in Import</button>
+              <template x-if="item.size_review">
+                <div class="space-y-2">
+                  <p class="text-sm text-pb-text" x-text="sizeText(item.size_review)"></p>
+                  <p class="text-sm text-pb-warning" x-show="item.size_review.sync_only">This file is approved for metadata sync only.</p>
+                  <p class="text-sm text-pb-text-sec">Allow one rescan, or remember this file for Rescan and metadata sync. Only approve a file you trust. The global limit and other safety checks stay in place.</p>
+                  <div class="flex flex-wrap gap-2">
+                    <button type="button" class="btn-primary btn-sm" @click="allowSize(item, false)" :disabled="busy || reviewing || loading || report.job.active">Allow once</button>
+                    <button type="button" class="btn-ghost btn-sm" @click="allowSize(item, true)" :disabled="busy || reviewing || loading || report.job.active">Allow for this file</button>
+                  </div>
+                </div>
+              </template>
+              <button x-show="!item.checksum_review && !item.size_review" type="button" class="btn-ghost" @click="reviewFile(item.path)" :disabled="busy || reviewing || (report.job && report.job.active)">Review in Import</button>
             </article>
           </template>
           <div class="flex items-center justify-between gap-2" x-show="report.pages > 1">
-            <button type="button" class="btn-ghost" @click="loadReport(report.page - 1)" :disabled="loading || report.page <= 1">Previous</button>
+            <button type="button" class="btn-ghost" @click="loadReport(report.page - 1)" :disabled="busy || loading || report.page <= 1">Previous</button>
             <span class="text-sm text-pb-text-sec" x-text="report.page + ' / ' + report.pages"></span>
-            <button type="button" class="btn-ghost" @click="loadReport(report.page + 1)" :disabled="loading || report.page >= report.pages">Next</button>
+            <button type="button" class="btn-ghost" @click="loadReport(report.page + 1)" :disabled="busy || loading || report.page >= report.pages">Next</button>
           </div>
         </div>
         <div class="modal-footer flex justify-end"><button type="button" class="btn-primary" @click="closeReport()">Close</button></div>

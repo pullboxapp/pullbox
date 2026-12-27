@@ -64,7 +64,10 @@ def test_size_approval_is_explicit_and_scoped_to_one_comic(authed_page, live_ser
     expect(dialog.get_by_text("Review Summary.")).to_be_visible()
     expect(button).to_have_count(0)
     expect(persistent).to_have_count(0)
-    assert requests == [{"job_id": job_id, "issue_id": 1}]
+    expected = {"job_id": job_id, "issue_id": 1}
+    if remember:
+        expected["include_rescan"] = True
+    assert requests == [expected]
 
 
 @pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 1280), ("tron", 390)])

@@ -1,7 +1,7 @@
 /* Durable, non-destructive series folder reconciliation. */
 function seriesRescan(seriesId) {
   return {
-    open: false, busy: false, loading: false, reviewing: false, error: "",
+    open: false, busy: false, loading: false, reviewing: false, error: "", sizeStatus: "",
     report: { job: null, counts: {}, items: [], page: 1, pages: 0 },
     timer: null, disposed: false, trigger: null, pendingPage: null,
     requestedJob: new URLSearchParams(window.location.search).get("rescan"),
@@ -44,6 +44,7 @@ function seriesRescan(seriesId) {
       if (this.busy || (this.report.job && this.report.job.active)) return;
       var trigger = document.activeElement;
       this.busy = true;
+      this.sizeStatus = "";
       this.error = "";
       try {
         var data = await this.request("/api/v1/series/" + seriesId + "/rescan", {
@@ -85,6 +86,33 @@ function seriesRescan(seriesId) {
           this.timer = setTimeout(() => this.loadReport(this.report.page), 3000);
         }
       }
+    },
+    sizeText: function (review) {
+      return "Expanded: " + review.expanded_bytes.toLocaleString("en-US") +
+        " bytes. Limit: " + review.limit_bytes.toLocaleString("en-US") + " bytes.";
+    },
+    allowSize: async function (item, remember) {
+      if (this.busy || this.loading || this.reviewing || this.report.job.active || !item.size_review) return;
+      this.busy = true;
+      this.error = "";
+      this.sizeStatus = "Checking this file and verifying its checksum...";
+      try {
+        var result = await this.request("/api/v1/series/" + seriesId + "/rescan/allow-size", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": readCsrfTokenFromBody() },
+          body: JSON.stringify({ job_id: this.report.job.id, item_id: item.id, remember: remember }),
+        });
+        if (this.disposed) return;
+        this.sizeStatus = result.outcome !== "unchanged" ? "This comic still needs review." :
+          remember ? "File verified. Size exemption saved for Rescan and metadata sync." :
+          "File verified for this rescan only.";
+        var previous = this.report.items.length === 1 && this.report.page > 1;
+        await this.loadReport(previous ? this.report.page - 1 : this.report.page);
+        if (this.open) this.$refs.dialog.focus({ preventScroll: true });
+      } catch (err) {
+        this.sizeStatus = "";
+        this.error = err.message;
+      } finally { this.busy = false; }
     },
     reviewFile: async function (path) {
       if (this.reviewing) return;

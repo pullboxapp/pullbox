@@ -127,3 +127,58 @@ def test_rescan_progress_completes_without_replacing_the_page(authed_page, seede
             "file_handling_mode": "in_place",
         }
     ]
+
+
+@pytest.mark.parametrize("remember", [False, True])
+def test_size_retry_checks_only_the_selected_file(authed_page, seeded_server, remember):
+    from tests.e2e.accessibility import assert_no_axe_violations
+
+    page = authed_page
+    page.set_viewport_size({"width": 340, "height": 750})
+    requests = []
+    job = {"id": "a" * 32, "state": "COMPLETED", "active": False, "percent": 100}
+    review = {"expanded_bytes": 2608777759, "limit_bytes": 2097152000, "sync_only": True}
+    items = [
+        {
+            "id": "b" * 32,
+            "path": "/comics/Legacy.cbz",
+            "reason": "Too large.",
+            "size_review": review,
+        },
+        {"id": "c" * 32, "path": "/comics/Other.cbz", "reason": "Another issue."},
+    ]
+
+    def report(route):
+        if route.request.method == "POST":
+            requests.append(route.request.post_data_json)
+            items.pop(0)
+            route.fulfill(json={"outcome": "unchanged", "reason": "Existing edition verified."})
+        else:
+            route.fulfill(
+                json={
+                    "job": job,
+                    "counts": {"review": len(items)},
+                    "items": items,
+                    "page": 1,
+                    "pages": 1,
+                }
+            )
+
+    page.route("**/api/v1/series/1/rescan**", report)
+    page.goto(f"{seeded_server}/series/1")
+    page.get_by_role("button", name="Rescan results").click()
+    dialog = page.get_by_role("dialog", name="Rescan folder")
+    expect(dialog.get_by_text("2,608,777,759 bytes", exact=False)).to_be_visible()
+    expect(dialog.get_by_text("metadata sync only", exact=False)).to_be_visible()
+    expect(dialog.get_by_role("button", name="Review in Import")).to_have_count(1)
+    assert dialog.evaluate("e => e.scrollWidth <= e.clientWidth")
+    assert_no_axe_violations(
+        page, name="rescan-size", include=["[aria-labelledby=series-rescan-title]"]
+    )
+    assert not requests
+    dialog.get_by_role(
+        "button", name="Allow for this file" if remember else "Allow once", exact=True
+    ).click()
+    expect(dialog.get_by_text("Too large.")).to_have_count(0)
+    expect(dialog.get_by_text("Another issue.")).to_be_visible()
+    assert requests == [{"job_id": job["id"], "item_id": "b" * 32, "remember": remember}]

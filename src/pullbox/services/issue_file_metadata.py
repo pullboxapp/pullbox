@@ -2169,6 +2169,7 @@ async def write_file_metadata(
     acquisition: bool = False,
     series_sync: bool = False,
     remember_size_limit: int | None = None,
+    include_rescan: bool = False,
 ) -> str:
     """Approval is checked again before staging and under the publication lock."""
     from uuid import uuid5
@@ -2344,6 +2345,7 @@ async def write_file_metadata(
                     update={
                         "metadata_job_id": job_id,
                         "remember_sync_size_limit": remember_size_limit,
+                        "include_rescan": include_rescan,
                     }
                 )
             await check_control()

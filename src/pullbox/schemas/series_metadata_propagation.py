@@ -38,6 +38,7 @@ class PropagationRetry(BaseModel):
 
 class SyncSizeRequest(PropagationRetry):
     issue_id: int = Field(gt=0, lt=2**63, strict=True)
+    include_rescan: bool = Field(default=False, strict=True)
 
 
 class SyncSizeReview(BaseModel):
@@ -85,6 +86,7 @@ class PropagationPlan(PropagationReview):
     previous_results: tuple[PropagationReceipt, ...] = Field(default=(), max_length=10000)
     size_approval: SyncSizeReview | None = Field(default=None, exclude_if=lambda v: v is None)
     remember_size: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
+    include_rescan: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
     sync_siblings: tuple[SyncSibling, ...] = Field(
         default=(), max_length=9999, exclude_if=lambda v: not v
     )

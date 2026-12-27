@@ -1,4 +1,4 @@
-"""Remember a size exception only across verified metadata writes to the same file."""
+"""Bind size exceptions to one managed file and advance only on verified writes."""
 
 from __future__ import annotations
 
@@ -21,11 +21,35 @@ if TYPE_CHECKING:
     from pullbox.services.archive_metadata_publication import ArchivePublicationPlan
 
 KEY = "metadata_sync_size"
+SHARED = "rescan_sync"
 
 
-def _receipt(target: ArchiveMetadataTarget, digest: str, limit: int) -> dict[str, int | str]:
+def size_receipt(
+    file_id: int,
+    root_id: int,
+    root_path: str,
+    path: str,
+    series_id: int,
+    issue_id: int,
+    digest: str,
+    limit: int,
+    *,
+    shared: bool,
+) -> dict[str, int | str]:
+    # Keep the original sync-only proof intact. A scope flag alone cannot expand it.
+    fields = (file_id, root_id, root_path, path, series_id, issue_id, digest, limit)
+    proof = hashlib.sha256(json.dumps((*fields, SHARED) if shared else fields).encode()).hexdigest()
+    result: dict[str, int | str] = {"limit_bytes": limit, "proof": proof}
+    if shared:
+        result["scope"] = SHARED
+    return result
+
+
+def _receipt(
+    target: ArchiveMetadataTarget, digest: str, limit: int, *, shared: bool = False
+) -> dict[str, int | str]:
     binding = target.binding
-    scope = (
+    return size_receipt(
         binding.library_file_id,
         binding.library_root_id,
         binding.root_path,
@@ -34,16 +58,18 @@ def _receipt(target: ArchiveMetadataTarget, digest: str, limit: int) -> dict[str
         binding.metadata.issues[0].local_id,
         digest,
         limit,
+        shared=shared,
     )
-    return {"limit_bytes": limit, "proof": hashlib.sha256(json.dumps(scope).encode()).hexdigest()}
 
 
 def _matches(file: LibraryFile, target: ArchiveMetadataTarget, digest: str, limit: int) -> bool:
+    saved = (file.naming_snapshot or {}).get(KEY)
     return (
         file.storage_mode is LibraryFileStorageMode.MANAGED
         and file.file_hash == digest
         and target.path.suffix.casefold() == ".cbz"
-        and (file.naming_snapshot or {}).get(KEY) == _receipt(target, digest, limit)
+        and isinstance(saved, dict)
+        and saved == _receipt(target, digest, limit, shared=saved.get("scope") == SHARED)
     )
 
 
@@ -52,6 +78,7 @@ def record_exemption(file: LibraryFile, plan: ArchivePublicationPlan) -> None:
     snapshot = dict(file.naming_snapshot or {})
     previous = snapshot.pop(KEY, None)
     limit = plan.remember_sync_size_limit
+    shared = plan.include_rescan
     if limit is None and previous is None:
         return
     if limit is None and isinstance(previous, dict) and plan.import_owner is None:
@@ -62,8 +89,9 @@ def record_exemption(file: LibraryFile, plan: ArchivePublicationPlan) -> None:
             and _matches(file, plan.target, plan.source_digest, prior)
         ):
             limit = prior
+            shared = previous.get("scope") == SHARED
     if limit is not None:
-        snapshot[KEY] = _receipt(plan.target, plan.output_digest, limit)
+        snapshot[KEY] = _receipt(plan.target, plan.output_digest, limit, shared=shared)
     file.naming_snapshot = snapshot
 
 

@@ -69,6 +69,7 @@ class ArchivePublicationPlan(BaseModel):
     remember_sync_size_limit: int | None = Field(
         default=None, gt=0, strict=True, exclude_if=lambda v: v is None
     )
+    include_rescan: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
     issue_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     issue_roster_updates: frozenset[str] = Field(default=frozenset(), exclude_if=lambda v: not v)
     identity_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
@@ -87,6 +88,8 @@ class ArchivePublicationPlan(BaseModel):
 
     @model_validator(mode="after")
     def validate_projection(self) -> "ArchivePublicationPlan":
+        if self.include_rescan and self.remember_sync_size_limit is None:
+            raise ValueError("Rescan requires a persistent file size approval")
         if self.remember_sync_size_limit is not None and (
             not self.metadata_job_id or self.import_owner or self.unlink or self.identity_only
         ):

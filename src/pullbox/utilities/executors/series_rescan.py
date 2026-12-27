@@ -21,6 +21,7 @@ from pullbox.services.import_editions import edition_observations
 from pullbox.services.import_placement_edition import target_facts
 from pullbox.services.manual_import_identity import verified_identities
 from pullbox.services.rescan_checksums import enrichment_records
+from pullbox.services.rescan_size import size_scope
 from pullbox.services.series_rescan import plan_series_rescan
 from pullbox.services.series_rescan_identity import rescan_targets
 from pullbox.services.series_rescan_registration import apply_rescan_match
@@ -87,6 +88,15 @@ class SeriesRescanExecutor(JobExecutor):
         receipts = await enrichment_records(
             session, [f.id for f in files if f.issue_id is not None and not f.file_hash]
         )
+        limit = await get_archive_size_limit_bytes(session)
+        issue_by_id = {issue.id: issue for issue in issues}
+        root_by_id = {root.id: root for root in roots}
+        digests = {
+            record.id: record.file_hash
+            or (receipt.digest if (receipt := receipts.get(record.id)) else None)
+            or (record.source_signature or {}).get("content_digest")
+            for record in files
+        }
         return {
             "folder": series.path,
             "identities": await verified_identities(session, series.id),
@@ -120,9 +130,14 @@ class SeriesRescanExecutor(JobExecutor):
                     if (placed := saved_publication(record.naming_snapshot, record.issue_id))
                     else None,
                     "enrichment": receipts.get(record.id),
-                    "digest": record.file_hash
-                    or (receipt.digest if (receipt := receipts.get(record.id)) else None)
-                    or (record.source_signature or {}).get("content_digest"),
+                    "digest": digests[record.id],
+                    "size_scope": size_scope(
+                        record,
+                        issue_by_id[record.issue_id],
+                        root_by_id.get(record.library_root_id),
+                        digests[record.id],
+                        limit,
+                    ),
                 }
                 for record in files
                 if record.issue_id is not None
@@ -132,7 +147,7 @@ class SeriesRescanExecutor(JobExecutor):
             ],
             "block_dangerous": await is_dangerous_file_blocking_enabled(session),
             "extensions": list(await get_allowed_extensions(session)),
-            "max_archive_size": await get_archive_size_limit_bytes(session),
+            "max_archive_size": limit,
         }
 
     async def generate_items(
@@ -164,6 +179,7 @@ class SeriesRescanExecutor(JobExecutor):
                 "outcome": outcome,
                 "reason": reason,
                 "checksum_review": bool(item_data.get("checksum_review")),
+                "size_review": item_data.get("size_review"),
             }
         )
         return ApplyResult(

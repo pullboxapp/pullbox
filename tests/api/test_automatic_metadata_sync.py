@@ -191,6 +191,8 @@ async def test_remembered_sync_size_follows_only_verified_writes(
         report = await refresh(sid)
         assert report["targets"][0]["size_review"]["limit_bytes"] == 1_048_576
         body = {"job_id": report["job"]["id"], "issue_id": iid}
+        if case == "repeat":
+            body["include_rescan"] = True
         action = "/allow-size-once" if case == "once" else "/allow-size-for-file"
         response = await client.post(endpoint + action, headers=csrf(client), json=body)
         assert response.status_code == 202, response.text
@@ -208,6 +210,8 @@ async def test_remembered_sync_size_follows_only_verified_writes(
             assert file.naming_snapshot["original"] == "keep"
             grant = file.naming_snapshot.get("metadata_sync_size")
             assert bool(grant) == (case not in {"queued", "once"})
+            if grant:
+                assert (grant.get("scope") == "rescan_sync") == (case == "repeat")
             assert (await session.get(SystemConfig, "archive_size_limit_mb")).value == "1"
         if case == "queued":
             assert final["counts"] == {"attention": 1}
@@ -296,6 +300,9 @@ async def test_remembered_sync_size_follows_only_verified_writes(
                 assert fromstring(archive.read("ComicInfo.xml")).findtext("Series") == title
             async with sec_db() as session:
                 assert (await session.get(SystemConfig, "archive_size_limit_mb")).value == "1"
+                saved = (await session.get(LibraryFile, fid)).naming_snapshot["metadata_sync_size"]
+                assert saved["scope"] == "rescan_sync"
+                assert saved["proof"] != grant["proof"]
 
 
 @pytest.mark.parametrize("case", ["approve", "file", "limit", "queued", "unsafe"])

@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import JSON, Text, cast, func, or_, select, type_coerce, update
 
 from pullbox.api.deps import AuthenticatedUser, DbSession, InteractiveOperatorUser  # noqa: TC001
 from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.models.series import Series
+from pullbox.services.rescan_size import STALE
+from pullbox.services.series_rescan import inspect_rescan_file
+from pullbox.services.series_rescan_registration import apply_rescan_match
+from pullbox.utilities.executors.series_rescan import SeriesRescanExecutor
 from pullbox.utilities.import_guards import ensure_no_active_import_file_mutation
-from pullbox.utilities.models import JobState, JobType, UtilityJob, UtilityJobItem
+from pullbox.utilities.models import ItemState, JobState, JobType, UtilityJob, UtilityJobItem
 from pullbox.utilities.router import _get_manager, _schedule_dispatch
 
 router = APIRouter(prefix="/series", tags=["series"])
@@ -64,6 +71,86 @@ async def start_series_rescan(
     await session.commit()
     _schedule_dispatch(manager)
     return {"job_id": job.id, "state": job.state}
+
+
+class SizeDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    job_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    item_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    remember: bool
+
+
+@router.post("/{series_id}/rescan/allow-size")
+async def allow_rescan_size(
+    series_id: int, body: SizeDecision, session: DbSession, user: InteractiveOperatorUser
+) -> dict[str, str]:
+    """Retry just one previously measured file; consume its review with the result."""
+    latest = _jobs(series_id).order_by(UtilityJob.created_at.desc(), UtilityJob.id.desc()).limit(1)
+    job = await session.scalar(latest)
+    row = await session.get(UtilityJobItem, body.item_id)
+    if (
+        not job
+        or job.id != body.job_id
+        or job.state != JobState.COMPLETED
+        or not row
+        or row.job_id != job.id
+        or row.operation != "rescan"
+        or row.state != ItemState.COMPLETED
+        or not row.file_path
+    ):
+        raise HTTPException(409, STALE)
+    original = row.after_state
+    state = json.loads(original or "{}")
+    approval = state.get("size_review")
+    if state.get("outcome") != "review" or not approval:
+        raise HTTPException(409, STALE)
+    try:
+        context = await SeriesRescanExecutor().build_job_context(session, {"series_id": series_id})
+    except (ValueError, ValidationError):
+        raise HTTPException(409, STALE) from None
+    record = next((f for f in context["files"] if f["id"] == approval["file_id"]), None)
+    if not record or record["path"] != row.file_path:
+        raise HTTPException(409, STALE)
+    candidate = await asyncio.to_thread(
+        inspect_rescan_file, Path(row.file_path), context, record, approval=approval
+    )
+    if not candidate.get("size_check"):
+        raise HTTPException(409, STALE)
+    outcome, reason = await apply_rescan_match(
+        session, series_id, candidate, remember_size=body.remember
+    )
+    # A newer scan or a competing click invalidates the decision, including any
+    # new receipt. Archive inspection above never holds this transaction's locks.
+    latest_job = await session.scalar(
+        latest.with_for_update().execution_options(populate_existing=True)
+    )
+    if not latest_job or latest_job.id != body.job_id or latest_job.state != JobState.COMPLETED:
+        raise HTTPException(409, STALE)
+    updated = await session.scalar(
+        update(UtilityJobItem)
+        .where(
+            UtilityJobItem.id == body.item_id,
+            UtilityJobItem.job_id == body.job_id,
+            UtilityJobItem.after_state == original,
+            UtilityJobItem.state == ItemState.COMPLETED,
+        )
+        .values(
+            after_state=json.dumps(
+                {
+                    "outcome": outcome,
+                    "reason": reason,
+                    "size_remembered": body.remember and outcome == "unchanged",
+                }
+            )
+        )
+        .returning(UtilityJobItem.id)
+    )
+    if updated is None:
+        raise HTTPException(409, STALE)
+    if outcome == "unchanged" and latest_job.warning_count:
+        latest_job.warning_count -= 1
+    await session.commit()
+    return {"outcome": outcome, "reason": reason}
 
 
 @router.get("/{series_id}/rescan")
@@ -141,6 +228,12 @@ async def series_rescan_report(
                 "path": row.file_path,
                 "reason": row.error_message or state.get("reason", "Review required."),
                 "checksum_review": state.get("checksum_review") is True,
+                "size_review": {
+                    key: state["size_review"][key]
+                    for key in ("limit_bytes", "expanded_bytes", "sync_only")
+                }
+                if state.get("size_review")
+                else None,
             }
             for row in rows
             for state in [json.loads(row.after_state or "{}")]

@@ -106,7 +106,9 @@ function seriesMetadataPropagation(seriesId) {
     retry() { if (this.report && this.report.retryable) return this.start("retry", {job_id:this.report.job.id}); },
     allowSize(target, remember) {
       if (this.report?.mode !== "sync" || !target.size_review || this.loadError) return;
-      return this.start(remember ? "allow-size-for-file" : "allow-size-once", {job_id:this.report.job.id, issue_id:target.issue_id});
+      const decision = {job_id:this.report.job.id, issue_id:target.issue_id};
+      if (remember) decision.include_rescan = true;
+      return this.start(remember ? "allow-size-for-file" : "allow-size-once", decision);
     },
     sizeText(review) {
       const bytes = value => value.toLocaleString("en-US") + " bytes";

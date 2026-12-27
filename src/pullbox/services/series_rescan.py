@@ -8,7 +8,11 @@ from typing import TYPE_CHECKING, Any
 
 from pullbox.core.archive import ArchiveError, inspect_archive_page_count
 from pullbox.core.exceptions import ConfigurationError
-from pullbox.core.file_safety import FileSafetyError, run_safety_checks
+from pullbox.core.file_safety import (
+    FileSafetyError,
+    classify_resource_safety_exception,
+    run_safety_checks,
+)
 from pullbox.core.import_publication import merge_publication_evidence
 from pullbox.core.library_file_ownership import (
     build_file_identity_signature,
@@ -37,6 +41,7 @@ from pullbox.services.import_source_metadata import (
 )
 from pullbox.services.manual_import_identity import ManualIssueIdentityConflictError
 from pullbox.services.rescan_checksums import verify_legacy_archive
+from pullbox.services.rescan_size import inspect_size
 from pullbox.services.search_matching import release_identifiers
 from pullbox.services.series_rescan_identity import record_claims, rescan_claims, select_issue
 
@@ -61,6 +66,7 @@ def _verify(
     registered: dict[str, Any] | None,
     content: dict[str, Any],
     item: dict[str, Any],
+    size_proof: dict[str, int | str] | None = None,
 ) -> str | None:
     """Return a proposed digest only for explicit review, never registration."""
     unchanged = False
@@ -71,7 +77,7 @@ def _verify(
         and registered.get("digest")
         and (registered.get("managed") or registered.get("publication"))
     ):
-        proof = build_managed_placement_signature(path)
+        proof = size_proof or build_managed_placement_signature(path)
         if any(proof[k] != v for k, v in signature.items()):
             raise ValueError("File changed during checksum verification. Rescan again.")
         if receipt and not receipt.matches_stat(signature):
@@ -214,7 +220,11 @@ def _verify(
 
 
 def inspect_rescan_file(
-    path: Path, context: dict[str, Any], registered: dict[str, Any] | None = None
+    path: Path,
+    context: dict[str, Any],
+    registered: dict[str, Any] | None = None,
+    *,
+    approval: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     item: dict[str, Any] = {"file_path": str(path), "operation": "rescan", "outcome": "review"}
     try:
@@ -228,17 +238,41 @@ def inspect_rescan_file(
         signature = build_file_identity_signature(path)
         if time.time() - path.stat().st_mtime < 30:
             raise ValueError("File was modified recently. Wait for copying to finish, then rescan.")
-        inspection = run_safety_checks(
-            path,
-            block_dangerous=context["block_dangerous"],
-            max_archive_size=context["max_archive_size"],
-        )
+        size_proof = None
+        try:
+            inspection = run_safety_checks(
+                path,
+                block_dangerous=context["block_dangerous"],
+                max_archive_size=context["max_archive_size"],
+            )
+        except FileSafetyError as exc:
+            block = classify_resource_safety_exception(exc)
+            if not registered or not block or block.kind != "archive_decompressed_size":
+                raise
+            measured = inspect_size(path, signature, registered, item["root_id"])
+            if not measured:
+                raise
+            review, size_proof = measured
+            scope = registered["size_scope"]
+            if approval is not None and (approval != review or scope["approved"]):
+                raise ValueError("The size review changed. Rescan again.") from exc
+            if not scope["approved"] and approval != review:
+                item.update(
+                    size_review=review, reason="This comic exceeds the expanded archive size limit."
+                )
+                return item
+            # The exception is limited to this inspection, not the rest of the series.
+            item["size_check"] = scope
+            context = {**context, "max_archive_size": review["expanded_bytes"]}
+            inspection = run_safety_checks(
+                path, block_dangerous=True, max_archive_size=review["expanded_bytes"]
+            )
         content = inspect_import_content(path, inspection)
         if content.get("file_safety"):
             raise ValueError(
                 "Archive has fewer than two pages. Review it through Import before adding it."
             )
-        proposed = _verify(path, signature, context, registered, content, item)
+        proposed = _verify(path, signature, context, registered, content, item, size_proof)
         if signature != build_file_identity_signature(path):
             raise ValueError(
                 "File changed during inspection. Wait for copying to finish, then rescan."

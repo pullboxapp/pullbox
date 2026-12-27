@@ -30,13 +30,17 @@ from pullbox.services.import_placement_edition import (
     resolve_publication,
     target_facts,
 )
+from pullbox.services.library_mutation_coordination import lock_file_mutation_admission
 from pullbox.services.manual_import_identity import ManualIssueIdentityConflictError
 from pullbox.services.rescan_checksums import current_digest
+from pullbox.services.rescan_size import validate_size_use
 from pullbox.services.series_rescan_identity import claims_still_valid
 from pullbox.utilities.import_guards import active_import_file_mutation_job_id
 
 
-async def apply_rescan_match(session: Any, series_id: int, item: dict[str, Any]) -> tuple[str, str]:
+async def apply_rescan_match(
+    session: Any, series_id: int, item: dict[str, Any], *, remember_size: bool = False
+) -> tuple[str, str]:
     """Recheck ownership immediately before registering a proven local file."""
     if item["outcome"] != "register":
         return "review", item["reason"]
@@ -89,6 +93,8 @@ async def apply_rescan_match(session: Any, series_id: int, item: dict[str, Any])
             )
         # Serialize the final ownership checks with other database writers, without
         # holding that write lock during archive inspection or hashing.
+        if "size_check" in item:
+            await lock_file_mutation_admission(session)
         await session.execute(
             update(Issue).where(Issue.id == item["issue_id"]).values(status=Issue.status)
         )
@@ -183,6 +189,10 @@ async def apply_rescan_match(session: Any, series_id: int, item: dict[str, Any])
             ):
                 return "review", "The registered edition changed during the rescan. Rescan again."
             if issue.status == IssueStatus.OWNED and path_record.file_format == file_format:
+                if "size_check" in item and not await validate_size_use(
+                    session, path_record, issue, root, item, remember=remember_size
+                ):
+                    return "review", "The size approval changed during inspection. Rescan again."
                 return "unchanged", "Existing edition verified."
             return "review", "The registered format or ownership changed. Review this edition."
         publication = None

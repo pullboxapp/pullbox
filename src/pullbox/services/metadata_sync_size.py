@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import os
+from pathlib import Path
 from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 
@@ -33,27 +34,33 @@ from pullbox.utilities.models import ItemState, JobState, UtilityJobItem
 STALE = "This size review is no longer current. Refresh metadata and review the file again."
 
 
+def measure_cbz(path: Path, device: int, inode: int, limit: int) -> int | None:
+    """Check the full directory even when the archive exceeds the normal limit."""
+    if limit <= 0 or path.suffix.lower() != ".cbz":
+        return None
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (info.st_dev, info.st_ino) != (device, inode):
+            return None
+        with ZipFile(stream) as archive:
+            members = archive.infolist()
+            expanded = sum(row.file_size for row in members)
+            if not limit < expanded < 2**63 - 2 * MAX_METADATA_BYTES:
+                return None
+            validate_metadata_archive_members(members, expanded, block_dangerous=True)
+            return expanded
+
+
 def measure_size_review(
     target: ArchiveMetadataTarget, review_key: str, limit: int
 ) -> SyncSizeReview | None:
     """Read only the directory. Check every member, including those after the size stop."""
-    if limit <= 0 or target.path.suffix.lower() != ".cbz":
-        return None
     try:
         target.check_unchanged()
-        fd = os.open(
-            target.path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-        )
-        with os.fdopen(fd, "rb") as stream:
-            info = os.fstat(stream.fileno())
-            if (info.st_dev, info.st_ino) != target.fingerprint[:2]:
-                return None
-            with ZipFile(stream) as archive:
-                members = archive.infolist()
-                expanded = sum(row.file_size for row in members)
-                if not limit < expanded < 2**63 - 2 * MAX_METADATA_BYTES:
-                    return None
-                validate_metadata_archive_members(members, expanded, block_dangerous=True)
+        expanded = measure_cbz(target.path, target.fingerprint[0], target.fingerprint[1], limit)
+        if expanded is None:
+            return None
         target.check_unchanged()
         return SyncSizeReview(
             limit_bytes=limit,
@@ -79,6 +86,8 @@ async def approved_sync_limit(
 async def size_retry_plan(
     session: AsyncSession, series_id: int, request: SyncSizeRequest, *, remember: bool = False
 ) -> tuple[PropagationPlan, UtilityJobItem]:
+    if request.include_rescan and not remember:
+        raise ValueError(STALE)
     job = await latest_job(session, series_id)
     if (
         not job
@@ -147,6 +156,7 @@ async def size_retry_plan(
             "targets": (retry,),
             "size_approval": review,
             "remember_size": remember,
+            "include_rescan": request.include_rescan,
             "sync_siblings": tuple(row for row in items if row != selected),
         }
     ), item
