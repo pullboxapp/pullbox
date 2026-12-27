@@ -325,13 +325,15 @@ def test_legacy_checksum_review_requires_selection(authed_page, seeded_server, m
 
     confirmed = []
 
-    async def preview(session):
+    async def preview(session, *, manual):
         return [
             SimpleNamespace(
                 title="Harbor Lights",
                 number=str(n),
+                air_dc=not manual and n == 2,
                 digest="c" * 64,
                 receipt=SimpleNamespace(
+                    tth="A" * 39,
                     file_id=n,
                     issue_id=n,
                     pages=32,
@@ -344,8 +346,8 @@ def test_legacy_checksum_review_requires_selection(authed_page, seeded_server, m
             for n in (1, 2)
         ]
 
-    async def apply(session, user_id, tokens):
-        confirmed.extend(tokens)
+    async def apply(session, user_id, tokens, *, manual):
+        confirmed.append((manual, tokens))
         return len(tokens)
 
     monkeypatch.setattr(checksum_reconciliation, "preview", preview)
@@ -367,4 +369,16 @@ def test_legacy_checksum_review_requires_selection(authed_page, seeded_server, m
     assert_no_axe_violations(page, name="legacy-checksums", include=["#legacy-checksums"])
     confirm.click()
     expect(panel).to_contain_text("Confirmed 1 checksum. No files were changed.")
-    assert confirmed == ["signed-2"]
+    assert confirmed == [(False, ["signed-2"])]
+    panel.get_by_role("button", name="Review current copies").click()
+    trust = panel.get_by_role("button", name="Trust selected copies")
+    expect(trust).to_be_disabled()
+    expect(panel.get_by_role("button", name="Select all")).to_have_count(0)
+    expect(panel).to_contain_text("No original checksum")
+    panel.get_by_role("checkbox", name="Harbor Lights #1").check()
+    expect(trust).to_be_enabled()
+    assert panel.evaluate("e => e.scrollWidth <= e.clientWidth")
+    assert_no_axe_violations(page, name="manual-baselines", include=["#legacy-checksums"])
+    trust.click()
+    expect(panel).to_contain_text("Confirmed 1 checksum. No files were changed.")
+    assert confirmed == [(False, ["signed-2"]), (True, ["signed-1"])]

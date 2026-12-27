@@ -7,6 +7,7 @@ error handling, and Issue status updates.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import stat
 import zipfile
@@ -207,6 +208,7 @@ class TestMoveToLibrary:
         )
         assert getattr(saved, "original_metadata", None)
         path = Path(saved.file_path)
+        assert saved.file_hash == hashlib.sha256(path.read_bytes()).hexdigest()
         with zipfile.ZipFile(path) as archive:
             assert archive.read("ComicInfo.xml") != ci
         again = await register_library_file(
@@ -252,6 +254,7 @@ class TestMoveToLibrary:
         )
         assert registered.file_format == FileFormat.CBZ
         assert registered.page_count == 1
+        assert registered.file_hash == hashlib.sha256(before).hexdigest()
         registered.page_count = 99
         assert Path(registered.file_path).suffix == ".cbr"
         assert source.read_bytes() == before
@@ -1358,6 +1361,7 @@ class TestLibraryFileRecord:
         )
 
         assert lf.file_path == str(recovered_path.resolve())
+        assert lf.file_hash == hashlib.sha256(recovered_path.read_bytes()).hexdigest()
         assert lf.storage_mode is LibraryFileStorageMode.MANAGED
         assert lf.library_root_id == root.id
         assert recovered_path.read_bytes() == b"already materialized by Pullbox"
@@ -1696,6 +1700,7 @@ class TestReplacementRegistration:
         await session.flush()
 
         replacement_size = source_file.stat().st_size
+        existing.file_hash = hashlib.sha256(final_path.read_bytes()).hexdigest()
         existing.page_count = 100
         existing.original_metadata = {"ComicInfo.xml": "b2xk"}
         lf = await register_library_file(
@@ -1715,6 +1720,7 @@ class TestReplacementRegistration:
         assert final_path.stat().st_size == replacement_size
         assert lf.file_size == replacement_size
         assert lf.file_size != old_size
+        assert lf.file_hash == hashlib.sha256(final_path.read_bytes()).hexdigest()
         assert lf.page_count is None
         assert lf.original_metadata is None
         assert lf.match_confidence == MatchConfidence.MANUAL

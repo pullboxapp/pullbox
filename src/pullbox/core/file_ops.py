@@ -469,7 +469,9 @@ async def register_library_file_with_metadata(
         nonlocal managed_placement_signature
         if placement_completed_callback is None or not placement_started:
             return
-        destination_signature = build_managed_placement_signature(target_path)
+        destination_signature = await asyncio.to_thread(
+            build_managed_placement_signature, target_path
+        )
         managed_placement_signature = destination_signature
         callback_result = placement_completed_callback(
             target_path=target_path,
@@ -891,6 +893,9 @@ async def register_library_file_with_metadata(
                 # Update match info on existing record
                 if replacement_stash is not None:
                     existing.original_metadata = originals
+                    existing.file_hash = await _registered_checksum(
+                        final_path, managed_placement_signature
+                    )
                 await _update_existing_library_file_from_path(
                     existing,
                     final_path,
@@ -903,7 +908,11 @@ async def register_library_file_with_metadata(
                     source_signature=(
                         referenced_signature
                         if referenced_signature is not None
-                        else managed_placement_signature
+                        else (
+                            existing.source_signature
+                            if replacement_stash is None
+                            else managed_placement_signature
+                        )
                         or build_file_identity_signature(final_path)
                     ),
                 )
@@ -992,6 +1001,9 @@ async def register_library_file_with_metadata(
                 source_signature=registered_signature,
             )
             session.add(lf)
+
+        if effective_storage_mode == LibraryFileStorageMode.MANAGED:
+            lf.file_hash = await _registered_checksum(final_path, registered_signature)
 
         # 10. Set Issue status to OWNED
         issue.status = IssueStatus.OWNED
@@ -1204,6 +1216,17 @@ def _discard_replacement_stash_sync(stash: _ReplacementStash) -> None:
         stash.staged_path.unlink()
 
 
+async def _registered_checksum(path: Path, signature: dict[str, int | str] | None) -> str:
+    """Reuse a placement proof only for the same final artifact."""
+    proof = signature
+    if not proof or not proof.get("content_digest"):
+        proof = await asyncio.to_thread(build_managed_placement_signature, path)
+    current = build_file_identity_signature(path)
+    if any(proof.get(k) != v or (signature and signature.get(k) != v) for k, v in current.items()):
+        raise ConfigurationError("The managed file changed during registration.")
+    return str(proof["content_digest"])
+
+
 async def _update_existing_library_file_from_path(
     library_file: LibraryFile,
     final_path: Path,
@@ -1344,8 +1367,11 @@ async def _recover_materialized_target_without_source(
 
     stat = await asyncio.to_thread(target_path.stat)
 
+    signature = await asyncio.to_thread(build_managed_placement_signature, target_path)
     lf = LibraryFile(
         file_path=str(target_path),
+        source_signature=signature,
+        file_hash=str(signature["content_digest"]),
         file_name=target_path.name,
         file_size=stat.st_size,
         page_count=await asyncio.to_thread(inspect_archive_page_count, target_path),

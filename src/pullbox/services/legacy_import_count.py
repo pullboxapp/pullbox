@@ -49,6 +49,7 @@ async def legacy_import_digest(
                 ImportedFile,
                 LibraryFile.naming_snapshot,
                 LibraryFile.source_signature,
+                LibraryFile.file_hash,
                 ImportJobAction.payload,
             )
             .join(LibraryFile, LibraryFile.id == ImportedFile.library_file_id)
@@ -57,7 +58,6 @@ async def legacy_import_digest(
             .join(ImportJobAction, ImportJobAction.import_job_id == ImportJob.id)
             .where(
                 LibraryFile.id == binding.library_file_id,
-                LibraryFile.file_hash.is_(None),
                 ImportedFile.status == ImportedFileStatus.IMPORTED,
                 ImportedFile.matched_issue_id == issue.local_id,
                 ImportedSeries.import_job_id == ImportJob.id,
@@ -83,7 +83,7 @@ async def legacy_import_digest(
     ).all()
     if len(rows) != 1:
         return None
-    imported, naming, signature, action = rows[0]
+    imported, naming, signature, saved_digest, action = rows[0]
     if (
         not isinstance(naming, dict)
         or not isinstance(signature, dict)
@@ -185,8 +185,8 @@ async def legacy_import_digest(
                 or enrichment["output_count"] != previous
             ):
                 return None
-            return _current_digest(target, output)
-    return _current_digest(target, signature)
+            return _current_digest(target, output, saved_digest)
+    return _current_digest(target, signature, saved_digest)
 
 
 def _anniversary_one_shot(imported: ImportedFile, title: str | None, cv_id: int) -> bool:
@@ -225,10 +225,14 @@ def _anniversary_one_shot(imported: ImportedFile, title: str | None, cv_id: int)
     )
 
 
-def _current_digest(target: ArchiveMetadataTarget, signature: dict[str, object]) -> str | None:
+def _current_digest(
+    target: ArchiveMetadataTarget, signature: dict[str, object], saved_digest: str | None
+) -> str | None:
     if (signature.get("size"), signature.get("mtime_ns")) != target.fingerprint[2:4]:
         return None
-    return _signature_digest(target, signature)
+    # A saved checksum can corroborate the journal, never substitute for it.
+    digest = _signature_digest(target, signature)
+    return digest if saved_digest is None or saved_digest == digest else None
 
 
 def _signature_digest(target: ArchiveMetadataTarget, signature: dict[str, object]) -> str | None:

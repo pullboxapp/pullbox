@@ -87,6 +87,7 @@ RUN apt-get update \
         make \
         poppler-utils \
         p7zip-full \
+        rhash \
         tzdata \
     && rm -rf /var/lib/apt/lists/*
 
@@ -139,6 +140,7 @@ RUN set -eu; \
     }; \
     copy_binary /usr/bin/unrar; \
     copy_binary /usr/bin/pdfinfo; \
+    copy_binary /usr/bin/rhash; \
     copy_binary /usr/bin/pdftoppm; \
     copy_binary /usr/lib/7zip/7z; \
     cp -aL /usr/lib/7zip /runtime-root/usr/lib/; \

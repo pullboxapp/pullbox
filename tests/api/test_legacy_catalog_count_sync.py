@@ -362,7 +362,9 @@ async def test_legacy_copy_with_uncertain_history_keeps_review(sec_db, tmp_path,
         assert before == (path.read_bytes(), path.stat().st_mtime_ns)
 
 
-@pytest.mark.parametrize("case", ["intact", "lost", "different_count", "replaced"])
+@pytest.mark.parametrize(
+    "case", ["intact", "lost", "different_count", "replaced", "different_hash"]
+)
 async def test_deferred_count_proof_is_separate_from_rollback(sec_db, tmp_path, refresh, case):
     from tests.integration.metadata_identity.test_import_metadata_enrichment import import_service
 
@@ -391,11 +393,14 @@ async def test_deferred_count_proof_is_separate_from_rollback(sec_db, tmp_path, 
             details = dict(imported.diagnostics["comicinfo_enrichment"])
             assert details["status"] == "complete"
             assert details["output_signature"] == current
+            assert file.file_hash == current["content_digest"]
             assert details["output_count"] == 1
             if case == "lost":
                 del details["output_signature"]
             elif case == "different_count":
                 details["output_count"] = 9
+            elif case == "different_hash":
+                file.file_hash = original["content_digest"]
             elif case == "replaced":
                 stat = path.stat()
                 with ZipFile(path) as archive:

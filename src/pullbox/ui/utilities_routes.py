@@ -971,6 +971,7 @@ async def _reconciliation_page(
     applied_imprints: int | None = None,
     applied_languages: int | None = None,
     checksums: bool = False,
+    baselines: bool = False,
     checksum_error: str = "",
     applied_checksums: int | None = None,
     applied_publications: int | None = None,
@@ -986,7 +987,7 @@ async def _reconciliation_page(
     checksum_items = None
     if checksums:
         try:
-            rows = await checksum_reconciliation.preview(session)
+            rows = await checksum_reconciliation.preview(session, manual=baselines)
             checksum_items = [(row, row.confirmation(user.id)) for row in rows]
         except ValidationError:
             checksum_error = (
@@ -1020,6 +1021,7 @@ async def _reconciliation_page(
             language_token=languages.confirmation(user.id) if languages.ready_ids else "",
             applied_languages=applied_languages,
             checksum_items=checksum_items,
+            manual_baselines=baselines,
             checksum_error=checksum_error,
             applied_checksums=applied_checksums,
             relationship_token=relationships.confirmation(user.id)
@@ -1042,6 +1044,7 @@ async def reconcile_metadata(
     publication_page: int | None = Query(None, ge=1, lt=2**31),
     publication_q: str = Query("", max_length=500),
     checksums: bool = False,
+    baselines: bool = False,
 ) -> Response:
     return await _reconciliation_page(
         request,
@@ -1050,6 +1053,7 @@ async def reconcile_metadata(
         publication_page=publication_page,
         publication_q=publication_q,
         checksums=checksums,
+        baselines=baselines,
     )
 
 
@@ -1061,11 +1065,12 @@ async def confirm_legacy_checksums(
     user: InteractiveOperatorUser,
     session: DbSession,
     checksum: Annotated[list[str], Form()],
+    baselines: Annotated[bool, Form()] = False,
 ) -> Response:
     if user in session:
         session.expunge(user)
     try:
-        count = await checksum_reconciliation.apply(session, user.id, checksum)
+        count = await checksum_reconciliation.apply(session, user.id, checksum, manual=baselines)
         await session.commit()
     except (ValueError, ValidationError, IntegrityError):
         await session.rollback()

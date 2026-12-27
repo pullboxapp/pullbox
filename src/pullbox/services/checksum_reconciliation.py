@@ -17,6 +17,7 @@ from pullbox.models.download import DownloadHistory, DownloadState
 from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile, LibraryRoot
 from pullbox.services.archive_metadata_publication import _fingerprint
+from pullbox.services.checksum_baselines import BaselineReceipt, baseline_records, checked_digest
 from pullbox.services.conversion_history import ConversionReceipt, conversion_records
 from pullbox.services.file_variants import follow_verified_conversion, placement
 from pullbox.services.library_mutation_coordination import (
@@ -26,6 +27,7 @@ from pullbox.services.library_mutation_coordination import (
 from pullbox.services.manual_import_identity import ManualIssueIdentityConflictError
 from pullbox.services.metadata_writer_identity import metadata_write_scope
 from pullbox.services.rescan_checksums import Enrichment, enrichment_records
+from pullbox.services.rescan_ownership import can_manage
 from pullbox.services.series_rescan import inspect_rescan_file
 from pullbox.services.series_rescan_identity import claims_still_valid
 from pullbox.utilities.executors.series_rescan import SeriesRescanExecutor
@@ -37,6 +39,7 @@ if TYPE_CHECKING:
     from pullbox.services.archive_metadata_binding import FileFingerprint
 
 BATCH_SIZE = 25
+type Receipt = Enrichment | ConversionReceipt | BaselineReceipt
 
 
 def _signer() -> URLSafeTimedSerializer:
@@ -45,7 +48,7 @@ def _signer() -> URLSafeTimedSerializer:
 
 @dataclass(frozen=True)
 class Change:
-    receipt: Enrichment | ConversionReceipt
+    receipt: Receipt
     title: str
     number: str
     digest: str
@@ -55,6 +58,10 @@ class Change:
     @property
     def converted(self) -> bool:
         return isinstance(self.receipt, ConversionReceipt)
+
+    @property
+    def air_dc(self) -> bool:
+        return isinstance(self.receipt, BaselineReceipt) and self.receipt.tth is not None
 
     def fingerprint(self) -> str:
         return hashlib.sha256(
@@ -73,7 +80,11 @@ async def _eligible(session: AsyncSession, change: Change) -> bool:
     root = await session.get(LibraryRoot, r.root_id, populate_existing=True)
     if not root or not root.enabled:
         return False
-    if not (root.allow_managed_writes if change.converted else root.allow_referenced_registrations):
+    if not (
+        root.allow_referenced_registrations
+        if isinstance(r, Enrichment)
+        else root.allow_managed_writes
+    ):
         return False
     if not Path(r.path).is_relative_to(Path(root.path).resolve()):
         return False
@@ -97,12 +108,14 @@ async def _eligible(session: AsyncSession, change: Change) -> bool:
 
 
 async def _receipts(
-    session: AsyncSession, file_ids: list[int] | None
-) -> dict[int, Enrichment | ConversionReceipt]:
+    session: AsyncSession, file_ids: list[int] | None, *, manual: bool
+) -> dict[int, Receipt]:
+    result: dict[int, Receipt] = {}
+    result.update(await baseline_records(session, file_ids, manual=manual))
+    if manual:
+        return result
     imported = await enrichment_records(session, file_ids)
-    result: dict[int, Enrichment | ConversionReceipt] = {
-        fid: r for fid, r in imported.items() if not r.digest
-    }
+    result.update({fid: r for fid, r in imported.items() if not r.digest})
     result.update(await conversion_records(session, file_ids))
     return result
 
@@ -115,9 +128,11 @@ def _stamp(path: Path) -> FileFingerprint | None:
         return None
 
 
-async def preview(session: AsyncSession, file_ids: list[int] | None = None) -> tuple[Change, ...]:
+async def preview(
+    session: AsyncSession, file_ids: list[int] | None = None, *, manual: bool = False
+) -> tuple[Change, ...]:
     """Inspect only the registered files, never scan folders or run a rescan job."""
-    receipts = await _receipts(session, file_ids)
+    receipts = await _receipts(session, file_ids, manual=manual)
     candidates = sorted(receipts.values(), key=lambda r: (r.series_id, r.file_id))
     executor = SeriesRescanExecutor()
     rows = []
@@ -140,9 +155,24 @@ async def preview(session: AsyncSession, file_ids: list[int] | None = None) -> t
         item = await asyncio.to_thread(inspect_rescan_file, path, ctx, record)
         if item.get("issue_id") != r.issue_id or item.get("root_id") != r.root_id:
             continue
-        if stamp != await asyncio.to_thread(_stamp, path):
-            continue
-        if isinstance(r, ConversionReceipt):
+        if isinstance(r, BaselineReceipt):
+            root: dict[str, Any] = next(
+                (entry for entry in ctx["roots"] if entry["id"] == r.root_id), {}
+            )
+            if (
+                item["outcome"] != "register"
+                or record["issue_id"] != r.issue_id
+                or not record["managed"]
+                or record["digest"]
+                or stamp[2:4] != (r.size, r.mtime_ns)
+                or not can_manage(path, ctx["folder"], r.root_id, root)
+            ):
+                continue
+            checked = await checked_digest(r)
+            if not checked:
+                continue
+            digest = checked
+        elif isinstance(r, ConversionReceipt):
             if (
                 item["outcome"] != "register"
                 or item.get("registered_id") != r.file_id
@@ -154,13 +184,15 @@ async def preview(session: AsyncSession, file_ids: list[int] | None = None) -> t
             digest = item["proposed_digest"]
         else:
             continue
+        if stamp != await asyncio.to_thread(_stamp, path):
+            continue
         change = Change(
             r,
             ctx["series"]["title"],
             item["target_number"],
             digest,
             stamp,
-            item["identity_claims"],
+            item.get("identity_claims", []),
         )
         if await _eligible(session, change):
             rows.append(change)
@@ -187,11 +219,13 @@ def _selection(user_id: int, tokens: list[str]) -> dict[int, str]:
     return selected
 
 
-async def apply(session: AsyncSession, user_id: int, tokens: list[str]) -> int:
+async def apply(
+    session: AsyncSession, user_id: int, tokens: list[str], *, manual: bool = False
+) -> int:
     selected = _selection(user_id, tokens)
     ids = sorted(selected)
     # Repeat the expensive archive and digest checks before acquiring writer locks.
-    rows = await preview(session, ids)
+    rows = await preview(session, ids, manual=manual)
     if {row.receipt.file_id: row.fingerprint() for row in rows} != selected:
         raise ValueError("The checksum review changed.")
     await lock_file_mutation_admission(session)
@@ -210,7 +244,9 @@ async def apply(session: AsyncSession, user_id: int, tokens: list[str]) -> int:
             )
         }
         await ensure_no_active_import_file_mutation(session)
-        if await _receipts(session, ids) != {row.receipt.file_id: row.receipt for row in rows}:
+        if await _receipts(session, ids, manual=manual) != {
+            row.receipt.file_id: row.receipt for row in rows
+        }:
             raise ValueError("The checksum evidence changed.")
         for row in rows:
             if not await _eligible(session, row):

@@ -74,9 +74,25 @@ modification time. A remount can change the device and inode. A detached,
 ambiguous or rolled-back record, a scan result or a filename alone cannot
 establish a conversion checksum.
 
-**Utilities > Reconcile metadata > Legacy file checksums** distinguishes a
-verified conversion from an older import without a recorded output checksum.
-Only matching conversion outputs that also pass Rescan checks are offered.
+New managed files and authorized replacements record the SHA-256 of the
+final artifact at registration. A verified deferred metadata write advances
+that checksum without replacing the original import proof. Re-registering an
+existing file does not reset a missing or disputed checksum.
+
+**Utilities > Reconcile metadata > Legacy file checksums** offers two reviews:
+
+- **Review legacy checksums** distinguishes verified conversions, older
+  imports without a recorded output checksum and verified AirDC++ transfers.
+  For transfers, Pullbox checks the registration, size and completed transfer,
+  then uses `rhash` to compare the Tiger Tree Hash with the recorded TTH and
+  SHA-256 with the deep integrity check. Missing tooling or a mismatch blocks
+  confirmation. No download is retried or marked successful.
+- **Review current copies** is for managed files with registration evidence
+  but no original checksum or competing history. Rescan, archive integrity
+  and page count checks must pass. Review each copy individually before
+  trusting it. This establishes a baseline for future checks, not proof
+  of the original contents. Known checksum mismatches are never eligible.
+
 Confirmation rechecks the selected files and history before saving the
 checksums. It does not rewrite archives, replace import evidence, enable
 rollback of older jobs or reassign covers. No library-wide backfill runs.

@@ -1,22 +1,28 @@
 {% from "components/comicvine_search_loading.html" import comicvine_search_loading %}
 <section id="legacy-checksums" aria-label="Legacy file checksums">
   {% call section_card(title="Legacy file checksums", eyebrow="One-time review", title_style="plain",
-      description="Recover missing checksums from older conversions and imports. Confirming saves the checksum in the library without changing the comic or its history.") %}
+      description="Recover missing checksums from older conversions, imports and AirDC++ transfers, or review copies without an original checksum. No comic files or download history will change.") %}
     {% if checksum_error %}
       {% call inline_alert(attrs='role="alert"') %}{{ checksum_error }}{% endcall %}
     {% elif applied_checksums %}
       <p role="status" class="text-sm text-pb-success">Confirmed {{ applied_checksums }} checksum{{ '' if applied_checksums == 1 else 's' }}. No files were changed.</p>
     {% elif checksum_items == [] %}
-      <p role="status" class="text-sm text-pb-text-sec">No legacy checksums are eligible for confirmation.</p>
+      <p role="status" class="text-sm text-pb-text-sec">{{ "No current copies are eligible for a manual baseline." if manual_baselines else "No legacy checksums are eligible for confirmation." }}</p>
     {% endif %}
     {% if checksum_items %}
       <form method="post" action="{{ url }}/checksums" hx-post="{{ url }}/checksums"
             hx-select="#legacy-checksums" hx-target="#legacy-checksums" hx-swap="outerHTML show:top"
             hx-sync="this:drop" hx-disabled-elt="find button[type='submit']" hx-indicator="#checking-checksums"
             x-data='{ selected: [], codes: {{ checksum_items|map(attribute=1)|list|tojson }} }'>
+        {% if manual_baselines %}
+          <input type="hidden" name="baselines" value="true">
+          {% call inline_alert() %}No original checksum is available. These files passed archive and issue checks, but Pullbox cannot prove the pages are unchanged. Select only copies you trust. Their current checksums will be the baseline for future checks.{% endcall %}
+        {% endif %}
         <p class="text-sm text-pb-text-sec">Review up to 25 files at a time. Pullbox checks each selected file again before saving.</p>
         <div class="mt-3 flex flex-wrap items-center gap-2">
+          {% if not manual_baselines %}
           <button type="button" class="btn-ghost btn-sm" @click="selected = [...codes]" :disabled="selected.length === codes.length">Select all</button>
+          {% endif %}
           <button type="button" class="btn-ghost btn-sm" @click="selected = []" :disabled="!selected.length">Clear selection</button>
         </div>
         <ul class="divide-y divide-pb-border">
@@ -30,18 +36,24 @@
                 <span> &middot; {{ row.receipt.pages }} pages &middot; {{ row.receipt.size|filesizeformat(true) }}</span>
                 {% if row.converted|default(false) %}
                   <p><strong class="text-pb-success">Verified conversion</strong> &middot; The current file matches the checksum recorded after conversion.</p>
+                {% elif row.air_dc|default(false) %}
+                  <p><strong class="text-pb-success">Verified AirDC++ transfer</strong> &middot; The current file matches the transfer's Tiger Tree Hash.</p>
+                {% elif manual_baselines %}
+                  <p><strong>Manual baseline</strong> &middot; Confirm only if this is the copy you want to keep.</p>
                 {% else %}
                   <p><strong>Original import</strong> &middot; Pullbox updated ComicInfo.xml without recording a new checksum. The issue and archive checks agree, but cannot prove the pages are unchanged. Confirm only copies you trust.</p>
                 {% endif %}
                 <label for="checksum-{{ row.receipt.file_id }}" class="block break-all">{{ row.receipt.path }}</label>
                 <details>
-                  <summary class="cursor-pointer text-xs text-pb-text-sec">Compare SHA-256 checksums</summary>
+                  <summary class="cursor-pointer text-xs text-pb-text-sec">{{ "View checksum" if manual_baselines or row.air_dc|default(false) else "Compare SHA-256 checksums" }}</summary>
                   {% if row.converted|default(false) %}
                     <p class="break-all">After conversion: <code>{{ row.receipt.digest }}</code></p>
-                  {% else %}
+                  {% elif row.air_dc|default(false) %}
+                    <p class="break-all">Transfer TTH: <code>{{ row.receipt.tth }}</code></p>
+                  {% elif not manual_baselines %}
                     <p class="break-all">At import: <code>{{ row.receipt.original }}</code></p>
                   {% endif %}
-                  <p class="break-all">Current file: <code>{{ row.digest }}</code></p>
+                  <p class="break-all">Current file SHA-256: <code>{{ row.digest }}</code></p>
                 </details>
               </div>
             </li>
@@ -49,14 +61,22 @@
         </ul>
         <div class="flex flex-wrap items-center justify-between gap-3">
           <span class="text-sm text-pb-text-sec" x-text="selected.length + ' of ' + codes.length + ' selected'"></span>
-          <button type="submit" class="btn-primary" disabled :disabled="!selected.length">Confirm selected checksums</button>
+          <button type="submit" class="btn-primary" disabled :disabled="!selected.length">{{ "Trust selected copies" if manual_baselines else "Confirm selected checksums" }}</button>
         </div>
       </form>
-    {% else %}
+    {% endif %}
+    <div class="mt-3 flex flex-wrap gap-2" hx-sync="closest div:drop">
+      {% if not checksum_items or manual_baselines %}
       <button class="btn-ghost btn-sm" type="button" hx-get="{{ url }}?checksums=true"
               hx-select="#legacy-checksums" hx-target="#legacy-checksums" hx-swap="outerHTML"
-              hx-indicator="#checking-checksums" hx-disabled-elt="this" hx-sync="this:drop">Review legacy checksums</button>
-    {% endif %}
+              hx-indicator="#checking-checksums" hx-disabled-elt="this">Review legacy checksums</button>
+      {% endif %}
+      {% if not checksum_items or not manual_baselines %}
+      <button class="btn-ghost btn-sm" type="button" hx-get="{{ url }}?checksums=true&amp;baselines=true"
+              hx-select="#legacy-checksums" hx-target="#legacy-checksums" hx-swap="outerHTML"
+              hx-indicator="#checking-checksums" hx-disabled-elt="this">Review current copies</button>
+      {% endif %}
+    </div>
     {{ comicvine_search_loading("checking-checksums", "checking-checksums", label="Verifying comic files", detail="Checking archive integrity and file checksums. No comics will be rewritten.") }}
   {% endcall %}
 </section>

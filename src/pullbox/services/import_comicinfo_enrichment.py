@@ -656,6 +656,8 @@ async def _mark_pending_file_complete_with_retry(
                     )
                 ):
                     raise ValueError("The deferred ComicInfo output changed before registration.")
+                if output:
+                    library_file.file_hash = str(output["content_digest"])
                 if artifact_stat is not None:
                     library_file.file_size = artifact_stat.st_size
                     library_file.file_modified_at = datetime.fromtimestamp(

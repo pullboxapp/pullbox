@@ -88,6 +88,7 @@ RUN apt-get update \
         gzip \
         poppler-utils \
         p7zip-full \
+        rhash \
         tzdata \
     && rm -rf /var/lib/apt/lists/*
 

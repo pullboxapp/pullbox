@@ -349,7 +349,11 @@ async def apply_rescan_match(
                     expected_source_signature=item["signature"],
                 )
                 if manage and proof:
-                    if added.source_signature != signature or added.file_path != str(path):
+                    if (
+                        added.source_signature != signature
+                        or added.file_path != str(path)
+                        or added.file_hash != proof["content_digest"]
+                    ):
                         raise ConfigurationError("Managed registration changed during inspection.")
                     added.original_metadata = originals
                     added.source_signature = proof
