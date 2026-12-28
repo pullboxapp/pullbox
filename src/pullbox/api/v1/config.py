@@ -45,6 +45,7 @@ from pullbox.schemas.config import (
     NamingPreview,
     NamingPreviewEntry,
     NamingPreviewGrouped,
+    NamingSample,
     NamingSettingsPreview,
     NamingSettingsPreviewRequest,
     NamingSettingsState,
@@ -67,6 +68,7 @@ from pullbox.services.library_root_policy_service import (
     preview_library_root_policy,
     update_library_root_policy,
 )
+from pullbox.services.naming_preview import naming_samples, preview_library_file
 from pullbox.services.naming_settings import (
     get_naming_settings,
     preview_naming_settings,
@@ -240,13 +242,27 @@ async def update_naming_settings(
     return state
 
 
+@router.get("/naming/samples")
+async def find_naming_samples(
+    _user: InteractiveOperatorUser,
+    session: DbSession,
+    q: str = Query("", max_length=180),
+    library_root_id: int | None = Query(None, gt=0),
+) -> list[NamingSample]:
+    return await naming_samples(session, library_root_id, q)
+
+
 @router.post("/naming/preview", response_model=NamingSettingsPreview)
 async def preview_scoped_naming_settings(
     payload: NamingSettingsPreviewRequest,
     _user: InteractiveOperatorUser,
+    session: DbSession,
 ) -> NamingSettingsPreview:
     """Preview all naming fields with the proposed character cleanup settings."""
-    return preview_naming_settings(payload.policy)
+    result = preview_naming_settings(payload.policy)
+    if payload.library_file_id is not None:
+        result.sample = await preview_library_file(session, payload)
+    return result
 
 
 def _validate_library_permission_setting(key: str, value: str) -> None:

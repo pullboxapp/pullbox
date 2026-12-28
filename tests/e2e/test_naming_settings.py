@@ -220,3 +220,50 @@ def test_naming_errors_delayed_preview_and_accessibility(
     assert_no_axe_violations(
         page, name="naming-narrow", include=["[data-testid='settings-naming-editor']"]
     )
+
+
+def test_naming_token_picker_and_library_sample(authed_page: Page, seeded_server: str) -> None:
+    page = authed_page
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    editor = _open(page, seeded_server)
+    field = editor.get_by_label("Standard Comic Format", exact=True)
+    field.fill("{Series} replace #{Issue}")
+    field.evaluate("input => input.setSelectionRange(9, 16)")
+    picker = editor.get_by_test_id("token-comic_file_template")
+    picker.locator("[data-dropdown-select-trigger]").click()
+    search = page.get_by_role("searchbox", name="Search file fields")
+    search.fill("locg issue")
+    search.press("ArrowDown")
+    page.keyboard.press("Enter")
+    expect(field).to_have_value("{Series} {LocgIssueId} #{Issue}")
+    expect(field).to_be_focused()
+    expect(editor.locator("#preview-standard")).to_contain_text("[locg-")
+    editor.get_by_test_id("token-series_path_template").locator(
+        "[data-dropdown-select-trigger]"
+    ).click()
+    search = page.get_by_role("searchbox", name="Search folder fields")
+    search.fill("issue ids")
+    expect(page.locator("[data-dropdown-select-panel]:visible")).to_contain_text("No matches")
+    search.press("Escape")
+    sample = editor.get_by_role("searchbox", name="Preview a library file")
+    sample.fill("Batman 001 (2016)")
+    editor.get_by_role("button", name="Batman 001 (2016).cbz", exact=False).first.click()
+    preview = editor.get_by_test_id("naming-library-preview")
+    expect(preview.locator("[aria-live]")).to_have_attribute("aria-busy", "false")
+    assert not errors
+    expect(preview).to_contain_text("LocgIssueId")
+    expect(preview).to_contain_text("Batman #1.cbz")
+    field.fill("{Series} #{Issue:03d}")
+    expect(preview).to_contain_text("Batman #001.cbz")
+    expect(preview).not_to_contain_text("LocgIssueId")
+    expect(editor.locator("#preview-folder")).to_contain_text("Your library: Batman (2016)")
+    expect(editor.locator("#preview-standard")).to_contain_text("Your library: Batman #001.cbz")
+    expect(editor.locator("#preview-annual")).not_to_contain_text("Your library:")
+    page.set_viewport_size({"width": 320, "height": 860})
+    assert editor.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    editor.get_by_role("button", name="Clear preview").click()
+    expect(preview).not_to_be_visible()
+    expect(editor.locator("#preview-standard")).not_to_contain_text("Your library:")
+    editor.get_by_role("button", name="Reset", exact=True).click()
+    assert not errors

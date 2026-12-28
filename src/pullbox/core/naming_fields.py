@@ -87,6 +87,59 @@ _NUMBERED_EDITION = re.compile(
 )
 
 
+def naming_field_options(tokens: set[str]) -> list[dict[str, str]]:
+    """Build the editor vocabulary from the renderer's allowed substitutions."""
+    labels = {
+        "Series": "Series title",
+        "Year": "Series start year",
+        "SeriesIds": "All verified series IDs",
+        "IssueIds": "All verified issue IDs",
+        "Issue": "Issue number",
+        "Title": "Issue title",
+        "Type": "Naming type",
+        "Volume": "Volume number",
+        "ComicVineId": "Comic Vine series ID (legacy, Unknown if missing)",
+    }
+    for _, provider, prefix in _PROVIDERS:
+        name = {"ComicVine": "Comic Vine", "Gcd": "GCD", "Locg": "LOCG"}.get(provider, provider)
+        for entity in ("Series", "Issue"):
+            key = provider + entity + "Id"
+            labels[key] = f"{name} {entity.lower()} ID [{prefix}-123]"
+            labels[key + ":raw"] = f"{name} {entity.lower()} ID (number only)"
+    # Keep accepted aliases and the retired, empty Edition token out of the picker.
+    options = []
+    for key in sorted(tokens - {"Edition", "IssueTitle", "VolumeNumber", "VolumeNumber:02d"}):
+        base, _, fmt = key.partition(":")
+        readable = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", base)
+        if readable not in {"ISBN", "UPC"}:
+            readable = readable.capitalize()
+        description = labels.get(base, readable)
+        if fmt in {"short", "long", "02d", "03d"}:
+            description += " (" + {"02d": "01", "03d": "001"}.get(fmt, fmt) + ")"
+        options.append(
+            {"value": "{" + key + "}", "label": labels.get(key, description) + "  {" + key + "}"}
+        )
+    # Group formats under the default substitution; tagged IDs precede bare numbers.
+    return sorted(options, key=lambda opt: opt["value"][1:-1].partition(":"))
+
+
+@dataclass(slots=True)
+class NamingDiagnostics:
+    """Only the optional preview collector records missing substitutions."""
+
+    missing: set[str] = field(default_factory=set)
+    truncated: bool = False
+
+    def check(self, template: str, values: Mapping[str, str]) -> None:
+        for key in _TOKEN.findall(template):
+            base = key.partition(":")[0]
+            if base == "Type":  # Standard issues deliberately have no type suffix.
+                continue
+            value = values.get(key)
+            if not value or (base in {"Year", "Publisher", "ComicVineId"} and value == "Unknown"):
+                self.missing.add(base)
+
+
 def label(code: str, *, short: bool = False) -> str:
     if short and code in _SHORT:
         return _SHORT[code]
@@ -186,6 +239,14 @@ class NamingMetadata:
 def distinct_title(title: str, template: str, values: Mapping[str, str], volume: int | None) -> str:
     """Drop only labels repeated elsewhere in this particular rendering."""
     tokens = set(_TOKEN.findall(template))
+    # Some catalogs use "HC/TPB" as the entire title for either binding.
+    binding = values.get("Binding:short", "").casefold()
+    compound = len(title.split("/")) == 2 and {
+        {"trade paperback": "tpb", "hardcover": "hc"}.get(
+            part.strip().casefold(), part.strip().casefold()
+        )
+        for part in title.split("/")
+    } == {"tpb", "hc"}
     for key in {k.partition(":")[0] for k in tokens} & {
         "Type",
         "Binding",
@@ -195,6 +256,8 @@ def distinct_title(title: str, template: str, values: Mapping[str, str], volume:
         short = values.get(key + ":short", "").casefold()
         long = values.get(key + ":long", "").casefold()
         if title.casefold() in (short, long):
+            return ""
+        if compound and binding in {"tpb", "hc"} and binding in short.split():
             return ""
         # A compound label (OGN HC) can repeat either of its complete parts.
         for code, abbreviation in _SHORT.items():

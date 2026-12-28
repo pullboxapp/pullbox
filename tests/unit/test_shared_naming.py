@@ -258,3 +258,31 @@ async def test_placement_and_mass_rename_use_same_verified_metadata(
     assert blocked.items[0].status == "blocked"
     assert not blocked.items[0].actionable
     assert source.read_bytes() == b"unchanged"
+
+
+@pytest.mark.parametrize(
+    ("binding", "kind", "title", "template", "expected"),
+    [
+        ("trade_paperback", "tpb", "TPB/HC", "{Type}", "TPB"),
+        ("hardcover", "hc", "HC/TPB", "{Type:long}", "Hardcover"),
+        ("hardcover", "hc", "tpb / hc", "{Binding:short}", "HC"),
+        ("hardcover", "hc", "Trade Paperback / Hardcover", "{Binding}", "Hardcover"),
+        ("hardcover", "hc", "HC/TPB: Origins", "{Type}", "HC - HC - TPB - Origins"),
+        ("hardcover", "hc", "HC/TPB", "", "HC - TPB"),
+        ("softcover", "gn", "HC/TPB", "{Type}", "GN - HC - TPB"),
+        (None, "gn", "TPB/HC", "{Type}", "GN - TPB - HC"),
+    ],
+)
+def test_compound_title_requires_a_rendered_matching_format(
+    binding: str | None, kind: str, title: str, template: str, expected: str
+) -> None:
+    assert (
+        format_comic_file(
+            "Example",
+            title=title,
+            issue_type=kind,
+            metadata=NamingMetadata(facts=PublicationFacts(binding=binding)),
+            template="{Series} " + template + " - {Title}" if template else "{Series} {Title}",
+        )
+        == f"Example {expected}.cbz"
+    )

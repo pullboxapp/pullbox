@@ -1,3 +1,10 @@
+{% set naming_fields = [
+  ('series_path_template', 'series_folder_template', 'Series Folder Format', 'Separate nested folders with /, for example {Publisher}/{Series} ({Year}).', 'preview-folder'),
+  ('comic_file_template', 'comic_file_template', 'Standard Comic Format', 'For regular issues. Use {Issue:03d} to pad the number, for example 001.', 'preview-standard'),
+  ('annual_file_template', 'annual_file_template', 'Annual Format', 'Include Annual or {Type} to distinguish annuals from regular issues.', 'preview-annual'),
+  ('non_standard_file_template', 'non_standard_file_template', 'Collection Non-Standard Format', 'For collected editions and volumes. Use {Volume:02d} for a numbered volume.', 'preview-nonstandard'),
+  ('single_non_standard_file_template', 'single_non_standard_file_template', 'Single-Release Non-Standard Format', 'For one-shots, graphic novels and specials.', 'preview-nonstandard-single')
+] %}
 {# One editor; inheritance and explicit library policies remain distinct stores. #}
 {% call section_card(
   title="Naming templates",
@@ -33,6 +40,7 @@
           </p>
           {% call field_note(tone="info", icon="information-circle") %}
             Saving affects future managed files only. Existing files are not renamed or moved, and keep-in-place imports remain unchanged.
+            Insert fields at the cursor or replace selected text. Tagged IDs include brackets. Sample names use illustrative metadata.
           {% endcall %}
         </div>
       {% endcall %}
@@ -46,32 +54,75 @@
           </label>
         {% endcall %}
       </div>
+      {% call settings_row(label="Preview a library file", help="Search by series or filename. Select a managed file to see its proposed path alongside the sample names. Nothing is renamed.", label_for="naming-sample") %}
+        <div class="max-w-2xl min-w-0 space-y-2">
+          <input type="search" id="naming-sample" placeholder="Search this scope" class="input-pb"
+                 x-model="namingSearch" @input="searchNamingFiles($event.target.value)"
+                 @keydown.enter.prevent @keydown.escape="clearNamingSearch()" autocomplete="off" maxlength="180"
+                 :disabled="namingLoading || !namingState || namingSaving || namingConfirming">
+          <p role="status" class="text-sm text-pb-text-sec" x-text="namingSearchMessage" x-show="namingSearchMessage"></p>
+          <ul x-show="namingMatches.length" class="space-y-1" x-cloak
+              @naming-file-selected="chooseNamingFile($event.detail)">
+            <template x-for="file in namingMatches" :key="file.id">
+              <li><button type="button" class="btn-ghost btn-sm w-full justify-start"
+                          @click="$dispatch('naming-file-selected', file)">
+                <span class="truncate" :title="file.file_name" x-text="file.file_name"></span>
+                <span class="ml-auto truncate text-pb-text-sec" x-text="file.library"></span>
+              </button></li>
+            </template>
+          </ul>
+          <div x-show="namingSample" x-cloak class="info-panel space-y-2 break-words" data-testid="naming-library-preview">
+            <div class="flex items-center flex-wrap gap-2">
+              <span class="font-mono text-xs min-w-0" x-text="namingSample?.file_name"></span>
+              <button type="button" class="btn-ghost btn-sm ml-auto" @click="chooseNamingFile(null)">Clear preview</button>
+            </div>
+            <div aria-live="polite" :aria-busy="namingPreviewLoading ? 'true' : 'false'" class="space-y-1 text-sm">
+              <p class="text-pb-text-sec" x-show="namingPreviewLoading">Updating preview…</p>
+              <template x-if="namingResult">
+                <div class="space-y-1">
+                  <p class="text-pb-text-sec" x-text="namingLabels[namingResult.template_key]"></p>
+                  <p class="font-mono text-xs text-pb-success" x-text="namingResult.path"></p>
+                  <p class="text-xs text-pb-text-sec" x-show="namingResult.path_length" x-text="namingResult.path_length + ' characters including library root'"></p>
+                  <p class="text-pb-warning" x-show="namingResult.missing.length" x-text="'Missing metadata: ' + namingResult.missing.join(', ')"></p>
+                  <template x-for="warning in namingResult.warnings"><p class="text-pb-warning" x-text="warning"></p></template>
+                </div>
+              </template>
+            </div>
+          </div>
+        </div>
+      {% endcall %}
     </div>
     <fieldset :disabled="namingReadOnly">
       <div class="settings-rows">
-        {% set naming_fields = [
-          ('series_path_template', 'series_folder_template', 'Series Folder Format', 'Use / for nested folders, for example {Publisher}/{Series} ({Year}). Tokens: {Series}, {Year}, {Publisher}, {ComicVineId}, {Type}.', 'preview-folder'),
-          ('comic_file_template', 'comic_file_template', 'Standard Comic Format', 'Tokens: {Series}, {Year}, {Issue}, {Issue:03d}, {IssueTitle}, {Title}, {Publisher}.', 'preview-standard'),
-          ('annual_file_template', 'annual_file_template', 'Annual Format', 'Use the same core tokens as the standard comic template and include the annual marker when needed.', 'preview-annual'),
-          ('non_standard_file_template', 'non_standard_file_template', 'Collection Non-Standard Format', 'For TPBs, omnibuses, compendiums, and hardcovers. Extra tokens: {Type}, {Title}, {Volume}, {Volume:02d}.', 'preview-nonstandard'),
-          ('single_non_standard_file_template', 'single_non_standard_file_template', 'Single-Release Non-Standard Format', 'For one-shots, graphic novels, and specials. Extra tokens: {Type}, {Title}.', 'preview-nonstandard-single')
-        ] %}
         {% for field, input_name, label, help, preview_id in naming_fields %}
           {% call settings_row(label=label, help=help, label_for="naming-" ~ field) %}
             <div class="max-w-2xl space-y-2 min-w-0">
+              {% set folder = "true" if field == "series_path_template" else "false" %}
               <input id="naming-{{ field }}" type="text" name="{{ input_name }}" required maxlength="1024"
                      x-model="namingForm.{{ field }}" @input="scheduleNamingPreview()"
                      class="input-pb font-mono" aria-describedby="{{ preview_id }}">
+              <label class="sr-only" for="insert-{{ field }}-dropdown-trigger">Insert field into {{ label }}</label>
+              {{ dropdown_select(
+                name="insert-" ~ field, root_testid="token-" ~ field,
+                options_expression="namingOptions(" ~ folder ~ ")",
+                search_label="Search folder fields" if folder == "true" else "Search file fields",
+                pick_suggestions="namingOptions(" ~ folder ~ ", $event.target.value)",
+                local_on_change="insertNamingField('" ~ field ~ "', $event.detail.value)",
+                class_name="w-full", wrap_options=true, disabled_expression="namingReadOnly"
+              ) }}
               <div id="{{ preview_id }}" class="info-panel settings-media-preview-panel font-mono text-xs space-y-1 break-words"
                    :class="namingPreviewLoading && 'is-loading'" data-preview-ready="false"
                    :data-preview-ready="!namingPreviewLoading && namingExamples.{{ field }}?.length ? 'true' : 'false'" aria-live="polite" :aria-busy="namingPreviewLoading ? 'true' : 'false'">
                 <span x-show="!namingExamples.{{ field }}" class="block italic text-pb-text-dim"
                       x-text="namingExamples.{{ field }} ? '' : (!namingState && namingError ? 'Reload this scope to see naming examples.' : namingPreviewError ? 'Correct the template to preview names.' : 'Loading preview…')"></span>
+                <p x-show="libraryExample('{{ field }}')" class="font-semibold text-pb-success"
+                   x-text="libraryExample('{{ field }}')"></p>
                 <template x-for="(example, index) in (namingExamples.{{ field }} || [])" :key="index">
                   <div class="flex items-baseline flex-wrap gap-x-1">
-                    <span class="text-pb-text-sec" x-text="example.input"></span>
+                    <span class="text-pb-text-sec min-w-0" x-text="example.input"></span>
                     <span aria-hidden="true">→</span>
-                    <span class="text-pb-success" x-text="example.output"></span>
+                    <span class="min-w-0 text-pb-success" x-text="example.output"></span>
+                    <span class="min-w-0 text-pb-warning" x-show="example.warning" x-text="example.warning"></span>
                   </div>
                 </template>
               </div>
@@ -95,8 +146,8 @@
         {% endcall %}
       </div>
     </fieldset>
-    <div class="px-5 py-3 space-y-2" x-show="namingError || namingPreviewError" x-cloak role="alert">
-      <p class="text-sm text-pb-error" x-text="namingError || namingPreviewError"></p>
+    <div class="px-5 py-3 space-y-2" x-show="namingError || namingPreviewError || namingInsertionError" x-cloak role="alert">
+      <p class="text-sm text-pb-error" x-text="namingError || namingPreviewError || namingInsertionError"></p>
       <button type="button" x-show="namingError" @click="reloadNaming()"
               :disabled="namingLoading || namingSaving || namingConfirming" class="btn-ghost btn-sm">Reload this scope</button>
     </div>
@@ -130,6 +181,81 @@ function namingSettings() {
     namingLoadSequence: 0,
     namingPreviewSequence: 0,
     namingPreviewTimer: null,
+    namingLabels: {
+      {% for field, input_name, label, help, preview_id in naming_fields %}
+      {{ field }}: {{ label|tojson }},
+      {% endfor %}
+    },
+    namingTokens: {{ naming_tokens|tojson }},
+    namingSample: null,
+    namingResult: null,
+    namingMatches: [],
+    namingSearch: '',
+    namingSearchMessage: '',
+    namingSearchSequence: 0,
+    namingSearchTimer: null,
+    namingInsertionError: '',
+
+    namingOptions(folder, query = '') {
+      const options = this.namingTokens[folder ? 'folder' : 'file'];
+      const terms = query.trim().toLowerCase().split(/\s+/);
+      if (!query) return [{value: '', label: 'Insert field', disabled: true}, ...options];
+      return options.filter(option => terms.every(term => option.label.toLowerCase().includes(term)));
+    },
+    insertNamingField(field, token) {
+      if (this.namingReadOnly || !token) return;
+      const input = this.$refs.namingEditor.querySelector('#naming-' + field);
+      const start = input.selectionStart;
+      const end = input.selectionEnd;
+      const next = input.value.slice(0, start) + token + input.value.slice(end);
+      if (next.length > input.maxLength) {
+        this.namingInsertionError = 'Shorten the template before inserting another field.';
+        return;
+      }
+      input.setRangeText(token, start, end, 'end');
+      input.dispatchEvent(new Event('input', {bubbles: true}));
+      this.$nextTick(() => input.focus());
+    },
+    clearNamingSearch() {
+      ++this.namingSearchSequence;
+      clearTimeout(this.namingSearchTimer);
+      this.namingSearch = '';
+      this.namingMatches = [];
+      this.namingSearchMessage = '';
+    },
+    searchNamingFiles(query) {
+      clearTimeout(this.namingSearchTimer);
+      const sequence = ++this.namingSearchSequence;
+      this.namingMatches = [];
+      this.namingSearchMessage = '';
+      if (!query.trim()) return;
+      const params = new URLSearchParams({q:query.trim()});
+      if (this.namingScope !== 'global') params.set('library_root_id', this.namingScope);
+      this.namingSearchMessage = 'Searching this scope…';
+      this.namingSearchTimer = setTimeout(async () => {
+        try {
+          const matches = await this.namingRequest('/api/v1/config/naming/samples?' + params);
+          if (sequence !== this.namingSearchSequence) return;
+          this.namingMatches = matches;
+          this.namingSearchMessage = matches.length ? '' : 'No managed files found in this scope.';
+        } catch (error) {
+          if (sequence === this.namingSearchSequence) this.namingSearchMessage = error.message;
+        }
+      }, 300);
+    },
+    chooseNamingFile(sample) {
+      this.clearNamingSearch();
+      this.namingSample = sample;
+      this.scheduleNamingPreview();
+    },
+    libraryExample(field) {
+      const path = this.namingResult?.path;
+      if (!path) return '';
+      const split = path.lastIndexOf('/');
+      if (field === 'series_path_template') return 'Your library: ' + path.slice(0, split);
+      if (field === this.namingResult.template_key) return 'Your library: ' + path.slice(split + 1);
+      return '';
+    },
 
     get namingDirty() {
       return !!this.namingState && this.namingSnapshot() !== this.namingBaseline;
@@ -170,6 +296,9 @@ function namingSettings() {
       const sequence = ++this.namingLoadSequence;
       ++this.namingPreviewSequence;
       clearTimeout(this.namingPreviewTimer);
+      this.clearNamingSearch();
+      this.namingSample = null;
+      this.namingResult = null;
       this.namingLoading = true;
       this.namingPreviewLoading = true;
       this.namingError = '';
@@ -242,6 +371,8 @@ function namingSettings() {
       clearTimeout(this.namingPreviewTimer);
       const sequence = ++this.namingPreviewSequence;
       this.namingPreviewError = '';
+      this.namingInsertionError = '';
+      this.namingResult = null;
       this.namingPreviewLoading = !!this.namingState;
       if (!this.namingState) return;
       this.namingPreviewTimer = setTimeout(() => this.previewNamingSettings(sequence), 300);
@@ -255,9 +386,14 @@ function namingSettings() {
       const current = () => sequence === this.namingPreviewSequence && scope === this.namingScope && snapshot === this.namingSnapshot();
       try {
         const result = await this.namingRequest('/api/v1/config/naming/preview', {
-          method: 'POST', body: JSON.stringify({ policy: this.namingForm }),
+          method: 'POST', body: JSON.stringify({ policy: this.namingForm,
+            library_root_id: this.namingState.library_root_id,
+            library_file_id: this.namingSample?.id ?? null }),
         });
-        if (current()) this.namingExamples = result.examples;
+        if (current()) {
+          this.namingExamples = result.examples;
+          this.namingResult = result.sample ?? null;
+        }
       } catch (error) {
         if (current()) {
           this.namingExamples = {};
@@ -268,7 +404,7 @@ function namingSettings() {
       }
     },
     async saveNaming() {
-      if (!this.namingDirty || this.namingLoading || this.namingSaving || this.namingConfirming) return;
+      if (!this.namingDirty || this.namingLoading || this.namingSaving || this.namingConfirming || this.namingPreviewError) return;
       if (this.namingScope !== 'global' && this.namingInherit && !this.namingState.use_global
           && !await this.confirmNaming('Use global naming defaults?', 'This removes this library’s custom naming settings after saving. Future global changes will apply to this library. Existing files will not be renamed or moved.', 'Use global defaults')) return;
       this.namingSaving = true;
@@ -287,6 +423,7 @@ function namingSettings() {
       finally { this.namingSaving = false; }
     },
     destroy() {
+      this.clearNamingSearch();
       ++this.namingLoadSequence;
       ++this.namingPreviewSequence;
       clearTimeout(this.namingPreviewTimer);

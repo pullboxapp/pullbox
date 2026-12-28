@@ -213,3 +213,92 @@ async def test_unknown_scope_never_falls_back_to_global(authenticated_client: As
     missing = {**defaults, "library_root_id": 999999}
     assert (await _save(authenticated_client, missing)).status_code == 404
     assert (await _state(authenticated_client)) == defaults
+
+
+async def test_search_and_preview_only_managed_files_in_scope(
+    authenticated_client: AsyncClient, sec_db, tmp_path: Path
+):
+    from datetime import UTC, datetime
+
+    from pullbox.models.issue import Issue, IssueType
+    from pullbox.models.library import (
+        FileFormat,
+        LibraryFile,
+        LibraryFileStorageMode,
+        MatchConfidence,
+    )
+    from pullbox.models.series import Series
+
+    client = authenticated_client
+    state = await _state(client)
+    async with sec_db() as session:
+        root = LibraryRoot(name="Comics", path=str(tmp_path), enabled=True)
+        other = LibraryRoot(name="Other", path=str(tmp_path / "other"), enabled=True)
+        series = Series(
+            title="Long Winter", sort_title="Winter", year_start=2024, library_root=root
+        )
+        session.add_all([root, other, series])
+        for index, mode in enumerate(
+            (LibraryFileStorageMode.MANAGED, LibraryFileStorageMode.REFERENCED), 1
+        ):
+            issue = Issue(series=series, issue_type=IssueType.ISSUE, issue_number=index)
+            name = f"winter-{index}.cbr"
+            session.add(
+                LibraryFile(
+                    issue=issue,
+                    library_root=root,
+                    file_path=str(tmp_path / name),
+                    file_name=name,
+                    file_format=FileFormat.CBR,
+                    file_size=10,
+                    file_modified_at=datetime.now(UTC),
+                    match_confidence=MatchConfidence.HIGH,
+                    storage_mode=mode,
+                )
+            )
+        await session.commit()
+        root_id, other_id = root.id, other.id
+
+    url = "/api/v1/config/naming/samples"
+    samples = await client.get(url, params={"q": "long winter"})
+    assert samples.status_code == 200
+    assert len(samples.json()) == 1
+    sample = samples.json()[0]
+    assert sample["file_name"] == "winter-1.cbr"
+    assert (await client.get(url, params={"q": "winter", "library_root_id": other_id})).json() == []
+    assert (await client.get(url, params={"q": "%"})).json() == []
+
+    policy = {
+        **state["policy"],
+        "series_path_template": "{Series} {SeriesIds}",
+        "comic_file_template": "{Series} #{Issue:03d} {LocgIssueId}",
+    }
+    payload = {"policy": policy, "library_file_id": sample["id"], "library_root_id": root_id}
+
+    async def preview():
+        return await client.post(
+            "/api/v1/config/naming/preview", headers=_csrf(client), json=payload
+        )
+
+    response = await preview()
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert "[cv-" in result["examples"]["series_path_template"][0]["output"]
+    assert "[locg-" in result["examples"]["comic_file_template"][0]["output"]
+    real = result["sample"]
+    assert real["path"] == "Long Winter/Long Winter #001.cbr"
+    assert real["template_key"] == "comic_file_template"
+    assert real["missing"] == ["LocgIssueId", "SeriesIds"]
+    assert not real["warnings"]
+    assert str(tmp_path) not in response.text
+    policy["series_path_template"] = "a" * 140 + "/{Series}"
+    policy["comic_file_template"] = "b" * 130 + "{Issue}"
+    real = (await preview()).json()["sample"]
+    assert real["path_length"] > 260 and "260" in real["warnings"][0]
+    policy["comic_file_template"] = "{LocgIssueId}"
+    blocked = (await preview()).json()["sample"]
+    assert blocked["warnings"] and not blocked["path"]
+    payload["library_root_id"] = other_id
+    assert (await preview()).status_code == 404
+    assert await _state(client) == state
+    assert not list(tmp_path.iterdir())

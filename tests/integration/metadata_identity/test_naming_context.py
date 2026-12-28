@@ -95,3 +95,52 @@ async def test_naming_inheritance_and_library_edition_not_other_printings(identi
             )
         assert data[a.id].facts.binding is None
         assert not db.dirty
+
+
+async def test_live_preview_uses_the_selected_copy_and_scope(identity_probe_db):
+    from pullbox.models.library import FileFormat, LibraryFile, LibraryRoot, MatchConfidence
+    from pullbox.schemas.config import NamingSettingsPreviewRequest
+    from pullbox.services.naming_preview import naming_samples, preview_library_file
+    from pullbox.services.naming_settings import get_naming_settings
+
+    _, factory, _ = identity_probe_db
+    async with factory() as db:
+        root = LibraryRoot(name="Test", path="/comics", enabled=True)
+        series = Series(title="Winter", sort_title="Winter", library_root=root)
+        issue = Issue(series=series, issue_number=1, issue_type=IssueType.OMNIBUS)
+        db.add(issue)
+        await db.flush()
+        publication = FilePublication(
+            issue_id=issue.id,
+            issue_type=IssueType.OMNIBUS,
+            reviewed=True,
+            binding="trade_paperback",
+            volume_number=2,
+        )
+        file = LibraryFile(
+            issue=issue,
+            library_root=root,
+            file_path="/comics/input.cbr",
+            file_name="input.cbr",
+            file_modified_at=datetime.now(UTC),
+            file_size=10,
+            file_format=FileFormat.CBR,
+            match_confidence=MatchConfidence.HIGH,
+            naming_snapshot={"publication": publication.model_dump(mode="json")},
+        )
+        db.add(file)
+        await db.flush()
+        settings = await get_naming_settings(db)
+        policy = settings.policy.model_copy(
+            update={
+                "series_path_template": "{Series}",
+                "non_standard_file_template": "{Series} {Type} {Binding:short} {Volume:02d}",
+            }
+        )
+        (sample,) = await naming_samples(db, None, "wiNTer")
+        result = await preview_library_file(
+            db, NamingSettingsPreviewRequest(policy=policy, library_file_id=sample.id)
+        )
+        assert result.path == "Winter/Winter Omnibus TPB 02.cbr"
+        assert not result.missing and not result.warnings
+        assert not db.dirty and not db.new

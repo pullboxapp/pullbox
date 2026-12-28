@@ -35,6 +35,7 @@ if TYPE_CHECKING:
 
     from pullbox.core.import_file_edition import FilePublication
     from pullbox.core.library_policy import LibraryIngestPolicy
+    from pullbox.core.naming_fields import NamingDiagnostics
     from pullbox.models.library import LibraryRoot
 
 
@@ -213,6 +214,7 @@ def build_series_folder_name(
     series_type_override: str | None = None,
     comicvine_id_override: int | None = None,
     metadata: NamingMetadata | None = None,
+    diagnostics: NamingDiagnostics | None = None,
 ) -> str:
     """Build a series folder name from a Series model and naming config."""
     title = ""
@@ -243,6 +245,7 @@ def build_series_folder_name(
         comicvine_id=cv_id,
         series_type=series_type_value,
         metadata=naming_values(series, metadata),
+        diagnostics=diagnostics,
         template=policy_value(naming_policy, "series_folder_template", "{Series} ({Year})"),
         replace_illegal=policy_bool(naming_policy, "replace_illegal_characters", True),
         colon_replacement=policy_value(naming_policy, "colon_replacement", "dash"),
@@ -256,6 +259,7 @@ def build_series_relative_path(
     series_type_override: str | None = None,
     comicvine_id_override: int | None = None,
     metadata: NamingMetadata | None = None,
+    diagnostics: NamingDiagnostics | None = None,
 ) -> Path:
     """Render and sanitize every segment in a root-relative series path."""
     from pathlib import Path
@@ -284,6 +288,7 @@ def build_series_relative_path(
             series_type_override=series_type_override,
             comicvine_id_override=comicvine_id_override,
             metadata=metadata,
+            diagnostics=diagnostics,
         )
         for segment in raw_segments
     )
@@ -338,6 +343,7 @@ def compute_target_filename(
     issue_type_override: str | None = None,
     publication: FilePublication | None = None,
     metadata: NamingMetadata | None = None,
+    diagnostics: NamingDiagnostics | None = None,
     original_path: str | None = None,
 ) -> str:
     """Compute target filename using naming templates."""
@@ -396,6 +402,7 @@ def compute_target_filename(
         volume=volume_number,
         issue_type=issue_type,
         metadata=data,
+        diagnostics=diagnostics,
         binding_label=(publication.binding_label if publication else "")
         or (
             label(data.facts.binding, short=True)

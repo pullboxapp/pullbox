@@ -52,12 +52,29 @@ class NamingSettingsPreviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     policy: FutureRootPolicyPayload
+    library_root_id: int | None = Field(None, gt=0)
+    library_file_id: int | None = Field(None, gt=0)
+
+
+class NamingSample(BaseModel):
+    id: int
+    file_name: str
+    library: str
+
+
+class NamingLibraryPreview(BaseModel):
+    template_key: str
+    path: str | None = None
+    path_length: int | None = None
+    missing: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
 
 
 class NamingSettingsPreview(BaseModel):
     """Rich examples grouped by naming field."""
 
     examples: dict[str, list[dict[str, str]]]
+    sample: NamingLibraryPreview | None = None
 
 
 class LibraryRootCreate(BaseModel):

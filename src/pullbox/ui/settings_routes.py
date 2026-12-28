@@ -262,9 +262,14 @@ async def load_settings_tab(request: Request, session: DbSession, tab: str) -> d
             get_runtime_status_snapshot,
             runtime_snapshot_to_dict,
         )
+        from pullbox.core.naming_fields import FILE_TOKENS, SERIES_TOKENS, naming_field_options
 
         result = await session.execute(select(SystemConfig).order_by(SystemConfig.key))
         configs = {c.key: c.value for c in result.scalars().all()}
+        ctx["naming_tokens"] = {
+            "folder": naming_field_options(SERIES_TOKENS),
+            "file": naming_field_options(FILE_TOKENS),
+        }
         configs["non_standard_file_template"] = resolve_collection_non_standard_file_template(
             configs.get("non_standard_file_template")
         )

@@ -16,6 +16,7 @@ from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.naming_fields import (
     FILE_TOKENS,
     SERIES_TOKENS,
+    NamingDiagnostics,
     NamingMetadata,
     distinct_title,
     has_provider_ids,
@@ -43,6 +44,7 @@ from pullbox.core.naming_type_detection import (
 from pullbox.core.naming_type_detection import (
     extract_base_series_title as extract_base_series_title,
 )
+from pullbox.schemas.publication import PublicationFacts
 
 # ---------------------------------------------------------------------------
 # Parsing patterns — priority ordered, first match wins
@@ -397,6 +399,7 @@ def sanitize_for_filesystem(
     replace_illegal: bool = True,
     colon_replacement: str = "dash",
     protect_ids: bool = False,
+    diagnostics: NamingDiagnostics | None = None,
 ) -> str:
     """Make a string safe for use as a file or folder name.
 
@@ -438,6 +441,8 @@ def sanitize_for_filesystem(
     if len(name.encode("utf-8")) > 240:
         if protect_ids:
             raise ValueError("Naming template would truncate a provider ID.")
+        if diagnostics is not None:
+            diagnostics.truncated = True
         # Trim conservatively, leaving room for extensions
         while len(name.encode("utf-8")) > 230 and len(name) > 1:
             name = name[:-1]
@@ -471,6 +476,7 @@ def format_series_folder(
     series_type: str | None = None,
     *,
     metadata: NamingMetadata | None = None,
+    diagnostics: NamingDiagnostics | None = None,
     template: str = "{Series} ({Year})",
     replace_illegal: bool = True,
     colon_replacement: str = "dash",
@@ -520,6 +526,8 @@ def format_series_folder(
     )
     values["Type:short"] = type_display
     values["Type:long"] = label(series_type) if series_type and type_display else ""
+    if diagnostics is not None:
+        diagnostics.check(template, values)
     name = render_tokens(template, values, SERIES_TOKENS)
     if not replace_illegal and any(ord(ch) < 32 for ch in name):
         raise ValueError("Series path template rendered an unsafe segment.")
@@ -537,6 +545,7 @@ def format_series_folder(
         replace_illegal=replace_illegal,
         colon_replacement=colon_replacement,
         protect_ids=has_provider_ids(template, values),
+        diagnostics=diagnostics,
     )
 
 
@@ -609,6 +618,7 @@ def format_comic_file(
     *,
     binding_label: str = "",
     metadata: NamingMetadata | None = None,
+    diagnostics: NamingDiagnostics | None = None,
     template: str = "{Series} ({Year}) #{Issue:03d}",
     extension: str = "cbz",
     replace_illegal: bool = True,
@@ -657,12 +667,17 @@ def format_comic_file(
         )
     else:
         template = template.replace("#{Issue:03d}", "").replace("#{Issue}", "")
+    untrimmed_template = template
     if volume is not None:
         for key in ("Volume", "VolumeNumber"):
             values[key] = str(int(volume))
             values[key + ":02d"] = f"{int(volume):02d}"
     else:
         template = re.sub(r"v\{Volume(?:Number)?(?::02d)?\}", "", template)
+    if diagnostics is not None:
+        diagnostics.check(
+            untrimmed_template, {**values, "Title": title or "", "IssueTitle": title or ""}
+        )
     values["Title"] = values["IssueTitle"] = distinct_title(
         (title or "").strip(), template, values, volume
     )
@@ -687,6 +702,7 @@ def format_comic_file(
         replace_illegal=replace_illegal,
         colon_replacement=colon_replacement,
         protect_ids=has_provider_ids(template, values),
+        diagnostics=diagnostics,
     )
     return f"{safe_name}.{extension}"
 
@@ -732,6 +748,61 @@ def format_filename(
 # ---------------------------------------------------------------------------
 
 
+def _illustrative_metadata(ex: NamingPreviewExample, index: int) -> NamingMetadata:
+    """Synthetic examples illustrate substitutions; never persist these IDs."""
+    collected = issue_type_uses_collection_template(ex.issue_type)
+    binding = (
+        "hardcover"
+        if ex.issue_type in {"hc", "omnibus", "deluxe"}
+        else "trade_paperback"
+        if collected
+        else None
+    )
+    return NamingMetadata(
+        series_ids={
+            "comicvine": str(ex.comicvine_id or 1000 + index),
+            "gcd": str(2000 + index),
+            "metron": str(3000 + index),
+            "locg": str(4000 + index),
+        },
+        issue_ids={
+            "comicvine": str(5000 + index),
+            "gcd": str(6000 + index),
+            "metron": str(7000 + index),
+            "locg": str(8000 + index),
+        },
+        fields={
+            "Language": "en",
+            "Country": "US",
+            "CoverYear": str(ex.year or ""),
+            "StoreYear": str(ex.year or ""),
+            "StoreDate": f"{ex.year}-01-15" if ex.year else "",
+            "Printing": "1",
+            "Imprint": "Example imprint",
+            "AlternativeIssueNumber": "101",
+            "ISBN": "9780000000002" if collected else "",
+            "UPC": "" if collected else "01234567890500111",
+        },
+        facts=PublicationFacts(
+            publication_type="collected_edition"
+            if collected
+            else "graphic_novel"
+            if ex.issue_type in {"gn", "ogn"}
+            else "single_issue",
+            publishing_format="one_shot" if ex.issue_type == "one_shot" else "ongoing_series",
+            issue_designation=ex.issue_type
+            if ex.issue_type in {"annual", "special"}
+            else "regular",
+            edition_types=(ex.issue_type,)
+            if ex.issue_type in {"omnibus", "compendium", "deluxe"}
+            else (),
+            binding=binding,
+            construction="perfect_bound" if binding else "saddle_stitched",
+            volume_designation="volume" if ex.volume else None,
+        ),
+    )
+
+
 def get_naming_preview(
     template: str,
     template_type: str = "standard",
@@ -752,7 +823,7 @@ def get_naming_preview(
     """
     results: list[dict[str, str]] = []
 
-    for ex in PREVIEW_EXAMPLES:
+    for index, ex in enumerate(PREVIEW_EXAMPLES):
         # Filter examples by template type
         if template_type == "folder":
             # Show all unique series for folder preview
@@ -772,40 +843,50 @@ def get_naming_preview(
         ):
             continue
 
-        if template_type == "folder":
-            # Map issue_type to series_type for folder preview
-            folder_type = ex.issue_type if ex.issue_type != "issue" else "standard"
-            # The runtime treats each slash-delimited component as a separate,
-            # sanitized directory. Preserve that contract in the global preview
-            # instead of sanitizing the whole path as one folder name.
-            from pullbox.core.library_naming import validate_series_path_template
+        metadata = _illustrative_metadata(ex, index)
+        try:
+            if template_type == "folder":
+                # Map issue_type to series_type for folder preview
+                folder_type = ex.issue_type if ex.issue_type != "issue" else "standard"
+                # The runtime treats each slash-delimited component as a separate,
+                # sanitized directory. Preserve that contract in the global preview
+                # instead of sanitizing the whole path as one folder name.
+                from pullbox.core.library_naming import validate_series_path_template
 
-            output = "/".join(
-                format_series_folder(
-                    title=ex.series,
+                output = "/".join(
+                    format_series_folder(
+                        title=ex.series,
+                        metadata=metadata,
+                        year=ex.year,
+                        publisher=ex.publisher,
+                        comicvine_id=ex.comicvine_id,
+                        series_type=folder_type,
+                        template=segment,
+                        replace_illegal=replace_illegal,
+                        colon_replacement=colon_replacement,
+                    )
+                    for segment in validate_series_path_template(template)
+                )
+            else:
+                output = format_comic_file(
+                    series=ex.series,
+                    metadata=metadata,
                     year=ex.year,
+                    issue=ex.issue,
+                    volume=ex.volume,
+                    issue_type=ex.issue_type,
+                    title=ex.title,
                     publisher=ex.publisher,
-                    comicvine_id=ex.comicvine_id,
-                    series_type=folder_type,
-                    template=segment,
+                    template=template,
                     replace_illegal=replace_illegal,
                     colon_replacement=colon_replacement,
                 )
-                for segment in validate_series_path_template(template)
-            )
+        except ValueError as exc:
+            # A missing optional field must not break unrelated previews.
+            output = ""
+            warning = str(exc)
         else:
-            output = format_comic_file(
-                series=ex.series,
-                year=ex.year,
-                issue=ex.issue,
-                volume=ex.volume,
-                issue_type=ex.issue_type,
-                title=ex.title,
-                publisher=ex.publisher,
-                template=template,
-                replace_illegal=replace_illegal,
-                colon_replacement=colon_replacement,
-            )
+            warning = ""
 
         # Build a human-readable input description
         parts = [ex.series]
@@ -820,6 +901,7 @@ def get_naming_preview(
             {
                 "input": " ".join(parts),
                 "output": output,
+                **({"warning": warning} if warning else {}),
             }
         )
 
