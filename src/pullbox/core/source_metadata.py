@@ -20,6 +20,7 @@ from pullbox.core.import_publication import (
     sidecar_type_applies,
 )
 from pullbox.core.issue_numbers import format_issue_number, parse_issue_number_text
+from pullbox.core.naming_identity import naming_ids, without_tags
 from pullbox.core.release_parser import (
     ParsedRelease,
     normalize_issue_number,
@@ -158,7 +159,7 @@ def volume_subtitle_hint_from_filename(
     if not volume or issue_number is None:
         return None
 
-    normalized_stem = Path(file_name).name
+    normalized_stem = without_tags(Path(file_name).name)
     normalized_stem = re.sub(
         r"\.(?:cbz|cbr|cb7|pdf|epub)$",
         "",
@@ -450,6 +451,12 @@ class SourceMetadataExtractor:
         year = parsed.year if parsed is not None else None
         volume = parsed.volume if parsed is not None else None
         diagnostics: dict[str, object] = {}
+
+        if source_path:
+            path = Path(source_path)
+            ids = naming_ids(path.parent.name, path.name)
+            if ids.series or ids.file:
+                diagnostics["naming_ids"] = ids.diagnostics()
 
         volume_issue_number = _volume_issue_number_from_text(volume)
         volume_hint = volume_subtitle_hint_from_filename(

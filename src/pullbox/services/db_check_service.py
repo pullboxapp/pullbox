@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import re
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,6 +15,9 @@ from pullbox.core.archive import inspect_archive_page_count
 from pullbox.core.comicinfo_reader import read_comicinfo
 from pullbox.core.exceptions import ValidationError
 from pullbox.core.library_file_ownership import build_file_identity_signature
+from pullbox.core.metadata_identity import ExternalIdentityRef
+from pullbox.core.name_matcher import NameMatcher
+from pullbox.core.naming_identity import naming_ids, without_tags
 from pullbox.core.release_parser import normalize_issue_number, parse_release_title
 from pullbox.models.issue import Issue
 from pullbox.models.library import (
@@ -26,6 +28,14 @@ from pullbox.models.library import (
     MatchConfidence,
 )
 from pullbox.models.series import Series
+from pullbox.services.naming_identity import (
+    CV,
+    LOCG,
+    SERIES,
+    NamingIndex,
+    naming_index,
+    path_conflict,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -33,7 +43,6 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 
-_CV_SUFFIX_RE = re.compile(r"\[(?:cv-)?(?P<comicvine_id>\d+)\]$", re.IGNORECASE)
 _IGNORED_SCAN_DIR_NAMES = frozenset({".trash", ".covers", "__pycache__"})
 _FORMAT_MAP: dict[str, FileFormat] = {
     "cbz": FileFormat.CBZ,
@@ -131,6 +140,7 @@ async def build_referential_findings(session: AsyncSession) -> list[dict[str, An
         if candidate_path is None:
             if directory_index is None:
                 directory_index = _DirectoryIndex.build(enabled_roots)
+                await directory_index.load_owners(session, all_series)
             candidate_path = directory_index.find_candidate(series)
 
         normalized_candidate = normalize_library_path(candidate_path)
@@ -377,7 +387,7 @@ async def register_stale_library_file(
                 series = candidate
                 break
 
-    parsed = parse_release_title(file_path.stem)
+    parsed = parse_release_title(file_path.name)
     issue_id: int | None = None
     confidence = MatchConfidence.UNMATCHED
 
@@ -404,6 +414,9 @@ async def register_stale_library_file(
             "folder": parent_folder,
             "reason": f"No matching series found for folder: {file_path.parent.name}",
         }
+
+    if reason := await path_conflict(session, file_path, series.id, issue_id):
+        return {"file_path": file_path_str, "folder": parent_folder, "reason": reason}
 
     stat = file_path.stat()
     library_file = LibraryFile(
@@ -439,6 +452,10 @@ async def repair_series_path(
 
     enabled_roots = await _load_enabled_roots(session)
     target_root = resolve_enabled_root_for_path(target_path, enabled_roots)
+    ids = naming_ids(Path(target_path).name)
+    names = await naming_index(session, [ids], series_ids=[series_id])
+    if reason := names.conflict(ids, series_id):
+        raise ValidationError(reason)
     old_path = series.path
     series.path = target_path
     if target_root is not None:
@@ -737,15 +754,23 @@ class _DirectoryIndex:
         self,
         *,
         by_name: dict[str, list[str]],
-        by_comicvine_id: dict[int, list[str]],
+        by_identity: dict[ExternalIdentityRef, list[str]],
     ) -> None:
         self._by_name = by_name
-        self._by_comicvine_id = by_comicvine_id
+        self._by_identity = by_identity
+        self._index = NamingIndex()
+
+    async def load_owners(self, session: AsyncSession, series: list[Series]) -> None:
+        self._index = await naming_index(
+            session,
+            (naming_ids(name) for name in self._by_name),
+            series_ids=(s.id for s in series),
+        )
 
     @classmethod
     def build(cls, roots: Sequence[LibraryRoot]) -> _DirectoryIndex:
         by_name: dict[str, list[str]] = defaultdict(list)
-        by_comicvine_id: dict[int, list[str]] = defaultdict(list)
+        by_identity: dict[ExternalIdentityRef, list[str]] = defaultdict(list)
 
         for root in roots:
             root_path = Path(root.path)
@@ -767,21 +792,37 @@ class _DirectoryIndex:
                     continue
                 by_name[current_path.name].append(normalized_current)
 
-                match = _CV_SUFFIX_RE.search(current_path.name)
-                if match is not None:
-                    by_comicvine_id[int(match.group("comicvine_id"))].append(normalized_current)
+                for ref in naming_ids(current_path.name).series:
+                    by_identity[ref].append(normalized_current)
 
-        return cls(by_name=dict(by_name), by_comicvine_id=dict(by_comicvine_id))
+        return cls(by_name=dict(by_name), by_identity=dict(by_identity))
 
     def find_candidate(self, series: Series) -> str | None:
-        if series.comicvine_id is not None:
-            comicvine_matches = self._by_comicvine_id.get(int(series.comicvine_id), [])
-            if len(comicvine_matches) == 1:
-                return comicvine_matches[0]
-
+        keys = set(self._index.saved.get((SERIES, series.id), ()))
+        if series.comicvine_id and series.comicvine_id > 0:
+            keys.add(ExternalIdentityRef(CV, SERIES, str(series.comicvine_id)))
+        candidates = {
+            p for key in keys if key.namespace != LOCG for p in self._by_identity.get(key, ())
+        }
+        if not candidates and series.year_start:
+            # A parent may name several editions. Require independent title and year
+            # evidence, and don't strip an Annual or binding qualifier to make it fit.
+            if parent := self._index.parents.get(series.id):
+                keys.add(ExternalIdentityRef(LOCG, SERIES, parent))
+            expected = NameMatcher.normalize(f"{series.title} ({series.year_start})")
+            candidates.update(
+                path
+                for key in keys
+                if key.namespace == LOCG
+                for path in self._by_identity.get(key, ())
+                if NameMatcher.normalize(without_tags(Path(path).name)) == expected
+            )
         if series.path:
-            basename_matches = self._by_name.get(Path(series.path).name, [])
-            if len(basename_matches) == 1:
-                return basename_matches[0]
-
-        return None
+            candidates.update(self._by_name.get(Path(series.path).name, ()))
+        if len(candidates) != 1:
+            return None
+        candidate = candidates.pop()
+        ids = naming_ids(Path(candidate).name)
+        if self._index.conflict(ids, series.id, series_cv=series.comicvine_id):
+            return None
+        return candidate

@@ -527,3 +527,18 @@ async def test_missing_edition_is_repaired_only_for_the_same_copy(db_session, co
     assert outcome == ("review" if different else "repaired")
     assert record.file_path == str(old if different else new)
     assert record.naming_snapshot["publication"] == placed
+
+
+@pytest.mark.parametrize("tag", ["[cv-1002]", "[cv-1001] [cv-1002]"])
+def test_unrelated_issue_tag_blocks_rescan_even_with_correct_number(context, tag):
+    comic(Path(context["folder"]), f"Swamp Thing 001 (1986) {tag}.cbz")
+    result = plan_series_rescan(context)[0]
+    assert result["outcome"] == "review"
+    assert "ID" in result["reason"]
+
+
+def test_file_and_series_tags_do_not_grant_write_access(context):
+    comic(Path(context["folder"]), "Swamp Thing 001 (1986) [cv-123] [cv-1001].cbz")
+    result = plan_series_rescan(context)[0]
+    assert result["outcome"] == "register"
+    assert not result.get("verified_issue")

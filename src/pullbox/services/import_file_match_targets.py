@@ -30,6 +30,7 @@ from pullbox.services.import_file_issue_signals import (
     candidate_issue_number_text,
 )
 from pullbox.services.import_known_cv_match import explicit_provider_method
+from pullbox.services.naming_identity import NamingIndex
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -72,6 +73,7 @@ class FileMatchTargetIndex:
         default_factory=dict
     )
     editions: EditionIndex = field(default_factory=EditionIndex)
+    names: NamingIndex = field(default_factory=NamingIndex)
 
     @property
     def has_targets(self) -> bool:

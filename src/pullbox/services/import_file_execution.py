@@ -74,6 +74,7 @@ from pullbox.services.import_metron_matching import (
 from pullbox.services.import_mixed_comicvine import mixed_comicvine_target_conflict
 from pullbox.services.import_mylar_followup import recorded_mylar_series
 from pullbox.services.import_mylar_native_identity import mylar_placement_conflict
+from pullbox.services.import_naming_identity import file_evidence
 from pullbox.services.import_placement_edition import placement_publication
 from pullbox.services.import_placement_recovery import (
     has_completed_direct_move_placement_record,
@@ -82,6 +83,7 @@ from pullbox.services.import_recovery_source import refresh_recovery_source
 from pullbox.services.import_referenced_sources import revalidate_mylar_in_place_file_root
 from pullbox.services.import_safety_diagnostics import build_import_safety_diagnostics
 from pullbox.services.import_xml_identity_conflict import local_comicvine_conflict
+from pullbox.services.naming_identity import path_conflict
 from pullbox.utilities.settings import restore_file_from_utility_trash
 
 if TYPE_CHECKING:
@@ -1327,6 +1329,16 @@ async def process_import_series_files(
                 placeholder_progress_live_only = False
                 continue
             await revalidate_metron_import_target(session, imp_file, resolved_issue)
+            if current_job.source_type == ImportSourceType.FILESYSTEM and (
+                reason := await path_conflict(
+                    session,
+                    Path(imp_file.file_path),
+                    resolved_issue.series_id,
+                    resolved_issue.id,
+                    file_evidence(imp_file),
+                )
+            ):
+                raise ValidationError(reason)
             if mixed_conflict := mixed_comicvine_target_conflict(
                 imp_file, resolved_issue.series, resolved_issue
             ):

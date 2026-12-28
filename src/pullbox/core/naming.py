@@ -23,6 +23,9 @@ from pullbox.core.naming_fields import (
     label,
     render_tokens,
 )
+from pullbox.core.naming_fields import (
+    NAMING_TYPE_DISPLAY_NAMES as _NAMING_TYPE_DISPLAY_NAMES,
+)
 from pullbox.core.naming_type_detection import (
     classify_series_type as classify_series_type,
 )
@@ -132,25 +135,6 @@ def _replace_slash_separators(value: str) -> str:
 def _strip_trailing_separators(value: str) -> str:
     return value.rstrip(" \t\r\n\f\v-")
 
-
-_NAMING_TYPE_DISPLAY_NAMES: dict[str, str] = {
-    "issue": "",
-    "standard": "",
-    "annual": "Annual",
-    "tpb": "TPB",
-    "collection": "Collection",
-    "volume": "Vol",
-    "omnibus": "Omnibus",
-    "compendium": "Compendium",
-    "gn": "GN",
-    "ogn": "OGN",
-    "graphic_novel": "GN",
-    "hc": "HC",
-    "hardcover": "HC",
-    "one_shot": "One-Shot",
-    "special": "Special",
-    "deluxe": "Deluxe",
-}
 
 _COLLECTION_STYLE_ISSUE_TYPES: frozenset[str] = frozenset(
     {"tpb", "volume", "omnibus", "compendium", "hc", "deluxe", "collection"}

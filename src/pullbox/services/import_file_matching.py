@@ -92,6 +92,7 @@ from pullbox.services.import_mylar_native_identity import (
     load_mylar_native_owners,
     mylar_native_conflict,
 )
+from pullbox.services.import_naming_identity import load_naming_targets, naming_conflict
 from pullbox.services.import_progress_runtime import (
     ScanReviewFileMatchProfile,
     ScanReviewProgressPlan,
@@ -1226,6 +1227,8 @@ async def _load_file_page_target_index(
             ),
         )
     target_index.mylar_native_owners = await load_mylar_native_owners(session, files)
+    if job.source_type == ImportSourceType.FILESYSTEM:
+        await load_naming_targets(session, target_index, files)
     _ensure_bounded_target_index(target_index)
     return target_index
 
@@ -1258,6 +1261,8 @@ async def _reload_file_page_target_index_after_deferred_identity(
             filesystem_scan=job.source_type == ImportSourceType.FILESYSTEM,
         )
     target_index.mylar_native_owners = await load_mylar_native_owners(session, files)
+    if job.source_type == ImportSourceType.FILESYSTEM:
+        await load_naming_targets(session, target_index, files)
     _ensure_bounded_target_index(target_index)
     return target_index
 
@@ -1651,6 +1656,25 @@ async def run_import_file_matching(
                 )
                 if xml_conflict is not None:
                     match_candidate, metadata_conflict = None, xml_conflict
+                elif match_candidate is not None and (
+                    reason := naming_conflict(
+                        target_index.names,
+                        imp_file,
+                        imp_series.series_id,
+                        imp_series.cv_id,
+                        match_candidate.matched_issue_id,
+                        match_candidate.matched_issue_cv_id,
+                    )
+                ):
+                    match_candidate, metadata_conflict = (
+                        None,
+                        {
+                            "kind": "metadata_conflict",
+                            "conflict_type": "naming_identity_conflict",
+                            "preserve_series_match": True,
+                            "rejection_reason": reason,
+                        },
+                    )
             if match_candidate is not None:
                 native_conflict = mylar_native_conflict(
                     imp_file,

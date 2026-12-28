@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from sqlalchemy import ColumnElement
@@ -15,6 +16,7 @@ from pullbox.core.issue_numbers import (
     normalize_issue_number_text,
 )
 from pullbox.core.name_matcher import NameMatcher
+from pullbox.core.naming_identity import naming_ids
 from pullbox.core.type_semantics import series_types_compatible
 from pullbox.models.import_job import (
     ImportedFile,
@@ -22,6 +24,7 @@ from pullbox.models.import_job import (
     ImportJob,
     ImportJobStatus,
     ImportSeriesStatus,
+    ImportSourceType,
 )
 from pullbox.models.issue import Issue
 from pullbox.models.publisher import Publisher
@@ -42,6 +45,7 @@ from pullbox.services.import_progress_runtime import (
     scan_review_progress_pct,
     scan_review_series_match_weight,
 )
+from pullbox.services.naming_identity import naming_index
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -150,6 +154,13 @@ async def deduplicate_import_series(
             session,
             requested_cv_ids={item.cv_id for item in items if item.cv_id is not None},
         )
+        # Filter existing name/year candidates, never create a series from path IDs.
+        folders = {
+            item.id: naming_ids(Path(item.source_folder).name)
+            for item in items
+            if job.source_type == ImportSourceType.FILESYSTEM and item.source_folder
+        }
+        names = await naming_index(session, folders.values())
         matched_item_ids: set[int] = set()
         for item in items:
             if await match_local_metron_series(session, item):
@@ -202,6 +213,12 @@ async def deduplicate_import_series(
                     if imported_series_id in matched_item_ids:
                         continue
                     item = item_by_id[imported_series_id]
+                    folder = folders.get(item.id)
+                    owners = names.series_owners(folder) if folder else set()
+                    if folder and names.conflict(
+                        folder, candidate.id, series_cv=candidate.comicvine_id
+                    ):
+                        continue
                     if await _mark_name_year_duplicate_candidate(
                         session,
                         item,
@@ -211,6 +228,12 @@ async def deduplicate_import_series(
                         raise_if_cancelled=raise_if_cancelled,
                         issue_target_page_size=issue_target_page_size,
                     ):
+                        if owners == {candidate.id}:
+                            item.cv_match_method = "verified_folder_ids"
+                            item.diagnostics = {
+                                **(item.diagnostics or {}),
+                                "duplicate_reason": item.cv_match_method,
+                            }
                         duplicate_count += 1
                         matched_item_ids.add(imported_series_id)
 

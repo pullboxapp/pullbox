@@ -21,6 +21,7 @@ from datetime import date
 
 from pullbox.core.issue_numbers import normalize_issue_number_text, parse_issue_number_text
 from pullbox.core.name_matcher import NameMatcher
+from pullbox.core.naming_identity import comic_stem
 from pullbox.models.issue import IssueType
 
 # ---------------------------------------------------------------------------
@@ -453,7 +454,7 @@ def parse_release_title(
     file_format = _extract_extension(working)
     has_terminal_comic_extension = file_format is not None
     if file_format:
-        working = _COMIC_EXTENSIONS_RE.sub("", working).strip()
+        working = comic_stem(_COMIC_EXTENSIONS_RE.sub("", working).strip())
     else:
         # Extension may not be at end — torrent titles can have tracker tags
         # after it, e.g. "...Empire).cbr [ettv] ( Nem )".  Truncate at the

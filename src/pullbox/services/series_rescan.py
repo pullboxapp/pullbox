@@ -38,6 +38,7 @@ from pullbox.services.import_source_metadata import (
     corroborated_import_title_conflict,
 )
 from pullbox.services.manual_import_identity import ManualIssueIdentityConflictError
+from pullbox.services.naming_identity import path_ids
 from pullbox.services.registered_binding import stale_binding
 from pullbox.services.rescan_checksums import verify_legacy_archive
 from pullbox.services.rescan_ownership import (
@@ -103,10 +104,35 @@ def _verify(
             or data.metroninfo.issue.issue_number_text
             or number
         )
-    issue = select_issue(context, registered, refs, number, metadata.comicvine_issue_id)
+    ids = path_ids(path)
+    index = context["identities"]
+    # A matching file tag may narrow the candidates for an unnumbered book.
+    # It never makes the file an exact XML match or grants managed ownership.
+    file_tags = index.names.issue_tags(ids, series["id"], series["comicvine_id"])
+    candidates = refs
+    if not number and not registered:
+        candidates += tuple(ref for ref in file_tags if ref in index.owners)
+    issue = select_issue(context, registered, candidates, number, metadata.comicvine_issue_id)
     target: IssueSearchTarget = issue["target"]
     item.update(issue_id=issue["id"], target_number=issue["text"], target_cv_id=issue["cv_id"])
-    exact = record_claims(item, context["identities"], target, refs)
+    if reason := index.names.conflict(
+        ids,
+        target.series_id,
+        target.issue_id,
+        series_cv=series["comicvine_id"],
+        issue_cv=issue["cv_id"],
+        evidence=refs,
+    ):
+        raise ValueError(reason)
+    matched_names = [
+        (ref.namespace.value, ref.entity_kind.value, ref.external_id, True)
+        for ref in (*ids.series, *file_tags)
+        if index.owners.get(ref)
+        == (target.issue_id if ref.entity_kind == MetadataEntityKind.ISSUE else target.series_id)
+    ]
+    if matched_names:
+        item["verified_name_claims"] = matched_names
+    exact = record_claims(item, index, target, refs)
     if not registered and exact and data and all(claim[3] for claim in item["identity_claims"]):
         # A sidecar, filename or number alone cannot grant future write access.
         embedded_ids = {e.identity for e in data.evidence}

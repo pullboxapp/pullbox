@@ -49,6 +49,7 @@ from pullbox.core.library_layout import (
     compile_source_layout,
     resolve_source_layout_spec,
 )
+from pullbox.core.naming_identity import folder_identity, without_tags
 from pullbox.core.release_parser import normalize_issue_number
 from pullbox.core.source_metadata import MetadataSignal, SourceMetadata, SourceMetadataExtractor
 from pullbox.core.source_volume_layout import assess_volume_leaf, volume_leaf_from_path
@@ -75,11 +76,6 @@ _EXACT_METADATA_SIGNALS = frozenset(
 
 # Regex: folder name with a year token, optionally followed by release tags
 _FOLDER_YEAR_RE = re.compile(r"^(.+?)\s*[\[(](\d{4})[\])](?:\s*(?:\([^)]*\)|\[[^\]]*\]))*\s*$")
-_PULLBOX_FOLDER_CV_ID_RE = re.compile(
-    r"^(?P<name>.+?)\s+\((?P<year>(?:\d{4}|Unknown Year))\)\s+"
-    r"(?:(?P<bare_cv_id>\d{4,})|\[cv-(?P<bracketed_cv_id>[1-9]\d*)\])\s*$",
-    re.IGNORECASE,
-)
 
 # Comic file extensions (lowercase, with dot)
 COMIC_EXTENSIONS: frozenset[str] = frozenset(
@@ -1952,18 +1948,10 @@ class CollectionScanner:
 
     def _extract_folder_identity(self, folder_name: str) -> tuple[str, int | None, int | None]:
         """Extract a trusted ID from Pullbox's exact trailing folder-name contract."""
-        match = _PULLBOX_FOLDER_CV_ID_RE.match(folder_name)
-        if match is None:
-            name, year = self._extract_from_folder_name(folder_name)
-            return name, year, None
-        comicvine_id = match.group("bare_cv_id") or match.group("bracketed_cv_id")
-        assert comicvine_id is not None
-        year_text = match.group("year")
-        return (
-            re.sub(r"\s{2,}", " ", match.group("name")).strip(),
-            int(year_text) if year_text.isdigit() else None,
-            int(comicvine_id),
-        )
+        if identity := folder_identity(folder_name):
+            return identity
+        name, year = self._extract_from_folder_name(without_tags(folder_name))
+        return name, year, None
 
     def _infer_publisher_from_hierarchy(self, series_dir: Path, root: Path) -> str | None:
         """Infer publisher from the folder one level above the series folder.

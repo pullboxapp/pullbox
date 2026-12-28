@@ -23,6 +23,7 @@ from pullbox.models.issue import Issue
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.models.series import Series
 from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
+from pullbox.services.naming_identity import NamingIndex, naming_index, path_ids
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -117,6 +118,12 @@ async def check_manual_import_identity(
     )
     refs = await asyncio.to_thread(_claims, source, archive_kind, limit, signature)
     await check_identity_claims(session, issue, refs)
+    ids = path_ids(source)
+    if not (ids.series or ids.file):
+        return signature
+    index = await naming_index(session, [ids], series_ids=[issue.series_id], issue_ids=[issue.id])
+    if reason := index.conflict(ids, issue.series_id, issue.id, evidence=refs):
+        raise ManualIssueIdentityConflictError(reason, None)
     return signature
 
 
@@ -125,6 +132,7 @@ class VerifiedIdentities:
 
     def __init__(self) -> None:
         self.owners: dict[ExternalIdentityRef, int] = {}
+        self.names = NamingIndex()
         self.saved: dict[tuple[MetadataEntityKind, int, IdentityNamespace], str] = {}
 
     def check(
@@ -199,7 +207,10 @@ async def verified_identities(
             ]
         for query in queries:
             for local_id, namespace, external_id in await session.execute(query):
-                index.owners[ExternalIdentityRef(namespace, kind, external_id)] = local_id
+                ref = ExternalIdentityRef(namespace, kind, external_id)
+                index.owners[ref] = local_id
+                if issue_id is None:
+                    index.names.add(ref, local_id)
                 index.saved[kind, local_id, namespace] = external_id
     return index
 

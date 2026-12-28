@@ -266,3 +266,29 @@ async def test_no_cleanup_or_reindex_of_unverified_bytes(identity_probe_db, tmp_
         assert await _apply(factory, config) == int(mode == "replaced")
     async with factory() as db:
         assert (await db.get(LibraryFile, file.id)).page_count == (2 if mode == "reindex" else 101)
+
+
+@pytest.mark.parametrize("stage", ["preview", "apply"])
+async def test_checksum_move_never_overrules_a_provider_tag(identity_probe_db, tmp_path, stage):
+    from pullbox.models.metadata_identity import IssueExternalIdentity
+
+    _, factory, _ = identity_probe_db
+    async with factory() as db:
+        root, _, issue, folder = await _folder(db, tmp_path)
+        old = _comic(folder, "Harbor Lights 003.cbz", mi=ID)
+        db.add(_owned(root, issue, old))
+        await db.commit()
+    new_id = 101 if stage == "apply" else 999
+    target = old.rename(folder / f"Harbor Lights 003 [met-{new_id}].cbz")
+    config = await _preview(factory, root)
+    if stage == "apply":
+        assert [a["operation"] for a in config["actions"]] == ["repair"]
+        async with factory.begin() as db:
+            link = (await db.scalars(select(IssueExternalIdentity))).one()
+            link.external_id = "888"
+        assert await _apply(factory, config) == 1
+    else:
+        assert config["actions"] and all(a["operation"] == "skip" for a in config["actions"])
+    async with factory() as db:
+        assert (await db.scalars(select(LibraryFile))).one().file_path == str(old)
+    assert target.is_file()

@@ -13,12 +13,30 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
 # Stable on-disk order, independent of the user's metadata priority.
-_PROVIDERS = (
+NAMING_PROVIDERS = (
     ("comicvine", "ComicVine", "cv"),
     ("gcd", "Gcd", "gcd"),
     ("metron", "Metron", "met"),
     ("locg", "Locg", "locg"),
 )
+NAMING_TYPE_DISPLAY_NAMES: dict[str, str] = {
+    "issue": "",
+    "standard": "",
+    "annual": "Annual",
+    "tpb": "TPB",
+    "collection": "Collection",
+    "volume": "Vol",
+    "omnibus": "Omnibus",
+    "compendium": "Compendium",
+    "gn": "GN",
+    "ogn": "OGN",
+    "graphic_novel": "GN",
+    "hc": "HC",
+    "hardcover": "HC",
+    "one_shot": "One-Shot",
+    "special": "Special",
+    "deluxe": "Deluxe",
+}
 _SHORT = {
     "hardcover": "HC",
     "hardback": "HC",
@@ -41,7 +59,7 @@ _LABELS = {"PublicationType", "PublishingFormat", "Binding", "Construction", "Ed
 
 def _id_tokens(entity: str) -> set[str]:
     return {entity + "Ids"} | {
-        name + entity + "Id" + suffix for _, name, _ in _PROVIDERS for suffix in ("", ":raw")
+        name + entity + "Id" + suffix for _, name, _ in NAMING_PROVIDERS for suffix in ("", ":raw")
     }
 
 
@@ -100,7 +118,7 @@ def naming_field_options(tokens: set[str]) -> list[dict[str, str]]:
         "Volume": "Volume number",
         "ComicVineId": "Comic Vine series ID (legacy, Unknown if missing)",
     }
-    for _, provider, prefix in _PROVIDERS:
+    for _, provider, prefix in NAMING_PROVIDERS:
         name = {"ComicVine": "Comic Vine", "Gcd": "GCD", "Locg": "LOCG"}.get(provider, provider)
         for entity in ("Series", "Issue"):
             key = provider + entity + "Id"
@@ -209,7 +227,7 @@ class NamingMetadata:
         output = dict(self.fields)
         for entity, ids in (("Series", self.series_ids), ("Issue", self.issue_ids)):
             tags = []
-            for namespace, name, prefix in _PROVIDERS:
+            for namespace, name, prefix in NAMING_PROVIDERS:
                 number = ids.get(namespace, "")
                 if not re.fullmatch(r"[1-9][0-9]*", number):
                     continue

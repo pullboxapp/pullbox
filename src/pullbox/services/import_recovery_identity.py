@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.name_matcher import NameMatcher, names_different_series
+from pullbox.core.naming_identity import naming_ids
 from pullbox.core.release_parser import ParsedRelease, parse_release_title
 from pullbox.core.story_arc_ordering import extract_story_arc_order_prefix
 from pullbox.models.import_job import ImportedFile
@@ -74,6 +76,22 @@ def conflicts_with_review_series(
         and parsed.issue_number is not None
         and names_different_series(parsed.series_name or "", title)
     )
+
+
+def catalog_tags(file: ImportedFile) -> dict[str, list[list[str]]]:
+    return naming_ids(Path(file.file_path or "").parent.name, file.file_name or "").diagnostics()
+
+
+def catalog_tags_agree(
+    tags: dict[str, list[list[str]]],
+    series_id: object,
+    issue_id: object,
+) -> bool:
+    """These catalog results only carry CV keys. Other providers are checked at placement."""
+    for scope, allowed in (("series", {str(series_id)}), ("file", {str(series_id), str(issue_id)})):
+        if any(ns == "comicvine" and value not in allowed for ns, value in tags.get(scope, [])):
+            return False
+    return True
 
 
 def catalog_file_identity(file: ImportedFile) -> dict[str, Any] | None:
@@ -154,6 +172,7 @@ def catalog_file_identity(file: ImportedFile) -> dict[str, Any] | None:
         return None
     return {
         "key": NameMatcher.normalize(title),
+        "naming_ids": catalog_tags(file),
         "query": title,
         "issue_number": number,
         "year": year or 0,
@@ -183,6 +202,9 @@ def catalog_target_agrees(identity: dict[str, Any], target: dict[str, Any]) -> b
     if (
         NameMatcher.normalize(str(target["title"])) != identity["key"]
         or not type_agrees
+        or not catalog_tags_agree(
+            identity.get("naming_ids", {}), target.get("cv_id"), summary.get("provider_id")
+        )
         or (identity.get("series_cv_id") and str(identity["series_cv_id"]) != str(target["cv_id"]))
         or (
             identity.get("issue_cv_id")
@@ -230,6 +252,7 @@ def fresh_mixed_identity_agrees(
     ):
         return False
     fresh = ImportedFile(
+        file_path=file.file_path,
         file_name=file.file_name,
         parsed_series=metadata.series_name,
         parsed_issue_number=metadata.issue_number,

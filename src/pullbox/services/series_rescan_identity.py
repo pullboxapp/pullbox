@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, select
@@ -19,6 +20,7 @@ from pullbox.models.issue import Issue, IssueCoverBrand
 from pullbox.models.publisher import Imprint
 from pullbox.models.series import Series
 from pullbox.services.manual_import_identity import VerifiedIdentities, verified_identities
+from pullbox.services.naming_identity import path_conflict
 from pullbox.services.search_targets import (
     IssueSearchTarget,
     search_target_statement,
@@ -161,13 +163,21 @@ def record_claims(
 
 async def claims_still_valid(session: AsyncSession, issue: Issue, item: dict[str, Any]) -> bool:
     """Check foreign owners too, without copying the whole library into a rescan job."""
-    claims = item.get("identity_claims", ())
-    if not claims:
-        return True
+    claims = (*item.get("identity_claims", ()), *item.get("verified_name_claims", ()))
     refs = tuple(
         ExternalIdentityRef(IdentityNamespace(ns), MetadataEntityKind(kind), value)
         for ns, kind, value, _ in claims
     )
+    if item.get("file_path") and await path_conflict(
+        session,
+        Path(item["file_path"]),
+        issue.series_id,
+        issue.id,
+        refs,
+    ):
+        return False
+    if not claims:
+        return True
     current = await verified_identities(session, issue.series_id, issue_id=issue.id, refs=refs)
     matched = current.check(issue.series_id, issue.id, refs)
     return all(not claim[3] or ref in matched for ref, claim in zip(refs, claims, strict=True))

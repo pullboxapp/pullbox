@@ -222,3 +222,29 @@ async def test_matching_checksum_does_not_skip_archive_checks(identity_probe_db,
         context["max_archive_size"] = 1
         (item,) = await executor.generate_items(config, context)
         assert item["outcome"] == "review" and "size" in item["reason"].lower()
+
+
+@pytest.mark.parametrize(
+    "namespace,tag",
+    [
+        (IdentityNamespace.COMICVINE, "cv"),
+        (IdentityNamespace.METRON, "met"),
+        (IdentityNamespace.GCD, "gcd"),
+        (IdentityNamespace.LOCG, "locg"),
+    ],
+)
+async def test_name_tags_never_grant_managed_ownership_and_are_rechecked(
+    identity_probe_db, tmp_path, namespace, tag
+):
+    _, factory, _ = identity_probe_db
+    async with factory() as session:
+        _, series, issue, folder = await _catalog(session, tmp_path, namespace)
+        _comic(folder, f"Harbor Lights 003 (2024) [{tag}-21] [{tag}-101].cbz")
+        item = await _plan(session, series)
+        assert item["outcome"] == "register" and item["issue_id"] == issue.id
+        assert not item.get("managed_folder") and not item.get("verified_issue")
+        link = await session.scalar(select(IssueExternalIdentity))
+        await session.delete(link)
+        await session.flush()
+        assert (await apply_rescan_match(session, series.id, item))[0] == "review"
+        assert await session.scalar(select(LibraryFile)) is None

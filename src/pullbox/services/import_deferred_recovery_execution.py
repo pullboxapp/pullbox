@@ -43,6 +43,8 @@ from pullbox.services.import_recovery_checkpoint import (
 )
 from pullbox.services.import_recovery_identity import (
     catalog_file_identity,
+    catalog_tags,
+    catalog_tags_agree,
     catalog_target_agrees,
     record_catalog_review,
 )
@@ -318,6 +320,7 @@ def _catalog_target_agrees(
     return bool(
         source_title
         and NameMatcher.normalize(source_title) == NameMatcher.normalize(target["title"])
+        and catalog_tags_agree(catalog_tags(file), item.cv_id, summary.get("provider_id"))
         and metadata.issue_number is not None
         and metadata.issue_number == summary["issue_number"]
         and (

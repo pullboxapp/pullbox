@@ -25,6 +25,7 @@ from pullbox.models.story_arc import StoryArc, StoryArcPlacement
 from pullbox.services.file_variants import follow_verified_placement, placement
 from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
 from pullbox.services.library_mutation_coordination import lock_file_mutation_admission
+from pullbox.services.naming_identity import naming_index, path_ids
 from pullbox.services.rescan_checksums import digest_evidence
 from pullbox.services.rescan_ownership import can_manage, governing_root, missing, policy
 from pullbox.services.series_rescan import COMIC_EXTENSIONS
@@ -185,6 +186,12 @@ async def plan_moves(
             )
         ).all()
     )
+    names = await naming_index(
+        db,
+        (path_ids(p) for options in candidates.values() for p in options),
+        issue_ids=(f.issue_id for f in missing_files if f.issue_id),
+        series_ids={owners[f.issue_id] for f in missing_files if f.issue_id in owners},
+    )
     folders = Counter(s.path for s in series)
     by_series = {s.id: s for s in series}
     groups: dict[int, list[dict[str, Any]]] = defaultdict(list)
@@ -196,6 +203,8 @@ async def plan_moves(
         destination = candidates[sha][0]
         sid = owners.get(f.issue_id or 0)
         if not sid or sid not in by_series:
+            continue
+        if names.conflict(path_ids(destination), sid, f.issue_id):
             continue
         s = by_series[sid]
         if not s.path or s.library_root_id != scope.root["id"] or not scope.safe(Path(s.path)):
@@ -289,12 +298,19 @@ async def apply_moves(db: AsyncSession, scope: Scope, sid: int, plan: dict[str, 
     )
     if busy is not None:
         return False
+    names = await naming_index(
+        db,
+        (path_ids(Path(m["new"])) for m in plan["files"]),
+        series_ids=[sid],
+        issue_ids=(m["issue"] for m in plan["files"]),
+    )
     for move in plan["files"]:
         f = by_id.get(move["id"])
         path = Path(move["new"])
         if (
             not f
             or f.issue_id != move["issue"]
+            or names.conflict(path_ids(path), sid, f.issue_id)
             or f.file_path != move["old"]
             or f.storage_mode.value != move["storage"]
             or f.library_root_id != scope.root["id"]

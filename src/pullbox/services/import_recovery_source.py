@@ -31,6 +31,7 @@ from pullbox.services.import_review_recheck import (
     inspect_review_source,
 )
 from pullbox.services.import_source_metadata import source_metadata_for_import_file
+from pullbox.services.naming_identity import path_conflict
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -105,6 +106,8 @@ async def refresh_recovery_source(
         raise ReferencedFileValidationError(
             "source_identity_changed", "The recovery issue does not belong to the reviewed series."
         )
+    if reason := await path_conflict(session, path, target.series_id, target.id):
+        raise ReferencedFileValidationError("source_identity_changed", reason)
     if file.matched_issue_cv_id not in (None, target.comicvine_id) or (
         use_candidate and file.comicvine_issue_id not in (None, target.comicvine_id)
     ):

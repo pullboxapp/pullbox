@@ -19,6 +19,7 @@ from pullbox.models.library import LibraryFile, LibraryFileStorageMode, LibraryR
 from pullbox.models.series import Series
 from pullbox.services.import_editions import edition_observations
 from pullbox.services.import_placement_edition import target_facts
+from pullbox.services.locg_editions import linked_editions
 from pullbox.services.manual_import_identity import verified_identities
 from pullbox.services.metadata_sync import enabled
 from pullbox.services.registered_binding import binding_proofs
@@ -86,6 +87,8 @@ class SeriesRescanExecutor(JobExecutor):
         issue_by_id = {issue.id: issue for issue in issues}
         root_by_id = {root.id: root for root in roots}
         identities = await verified_identities(session, series.id)
+        for sid, edition in (await linked_editions(session, (series.id,))).items():
+            identities.names.parents[sid] = edition.parent_id
         bindings = await binding_proofs(
             session,
             series,
