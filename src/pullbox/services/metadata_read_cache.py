@@ -9,7 +9,7 @@ import weakref
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from itertools import batched
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import structlog
 from sqlalchemy import delete, select
@@ -188,8 +188,60 @@ def _address(
         SourceCapability.STORY_ARC_ISSUES,
     }:
         request["issue_notes"] = 1
+    return _request_key(request), request
+
+
+def _request_key(request: dict[str, object]) -> str:
     # A public cache identity, not an authentication or password digest.
-    return hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest(), request
+    return hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
+
+
+def response_status(
+    source: MetadataSource, revision: int, key: str, request: dict[str, object]
+) -> Literal["reusable", "obsolete", "retained", "unverified"]:
+    """Classify the lookup identity only. Never assume an unknown format is obsolete."""
+    if not revision or not isinstance(request, dict) or request.get("source") != source.value:
+        return "unverified"
+    saved, page, identifier = (
+        request.get("revision"),
+        request.get("page"),
+        request.get("external_id"),
+    )
+    if (
+        type(saved) is not int
+        or not 0 < saved <= revision
+        or type(page) is not int
+        or page < 0
+        or not isinstance(identifier, str)
+        or not identifier
+    ):
+        return "unverified"
+    operation = request.get("operation")
+    if not isinstance(operation, str):
+        return "unverified"
+    try:
+        capability = SourceCapability(operation)
+    except ValueError:
+        return "unverified"
+    expected, current = _address(source, saved, capability, identifier, page)
+    if request == current and key == expected:
+        return "reusable" if saved == revision else "obsolete"
+    # Older readers may predate a required field marker. Preserve newer or
+    # damaged keys rather than guessing whether another reader needs them.
+    if (
+        request.keys() < current.keys()
+        and all(current[k] == v for k, v in request.items())
+        and key == _request_key(request)
+    ):
+        # cover_sources can still read image URLs without the newer editor markers.
+        if (
+            saved == revision
+            and source in {MetadataSource.METRON_API, MetadataSource.COMICVINE_API}
+            and capability in {SourceCapability.SERIES_DETAILS, SourceCapability.ISSUE_DETAILS}
+        ):
+            return "retained"
+        return "obsolete"
+    return "unverified"
 
 
 @dataclass

@@ -314,7 +314,9 @@ async def load_settings_tab(request: Request, session: DbSession, tab: str) -> d
 
         ctx.update(await _alias_context(session))
         ctx["metadata_cache"] = await report(
-            session, locg=discovery is not None or get_settings().metadata_locg_experimental_enabled
+            session,
+            locg=discovery is not None or get_settings().metadata_locg_experimental_enabled,
+            detailed=False,
         )
 
         if discovery and discovery.store:

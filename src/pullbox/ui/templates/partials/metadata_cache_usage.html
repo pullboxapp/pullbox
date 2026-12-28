@@ -1,62 +1,123 @@
 {% set manage = managing|default(false) %}
 {% set url = "/utilities/metadata-cache" %}
-<div class="space-y-4 text-sm text-pb-text-sec" data-testid="metadata-cache" {% if manage %}x-data="{ target: '', provider: '' }"{% endif %}>
+<div class="space-y-4 text-sm text-pb-text-sec" data-testid="metadata-cache"
+     {% if manage %}
+       x-data="{ target: '', provider: '', trigger: null,
+                 choose(key, label, button) {
+                   this.target = key; this.provider = label; this.trigger = button;
+                   this.$nextTick(() => this.$refs.cancel.focus())
+                 },
+                 cancelClear() { this.target = ''; this.trigger?.focus() } }"
+       @keydown.escape="if (target) cancelClear()"
+     {% endif %}>
   <div class="flex flex-wrap items-center justify-between gap-3">
     <div>
       <p class="font-medium text-pb-text">{{ metadata_cache.size|filesizeformat(true) }} of {{ metadata_cache.budget|filesizeformat(true) }} used</p>
-      <p>{{ metadata_cache.expired }} expired {{ "response" if metadata_cache.expired == 1 else "responses" }}</p>
+      {% if manage %}
+        <p>{{ metadata_cache.reusable }} reusable &middot; {{ metadata_cache.retained }} retained for evidence</p>
+      {% else %}
+        <p>{{ metadata_cache.expired }} expired {{ "response" if metadata_cache.expired == 1 else "responses" }}</p>
+      {% endif %}
     </div>
     {% if manage %}
-      <form method="post" action="{{ url }}" hx-post="{{ url }}" hx-disabled-elt="find button">
-        <input type="hidden" name="target" value="expired">
-        <button class="btn-ghost" type="submit" {% if not metadata_cache.expired %}disabled{% endif %}>Clear expired</button>
-      </form>
+      <div class="flex flex-wrap gap-4">
+        <div class="space-y-1">
+          <p id="cache-obsolete">{{ metadata_cache.obsolete }} obsolete &middot; {{ metadata_cache.obsolete_size|filesizeformat(true) }}</p>
+          <button type="button" class="btn-ghost" aria-describedby="cache-obsolete"
+                  @click="choose('obsolete', '', $el)" {% if not metadata_cache.obsolete %}disabled{% endif %}>Clear obsolete</button>
+        </div>
+        <form class="space-y-1" method="post" action="{{ url }}" hx-post="{{ url }}" hx-disabled-elt="find button">
+          <p id="cache-expired">{{ metadata_cache.expired }} expired &middot; {{ metadata_cache.expired_size|filesizeformat(true) }}</p>
+          <input type="hidden" name="target" value="expired">
+          <button class="btn-ghost" type="submit" aria-describedby="cache-expired" {% if not metadata_cache.expired %}disabled{% endif %}>Clear expired</button>
+        </form>
+      </div>
     {% else %}
       <a class="btn-ghost" href="{{ url }}">Manage metadata cache</a>
     {% endif %}
   </div>
-  <div class="overflow-x-auto" role="region" aria-label="Provider cache usage" tabindex="0">
+  {% if manage %}
+  <div class="overflow-x-auto" role="region" aria-label="Stored responses" tabindex="0">
     <table class="w-full whitespace-nowrap text-right text-sm">
       <thead class="border-b border-pb-border text-pb-text">
         <tr>
           <th scope="col" class="py-2 pr-3 text-left font-medium">Provider</th>
-          {% for label in ["Requests", "Cache hits", "Reuse", "Entries", "Expired", "Storage"] %}
+          {% for label in ["Reusable", "Retained evidence", "Obsolete", "Expired"] %}
             <th scope="col" class="px-3 py-2 font-medium">{{ label }}</th>
           {% endfor %}
-          {% if manage %}<th scope="col"><span class="sr-only">Actions</span></th>{% endif %}
+          {% if metadata_cache.unverified %}<th scope="col" class="px-3 py-2 font-medium">Unverified</th>{% endif %}
+          <th scope="col" class="px-3 py-2 font-medium">Storage</th>
+          <th scope="col"><span class="sr-only">Actions</span></th>
         </tr>
       </thead>
       <tbody>
         {% for row in metadata_cache.rows %}
           <tr class="border-b border-pb-border">
             <th scope="row" class="py-3 pr-3 text-left font-medium text-pb-text">{{ row.label }}</th>
-            {% for value in [row.requests, row.hits, row.reuse, row.count, row.expired, row.size|filesizeformat(true)] %}
+            {% for value in [row.reusable, row.retained, row.obsolete, row.expired] %}
               <td class="px-3 py-2 tabular-nums">{{ value }}</td>
             {% endfor %}
-            {% if manage %}
-              <td class="py-2 pl-3">
-                <button type="button" class="btn-ghost btn-sm" aria-label="Clear cache for {{ row.label }}"
-                        @click="target = '{{ row.key }}'; provider = '{{ row.label }}'; $nextTick(() => $refs.cancel.focus())"
-                        {% if not row.count %}disabled{% endif %}>Clear cache</button>
-              </td>
+            {% if metadata_cache.unverified %}<td class="px-3 py-2 tabular-nums">{{ row.unverified }}</td>{% endif %}
+            <td class="px-3 py-2 tabular-nums">{{ row.size|filesizeformat(true) }}</td>
+            <td class="py-2 pl-3">
+              <button type="button" class="btn-ghost btn-sm" aria-label="Clear cache for {{ row.label }}"
+                      @click="choose('{{ row.key }}', '{{ row.label }}', $el)"
+                      {% if not row.count %}disabled{% endif %}>Clear cache</button>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+    <form method="post" action="{{ url }}" hx-post="{{ url }}" hx-disabled-elt="find button" x-show="target" x-cloak
+          class="space-y-3 rounded-lg border border-pb-warning p-4">
+      <input type="hidden" name="target" :value="target">
+      <div role="alert" class="font-medium text-pb-text">
+        <p x-show="target === 'obsolete'">Clear obsolete responses across all providers?</p>
+        <p x-show="target !== 'obsolete'">Clear all cached responses for <span x-text="provider"></span>?</p>
+      </div>
+      <p x-show="target === 'obsolete'">Only responses verified as obsolete will be removed. Reusable responses, retained evidence and expired entries stay in place.</p>
+      <p x-show="target !== 'obsolete'">Future lookups may need new requests. Saved comparisons, access pauses and quotas stay unchanged.</p>
+      <div class="flex flex-wrap justify-end gap-2">
+        <button type="button" class="btn-ghost" x-ref="cancel" @click="cancelClear()">Cancel</button>
+        <button type="submit" class="btn-primary" :disabled="!target">Confirm clear</button>
+      </div>
+    </form>
+    <p>Obsolete responses use outdated provider settings or formats. Retained evidence still helps locate covers or verify LOCG addresses.
+      {% if metadata_cache.unverified %}Unverified entries have an unknown format or configuration. Clear obsolete skips them.{% endif %}
+    </p>
+    <h2 class="font-medium text-pb-text">Provider activity</h2>
+  {% endif %}
+  <div class="overflow-x-auto" role="region" aria-label="Provider cache usage" tabindex="0">
+    <table class="w-full whitespace-nowrap text-right text-sm">
+      <thead class="border-b border-pb-border text-pb-text">
+        <tr>
+          <th scope="col" class="py-2 pr-3 text-left font-medium">Provider</th>
+          {% for label in ["Requests", "Cache hits", "Reuse", "Entries"] %}
+            <th scope="col" class="px-3 py-2 font-medium">{{ label }}</th>
+          {% endfor %}
+          {% if not manage %}
+            <th scope="col" class="px-3 py-2 font-medium">Expired</th>
+            <th scope="col" class="px-3 py-2 font-medium">Storage</th>
+          {% endif %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in metadata_cache.rows %}
+          <tr class="border-b border-pb-border">
+            <th scope="row" class="py-3 pr-3 text-left font-medium text-pb-text">{{ row.label }}</th>
+            {% for value in [row.requests, row.hits, row.reuse, row.count] %}
+              <td class="px-3 py-2 tabular-nums">{{ value }}</td>
+            {% endfor %}
+            {% if not manage %}
+              <td class="px-3 py-2 tabular-nums">{{ row.expired }}</td>
+              <td class="px-3 py-2 tabular-nums">{{ row.size|filesizeformat(true) }}</td>
             {% endif %}
           </tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
-  {% if manage %}
-    <form method="post" action="{{ url }}" hx-post="{{ url }}" hx-disabled-elt="find button" x-show="target" x-cloak
-          class="space-y-3 rounded-lg border border-pb-warning p-4">
-      <input type="hidden" name="target" :value="target">
-      <p role="alert" class="font-medium text-pb-text">Clear all cached responses for <span x-text="provider"></span>?</p>
-      <p>Future lookups may need new requests. Saved comparisons, access pauses and quotas stay unchanged.</p>
-      <div class="flex flex-wrap justify-end gap-2">
-        <button type="button" class="btn-ghost" x-ref="cancel" @click="target = ''">Cancel</button>
-        <button type="submit" class="btn-primary" :disabled="!target">Confirm clear</button>
-      </div>
-    </form>
-  {% endif %}
   <p>Activity since this server process started. Reuse is cache hits divided by hits plus outgoing metadata requests. Local databases and cover downloads are separate.</p>
   {% if manage %}
     <p>Searches and catalogs last 24 hours, series and Story Arc details 7 days, and issue details 30 days. Empty searches last 15 minutes. LOCG series results use the search window. Address evidence can be kept longer.</p>

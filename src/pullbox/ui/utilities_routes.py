@@ -1187,6 +1187,8 @@ async def manage_metadata_cache(
     notice = ""
     if cleared == "expired":
         notice = "Expired metadata responses cleared."
+    elif cleared == "obsolete":
+        notice = "Obsolete metadata responses cleared."
     elif cleared in metadata_cache_admin.PROVIDERS:
         notice = f"{metadata_cache_admin.PROVIDERS[cleared][0]} metadata cache cleared."
     return _templates().TemplateResponse(
@@ -1203,15 +1205,15 @@ async def clear_metadata_cache(
     session: DbSession,
     target: Annotated[str, Form(max_length=24)],
 ) -> Response:
-    if target != "expired" and target not in metadata_cache_admin.PROVIDERS:
-        raise HTTPException(422, "Choose a metadata provider or expired responses.")
+    if target not in {"expired", "obsolete"} and target not in metadata_cache_admin.PROVIDERS:
+        raise HTTPException(422, "Choose a metadata provider, expired or obsolete responses.")
     await metadata_cache_admin.clear(session, target)
     if target == "locg":
         from pullbox.api.v1.locg_links import configured_discovery
 
         if reader := configured_discovery(request):
             reader.clear_responses()
-    elif target != "expired":
+    elif target in metadata_cache_admin.PROVIDERS:
         if target == "comicvine":
             from pullbox.providers.metadata.comicvine import clear_search_responses
 

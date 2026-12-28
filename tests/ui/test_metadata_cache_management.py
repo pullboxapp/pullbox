@@ -39,6 +39,14 @@ async def test_cache_controls_preserve_quota_jobs_and_other_sources(authenticate
     page = await client.get(URL)
     assert page.status_code == 200
     assert "Manage metadata cache" in page.text and "private provider data" not in page.text
+    assert "Clear obsolete" in page.text and "Unverified" in page.text
+    assert (await client.post(URL, data={"target": "obsolete"})).status_code == 403
+    response = await client.post(
+        URL, data={"target": "obsolete"}, headers={**csrf(client), "HX-Request": "true"}
+    )
+    assert response.headers["HX-Redirect"] == f"{URL}?cleared=obsolete"
+    async with sec_db() as db:
+        assert len((await db.scalars(select(Entry.id))).all()) == 8
     assert (await client.post(URL, data={"target": "expired"})).status_code == 403
     for target in ("all", "artwork", "locg-budget-v1", "metron_api"):
         assert (
