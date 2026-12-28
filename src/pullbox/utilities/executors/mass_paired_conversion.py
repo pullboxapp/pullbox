@@ -89,6 +89,27 @@ async def completed_receipt(factory: Any, item_id: str) -> ProcessedItem | None:
         item = await session.get(UtilityJobItem, item_id)
         before = json.loads(item.before_state or "{}") if item else {}
         before.update(path=str(plan.original.path), format=plan.original.path.suffix.lstrip("."))
+        inheritance = {}
+        if plan.projection and "initial_projection" in before:
+            # Recovery may run long after publication. Never adopt a later edit as our own.
+            current = (owner.naming_snapshot or {}).get("initial_projection")
+            projected = plan.projection.model_dump(mode="json")
+            if any(projected.values()):
+                if (
+                    not isinstance(current, dict)
+                    or current.get("output_digest") != plan.output.digest
+                    or current.get("path") != str(plan.output.path)
+                    or current.get("file_id") != owner.id
+                    or any(current.get(key) != value for key, value in projected.items())
+                ):
+                    raise ValidationError(
+                        "The converted file's inheritance changed. Review both copies."
+                    )
+            elif current is not None:
+                raise ValidationError(
+                    "The converted file's inheritance changed. Review both copies."
+                )
+            inheritance["initial_projection"] = current
         return ProcessedItem(
             item_id,
             ItemResult.COMPLETED,
@@ -103,6 +124,7 @@ async def completed_receipt(factory: Any, item_id: str) -> ProcessedItem | None:
                 "issue_id": binding.issue_id,
                 "conversion_plan": encoded,
                 "registration": registration(owner),
+                **inheritance,
             },
             log_entries=[
                 (
@@ -211,6 +233,7 @@ async def process_paired_mass(
                     "format": source.suffix.lstrip("."),
                     "has_comicinfo": file.has_comicinfo,
                     "issue_id": issue_id,
+                    "initial_projection": (file.naming_snapshot or {}).get("initial_projection"),
                 }
             )
             item.before_state = json.dumps(before)

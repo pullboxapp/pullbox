@@ -90,6 +90,7 @@ async def restore_conversion(
     before, after = state(item, "before_state"), state(item, "after_state")
     owner = after.get("registration")
     file_id = owner["id"] if owner else None
+    file = None
     immediate = processed.after_state.get("restored")
     staged = await asyncio.to_thread(stage, restore) if not immediate else None
     try:
@@ -110,6 +111,14 @@ async def restore_conversion(
                 )
             await check_root(session, file.library_root_id, restore.original)
             await require_unowned_metadata_file(session, file_id)
+            if "initial_projection" in after and (
+                "initial_projection" not in before
+                or (file.naming_snapshot or {}).get("initial_projection")
+                != after["initial_projection"]
+            ):
+                raise ValidationError(
+                    "The converted file's inheritance changed. Review both copies."
+                )
         elif after.get("library_file_id") is not None or "conversion_plan" in after:
             raise ValidationError("The original library registration cannot be verified.")
         restored = (
@@ -121,7 +130,15 @@ async def restore_conversion(
         if staged and staged != restore.backup:
             _remove_unchanged(staged)
         raise
-    if file_id is not None:
+    if file is not None:
+        if "initial_projection" in after:
+            # Roll back only the proof written by this conversion, not later file settings.
+            snapshot = dict(file.naming_snapshot or {})
+            if before["initial_projection"] is None:
+                snapshot.pop("initial_projection", None)
+            else:
+                snapshot["initial_projection"] = before["initial_projection"]
+            file.naming_snapshot = snapshot
         flag = before.get("has_comicinfo")
         await _sync_converted_file_record(
             session,
