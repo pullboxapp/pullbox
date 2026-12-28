@@ -10,6 +10,7 @@ from sqlalchemy import and_, or_, select
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataSource
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.core.naming import format_series_folder
+from pullbox.core.naming_fields import NamingMetadata
 from pullbox.models.metadata_identity import SeriesExternalIdentity
 from pullbox.models.series import Series
 from pullbox.providers.metadata.gcd_local import GcdLocalSource
@@ -245,6 +246,9 @@ async def format_source_series_results(
                 "library_series_id": owner[0] if owner else None,
                 "folder_preview": format_series_folder(
                     title=row.title,
+                    metadata=NamingMetadata(
+                        series_ids={row.identity_namespace: str(row.external_id)}
+                    ),
                     year=row.year_start,
                     publisher=row.publisher,
                     template=folder_template,

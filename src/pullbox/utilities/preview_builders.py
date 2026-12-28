@@ -6,23 +6,24 @@ import asyncio
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import func as sa_func
 from sqlalchemy import or_, select
 from sqlalchemy.orm import joinedload
 
 from pullbox.core.exceptions import ValidationError
 from pullbox.core.filesystem_scan import iter_supported_files
 from pullbox.core.import_file_edition import saved_publication
-from pullbox.core.library_naming import build_series_folder_name, compute_target_filename
+from pullbox.core.library_naming import (
+    build_series_folder_name,
+    compute_target_filename,
+    template_key_for_issue_type,
+)
 from pullbox.core.library_policy import load_library_naming_policy
 from pullbox.core.library_root_resolution import resolve_path_inside_roots
 from pullbox.core.naming import (
-    issue_type_uses_collection_template,
-    normalize_issue_type_for_naming,
     resolve_collection_non_standard_file_template,
     resolve_single_non_standard_file_template,
 )
-from pullbox.models.issue import Issue, IssueType, is_non_standard_issue_type
+from pullbox.models.issue import Issue
 from pullbox.models.library import (
     FileFormat,
     LibraryFile,
@@ -30,6 +31,7 @@ from pullbox.models.library import (
     LibraryRoot,
 )
 from pullbox.models.series import Series
+from pullbox.services.naming_context import for_copy, issue_contexts, series_contexts
 from pullbox.utilities.schemas import (
     ConvertPreviewRequest,
     ConvertPreviewResponse,
@@ -319,15 +321,28 @@ async def _load_naming_config(session: Any) -> dict[str, str]:
     }
 
 
-def _resolve_file_template_key(issue_type: str | None) -> tuple[str, str]:
-    """Map an issue type to the system config key that drives its rename template."""
-    if issue_type == "annual":
-        return ("annual_file_template", "Annual Template")
-    if is_non_standard_issue_type(issue_type):
-        if issue_type_uses_collection_template(issue_type):
-            return ("non_standard_file_template", "Collection Template")
-        return ("single_non_standard_file_template", "Single-Release Template")
-    return ("comic_file_template", "Issue Template")
+_TEMPLATE_LABELS = {
+    "annual_file_template": "Annual Template",
+    "non_standard_file_template": "Collection Template",
+    "single_non_standard_file_template": "Single-Release Template",
+    "comic_file_template": "Issue Template",
+}
+
+
+def _blocked_name(path: str, key: str) -> MassRenamePreviewItem:
+    return MassRenamePreviewItem(
+        file_path=path,
+        current_name=Path(path).name,
+        proposed_name=Path(path).name,
+        template_key=key,
+        template_label=_TEMPLATE_LABELS.get(key, "Folder Template"),
+        actionable=False,
+        status="blocked",
+        reason=(
+            "The naming template produced an empty, unsafe or overly long name. "
+            "Check the template and available metadata."
+        ),
+    )
 
 
 async def build_mass_rename_preview(
@@ -395,27 +410,17 @@ async def build_mass_rename_preview(
         matched_files = list(result.scalars().all())
         files_by_path = {file.file_path: file for file in matched_files}
         candidate_paths = selected_paths or [file.file_path for file in matched_files]
-        counted_series_ids: set[int] = set()
-        for library_file in matched_files:
-            issue = library_file.issue
-            if issue is None or issue.issue_type not in {IssueType.TPB, IssueType.VOLUME}:
-                continue
-            counted_series_ids.add(issue.series_id)
-        series_collection_counts: dict[int, int] = {}
-        if counted_series_ids:
-            counts_result = await session.execute(
-                select(Issue.series_id, sa_func.count())
-                .where(
-                    Issue.series_id.in_(counted_series_ids),
-                    Issue.issue_type.in_([IssueType.TPB, IssueType.VOLUME]),
-                )
-                .group_by(Issue.series_id)
-            )
-            series_collection_counts = {
-                int(series_id): int(count)
-                for series_id, count in counts_result.all()
-                if series_id is not None
-            }
+        contexts = await issue_contexts(
+            session,
+            [
+                (f.issue, f.issue.series)
+                for f in matched_files
+                if f.issue
+                and f.issue.series
+                and f.storage_mode != LibraryFileStorageMode.REFERENCED
+            ],
+            " ".join(v for k, v in naming_config.items() if k.endswith("_file_template")),
+        )
 
         for file_path in candidate_paths:
             current_name = Path(file_path).name
@@ -474,22 +479,24 @@ async def build_mass_rename_preview(
             assert issue is not None
             series = issue.series
             assert series is not None
-            effective_issue_type = normalize_issue_type_for_naming(
-                issue.issue_type.value,
-                collection_series_entry_count=series_collection_counts.get(issue.series_id),
-            )
             publication = saved_publication(library_file.naming_snapshot, issue.id)
-            if publication:
-                effective_issue_type = publication.naming_type(effective_issue_type)
-            proposed_name = compute_target_filename(
-                issue,
-                series,
-                Path(file_path),
-                naming_config,
-                issue_type_override=effective_issue_type,
-                publication=publication,
-            )
-            template_key, template_label = _resolve_file_template_key(effective_issue_type)
+            effective_issue_type, data = for_copy(issue, contexts[issue.id], publication)
+            template_key = template_key_for_issue_type(effective_issue_type)
+            template_label = _TEMPLATE_LABELS[template_key]
+            try:
+                proposed_name = compute_target_filename(
+                    issue,
+                    series,
+                    Path(file_path),
+                    naming_config,
+                    issue_type_override=effective_issue_type,
+                    publication=publication,
+                    metadata=data,
+                    original_path=(library_file.naming_snapshot or {}).get("source_path"),
+                )
+            except ValueError:
+                preview_items.append(_blocked_name(file_path, template_key))
+                continue
             target_path = _rename_target_path(file_path, proposed_name, library_roots)
             reason: str | None = None
             status = "ready"
@@ -542,6 +549,9 @@ async def build_mass_rename_preview(
         series_by_path = {s.path or "": s for s in all_series}
         candidate_paths = selected_paths or [s.path or "" for s in all_series if s.path]
 
+        folder_contexts = await series_contexts(
+            session, all_series, naming_config.get("series_folder_template", "")
+        )
         for folder_path in candidate_paths:
             current_name = Path(folder_path).name or folder_path
             series_match = series_by_path.get(folder_path)
@@ -586,7 +596,13 @@ async def build_mass_rename_preview(
                 continue
 
             series = series_match
-            proposed_name = build_series_folder_name(series, naming_config)
+            try:
+                proposed_name = build_series_folder_name(
+                    series, naming_config, metadata=folder_contexts.get(series.id)
+                )
+            except ValueError:
+                preview_items.append(_blocked_name(folder_path, "series_folder_template"))
+                continue
             target_path = _rename_target_path(folder_path, proposed_name, library_roots)
             reason = None
             status = "ready"

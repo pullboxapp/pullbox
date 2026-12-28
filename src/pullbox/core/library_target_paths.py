@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
     from pullbox.core.import_file_edition import FilePublication
     from pullbox.core.library_policy import LibraryIngestPolicy
+    from pullbox.core.naming_fields import NamingMetadata
     from pullbox.models.issue import Issue
     from pullbox.models.library import LibraryRoot
 
@@ -33,6 +34,23 @@ class ResolvedLibraryTarget:
     series_folder_created: bool
     created_directory_paths: tuple[Path, ...] = ()
     directory_ownership_boundary_path: Path | None = None
+    effective_issue_type: str | None = None
+
+
+async def file_decision(
+    session: AsyncSession,
+    issue: Issue,
+    series: object,
+    policy: LibraryIngestPolicy,
+    publication: FilePublication | None = None,
+) -> tuple[str, NamingMetadata]:
+    from pullbox.core.naming_fields import NamingMetadata
+    from pullbox.services.naming_context import for_copy, issue_contexts
+
+    if not isinstance(series, Series) or not issue.id:
+        return await resolve_naming_issue_type(session, issue), NamingMetadata()
+    data = await issue_contexts(session, [(issue, series)], policy.file_templates)
+    return for_copy(issue, data[issue.id], publication)
 
 
 async def resolve_library_target_path(
@@ -50,6 +68,9 @@ async def resolve_library_target_path(
     publication: FilePublication | None = None,
 ) -> ResolvedLibraryTarget:
     """Resolve the final library path before materializing the artifact."""
+    decision = (
+        await file_decision(session, issue, series, ingest_policy, publication) if rename else None
+    )
     target_path = await predict_library_target_path(
         session,
         source_path,
@@ -59,6 +80,7 @@ async def resolve_library_target_path(
         ingest_policy,
         rename,
         publication=publication,
+        decision=decision,
     )
     series_folder = target_path.parent
 
@@ -102,6 +124,7 @@ async def resolve_library_target_path(
         series_folder_created=series_folder_created,
         created_directory_paths=created_directory_paths,
         directory_ownership_boundary_path=comics_dir,
+        effective_issue_type=decision[0] if decision else None,
     )
 
 
@@ -218,6 +241,7 @@ async def predict_library_target_path(
     rename: bool,
     *,
     publication: FilePublication | None = None,
+    decision: tuple[str, NamingMetadata] | None = None,
 ) -> Path:
     """Compute the canonical library target path without applying collision suffixes."""
     comics_dir = Path(root.path)
@@ -242,7 +266,20 @@ async def predict_library_target_path(
 
     if not use_existing_series_folder:
         try:
-            relative_series_path = build_series_relative_path(series, ingest_policy)
+            from pullbox.services.naming_context import folder_context
+
+            context = (
+                await folder_context(
+                    session,
+                    series,
+                    ingest_policy.series_path_template or ingest_policy.series_folder_template,
+                )
+                if isinstance(series, Series)
+                else None
+            )
+            relative_series_path = build_series_relative_path(
+                series, ingest_policy, metadata=context
+            )
         except ValueError as exc:
             raise ConfigurationError(str(exc)) from exc
         series_folder = comics_dir / relative_series_path
@@ -252,9 +289,9 @@ async def predict_library_target_path(
             raise ConfigurationError("Rendered series path is outside its library root.") from exc
 
     if rename:
-        effective_issue_type = await resolve_naming_issue_type(session, issue)
-        if publication is not None:
-            effective_issue_type = publication.naming_type(effective_issue_type)
+        effective_issue_type, data = decision or await file_decision(
+            session, issue, series, ingest_policy, publication
+        )
         target_name = compute_target_filename(
             issue,
             series,
@@ -262,6 +299,7 @@ async def predict_library_target_path(
             ingest_policy,
             issue_type_override=effective_issue_type,
             publication=publication,
+            metadata=data,
         )
     else:
         target_name = source_path.name

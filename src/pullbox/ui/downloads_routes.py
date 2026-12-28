@@ -532,7 +532,9 @@ async def load_download_queue_context(session: AsyncSession) -> dict[str, object
     """Load the active queue panel context for the downloads page."""
     queue_result = await session.execute(
         select(DownloadHistory)
-        .options(joinedload(DownloadHistory.issue).joinedload(Issue.series))
+        .options(
+            joinedload(DownloadHistory.issue).joinedload(Issue.series).joinedload(Series.publisher)
+        )
         .where(DownloadHistory.state.in_(_DOWNLOAD_QUEUE_STATES))
         .order_by(DownloadHistory.created_at.desc())
     )

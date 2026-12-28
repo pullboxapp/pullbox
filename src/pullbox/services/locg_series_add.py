@@ -42,6 +42,7 @@ from pullbox.core.metadata_identity_state import (
     IdentityVerificationState,
 )
 from pullbox.core.naming import classify_series_type
+from pullbox.core.naming_fields import NamingMetadata
 from pullbox.core.type_semantics import canonical_issue_type_for_series_type
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import LibraryRoot
@@ -155,7 +156,9 @@ async def plan_locg_add(
     series = _series(selection)
     if row.publisher:
         series.publisher = Publisher(name=(await resolve_publisher(session, row.publisher)).name)
-    folder = build_series_relative_path(series, policy).as_posix()
+    folder = build_series_relative_path(
+        series, policy, metadata=NamingMetadata(series_ids={"locg": str(row.id)})
+    ).as_posix()
     monitored = await load_search_on_add_default(session)
     token = hashlib.sha256(
         json.dumps([selection.revision, user_id, root.id, root.path, folder, monitored]).encode()

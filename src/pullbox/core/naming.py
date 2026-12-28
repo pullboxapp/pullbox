@@ -13,6 +13,15 @@ import re
 from dataclasses import dataclass, field
 
 from pullbox.core.issue_numbers import normalize_issue_number_text
+from pullbox.core.naming_fields import (
+    FILE_TOKENS,
+    SERIES_TOKENS,
+    NamingMetadata,
+    distinct_title,
+    has_provider_ids,
+    label,
+    render_tokens,
+)
 from pullbox.core.naming_type_detection import (
     classify_series_type as classify_series_type,
 )
@@ -127,6 +136,7 @@ _NAMING_TYPE_DISPLAY_NAMES: dict[str, str] = {
     "standard": "",
     "annual": "Annual",
     "tpb": "TPB",
+    "collection": "Collection",
     "volume": "Vol",
     "omnibus": "Omnibus",
     "compendium": "Compendium",
@@ -141,7 +151,7 @@ _NAMING_TYPE_DISPLAY_NAMES: dict[str, str] = {
 }
 
 _COLLECTION_STYLE_ISSUE_TYPES: frozenset[str] = frozenset(
-    {"tpb", "volume", "omnibus", "compendium", "hc", "deluxe"}
+    {"tpb", "volume", "omnibus", "compendium", "hc", "deluxe", "collection"}
 )
 _SINGLE_RELEASE_ISSUE_TYPES: frozenset[str] = frozenset(
     {"gn", "ogn", "graphic_novel", "one_shot", "special"}
@@ -386,6 +396,7 @@ def sanitize_for_filesystem(
     *,
     replace_illegal: bool = True,
     colon_replacement: str = "dash",
+    protect_ids: bool = False,
 ) -> str:
     """Make a string safe for use as a file or folder name.
 
@@ -425,6 +436,8 @@ def sanitize_for_filesystem(
 
     # Truncate to a reasonable filesystem limit (255 bytes is common)
     if len(name.encode("utf-8")) > 240:
+        if protect_ids:
+            raise ValueError("Naming template would truncate a provider ID.")
         # Trim conservatively, leaving room for extensions
         while len(name.encode("utf-8")) > 230 and len(name) > 1:
             name = name[:-1]
@@ -457,6 +470,7 @@ def format_series_folder(
     comicvine_id: int | None = None,
     series_type: str | None = None,
     *,
+    metadata: NamingMetadata | None = None,
     template: str = "{Series} ({Year})",
     replace_illegal: bool = True,
     colon_replacement: str = "dash",
@@ -496,12 +510,21 @@ def format_series_folder(
         colon_replacement=colon_replacement,
     )
 
-    name = template
-    name = name.replace("{Series}", clean_title)
-    name = name.replace("{Year}", year_str)
-    name = name.replace("{Publisher}", clean_publisher)
-    name = name.replace("{ComicVineId}", cvid_str)
-    name = name.replace("{Type}", type_display)
+    values = (metadata or NamingMetadata()).tokens()
+    values.update(
+        Series=clean_title,
+        Year=year_str,
+        Publisher=clean_publisher,
+        ComicVineId=cvid_str,
+        Type=type_display,
+    )
+    values["Type:short"] = type_display
+    values["Type:long"] = label(series_type) if series_type and type_display else ""
+    name = render_tokens(template, values, SERIES_TOKENS)
+    if not replace_illegal and any(ord(ch) < 32 for ch in name):
+        raise ValueError("Series path template rendered an unsafe segment.")
+    if not re.sub(r"[\s\[\]()\-]", "", name):
+        raise ValueError("Series path template rendered an unsafe segment.")
 
     # Clean up empty parens/brackets from missing tokens (e.g. [{Type}] when standard)
     name = re.sub(r"\(\s*\)", "", name)
@@ -513,6 +536,7 @@ def format_series_folder(
         name,
         replace_illegal=replace_illegal,
         colon_replacement=colon_replacement,
+        protect_ids=has_provider_ids(template, values),
     )
 
 
@@ -584,6 +608,7 @@ def format_comic_file(
     edition: str | None = None,
     *,
     binding_label: str = "",
+    metadata: NamingMetadata | None = None,
     template: str = "{Series} ({Year}) #{Issue:03d}",
     extension: str = "cbz",
     replace_illegal: bool = True,
@@ -613,71 +638,37 @@ def format_comic_file(
         Formatted filename with extension.
     """
     year_str = str(year) if year else "Unknown"
+    values = (metadata or NamingMetadata()).tokens()
     type_display = _issue_type_display_name(issue_type)
-    if binding_label and binding_label != type_display:
+    type_long = label(issue_type) if type_display else ""
+    if binding_label and binding_label != type_display and "{Binding" not in template:
         type_display = f"{type_display} {binding_label}".strip()
-    title_str = (
-        sanitize_for_filesystem(
-            title,
-            replace_illegal=replace_illegal,
-            colon_replacement=colon_replacement,
-        ).strip()
-        if title
-        else ""
-    )
-    publisher_str = (
-        sanitize_for_filesystem(
-            publisher or "Unknown",
-            replace_illegal=replace_illegal,
-            colon_replacement=colon_replacement,
-        ).strip()
-        if publisher
-        else "Unknown"
-    )
-    _ = edition
-
-    # Sanitize series
-    clean_series = sanitize_for_filesystem(
-        series,
-        replace_illegal=replace_illegal,
-        colon_replacement=colon_replacement,
-    )
-
-    name = template
-    name = name.replace("{Series}", clean_series)
-    name = name.replace("{Year}", year_str)
-    name = name.replace("{Type}", type_display)
-    name = name.replace("{IssueTitle}", title_str)
-    name = name.replace("{Title}", title_str)
-    name = name.replace("{Publisher}", publisher_str)
-    # Keep older saved templates from leaking the deprecated token literally.
-    name = name.replace("{Edition}", "")
-
-    # Handle {Issue:03d} and {Issue} — leave blank if None
+        type_long = f"{type_long} {values.get('Binding') or binding_label}".strip()
+    values.update(Series=series, Year=year_str, Type=type_display, Publisher=publisher or "Unknown")
+    values["Type:short"] = type_display
+    values["Type:long"] = type_long
     if issue is not None:
         issue_text = normalize_issue_number_text(issue)
-        # Pad the integer component without rounding fractions or dropping suffixes.
-        padded_issue = re.sub(
+        values["Issue"] = issue_text
+        values["Issue:03d"] = re.sub(
             r"^([+-]?)([0-9]+)",
-            lambda match: match.group(1) + match.group(2).zfill(3 - len(match.group(1))),
+            lambda match: match[1] + match[2].zfill(3 - len(match[1])),
             issue_text,
         )
-        name = name.replace("{Issue:03d}", padded_issue)
-        name = name.replace("{Issue}", issue_text)
     else:
-        name = name.replace("#{Issue:03d}", "").replace("{Issue:03d}", "")
-        name = name.replace("#{Issue}", "").replace("{Issue}", "")
-
-    # Handle {Volume:02d} and {Volume}
+        template = template.replace("#{Issue:03d}", "").replace("#{Issue}", "")
     if volume is not None:
-        vol_val = int(volume)
-        if "{Volume:02d}" in name:
-            name = name.replace("{Volume:02d}", f"{vol_val:02d}")
-        if "{Volume}" in name:
-            name = name.replace("{Volume}", str(vol_val))
+        for key in ("Volume", "VolumeNumber"):
+            values[key] = str(int(volume))
+            values[key + ":02d"] = f"{int(volume):02d}"
     else:
-        name = name.replace("v{Volume:02d}", "").replace("{Volume:02d}", "")
-        name = name.replace("v{Volume}", "").replace("{Volume}", "")
+        template = re.sub(r"v\{Volume(?:Number)?(?::02d)?\}", "", template)
+    values["Title"] = values["IssueTitle"] = distinct_title(
+        (title or "").strip(), template, values, volume
+    )
+    # The deprecated {Edition} has always been empty, even on legacy saved templates.
+    values["Edition"] = ""
+    name = render_tokens(template, values, FILE_TOKENS)
 
     # Clean up double spaces from missing optional tokens
     name = _collapse_whitespace(name)
@@ -687,10 +678,15 @@ def format_comic_file(
     # Clean up trailing separators
     name = _strip_trailing_separators(name).strip()
 
+    if not replace_illegal and any(ord(ch) < 32 for ch in name):
+        raise ValueError("File template rendered an unsafe character.")
+    if not name or (not replace_illegal and ("/" in name or "\\" in name)):
+        raise ValueError("File template must render a safe, nonempty name.")
     safe_name = sanitize_for_filesystem(
         name,
         replace_illegal=replace_illegal,
         colon_replacement=colon_replacement,
+        protect_ids=has_provider_ids(template, values),
     )
     return f"{safe_name}.{extension}"
 

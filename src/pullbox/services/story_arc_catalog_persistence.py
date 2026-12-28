@@ -27,6 +27,7 @@ from pullbox.core.metadata_identity_state import (
     IdentityVerificationAction,
 )
 from pullbox.core.naming import classify_series_type, detect_issue_type_from_metadata_title
+from pullbox.core.naming_fields import NamingMetadata
 from pullbox.core.type_semantics import canonical_issue_type_for_series_type
 from pullbox.models.issue import Issue, IssueStatus, IssueType
 from pullbox.models.library import LibraryRoot
@@ -346,7 +347,11 @@ async def _new_series(
                 series.imprint_id = (await ensure_imprints(session, {pair}))[pair]
     session.add(series)
     policy = await load_effective_library_ingest_policy(session, root)
-    path = Path(root.path) / build_series_relative_path(series, policy)
+    path = Path(root.path) / build_series_relative_path(
+        series,
+        policy,
+        metadata=NamingMetadata(series_ids={source.identity_namespace: str(metadata.provider_id)}),
+    )
     if await _path_claimed(session, path):
         label = (
             "cv"

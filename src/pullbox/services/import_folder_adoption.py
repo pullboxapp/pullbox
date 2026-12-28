@@ -9,13 +9,14 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from sqlalchemy import select as sa_select
 
-from pullbox.core.library_naming import build_series_folder_name
+from pullbox.core.library_naming import build_series_relative_path
 from pullbox.core.library_root_resolution import (
     path_is_inside_root,
     resolve_library_root,
 )
 from pullbox.models.import_job import ImportedFile, ImportedSeries, ImportJob
 from pullbox.models.series import Series
+from pullbox.services.naming_context import folder_context
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable
@@ -89,7 +90,7 @@ async def plan_import_series_folder_adoption(
     if resolved_source_folder == root_path or not path_is_inside_root(source_folder, root):
         return None
 
-    target_folder = _target_folder_for_series(series, root, ingest_policy)
+    target_folder = await _target_folder_for_series(session, series, root, ingest_policy)
     resolved_target_folder = _resolved_path(target_folder)
     if resolved_target_folder == resolved_source_folder:
         return None
@@ -204,14 +205,18 @@ def _source_folder_for_item(
     return next(iter(parent_paths))
 
 
-def _target_folder_for_series(
+async def _target_folder_for_series(
+    session: AsyncSession,
     series: Series,
     root: LibraryRoot,
     ingest_policy: LibraryIngestPolicy,
 ) -> Path:
     if series.path:
         return Path(series.path)
-    return Path(root.path) / build_series_folder_name(series, ingest_policy)
+    data = await folder_context(
+        session, series, ingest_policy.series_path_template or ingest_policy.series_folder_template
+    )
+    return Path(root.path) / build_series_relative_path(series, ingest_policy, metadata=data)
 
 
 def _target_folder_has_blocking_content(target_folder: Path) -> bool:

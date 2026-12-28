@@ -506,6 +506,7 @@ async def classifications(
     *,
     editor: bool,
     issue_values: dict[int, SavedMetadataBaseline] | None = None,
+    include_registered_file: bool = True,
 ) -> list[PublicationRead]:
     """Resolve a page in input order, with no per-issue queries or provider requests."""
     if not targets:
@@ -520,7 +521,7 @@ async def classifications(
         issue_values = await load_metadata_baselines(session, MetadataEntityKind.ISSUE, issue_ids)
     files: dict[int, dict[str, Any]] = {}
     editions = {}
-    if issue_ids:
+    if issue_ids and include_registered_file:
         for iid, snapshot in await session.execute(
             select(LibraryFile.issue_id, LibraryFile.naming_snapshot)
             .where(LibraryFile.issue_id.in_(issue_ids))
@@ -528,6 +529,7 @@ async def classifications(
         ):
             if iid is not None:
                 files.setdefault(iid, snapshot)
+    if issue_ids:
         for iid, label, cover in await session.execute(
             select(
                 IssueEdition.issue_id, IssueEdition.edition_format, IssueEdition.cover_type

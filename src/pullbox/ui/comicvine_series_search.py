@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from pullbox.core.naming import format_series_folder
+from pullbox.core.naming_fields import NamingMetadata
 from pullbox.models.series import Series
 from pullbox.services.comicvine_persistent_cache import PersistentComicVineCacheProvider
 from pullbox.ui.metadata_result_order import RESULTS_PER_PAGE, title_key
@@ -354,6 +355,7 @@ def format_comicvine_series_results(
                 "comicvine_url": comicvine_url,
                 "folder_preview": format_series_folder(
                     title=title,
+                    metadata=NamingMetadata(series_ids={"comicvine": str(comicvine_id)}),
                     year=year_start,
                     publisher=publisher_name,
                     template=folder_template,

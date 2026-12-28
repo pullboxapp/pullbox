@@ -579,6 +579,7 @@ async def register_library_file_with_metadata(
                 else loaded_issue
             )
             series = effective_issue.series
+            planned_type: str | None = None
             if reviewed_import_target is not None:
                 await check_import_target(
                     session, issue.id, effective_issue.library_file, reviewed_import_target
@@ -700,6 +701,7 @@ async def register_library_file_with_metadata(
                         publication=publication,
                     )
                     target_path = target.path
+                    planned_type = target.effective_issue_type
                     replacement_stash = await stage_replacement(effective_issue, prepared_source)
                     same_filesystem = await asyncio.to_thread(
                         paths_on_same_filesystem,
@@ -746,6 +748,7 @@ async def register_library_file_with_metadata(
                         strict_import=strict_import_target,
                         publication=publication,
                     )
+                    planned_type = target.effective_issue_type
                     replacement_stash = await stage_replacement(effective_issue, prepared_source)
                     if _can_materialize_cbz_with_comicinfo(
                         prepared_source,
@@ -852,8 +855,10 @@ async def register_library_file_with_metadata(
                 if inspect.isawaitable(embed_result):
                     await embed_result
             await notify_placement_completed(final_path)
-            effective_issue_type = await _resolve_naming_issue_type(session, effective_issue)
-            if publication is not None:
+            effective_issue_type = planned_type or await _resolve_naming_issue_type(
+                session, effective_issue
+            )
+            if not planned_type and publication is not None:
                 effective_issue_type = publication.naming_type(effective_issue_type)
             if move_to_library or _path_is_inside_root(final_path, root):
                 _materialize_series_path(
@@ -1304,6 +1309,9 @@ async def _recover_materialized_target_without_source(
     ):
         recovery_source = source_path.with_suffix(".cbz")
 
+    from pullbox.core.library_target_paths import file_decision
+
+    decision = await file_decision(session, issue, series, naming_policy) if rename else None
     target_path = await _predict_library_target_path(
         session,
         recovery_source,
@@ -1312,11 +1320,14 @@ async def _recover_materialized_target_without_source(
         root,
         naming_policy,
         rename,
+        decision=decision,
     )
     if not target_path.exists():
         return None
 
-    effective_issue_type = await _resolve_naming_issue_type(session, issue)
+    effective_issue_type = (
+        decision[0] if decision else await _resolve_naming_issue_type(session, issue)
+    )
     _materialize_series_path(
         series,
         target_path.parent,

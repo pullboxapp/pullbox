@@ -40,6 +40,18 @@ class LibraryNamingPolicy:
     policy_revision: int = field(default=0, kw_only=True)
     source_import_job_id: int | None = field(default=None, kw_only=True)
 
+    @property
+    def file_templates(self) -> str:
+        """Inspect the whole policy for optional fields before selecting a template."""
+        return " ".join(
+            (
+                self.comic_file_template,
+                self.annual_file_template,
+                self.non_standard_file_template,
+                self.single_non_standard_file_template,
+            )
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class LibraryIngestPolicy(LibraryNamingPolicy):

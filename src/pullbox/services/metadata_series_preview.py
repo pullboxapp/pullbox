@@ -8,6 +8,7 @@ from pullbox.core.library_naming import build_series_relative_path
 from pullbox.core.library_policy import load_effective_library_ingest_policy
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
 from pullbox.core.naming import classify_series_type
+from pullbox.core.naming_fields import NamingMetadata
 from pullbox.models.library import LibraryRoot
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import Series, SeriesType
@@ -61,7 +62,11 @@ async def preview_series_folder(
             )
         ),
     )
-    return build_series_relative_path(series, policy).as_posix()
+    return build_series_relative_path(
+        series,
+        policy,
+        metadata=NamingMetadata(series_ids={profile.identity_namespace: str(profile.external_id)}),
+    ).as_posix()
 
 
 async def preview_source_series(

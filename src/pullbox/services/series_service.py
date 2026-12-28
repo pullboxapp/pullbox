@@ -51,6 +51,7 @@ from pullbox.services.library_mutation_coordination import (
 from pullbox.services.library_rename_service import _sync_folder_records
 from pullbox.services.library_root_management import validate_managed_library_root
 from pullbox.services.metadata_writer_identity import ImportIdentityOrigin
+from pullbox.services.naming_context import folder_context
 from pullbox.services.series_delete_targets import (
     SeriesDeleteContext as SeriesDeleteContext,
 )
@@ -623,6 +624,13 @@ class SeriesService:
             cfg,
             series_type_override=folder_series_type.value if folder_series_type else None,
             comicvine_id_override=comicvine_id,
+            metadata=await folder_context(
+                session,
+                series,
+                cfg.get("series_path_template") or cfg["series_folder_template"],
+                source=source_identity,
+                comicvine_id=comicvine_id,
+            ),
         )
 
         root_path = Path(root.path)
@@ -694,7 +702,10 @@ class SeriesService:
         if series.publisher_id:
             await session.refresh(series, attribute_names=["publisher"])
 
-        return str(build_series_relative_path(series, cfg))
+        data = await folder_context(
+            session, series, cfg.get("series_path_template") or cfg["series_folder_template"]
+        )
+        return str(build_series_relative_path(series, cfg, metadata=data))
 
     # ── Folder renaming ─────────────────────────────────────────────
 
@@ -730,7 +741,10 @@ class SeriesService:
 
         root_path = Path(root.path)
         current_path = Path(series.path)
-        expected_path = root_path / build_series_relative_path(series, cfg)
+        data = await folder_context(
+            session, series, cfg.get("series_path_template") or cfg["series_folder_template"]
+        )
+        expected_path = root_path / build_series_relative_path(series, cfg, metadata=data)
         expected_name = expected_path.name
 
         # No rename needed if already correct

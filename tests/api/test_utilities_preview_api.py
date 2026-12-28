@@ -592,10 +592,7 @@ async def test_mass_rename_preview_normalizes_mixed_tpb_volume_series_to_vol(
     data = response.json()
     items = {item["file_path"]: item for item in data["items"]}
 
-    assert (
-        items[preview_paths["al15_tpb_file"]]["proposed_name"]
-        == "AL15 (2021) Vol 01 - Volume 1.cbz"
-    )
+    assert items[preview_paths["al15_tpb_file"]]["proposed_name"] == "AL15 (2021) Vol 01.cbz"
     assert (
         items[preview_paths["al15_volume_file"]]["proposed_name"]
         == "AL15 (2021) Vol 02 - Broken Dreams.cbz"

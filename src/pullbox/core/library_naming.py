@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, overload
 
 from sqlalchemy import func, select
 
+from pullbox.core.countries import country_code
+from pullbox.core.languages import language_code
 from pullbox.core.naming import (
     format_comic_file,
     format_series_folder,
@@ -16,28 +19,13 @@ from pullbox.core.naming import (
     resolve_non_standard_file_template,
     resolve_single_non_standard_file_template,
 )
+from pullbox.core.naming_fields import FILE_TOKENS, SERIES_TOKENS, NamingMetadata, label
 from pullbox.models.issue import Issue, IssueType, is_non_standard_issue_type
 from pullbox.models.series import Series
 
-_SERIES_PATH_TOKEN_RE = re.compile(r"\{(?P<name>[A-Za-z][A-Za-z0-9]*)\}")
-_SERIES_PATH_TOKENS = frozenset({"Publisher", "Series", "Year", "ComicVineId", "Type"})
+_SERIES_PATH_TOKEN_RE = re.compile(r"\{(?P<name>[A-Za-z][A-Za-z0-9]*(?::[a-z]+)?)\}")
 _MAX_SERIES_PATH_TEMPLATE_BYTES = 1024
 _FILE_TEMPLATE_TOKEN_RE = re.compile(r"\{[^{}]+\}")
-_FILE_TEMPLATE_TOKENS = frozenset(
-    {
-        "{Series}",
-        "{Year}",
-        "{Issue}",
-        "{Issue:03d}",
-        "{Volume}",
-        "{Volume:02d}",
-        "{Type}",
-        "{IssueTitle}",
-        "{Title}",
-        "{Publisher}",
-        "{Edition}",
-    }
-)
 _MAX_FILE_TEMPLATE_BYTES = 1024
 
 if TYPE_CHECKING:
@@ -174,7 +162,7 @@ def build_naming_snapshot(
 def template_key_for_issue_type(issue_type: str) -> str:
     if issue_type == IssueType.ANNUAL.value:
         return "annual_file_template"
-    if is_non_standard_issue_type(issue_type):
+    if is_non_standard_issue_type(issue_type) or issue_type == "collection":
         if issue_type_uses_collection_template(issue_type):
             return "non_standard_file_template"
         return "single_non_standard_file_template"
@@ -202,12 +190,29 @@ async def resolve_naming_issue_type(session: AsyncSession, issue: Issue) -> str:
     )
 
 
+def naming_values(
+    series: object, metadata: NamingMetadata | None = None, issue: Issue | None = None
+) -> NamingMetadata:
+    data = metadata or NamingMetadata()
+    fields = dict(data.fields)
+    if isinstance(series, Series):
+        fields["Language"] = language_code(series.language) or ""
+        fields["Country"] = country_code(series.country) or ""
+    if issue is not None:
+        fields["AlternativeIssueNumber"] = issue.alternative_number or ""
+        fields["CoverYear"] = str(issue.release_date.year) if issue.release_date else ""
+        fields["StoreYear"] = str(issue.store_date.year) if issue.store_date else ""
+        fields["StoreDate"] = issue.store_date.isoformat() if issue.store_date else ""
+    return replace(data, fields=fields)
+
+
 def build_series_folder_name(
     series: object,
     naming_policy: LibraryIngestPolicy | dict[str, str],
     *,
     series_type_override: str | None = None,
     comicvine_id_override: int | None = None,
+    metadata: NamingMetadata | None = None,
 ) -> str:
     """Build a series folder name from a Series model and naming config."""
     title = ""
@@ -237,6 +242,7 @@ def build_series_folder_name(
         publisher=publisher_name,
         comicvine_id=cv_id,
         series_type=series_type_value,
+        metadata=naming_values(series, metadata),
         template=policy_value(naming_policy, "series_folder_template", "{Series} ({Year})"),
         replace_illegal=policy_bool(naming_policy, "replace_illegal_characters", True),
         colon_replacement=policy_value(naming_policy, "colon_replacement", "dash"),
@@ -249,6 +255,7 @@ def build_series_relative_path(
     *,
     series_type_override: str | None = None,
     comicvine_id_override: int | None = None,
+    metadata: NamingMetadata | None = None,
 ) -> Path:
     """Render and sanitize every segment in a root-relative series path."""
     from pathlib import Path
@@ -276,6 +283,7 @@ def build_series_relative_path(
             },
             series_type_override=series_type_override,
             comicvine_id_override=comicvine_id_override,
+            metadata=metadata,
         )
         for segment in raw_segments
     )
@@ -298,7 +306,7 @@ def validate_series_path_template(template: str) -> tuple[str, ...]:
         raise ValueError("Series path template contains an unsafe segment.")
 
     for matched in _SERIES_PATH_TOKEN_RE.finditer(template):
-        if matched.group("name") not in _SERIES_PATH_TOKENS:
+        if matched.group("name") not in SERIES_TOKENS:
             raise ValueError(f"Unsupported series path token: {matched.group('name')}")
     without_tokens = _SERIES_PATH_TOKEN_RE.sub("", template)
     if "{" in without_tokens or "}" in without_tokens:
@@ -314,7 +322,7 @@ def validate_library_file_template(template: str) -> None:
         raise ValueError("Library file template must produce a single file name.")
 
     for token in _FILE_TEMPLATE_TOKEN_RE.findall(template):
-        if token not in _FILE_TEMPLATE_TOKENS:
+        if token[1:-1] not in FILE_TOKENS:
             raise ValueError(f"Unsupported library file token: {token}")
     without_tokens = _FILE_TEMPLATE_TOKEN_RE.sub("", template)
     if "{" in without_tokens or "}" in without_tokens:
@@ -329,8 +337,12 @@ def compute_target_filename(
     *,
     issue_type_override: str | None = None,
     publication: FilePublication | None = None,
+    metadata: NamingMetadata | None = None,
+    original_path: str | None = None,
 ) -> str:
     """Compute target filename using naming templates."""
+    from pathlib import Path
+
     extension = source_path.suffix.lstrip(".")
 
     title = ""
@@ -347,30 +359,29 @@ def compute_target_filename(
     issue_type = issue_type_override or (
         issue.issue_type.value if hasattr(issue, "issue_type") else "issue"
     )
-    if issue_type_supports_volume(issue_type) and float(issue.issue_number).is_integer():
-        volume_number = int(issue.issue_number)
-    if (
-        publication is not None
-        and publication.volume_number
-        and issue_type_supports_volume(issue_type)
-    ):
-        volume_number = publication.volume_number
+    data = naming_values(series, metadata, issue)
+    if issue_type_supports_volume(issue_type):
+        volume_number = (publication.volume_number if publication else None) or data.volume(
+            issue_type,
+            issue.effective_issue_number_text,
+            Path(original_path).stem if isinstance(original_path, str) else source_path.stem,
+        )
 
-    if issue_type == "annual":
+    template_key = template_key_for_issue_type(issue_type)
+    if template_key == "annual_file_template":
         template = policy_value(
             naming_policy,
             "annual_file_template",
             "{Series} ({Year}) Annual #{Issue:03d}",
         )
-    elif is_non_standard_issue_type(issue_type):
-        if issue_type_uses_collection_template(issue_type):
-            template = resolve_non_standard_file_template(
-                policy_value(naming_policy, "non_standard_file_template", None)
-            )
-        else:
-            template = resolve_single_non_standard_file_template(
-                policy_value(naming_policy, "single_non_standard_file_template", None)
-            )
+    elif template_key == "non_standard_file_template":
+        template = resolve_non_standard_file_template(
+            policy_value(naming_policy, template_key, None)
+        )
+    elif template_key == "single_non_standard_file_template":
+        template = resolve_single_non_standard_file_template(
+            policy_value(naming_policy, template_key, None)
+        )
     else:
         template = policy_value(
             naming_policy,
@@ -384,7 +395,14 @@ def compute_target_filename(
         issue=issue.effective_issue_number_text,
         volume=volume_number,
         issue_type=issue_type,
-        binding_label=publication.binding_label if publication else "",
+        metadata=data,
+        binding_label=(publication.binding_label if publication else "")
+        or (
+            label(data.facts.binding, short=True)
+            if data.facts.binding
+            and issue_type in {"gn", "ogn", "omnibus", "compendium", "deluxe", "collection"}
+            else ""
+        ),
         title=issue.title,
         publisher=publisher_name,
         template=template,
