@@ -159,14 +159,12 @@ async def test_restore_pdf_with_reviewed_issue_fields(identity_probe_db, tmp_pat
         (await session.get(DirectArtifactAttempt, artifact)).quarantine_path = str(source)
     # A temporary provider binding problem leaves a genuine retained PDF and recovery entry.
     with monkeypatch.context() as patch:
-        patch.setattr(
-            direct_paired_metadata,
-            "prepare_file_metadata",
-            AsyncMock(side_effect=ArchiveMetadataBindingError("identity_requires_review")),
-        )
+        prepare = AsyncMock(side_effect=ArchiveMetadataBindingError("identity_requires_review"))
+        patch.setattr(direct_paired_metadata, "prepare_acquired_metadata", prepare)
         assert (
             await execute(factory, tmp_path, attempt, artifact)
         ).state is DirectAcquisitionState.INTERVENTION
+        prepare.assert_awaited_once()
     async with factory.begin() as session:
         pending_id = await session.scalar(select(PendingMatch.id))
         file = await session.scalar(select(LibraryFile))
