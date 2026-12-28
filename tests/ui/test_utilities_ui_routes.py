@@ -415,9 +415,9 @@ class TestUtilitiesRouteContracts:
         assert ("Embed ComicInfo.xml" in response.text) is not paired_enabled
         assert ("Convert to CBZ with reconciled metadata" in response.text) is paired_enabled
         assert ("ComicInfo.xml and MetronInfo.xml" in response.text) is paired_enabled
-        assert (
-            "Existing managed CBZ files stay at the same path" in response.text
-        ) is paired_enabled
+        assert "Existing managed CBZ files stay at the same path" in response.text
+        assert 'x-model="repackCbz"' in response.text
+        assert 'x-model="steps.verify"' not in response.text
         assert 'aria-describedby="utilities-mass-convert-metadata-help"' in response.text
         assert ("This step updates only ComicInfo.xml." in response.text) is not paired_enabled
         assert 'x-model="steps.metadata"' in response.text

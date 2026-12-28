@@ -52,6 +52,18 @@ def _file_snapshot(path: Path) -> tuple[bytes, dict[str, int]]:
     }
 
 
+async def test_pending_paired_cbz_without_opt_in_is_skipped(identity_probe_db, tmp_path):
+    _, factory, _ = identity_probe_db
+    executor, config, context, item, source, *_ = await prepare_mass(
+        factory, tmp_path, FileFormat.CBZ
+    )
+    original = _file_snapshot(source)
+    config.pop("repack_cbz")
+    result = await execute(executor, config, context, item)
+    assert result.result is ItemResult.SKIPPED
+    assert _file_snapshot(source) == original
+
+
 async def test_same_path_runs_through_real_queue_and_rollback(identity_probe_db, tmp_path):
     _, factory, _ = identity_probe_db
     _, config, _, _, source, file_id, old_id, _ = await prepare_mass(

@@ -349,7 +349,7 @@ async def test_long_archive_child_is_stopped_and_partial_output_removed(
             asyncio.to_thread(
                 MassConvertPipelineExecutor().process_item,
                 {"id": "item", "file_path": str(source)},
-                {"steps": [1], "trash_folder": str(tmp_path / "trash")},
+                {"steps": [1], "repack_cbz": True, "trash_folder": str(tmp_path / "trash")},
             )
         )
         try:
@@ -424,7 +424,7 @@ def test_cancel_during_source_replacement_finishes_and_retains_rollback_journal(
     with worker_cancellation(str(marker)):
         result = MassConvertPipelineExecutor().process_item(
             {"id": "item", "file_path": str(source)},
-            {"steps": [1]},
+            {"steps": [1], "repack_cbz": True},
         )
     assert str(result.result) == "completed"
     assert marker.exists()
@@ -480,7 +480,7 @@ def test_conversion_cancel_before_publish_keeps_original(
     with worker_cancellation(str(marker)):
         result = executor_type().process_item(
             {"id": "item", "file_path": str(source)},
-            {"steps": [1], "trash_folder": str(tmp_path / "trash")},
+            {"steps": [1], "repack_cbz": True, "trash_folder": str(tmp_path / "trash")},
         )
     assert str(result.result) == "cancelled"
     assert source.read_bytes() == original

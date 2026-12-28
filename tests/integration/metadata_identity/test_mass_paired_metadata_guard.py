@@ -58,6 +58,7 @@ async def test_mass_comicinfo_step_preserves_existing_pair_until_coordinated(
         )
         get_settings.cache_clear()
         config = {
+            "repack_cbz": True,
             "scope": scope,
             "file_paths": [str(source)],
             "scan_folder": str(source.parent),

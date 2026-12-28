@@ -135,6 +135,8 @@ async def process_paired_mass(
         receipt = await completed_receipt(factory, item_id)
         if receipt is not None:
             return receipt
+        if source.suffix.casefold() == ".cbz" and config.get("repack_cbz") is not True:
+            return skipped("Repacking existing CBZ files was not selected.")
         if not paired_mass_enabled(config):
             raise ValidationError(
                 "Paired conversion was disabled. Queue a new job after reviewing settings."
@@ -193,7 +195,7 @@ async def process_paired_mass(
                     trash_relative_path=item_data.get("trash_relative_path") or source.name,
                     operation_id=UUID(item_id),
                     require_paired_metadata=True,
-                    repack_cbz=True,
+                    repack_cbz=config.get("repack_cbz") is True,
                 )
 
         task = asyncio.create_task(convert())

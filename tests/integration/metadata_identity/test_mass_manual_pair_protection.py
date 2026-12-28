@@ -121,6 +121,7 @@ async def test_explicitly_written_pair_stays_protected_with_automatic_writing_of
                 issue = await session.get(Issue, issue_id)
                 issue.issue_number_text = "50-o"
             config = {
+                "repack_cbz": True,
                 "scope": "manual",
                 "file_paths": [str(path)],
                 "steps": [1, 2, 4],

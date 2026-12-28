@@ -165,7 +165,8 @@ async def test_integrity_and_repack_use_verified_enrichment_not_import_bytes(
         _, file, _, source, _ = await _import(session, tmp_path)
         await session.commit()
     for kind in ("check", "mass"):
-        job, item = await _run(factory, kind, source, tmp_path / "trash")
+        options = {"repack_cbz": True} if kind == "mass" else {}
+        job, item = await _run(factory, kind, source, tmp_path / "trash", **options)
         assert job.completed_items == 1 and not job.warning_count, item.error_message
         async with factory() as session:
             saved = await session.get(LibraryFile, file.id)

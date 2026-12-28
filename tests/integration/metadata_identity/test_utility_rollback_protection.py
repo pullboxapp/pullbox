@@ -163,7 +163,7 @@ async def test_failed_registration_restores_both_copies(
     job, item = await _run(factory, "mass", source, tmp_path / "trash")
     if same_path:
         source = source.with_suffix(".cbz")
-        job, item = await _run(factory, "mass", source, tmp_path / "other-trash")
+        job, item = await _run(factory, "mass", source, tmp_path / "other-trash", repack_cbz=True)
     assert job.completed_items == 1, item.error_message
     output = Path(json.loads(item.after_state)["path"])
     backup = Path(json.loads(item.after_state)["original_path"])

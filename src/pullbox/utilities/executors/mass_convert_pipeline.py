@@ -1,10 +1,7 @@
 """Mass convert pipeline executor — chains convert, metadata, and verify steps.
 
-Processes each file through a configurable pipeline:
-  Step 1: Convert archive to CBZ (required)
-  Step 2: Embed ComicInfo.xml metadata (optional)
-  Step 3: Rename to naming template (optional, future)
-  Step 4: Verify archive integrity (optional)
+Conversion and verification are mandatory. Metadata embedding is optional.
+Existing CBZ files are repacked only when explicitly requested.
 
 Each step runs sequentially per item. If any step fails, the item is
 marked FAILED and the original file is not moved to trash.
@@ -14,7 +11,6 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 import time
 from contextlib import asynccontextmanager
 from datetime import date
@@ -27,11 +23,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.orm import joinedload
 
-from pullbox.core.exceptions import JobCancelledError
+from pullbox.core.archive_format import cbz_output_path
+from pullbox.core.exceptions import JobCancelledError, ValidationError
 from pullbox.core.file_safety import classify_resource_safety_exception
-from pullbox.core.filesystem_scan import iter_supported_files
 from pullbox.models.issue import Issue
-from pullbox.models.library import FileFormat, LibraryFile, LibraryFileStorageMode
+from pullbox.models.library import LibraryFile, LibraryFileStorageMode
 from pullbox.models.series import Series
 from pullbox.utilities.base_executor import (
     ApplyResult,
@@ -61,6 +57,7 @@ from pullbox.utilities.executors.utility_archive_work import (
     embed_utility_metadata,
     verify_utility_archive,
 )
+from pullbox.utilities.mass_convert_plan import plan_mass_convert
 from pullbox.utilities.settings import (
     move_file_to_utility_trash,
     resolve_utility_directory,
@@ -68,13 +65,6 @@ from pullbox.utilities.settings import (
 
 logger = structlog.get_logger(__name__)
 
-_SUPPORTED_EXTENSIONS = frozenset({".cbr", ".cb7", ".cbz", ".pdf"})
-_SUPPORTED_LIBRARY_FORMATS = (
-    FileFormat.CBR,
-    FileFormat.CB7,
-    FileFormat.CBZ,
-    FileFormat.PDF,
-)
 _PIPELINE_STEP_ORDER = (1, 2, 4)
 
 
@@ -93,14 +83,6 @@ def _guard_existing_metadata_pair(path: Path) -> None:
             "To convert without a metadata update, "
             "turn off Embed ComicInfo.xml and start a new conversion."
         )
-
-
-def _is_relative_to(path: Path, other: Path) -> bool:
-    try:
-        path.relative_to(other)
-        return True
-    except ValueError:
-        return False
 
 
 def _build_comicinfo_metadata(
@@ -151,15 +133,14 @@ def _resolve_effective_trash_directory(trash_folder: str | None) -> Path:
 
 def _display_step_labels(steps: list[int]) -> tuple[dict[int, int], int]:
     """Map internal pipeline step ids onto the enabled user-facing step order."""
-    enabled = [step for step in _PIPELINE_STEP_ORDER if step in {int(value) for value in steps}]
+    enabled = [step for step in _PIPELINE_STEP_ORDER if step == 4 or step in steps]
     return {step: index + 1 for index, step in enumerate(enabled)}, len(enabled)
 
 
 def _common_parent(paths: list[Path]) -> Path | None:
-    existing = [path.parent for path in paths if path.exists()]
-    if not existing:
+    if not paths:
         return None
-    return Path(os.path.commonpath([str(path) for path in existing]))
+    return Path(os.path.commonpath([path.parent for path in paths]))
 
 
 def _relative_trash_path(source: Path, relative_to: Path | None) -> str:
@@ -183,7 +164,7 @@ def _path_is_referenced(path: Path, job_context: dict[str, Any] | None) -> bool:
 
 
 class MassConvertPipelineExecutor(JobExecutor):
-    """Multi-step pipeline: convert → metadata → rename → verify."""
+    """Multi-step pipeline: convert → metadata → verify."""
 
     execution_mode = ExecutionMode.PROCESS
 
@@ -193,9 +174,11 @@ class MassConvertPipelineExecutor(JobExecutor):
     def validate_config(self, job_config: dict[str, Any]) -> list[str]:
         errors: list[str] = []
         steps = job_config.get("steps")
+        if type(job_config.get("repack_cbz", False)) is not bool:
+            errors.append("repack_cbz must be true or false")
         if not steps:
             errors.append("steps is required (list of step numbers, e.g. [1, 2, 4])")
-        elif not isinstance(steps, list):
+        elif not isinstance(steps, list) or any(type(step) is not int for step in steps):
             errors.append("steps must be a list of step numbers")
         else:
             step_set = {int(step) for step in steps}
@@ -279,6 +262,10 @@ class MassConvertPipelineExecutor(JobExecutor):
                 item["library_file_id"] = tracked.id
                 item["storage_mode"] = tracked.storage_mode.value
                 item["has_comicinfo"] = tracked.has_comicinfo
+                if tracked.library_root is not None:
+                    item["trash_relative_path"] = _relative_trash_path(
+                        path, Path(tracked.library_root.path)
+                    )
                 metadata = _build_comicinfo_metadata(tracked, credits)
                 if metadata:
                     item["metadata"] = metadata
@@ -292,7 +279,7 @@ class MassConvertPipelineExecutor(JobExecutor):
         job_config: dict[str, Any],
     ) -> dict[str, Any]:
         scope = str(job_config.get("scope", "manual")).strip().lower()
-        runtime_context = (
+        runtime_context: dict[str, Any] = (
             {"factory": async_sessionmaker(session.bind, expire_on_commit=False)}
             if paired_mass_enabled(job_config)
             else {}
@@ -309,126 +296,48 @@ class MassConvertPipelineExecutor(JobExecutor):
             .scalars()
             .all()
         )
-        try:
-            trash_dir = _resolve_effective_trash_directory(job_config.get("trash_folder"))
-        except Exception:
-            trash_dir = Path(tempfile.gettempdir()) / ".pullbox-trash"
-
-        candidate_paths: list[Path] = []
-        folder_roots: list[Path] = []
-
-        if scope == "manual":
-            for path_str in job_config.get("file_paths", []):
-                path = Path(path_str)
-                if (
-                    path.exists()
-                    and path.is_file()
-                    and path.suffix.lower() in _SUPPORTED_EXTENSIONS
-                ):
-                    candidate_paths.append(path)
-        elif scope == "folder":
-            scan_folders = [
-                Path(str(path).strip())
-                for path in job_config.get("scan_folders", [])
-                if str(path).strip()
-            ]
-            if not scan_folders:
-                scan_folder = str(job_config.get("scan_folder", "")).strip()
-                if scan_folder:
-                    scan_folders = [Path(scan_folder)]
-            folder_roots = scan_folders
-            for root in scan_folders:
-                for path in iter_supported_files(root, _SUPPORTED_EXTENSIONS):
-                    if _is_relative_to(path, trash_dir):
-                        continue
-                    candidate_paths.append(path)
-        elif scope == "library":
-            result = await session.execute(
-                select(LibraryFile)
-                .options(
-                    joinedload(LibraryFile.issue)
-                    .joinedload(Issue.series)
-                    .joinedload(Series.publisher),
-                    joinedload(LibraryFile.library_root),
-                )
-                .where(LibraryFile.file_format.in_(_SUPPORTED_LIBRARY_FORMATS))
-                .order_by(LibraryFile.file_path)
-            )
-            items: list[dict[str, Any]] = []
-            library_files = result.scalars().all()
-            credits = (
-                await load_batch_comicinfo_creator_fields(
-                    session, (f.issue_id for f in library_files if f.issue_id is not None)
-                )
-                if include_credits
-                else {}
-            )
-            for library_file in library_files:
-                path = Path(library_file.file_path)
-                if not path.exists() or not path.is_file():
-                    continue
-                if _is_relative_to(path, trash_dir):
-                    continue
-                item: dict[str, Any] = {
-                    "file_path": str(path),
-                    "operation": "pipeline",
-                    "library_file_id": library_file.id,
-                    "storage_mode": library_file.storage_mode.value,
-                    "has_comicinfo": library_file.has_comicinfo,
-                    "trash_relative_path": _relative_trash_path(
-                        path,
-                        Path(library_file.library_root.path)
-                        if library_file.library_root is not None
-                        else None,
-                    ),
-                }
-                metadata = _build_comicinfo_metadata(library_file, credits)
-                if metadata:
-                    item["metadata"] = metadata
-                    item["metadata_source"] = "library"
-                items.append(item)
-            return await self._context(session, items, referenced_paths, runtime_context)
-
-        deduped_paths = list(dict.fromkeys(candidate_paths))
-        try:
-            items = await self._enrich_paths_with_library_data(
-                session, deduped_paths, include_credits=include_credits
-            )
-        except Exception:
-            # Fallback: return basic items without library enrichment
-            items = [{"file_path": str(path), "operation": "pipeline"} for path in deduped_paths]
-
-        relative_to = None
+        trash_dir = _resolve_effective_trash_directory(job_config.get("trash_folder"))
+        selections = job_config.get("file_paths", [])
         if scope == "folder":
-            if len(folder_roots) == 1:
-                relative_to = folder_roots[0]
-            elif folder_roots:
-                relative_to = Path(os.path.commonpath([str(path) for path in folder_roots]))
-        elif scope == "manual":
-            relative_to = _common_parent(deduped_paths)
-
-        for item in items:
-            if item.get("trash_relative_path"):
-                continue
-            item["trash_relative_path"] = _relative_trash_path(
-                Path(item["file_path"]),
-                relative_to,
+            selections = job_config.get("scan_folders") or [job_config["scan_folder"]]
+        plan = await plan_mass_convert(
+            session,
+            scope,
+            selections,
+            trash_dir,
+            repack_cbz=job_config.get("repack_cbz") is True,
+            paired=bool(runtime_context),
+            embed_metadata=2 in job_config.get("steps", [1]),
+        )
+        paths = list(plan.files)
+        items: list[dict[str, Any]] = []
+        for start in range(0, len(paths), 400):
+            items.extend(
+                await self._enrich_paths_with_library_data(
+                    session,
+                    paths[start : start + 400],
+                    include_credits=include_credits,
+                )
             )
-        return await self._context(session, items, referenced_paths, runtime_context)
-
-    @staticmethod
-    async def _context(
-        session: Any,
-        items: list[dict[str, Any]],
-        referenced_paths: list[str],
-        runtime_context: dict[str, Any],
-    ) -> dict[str, Any]:
+        parent = None
+        if scope == "folder":
+            parent = Path(os.path.commonpath(selections))
+        elif scope == "manual":
+            parent = _common_parent(paths)
+        for item in items:
+            if scope != "library" or "trash_relative_path" not in item:
+                item["trash_relative_path"] = _relative_trash_path(Path(item["file_path"]), parent)
         if "factory" not in runtime_context:
             claims = await conversion_claims(session, [item["file_path"] for item in items])
             for item in items:
                 item["conversion_claim"] = claims.get(item["file_path"])
             runtime_context["conversion_claims"] = claims
-        return {"items": items, "referenced_paths": referenced_paths, **runtime_context}
+        return {
+            "items": items,
+            "referenced_paths": referenced_paths,
+            "preview_key": plan.preview_key,
+            **runtime_context,
+        }
 
     def get_execution_mode(
         self, job_config: dict[str, Any], job_context: dict[str, Any] | None = None
@@ -455,7 +364,10 @@ class MassConvertPipelineExecutor(JobExecutor):
         if job_context is None:
             async with self._session_ctx() as session:
                 job_context = await self.build_job_context(session, job_config)
-        return list((job_context or {}).get("items", []))
+        # Resume uses the original item journal, not a rescan of already converted paths.
+        if "preview_key" in job_config and job_config["preview_key"] != job_context["preview_key"]:
+            raise ValidationError("The file selection changed. Refresh the conversion preview.")
+        return list(job_context.get("items", []))
 
     def process_item(
         self,
@@ -500,9 +412,15 @@ class MassConvertPipelineExecutor(JobExecutor):
             if 1 not in steps:
                 raise ValueError("Step 1 (convert to CBZ) is required for mass conversion")
 
+            if source.suffix.lower() == ".cbz" and job_config.get("repack_cbz") is not True:
+                return ProcessedItem(
+                    item_id,
+                    ItemResult.SKIPPED,
+                    warning_message="Repacking existing CBZ files was not selected.",
+                )
             original = check_input(source, item_data, job_context)
             current_path = source
-            target_path = source.with_suffix(".cbz")
+            target_path = cbz_output_path(source)
             embed_metadata = 2 in steps and bool(item_data.get("metadata"))
 
             # ── Step 1: Convert to CBZ ─────────────────────────
@@ -518,7 +436,7 @@ class MassConvertPipelineExecutor(JobExecutor):
                         },
                     )
                 )
-                if target_path.exists() and target_path != source:
+                if os.path.lexists(target_path) and target_path != source:
                     raise FileExistsError(f"Target already exists: {target_path}")
 
                 if source.suffix.lower() == ".cbz":
@@ -626,30 +544,29 @@ class MassConvertPipelineExecutor(JobExecutor):
 
             # ── Step 4: Verify integrity ───────────────────────
             check_cancelled()
-            if 4 in steps and current_path.suffix.lower() == ".cbz":
-                log_entries.append(
-                    (
-                        "DEBUG",
-                        f"Step {display_steps[4]}/{total_steps}: verifying {current_path.name}",
-                        {
-                            "step": display_steps[4],
-                            "pipeline_step": 4,
-                            "target_path": str(current_path),
-                        },
-                    )
+            log_entries.append(
+                (
+                    "DEBUG",
+                    f"Step {display_steps[4]}/{total_steps}: verifying {current_path.name}",
+                    {
+                        "step": display_steps[4],
+                        "pipeline_step": 4,
+                        "target_path": str(current_path),
+                    },
                 )
-                file_count = verify_utility_archive(current_path)
-                log_entries.append(
-                    (
-                        "INFO",
-                        f"Integrity verified: {current_path.name} ({file_count} files)",
-                        {
-                            "step": display_steps[4],
-                            "pipeline_step": 4,
-                            "file_count": file_count,
-                        },
-                    )
+            )
+            file_count = verify_utility_archive(current_path)
+            log_entries.append(
+                (
+                    "INFO",
+                    f"Integrity verified: {current_path.name} ({file_count} files)",
+                    {
+                        "step": display_steps[4],
+                        "pipeline_step": 4,
+                        "file_count": file_count,
+                    },
                 )
+            )
 
             # ── Move original to trash ─────────────────────────
             # Once source replacement starts, finish and return its rollback journal.
@@ -702,7 +619,7 @@ class MassConvertPipelineExecutor(JobExecutor):
                     "source_digest": original.digest,
                     "output_proof": published_output(output_proof, current_path),
                     "metadata_embedded": bool(2 in steps and item_data.get("metadata")),
-                    "verified": bool(4 in steps),
+                    "verified": True,
                 },
                 duration_ms=duration_ms,
                 log_entries=log_entries,

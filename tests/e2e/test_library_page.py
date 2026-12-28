@@ -835,7 +835,9 @@ class TestLibraryPage:
         library.goto_path(str(seeded_library_dir() / "01-batman"))
 
         library.right_click_row("library-context-test.cbr")
-        library.context_action("convert").click()
+        with authed_page.expect_request("**/api/v1/utilities/mass-convert/preview") as request:
+            library.context_action("convert").click()
+        assert request.value.post_data_json["embed_metadata"] is False
 
         library.convert_modal.wait_for(state="visible", timeout=5000)
         assert library.convert_modal.get_by_test_id("library-convert-summary-row").is_visible()

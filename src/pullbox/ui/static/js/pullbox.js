@@ -10565,8 +10565,8 @@ function utilitiesMassConvertPage(config) {
     selectedFolders: [],
     steps: {
       metadata: true,
-      verify: false,
     },
+    repackCbz: false,
     trashFolder: cfg.trashFolder || cfg.defaultTrashFolder || "",
     defaultTrashFolder: cfg.defaultTrashFolder || cfg.trashFolder || "",
     trashFolderBrowsePath: cfg.trashFolderBrowsePath || "",
@@ -10582,11 +10582,10 @@ function utilitiesMassConvertPage(config) {
         this.$watch("scope", function () {
           self.syncFooterDock();
         });
-        this.$watch("steps.metadata", function () {
-          self.syncFooterDock();
-        });
-        this.$watch("steps.verify", function () {
-          self.syncFooterDock();
+        ["steps.metadata", "repackCbz", "trashFolder"].forEach(function (field) {
+          self.$watch(field, function () {
+            self.scheduleAutoPreview({ delay: field === "trashFolder" ? 300 : 0 });
+          });
         });
       }
       this.syncFooterDock();
@@ -10609,13 +10608,13 @@ function utilitiesMassConvertPage(config) {
       this.selectedFolders = [];
       this.validationError = "";
       this.syncFooterDock();
-      this.scheduleAutoPreview({ delay: 0, preserveVisible: false });
+      this.scheduleAutoPreview({ delay: 0 });
     },
 
     selectedSteps: function () {
       var steps = [1];
       if (this.steps.metadata) steps.push(2);
-      if (this.steps.verify) steps.push(4);
+      steps.push(4);
       return steps;
     },
 
@@ -10656,6 +10655,7 @@ function utilitiesMassConvertPage(config) {
           path: item.file_path,
           name: item.source_name,
           format: item.source_format,
+          action: item.action,
           output: item.output_name,
           size: item.size_bytes ? _pb.formatBytes(item.size_bytes) : "—",
         };
@@ -10696,7 +10696,7 @@ function utilitiesMassConvertPage(config) {
 
     openFilePicker: function () {
       this.openSelectedFilesBrowser({
-        extensions: ".cbr,.cb7,.cbz,.pdf",
+        extensions: this.repackCbz ? ".cbr,.cb7,.cbz,.pdf" : ".cbr,.cb7,.pdf",
         title: "Select Source Files",
         confirmLabel: "Add Files",
       });
@@ -10800,23 +10800,14 @@ function utilitiesMassConvertPage(config) {
 
     scheduleAutoPreview: function (options) {
       var opts = options || {};
-      var preserveVisible = opts.preserveVisible !== false;
       var delay = typeof opts.delay === "number" ? opts.delay : 120;
-
-      if (this._previewSyncTimer) {
-        window.clearTimeout(this._previewSyncTimer);
-        this._previewSyncTimer = 0;
-      }
-
-      if (!this.canRunPreview()) {
-        this.clearPreviewState();
-        return;
-      }
+      this.clearPreviewState();
+      if (!this.canRunPreview()) return;
 
       var self = this;
       var run = function () {
         self._previewSyncTimer = 0;
-        self.refreshPreview({ preserveVisible: preserveVisible });
+        self.refreshPreview();
       };
 
       if (delay <= 0) {
@@ -10827,9 +10818,7 @@ function utilitiesMassConvertPage(config) {
       this._previewSyncTimer = window.setTimeout(run, delay);
     },
 
-    refreshPreview: async function (options) {
-      var opts = options || {};
-      var preserveVisible = !!opts.preserveVisible;
+    refreshPreview: async function () {
       if (!this.canRunPreview()) {
         this.clearPreviewState();
         return;
@@ -10849,34 +10838,28 @@ function utilitiesMassConvertPage(config) {
             scope: this.scope === "files" ? "manual" : this.scope,
             file_paths: this.previewPaths(),
             trash_folder: this.effectiveTrashFolder() || undefined,
+            repack_cbz: this.repackCbz,
+            embed_metadata: this.steps.metadata,
           }),
         });
+        var payload = await response.json();
         if (requestSeq !== this._previewRequestSeq) {
           return;
         }
         if (!response.ok) {
-          var error = await response.json();
-          this.validationError = (error.error && error.error.message) || "Preview failed.";
-          if (!preserveVisible) {
-            this.preview = null;
-            this.previewLoaded = false;
-          }
-          this.syncFooterDock();
+          this.clearPreviewState();
+          this.validationError = (payload.error && payload.error.message) || "Preview failed.";
           return;
         }
-        this.preview = await response.json();
+        this.preview = payload;
         this.previewLoaded = true;
         this.syncFooterDock();
       } catch (_) {
         if (requestSeq !== this._previewRequestSeq) {
           return;
         }
+        this.clearPreviewState();
         this.validationError = "Failed to load conversion preview.";
-        if (!preserveVisible) {
-          this.preview = null;
-          this.previewLoaded = false;
-        }
-        this.syncFooterDock();
       } finally {
         if (requestSeq === this._previewRequestSeq) {
           this.previewLoading = false;
@@ -10885,22 +10868,20 @@ function utilitiesMassConvertPage(config) {
     },
 
     canStart: function () {
-      if (this.scope === "files") {
-        return this.selectedFiles.length > 0;
-      }
-      if (this.scope === "folder") {
-        return this.previewPaths().length > 0;
-      }
-      return true;
+      return this.canRunPreview() && !this.previewLoading && this.previewFileCount() > 0 &&
+        !!this.preview.preview_key;
     },
 
     runPreview: async function () {
-      await this.refreshPreview({ preserveVisible: false });
+      await this.refreshPreview();
     },
 
     startPipeline: async function () {
+      if (!this.canStart() || this.submitting) return;
       var jobConfig = {
         steps: this.selectedSteps(),
+        repack_cbz: this.repackCbz,
+        preview_key: this.preview.preview_key,
         scope: "library",
         trash_folder: this.effectiveTrashFolder(),
       };
@@ -12056,6 +12037,8 @@ function libraryBrowserPage(config) {
             body: JSON.stringify({
               scope: "manual",
               file_paths: [this.modalEntry.path],
+              // Immediate Library conversion also supports files without a linked issue.
+              embed_metadata: false,
               trash_folder: this.utilityTrashFolder || undefined,
             }),
           }

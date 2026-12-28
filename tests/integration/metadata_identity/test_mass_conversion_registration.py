@@ -47,6 +47,7 @@ async def test_mass_conversion_rollback_restores_the_registered_format(
         "file_paths": [str(source)],
         "scan_folder": str(source.parent),
         "steps": [1, 2, 4],
+        "repack_cbz": source_format is FileFormat.CBZ,
         "trash_folder": str(tmp_path / "trash"),
     }
     async with factory() as session:

@@ -79,6 +79,13 @@ checksum and page count on the same library file, including when the path
 stays the same. Original import evidence is retained. A subsequent Rescan
 checks the converted bytes, not the original archive.
 
+Mass Convert previews and queues CBR, CB7 and PDF files by default. Existing
+CBZ files require **Advanced options > Repack existing CBZ files** for each
+job. Repacking preserves the path and saves the original in Trash. All jobs
+verify the output before replacing the original, even with metadata embedding
+disabled. If the eligible file selection changes before dispatch, preview
+again rather than converting a different set of files.
+
 ## Historical Checksum Recovery
 
 For older conversions that omitted the library checksum, Pullbox can compare

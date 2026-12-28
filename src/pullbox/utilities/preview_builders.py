@@ -9,8 +9,9 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import or_, select
 from sqlalchemy.orm import joinedload
 
+from pullbox.config import get_settings
+from pullbox.core.archive_format import cbz_output_path
 from pullbox.core.exceptions import ValidationError
-from pullbox.core.filesystem_scan import iter_supported_files
 from pullbox.core.import_file_edition import saved_publication
 from pullbox.core.library_naming import (
     build_series_relative_path,
@@ -26,7 +27,6 @@ from pullbox.core.naming import (
 from pullbox.core.naming_fields import NamingDiagnostics
 from pullbox.models.issue import Issue
 from pullbox.models.library import (
-    FileFormat,
     LibraryFile,
     LibraryFileStorageMode,
     LibraryRoot,
@@ -34,6 +34,7 @@ from pullbox.models.library import (
 from pullbox.models.series import Series
 from pullbox.schemas.publication import PublicationRead
 from pullbox.services.naming_context import for_copy, issue_contexts, series_contexts
+from pullbox.utilities.mass_convert_plan import plan_mass_convert
 from pullbox.utilities.rename_plan import RenamePlan, check_collisions
 from pullbox.utilities.schemas import (
     ConvertPreviewRequest,
@@ -51,15 +52,6 @@ from pullbox.utilities.schemas import (
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
-
-
-_MASS_CONVERT_SUPPORTED_EXTS = frozenset({".cbr", ".cb7", ".cbz", ".pdf"})
-_MASS_CONVERT_SUPPORTED_FORMATS = {
-    FileFormat.CBR,
-    FileFormat.CB7,
-    FileFormat.CBZ,
-    FileFormat.PDF,
-}
 
 
 def build_convert_preview_response(
@@ -85,40 +77,9 @@ def build_convert_preview_response(
         raise ValidationError(str(exc)) from None
 
 
-def _is_relative_to(path: Path, other: Path) -> bool:
-    try:
-        path.expanduser().resolve(strict=False).relative_to(
-            other.expanduser().resolve(strict=False)
-        )
-        return True
-    except ValueError:
-        return False
-
-
 async def _load_enabled_library_root_paths(session: Any) -> list[Path]:
     result = await session.execute(select(LibraryRoot.path).where(LibraryRoot.enabled.is_(True)))
     return [Path(row[0]) for row in result.all()]
-
-
-def _infer_mass_convert_source_format(path: Path) -> str:
-    suffix = path.suffix.lower().lstrip(".")
-    if suffix == "cbr":
-        return "CBR"
-    if suffix == "cb7":
-        return "CB7"
-    if suffix == "pdf":
-        return "PDF"
-    return "CBZ"
-
-
-def _build_mass_convert_preview_item(path: Path) -> MassConvertPreviewItem:
-    return MassConvertPreviewItem(
-        file_path=str(path),
-        source_name=path.name,
-        source_format=_infer_mass_convert_source_format(path),
-        output_name=f"{path.stem}.cbz",
-        size_bytes=path.stat().st_size,
-    )
 
 
 async def build_mass_convert_preview(
@@ -145,75 +106,36 @@ async def build_mass_convert_preview(
         if load_trash_context is None:
             raise ValidationError("trash_folder is required for this preview scope.")
         trash_dir, _ = await load_trash_context(session)
-    trash_dir = trash_dir.expanduser().resolve(strict=False)
-
-    library_roots: list[Path] = []
-    if scope in {"manual", "folder"}:
-        if session is None:
-            raise ValidationError("A database session is required for this preview scope.")
-        library_roots = await _load_enabled_library_root_paths(session)
-        if not library_roots:
-            raise ValidationError("No enabled library roots are available for this preview.")
-
-    candidate_paths: list[Path] = []
-
-    if scope == "manual":
-        for path_str in body.file_paths:
-            try:
-                path = resolve_path_inside_roots(path_str, library_roots, require_file=True)
-            except ValueError as exc:
-                raise ValidationError(str(exc)) from None
-            if path.suffix.lower() in _MASS_CONVERT_SUPPORTED_EXTS and not _is_relative_to(
-                path, trash_dir
-            ):
-                candidate_paths.append(path)
-    elif scope == "folder":
-        for root_path in body.file_paths:
-            try:
-                root = resolve_path_inside_roots(root_path, library_roots, require_dir=True)
-            except ValueError as exc:
-                raise ValidationError(str(exc)) from None
-            for path in iter_supported_files(root, _MASS_CONVERT_SUPPORTED_EXTS):
-                if _is_relative_to(path, trash_dir):
-                    continue
-                candidate_paths.append(path)
-    else:
-        if session is None:
-            raise ValidationError("A database session is required for library preview.")
-        result = await session.execute(
-            select(LibraryFile)
-            .where(
-                LibraryFile.file_format.in_(_MASS_CONVERT_SUPPORTED_FORMATS),
-                LibraryFile.storage_mode == LibraryFileStorageMode.MANAGED,
-            )
-            .order_by(LibraryFile.file_path.asc())
-        )
-        for library_file in result.scalars().all():
-            path = Path(library_file.file_path)
-            if not path.exists() or not path.is_file():
-                continue
-            if _is_relative_to(path, trash_dir):
-                continue
-            candidate_paths.append(path)
-
-    deduped_paths = list(dict.fromkeys(candidate_paths))
-    if deduped_paths and scope != "library":
-        referenced_result = await session.execute(
-            select(LibraryFile.file_path).where(
-                LibraryFile.file_path.in_([str(path) for path in deduped_paths]),
-                LibraryFile.storage_mode == LibraryFileStorageMode.REFERENCED,
-            )
-        )
-        referenced_paths = set(referenced_result.scalars().all())
-        deduped_paths = [path for path in deduped_paths if str(path) not in referenced_paths]
-    items = [_build_mass_convert_preview_item(path) for path in deduped_paths[:100]]
-    total_size_bytes = sum(path.stat().st_size for path in deduped_paths)
-
+    plan = await plan_mass_convert(
+        session,
+        scope,
+        body.file_paths,
+        trash_dir,
+        repack_cbz=body.repack_cbz,
+        paired=body.embed_metadata and get_settings().metadata_paired_conversion_writer_enabled,
+        embed_metadata=body.embed_metadata,
+    )
+    repacks = sum(path.suffix.lower() == ".cbz" for path in plan.files)
     return MassConvertPreviewResponse(
         scope=scope,
-        item_count=len(deduped_paths),
-        total_size_bytes=total_size_bytes,
-        items=items,
+        preview_key=plan.preview_key,
+        item_count=len(plan.files),
+        convert_count=len(plan.files) - repacks,
+        repack_count=repacks,
+        excluded_cbz_count=plan.excluded_cbz_count,
+        blocked_count=plan.blocked_count,
+        total_size_bytes=sum(plan.files.values()),
+        items=[
+            MassConvertPreviewItem(
+                file_path=str(path),
+                source_name=path.name,
+                source_format=path.suffix[1:].upper(),
+                output_name=cbz_output_path(path).name,
+                size_bytes=size,
+                action="Repack" if path.suffix.lower() == ".cbz" else "Convert",
+            )
+            for path, size in list(plan.files.items())[:100]
+        ],
     )
 
 

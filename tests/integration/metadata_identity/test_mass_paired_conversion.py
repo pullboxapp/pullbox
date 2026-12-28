@@ -47,6 +47,7 @@ async def prepare_mass(factory, tmp_path, source_format=FileFormat.CB7, scope="m
         source = pdf_source(source.with_suffix(".pdf"))
     job_id, item_id = uuid4().hex, uuid4().hex
     config = {
+        "repack_cbz": source_format is FileFormat.CBZ,
         "scope": scope,
         "file_paths": [str(source)],
         "scan_folder": str(source.parent),

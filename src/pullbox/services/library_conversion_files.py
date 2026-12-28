@@ -15,6 +15,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
+from pullbox.core.archive_format import cbz_output_path
 from pullbox.core.exceptions import ValidationError
 from pullbox.core.file_publication import publish_file_without_overwrite
 from pullbox.core.metadata_identity import ExternalIdentityRef
@@ -108,7 +109,9 @@ def decode_plan(encoded: str) -> ConversionPlan:
                 or plan.binding.issue_id is None
             )
         )
-        or plan.output.path != plan.original.path.with_suffix(".cbz")
+        # Earlier journals always recorded lowercase .cbz, even for .CBZ sources.
+        or plan.output.path
+        not in {cbz_output_path(plan.original.path), plan.original.path.with_suffix(".cbz")}
         or not plan.original.path.is_relative_to(Path(plan.binding.root_path).resolve())
         or plan.output_stage.parent.parent != plan.output.path.parent
         or plan.backup_stage.parent.parent != plan.backup.path.parent
@@ -313,7 +316,7 @@ async def prepare_conversion(
             plan = ConversionPlan(
                 binding=binding,
                 original=files[0],
-                output=files[1].model_copy(update={"path": source.with_suffix(".cbz")}),
+                output=files[1].model_copy(update={"path": cbz_output_path(source)}),
                 backup=files[2].model_copy(update={"path": backup}),
                 output_stage=output_stage,
                 backup_stage=backup_stage,

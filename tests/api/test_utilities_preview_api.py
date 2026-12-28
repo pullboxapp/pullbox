@@ -414,9 +414,10 @@ async def test_mass_convert_preview_returns_library_candidates(
     assert response.status_code == 200
     data = response.json()
     assert data["scope"] == "library"
-    assert data["item_count"] >= 1
-    assert data["items"][0]["output_name"].endswith(".cbz")
-    assert data["items"][0]["source_format"] in {"CBR", "CB7", "CBZ", "PDF"}
+    assert data["excluded_cbz_count"] > 0
+    assert data["repack_count"] == 0
+    assert data["item_count"] == data["convert_count"]
+    assert all(item["source_format"] in {"CBR", "CB7", "PDF"} for item in data["items"])
 
 
 @pytest.mark.asyncio
@@ -428,6 +429,7 @@ async def test_mass_convert_preview_accepts_multiple_folders(
         "/api/v1/utilities/mass-convert/preview",
         json={
             "scope": "folder",
+            "repack_cbz": True,
             "file_paths": [preview_paths["folder"], preview_paths["library_root"]],
         },
         headers=_csrf_header_for(authenticated_client),

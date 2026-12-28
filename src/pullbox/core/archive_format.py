@@ -6,6 +6,11 @@ ARCHIVE_SUFFIXES = frozenset({".cbz", ".zip", ".cbr", ".rar", ".cb7", ".7z", ".c
 _ALIASES = {"zip": "cbz", "rar": "cbr", "7z": "cb7", "tar": "cbt"}
 
 
+def cbz_output_path(source: Path) -> Path:
+    """A repack replaces the original path, including the original suffix case."""
+    return source if source.suffix.lower() == ".cbz" else source.with_suffix(".cbz")
+
+
 def archive_format(path: Path) -> str:
     """Prefer a recognized header, retaining normal parser errors for corrupt files.
 

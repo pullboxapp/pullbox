@@ -150,6 +150,8 @@ class ConvertPreviewResponse(BaseModel):
 class MassConvertPreviewRequest(BaseModel):
     """Request body for mass-convert preview."""
 
+    repack_cbz: bool = Field(False, strict=True)
+    embed_metadata: bool = Field(True, strict=True)
     scope: str = Field(
         "library",
         description="Convert scope: library, folder, or manual",
@@ -167,6 +169,7 @@ class MassConvertPreviewRequest(BaseModel):
 class MassConvertPreviewItem(BaseModel):
     """Single preview row for a mass-convert candidate."""
 
+    action: str
     file_path: str
     source_name: str
     source_format: str
@@ -177,6 +180,11 @@ class MassConvertPreviewItem(BaseModel):
 class MassConvertPreviewResponse(BaseModel):
     """Preview payload for the mass-convert workflow."""
 
+    preview_key: str
+    convert_count: int
+    repack_count: int
+    excluded_cbz_count: int
+    blocked_count: int
     scope: str
     item_count: int
     total_size_bytes: int

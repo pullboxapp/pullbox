@@ -31,23 +31,30 @@
           <input x-model="steps.metadata" type="checkbox" class="checkbox-pb utility-step-check" aria-describedby="utilities-mass-convert-metadata-help" />
         </label>
 
-        <label
-          :class="steps.verify ? 'utility-step-card-active' : ''"
-          class="utility-step-card utility-step-card-inline cursor-pointer transition-colors hover:border-pb-border-strong"
-        >
+        <div class="utility-step-card utility-step-card-inline utility-step-card-static utility-step-card-locked">
           <span class="utility-step-num">03</span>
           <span class="utility-step-name">Verify integrity</span>
-          <span class="utility-step-tag">Optional</span>
-          <input x-model="steps.verify" type="checkbox" class="checkbox-pb utility-step-check" />
-        </label>
+          <span class="utility-step-tag">Required</span>
+          <input type="checkbox" checked disabled aria-label="Verify integrity (required)" class="checkbox-pb utility-step-check opacity-60" />
+        </div>
       </div>
       <p id="utilities-mass-convert-metadata-help" x-show="steps.metadata" x-cloak class="text-sm text-pb-text-sec">
         {% if paired_metadata_enabled %}
-        Writes reconciled ComicInfo.xml and MetronInfo.xml. Existing managed CBZ files stay at the same path with an original backup.
+        Writes reconciled ComicInfo.xml and MetronInfo.xml.
         {% else %}
         This step updates only ComicInfo.xml. If a file already has MetronInfo.xml, turn off this step to convert it without updating its metadata.
         {% endif %}
       </p>
+      <details class="space-y-3">
+        <summary class="cursor-pointer text-sm font-medium text-pb-text">Advanced options</summary>
+        <label class="flex items-center gap-2 cursor-pointer text-sm font-medium">
+          <input type="checkbox" x-model="repackCbz" class="checkbox-pb" aria-describedby="mass-convert-repack-help" />
+          Repack existing CBZ files
+        </label>
+        <p id="mass-convert-repack-help" class="text-sm text-pb-text-sec">
+          This rebuilds CBZ archives even when their metadata is current. Existing managed CBZ files stay at the same path. Originals move to Trash after verification.
+        </p>
+      </details>
     {% endcall %}
   </section>
 
@@ -152,6 +159,14 @@
         </div>
       </div>
 
+      <div x-show="previewLoaded" x-cloak aria-live="polite" class="flex flex-wrap gap-3 text-sm text-pb-text-sec">
+        <span x-text="(preview?.convert_count || 0) + ' to convert'"></span>
+        <span :class="preview?.repack_count ? 'text-pb-warning' : ''" x-text="(preview?.repack_count || 0) + ' to repack'"></span>
+        <span x-show="preview?.excluded_cbz_count" x-text="preview?.excluded_cbz_count + ' existing CBZ skipped'"></span>
+        <span x-show="preview?.blocked_count" class="text-pb-warning" x-text="preview?.blocked_count + ' blocked'"></span>
+        <span x-show="preview?.total_size_bytes" x-text="preview?.total_size_bytes ? _pb.formatBytes(preview.total_size_bytes) : ''"></span>
+        <span x-show="previewFileCount() > 100">Showing the first 100 files</span>
+      </div>
       <div data-testid="utilities-mass-convert-preview-table" class="utility-tool-table-wrap">
         <template x-if="previewLoaded && previewRows().length > 0">
           <div class="overflow-x-auto">
@@ -159,6 +174,7 @@
               <thead>
                 <tr>
                   <th>Source File</th>
+                  <th>Action</th>
                   <th>Format</th>
                   <th>Output</th>
                   <th class="r">Size</th>
@@ -170,6 +186,7 @@
                     <td class="max-w-[240px]">
                       <div class="truncate utility-tool-table-mono" x-text="file.name"></div>
                     </td>
+                    <td x-text="file.action"></td>
                     <td class="utility-tool-table-mono" x-text="file.format"></td>
                     <td class="max-w-[260px]">
                       <div class="truncate utility-tool-table-mono utility-tool-table-output" x-text="file.output"></div>
@@ -191,7 +208,8 @@
         </div>
 
         <div x-show="previewLoaded && previewRows().length === 0" x-cloak class="table-empty">
-          <p class="table-empty-copy">No preview rows were generated for the current selection.</p>
+          <p class="table-empty-copy">No eligible files to convert.</p>
+          <p class="table-empty-copy" x-show="preview?.excluded_cbz_count">To repack existing CBZ files, open Advanced options.</p>
         </div>
       </div>
 

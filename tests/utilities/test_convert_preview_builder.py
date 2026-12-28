@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
 
 from pullbox.core.exceptions import ValidationError
+from pullbox.models.library import LibraryFileStorageMode
 from pullbox.utilities.preview_builders import (
     build_convert_preview_response,
     build_library_permissions_preview,
@@ -189,6 +189,7 @@ async def test_mass_convert_preview_folder_scope_scans_supported_files(
     preview = await build_mass_convert_preview(
         MassConvertPreviewRequest(
             scope="folder",
+            repack_cbz=True,
             file_paths=[str(folder)],
             trash_folder=str(trash_dir),
         ),
@@ -198,6 +199,7 @@ async def test_mass_convert_preview_folder_scope_scans_supported_files(
 
     assert preview.scope == "folder"
     assert preview.item_count == 2
+    assert [item.action for item in preview.items] == ["Convert", "Repack"]
     assert [item.source_name for item in preview.items] == ["Batman 001.cbr", "Batman 002.cbz"]
     assert [item.source_format for item in preview.items] == ["CBR", "CBZ"]
 
@@ -222,14 +224,15 @@ async def test_mass_convert_preview_library_scope_uses_trash_context_and_existin
         return trash_dir, 123
 
     session = _FakeSession(
+        _FakeResult(rows=[(str(library_root),)]),
         _FakeResult(
-            scalars=[
-                SimpleNamespace(file_path=str(kept_file)),
-                SimpleNamespace(file_path=str(missing_file)),
-                SimpleNamespace(file_path=str(trashed_file)),
-                SimpleNamespace(file_path=str(directory_path)),
+            rows=[
+                (str(path), index, index, LibraryFileStorageMode.MANAGED, str(library_root))
+                for index, path in enumerate(
+                    (kept_file, missing_file, trashed_file, directory_path), start=1
+                )
             ]
-        )
+        ),
     )
 
     preview = await build_mass_convert_preview(

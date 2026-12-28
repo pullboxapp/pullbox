@@ -14,6 +14,7 @@ from sqlalchemy import select
 
 from pullbox.config import get_settings
 from pullbox.core.archive import inspect_archive_page_count
+from pullbox.core.archive_format import cbz_output_path
 from pullbox.core.exceptions import JobCancelledError, ValidationError
 from pullbox.core.file_safety import (
     get_archive_size_limit_bytes,
@@ -166,7 +167,7 @@ async def convert_library_file(
         raise ValidationError("Conversion requires a clean session.")
     source = source.absolute()
     operation_id = operation_id or uuid4()
-    target = source.with_suffix(".cbz")
+    target = cbz_output_path(source)
     relative = Path(trash_relative_path)
     if relative.is_absolute() or ".." in relative.parts:
         raise ValidationError("Invalid conversion trash location.")

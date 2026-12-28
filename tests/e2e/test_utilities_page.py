@@ -2844,7 +2844,7 @@ class TestUtilitiesPage:
         assert page.browse_folder_button.is_visible()
         assert page.scope_button("folder").inner_text().strip() == "Select folders"
         assert page.browse_folder_button.inner_text().strip() == "Browse folders"
-        assert "2 of 3" in page.footer_dock.inner_text()
+        assert "3 of 3" in page.footer_dock.inner_text()
         assert "Mass Convert" in page.footer_dock.inner_text()
 
     def test_mass_convert_library_scope_hides_browse_button_and_autoloads_preview(
@@ -2967,6 +2967,10 @@ class TestUtilitiesPage:
     ) -> None:
         page = UtilitiesMassConvertPage(authed_page, seeded_server)
         page.goto()
+        authed_page.route(
+            "**/api/v1/utilities/mass-convert/preview",
+            lambda route: route.fulfill(json={"item_count": 1, "preview_key": "snapshot"}),
+        )
 
         authed_page.evaluate(
             """
@@ -2976,6 +2980,7 @@ class TestUtilitiesPage:
               data.scope = 'folder';
               data.selectedFolder = '/tmp/comics/Batman (2016)';
               data.trashFolder = '';
+              data.scheduleAutoPreview();
               data.validationError = '';
               data.submitting = false;
             }
@@ -3004,6 +3009,9 @@ class TestUtilitiesPage:
         assert payload["job_type"] == "mass_convert_pipeline"
         assert payload["display_name"] == "Mass Convert to CBZ"
         assert payload["config"]["scope"] == "folder"
+        assert payload["config"]["steps"] == [1, 2, 4]
+        assert payload["config"]["repack_cbz"] is False
+        assert payload["config"]["preview_key"] == "snapshot"
         assert payload["config"]["scan_folder"] == "/tmp/comics/Batman (2016)"
         assert payload["config"]["trash_folder"] == expected_trash
         assert "file_paths" not in payload["config"]
@@ -3015,6 +3023,10 @@ class TestUtilitiesPage:
     ) -> None:
         page = UtilitiesMassConvertPage(authed_page, seeded_server)
         page.goto()
+        authed_page.route(
+            "**/api/v1/utilities/mass-convert/preview",
+            lambda route: route.fulfill(json={"item_count": 4, "preview_key": "snapshot"}),
+        )
 
         authed_page.evaluate(
             """
@@ -3027,9 +3039,8 @@ class TestUtilitiesPage:
                 { path: '/tmp/comics/Saga (2012)', name: 'Saga (2012)' },
               ];
               data.selectedFolder = '/tmp/comics/Batman (2016)';
-              data.previewLoaded = true;
-              data.preview = { scope: 'folder', item_count: 4, total_size_bytes: 0, items: [] };
               data.trashFolder = '';
+              data.scheduleAutoPreview();
               data.validationError = '';
               data.submitting = false;
             }

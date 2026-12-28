@@ -18,12 +18,21 @@ from pathlib import Path
 import py7zr
 import pytest
 
+from pullbox.core.exceptions import ValidationError
 from pullbox.models.issue import Issue
-from pullbox.models.library import FileFormat, LibraryFile, LibraryRoot, MatchConfidence
+from pullbox.models.library import (
+    FileFormat,
+    LibraryFile,
+    LibraryFileStorageMode,
+    LibraryRoot,
+    MatchConfidence,
+)
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import Series
 from pullbox.utilities.base_executor import ItemResult
 from pullbox.utilities.executors.mass_convert_pipeline import MassConvertPipelineExecutor
+from pullbox.utilities.preview_builders import build_mass_convert_preview
+from pullbox.utilities.schemas import MassConvertPreviewRequest
 
 # ── Helpers ────────────────────────────────────────────────────
 
@@ -102,6 +111,128 @@ async def _create_tracked_library_file(
     return library_file
 
 
+@pytest.mark.parametrize("scope", ["library", "manual", "folder"])
+@pytest.mark.parametrize("repack", [False, True])
+async def test_preview_and_queue_share_candidates(db_session, tmp_path, scope, repack):
+    source = _create_test_cb7(tmp_path / "new.cb7")
+    tracked = await _create_tracked_library_file(db_session, source, library_root_path=tmp_path)
+    files = [source]
+    for name in ("book.cbz", "reference.cbr", ".trash/old.cbr", "existing.cbr"):
+        path = _create_test_cbz(tmp_path / name)
+        files.append(path)
+        db_session.add(
+            LibraryFile(
+                file_path=str(path),
+                file_name=name,
+                file_size=path.stat().st_size,
+                file_format=FileFormat(path.suffix[1:]),
+                file_modified_at=datetime.now(UTC),
+                match_confidence=MatchConfidence.HIGH,
+                library_root=tracked.library_root,
+                storage_mode=LibraryFileStorageMode.REFERENCED
+                if name == "reference.cbr"
+                else LibraryFileStorageMode.MANAGED,
+            )
+        )
+    await db_session.flush()
+    (tmp_path / "existing.cbz").write_bytes(b"occupied")
+    trash = str(tmp_path / ".trash")
+    paths = [str(tmp_path)] if scope == "folder" else [str(p) for p in files]
+    preview = await build_mass_convert_preview(
+        MassConvertPreviewRequest(
+            scope=scope,
+            file_paths=paths,
+            trash_folder=trash,
+            repack_cbz=repack,
+            embed_metadata=False,
+        ),
+        session=db_session,
+        load_trash_context=None,
+    )
+    config = dict(
+        scope=scope,
+        file_paths=paths,
+        scan_folders=paths,
+        trash_folder=trash,
+        steps=[1],
+        repack_cbz=repack,
+    )
+    executor = MassConvertPipelineExecutor(db_session)
+    items = await executor.generate_items(config)
+    expected = [str(source)]
+    if repack:
+        expected.append(str(files[1]))
+        if scope == "folder":
+            expected.append(str(tmp_path / "existing.cbz"))
+    assert sorted(i.file_path for i in preview.items) == sorted(expected)
+    assert sorted(i["file_path"] for i in items) == sorted(expected)
+    assert preview.item_count == len(expected)
+    assert preview.convert_count == 1
+    assert preview.repack_count == len(expected) - 1
+    assert preview.excluded_cbz_count == (0 if repack else 1 + (scope == "folder"))
+    assert preview.blocked_count == 1
+    assert preview.total_size_bytes == sum(Path(p).stat().st_size for p in expected)
+    config["preview_key"] = preview.preview_key
+    assert await executor.generate_items(config) == items
+    source.write_bytes(b"replaced after preview")
+    with pytest.raises(ValidationError, match="preview"):
+        await executor.generate_items(config)
+
+
+async def test_preview_blocks_unwritable_files_and_conflicting_outputs(db_session, tmp_path):
+    source = _create_test_cbr_as_zip(tmp_path / "valid.cbr")
+    await _create_tracked_library_file(db_session, source, library_root_path=tmp_path)
+    first = _create_test_cbr_as_zip(tmp_path / "duplicate.cbr")
+    second = _create_test_cb7(tmp_path / "duplicate.cb7")
+    protected = _create_test_cbr_as_zip(tmp_path / "protected.cbr")
+    protected.chmod(0o444)
+    paths = [str(source), str(first), str(second), str(protected)]
+    request = MassConvertPreviewRequest(
+        scope="manual",
+        file_paths=paths,
+        embed_metadata=False,
+        trash_folder=str(tmp_path / ".trash"),
+    )
+    preview = await build_mass_convert_preview(request, session=db_session, load_trash_context=None)
+    assert preview.blocked_count == 3
+    assert [row.file_path for row in preview.items] == [str(source)]
+    config = {
+        "steps": [1],
+        "scope": "manual",
+        "file_paths": paths,
+        "trash_folder": request.trash_folder,
+        "preview_key": preview.preview_key,
+    }
+    items = await MassConvertPipelineExecutor(db_session).generate_items(config)
+    assert [item["file_path"] for item in items] == [str(source)]
+
+
+@pytest.mark.parametrize("value", [None, False, "false", "true", 1])
+def test_pending_cbz_requires_explicit_opt_in(tmp_path, value):
+    source = _create_test_cbz(tmp_path / "issue.CBZ")
+    original = source.stat()
+    config = {"steps": [1], "trash_folder": str(tmp_path / "trash")}
+    if value is not None:
+        config["repack_cbz"] = value
+    result = MassConvertPipelineExecutor().process_item({"file_path": str(source)}, config)
+    assert result.result == ItemResult.SKIPPED
+    assert source.stat() == original
+    assert list(tmp_path.iterdir()) == [source]
+
+
+def test_verification_cannot_be_omitted(tmp_path, monkeypatch):
+    source = _create_test_cb7(tmp_path / "input.cb7")
+    original = source.read_bytes()
+    monkeypatch.setattr(zipfile.ZipFile, "testzip", lambda self: "bad-page.jpg")
+    result = MassConvertPipelineExecutor().process_item(
+        {"file_path": str(source)}, {"steps": [1], "trash_folder": str(tmp_path / "trash")}
+    )
+    assert result.result == ItemResult.FAILED
+    assert "corrupt" in result.error_message
+    assert source.read_bytes() == original
+    assert not source.with_suffix(".cbz").exists()
+
+
 # ── Config Validation ──────────────────────────────────────────
 
 
@@ -111,7 +242,7 @@ def test_mass_embed_keeps_original_permissions(tmp_path, source_mode):
     source.chmod(source_mode)
     processed = MassConvertPipelineExecutor().process_item(
         {"file_path": str(source), "metadata": {"Series": "Updated"}},
-        {"steps": [1, 2], "trash_folder": str(tmp_path / ".trash")},
+        {"steps": [1, 2], "repack_cbz": True, "trash_folder": str(tmp_path / ".trash")},
     )
     assert processed.result == ItemResult.COMPLETED, processed.error_message
     assert stat.S_IMODE(source.stat().st_mode) == source_mode
@@ -231,6 +362,11 @@ class TestValidateConfig:
 class TestGenerateItems:
     """Verify item discovery."""
 
+    @pytest.fixture(autouse=True)
+    async def _enabled_root(self, db_session, tmp_path):
+        db_session.add(LibraryRoot(name="Discovery", path=str(tmp_path), enabled=True))
+        await db_session.flush()
+
     @pytest.mark.asyncio
     async def test_manual_scope_discovers_files(self, db_session, tmp_path: Path) -> None:
         f1 = _create_test_cb7(tmp_path / "batman.cb7")
@@ -259,11 +395,16 @@ class TestGenerateItems:
             {
                 "steps": [1],
                 "scope": "manual",
-                "file_paths": [str(f1), "/ghost/nope.cbr"],
+                "file_paths": [str(f1), str(tmp_path / "nope.cbr")],
             }
         )
 
         assert len(items) == 1
+
+        with pytest.raises(ValidationError, match="outside enabled library roots"):
+            await executor.generate_items(
+                {"steps": [1], "scope": "manual", "file_paths": ["/ghost/nope.cbr"]}
+            )
 
     @pytest.mark.asyncio
     async def test_empty_file_paths_returns_empty(self, db_session) -> None:
@@ -525,7 +666,7 @@ class TestProcessItem:
         assert not any("Step 4/4" in message for message in debug_messages)
 
     def test_convert_only_pipeline(self, tmp_path: Path) -> None:
-        """Steps [1]: just convert, no metadata or verify."""
+        """Legacy steps [1] still verify even without a metadata request."""
         source = _create_test_cb7(tmp_path / "xmen.cb7", page_count=2)
         trash_dir = tmp_path / ".trash"
 
@@ -540,6 +681,7 @@ class TestProcessItem:
         )
 
         assert result.result == ItemResult.COMPLETED
+        assert result.after_state["verified"]
         output = Path(result.after_state.get("path", ""))
         assert output.exists()
         assert output.suffix == ".cbz"
@@ -579,8 +721,9 @@ class TestProcessItem:
         assert not source.exists()
         assert len(list(trash_dir.rglob("*.cb7"))) == 1
 
-    def test_repack_cbz_moves_original_to_trash(self, tmp_path: Path) -> None:
-        source = _create_test_cbz(tmp_path / "batman.cbz", page_count=2)
+    @pytest.mark.parametrize("extension", [".cbz", ".CBZ"])
+    def test_repack_cbz_moves_original_to_trash(self, tmp_path: Path, extension: str) -> None:
+        source = _create_test_cbz(tmp_path / f"batman{extension}", page_count=2)
         trash_dir = tmp_path / ".trash"
 
         executor = MassConvertPipelineExecutor()
@@ -591,6 +734,7 @@ class TestProcessItem:
                 "operation": "pipeline",
             },
             job_config={
+                "repack_cbz": True,
                 "steps": [1, 4],
                 "trash_folder": str(trash_dir),
             },
@@ -598,6 +742,7 @@ class TestProcessItem:
 
         assert result.result == ItemResult.COMPLETED
         assert result.after_state.get("original_path") == str(trash_dir / source.name)
+        assert result.after_state["path"] == str(source)
         assert source.exists()
         assert (trash_dir / source.name).exists()
 
@@ -666,6 +811,7 @@ class TestRollback:
                 "operation": "pipeline",
             },
             job_config={
+                "repack_cbz": True,
                 "steps": [1, 4],
                 "trash_folder": str(trash_dir),
             },
