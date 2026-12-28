@@ -47,19 +47,57 @@
       </form>
       <p class="text-sm text-pb-text-sec">You can leave this page. Saved covers will be kept if you cancel.</p>
     {% else %}
-      <div class="flex flex-wrap gap-3 text-sm text-pb-text-sec" role="status">
-        <span class="font-medium text-pb-text">{{ count }} to repair</span>
-        <span>{{ plan.items|length - count - plan.unavailable }} unchanged</span>
-        {% if plan.unavailable %}<span>{{ plan.unavailable }} unavailable</span>{% endif %}
+      {% set online = plan.online|tojson %}
+      {% set skipped = plan.include_skipped|tojson %}
+      <div class="space-y-4" x-data="{ online: {{ online }}, skipped: {{ skipped }},
+             get changed() { return this.online !== {{ online }} || this.skipped !== {{ skipped }} } }">
+        <form method="get" action="{{ url }}" class="space-y-3">
+          <input type="hidden" name="series_id" value="{{ series_id }}">
+          <input type="hidden" name="q" value="{{ query }}">
+          <input type="hidden" name="page" value="{{ page }}">
+          <fieldset class="space-y-2">
+            <legend class="utility-tool-section-label">Rebuild options</legend>
+            <p class="text-sm text-pb-text-sec">Pullbox checks existing images and extracts covers from verified comics. Preview never downloads artwork.</p>
+            <div class="flex flex-wrap items-center gap-4 text-sm">
+              <label class="inline-flex items-center gap-2">
+                <input name="online" type="checkbox" class="checkbox-pb" value="true" x-model="online" {% if plan.online %}checked{% endif %}>
+                Allow online artwork
+              </label>
+              <label class="inline-flex items-center gap-2">
+                <input name="include_skipped" type="checkbox" class="checkbox-pb" value="true" x-model="skipped" {% if plan.include_skipped %}checked{% endif %}>
+                Include skipped issues
+              </label>
+              <button class="btn-ghost btn-sm" type="submit">Update preview</button>
+            </div>
+          </fieldset>
+          <p class="text-sm text-pb-warning" role="status" x-cloak x-show="changed">Options changed. Update the preview before rebuilding.</p>
+        </form>
+        <div class="flex flex-wrap gap-3 text-sm text-pb-text-sec" role="status">
+          <span class="font-medium text-pb-text">{{ count }} to repair</span>
+          <span>{{ plan.items|length - count - plan.unavailable }} unchanged</span>
+          {% if plan.unavailable %}<span>{{ plan.unavailable }} unavailable</span>{% endif %}
+          {% if plan.excluded_skipped %}<span>{{ plan.excluded_skipped }} excluded for skipped issues</span>{% endif %}
+        </div>
+        {% set estimates = plan.online_counts %}
+        {% if estimates %}
+          <div class="space-y-1 text-sm text-pb-text-sec">
+            <p class="font-medium text-pb-text">Online artwork: {{ plan.online_first }} first choice, {{ plan.fallback_count }} as fallback for local files</p>
+            <div class="flex flex-wrap gap-3">{% for label, total in estimates.items() %}<span>{{ label }}: {{ total }}</span>{% endfor %}</div>
+            <p>Estimates count covers, not requests. A cover can have several sources, tried in metadata priority order.</p>
+          </div>
+        {% else %}
+          <p class="text-sm text-pb-text-sec">Local only. This rebuild will not contact providers.</p>
+        {% endif %}
+        {% if count %}
+        <form hx-post="{{ url }}" method="post" action="{{ url }}" hx-disabled-elt="find button">
+          <input type="hidden" name="series_id" value="{{ series_id }}">
+          <input type="hidden" name="preview_token" value="{{ plan.token }}">
+          <input type="hidden" name="online" value="{{ online }}">
+          <input type="hidden" name="include_skipped" value="{{ skipped }}">
+          <button class="btn-primary" type="submit" :disabled="changed">Rebuild {{ count }} cover{{ '' if count == 1 else 's' }}</button>
+        </form>
+        {% endif %}
       </div>
-      {% if count %}
-      <p class="text-sm text-pb-text-sec">Pullbox uses owned comics first for main covers. Variants use matching artwork in Metadata priority order. Covers are saved locally for future views.</p>
-      <form hx-post="{{ url }}" method="post" action="{{ url }}" hx-disabled-elt="find button">
-        <input type="hidden" name="series_id" value="{{ series_id }}">
-        <input type="hidden" name="preview_token" value="{{ plan.token }}">
-        <button class="btn-primary" type="submit">Rebuild {{ count }} cover{{ '' if count == 1 else 's' }}</button>
-      </form>
-      {% endif %}
     {% endif %}
     {% if status and status.skipped %}<p class="text-sm text-pb-text-sec">Some covers were skipped. Check the reasons below or in job history before retrying.</p>{% endif %}
     <div class="table-shell">
@@ -76,7 +114,16 @@
                 {% set reason = (status.skip_reasons|default({})).get(item.iid|string) %}
                 {% if reason %}<p class="text-sm text-pb-text-sec">{{ reason }}</p>{% endif %}
               {% endif %}</td>
-              <td class="table-cell">{{ 'Local file' if item.reason == 'Reconnect' else item.sources[0].label if item.eligible else 'No matching source' if item.reason in ['Thumbnail only','Damaged','Missing'] else 'Keep current' }}</td>
+              <td class="table-cell">
+                {% if item.reason == 'Reconnect' %}Local file
+                {% elif item.eligible %}{{ item.sources|map(attribute='label')|unique|join(' then ') }}
+                {% elif item.reason == 'Online only' %}Allow online artwork to include this cover
+                {% elif item.reason == 'Skipped issue cover' %}Include skipped issues to use this source
+                {% elif item.reason == 'Checksum needed' %}<a class="link" href="/utilities/reconcile-metadata?checksums=true&amp;baselines=true#legacy-checksums">Review file checksums</a>
+                {% elif item.reason == 'File unavailable' %}Check the comic file and library root
+                {% elif item.reason in ['Thumbnail only','Damaged','Missing'] %}No matching source
+                {% else %}Keep current{% endif %}
+              </td>
             </tr>
             {% endfor %}
           </tbody>

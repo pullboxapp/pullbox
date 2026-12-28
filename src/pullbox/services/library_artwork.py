@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from collections import Counter
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -16,6 +17,7 @@ from sqlalchemy import Select, select
 from pullbox.config import get_settings
 from pullbox.core.metadata_proxy import locg_enabled
 from pullbox.models import Issue, IssueCoverListing, Series
+from pullbox.models.issue import IssueStatus
 from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
 from pullbox.providers.metadata.locg import CatalogPreviewError
@@ -62,6 +64,8 @@ class Item:
     identity: tuple[object, ...]
     variant_issue_id: int | None = field(default=None, repr=False)
     bindings: frozenset[str] = field(default_factory=frozenset, repr=False)
+    skipped: bool = field(default=False, repr=False)
+    local_problem: str = field(default="", repr=False)
 
     @property
     def issue_id(self) -> int:
@@ -93,6 +97,9 @@ class Plan:
     title: str
     items: tuple[Item, ...]
     locg: bool = False
+    online: bool | None = None
+    include_skipped: bool = True
+    excluded_skipped: int = 0
 
     @property
     def repairs(self) -> list[Item]:
@@ -101,14 +108,33 @@ class Plan:
     @property
     def token(self) -> str:
         approval = [(i.token, sorted(i.bindings)) for i in self.repairs]
-        return hashlib.sha256(repr(approval).encode()).hexdigest()
+        return hashlib.sha256(
+            repr((self.online, self.include_skipped, approval)).encode()
+        ).hexdigest()
+
+    @property
+    def online_counts(self) -> dict[str, int]:
+        return dict(
+            Counter(
+                label
+                for item in self.repairs
+                for label in sorted({s.label for s in item.sources if s.provider != "comic"})
+            )
+        )
+
+    @property
+    def fallback_count(self) -> int:
+        return sum(
+            len(item.sources) > 1 and item.sources[0].provider == "comic" for item in self.repairs
+        )
+
+    @property
+    def online_first(self) -> int:
+        return sum(bool(i.sources) and i.sources[0].provider != "comic" for i in self.repairs)
 
     @property
     def unavailable(self) -> int:
-        return sum(
-            not i.eligible and i.reason in {"Missing", "Thumbnail only", "Damaged", "Protected"}
-            for i in self.items
-        )
+        return sum(not i.eligible and i.reason not in {"Ready", "Local cover"} for i in self.items)
 
 
 def _inspect(
@@ -138,15 +164,10 @@ def _inspect(
                 folder,
                 stem,
                 manual,
-                legacy if legacy != folder and not iid else None,
+                legacy if legacy != folder else None,
                 row.cover_path == expected,
+                legacy_stem=f"issue_{iid}" if iid else None,
             )
-            if (
-                iid
-                and legacy != folder
-                and any((legacy / f"issue_{iid}{ext}").is_file() for ext in cover_files.EXTENSIONS)
-            ):
-                reason, stamp = "Local cover", "protected"
             if not row.cover_path and reason == "Local cover":
                 reason = "Reconnect"
         result.append(
@@ -157,7 +178,7 @@ def _inspect(
                 stem,
                 reason,
                 stamp,
-                sources[iid].sources,
+                () if reason == "Reconnect" else sources[iid].sources,
                 (
                     series.id,
                     series.created_at,
@@ -167,6 +188,8 @@ def _inspect(
                     row.cover_url,
                 ),
                 bindings=sources[iid].bindings,
+                skipped=bool(issue and issue.status == IssueStatus.SKIPPED),
+                local_problem=sources[iid].local_problem,
             )
         )
     return Plan(series.id, series.title, tuple(result))
@@ -209,9 +232,16 @@ async def _plan(
     if not series:
         raise LookupError("Series no longer available")
     issues = [] if cid else list(await db.scalars(members))
+    skipped = {i.id for i in issues if i.status == IssueStatus.SKIPPED}
     extras = []
     if include_variants or cid:
         for portrait in await character_artwork.repairs(db, sid, portraits, cid):
+            if (
+                cid
+                and await db.scalar(select(Issue.status).where(Issue.id == portrait.iid))
+                == IssueStatus.SKIPPED
+            ):
+                skipped.add(portrait.iid)
             extras.append(
                 Item(
                     PORTRAIT_BASE - portrait.cid,
@@ -223,6 +253,7 @@ async def _plan(
                     portrait.sources,
                     (portrait.cid, sid, portrait.iid),
                     variant_issue_id=portrait.iid,
+                    skipped=portrait.iid in skipped,
                 )
             )
     if cid:
@@ -242,6 +273,7 @@ async def _plan(
                     target.sources,
                     (target.iid, series.id, series.created_at, target.group),
                     variant_issue_id=target.iid,
+                    skipped=target.iid in skipped,
                 )
             )
     if variant_id:
@@ -296,16 +328,46 @@ class CoverQueue:
                 portraits=self.portrait_fetch is not None,
             )
 
-    async def enqueue(self, plan: Plan, *, automatic: bool = False) -> None:
+    async def rebuild_preview(
+        self, series_id: int, *, online: bool = False, include_skipped: bool = False
+    ) -> Plan:
+        """Scope the manual utility without changing automatic or on-demand fills."""
+        plan = await self.preview(series_id)
+        items = []
+        for item in plan.items:
+            if item.skipped and not include_skipped:
+                continue
+            allowed = tuple(s for s in item.sources if include_skipped or not s.from_skipped)
+            sources = allowed if online else tuple(s for s in allowed if s.provider == "comic")
+            reason = item.reason
+            if reason in {"Missing", "Thumbnail only", "Damaged"} and not sources:
+                if item.local_problem:
+                    reason = item.local_problem
+                elif allowed:
+                    reason = "Online only"
+                elif item.sources:
+                    reason = "Skipped issue cover"
+            items.append(replace(item, sources=sources, reason=reason))
+        return replace(
+            plan,
+            items=tuple(items),
+            online=online,
+            locg=online and plan.locg,
+            include_skipped=include_skipped,
+            excluded_skipped=len(plan.items) - len(items),
+        )
+
+    async def enqueue(self, plan: Plan, *, automatic: bool = False) -> bool:
         if not plan.repairs:
-            return
+            return False
         now = datetime.now(UTC)
         locg_only = [i.iid for i in plan.repairs if i.locg_only]
         # Capture the original scope, not a setting toggled after the preview.
         guards = {
             str(i.iid): artwork_repair.guard(
                 i,
-                automatic=automatic,
+                automatic=automatic and plan.online is None,
+                include_skipped=plan.include_skipped,
                 locg=plan.locg or any(s.provider == "locg" for s in i.sources),
             )
             for i in plan.repairs
@@ -313,6 +375,9 @@ class CoverQueue:
         async with self._changes, self.factory.begin() as db:
             work = await db.scalar(_work(plan.sid).with_for_update())
             if work and work.payload.get("pending") and work.expires_at > now:
+                # Never merge a refresh or a second preview into an approved rebuild.
+                if plan.online is not None or work.payload.get("manual_rebuild"):
+                    return False
                 # A visible cover can be requested before the SeriesAdded subscriber runs.
                 pending = work.payload["pending"]
                 queued = dict(pending)
@@ -347,7 +412,7 @@ class CoverQueue:
                     }
                     await project_artwork(db, work)
                     self._wake.set()
-                return
+                return True
             if work and work.payload.get("pending"):
                 await stop_artwork(db, work, expired=True)
             if not work:
@@ -358,6 +423,9 @@ class CoverQueue:
             work.request = {"active": True}
             work.payload = {
                 "pending": [[item.iid, item.token] for item in plan.repairs],
+                "manual_rebuild": plan.online is not None,
+                "online": plan.online is not False,
+                "include_skipped": plan.include_skipped,
                 "guards": guards,
                 "locg_only": locg_only,
                 "total": len(plan.repairs),
@@ -371,21 +439,18 @@ class CoverQueue:
             work.fetched_at = now
             await project_artwork(db, work)
         self._wake.set()
+        return True
 
     async def queue_added(self, sid: int) -> int:
         async with self.factory() as db:
             plan = await _plan(db, sid, self.locg is not None and locg_enabled())
-        await self.enqueue(plan, automatic=True)
-        return len(plan.repairs)
+        return len(plan.repairs) if await self.enqueue(plan, automatic=True) else 0
 
     async def queue_series_cover(self, sid: int) -> bool:
         """A routine series refresh/backfill must not schedule an entire catalog."""
         async with self.factory() as db:
             plan = await _plan(db, sid, self.locg is not None and locg_enabled(), iid=0)
-        if not plan.repairs:
-            return False
-        await self.enqueue(plan, automatic=True)
-        return True
+        return await self.enqueue(plan, automatic=True)
 
     async def ensure(self, sid: int, iid: int) -> bool:
         """Share an existing fill or request just the visible missing row."""
@@ -411,10 +476,8 @@ class CoverQueue:
                     iid=iid,
                     share_representative=True,
                 )
-        if plan:
-            if not plan.repairs:
-                return False
-            await self.enqueue(plan)
+        if plan and not await self.enqueue(plan):
+            return False
         self.prioritize(sid, iid)
         try:
             async with asyncio.timeout(12):
@@ -717,6 +780,13 @@ class CoverQueue:
                             "skipped", "No source supplied usable artwork."
                         )
                     )
+            except cover_sources.ComicChangedError:
+                previous = None
+                decision = artwork_repair.Decision(
+                    "skipped",
+                    "The comic changed or its checksum did not match. "
+                    "Run Integrity Check before rebuilding.",
+                )
             except artwork_repair.ChangedDuringFetchError as changed:
                 previous = None
                 decision = changed.decision

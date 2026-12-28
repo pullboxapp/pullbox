@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Literal, TypedDict
+from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
 from pullbox.services.artwork_jobs import record_repair
 
@@ -25,6 +25,8 @@ class Guard(TypedDict):
     providers: str
     locg: bool
     attempts: int
+    include_skipped: NotRequired[bool]
+    comic: NotRequired[str | None]
 
 
 @dataclass(frozen=True)
@@ -59,7 +61,7 @@ def _providers(item: Item) -> str:
     return ", ".join(dict.fromkeys(s.label for s in item.sources)) or "Local file"
 
 
-def guard(item: Item, *, automatic: bool, locg: bool) -> Guard:
+def guard(item: Item, *, automatic: bool, locg: bool, include_skipped: bool = True) -> Guard:
     return {
         "target": _target(item),
         "file": _file(item),
@@ -68,6 +70,8 @@ def guard(item: Item, *, automatic: bool, locg: bool) -> Guard:
         "providers": _providers(item),
         "locg": locg,
         "attempts": 0,
+        "include_skipped": include_skipped,
+        "comic": next((_digest(s) for s in item.sources if s.provider == "comic"), None),
     }
 
 
@@ -83,6 +87,8 @@ def evaluate(item: Item | None, token: str, scope: Guard | None) -> Decision:
             return Decision("skipped", "The legacy repair plan changed. Preview again.")
         return Decision("fetch", "", item)
 
+    if item.skipped and not scope.get("include_skipped", True):
+        return Decision("skipped", "The issue is now skipped and outside this rebuild.")
     if _target(item) != scope["target"]:
         return Decision("skipped", "The identity or destination changed. Preview again.")
     if not item.bindings.issuperset(scope["bindings"]):
@@ -91,12 +97,20 @@ def evaluate(item: Item | None, token: str, scope: Guard | None) -> Decision:
         return Decision("satisfied", "The managed cover is already current.")
     if item.reason in {"Protected", "Local cover"} or _file(item) != scope["file"]:
         return Decision("skipped", "The file changed or is protected. Preview again.")
+    if scope.get("comic") and not any(
+        s.provider == "comic" and _digest(s) == scope["comic"] for s in item.sources
+    ):
+        return Decision(
+            "skipped", "The registered comic changed. Check the file and preview again."
+        )
 
     approved = scope["approved"]
     sources = tuple(
         s
         for s in item.sources
-        if (scope["locg"] or s.provider != "locg") and (approved is None or _digest(s) in approved)
+        if (scope["locg"] or s.provider != "locg")
+        and (scope.get("include_skipped", True) or not s.from_skipped)
+        and (approved is None or _digest(s) in approved)
     )
     item = replace(item, sources=sources)
     if not item.eligible:

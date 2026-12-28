@@ -197,6 +197,23 @@ def grid_file(source: Path, folder: Path, stem: str, *, portrait: bool = False) 
         return source
 
 
+def _local_image(path: Path) -> tuple[str, str]:
+    """Bind a reconnect to the exact local image, without claiming a bad file."""
+    try:
+        state = fingerprint(path)
+        if state in {"protected", "missing"} or not safe_dir(path.parent):
+            return "Protected", "protected"
+        data = read(path)
+        _size(data)
+        if fingerprint(path) == state:
+            stamp = hashlib.sha256(f"{path}:{state}".encode())
+            stamp.update(data)
+            return "Local cover", stamp.hexdigest()
+    except (OSError, ValueError, Image.DecompressionBombError):
+        pass
+    return "Protected", "protected"
+
+
 def audit(
     folder: Path,
     stem: str,
@@ -205,13 +222,26 @@ def audit(
     managed: bool,
     *,
     portrait: bool = False,
+    legacy_stem: str | None = None,
 ) -> tuple[str, str]:
     try:
         if not safe_dir(folder):
             return "Protected", "protected"
-        for root, key in ((manual, "cover" if stem == "series" else stem), (legacy, stem)):
-            if root and any((root / f"{key}{suffix}").exists() for suffix in EXTENSIONS):
-                return "Local cover", "protected"
+        for root, key in (
+            (manual, "cover" if stem == "series" else stem),
+            (legacy, legacy_stem or stem),
+        ):
+            if root:
+                for suffix in EXTENSIONS:
+                    local = root / f"{key}{suffix}"
+                    if local.is_symlink() or local.exists():
+                        # The serving routes prefer the active cache over legacy images.
+                        # A valid legacy file cannot vouch for a different active file.
+                        if root == legacy and any(
+                            fingerprint(folder / f"{stem}{ext}") != "missing" for ext in EXTENSIONS
+                        ):
+                            return "Protected", "protected"
+                        return _local_image(local)
         path = folder / f"{stem}.jpg"
         state = fingerprint(path)
         if state == "protected" or any(
@@ -221,7 +251,7 @@ def audit(
         if state == "missing":
             return "Missing", state
         if not managed:
-            return "Local cover", "protected"
+            return _local_image(path)
         try:
             w, h = _size(read(path))
         except (OSError, ValueError, Image.DecompressionBombError):

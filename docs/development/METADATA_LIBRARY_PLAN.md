@@ -200,11 +200,21 @@ running a series rebuild. A series and its first issue can share that fetch
 only if both resolve to the same single artwork source. Browsing thumbnails
 alone does not trigger an upgrade. Failed attempts preserve existing artwork.
 
-Utilities > Rebuild cover cache previews one series locally. Confirmation
-queues only missing, damaged, thumbnail-only or disconnected covers with
-an available source. Recheck the file and source before publishing. Jobs
-resume after restart; cancellation leaves completed repairs in place.
-No comic files, provider links or metadata preferences are changed.
+Utilities > Rebuild cover cache previews one series without provider requests.
+By default, extract from verified owned files or reconnect valid local images.
+Allow online artwork and Include skipped issues are independent opt-ins.
+Update the preview after changing either. Show online-first covers, local
+fallbacks and possible covers per provider, not guaranteed request counts.
+An excluded issue cannot supply a representative series cover.
+
+Confirmation queues only missing, damaged, thumbnail-only or disconnected
+covers with an approved source. Preserve that scope across restarts and
+never merge another request into the manual job. Verify the registered
+checksum using Rescan evidence before extracting a page. Leave missing
+baselines for checksum review. Stop on an identity mismatch rather than
+substituting provider artwork. Recheck the source and destination before
+publishing, including the exact image on reconnect. Cancelling keeps
+completed repairs. Comics, provider links and preferences stay unchanged.
 
 If artwork sources or priorities change, recompute the affected repair
 in the same job, up to three replans per cover across waits and restarts.

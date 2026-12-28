@@ -1240,6 +1240,8 @@ async def rebuild_covers(
     series_id: int | None = Query(None, gt=0, lt=2**63),
     page: int = Query(1, gt=0, lt=2**31),
     changed: bool = False,
+    online: bool = False,
+    include_skipped: bool = False,
 ) -> Response:
     worker = _cover_queue(request)
     plan = None
@@ -1247,10 +1249,15 @@ async def rebuild_covers(
     matches: Sequence[Row[int, str, int | None]] = []
     if series_id:
         try:
-            plan = await worker.preview(series_id)
+            status = await worker.status(series_id)
+            if status and status["pending"]:
+                online = status.get("online", True)
+                include_skipped = status.get("include_skipped", True)
+            plan = await worker.rebuild_preview(
+                series_id, online=online, include_skipped=include_skipped
+            )
         except LookupError as exc:
             raise HTTPException(404, "Series no longer available.") from exc
-        status = await worker.status(series_id)
     else:
         matches = (
             await session.execute(
@@ -1299,6 +1306,8 @@ async def repair_covers(
     user: InteractiveOperatorUser,
     series_id: Annotated[int, Form(gt=0, lt=2**63)],
     preview_token: Annotated[str, Form(max_length=64)] = "",
+    online: Annotated[bool, Form()] = False,
+    include_skipped: Annotated[bool, Form()] = False,
     action: Annotated[str, Form()] = "repair",
 ) -> Response:
     worker = _cover_queue(request)
@@ -1306,14 +1315,18 @@ async def repair_covers(
     if action == "cancel":
         await worker.cancel(series_id)
     elif action == "repair":
+        if online:
+            url += "&online=true"
+        if include_skipped:
+            url += "&include_skipped=true"
         try:
-            plan = await worker.preview(series_id)
+            plan = await worker.rebuild_preview(
+                series_id, online=online, include_skipped=include_skipped
+            )
         except LookupError as exc:
             raise HTTPException(404, "Series no longer available.") from exc
-        if plan.token != preview_token or not plan.repairs:
+        if plan.token != preview_token or not await worker.enqueue(plan):
             url += "&changed=true"
-        else:
-            await worker.enqueue(plan)
     else:
         raise HTTPException(422, "Unknown cover action.")
     if request.headers.get("HX-Request"):

@@ -6,25 +6,29 @@ import asyncio
 import hashlib
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import load_only
 
 from pullbox.config import get_settings
+from pullbox.core.exceptions import ConfigurationError
+from pullbox.core.library_file_ownership import build_managed_placement_signature
 from pullbox.core.metadata_identity import MetadataSource as Source
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.core.page_sources import PageSourceError, ReaderResourceLimits, open_page_source
 from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueStatus
-from pullbox.models.library import LibraryFile
+from pullbox.models.library import LibraryFile, LibraryFileStorageMode, LibraryRoot
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
 from pullbox.providers.metadata.gcd_thumbnail import fetch_thumbnail
 from pullbox.schemas.metadata_sources import MetadataDomain, SourcePolicyRead
-from pullbox.services.cover_files import clean_jpeg
+from pullbox.services.cover_files import clean_jpeg, fingerprint
 from pullbox.services.locg_cache import missing_primary_covers
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_source_reads import read_gcd_cover
@@ -35,6 +39,7 @@ from pullbox.services.reader_content_service import (
     load_reader_source_record,
     resolve_reader_source,
 )
+from pullbox.services.rescan_checksums import digest_evidence
 
 type Factory = async_sessionmaker[AsyncSession]
 type LocgFetch = Callable[[int], Awaitable[bytes | None]]
@@ -45,6 +50,7 @@ class Choice:
     provider: str
     key: str
     parent: str = ""
+    from_skipped: bool = field(default=False, repr=False, compare=False, kw_only=True)
 
     @property
     def label(self) -> str:
@@ -56,6 +62,59 @@ class Choice:
             "locg": "LOCG",
             "comic": "Comic file",
         }[self.provider]
+
+
+class ComicChangedError(Exception):
+    """Do not substitute a provider download for an identity failure."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class ComicChoice(Choice):
+    digest: str
+    size: int
+    stamp: str
+
+
+def _comic_stamp(path: Path) -> str:
+    if path.resolve(strict=True) != path or (state := fingerprint(path)) in {
+        "protected",
+        "missing",
+    }:
+        raise ComicChangedError
+    return hashlib.sha256(f"{path}:{state}".encode()).hexdigest()
+
+
+def _local_choices(
+    files: list[tuple[LibraryFile, LibraryRoot]], digests: dict[int, str | None]
+) -> dict[int, ComicChoice | None]:
+    result: dict[int, ComicChoice | None] = {}
+    for file, root in files:
+        iid = file.issue_id
+        if iid is None:
+            continue
+        if iid in result:
+            result[iid] = None
+            continue
+        result[iid] = None
+        digest = digests.get(file.id)
+        if not digest or not root.enabled:
+            continue
+        if (
+            file.storage_mode == LibraryFileStorageMode.REFERENCED
+            and not root.allow_referenced_registrations
+        ):
+            continue
+        path = Path(file.file_path)
+        try:
+            if not path.is_relative_to(Path(root.path).resolve(strict=True)):
+                continue
+            stamp = _comic_stamp(path)
+        except (ComicChangedError, OSError, RuntimeError):
+            continue
+        result[iid] = ComicChoice(
+            "comic", str(file.id), digest=digest, size=file.file_size, stamp=stamp
+        )
+    return result
 
 
 def ordered(choices: list[Choice], policies: list[SourcePolicyRead]) -> tuple[Choice, ...]:
@@ -156,6 +215,7 @@ async def _cached_urls(
 class CoverOptions:
     sources: tuple[Choice, ...]
     bindings: frozenset[str]
+    local_problem: str = ""
 
 
 def _binding(link: IssueExternalIdentity | SeriesExternalIdentity) -> str:
@@ -218,24 +278,37 @@ async def choices(
             if ns in ("comicvine", "metron")
         },
     )
-    owned = dict(
+    files = list(
         (
             await db.execute(
-                select(LibraryFile.issue_id, LibraryFile.id)
+                select(LibraryFile, LibraryRoot)
+                .join(LibraryRoot, LibraryRoot.id == LibraryFile.library_root_id)
                 .join(Issue, Issue.id == LibraryFile.issue_id)
                 .where(target_filter, Issue.status == IssueStatus.OWNED)
+                .options(
+                    load_only(
+                        LibraryFile.id,
+                        LibraryFile.issue_id,
+                        LibraryFile.file_path,
+                        LibraryFile.file_size,
+                        LibraryFile.file_hash,
+                        LibraryFile.storage_mode,
+                        LibraryFile.source_signature,
+                    ),
+                )
             )
-        )
-        .tuples()
-        .all()
+        ).tuples()
     )
+    digests, _ = await digest_evidence(db, [file for file, _ in files])
+    owned = await asyncio.to_thread(_local_choices, files, digests)
+    missing_digest = {file.issue_id for file, _ in files if not digests.get(file.id)}
     result: dict[int, CoverOptions] = {}
     targets: list[Issue | Series] = [*issues, series]
     for target in targets:
         iid = target.id if isinstance(target, Issue) else 0
-        options = []
-        if iid in owned:
-            options.append(Choice("comic", str(owned[iid])))
+        options: list[Choice] = []
+        if local := owned.get(iid):
+            options.append(local)
         url = target.cover_url
         if url and allowed_artwork_url(url):
             host = urlsplit(url).hostname
@@ -275,19 +348,42 @@ async def choices(
             first = issues[0]
             if locg and "locg" in links[first.id]:
                 owners.update(bindings[first.id])
-                options.extend(opt for opt in result[first.id].sources if opt.provider == "locg")
-        result[iid] = CoverOptions(ordered(options, policies), frozenset(owners))
+                options.extend(
+                    replace(opt, from_skipped=first.status == IssueStatus.SKIPPED)
+                    for opt in result[first.id].sources
+                    if opt.provider == "locg"
+                )
+        result[iid] = CoverOptions(
+            ordered(options, policies),
+            frozenset(owners),
+            "Checksum needed"
+            if iid in missing_digest
+            else "File unavailable"
+            if iid in owned and owned[iid] is None
+            else "",
+        )
     return result
 
 
-def _extract(record: ReaderSourceRecord) -> bytes | None:
+def _extract(record: ReaderSourceRecord, choice: ComicChoice) -> bytes | None:
     source = resolve_reader_source(record)
+    path = source.path
+    if (
+        str(path) != record.file_path
+        or _comic_stamp(path) != choice.stamp
+        or path.stat().st_size != choice.size
+        or build_managed_placement_signature(path)["content_digest"] != choice.digest
+    ):
+        raise ComicChangedError
     opened = open_page_source(
         source.path,
         declared_format=source.file_format,
         limits=ReaderResourceLimits.from_settings(get_settings()),
     )
-    return clean_jpeg(opened.read_page(0).data) if opened.pages else None
+    data = clean_jpeg(opened.read_page(0).data) if opened.pages else None
+    if _comic_stamp(path) != choice.stamp:
+        raise ComicChangedError
+    return data
 
 
 async def fetch(factory: Factory, locg: LocgFetch | None, choice: Choice, iid: int) -> bytes | None:
@@ -297,8 +393,10 @@ async def fetch(factory: Factory, locg: LocgFetch | None, choice: Choice, iid: i
         try:
             async with factory() as db:
                 record = await load_reader_source_record(db, iid)
-            if str(record.library_file_id) == choice.key:
-                return await asyncio.to_thread(_extract, record)
+            if isinstance(choice, ComicChoice) and str(record.library_file_id) == choice.key:
+                return await asyncio.to_thread(_extract, record, choice)
+        except ConfigurationError as exc:
+            raise ComicChangedError from exc
         except (PageSourceError, ValueError, OSError):
             return None
         return None

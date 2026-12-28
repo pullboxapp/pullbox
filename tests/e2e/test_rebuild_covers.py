@@ -18,13 +18,16 @@ pytestmark = pytest.mark.e2e
 
 
 @pytest.fixture
-def linked_covers(seeded_server, monkeypatch, tmp_path, request):
+def linked_covers(seeded_server, monkeypatch, tmp_path, request, browser_name):
     monkeypatch.setattr("pullbox.core.metadata_proxy._locg_enabled", True)
     first = request.node.callspec.params.get("first")
     title = f"Legacy {first}" if first else "Artwork Monthly"
     offset = {None: 0, "series": 100, "issue": 200, "paused": 300, "disabled": 400, "retry": 500}[
         first
     ]
+    # Multiple browsers can share the seeded server in the same test session.
+    title = f"{title} {browser_name}"
+    offset += {"chromium": 0, "firefox": 1000, "webkit": 2000}[browser_name]
 
     async def seed():
         factory = get_session_factory()
@@ -63,14 +66,14 @@ def linked_covers(seeded_server, monkeypatch, tmp_path, request):
     covers = AsyncMock(return_value=tmp_path)
     monkeypatch.setattr(cover_resolver, "resolve_covers_dir", covers)
     monkeypatch.setattr("pullbox.services.cover_cache_service.resolve_covers_dir", covers)
-    return sid, iid, fetch
+    return sid, iid, fetch, title, 51 + offset
 
 
 @pytest.mark.parametrize("first", ["disabled"])
 def test_disabled_locg_parks_without_polling(
     authed_page, seeded_server, linked_covers, monkeypatch, first
 ):
-    sid, _, fetch = linked_covers
+    sid, _, fetch, _, _ = linked_covers
 
     async def prepare():
         factory = get_session_factory()
@@ -122,7 +125,7 @@ def test_artwork_403_shows_a_live_retry_countdown(
     from pullbox.services.locg_budget import ArtworkDeferredError
     from pullbox.services.locg_cache import LocgStore
 
-    sid, _, fetch = linked_covers
+    sid, _, fetch, title, _ = linked_covers
 
     async def prepare():
         store = LocgStore(get_session_factory())
@@ -135,11 +138,13 @@ def test_artwork_403_shows_a_live_retry_countdown(
     monkeypatch.setattr(locg_links, "configured_discovery", lambda request: discovery)
     fetch.side_effect = ArtworkDeferredError("artwork_403", until)
     page = authed_page
-    page.goto(f"{seeded_server}/utilities/rebuild-cover-cache?series_id={sid}")
+    page.goto(
+        f"{seeded_server}/utilities/rebuild-cover-cache?series_id={sid}&online=true&include_skipped=true"
+    )
     page.get_by_role("button", name="Rebuild 2 covers").click()
     expect(page.get_by_text("2 waiting for LOCG", exact=True)).to_be_visible()
     page.get_by_test_id("header-activity").locator(":scope > button").click()
-    entry = page.get_by_test_id("header-activity-operation").filter(has_text="Legacy retry")
+    entry = page.get_by_test_id("header-activity-operation").filter(has_text=title)
     expect(entry).to_contain_text("HTTP 403")
     timer = entry.get_by_text("Retrying in")
     expect(timer).to_be_visible()
@@ -165,7 +170,7 @@ def test_paused_cover_job_and_separate_usage(
     from pullbox.services.locg_budget import ArtworkDeferredError
     from pullbox.services.locg_cache import LocgStore
 
-    sid, _, fetch = linked_covers
+    sid, _, fetch, title, _ = linked_covers
     monkeypatch.setattr(
         metadata_proxy,
         "_active",
@@ -187,12 +192,14 @@ def test_paused_cover_job_and_separate_usage(
     monkeypatch.setattr(locg_links, "configured_discovery", lambda request: discovery)
     fetch.side_effect = ArtworkDeferredError("access")
     page = authed_page
-    page.goto(f"{seeded_server}/utilities/rebuild-cover-cache?series_id={sid}")
+    page.goto(
+        f"{seeded_server}/utilities/rebuild-cover-cache?series_id={sid}&online=true&include_skipped=true"
+    )
     page.get_by_role("button", name="Rebuild 2 covers").click()
     expect(page.get_by_text("2 waiting for LOCG", exact=True)).to_be_visible()
     expect(page.get_by_role("button", name="Cancel rebuild")).to_be_visible()
     page.get_by_test_id("header-activity").locator(":scope > button").click()
-    entry = page.get_by_test_id("header-activity-operation").filter(has_text="Legacy paused")
+    entry = page.get_by_test_id("header-activity-operation").filter(has_text=title)
     expect(entry).to_contain_text("Artwork synchronization")
     expect(entry).to_contain_text("0 of 2 images processed")
     expect(entry).to_contain_text("Resume artwork")
@@ -202,7 +209,7 @@ def test_paused_cover_job_and_separate_usage(
     entry.get_by_role("button", name="Pause", exact=True).click()
     expect(entry.get_by_role("button", name="Resume", exact=True)).to_be_visible()
     page.goto(f"{seeded_server}/utilities?tab=queue")
-    job = page.get_by_test_id("utilities-queue-active-job").filter(has_text="Legacy paused")
+    job = page.get_by_test_id("utilities-queue-active-job").filter(has_text=title)
     job.get_by_role("button", name="Resume job").click()
     expect(job.get_by_role("button", name="Pause job")).to_be_visible()
     expect(job).to_contain_text("Resume artwork")
@@ -239,9 +246,9 @@ def test_paused_cover_job_and_separate_usage(
     expect(page.get_by_text("2 saved", exact=True)).to_be_visible(timeout=10000)
     page.goto(f"{seeded_server}/utilities?tab=history")
     history = page.get_by_test_id("utilities-history-table")
-    row = history.get_by_role("row").filter(has_text="Sync artwork: Legacy paused")
+    row = history.get_by_role("row").filter(has_text=f"Sync artwork: {title}")
     expect(row).to_contain_text("2 saved, 0 skipped")
-    expect(row.get_by_role("link", name="Sync artwork: Legacy paused")).to_have_attribute(
+    expect(row.get_by_role("link", name=f"Sync artwork: {title}")).to_have_attribute(
         "href", f"/utilities/rebuild-cover-cache?series_id={sid}"
     )
     assert not reader.mock_calls
@@ -251,7 +258,7 @@ def test_paused_cover_job_and_separate_usage(
 def test_enlarge_upgrades_legacy_thumbnail_only_on_click(
     authed_page, seeded_server, linked_covers, tmp_path, first
 ):
-    sid, iid, fetch = linked_covers
+    sid, iid, fetch, _, external_id = linked_covers
 
     async def mark_thumbnail():
         async with get_session_factory().begin() as db:
@@ -281,21 +288,32 @@ def test_enlarge_upgrades_legacy_thumbnail_only_on_click(
             "document.querySelector('img[alt=\"Cover art\"]').naturalWidth === 700",
             timeout=5000,
         )
-    fetch.assert_awaited_once_with(151 if first == "series" else 251)
+    fetch.assert_awaited_once_with(external_id)
     for name in ["series.jpg", "issue_001.jpg"]:
         with Image.open(folder / name) as saved:
             assert saved.size == (700, 1050)
 
 
 def test_preview_rebuild_and_enlarge_local_cover(authed_page, seeded_server, linked_covers):
-    sid, iid, fetch = linked_covers
+    sid, iid, fetch, title, external_id = linked_covers
     page = authed_page
     page.goto(f"{seeded_server}/utilities")
     page.get_by_role("link", name="Rebuild cover cache", exact=False).click(timeout=4000)
-    page.get_by_label("Series title").fill("Artwork Monthly")
+    page.get_by_label("Series title").fill(title)
     page.get_by_role("button", name="Search", exact=True).click()
     page.get_by_role("link", name="Preview", exact=True).click()
+    expect(page.get_by_text("0 to repair", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Rebuild 2 covers")).to_have_count(0)
+    page.get_by_label("Allow online artwork").check()
+    page.get_by_role("button", name="Update preview").click()
+    expect(page.get_by_text("Skipped issue cover", exact=True)).to_be_visible()
+    page.get_by_label("Include skipped issues").check()
+    page.get_by_role("button", name="Update preview").click()
     expect(page.get_by_text("2 to repair", exact=True)).to_be_visible()
+    expect(page.get_by_text("LOCG: 2", exact=True)).to_be_visible()
+    page.get_by_label("Allow online artwork").uncheck()
+    expect(page.get_by_role("button", name="Rebuild 2 covers")).to_be_disabled()
+    page.get_by_label("Allow online artwork").check()
     assert_no_axe_violations(page, name="cover-rebuild", include=["#cover-rebuild"])
     original_size = page.viewport_size
     page.set_viewport_size({"width": 360, "height": 820})
@@ -315,4 +333,4 @@ def test_preview_rebuild_and_enlarge_local_cover(authed_page, seeded_server, lin
             "document.querySelector('img[alt=\"Cover art\"]').naturalWidth === 700"
         )
         assert image.evaluate("el=>el.naturalWidth") <= 320
-    fetch.assert_awaited_once_with(51)
+    fetch.assert_awaited_once_with(external_id)
