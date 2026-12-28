@@ -18,6 +18,7 @@ from pullbox.utilities.executors.mass_convert_pipeline import MassConvertPipelin
 from pullbox.utilities.executors.rollback_executor import RollbackExecutor
 from pullbox.utilities.job_queue import JobQueueManager
 from pullbox.utilities.models import JobType, UtilityJob, UtilityJobItem
+from tests.integration.metadata_identity.test_clean_library_qualification import _choose_cover
 from tests.integration.metadata_identity.test_library_paired_conversion import (
     paired_conversion_setting,  # noqa: F401
     registered_cb7,
@@ -209,22 +210,29 @@ async def test_report_undo_never_restores_stale_ownership(identity_probe_db, tmp
             assert undone.failed_items == 1 and issue.integrity_checked_at
 
 
-@pytest.mark.parametrize("drift", ["none", "backup", "status", "occupied"])
+@pytest.mark.parametrize("drift", ["none", "backup", "status", "occupied", "uncatalogued"])
 async def test_quarantine_rollback_preserves_metadata_and_checks_ownership(
     identity_probe_db, tmp_path, drift
 ):
     _, factory, _ = identity_probe_db
     source, fid, iid, choice = await _legacy(factory, tmp_path)
-    source.write_bytes(b"bad")
+    source.write_bytes(b"")
     async with factory.begin() as session:
         file = await session.get(LibraryFile, fid)
         file.page_count = 17
         file.file_hash = hashlib.sha256(source.read_bytes()).hexdigest()
         decision = await session.get(LibraryFileVariant, choice.id)
         decision.placement = placement(file)
+        if drift != "uncatalogued":
+            await _choose_cover(session, file)
+            choice = await session.get(LibraryFileVariant, choice.id)
     job, item = await _run(
         factory, "check", source, tmp_path / "trash", corrupt_action="quarantine"
     )
+    if drift == "uncatalogued":
+        assert job.failed_items == 1 and "cover" in item.error_message
+        await _check_copy(factory, fid, iid, source, choice)
+        return
     assert job.completed_items == 1 and not source.exists(), item.error_message
     backup = Path(json.loads(item.after_state)["trash_path"])
     if drift == "backup":
@@ -242,7 +250,7 @@ async def test_quarantine_rollback_preserves_metadata_and_checks_ownership(
         )
         return
     assert undone.completed_items == 1, item.error_message
-    assert source.read_bytes() == b"bad" and not backup.exists()
+    assert source.read_bytes() == b"" and not backup.exists()
     await _check_copy(factory, fid, iid, source, choice)
     async with factory() as session:
         file = await session.get(LibraryFile, fid)

@@ -113,7 +113,7 @@ class TestCorruptFiles:
 
     def test_garbage_file_integrity_check(self, tmp_path: Path) -> None:
         garbage = tmp_path / "garbage.cbz"
-        garbage.write_bytes(os.urandom(100))
+        garbage.write_bytes(b"PK\x03\x04" + os.urandom(100))
 
         executor = IntegrityCheckerExecutor()
         result = executor.process_item(

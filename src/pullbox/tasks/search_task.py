@@ -960,8 +960,9 @@ async def search_series_issues(
     pending_log_ids_by_issue: dict[int, int] | None = None,
     story_arc_id: int | None = None,
     issue_ids: list[int] | None = None,
+    replacement_issue_id: int | None = None,
 ) -> dict[str, int]:
-    """Search wanted series issues, or an explicit bounded arc-member batch.
+    """Search wanted series issues, a bounded arc batch or a single replacement.
 
     Obtains its own DB session so it can be called from event subscribers
     and background tasks without sharing caller state.
@@ -973,6 +974,8 @@ async def search_series_issues(
     """
     if (story_arc_id is None) != (issue_ids is None):
         raise ValueError("Arc-scoped searches require both the arc and its issue-ID batch")
+    if replacement_issue_id is not None and (story_arc_id is not None or manual):
+        raise ValueError("Replacement searches must use automatic issue eligibility")
     log = logger.bind(series_id=series_id, story_arc_id=story_arc_id)
     log.info("search_series_issues_start")
     remaining_pending_log_ids = dict(pending_log_ids_by_issue or {})
@@ -1006,13 +1009,16 @@ async def search_series_issues(
                 log.warning("search_series_issues_not_found")
                 return {"wanted": 0, "sent": 0, "queued": 0}
 
-            targets = (
-                await load_series_wanted_search_targets(session, series_id, manual=manual)
-                if story_arc_id is None
-                else await load_story_arc_missing_search_targets(
+            if story_arc_id is not None:
+                targets = await load_story_arc_missing_search_targets(
                     session, story_arc_id, series_id=series_id, issue_ids=issue_ids, manual=manual
                 )
-            )
+            elif replacement_issue_id is not None:
+                targets = await load_series_wanted_search_targets(
+                    session, series_id, replacement_issue_id=replacement_issue_id
+                )
+            else:
+                targets = await load_series_wanted_search_targets(session, series_id, manual=manual)
             if not targets:
                 if remaining_pending_log_ids:
                     await _complete_pending_bulk_search_logs(
@@ -1068,9 +1074,18 @@ async def search_series_issues(
                 routing_started_at = time.monotonic()
                 # Preserve provider health even if downstream routing rolls back.
                 await session.commit()
-                if story_arc_id is not None and not await arc_target_still_eligible(
-                    session, story_arc_id, series_id, issue_id, manual=manual
-                ):
+                eligible = True
+                if story_arc_id is not None:
+                    eligible = await arc_target_still_eligible(
+                        session, story_arc_id, series_id, issue_id, manual=manual
+                    )
+                elif replacement_issue_id is not None:
+                    eligible = issue_id == replacement_issue_id and bool(
+                        await load_series_wanted_search_targets(
+                            session, series_id, replacement_issue_id=replacement_issue_id
+                        )
+                    )
+                if not eligible:
                     pending_id = remaining_pending_log_ids.pop(issue_id, None)
                     if pending_id is not None:
                         await _complete_pending_bulk_search_logs(

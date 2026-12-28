@@ -516,7 +516,9 @@ class TestUtilitiesRouteContracts:
         assert "When corruption is found" in response.text
         assert "Report only" in response.text
         assert "Trash corrupt files" in response.text
-        assert "Search for replacements when linked issues return to Wanted" in response.text
+        assert "Search only for quarantined issues that return to Wanted" in response.text
+        assert "matching trusted checksum" in response.text
+        assert ":disabled=\"corruptFileAction !== 'quarantine'\"" in response.text
         assert "Start scan" in response.text
         assert "All tracked files" in response.text
         assert "Open archive and count pages" in response.text

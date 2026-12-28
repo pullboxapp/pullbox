@@ -283,7 +283,9 @@ async def remember_cover_choices(db: AsyncSession, checksums: dict[int, str]) ->
             )
 
 
-async def recover_cover_choice(db: AsyncSession, file: LibraryFile) -> None:
+async def recover_cover_choice(
+    db: AsyncSession, file: LibraryFile, *, verified_restore_digest: str | None = None
+) -> None:
     """Consume the receipt on the next primary registration, even for different bytes."""
     if file.issue_id is None:
         return
@@ -301,7 +303,8 @@ async def recover_cover_choice(db: AsyncSession, file: LibraryFile) -> None:
     if (
         not saved
         or file.storage_mode is not LibraryFileStorageMode.MANAGED
-        or saved.file_hash != file.file_hash
+        # Restoring an older registration must not promote an observed checksum.
+        or saved.file_hash != (file.file_hash or verified_restore_digest)
     ):
         return
     # The just-flushed placement is authoritative. Reloading it expires original XML.

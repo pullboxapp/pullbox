@@ -205,6 +205,33 @@ async def test_search_series_issues_no_indexers(
 
 
 @pytest.mark.asyncio
+async def test_integrity_replacement_never_expands_to_other_wanted_issues(
+    db_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from pullbox.tasks.search_task import search_series_issues
+
+    sid = await _seed_series(db_factory, monitored=True, with_wanted_issues=True)
+    async with db_factory() as session:
+        iid = await session.scalar(select(Issue.id).where(Issue.issue_number == 2))
+    assert iid is not None
+    service = MagicMock()
+    service.search_for_issue = AsyncMock(return_value=[])
+    with (
+        patch("pullbox.tasks.search_task.get_session_factory", return_value=db_factory),
+        patch("pullbox.tasks.search_task.build_registry", return_value=(MagicMock(), {})),
+        patch("pullbox.tasks.search_task.SearchService", return_value=service),
+    ):
+        result = await search_series_issues(sid, replacement_issue_id=iid)
+        assert result["wanted"] == 1 and service.search_for_issue.await_count == 1
+        async with db_factory.begin() as session:
+            issue = await session.get(Issue, iid)
+            assert issue
+            issue.status = IssueStatus.OWNED
+        assert (await search_series_issues(sid, replacement_issue_id=iid))["wanted"] == 0
+        assert service.search_for_issue.await_count == 1
+
+
+@pytest.mark.asyncio
 async def test_search_series_issues_no_wanted(
     db_factory: async_sessionmaker[AsyncSession],
 ) -> None:

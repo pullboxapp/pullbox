@@ -323,6 +323,75 @@ class TestGenerateItems:
 class TestProcessItem:
     """Verify executor process_item wraps standalone function."""
 
+    @pytest.mark.parametrize("depth", ["quick", "deep"])
+    def test_reader_manifest_ignores_hidden_images(self, tmp_path: Path, depth: str) -> None:
+        path = _create_valid_cbz(tmp_path / "book.cbz", 2)
+        with zipfile.ZipFile(path, "a") as zf:
+            zf.writestr("__MACOSX/extra.jpg", b"not a page")
+            zf.writestr(".thumbs/cover.jpg", b"not a page")
+            zf.writestr("ComicInfo.xml", "<ComicInfo><PageCount>100</PageCount></ComicInfo>")
+        result = IntegrityCheckerExecutor().process_item(
+            {"file_path": str(path)}, {"scan_depth": depth}
+        )
+        assert result.after_state["page_count"] == 2
+        assert result.after_state["status"] == "healthy"
+
+    @pytest.mark.parametrize("failure", ["limited", "permission", "mislabeled", "unsupported"])
+    def test_inconclusive_is_not_corrupt(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+    ) -> None:
+        from pullbox.core.page_sources import ReaderResourceLimits
+
+        path = _create_valid_cbz(tmp_path / "issue.cbz")
+        if failure == "limited":
+            monkeypatch.setattr(
+                ReaderResourceLimits, "from_settings", lambda _: ReaderResourceLimits(max_entries=1)
+            )
+        elif failure == "permission":
+
+            def denied(*args: object, **kwargs: object) -> None:
+                raise PermissionError
+
+            monkeypatch.setattr(Path, "open", denied)
+        elif failure == "unsupported":
+            path.write_bytes(b"unknown container")
+        else:
+            path = path.rename(path.with_suffix(".cbr"))
+        result = IntegrityCheckerExecutor().process_item(
+            {"file_path": str(path)}, {"corrupt_action": "quarantine"}
+        )
+        assert result.after_state["status"] == "unable_to_verify"
+        assert result.after_state["action"] == "report" and path.exists()
+        assert result.result == ItemResult.FAILED
+
+    async def test_library_includes_missing_registration(self, tmp_path: Path) -> None:
+        missing = {"file_path": str(tmp_path / "gone.cbz"), "library_file_id": 1}
+        items = await IntegrityCheckerExecutor().generate_items(
+            {"scope": "library"}, {"library_items": [missing]}
+        )
+        assert [item["file_path"] for item in items] == [missing["file_path"]]
+
+    def test_changed_mid_scan_never_authorizes_quarantine(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pullbox.utilities.executors import integrity_inspection
+
+        path = _create_valid_cbz(tmp_path / "book.cbz")
+        read = integrity_inspection._read
+
+        def replace(book: Path, deep: bool) -> IntegrityResult:
+            result = read(book, deep)
+            book.write_bytes(b"replacement")
+            return result
+
+        monkeypatch.setattr(integrity_inspection, "_read", replace)
+        result = IntegrityCheckerExecutor().process_item(
+            {"file_path": str(path)}, {"corrupt_action": "quarantine"}
+        )
+        assert result.after_state["status"] == "changed"
+        assert not result.after_state["file_hash"]
+        assert path.read_bytes() == b"replacement"
+
     def test_healthy_file(self, tmp_path: Path) -> None:
         cbz = _create_valid_cbz(tmp_path / "healthy.cbz")
         executor = IntegrityCheckerExecutor()
@@ -335,7 +404,7 @@ class TestProcessItem:
 
     def test_corrupt_file(self, tmp_path: Path) -> None:
         corrupt = tmp_path / "corrupt.cbz"
-        corrupt.write_bytes(b"GARBAGE")
+        corrupt.write_bytes(b"PK\x03\x04truncated")
         executor = IntegrityCheckerExecutor()
         result = executor.process_item(
             item_data={"id": "item-002", "file_path": str(corrupt), "operation": "check"},
@@ -355,10 +424,11 @@ class TestProcessItem:
             job_config={"scan_depth": "quick"},
         )
         assert result.result == ItemResult.FAILED
+        assert result.after_state["status"] == "missing"
 
-    def test_corrupt_file_can_be_quarantined(self, tmp_path: Path) -> None:
+    def test_corrupt_unregistered_file_cannot_be_quarantined(self, tmp_path: Path) -> None:
         corrupt = tmp_path / "bad.cbz"
-        corrupt.write_bytes(b"GARBAGE")
+        corrupt.write_bytes(b"PK\x03\x04truncated")
         trash_dir = tmp_path / ".trash"
 
         executor = IntegrityCheckerExecutor()
@@ -371,16 +441,16 @@ class TestProcessItem:
             },
         )
 
-        assert result.result == ItemResult.COMPLETED
+        assert result.result == ItemResult.FAILED
         assert result.before_state.get("path") == str(corrupt)
         assert result.after_state.get("status") == "corrupt"
-        assert result.after_state.get("action") == "quarantine"
-        assert Path(result.after_state["trash_path"]).exists()
-        assert not corrupt.exists()
+        assert result.after_state["action"] == "report"
+        assert result.after_state["quarantine_blocked_reason"] == "unregistered_file"
+        assert not trash_dir.exists() and corrupt.exists()
 
     def test_corrupt_referenced_file_is_reported_without_quarantine(self, tmp_path: Path) -> None:
         corrupt = tmp_path / "referenced-bad.cbz"
-        original = b"GARBAGE"
+        original = b"PK\x03\x04truncated"
         corrupt.write_bytes(original)
 
         result = IntegrityCheckerExecutor().process_item(
@@ -425,20 +495,20 @@ class TestRollback:
         trash_dir = tmp_path / ".trash"
 
         executor = IntegrityCheckerExecutor()
-        processed = executor.process_item(
-            item_data={"id": "rb-002", "file_path": str(corrupt), "operation": "check"},
-            job_config={
-                "scan_depth": "quick",
-                "corrupt_action": "quarantine",
-                "trash_folder": str(trash_dir),
-            },
-        )
+        import hashlib
+
+        trash_dir.mkdir()
+        backup = corrupt.rename(trash_dir / corrupt.name)
 
         result = executor.rollback_item(
             item_data={
                 "id": "rb-002",
-                "before_state": processed.before_state,
-                "after_state": processed.after_state,
+                "before_state": {"path": str(corrupt)},
+                "after_state": {
+                    "action": "quarantine",
+                    "trash_path": str(backup),
+                    "file_hash": hashlib.sha256(original_bytes).hexdigest(),
+                },
             },
             job_config={},
         )

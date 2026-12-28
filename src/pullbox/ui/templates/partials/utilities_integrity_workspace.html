@@ -34,7 +34,7 @@
           class="utility-scan-mode"
         >
           <span class="utility-scan-mode-label">Deep</span>
-          <span class="utility-scan-mode-copy">Full image decode</span>
+          <span class="utility-scan-mode-copy">Verify each readable page and the file checksum</span>
         </button>
       </div>
 
@@ -106,7 +106,7 @@
       <div class="utility-scan-mode-grid" data-testid="utilities-integrity-remediation">
         <button
           type="button"
-          @click="corruptFileAction = 'report'"
+          @click="corruptFileAction = 'report'; requeueReplacements = false"
           data-testid="utilities-integrity-remediation-report"
           :class="corruptFileAction === 'report' ? 'utility-scan-mode-active' : ''"
           :aria-pressed="corruptFileAction === 'report' ? 'true' : 'false'"
@@ -124,7 +124,7 @@
           class="utility-scan-mode"
         >
           <span class="utility-scan-mode-label">Trash corrupt files</span>
-          <span class="utility-scan-mode-copy">Move bad files into Utilities trash for review.</span>
+          <span class="utility-scan-mode-copy">Only move damaged managed files with a matching trusted checksum.</span>
         </button>
       </div>
 
@@ -132,8 +132,8 @@
         data-testid="utilities-integrity-requeue-search"
         class="flex items-start gap-3 rounded-[var(--radius-card)] border border-pb-line bg-pb-panel px-4 py-3 text-sm text-pb-text-pri"
       >
-        <input type="checkbox" x-model="requeueReplacements" class="checkbox-pb mt-0.5 shrink-0">
-        <span class="leading-5">Search for replacements when linked issues return to Wanted</span>
+        <input type="checkbox" x-model="requeueReplacements" :disabled="corruptFileAction !== 'quarantine'" class="checkbox-pb mt-0.5 shrink-0">
+        <span class="leading-5">Search only for quarantined issues that return to Wanted</span>
       </label>
 
       <div class="utility-tool-action-footer utility-tool-action-footer-card">

@@ -11,21 +11,19 @@ import asyncio
 import json
 import os
 import time
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
-from threading import Event
 from typing import Any
 
 import structlog
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
+from pullbox.core.exceptions import ValidationError
 from pullbox.core.filesystem_scan import iter_supported_files
-from pullbox.services.archive_metadata_publication import (
-    ArchivePublicationError,
-    _digest,
-    _fingerprint,
-)
+from pullbox.services.archive_metadata_publication import _fingerprint
+from pullbox.services.db_check_continuity import bindings
 from pullbox.services.rescan_checksums import digest_evidence
 from pullbox.utilities.base_executor import (
     ApplyResult,
@@ -41,14 +39,11 @@ from pullbox.utilities.executors.integrity_checks import (
 )
 from pullbox.utilities.executors.integrity_checks import (
     IntegrityResult,
-    _check_sync,
     check_file_integrity,
 )
+from pullbox.utilities.executors.integrity_inspection import inspect
 from pullbox.utilities.logging_config import persist_runtime_utility_log
-from pullbox.utilities.settings import (
-    move_file_to_utility_trash,
-    resolve_utility_directory,
-)
+from pullbox.utilities.settings import resolve_utility_directory
 
 logger = structlog.get_logger(__name__)
 _background_search_tasks: set[asyncio.Task[None]] = set()
@@ -117,12 +112,20 @@ class IntegrityCheckerExecutor(JobExecutor):
         tracked_files: dict[str, dict[str, Any]] = {}
         library_items: list[dict[str, Any]] = []
         rows = result.all()
+        copies = Counter(file.issue_id or file.copy_issue_id for file, _ in rows)
         digests, _ = await digest_evidence(session, [file for file, _ in rows])
+        proofs = (
+            await bindings(session, [file.issue_id for file, _ in rows if file.issue_id])
+            if job_config.get("corrupt_action") == "quarantine"
+            else {}
+        )
         for library_file, root_path in rows:
             payload = {
                 "library_file_id": library_file.id,
                 "issue_id": library_file.issue_id,
                 "expected_digest": digests[library_file.id],
+                "multiple_copies": copies[library_file.issue_id] > 1,
+                "owner_proof": proofs.get(library_file.issue_id or 0),
                 "library_root_path": root_path,
                 "storage_mode": library_file.storage_mode.value,
             }
@@ -130,6 +133,7 @@ class IntegrityCheckerExecutor(JobExecutor):
             library_items.append(
                 {
                     "file_path": library_file.file_path,
+                    "owner_proof": payload["owner_proof"],
                     "library_file_id": library_file.id,
                     "library_root_path": root_path,
                     "storage_mode": library_file.storage_mode.value,
@@ -187,6 +191,7 @@ class IntegrityCheckerExecutor(JobExecutor):
                 library_file_id = tracked.get("library_file_id")
                 if isinstance(library_file_id, int):
                     item["library_file_id"] = library_file_id
+                    item["owner_proof"] = tracked.get("owner_proof")
                 library_root_path = tracked.get("library_root_path")
                 if isinstance(library_root_path, str) and library_root_path:
                     item["trash_relative_path"] = _relative_trash_path(
@@ -215,11 +220,7 @@ class IntegrityCheckerExecutor(JobExecutor):
         if scope == "manual":
             for path_str in job_config.get("file_paths", []):
                 path = Path(str(path_str))
-                if (
-                    path.exists()
-                    and path.is_file()
-                    and path.suffix.lower() in self._SCAN_EXTENSIONS
-                ):
+                if path.suffix.lower() in self._SCAN_EXTENSIONS:
                     candidate_paths.append(path)
 
         elif scope == "folder":
@@ -255,17 +256,15 @@ class IntegrityCheckerExecutor(JobExecutor):
                 if not isinstance(file_path_value, str) or not isinstance(library_file_id, int):
                     continue
                 path = Path(file_path_value)
-                if (
-                    not path.exists()
-                    or not path.is_file()
-                    or path.suffix.lower() not in self._SCAN_EXTENSIONS
-                    or _is_relative_to(path, trash_dir)
+                if path.suffix.lower() not in self._SCAN_EXTENSIONS or _is_relative_to(
+                    path, trash_dir
                 ):
                     continue
                 item: dict[str, Any] = {
                     "file_path": file_path_value,
                     "operation": "check",
                     "library_file_id": library_file_id,
+                    "owner_proof": raw_item.get("owner_proof"),
                 }
                 storage_mode = raw_item.get("storage_mode")
                 if isinstance(storage_mode, str):
@@ -311,162 +310,88 @@ class IntegrityCheckerExecutor(JobExecutor):
         file_path = str(item_data.get("file_path", "") or "")
         deep = str(job_config.get("scan_depth", "quick") or "quick") == "deep"
         corrupt_action = str(job_config.get("corrupt_action", "report") or "report").lower()
-        is_referenced = item_data.get("storage_mode") == "referenced"
-
-        try:
-            path = Path(file_path)
-            tracked = (job_context or {}).get("tracked_files", {}).get(file_path, {})
-            expected = tracked.get("expected_digest")
-            quarantine = corrupt_action == "quarantine" and not is_referenced
-            before = _fingerprint(path) if quarantine else None
-            result = _check_sync(path, deep)
-            archive_status = result.status
-            checksum_status = "unverified"
-            # The archive reader normally skips hashing broken files. Do not move a
-            # replacement just because it occupies the path of a registered copy.
-            if before and archive_status == "corrupt":
-                try:
-                    result.file_hash = _digest(path, before, Event())
-                except (ArchivePublicationError, OSError):
-                    result.file_hash = None
-            if expected and result.file_hash:
-                checksum_status = "matched" if expected == result.file_hash else "mismatch"
-                if checksum_status == "mismatch":
-                    if archive_status != "corrupt":
-                        result.status = "warning"
-                    result.warnings.insert(
-                        0,
-                        "The file checksum changed. Review this copy before replacing it. "
-                        "The saved checksum and file were left unchanged.",
-                    )
-            duration_ms = int((time.monotonic() - start) * 1000)
-
-            item_result = (
-                ItemResult.COMPLETED
-                if result.status in {"healthy", "warning"}
-                else ItemResult.FAILED
-            )
-            warning_message = "; ".join(result.warnings) if result.warnings else None
-            error_message = "; ".join(result.errors) if result.errors else None
-            hash_info = f", hash: {result.file_hash[:12]}..." if result.file_hash else ""
-            before_state: dict[str, Any] = {"path": file_path}
-            after_state: dict[str, Any] = {
-                "status": result.status,
-                "archive_status": archive_status,
-                "checksum_status": checksum_status,
-                "page_count": result.page_count,
-                "file_hash": result.file_hash,
-                "warnings": result.warnings,
-                "errors": result.errors,
-                "action": "report",
-            }
-            log_entries: list[tuple[str, str, dict[str, Any]]] = []
-
+        path = Path(file_path)
+        tracked = (job_context or {}).get("tracked_files", {}).get(file_path, {})
+        expected = tracked.get("expected_digest")
+        result, fingerprint = inspect(path, deep)
+        archive_status = result.status
+        checksum = "unverified"
+        if result.file_hash and expected:
+            checksum = "matched" if expected == result.file_hash else "mismatch"
+        if checksum == "mismatch":
             if result.status == "healthy":
-                log_entries.append(
-                    ("INFO", f"{path.name}: healthy ({result.page_count} pages{hash_info})", {})
-                )
-            elif result.status == "warning":
-                log_entries.append(
-                    (
-                        "WARNING",
-                        f"{path.name}: warnings detected ({result.page_count} pages{hash_info})",
-                        {},
-                    )
-                )
-                for warning in result.warnings:
-                    log_entries.append(("WARNING", f"  {warning}", {}))
-            else:
-                error_detail = "; ".join(result.errors) if result.errors else "Unknown error"
-                if (
-                    quarantine
-                    and result.file_hash
-                    and (not expected or checksum_status == "matched")
-                ):
-                    trash_dir = _resolve_effective_trash_directory(
-                        str(job_config.get("trash_folder", "") or "")
-                    )
-                    trash_path = move_file_to_utility_trash(
-                        path,
-                        trash_dir,
-                        relative_path=item_data.get("trash_relative_path"),
-                    )
-                    item_result = ItemResult.COMPLETED
-                    warning_message = f"Corrupt file quarantined: {path.name}"
-                    error_message = None
-                    after_state["action"] = "quarantine"
-                    after_state["trash_path"] = str(trash_path)
-                    log_entries.append(("ERROR", f"{path.name}: CORRUPT — {error_detail}", {}))
-                    log_entries.append(("ERROR", f"  Path: {file_path}", {}))
-                    log_entries.append(
-                        (
-                            "WARNING",
-                            f"  Moved corrupt file to utility trash: {trash_path}",
-                            {"trash_path": str(trash_path)},
-                        )
-                    )
-                else:
-                    if corrupt_action == "quarantine" and is_referenced:
-                        warning_message = (
-                            "Referenced file was reported as corrupt but left unchanged on disk."
-                        )
-                        after_state["quarantine_blocked_reason"] = "referenced_file"
-                        log_entries.append(
-                            (
-                                "WARNING",
-                                "  Quarantine skipped because this is a referenced library file.",
-                                {"reason": "referenced_file"},
-                            )
-                        )
-                    elif corrupt_action == "quarantine":
-                        warning_message = (
-                            "The damaged archive could not be verified against its saved checksum. "
-                            "Review the file before quarantining it."
-                        )
-                        after_state["quarantine_blocked_reason"] = f"checksum_{checksum_status}"
-                        log_entries.append(("WARNING", warning_message, {}))
-                    log_entries.append(("ERROR", f"{path.name}: CORRUPT — {error_detail}", {}))
-                    log_entries.append(("ERROR", f"  Path: {file_path}", {}))
-                    log_entries.append(
-                        (
-                            "INFO",
-                            "  Fix: Re-download this file or restore from backup. "
-                            "If the file is a mislabeled format, try converting it "
-                            "with the File Type Converter utility.",
-                            {},
-                        )
-                    )
+                result.status = "warning"
+            result.warnings.append(
+                "The file checksum changed. Review this copy. "
+                "The saved checksum and file were left unchanged."
+            )
+        elif result.status == "healthy" and tracked and checksum == "unverified":
+            result.warnings.append(
+                "Readable, but no verified checksum. "
+                "Review Legacy file checksums in Reconcile metadata."
+            )
 
-            return ProcessedItem(
-                item_id=item_id,
-                result=item_result,
-                before_state=before_state,
-                after_state=after_state,
-                duration_ms=duration_ms,
-                warning_message=warning_message,
-                error_message=error_message,
-                log_entries=log_entries,
-            )
-        except Exception as exc:
-            duration_ms = int((time.monotonic() - start) * 1000)
-            return ProcessedItem(
-                item_id=item_id,
-                result=ItemResult.FAILED,
-                before_state={"path": file_path},
-                duration_ms=duration_ms,
-                error_message=str(exc),
-                log_entries=[
-                    ("ERROR", f"{Path(file_path).name}: FAILED — {exc}", {}),
-                    ("ERROR", f"  Path: {file_path}", {}),
-                    (
-                        "INFO",
-                        "  Fix: Re-download this file or restore from backup. "
-                        "If the file is a mislabeled format, try converting it "
-                        "with the File Type Converter utility.",
-                        {},
-                    ),
-                ],
-            )
+        after: dict[str, Any] = {
+            "status": result.status,
+            "archive_status": archive_status,
+            "checksum_status": checksum,
+            "page_count": result.page_count,
+            "file_hash": result.file_hash,
+            "fingerprint": fingerprint,
+            "warnings": result.warnings,
+            "errors": result.errors,
+            "action": "report",
+        }
+        candidate = False
+        if archive_status == "corrupt" and corrupt_action == "quarantine":
+            if item_data.get("storage_mode") == "referenced":
+                reason = "referenced_file"
+                message = "Referenced files stay in place."
+            elif not tracked.get("issue_id") or not item_data.get("library_file_id"):
+                reason = "unregistered_file"
+                message = "No primary issue registration. Review this file manually."
+            elif tracked.get("multiple_copies"):
+                reason = "multiple_copies"
+                message = "This issue has multiple copies. Review them before removing any file."
+            elif checksum != "matched":
+                reason = f"checksum_{checksum}"
+                message = "No matching trusted checksum. Review this file before removing it."
+            else:
+                reason = message = ""
+                candidate = True
+            if reason:
+                after["quarantine_blocked_reason"] = reason
+                result.warnings.append(message)
+        # Only the database transaction can authorize and journal a move.
+        failed = bool(result.errors) and not candidate
+        warning = "; ".join(result.warnings) or None
+        diagnostic = "; ".join(result.errors) or f"{result.page_count} pages"
+        level = "ERROR" if failed else "WARNING" if warning or candidate else "INFO"
+        detail = f"{path.name}: {result.status.replace('_', ' ')} ({diagnostic})"
+        if warning:
+            detail += f" {warning}"
+        return ProcessedItem(
+            item_id=item_id,
+            result=ItemResult.FAILED if failed else ItemResult.COMPLETED,
+            before_state={"path": file_path},
+            after_state=after,
+            duration_ms=int((time.monotonic() - start) * 1000),
+            warning_message=warning,
+            error_message=diagnostic if failed else None,
+            log_entries=[
+                (
+                    level,
+                    detail,
+                    {
+                        "archive_status": archive_status,
+                        "checksum_status": checksum,
+                        "issue_id": tracked.get("issue_id"),
+                        "library_file_id": item_data.get("library_file_id"),
+                        "quarantine_blocked_reason": after.get("quarantine_blocked_reason"),
+                    },
+                )
+            ],
+        )
 
     def rollback_item(
         self,
@@ -553,112 +478,106 @@ class IntegrityCheckerExecutor(JobExecutor):
     ) -> ApplyResult:
         from pullbox.models.issue import Issue, IssueStatus
         from pullbox.models.library import LibraryFile
-        from pullbox.services.issue_file_service import status_after_removal
-
-        after_state = processed.after_state or {}
-        if not after_state:
-            return ApplyResult()
-
-        library_file_id = item_data.get("library_file_id")
-        original_path = str(item_data.get("file_path", "") or "")
-        stmt = select(LibraryFile).options(
-            selectinload(LibraryFile.issue).selectinload(Issue.series)
-        )
-        if library_file_id is not None:
-            stmt = stmt.where(LibraryFile.id == library_file_id)
-        else:
-            stmt = stmt.where(LibraryFile.file_path == original_path)
-
-        library_file = (await session.execute(stmt)).scalar_one_or_none()
-        before_state = json.loads(item.before_state or "{}") if item.before_state else {}
-        before_state.setdefault("path", original_path)
-
-        if library_file is None:
-            item.before_state = json.dumps(before_state)
-            return ApplyResult()
-
-        tracked = (job_context or {}).get("tracked_files", {}).get(original_path)
-        if library_file.file_path != original_path or (
-            tracked
-            and (
-                tracked["library_file_id"] != library_file.id
-                or tracked["issue_id"] != library_file.issue_id
-                or tracked["storage_mode"] != library_file.storage_mode.value
-            )
-        ):
-            return ApplyResult(
-                warning_increment=1,
-                warning_message="The library match changed. Run Integrity Check again.",
-            )
-
-        before_state.setdefault(
-            "library_file_snapshot",
-            self._snapshot_library_file(library_file),
-        )
-
+        from pullbox.utilities.executors.integrity_quarantine import quarantine
         from pullbox.utilities.executors.rollback_registration import registration
 
-        before_state["registration"] = registration(library_file)
-        issue = library_file.issue
-        if issue is not None:
-            before_state.setdefault("issue_snapshot", self._snapshot_issue(issue))
-            issue.integrity_status = str(after_state.get("status") or "unchecked")
-            issue.integrity_checked_at = datetime.now(UTC).isoformat()
-            before_state["checked_at"] = issue.integrity_checked_at
-            issue.integrity_details = json.dumps(
-                {
-                    "action": str(after_state.get("action") or "report"),
-                    "errors": list(after_state.get("errors") or []),
-                    "warnings": list(after_state.get("warnings") or []),
-                    "archive_status": after_state.get("archive_status"),
-                    "checksum_status": after_state.get("checksum_status"),
-                    "file_path": original_path,
-                    "page_count": int(after_state.get("page_count") or 0),
-                    "trash_path": str(after_state.get("trash_path") or ""),
-                }
+        after = dict(processed.after_state)
+        file_id = item_data.get("library_file_id")
+        if not after or file_id is None:
+            return ApplyResult()
+        path = item_data["file_path"]
+        tracked = (job_context or {}).get("tracked_files", {}).get(path)
+        move = (
+            after.get("archive_status") == "corrupt"
+            and job_config.get("corrupt_action") == "quarantine"
+            and not after.get("quarantine_blocked_reason")
+        )
+        # SQLite must not flush the queue snapshot before the separate removal
+        # reservation commits. The shared deletion service then owns the lock.
+        with session.no_autoflush:
+            file = await session.scalar(
+                select(LibraryFile)
+                .options(selectinload(LibraryFile.issue).selectinload(Issue.series))
+                .where(LibraryFile.id == file_id)
+                .execution_options(populate_existing=True)
             )
+            if (
+                not tracked
+                or not file
+                or file.file_path != path
+                or tracked["library_file_id"] != file.id
+                or tracked["issue_id"] != file.issue_id
+                or tracked["storage_mode"] != file.storage_mode.value
+                or (
+                    after.get("fingerprint")
+                    and _fingerprint(Path(path)) != tuple(after["fingerprint"])
+                )
+                or (after["status"] == "missing" and _fingerprint(Path(path)) is not None)
+            ):
+                raise ValidationError("File or library match changed. Run Integrity Check again.")
+            issue = file.issue
+            if not issue:
+                if move:
+                    raise ValidationError("This file has no verified issue owner.")
+                return ApplyResult()
 
-        item.before_state = json.dumps(before_state)
+            before = {
+                "path": path,
+                "library_file_snapshot": self._snapshot_library_file(file),
+                "registration": registration(file),
+                "issue_snapshot": self._snapshot_issue(issue),
+            }
+            if move:
+                await quarantine(
+                    session,
+                    file,
+                    issue,
+                    before,
+                    after,
+                    item_data.get("owner_proof"),
+                    _resolve_effective_trash_directory(job_config.get("trash_folder")),
+                )
+                item.after_state = json.dumps(after)
 
-        if (
-            str(after_state.get("status") or "") == "corrupt"
-            and str(after_state.get("action") or "report") == "quarantine"
-        ):
-            search_series_id: int | None = None
-            if issue is not None:
-                issue.status = status_after_removal(issue)
-                if (
-                    bool(job_config.get("requeue_search"))
-                    and issue.status == IssueStatus.WANTED
-                    and issue.series_id is not None
-                ):
-                    search_series_id = int(issue.series_id)
-            from pullbox.utilities.executors.integrity_recovery import remember_quarantine
+        issue.integrity_status = after["status"]
+        issue.integrity_checked_at = datetime.now(UTC).isoformat()
+        before["checked_at"] = issue.integrity_checked_at
+        issue.integrity_details = json.dumps(
+            {
+                "action": after["action"],
+                "errors": after["errors"],
+                "warnings": after["warnings"],
+                "archive_status": after["archive_status"],
+                "checksum_status": after["checksum_status"],
+                "file_path": path,
+                "page_count": after["page_count"],
+                "trash_path": after.get("trash_path", ""),
+            }
+        )
+        item.before_state = json.dumps(before)
+        if not move:
+            return ApplyResult()
 
-            await remember_quarantine(session, library_file, before_state)
-            if issue is not None:
-                before_state["status_after_quarantine"] = issue.status.value
-            item.before_state = json.dumps(before_state)
-            await session.delete(library_file)
-            payload: dict[str, Any] = {}
-            if search_series_id is not None:
-                payload["search_series_id"] = search_series_id
-            return ApplyResult(
-                extra_logs=[
-                    RuntimeLogEntry(
-                        level="INFO",
-                        message="Quarantined corrupt tracked file and removed it from Library.",
-                        file_path=original_path,
-                        extra={
-                            "action": "quarantine",
-                            "trash_path": str(after_state.get("trash_path") or ""),
-                        },
-                    )
-                ],
-                post_commit_payload=payload,
-            )
-
-        return ApplyResult()
+        payload = {}
+        if job_config.get("requeue_search") and issue.status == IssueStatus.WANTED:
+            payload = {"search_series_id": issue.series_id, "search_issue_id": issue.id}
+        return ApplyResult(
+            warning_increment=1,
+            warning_message=f"Corrupt file quarantined: {Path(path).name}",
+            extra_logs=[
+                RuntimeLogEntry(
+                    level="WARNING",
+                    message="Quarantined verified corrupt file and removed its registration.",
+                    file_path=path,
+                    extra={
+                        "action": "quarantine",
+                        "trash_path": after["trash_path"],
+                        "issue_id": issue.id,
+                    },
+                )
+            ],
+            post_commit_payload=payload,
+        )
 
     @staticmethod
     async def apply_rollback_result(
@@ -680,7 +599,8 @@ class IntegrityCheckerExecutor(JobExecutor):
         apply_result: ApplyResult,
     ) -> list[RuntimeLogEntry]:
         search_series_id = apply_result.post_commit_payload.get("search_series_id")
-        if search_series_id is None:
+        issue_id = apply_result.post_commit_payload.get("search_issue_id")
+        if search_series_id is None or issue_id is None:
             return []
 
         _schedule_replacement_search(
@@ -689,6 +609,7 @@ class IntegrityCheckerExecutor(JobExecutor):
             item_id=str(item_data.get("id", "") or ""),
             file_path=str(item_data.get("file_path", "") or ""),
             series_id=int(search_series_id),
+            issue_id=int(issue_id),
             worker_id=processed.worker_id,
             duration_ms=processed.duration_ms,
         )
@@ -697,7 +618,7 @@ class IntegrityCheckerExecutor(JobExecutor):
                 level="INFO",
                 message="Queued replacement search for wanted issue.",
                 file_path=str(item_data.get("file_path", "") or ""),
-                extra={"series_id": int(search_series_id)},
+                extra={"series_id": int(search_series_id), "issue_id": int(issue_id)},
             )
         ]
 
@@ -709,6 +630,7 @@ def _schedule_replacement_search(
     item_id: str,
     file_path: str,
     series_id: int,
+    issue_id: int,
     worker_id: int | None,
     duration_ms: int,
 ) -> None:
@@ -718,9 +640,9 @@ def _schedule_replacement_search(
 
         level = "INFO"
         message = "Replacement search finished."
-        extra: dict[str, Any] = {"series_id": series_id}
+        extra: dict[str, Any] = {"series_id": series_id, "issue_id": issue_id}
         try:
-            result = await search_series_issues(series_id)
+            result = await search_series_issues(series_id, replacement_issue_id=issue_id)
             extra["search_result"] = result
             message = (
                 "Replacement search started "

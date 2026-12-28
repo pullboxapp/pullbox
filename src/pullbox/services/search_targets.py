@@ -743,15 +743,19 @@ async def load_series_wanted_search_targets(
     series_id: int,
     *,
     manual: bool = False,
+    replacement_issue_id: int | None = None,
 ) -> list[IssueSearchTarget]:
-    """Load all wanted issue targets for one series."""
-    result = await session.execute(
+    """Load wanted issues, optionally restricted to one quarantined copy."""
+    statement = (
         search_target_statement()
         .where(Issue.series_id == series_id)
         .where(Issue.status == IssueStatus.WANTED)
         .where(missing_issue_filter(manual=manual))
         .order_by(Issue.issue_number, Issue.issue_number_text, Issue.id)
     )
+    if replacement_issue_id is not None:
+        statement = statement.where(Issue.id == replacement_issue_id, Series.monitored.is_(True))
+    result = await session.execute(statement)
     return await search_targets_from_rows(session, result.all())
 
 

@@ -33,7 +33,7 @@ from pullbox.services.story_arc_series_detachment import reserve_series_arc_work
 from pullbox.utilities.settings import utility_trash_destination
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Awaitable, Callable, Sequence
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -246,6 +246,7 @@ async def dispose_files(
     folders: Sequence[Path] = (),
     series_folders: dict[int, tuple[Path, ...]] | None = None,
     verified: dict[int, VerifiedFile] | None = None,
+    before_detach: Callable[[], Awaitable[None]] | None = None,
 ) -> dict[Path, Path | None]:
     """Reserve the entire selection before the first rename, including bulk requests."""
     if verified is None:
@@ -293,6 +294,8 @@ async def dispose_files(
         else:
             await _require_no_additional_copies(session, issue_ids)
         await _recheck_files(session, verified)
+        if before_detach:
+            await before_detach()
         if series_folders is None:
             await detach_arc_sources(session, [file.id for file in files], verified)
             await remember_cover_choices(

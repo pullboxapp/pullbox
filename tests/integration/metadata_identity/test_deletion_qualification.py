@@ -101,6 +101,7 @@ async def test_managed_archive_lifecycle(
     if suffix == ".cbr":
         # The fixture is a stored RAR4. It does not require an external decompressor.
         monkeypatch.setattr("pullbox.core.rar_backend.configure_rarfile_backend", lambda: None)
+        monkeypatch.setattr("pullbox.core.archive.configure_rarfile_backend", lambda: None)
     documents = _book(source, "First")
     original = source.read_bytes()
     async with factory.begin() as db:

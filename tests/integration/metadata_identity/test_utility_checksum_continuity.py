@@ -99,6 +99,8 @@ async def test_integrity_report_does_not_adopt_reordered_pages(
     if proof != "missing":
         assert job.warning_count == 1 and "checksum" in item.warning_message.lower()
         assert "review" in item.warning_message.lower()
+    else:
+        assert job.warning_count == 1 and "no verified checksum" in item.warning_message.lower()
     assert path.read_bytes() == changed
 
 
@@ -106,12 +108,13 @@ async def test_integrity_report_does_not_adopt_reordered_pages(
 async def test_quarantine_respects_tracked_checksum(identity_probe_db, tmp_path, changed):
     _, factory, _ = identity_probe_db
     source = tmp_path / "Broken 001.cbz"
-    source.write_bytes(b"broken")
+    source.write_bytes(b"PK\x03\x04broken")
     async with factory.begin() as session:
         file = await _create_tracked_library_file(session, source, library_root_path=tmp_path)
+        file.issue.status = IssueStatus.OWNED
         file.file_hash = hashlib.sha256(source.read_bytes()).hexdigest()
     if changed:
-        source.write_bytes(b"edited")
+        source.write_bytes(b"PK\x03\x04edited")
     _, item = await _run(factory, "check", source, tmp_path / "trash", corrupt_action="quarantine")
     result = json.loads(item.after_state)
     assert result["status"] == "corrupt"
@@ -119,11 +122,11 @@ async def test_quarantine_respects_tracked_checksum(identity_probe_db, tmp_path,
     async with factory() as session:
         saved = await session.get(LibraryFile, file.id)
         if changed:
-            assert result["action"] == "report" and source.read_bytes() == b"edited"
+            assert result["action"] == "report" and source.read_bytes() == b"PK\x03\x04edited"
             assert saved.file_hash == file.file_hash
         else:
             assert saved is None and not source.exists()
-            assert Path(result["trash_path"]).read_bytes() == b"broken"
+            assert Path(result["trash_path"]).read_bytes() == b"PK\x03\x04broken"
 
 
 async def test_repack_refuses_output_changed_before_registration(identity_probe_db, tmp_path):

@@ -12,7 +12,9 @@ from pullbox.core.exceptions import ValidationError
 from pullbox.models import Issue, IssueVariant, LibraryFile, LibraryFileVariant
 from pullbox.models.issue import IssueStatus
 from pullbox.models.library import FileFormat, LibraryFileStorageMode, MatchConfidence
-from pullbox.services.file_variants import placement
+from pullbox.services import db_check_continuity as continuity
+from pullbox.services.file_variants import placement, recover_cover_choice
+from pullbox.services.story_arc_sync_queue import enqueue_story_arc_sync_work
 from pullbox.utilities.base_executor import ApplyResult, ItemResult
 from pullbox.utilities.executors.rollback_files import (
     Restore,
@@ -85,6 +87,8 @@ async def _restore_registration(
     if not snapshot:
         return
     issue = await _checked_issue(session, before, True)
+    if issue and "continuity" in before:
+        await continuity.require_current(session, [issue.id], before["continuity"])
     if (
         snapshot["storage_mode"] != LibraryFileStorageMode.MANAGED.value
         or snapshot["file_path"] != str(restore.original)
@@ -92,7 +96,11 @@ async def _restore_registration(
         or await session.get(LibraryFile, snapshot["id"]) is not None
         or (
             issue
-            and await session.scalar(select(LibraryFile.id).where(LibraryFile.issue_id == issue.id))
+            and await session.scalar(
+                select(LibraryFile.id).where(
+                    (LibraryFile.issue_id == issue.id) | (LibraryFile.copy_issue_id == issue.id)
+                )
+            )
         )
     ):
         raise ValidationError("The quarantined file or issue has a new owner. Review the library.")
@@ -113,6 +121,19 @@ async def _restore_registration(
         _restore_report(issue, before)
     await session.flush()
     choice = before.get("cover_decision")
+    if "history" in before:
+        await continuity.restore_history(session, before)
+        if choice:
+            await recover_cover_choice(session, file, verified_restore_digest=restore.backup.digest)
+            await session.flush()
+            restored = await session.scalar(
+                select(LibraryFileVariant.variant_id).where(
+                    LibraryFileVariant.library_file_id == file.id
+                )
+            )
+            if restored != choice["variant_id"]:
+                raise ValidationError("Review the digital cover before restoring this issue.")
+        return
     if choice and choice["placement"] == placement(file):
         if choice["variant_id"] is not None:
             variant = await session.get(IssueVariant, choice["variant_id"])
@@ -151,6 +172,10 @@ async def restore_integrity(
         await _restore_registration(session, before, restore)
         if staged:
             publish_restore(restore, staged, session)
+        if "history" in before:
+            restored = await session.get(LibraryFile, before["file_id"])
+            if restored:
+                await enqueue_story_arc_sync_work(session, restored)
     except BaseException:
         if staged and staged != restore.backup:
             _remove_unchanged(staged)

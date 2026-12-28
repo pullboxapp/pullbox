@@ -70,8 +70,17 @@ These checks are local and do not fetch provider metadata.
 Quick and Deep Integrity Check report archive health separately from checksum
 agreement. A readable but changed file gets a warning. Checking a file never
 replaces a saved checksum or establishes a missing one. With quarantine enabled,
-a damaged file with a known checksum must still match before it can be moved.
-Referenced files stay in place.
+only confirmed damage to a managed primary file with a matching trusted
+checksum can move it to Trash. Unregistered files, references and issues with
+additional copies stay in place. A missing file, unsupported format, reader
+limit, access error or file changed during inspection is not confirmed damage.
+Quick and Deep count visible reader pages, never catalog or XML page counts.
+Deep also checks individual pages. Report only is the default.
+
+Quarantine rechecks ownership and carries forward protected cover choices,
+chapter references and synchronization and conversion history. Optional
+replacement searches run only for the affected issue, after commit, subject
+to the usual automatic acquisition checks. They never widen to the series.
 
 Library Convert, File Type Converter and Mass Convert stop before conversion
 if a known checksum disagrees. On success they register the final output

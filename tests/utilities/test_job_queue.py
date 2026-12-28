@@ -1103,7 +1103,7 @@ class TestIntegrityQueueIntegration:
         series_dir = library_root / "Saga (2012)"
         series_dir.mkdir(parents=True)
         source = series_dir / "Saga 001.cbz"
-        source.write_bytes(b"GARBAGE")
+        source.write_bytes(b"PK\x03\x04truncated")
         trash_dir = library_root / ".trash"
 
         publisher = Publisher(name="Image")
@@ -1136,10 +1136,11 @@ class TestIntegrityQueueIntegration:
         db_session.add(library_file)
         await db_session.flush()
 
-        searched_series_ids: list[int] = []
+        library_file.file_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+        searched: list[tuple[int, int]] = []
 
-        async def _fake_search(series_id: int) -> dict[str, int]:
-            searched_series_ids.append(series_id)
+        async def _fake_search(series_id: int, *, replacement_issue_id: int) -> dict[str, int]:
+            searched.append((series_id, replacement_issue_id))
             return {"wanted": 1, "sent": 0, "queued": 0}
 
         monkeypatch.setattr("pullbox.tasks.search_task.search_series_issues", _fake_search)
@@ -1169,7 +1170,7 @@ class TestIntegrityQueueIntegration:
         assert job.state == JobState.COMPLETED
         assert issue.status == IssueStatus.WANTED
         assert issue.integrity_status == "corrupt"
-        assert searched_series_ids == [series.id]
+        assert searched == [(series.id, issue.id)]
         assert not source.exists()
         assert list(trash_dir.rglob(source.name))
         integrity_details = json.loads(issue.integrity_details or "{}")
@@ -1191,7 +1192,7 @@ class TestIntegrityQueueIntegration:
         series_dir = library_root / "Planetary (1999)"
         series_dir.mkdir(parents=True)
         source = series_dir / "Planetary 001.cbz"
-        original_bytes = b"GARBAGE"
+        original_bytes = b"PK\x03\x04truncated"
         source.write_bytes(original_bytes)
         trash_dir = library_root / ".trash"
 
@@ -1222,6 +1223,7 @@ class TestIntegrityQueueIntegration:
             issue=issue,
             library_root=root,
         )
+        library_file.file_hash = hashlib.sha256(original_bytes).hexdigest()
         db_session.add(library_file)
         await db_session.flush()
 
