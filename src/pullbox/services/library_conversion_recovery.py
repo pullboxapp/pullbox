@@ -84,10 +84,15 @@ async def _require_conversion_metadata(
         raise ValidationError(
             "File metadata needs review before conversion can continue."
         ) from None
+    limit = await get_archive_size_limit_bytes(session)
+    if not published and plan.used_sync_exemption:
+        from pullbox.services.metadata_sync_exemption import require_conversion_approval
+
+        await require_conversion_approval(session, binding, plan.original.digest, limit)
     if (
         conversion_metadata_digest(
             binding.metadata,
-            await get_archive_size_limit_bytes(session),
+            limit,
             await is_dangerous_file_blocking_enabled(session),
         )
         != plan.metadata_state_digest

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 
+from pullbox.core.exceptions import ValidationError
 from pullbox.models import LibraryFile
 from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication
 from pullbox.models.library import LibraryFileStorageMode
@@ -17,7 +18,10 @@ from pullbox.services.library_mutation_coordination import lock_file_mutation_ad
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from pullbox.services.archive_metadata_binding import ArchiveMetadataTarget
+    from pullbox.services.archive_metadata_binding import (
+        ArchiveMetadataBinding,
+        ArchiveMetadataTarget,
+    )
     from pullbox.services.archive_metadata_publication import ArchivePublicationPlan
 
 KEY = "metadata_sync_size"
@@ -62,15 +66,77 @@ def _receipt(
     )
 
 
-def _matches(file: LibraryFile, target: ArchiveMetadataTarget, digest: str, limit: int) -> bool:
+def approval_matches(
+    file: LibraryFile, binding: ArchiveMetadataBinding, digest: str | None, limit: int
+) -> bool:
     saved = (file.naming_snapshot or {}).get(KEY)
     return (
         file.storage_mode is LibraryFileStorageMode.MANAGED
+        and digest is not None
         and file.file_hash == digest
-        and target.path.suffix.casefold() == ".cbz"
+        and binding.file_path.casefold().endswith(".cbz")
         and isinstance(saved, dict)
-        and saved == _receipt(target, digest, limit, shared=saved.get("scope") == SHARED)
+        and saved
+        == size_receipt(
+            binding.library_file_id,
+            binding.library_root_id,
+            binding.root_path,
+            binding.file_path,
+            binding.metadata.series.local_id,
+            binding.metadata.issues[0].local_id,
+            digest,
+            limit,
+            shared=saved.get("scope") == SHARED,
+        )
     )
+
+
+def _matches(file: LibraryFile, target: ArchiveMetadataTarget, digest: str, limit: int) -> bool:
+    return approval_matches(file, target.binding, digest, limit)
+
+
+async def require_conversion_approval(
+    session: AsyncSession, binding: ArchiveMetadataBinding, digest: str, limit: int
+) -> None:
+    """Recheck the original authorization under the conversion publication lock."""
+    file = await session.get(
+        LibraryFile, binding.library_file_id, with_for_update=True, populate_existing=True
+    )
+    if not file or not approval_matches(file, binding, digest, limit):
+        raise ValidationError("The file's size approval changed. Review the file before retrying.")
+
+
+async def follow_repack(session: AsyncSession, file: LibraryFile, output_digest: str) -> None:
+    """Move only an intact approval with a verified same-path replacement or rollback."""
+    from pullbox.models import Issue, LibraryRoot
+
+    saved = (file.naming_snapshot or {}).get(KEY)
+    issue_id = file.issue_id
+    if not isinstance(saved, dict) or not file.file_hash or issue_id is None:
+        return
+    limit = saved.get("limit_bytes")
+    if type(limit) is not int or limit <= 0:
+        return
+    series_id = await session.scalar(select(Issue.series_id).where(Issue.id == issue_id))
+    root = await session.get(LibraryRoot, file.library_root_id)
+    if root is None or series_id is None:
+        return
+
+    def receipt(digest: str) -> dict[str, int | str]:
+        return size_receipt(
+            file.id,
+            root.id,
+            root.path,
+            file.file_path,
+            series_id,
+            issue_id,
+            digest,
+            limit,
+            shared=saved.get("scope") == SHARED,
+        )
+
+    if saved == receipt(file.file_hash):
+        file.naming_snapshot = {**(file.naming_snapshot or {}), KEY: receipt(output_digest)}
 
 
 def record_exemption(file: LibraryFile, plan: ArchivePublicationPlan) -> None:

@@ -14,6 +14,7 @@ import structlog
 from sqlalchemy import func, select
 
 from pullbox.core.exceptions import JobCancelledError, ValidationError
+from pullbox.core.file_safety import get_archive_size_limit_bytes
 from pullbox.models import LibraryFile
 from pullbox.models.library import LibraryFileStorageMode
 from pullbox.models.library_conversion import LibraryConversion
@@ -34,9 +35,13 @@ from pullbox.services.library_conversion_files import (
 from pullbox.services.library_conversion_recovery import read_conversion_binding, recover_conversion
 from pullbox.services.library_convert_service import convert_library_file
 from pullbox.services.metadata_sync import pair_review_reason
+from pullbox.services.metadata_sync_exemption import approval_matches
+from pullbox.services.metadata_sync_size import measure_size_review
 from pullbox.utilities.base_executor import ItemResult, ProcessedItem
+from pullbox.utilities.executors.archive_metadata_staging import ArchiveMetadataStagingError
 from pullbox.utilities.executors.rollback_registration import registration
 from pullbox.utilities.import_guards import ensure_no_active_import_file_mutation
+from pullbox.utilities.logging_config import persist_runtime_utility_log
 from pullbox.utilities.models import ItemState, JobState, JobType, UtilityJob, UtilityJobItem
 
 logger = structlog.get_logger(__name__)
@@ -94,6 +99,8 @@ async def completed_receipt(factory: Any, item_id: str) -> ProcessedItem | None:
                 "original_path": str(plan.backup.path),
                 "metadata_embedded": True,
                 "verified": True,
+                "size_exemption_used": plan.used_sync_exemption,
+                "issue_id": binding.issue_id,
                 "conversion_plan": encoded,
                 "registration": registration(owner),
             },
@@ -101,8 +108,9 @@ async def completed_receipt(factory: Any, item_id: str) -> ProcessedItem | None:
                 (
                     "INFO",
                     "Converted with reconciled ComicInfo.xml and MetronInfo.xml; "
-                    "original backed up.",
-                    {},
+                    "original backed up."
+                    + (" Used the saved file size approval." if plan.used_sync_exemption else ""),
+                    {"issue_id": binding.issue_id, "size_exemption_used": plan.used_sync_exemption},
                 )
             ],
         )
@@ -128,10 +136,21 @@ async def process_paired_mass(
             log_entries=[("WARNING", reason, {})],
         )
 
-    def review(reason: str) -> ProcessedItem:
+    def review(
+        reason: str, *, fields: list[str] | None = None, outcome: str = "metadata_review"
+    ) -> ProcessedItem:
         result = skipped(reason)
-        result.after_state.update(outcome="metadata_review", issue_id=issue_id)
+        detail = {"outcome": outcome, "issue_id": issue_id, "fields": fields or []}
+        result.after_state.update(detail)
+        result.log_entries = [("WARNING", f"{source.name}: {reason}", detail)]
         return result
+
+    def size_review() -> ProcessedItem:
+        return review(
+            f"The expanded comic exceeds the {limit // 1048576} MiB limit. "
+            "Review the archive size before retrying. The original was not changed.",
+            outcome="size_review",
+        )
 
     async def check_control(job_id: str) -> None:
         async with factory() as session:
@@ -170,6 +189,7 @@ async def process_paired_mass(
                 )
             issue_id = file.issue_id
             file_id = file.id
+            limit = await get_archive_size_limit_bytes(session)
             await require_unowned_metadata_file(session, file.id)
             try:
                 binding = await read_conversion_binding(session, source)
@@ -190,6 +210,7 @@ async def process_paired_mass(
                     "path": str(source),
                     "format": source.suffix.lstrip("."),
                     "has_comicinfo": file.has_comicinfo,
+                    "issue_id": issue_id,
                 }
             )
             item.before_state = json.dumps(before)
@@ -222,9 +243,10 @@ async def process_paired_mass(
                         raise ValidationError(file_metadata_error(exc)) from exc
                     return review(file_metadata_error(exc))
                 except ArchiveMetadataRenderError as exc:
+                    if exc.code == "archive_decompressed_size":
+                        return size_review()
                     if exc.code in {
                         "archive_unreadable",
-                        "archive_decompressed_size",
                         "unsafe_comicinfo_archive",
                         "approval_changed",
                         "file_changed",
@@ -234,16 +256,37 @@ async def process_paired_mass(
             preview = prepared.preview
             if preview.file_id != file_id or prepared.target.path != source:
                 raise ValidationError("The issue file changed. Preview Mass Convert again.")
+            fields = [
+                "Summary" if conflict.key == "issue.description" else conflict.label
+                for conflict in preview.conflicts
+            ]
+            if source.suffix.casefold() == ".cbz" and not approval_matches(
+                file, prepared.target.binding, file.file_hash, limit
+            ):
+                size = await asyncio.to_thread(
+                    measure_size_review, prepared.target, preview.review_key, limit
+                )
+                if size:
+                    return review(
+                        f"Expanded size exceeds the {limit // 1048576} MiB limit. "
+                        "Review the size in Rescan or metadata synchronization, save a "
+                        "file-specific approval, then preview Mass Convert again.",
+                        fields=fields,
+                        outcome="size_review",
+                    )
             if (
                 preview.publisher_id_removal
                 or preview.rating_confirmation
                 or preview.credit_removals
             ):
-                return review("Confirm the proposed changes in Edit metadata before converting.")
+                return review(
+                    "Confirm the proposed changes in Edit metadata before converting.",
+                    fields=fields,
+                )
             if not (preview.ready and preview.unchanged and not preview.conflicts) and (
                 reason := pair_review_reason(prepared, allow_conversion=True)
             ):
-                return review(reason)
+                return review(reason, fields=fields)
             await check_control(job_id)
             async with factory() as session:
                 await convert_library_file(
@@ -305,6 +348,11 @@ async def process_paired_mass(
             receipt = await completed_receipt(factory, item_id)
             if receipt is not None:
                 return receipt
+        if isinstance(exc.__cause__, ArchiveMetadataStagingError):
+            if exc.__cause__.code == "archive_decompressed_size":
+                return size_review()
+            if exc.__cause__.code == "metadata_conflict":
+                return review("Review the file in Edit metadata before converting.")
         return ProcessedItem(item_id, ItemResult.FAILED, error_message=str(exc))
 
 
@@ -350,7 +398,7 @@ async def recover_paired_mass_jobs(factory: Any) -> None:
                     continue
             except (ValidationError, OSError, ValueError):
                 logger.warning("mass_conversion_receipt_needs_review", item_id=item_id)
-                continue
+                receipt = None
             async with factory.begin() as session:
                 item = await session.get(UtilityJobItem, item_id)
                 if item is None or item.state not in {ItemState.PENDING, ItemState.IN_PROGRESS}:
@@ -358,19 +406,52 @@ async def recover_paired_mass_jobs(factory: Any) -> None:
                 job = await session.get(UtilityJob, item.job_id)
                 if job is None:
                     continue
-                item.state = ItemState.COMPLETED
-                item.before_state = json.dumps(receipt.before_state)
-                item.after_state = json.dumps(receipt.after_state)
-                item.error_message = None
-                item.completed_at = datetime.now(UTC).isoformat()
-                job.completed_items = await session.scalar(
-                    select(func.count())
-                    .select_from(UtilityJobItem)
-                    .where(
-                        UtilityJobItem.job_id == job.id, UtilityJobItem.state == ItemState.COMPLETED
+                if receipt is None:
+                    # An existing journal is never permission to replay a conversion.
+                    item.state = ItemState.FAILED
+                    item.error_message = (
+                        "Conversion recovery could not verify the files. Check the source, "
+                        "CBZ and Trash before retrying. No conversion was replayed."
                     )
+                else:
+                    item.state = ItemState.COMPLETED
+                    receipt.after_state["recovered"] = True
+                    item.before_state = json.dumps(receipt.before_state)
+                    item.after_state = json.dumps(receipt.after_state)
+                    item.error_message = None
+                item.completed_at = datetime.now(UTC).isoformat()
+                persist_runtime_utility_log(
+                    session,
+                    configured_level="INFO",
+                    job_id=job.id,
+                    item_id=item.id,
+                    file_path=item.file_path,
+                    level="ERROR" if item.error_message else "INFO",
+                    message=item.error_message
+                    or "Verified conversion and restored rollback details after restart.",
+                    extra={"recovered": receipt is not None},
                 )
-                if job.completed_items == job.total_items and job.state != JobState.CANCELLING:
-                    job.state = JobState.COMPLETED
+                await session.flush()
+                counts = dict(
+                    (
+                        await session.execute(
+                            select(UtilityJobItem.state, func.count())
+                            .where(UtilityJobItem.job_id == job.id)
+                            .group_by(UtilityJobItem.state)
+                        )
+                    )
+                    .tuples()
+                    .all()
+                )
+                job.completed_items = counts.get(ItemState.COMPLETED, 0)
+                job.failed_items = counts.get(ItemState.FAILED, 0)
+                job.skipped_items = counts.get(ItemState.SKIPPED, 0)
+                settled = job.completed_items + job.failed_items + job.skipped_items
+                if settled == job.total_items and job.state != JobState.CANCELLING:
+                    if job.failed_items and not job.completed_items:
+                        job.state = JobState.FAILED
+                        job.error_message = "Check the Mass Convert exceptions before retrying."
+                    else:
+                        job.state = JobState.COMPLETED
                     job.completed_at = item.completed_at
                 await project_utility_operation_progress(session, job)

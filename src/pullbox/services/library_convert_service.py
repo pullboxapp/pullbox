@@ -97,6 +97,10 @@ async def _sync_converted_file_record(
         or _fingerprint(updated_path) != verified_output.fingerprint
     ):
         raise ValidationError("The converted output changed. Review the file before retrying.")
+    if before_path == after_path and updated_format == FileFormat.CBZ:
+        from pullbox.services.metadata_sync_exemption import follow_repack
+
+        await follow_repack(session, library_file, verified_output.digest)
     library_file.file_path = after_path
     library_file.file_name = updated_path.name
     library_file.file_format = updated_format
@@ -218,7 +222,8 @@ async def convert_library_file(
             limit = await get_archive_size_limit_bytes(session)
             policy_limit = limit
             if (
-                reviewed_metadata is not None
+                not file_sync
+                and reviewed_metadata is not None
                 and reviewed_metadata.approved_resource_limit is not None
             ):
                 limit = max(limit, reviewed_metadata.approved_resource_limit)
@@ -228,10 +233,25 @@ async def convert_library_file(
         same_path_repack = repack_cbz and metadata_state is not None and target == source
         if not same_path_repack and (target.exists() or target.is_symlink() or target == source):
             raise FileExistsError
+        owner = (
+            await session.get(LibraryFile, reviewed_metadata.preview.file_id)
+            if same_path_repack and file_sync and reviewed_metadata
+            else None
+        )
         await session.commit()
         from pullbox.services.acquisition_projection import InitialProjection
 
         projection = None
+        used_sync_exemption = False
+        if owner is not None and reviewed_metadata and policy_limit:
+            from pullbox.services.metadata_sync_exemption import checked_sync_limit
+
+            budget = await checked_sync_limit(
+                owner, reviewed_metadata.target, reviewed_metadata.preview.review_key, policy_limit
+            )
+            if budget:
+                limit = budget
+                used_sync_exemption = True
         if reviewed_metadata and (
             reviewed_metadata.genre_projection or reviewed_metadata.arc_projection
         ):
@@ -255,6 +275,7 @@ async def convert_library_file(
             projection=projection,
             issue_only=acquisition,
             file_sync=reviewed_metadata if file_sync else None,
+            used_sync_exemption=used_sync_exemption,
             verified_collection=bool(
                 reviewed_metadata and reviewed_metadata.target.binding.verified_collection
             ),

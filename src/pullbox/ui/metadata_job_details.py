@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
@@ -10,7 +11,7 @@ from sqlalchemy import select
 from pullbox.services import series_provider_sync
 from pullbox.services.series_sync_diagnostics import clean
 from pullbox.utilities.job_log_api import parse_job_log_extra
-from pullbox.utilities.models import JobState, JobType, UtilityJobLog
+from pullbox.utilities.models import ItemState, JobState, JobType, UtilityJobItem, UtilityJobLog
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,9 +21,55 @@ if TYPE_CHECKING:
 _PAGE_SIZE = 20
 
 
+async def _conversion_exceptions(
+    session: AsyncSession, job: UtilityJob, page: int
+) -> dict[str, Any] | None:
+    # Item results survive log filtering and include receipt recovery after restart.
+    items = (
+        await session.scalars(
+            select(UtilityJobItem)
+            .where(
+                UtilityJobItem.job_id == job.id,
+                UtilityJobItem.state.in_((ItemState.FAILED, ItemState.SKIPPED)),
+            )
+            .order_by(UtilityJobItem.item_index, UtilityJobItem.id)
+            .offset((page - 1) * _PAGE_SIZE)
+            .limit(_PAGE_SIZE + 1)
+        )
+    ).all()
+    if not items and not job.error_message:
+        return None
+    rows: list[dict[str, Any]] = []
+    for item in items[:_PAGE_SIZE]:
+        details = parse_job_log_extra(item.after_state)
+        issue_id = details.get("issue_id") or parse_job_log_extra(item.before_state).get("issue_id")
+        reason = item.error_message or item.warning_message or details.get("reason")
+        label = Path(item.file_path).name if item.file_path else "Comic file"
+        rows.append(
+            {
+                "level": "ERROR" if item.state == ItemState.FAILED else "WARNING",
+                "message": f"{label}: {reason or 'Review the file before retrying.'}",
+                "fields": details.get("fields") or [],
+                "issue_id": issue_id if type(issue_id) is int and issue_id > 0 else None,
+            }
+        )
+    if not rows:
+        rows.append({"message": job.error_message, "level": "ERROR"})
+    return {
+        "rows": rows,
+        "run_id": job.id,
+        "page": page,
+        "more": len(items) > _PAGE_SIZE,
+        "matches": False,
+        "retry": False,
+    }
+
+
 async def metadata_exceptions(
     session: AsyncSession, job: UtilityJob, page: int = 1
 ) -> dict[str, Any] | None:
+    if job.job_type == JobType.MASS_CONVERT_PIPELINE:
+        return await _conversion_exceptions(session, job, page)
     if job.job_type not in (JobType.SERIES_METADATA_SYNC, JobType.FILE_METADATA):
         return None
     if job.sync_fields.get("sync_scope") or not (

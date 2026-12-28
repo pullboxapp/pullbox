@@ -73,6 +73,7 @@ class ConversionPlan(BaseModel):
     reviewed_metadata: tuple[MetadataSnapshot, MetadataSnapshot] | None = None
     projection: InitialProjection | None = Field(default=None, exclude_if=lambda v: v is None)
     issue_only: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
+    used_sync_exemption: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
 
     @property
     def same_path(self) -> bool:
@@ -125,6 +126,7 @@ def decode_plan(encoded: str) -> ConversionPlan:
         or (plan.reviewed_metadata is not None and plan.metadata_state_digest is None)
         or (plan.projection is not None and plan.metadata_state_digest is None)
         or (plan.issue_only and plan.reviewed_metadata is None)
+        or (plan.used_sync_exemption and not plan.same_path)
     ):
         raise ValidationError("Conversion recovery evidence is invalid.")
     return plan
@@ -229,6 +231,7 @@ async def prepare_conversion(
     projection: InitialProjection | None = None,
     issue_only: bool = False,
     file_sync: "PreparedFileMetadata | None" = None,
+    used_sync_exemption: bool = False,
     verified_collection: bool = False,
     corrections: frozenset[str] = frozenset(),
     shared_choices: SharedXmlChoices | None = None,
@@ -336,6 +339,7 @@ async def prepare_conversion(
                 # A conversion may project the library into XML, not adopt file values
                 # into the library. Only editor-approved writes persist those snapshots.
                 reviewed_metadata=None if file_sync else reviewed,
+                used_sync_exemption=used_sync_exemption,
                 projection=projection,
                 issue_only=issue_only,
             )

@@ -596,6 +596,15 @@ async def prepare_file_metadata(
             for member in (files.comicinfo, files.metroninfo)
         ):
             raise ArchiveMetadataRenderError("unsafe_comicinfo_archive")
+        if (
+            automatic_pair
+            and expected_file_id is not None
+            and any(
+                MetadataReadDiagnostic.SOLID_SCAN_LIMIT in member.diagnostics
+                for member in (files.comicinfo, files.metroninfo)
+            )
+        ):
+            raise ArchiveMetadataRenderError("archive_decompressed_size")
         if files.comicinfo.entry_count > 1 or files.metroninfo.entry_count > 1:
             raise ArchiveMetadataRenderError("comicinfo_layout")
         if isinstance(editor, ManagedIssueReview) and editor.comicinfo_merge:

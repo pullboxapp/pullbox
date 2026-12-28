@@ -9760,6 +9760,9 @@ function utilitiesQueue(config) {
     },
 
     hasMetadataExceptions: function (job) {
+      if (job.job_type === "mass_convert_pipeline") {
+        return !!(job.skipped_items || job.failed_items);
+      }
       return !job.sync_scope && ["series_metadata_sync", "file_metadata"].includes(job.job_type)
         && !!(job.warning_count || job.failed_items);
     },

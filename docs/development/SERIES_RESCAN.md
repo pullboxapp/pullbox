@@ -94,6 +94,17 @@ Conflicting files stay untouched for review in Edit metadata; other files
 can finish. With synchronization off, conversion preserves embedded metadata
 without applying library values.
 
+For a CBZ repack with synchronization, a saved metadata size approval applies
+only to the approved copy and limit. Pullbox verifies the original checksum
+and checks the approval again before publication. A verified repack or rollback
+updates the approval for the new checksum without expanding its scope or
+restoring revoked approval. This does not change the global size limit.
+
+Queue and History show the affected file, review reason and an issue link
+when a match is available. Recovery verifies the published CBZ and backup
+before restoring rollback details. Unverifiable conversions are marked failed
+for inspection, not replayed.
+
 ## Historical Checksum Recovery
 
 For older conversions that omitted the library checksum, Pullbox can compare
