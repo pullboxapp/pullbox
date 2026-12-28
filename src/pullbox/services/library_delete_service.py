@@ -24,6 +24,8 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.sql.elements import ColumnElement
 
+    from pullbox.services.deletion_preview import DeleteReview
+
 
 def _is_relative_to(path: Path, other: Path) -> bool:
     try:
@@ -249,6 +251,7 @@ async def delete_library_entry(
     delete_files: bool = False,
     delete_folder: bool = False,
     trash_dir: Path | None = None,
+    review: DeleteReview | None = None,
 ) -> LibraryDeleteOutcome:
     """Delete or trash a single library browser target and sync tracked DB state."""
     if kind == "root":
@@ -264,6 +267,7 @@ async def delete_library_entry(
             delete_folder=True,
             trash_dir=trash_dir,
             folder_path_override=target,
+            review=review,
         )
         return LibraryDeleteOutcome(
             kind=kind,
@@ -334,6 +338,7 @@ async def delete_library_entry(
         tracked_files,
         trash=trash_dir,
         folders=[target] if kind == "folder" and not referenced_files else [],
+        review=review,
     )
     result_path = removed.get(target)
 

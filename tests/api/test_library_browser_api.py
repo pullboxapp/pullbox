@@ -685,6 +685,16 @@ async def test_library_folder_rename_updates_descendant_series_and_file_paths(
         assert library_file.file_name == original_series_file.name
 
 
+async def _delete_headers(client, path: Path) -> dict[str, str]:  # type: ignore[no-untyped-def]
+    headers = _csrf_header_for(client)
+    preview = await client.post(
+        "/api/v1/library/browser/delete-preview", json={"path": str(path)}, headers=headers
+    )
+    assert preview.status_code == 200, preview.text
+    action = "folder" if path.is_dir() else "files"
+    return {**headers, "X-Deletion-Preview": preview.json()["preview"]["tokens"][action]}
+
+
 @pytest.mark.asyncio
 async def test_library_delete_moves_tracked_file_and_updates_issue_status(
     authenticated_client,
@@ -696,7 +706,7 @@ async def test_library_delete_moves_tracked_file_and_updates_issue_status(
     response = await authenticated_client.post(
         "/api/v1/library/browser/delete",
         json={"path": str(tracked_file)},
-        headers=_csrf_header_for(authenticated_client),
+        headers=await _delete_headers(authenticated_client, tracked_file),
     )
 
     assert response.status_code == 200
@@ -727,7 +737,7 @@ async def test_library_delete_catalog_ancestor_folder_is_rejected(
     response = await authenticated_client.post(
         "/api/v1/library/browser/delete",
         json={"path": str(folder)},
-        headers=_csrf_header_for(authenticated_client),
+        headers={**_csrf_header_for(authenticated_client), "X-Deletion-Preview": "invalid"},
     )
 
     assert response.status_code == 422
@@ -750,7 +760,7 @@ async def test_library_delete_series_folder_routes_to_series_delete_behavior(
         json={
             "path": str(folder),
         },
-        headers=_csrf_header_for(authenticated_client),
+        headers=await _delete_headers(authenticated_client, folder),
     )
 
     assert response.status_code == 200
@@ -781,7 +791,7 @@ async def test_library_delete_series_without_issues_preserves_unregistered_comic
         json={
             "path": str(folder),
         },
-        headers=_csrf_header_for(authenticated_client),
+        headers=await _delete_headers(authenticated_client, folder),
     )
 
     assert response.status_code == 200
@@ -1068,6 +1078,7 @@ async def test_library_browser_validation_and_wrapper_branches(
             LibraryBrowserDeleteRequest(path=str(root_path)),
             object(),
             db_session,
+            "invalid",
         )
 
     async def fake_rename(_session, *, source, target, kind):  # type: ignore[no-untyped-def]
@@ -1094,10 +1105,14 @@ async def test_library_browser_validation_and_wrapper_branches(
         )
 
     monkeypatch.setattr(library_api, "delete_library_entry", fake_delete)
+    preview = await library_api.DeleteScope(browser_path=source, browser_kind="file").preview(
+        db_session, 1
+    )
     deleted = await library_api.delete_library_browser_entry(
         LibraryBrowserDeleteRequest(path=str(source)),
-        object(),
+        SimpleNamespace(id=1),
         db_session,
+        preview.tokens["files"],
     )
     assert deleted["status"] == "ok"
     assert deleted["source_path"] == str(source.resolve())

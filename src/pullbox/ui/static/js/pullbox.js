@@ -12070,7 +12070,15 @@ function libraryBrowserPage(config) {
       this.deleteFiles = false;
       this.deleteFolder = false;
       try {
-        this.modalEntry = await this.ensureEntryDetails(entry.path);
+        var result = await this.requestJson("/api/v1/library/browser/delete-preview", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": this.csrfToken() },
+          body: JSON.stringify({ path: entry.path }),
+        });
+        this.modalEntry = Object.assign(entry, {
+          deleteContext: result.delete_context,
+          deletePreview: result.preview,
+        });
         var mode = this.deleteMode();
         if (mode === "series") {
           this.deleteFolder = true;
@@ -12083,6 +12091,7 @@ function libraryBrowserPage(config) {
         }
       } catch (error) {
         this.modalError = error.message || "Failed to load delete details.";
+        this.dispatchToast(this.modalError, "error");
         this.contextTarget = null;
       } finally {
         this.modalLoading = false;
@@ -12377,7 +12386,7 @@ function libraryBrowserPage(config) {
     },
 
     submitDelete: async function () {
-      if (!this.modalEntry || !this.modalEntry.path) return;
+      if (!this.modalEntry || !this.modalEntry.deletePreview || this.actionSubmitting) return;
       this.actionSubmitting = true;
       this.modalError = "";
       try {
@@ -12386,6 +12395,7 @@ function libraryBrowserPage(config) {
           headers: {
             "Content-Type": "application/json",
             "X-CSRF-Token": this.csrfToken(),
+            "X-Deletion-Preview": this.modalEntry.deletePreview.tokens[this.deleteMode() === "file" ? "files" : "folder"],
           },
           body: JSON.stringify({
             path: this.modalEntry.path,
@@ -14441,6 +14451,23 @@ function _readJsonBody(response) {
     .catch(function () {
       return {};
     });
+}
+
+async function pbSeriesDeletePreview(ids, csrf) {
+  const response = await fetch("/api/v1/series/delete-preview", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+    body: JSON.stringify({ series_ids: ids.map(Number) }),
+  });
+  const data = await _readJsonBody(response);
+  if (!response.ok || !data?.tokens || data.titles.length !== ids.length) {
+    throw new Error(_extractApiErrorMessage(response, data, "Unable to review this selection. Refresh and try again."));
+  }
+  return data;
+}
+
+function pbSeriesDeletionToken(preview, files, folder) {
+  return preview.tokens[folder ? "folder" : files ? "files" : "records"];
 }
 
 function _extractApiErrorMessage(response, data, fallback) {
@@ -20143,6 +20170,7 @@ function issueDetailPage(config) {
     coverModalUrl: "",
     searching: false,
     togglingStatus: false,
+    reviewingIssueFile: false,
     deletingIssueFile: false,
     importing: false,
     cancellingImport: false,
@@ -20768,27 +20796,43 @@ function issueDetailPage(config) {
     },
 
     deleteIssueFile: async function () {
-      if (this.deletingIssueFile || !cfg.deleteFileUrl) return;
+      if (this.reviewingIssueFile || this.deletingIssueFile || !cfg.deleteFileUrl) return;
 
-      var confirmed = await pbConfirm({
-        title: "Delete Issue File",
-        message: cfg.deleteReferenced
-          ? "The referenced file will stay on disk. Only its link to this issue will be removed."
-          : cfg.deleteTrashEnabled
-            ? "The verified comic file will move to Trash. You can import the issue again."
-            : "Trash is off. The verified comic file will be permanently deleted.",
-        confirmText: cfg.deleteReferenced ? "Detach file" : cfg.deleteTrashEnabled ? "Move to Trash" : "Delete File",
-        destructive: true,
-      });
-      if (!confirmed) {
-        return;
-      }
-
-      this.deletingIssueFile = true;
+      this.reviewingIssueFile = true;
       try {
+        var result = await fetch(cfg.deleteFileUrl + "/delete-preview", {
+          method: "POST",
+          headers: { "X-CSRF-Token": this.csrfToken() },
+        });
+        var preview = await _readJsonBody(result);
+        if (!result.ok || !preview?.tokens) {
+          throw new Error(_extractApiErrorMessage(result, preview, "Unable to review this file. Refresh and try again."));
+        }
+        if (preview.unverified.length) {
+          throw new Error("Verify this file in Utilities > Reconcile metadata > Legacy file checksums before deleting it.");
+        }
+        var detach = preview.references.length || preview.missing.length;
+        var action = preview.references.length
+          ? "The referenced file will stay on disk. Only its link will be removed."
+          : preview.missing.length
+            ? "This file is missing. Only its library record will be removed."
+            : preview.trash_enabled
+              ? "The verified comic file will move to Trash."
+              : "Trash is off. The verified comic file will be permanently deleted.";
+        var confirmed = await pbConfirm({
+          title: "Delete Issue File",
+          message: action + " This issue will be marked " + preview.next_status + ". " +
+            (preview.chapter_count ? "Linked Story Arc chapters: " + preview.chapter_count + ". " : "") +
+            (preview.cover_selection_count ? "A digital cover is selected for this file. " : "") +
+            (preview.files[0] || preview.references[0] || preview.missing[0]),
+          confirmText: detach ? "Detach file" : preview.trash_enabled ? "Move to Trash" : "Delete File",
+          destructive: true,
+        });
+        if (!confirmed) return;
+        this.deletingIssueFile = true;
         var response = await fetch(cfg.deleteFileUrl, {
           method: "DELETE",
-          headers: { "X-CSRF-Token": this.csrfToken() },
+          headers: { "X-CSRF-Token": this.csrfToken(), "X-Deletion-Preview": preview.tokens.files },
         });
         if (!response.ok) {
           var data = await response.json().catch(function () {
@@ -20804,6 +20848,8 @@ function issueDetailPage(config) {
           error.message || "Failed to delete issue file.",
           "error"
         );
+      } finally {
+        this.reviewingIssueFile = false;
       }
     },
   });
@@ -20814,10 +20860,6 @@ function seriesDetailPage(config) {
 
   return {
     followUpIssueSuffix: new URLSearchParams(window.location.search).get("import_source") === "copy" ? "?import_source=copy" : "",
-    showDeleteModal: false,
-    deleteFiles: false,
-    deleteFolder: false,
-    deleting: false,
     coverModalOpen: false,
     coverModalUrl: "",
     monitored: false,
@@ -21302,50 +21344,6 @@ function seriesDetailPage(config) {
         })
         .finally(function () {
           self.searching = false;
-        });
-    },
-
-    openDeleteModal: function () {
-      this.showDeleteModal = true;
-    },
-
-    closeDeleteModal: function () {
-      this.showDeleteModal = false;
-      this.deleteFiles = false;
-      this.deleteFolder = false;
-      this.deleting = false;
-    },
-
-    syncDeleteOptions: function () {
-      if (this.deleteFolder) {
-        this.deleteFiles = true;
-        return;
-      }
-      this.deleteFiles = false;
-    },
-
-    submitDelete: function () {
-      var self = this;
-      if (self.deleting) return;
-      self.deleting = true;
-      fetch(cfg.deleteUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-CSRF-Token": self.csrfToken(),
-        },
-        body: JSON.stringify({
-          delete_files: self.deleteFiles,
-          delete_folder: self.deleteFolder,
-        }),
-      })
-        .then(function (response) {
-          if (!response.ok) throw new Error("Failed to delete series");
-          window.location.assign("/series");
-        })
-        .catch(function () {
-          self.dispatchToast("Failed to delete series", "error");
-          self.deleting = false;
         });
     },
   };

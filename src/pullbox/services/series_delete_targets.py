@@ -205,36 +205,10 @@ async def infer_delete_folder_paths_from_linked_files(
     return dedupe_existing_paths(candidates)
 
 
-async def count_linked_existing_files(
-    session: AsyncSession,
-    *,
-    series_id: int,
-    folder_paths: tuple[Path, ...],
-) -> int:
-    """Count series-linked files that are still present on disk."""
-    issue_ids_subq = select(Issue.id).where(Issue.series_id == series_id)
-    result = await session.execute(
-        select(LibraryFile.file_path).where(
-            LibraryFile.issue_id.in_(issue_ids_subq) | LibraryFile.copy_issue_id.in_(issue_ids_subq)
-        )
-    )
-    file_paths = [Path(file_path).expanduser() for file_path in result.scalars().all()]
-
-    count = 0
-    for file_path in file_paths:
-        if not file_path.is_file():
-            continue
-        if folder_paths and not any(is_relative_to(file_path, folder) for folder in folder_paths):
-            continue
-        count += 1
-    return count
-
-
 async def count_linked_existing_files_by_storage(
     session: AsyncSession,
     *,
     series_id: int,
-    folder_paths: tuple[Path, ...],
 ) -> tuple[int, int]:
     """Count existing managed and referenced files included in a delete target."""
     issue_ids_subq = select(Issue.id).where(Issue.series_id == series_id)
@@ -248,8 +222,6 @@ async def count_linked_existing_files_by_storage(
     for file_path_value, storage_mode in result.all():
         file_path = Path(file_path_value).expanduser()
         if not file_path.is_file():
-            continue
-        if folder_paths and not any(is_relative_to(file_path, folder) for folder in folder_paths):
             continue
         if storage_mode == LibraryFileStorageMode.REFERENCED:
             referenced_count += 1
@@ -281,19 +253,13 @@ async def build_series_delete_target(
             series_id=series.id,
             root=root,
         )
-    linked_file_count = await count_linked_existing_files(
-        session,
-        series_id=series.id,
-        folder_paths=folder_paths,
-    )
     managed_file_count, referenced_file_count = await count_linked_existing_files_by_storage(
         session,
         series_id=series.id,
-        folder_paths=folder_paths,
     )
     return SeriesDeleteTarget(
         folder_paths=folder_paths,
-        linked_file_count=linked_file_count,
+        linked_file_count=managed_file_count + referenced_file_count,
         managed_file_count=managed_file_count,
         referenced_file_count=referenced_file_count,
     )

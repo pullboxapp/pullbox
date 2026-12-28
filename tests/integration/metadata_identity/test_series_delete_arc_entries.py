@@ -3,6 +3,7 @@
 import hashlib
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -24,6 +25,7 @@ from pullbox.models.story_arc import (
     StoryArcResolutionState,
 )
 from pullbox.models.story_arc_sync import StoryArcSyncWork
+from pullbox.services.deletion_preview import DeleteScope
 from pullbox.services.series_service import SeriesService
 from pullbox.services.story_arc_series_detachment import reserve_series_arc_work
 from tests.fixtures.metadata_identity_persistence import IdentityProbeDatabase
@@ -168,7 +170,10 @@ async def test_series_delete_retains_surviving_reading_order(
                     from pullbox.schemas.series import SeriesBulkDelete
 
                     await bulk_delete_series(
-                        SeriesBulkDelete(series_ids=[first_id, sid], delete_folder=True), None, db
+                        SeriesBulkDelete(series_ids=[first_id, sid], delete_folder=True),
+                        SimpleNamespace(id=7),
+                        db,
+                        (await DeleteScope.series([first_id, sid]).preview(db, 7)).tokens["folder"],
                     )
                 else:
                     await SeriesService.delete(db, sid, delete_files=True, delete_folder=True)

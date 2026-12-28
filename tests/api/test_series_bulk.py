@@ -19,7 +19,7 @@ import os
 import sys
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, cast
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -529,6 +529,14 @@ class TestBulkMonitorUpdate:
 # ── Bulk Delete Tests ─────────────────────────────────────────────────
 
 
+async def _preview_headers(
+    client: AsyncClient, ids: list[int], action: str = "records"
+) -> dict[str, str]:
+    response = await client.post("/api/v1/series/delete-preview", json={"series_ids": ids})
+    assert response.status_code == 200, response.text
+    return {"X-Deletion-Preview": response.json()["tokens"][action]}
+
+
 class TestBulkDelete:
     """DELETE /api/v1/series/bulk — delete multiple series."""
 
@@ -671,6 +679,7 @@ class TestBulkDelete:
                 "DELETE",
                 "/api/v1/series/bulk",
                 json={"series_ids": ids},
+                headers=await _preview_headers(client, ids),
             )
 
         assert resp.status_code == 200
@@ -698,6 +707,7 @@ class TestBulkDelete:
                 "DELETE",
                 "/api/v1/series/bulk",
                 json={"series_ids": ids, "delete_files": True},
+                headers=await _preview_headers(client, ids, "files"),
             )
 
         assert resp.status_code == 200
@@ -708,6 +718,7 @@ class TestBulkDelete:
             delete_folder=False,
             trash_dir=None,
             staged=None,
+            review=ANY,
         )
 
     @pytest.mark.asyncio
@@ -726,6 +737,7 @@ class TestBulkDelete:
                 "DELETE",
                 "/api/v1/series/bulk",
                 json={"series_ids": [*ids, 99999]},
+                headers=await _preview_headers(client, [*ids, 99999]),
             )
 
         assert resp.status_code == 200
@@ -769,6 +781,7 @@ class TestBulkDelete:
                 "DELETE",
                 "/api/v1/series/bulk",
                 json={"series_ids": ids},
+                headers=await _preview_headers(client, ids),
             )
 
         assert resp.status_code == 200

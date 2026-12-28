@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy import inspect, select, update
 from sqlalchemy.orm import joinedload, selectinload
 
-from pullbox.api.deps import AuthenticatedUser, DbSession
+from pullbox.api.deps import AuthenticatedUser, DbSession, DeletionToken
 from pullbox.composition.airdcpp import (
     get_airdcpp_supervisor_registry,
     load_airdcpp_search_clients,
@@ -58,6 +58,7 @@ from pullbox.services.airdcpp_route_tokens import (
     can_override_dc_rejection,
     get_airdcpp_route_token_store,
 )
+from pullbox.services.deletion_preview import DeletePreview, DeleteScope
 from pullbox.services.direct_acquisition_planner_service import (
     DirectAcquisitionPlanningError,
     plan_direct_acquisition,
@@ -1440,6 +1441,13 @@ async def import_file_for_issue(
     )
 
 
+@router.post("/{issue_id}/file/delete-preview")
+async def preview_issue_file_deletion(
+    issue_id: int, _user: AuthenticatedUser, session: DbSession
+) -> DeletePreview:
+    return await DeleteScope(issue_id=issue_id).preview(session, _user.id)
+
+
 @router.delete(
     "/{issue_id}/file",
     response_model=IssueFileDeleteResponse,
@@ -1448,11 +1456,13 @@ async def delete_file_for_issue(
     issue_id: int,
     _user: AuthenticatedUser,
     session: DbSession,
+    preview_token: DeletionToken,
     expected_trash_enabled: bool | None = None,
 ) -> IssueFileDeleteResponse:
     """Delete or trash the library file linked to an issue."""
+    review = await DeleteScope(issue_id=issue_id).confirm(session, _user.id, preview_token)
     result = await delete_issue_library_file(
-        session, issue_id, expected_trash_enabled=expected_trash_enabled
+        session, issue_id, expected_trash_enabled=expected_trash_enabled, review=review
     )
     logger.info(
         "issue_file_deleted",

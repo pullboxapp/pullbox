@@ -164,7 +164,13 @@ async def test_delete_issue_file_moves_file_to_trash_and_marks_monitored_issue_w
     trash_dir = tmp_path / "trash"
     issue_id = await _seed_owned_issue(_db_factory, library_file, trash_dir=trash_dir)
 
-    response = await client.delete(f"/api/v1/issues/{issue_id}/file")
+    url = f"/api/v1/issues/{issue_id}/file"
+    assert (await client.delete(url)).status_code == 422
+    preview = await client.post(f"{url}/delete-preview")
+    assert preview.json()["files"] == [str(library_file)]
+    response = await client.delete(
+        url, headers={"X-Deletion-Preview": preview.json()["tokens"]["files"]}
+    )
 
     assert response.status_code == 200, response.text
     data = response.json()
@@ -192,7 +198,12 @@ async def test_delete_issue_file_unlinks_without_trash_and_marks_unmonitored_iss
     library_file = tmp_path / "comics" / "Batman" / "Batman 001.cbz"
     issue_id = await _seed_owned_issue(_db_factory, library_file, monitored=False)
 
-    response = await client.delete(f"/api/v1/issues/{issue_id}/file")
+    url = f"/api/v1/issues/{issue_id}/file"
+    preview = await client.post(f"{url}/delete-preview")
+    assert preview.json()["next_status"] == "skipped"
+    response = await client.delete(
+        url, headers={"X-Deletion-Preview": preview.json()["tokens"]["files"]}
+    )
 
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "skipped"

@@ -280,6 +280,45 @@ class TestIssueDetailPage:
         issue.open_import_file_browser()
         assert authed_page.locator("[data-testid='file-browser-modal']").is_visible()
 
+    def test_delete_issue_file_uses_fresh_review_and_the_displayed_approval(
+        self, authed_page: Page, seeded_server: str
+    ) -> None:
+        issue = IssueDetailPage(authed_page, seeded_server)
+        issue.goto(1)
+        url = "**/api/v1/issues/1/file"
+        approvals: list[str] = []
+
+        def preview(route: Route) -> None:
+            approvals.append(f"approval-{len(approvals)}")
+            route.fulfill(
+                json={
+                    "tokens": {"files": approvals[-1]},
+                    "files": ["/library/Batman.cbz"],
+                    "unverified": [],
+                    "references": [],
+                    "missing": [],
+                    "trash_enabled": True,
+                    "next_status": "wanted",
+                }
+            )
+
+        authed_page.route(url + "/delete-preview", preview)
+        authed_page.route(
+            url, lambda route: route.fulfill(status=422, json={"detail": "Stale preview"})
+        )
+        action = authed_page.get_by_test_id("issue-action-delete-file")
+        dialog = authed_page.locator("#pb-confirm-dialog")
+        action.click()
+        expect(dialog).to_contain_text("/library/Batman.cbz")
+        expect(action).to_contain_text("Delete File")
+        dialog.get_by_role("button", name="Cancel").click()
+        action.click()
+        with authed_page.expect_request(lambda request: request.method == "DELETE") as sent:
+            dialog.get_by_role("button", name="Move to Trash").click()
+        assert approvals == ["approval-0", "approval-1"]
+        assert sent.value.headers["x-deletion-preview"] == approvals[-1]
+        expect(action).to_be_enabled()
+
     def test_reader_opens_seeded_cbz_through_real_backend(
         self,
         authed_page,

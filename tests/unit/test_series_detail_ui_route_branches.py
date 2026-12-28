@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 
 import pytest
 
@@ -189,20 +189,8 @@ async def test_load_series_issues_context_counts_filters_and_sorts(
 async def test_series_detail_route_redirects_or_renders_context(
     db_session: AsyncSession,
     configured_detail_routes: RecordingTemplates,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     series, _owned, _wanted, _skipped = await _seed_detail_rows(db_session)
-    monkeypatch.setattr(
-        series_detail_routes.SeriesService,
-        "build_delete_context",
-        AsyncMock(
-            return_value=SimpleNamespace(
-                linked_file_count=1,
-                managed_file_count=1,
-                referenced_file_count=0,
-            )
-        ),
-    )
 
     missing = await series_detail_routes.series_detail(
         _request(),
@@ -226,7 +214,7 @@ async def test_series_detail_route_redirects_or_renders_context(
     assert rendered.template_name == "pages/series_detail.html"
     assert rendered.context["series"].id == series.id
     assert rendered.context["file_count"] == 1
-    assert rendered.context["delete_file_count"] == 1
+    assert "delete_file_count" not in rendered.context  # Loaded on demand, not at page render.
     assert rendered.context["filtered_total"] == 1
     assert configured_detail_routes.calls[-1][0] == "pages/series_detail.html"
     assert isinstance(request.state.series_detail_query_ms, float)
@@ -418,6 +406,11 @@ async def test_delete_and_alternate_name_routes_cover_success_and_missing_branch
         series.id,
         _user(),
         db_session,
+        (
+            await series_detail_routes.DeleteScope.series([series.id]).preview(
+                db_session, _user().id
+            )
+        ).tokens["folder"],
     )
     assert deleted.status_code == 302
     delete.assert_awaited_once_with(
@@ -426,6 +419,7 @@ async def test_delete_and_alternate_name_routes_cover_success_and_missing_branch
         delete_files=True,
         delete_folder=True,
         trash_dir=None,
+        review=ANY,
     )
 
     blank = await series_detail_routes.htmx_add_alternate_name(

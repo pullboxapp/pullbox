@@ -85,7 +85,7 @@
     deleteError: '',
     deleteFiles: false,
     deleteFolder: false,
-    deleteLinkedFileCount: 0,
+    deletePreview: null,
     deleteManagedFileCount: 0,
     deleteTrashEnabled: false,
     deleteReferencedFileCount: 0,
@@ -290,31 +290,17 @@
     async loadDeleteContext(seriesIds) {
       this.deleteContextLoading = true;
       try {
-        const response = await fetch('/api/v1/series/delete-context', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-CSRF-Token': this.csrfToken(),
-          },
-          body: JSON.stringify({
-            series_ids: seriesIds.map((id) => Number(id)),
-          }),
-        });
-        if (!response.ok) {
-          throw new Error('Delete context fetch failed');
-        }
-
-        const payload = await response.json();
-        this.deleteLinkedFileCount = Number(payload.linked_file_count) || 0;
+        const payload = await pbSeriesDeletePreview(seriesIds, this.csrfToken());
+        this.deletePreview = payload;
         this.deleteManagedFileCount = Number(payload.managed_file_count) || 0;
         this.deleteTrashEnabled = payload.trash_enabled === true;
         this.deleteReferencedFileCount = Number(payload.referenced_file_count) || 0;
         return true;
-      } catch (_) {
-        this.deleteLinkedFileCount = 0;
+      } catch (error) {
+        this.deletePreview = null;
         this.deleteManagedFileCount = 0;
         this.deleteReferencedFileCount = 0;
-        this.dispatchToast('Unable to load delete options right now', 'error');
+        this.dispatchToast(error.message || 'Unable to load delete options right now', 'error');
         return false;
       } finally {
         this.deleteContextLoading = false;
@@ -367,7 +353,7 @@
       }
       this.deleteMode = 'single';
       this.deleteTargetIds = deleteTargetIds;
-      this.deleteTargetTitle = seriesTitle || '';
+      this.deleteTargetTitle = this.deletePreview.titles[0] || seriesTitle;
       this.deleteFiles = false;
       this.deleteFolder = false;
       this.showDeleteConfirm = true;
@@ -424,6 +410,7 @@
         const response = await fetch('/api/v1/series/bulk', {
           method: 'DELETE',
           headers: {
+            'X-Deletion-Preview': pbSeriesDeletionToken(this.deletePreview, this.deleteFiles, this.deleteFolder),
             'Content-Type': 'application/json',
             'X-CSRF-Token': this.csrfToken(),
           },
@@ -485,7 +472,7 @@
       this.showDeleteConfirm = false;
       this.deleteFiles = false;
       this.deleteFolder = false;
-      this.deleteLinkedFileCount = 0;
+      this.deletePreview = null;
       this.deleteManagedFileCount = 0;
       this.deleteReferencedFileCount = 0;
       this.deleteMode = null;

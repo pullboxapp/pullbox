@@ -4,18 +4,20 @@ import hashlib
 import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from pullbox.api.v1.issues import delete_file_for_issue
-from pullbox.api.v1.library import delete_library_browser_entry
+from pullbox.api.v1.library import delete_library_browser_entry, preview_library_deletion
 from pullbox.api.v1.series import build_series_delete_context, bulk_delete_series
 from pullbox.core.exceptions import ValidationError
 from pullbox.core.library_file_ownership import build_managed_placement_signature
 from pullbox.models import LibraryFile, Series, SystemConfig
 from pullbox.schemas.library import LibraryBrowserDeleteRequest
 from pullbox.schemas.series import SeriesBulkDelete, SeriesDeleteContextRequest
+from pullbox.services.deletion_preview import DeleteScope
 from pullbox.services.issue_file_service import delete_issue_library_file
 from pullbox.services.library_trash_cleanup import cleanup_trash
 from pullbox.services.series_service import SeriesService
@@ -39,23 +41,43 @@ async def library(identity_probe_db, tmp_path: Path):
     return factory, root, series, issue, file, path, trash
 
 
+ACTOR = SimpleNamespace(id=7)
+
+
+async def _token(db, library, via, folder=False):
+    _, _, series, issue, _, path, _ = library
+    if via == "browser":
+        response = await preview_library_deletion(
+            LibraryBrowserDeleteRequest(path=str(path.parent if folder else path)), ACTOR, db
+        )
+        preview = response["preview"]
+    else:
+        scope = (
+            DeleteScope(issue_id=issue.id) if via == "issue" else DeleteScope.series([series.id])
+        )
+        preview = await scope.preview(db, ACTOR.id)
+    return preview.tokens["folder" if folder else "files"]
+
+
 async def _delete(db, library, via: str, *, folder: bool = False) -> None:
     _, _, series, issue, _, path, _ = library
+    token = await _token(db, library, via, folder)
     if via == "issue":
-        await delete_issue_library_file(db, issue.id)
+        await delete_file_for_issue(issue.id, ACTOR, db, token)
     elif via == "browser":
         await delete_library_browser_entry(
-            LibraryBrowserDeleteRequest(path=str(path.parent if folder else path)), None, db
+            LibraryBrowserDeleteRequest(path=str(path.parent if folder else path)), ACTOR, db, token
         )
     elif via == "detail":
         request = AsyncMock()
         request.json.return_value = {"delete_files": True, "delete_folder": folder}
-        await htmx_delete_series(request, series.id, None, db)
+        await htmx_delete_series(request, series.id, ACTOR, db, token)
     else:
         await bulk_delete_series(
             SeriesBulkDelete(series_ids=[series.id], delete_files=True, delete_folder=folder),
-            None,
+            ACTOR,
             db,
+            token,
         )
 
 
@@ -111,7 +133,12 @@ async def test_bulk_checks_every_selection_before_first_move(library):
     async with factory() as db:
         with pytest.raises(ValidationError, match="checksum"):
             await bulk_delete_series(
-                SeriesBulkDelete(series_ids=[series.id, second.id], delete_files=True), None, db
+                SeriesBulkDelete(series_ids=[series.id, second.id], delete_files=True),
+                ACTOR,
+                db,
+                (await DeleteScope.series([series.id, second.id]).preview(db, ACTOR.id)).tokens[
+                    "files"
+                ],
             )
     assert path.exists() and other.exists() and not list(trash.rglob("*.cbz"))
 
@@ -198,28 +225,31 @@ async def test_never_permanently_delete_after_trash_preview(library, via):
             SeriesDeleteContextRequest(series_ids=[series.id]), None, db
         )
         assert context.trash_enabled
+        token = await _token(db, library, via)
         (await db.get(SystemConfig, "utility_trash_folder")).value = ""
     async with factory() as db:
-        with pytest.raises(ValidationError, match="Trash"):
+        with pytest.raises(ValidationError, match=r"Trash|selection changed"):
             if via == "issue":
-                await delete_file_for_issue(issue.id, None, db, expected_trash_enabled=True)
+                await delete_file_for_issue(issue.id, ACTOR, db, token, expected_trash_enabled=True)
             elif via == "browser":
                 await delete_library_browser_entry(
                     LibraryBrowserDeleteRequest(path=str(path), expected_trash_enabled=True),
-                    None,
+                    ACTOR,
                     db,
+                    token,
                 )
             elif via == "detail":
                 request = AsyncMock()
                 request.json.return_value = {"delete_files": True, "expected_trash_enabled": True}
-                await htmx_delete_series(request, series.id, None, db)
+                await htmx_delete_series(request, series.id, ACTOR, db, token)
             else:
                 await bulk_delete_series(
                     SeriesBulkDelete(
                         series_ids=[series.id], delete_files=True, expected_trash_enabled=True
                     ),
-                    None,
+                    ACTOR,
                     db,
+                    token,
                 )
     assert path.read_bytes() == b"saved"
 
@@ -276,7 +306,7 @@ async def test_browser_never_follows_alias_to_registered_comic(library):
     async with factory() as db:
         with pytest.raises(ValidationError):
             await delete_library_browser_entry(
-                LibraryBrowserDeleteRequest(path=str(alias)), None, db
+                LibraryBrowserDeleteRequest(path=str(alias)), ACTOR, db, "invalid"
             )
     assert path.read_bytes() == b"saved" and alias.is_symlink()
 

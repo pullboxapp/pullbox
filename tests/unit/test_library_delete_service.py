@@ -412,6 +412,7 @@ async def test_delete_library_entry_delegates_series_deletion(
         delete_folder=True,
         trash_dir=tmp_path / ".trash",
         folder_path_override=tmp_path / "Series",
+        review=None,
     )
     assert outcome.mode == "series"
     assert outcome.deleted_via_trash is True

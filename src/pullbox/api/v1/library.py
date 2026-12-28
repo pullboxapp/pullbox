@@ -16,6 +16,7 @@ from sqlalchemy import func, select
 from pullbox.api.deps import (  # noqa: TC001
     AuthenticatedUser,
     DbSession,
+    DeletionToken,
     InteractiveOperatorUser,
 )
 from pullbox.config import get_settings
@@ -44,6 +45,7 @@ from pullbox.schemas.library import (
     ManualMatchRequest,
 )
 from pullbox.schemas.pagination import PaginatedResponse
+from pullbox.services.deletion_preview import DeleteScope
 from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
 from pullbox.services.library_convert_service import convert_library_file
 from pullbox.services.library_delete_service import (
@@ -747,13 +749,9 @@ async def rename_library_browser_entry(
     }
 
 
-@router.post("/browser/delete")
-async def delete_library_browser_entry(
-    body: LibraryBrowserDeleteRequest,
-    _user: InteractiveOperatorUser,
-    session: DbSession,
-) -> dict[str, object]:
-    """Delete a single library browser target, optionally routing it through trash."""
+async def _browser_deletion(
+    body: LibraryBrowserDeleteRequest, session: DbSession
+) -> tuple[Path, LibraryRoot, str, Path | None, LibraryDeleteContext, DeleteScope]:
     roots = await _load_enabled_library_roots(session)
     target, root = _resolve_library_target(body.path, roots=roots)
     if Path(body.path).absolute() != target:
@@ -781,6 +779,32 @@ async def delete_library_browser_entry(
         delete_context=delete_context,
     )
     _require_mutable_library_catalog_entry(tracking_scope)
+    scope = DeleteScope(
+        series_ids=(delete_context.series_id,) if delete_context.series_id is not None else (),
+        browser_path=target,
+        browser_kind=kind,
+    )
+    return target, root, kind, trash_dir, delete_context, scope
+
+
+@router.post("/browser/delete-preview")
+async def preview_library_deletion(
+    body: LibraryBrowserDeleteRequest, _user: InteractiveOperatorUser, session: DbSession
+) -> dict[str, object]:
+    *_, context, scope = await _browser_deletion(body, session)
+    return {"delete_context": asdict(context), "preview": await scope.preview(session, _user.id)}
+
+
+@router.post("/browser/delete")
+async def delete_library_browser_entry(
+    body: LibraryBrowserDeleteRequest,
+    _user: InteractiveOperatorUser,
+    session: DbSession,
+    preview_token: DeletionToken,
+) -> dict[str, object]:
+    """Delete a single library browser target, optionally routing it through trash."""
+    target, root, kind, trash_dir, delete_context, scope = await _browser_deletion(body, session)
+    review = await scope.confirm(session, _user.id, preview_token, delete_folder=kind == "folder")
     outcome = await delete_library_entry(
         session,
         target=target,
@@ -790,6 +814,7 @@ async def delete_library_browser_entry(
         delete_files=body.delete_files,
         delete_folder=body.delete_folder,
         trash_dir=trash_dir,
+        review=review,
     )
 
     return {

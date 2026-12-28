@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import case, func, inspect, select, update
 from sqlalchemy.orm import contains_eager
 
-from pullbox.api.deps import AuthenticatedUser, DbSession, require_interactive_auth
+from pullbox.api.deps import AuthenticatedUser, DbSession, DeletionToken, require_interactive_auth
 from pullbox.config import get_settings
 from pullbox.core.events import IssueWanted, get_event_bus
 from pullbox.core.exceptions import NotFoundError, ValidationError
@@ -37,6 +37,7 @@ from pullbox.schemas.series import (
     SourceSeriesCreate,
 )
 from pullbox.services.cover_url_service import build_series_cover_url
+from pullbox.services.deletion_preview import DeletePreview, DeleteScope
 from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
 from pullbox.services.metadata_catalog_review import approve_catalog_review
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
@@ -324,6 +325,7 @@ async def bulk_delete_series(
     body: SeriesBulkDelete,
     _user: AuthenticatedUser,
     session: DbSession,
+    preview_token: DeletionToken,
 ) -> dict[str, int]:
     """Bulk-delete multiple series."""
     from pullbox.services.story_arc_series_detachment import check_series_arc_work
@@ -334,10 +336,22 @@ async def bulk_delete_series(
         trash_dir = await resolve_configured_utility_trash_dir(
             session, expected_trash_enabled=body.expected_trash_enabled
         )
-        if len(body.series_ids) > 1:
-            staged = await SeriesService.stage_series_files(
-                session, body.series_ids, delete_folder=body.delete_folder, trash_dir=trash_dir
-            )
+    scope = DeleteScope.series(body.series_ids)
+    review = await scope.confirm(
+        session,
+        _user.id,
+        preview_token,
+        delete_files=body.delete_files,
+        delete_folder=body.delete_folder,
+    )
+    if len(body.series_ids) > 1 and (body.delete_files or body.delete_folder):
+        staged = await SeriesService.stage_series_files(
+            session,
+            body.series_ids,
+            delete_folder=body.delete_folder,
+            trash_dir=trash_dir,
+            review=review,
+        )
     elif len(body.series_ids) > 1:
         await check_series_arc_work(session, body.series_ids)
     deleted = 0
@@ -351,12 +365,20 @@ async def bulk_delete_series(
                 delete_folder=body.delete_folder,
                 staged=staged,
                 trash_dir=trash_dir,
+                review=review,
             )
             deleted += 1
         except NotFoundError:
             skipped += 1
     logger.info("bulk_delete_series", deleted=deleted, skipped=skipped)
     return {"deleted": deleted, "skipped": skipped}
+
+
+@router.post("/delete-preview")
+async def preview_series_deletion(
+    body: SeriesDeleteContextRequest, _user: AuthenticatedUser, session: DbSession
+) -> DeletePreview:
+    return await DeleteScope.series(body.series_ids).preview(session, _user.id)
 
 
 @router.post("/delete-context", response_model=SeriesDeleteContextResponse, status_code=200)
@@ -540,9 +562,13 @@ async def delete_series(
     series_id: int,
     _user: AuthenticatedUser,
     session: DbSession,
+    preview_token: DeletionToken,
 ) -> None:
     """Remove a series from the library."""
-    await SeriesService.delete(session, series_id)
+    review = await DeleteScope.series([series_id]).confirm(
+        session, _user.id, preview_token, delete_files=False
+    )
+    await SeriesService.delete(session, series_id, review=review)
 
 
 # ── Issues for Series ─────────────────────────────────────────────────

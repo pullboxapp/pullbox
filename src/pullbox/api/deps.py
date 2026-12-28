@@ -310,6 +310,7 @@ async def require_interactive_auth(
 
 # Annotated aliases for use in route signatures
 DbSession = Annotated[AsyncSession, Depends(get_db_dep)]
+DeletionToken = Annotated[str, Header(alias="X-Deletion-Preview", min_length=1, max_length=512)]
 CurrentUser = Annotated[User | None, Depends(get_current_user)]
 # Route access classes:
 # - Public: no auth dependency

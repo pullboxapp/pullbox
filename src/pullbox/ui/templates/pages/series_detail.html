@@ -21,8 +21,7 @@
     metadataSyncing: {{ 'true' if metadata_syncing else 'false' }},
     updateUrl: '/api/v1/series/{{ series.id }}',
     refreshUrl: '/api/v1/series/{{ series.id }}/refresh',
-    searchUrl: '/api/v1/series/{{ series.id }}/search',
-    deleteUrl: '/htmx/series/{{ series.id }}/delete'
+    searchUrl: '/api/v1/series/{{ series.id }}/search'
   })"
 >
   <div class="series-domain-breadcrumb-row">

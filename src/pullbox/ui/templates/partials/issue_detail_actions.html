@@ -103,7 +103,7 @@
   <button
     data-testid="issue-action-delete-file"
     @click="deleteIssueFile()"
-    :disabled="deletingIssueFile"
+    :disabled="reviewingIssueFile || deletingIssueFile"
     class="{{ danger_action_classes }} disabled:cursor-wait"
   >
     <span x-show="!deletingIssueFile" class="inline-flex items-center gap-1.5">

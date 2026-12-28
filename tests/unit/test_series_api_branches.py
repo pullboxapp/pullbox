@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 
 import pytest
 from fastapi import HTTPException, Request, Response
@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 
 
 def _user() -> SimpleNamespace:
-    return SimpleNamespace(username="admin")
+    return SimpleNamespace(id=1, username="admin")
 
 
 def _series_response(series_id: int = 1, *, monitored: bool = True) -> SeriesResponse:
@@ -214,6 +214,7 @@ async def test_bulk_delete_and_delete_context_branches(
         delete_folder: bool = False,
         trash_dir=None,
         staged=None,
+        review=None,
     ) -> None:
         assert delete_files is True
         assert delete_folder is True
@@ -243,6 +244,7 @@ async def test_bulk_delete_and_delete_context_branches(
         SeriesBulkDelete(series_ids=[1, 2, 3], delete_files=True, delete_folder=True),
         _user(),
         db_session,
+        (await series_api.DeleteScope.series([1, 2, 3]).preview(db_session, 1)).tokens["folder"],
     )
     assert result == {"deleted": 2, "skipped": 1}
     assert deleted_ids == [1, 3]
@@ -417,9 +419,10 @@ async def test_delete_series_delegates(
     delete = AsyncMock()
     monkeypatch.setattr(series_api.SeriesService, "delete", delete)
 
-    await series_api.delete_series(42, _user(), db_session)
+    preview = await series_api.DeleteScope.series([42]).preview(db_session, 1)
+    await series_api.delete_series(42, _user(), db_session, preview.tokens["records"])
 
-    delete.assert_awaited_once_with(db_session, 42)
+    delete.assert_awaited_once_with(db_session, 42, review=ANY)
 
 
 @pytest.mark.asyncio

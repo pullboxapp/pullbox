@@ -20,6 +20,8 @@ from pullbox.utilities.settings import resolve_trash_directory
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from pullbox.services.deletion_preview import DeleteReview
+
 
 @dataclass(frozen=True, slots=True)
 class IssueFileDeleteResult:
@@ -55,6 +57,7 @@ async def delete_issue_library_file(
     issue_id: int,
     *,
     expected_trash_enabled: bool | None = None,
+    review: DeleteReview | None = None,
 ) -> IssueFileDeleteResult:
     """Delete or trash the file linked to an issue and make the issue importable again."""
     result = await session.execute(
@@ -75,7 +78,7 @@ async def delete_issue_library_file(
     trash_dir = await resolve_configured_utility_trash_dir(
         session, expected_trash_enabled=expected_trash_enabled
     )
-    removed = await dispose_files(session, [library_file], trash=trash_dir)
+    removed = await dispose_files(session, [library_file], trash=trash_dir, review=review)
     trash_path = removed.get(file_path)
 
     await session.delete(library_file)

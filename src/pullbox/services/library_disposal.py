@@ -37,6 +37,8 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from pullbox.services.deletion_preview import DeleteReview
+
 _CHANGED = "The selected file changed during checksum verification. Review it before deleting."
 _ARCHIVES = {".cbz", ".cbr", ".cb7", ".cbt", ".zip", ".rar", ".7z", ".tar", ".pdf", ".epub"}
 
@@ -173,6 +175,19 @@ def _check_directory(folder: Path, managed: set[Path]) -> bool:
     return True
 
 
+def selected_folders(folders: list[Path], paths: set[Path], trash: Path | None) -> list[Path]:
+    """Use the same protected-folder and nested-target rules for preview and staging."""
+    selected: list[Path] = []
+    for folder in sorted(folders, key=lambda p: (len(p.parts), p)):
+        if any(folder.is_relative_to(parent) for parent in selected):
+            continue
+        if trash and trash.is_relative_to(folder):
+            continue
+        if _check_directory(folder, paths):
+            selected.append(folder)
+    return selected
+
+
 def _targets(
     proofs: list[VerifiedFile],
     folders: list[Path],
@@ -182,14 +197,7 @@ def _targets(
     paths = {p.path: p for p in proofs if p.stamp is not None}
     plans: list[RemovalPlan] = []
     try:
-        selected: list[Path] = []
-        for folder in sorted(folders, key=lambda p: len(p.parts)):
-            if any(folder.is_relative_to(parent) for parent in selected):
-                continue
-            if trash and trash.is_relative_to(folder):
-                continue
-            if _check_directory(folder, set(paths)):
-                selected.append(folder)
+        selected = selected_folders(folders, set(paths), trash)
         for proof in proofs:
             if _stamp(proof.path) != proof.stamp:
                 raise ValidationError(_CHANGED)
@@ -247,6 +255,7 @@ async def dispose_files(
     series_folders: dict[int, tuple[Path, ...]] | None = None,
     verified: dict[int, VerifiedFile] | None = None,
     before_detach: Callable[[], Awaitable[None]] | None = None,
+    review: DeleteReview | None = None,
 ) -> dict[Path, Path | None]:
     """Reserve the entire selection before the first rename, including bulk requests."""
     if verified is None:
@@ -294,6 +303,12 @@ async def dispose_files(
         else:
             await _require_no_additional_copies(session, issue_ids)
         await _recheck_files(session, verified)
+        if review is not None:
+            try:
+                await review.recheck(session, plans, trash=trash)
+            except ValidationError:
+                pending.rejected.update(plan.operation_id for plan in plans)
+                raise
         if before_detach:
             await before_detach()
         if series_folders is None:

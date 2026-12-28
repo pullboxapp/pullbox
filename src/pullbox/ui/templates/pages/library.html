@@ -811,6 +811,10 @@
               {% call inline_alert(tone="danger", icon="warning", attrs='data-testid="library-delete-file-summary"') %}
                 <p class="text-sm leading-6 text-pb-text" x-text="deleteFileMessage()"></p>
               {% endcall %}
+              {% set preview = "modalEntry.deletePreview" %}
+              {% set remove_files = "true" %}
+              {% set remove_folder = "false" %}
+              {% include "components/deletion_impact.html" %}
             </div>
 
             <section class="library-browser-modal__section-panel">
@@ -855,7 +859,7 @@
         <footer class="modal-footer">
           <div class="library-browser-modal__actions">
             <button type="button" class="btn-ghost !px-4 !py-2" data-testid="library-delete-file-cancel" x-on:click="closeModal()">Cancel</button>
-            <button type="button" class="btn-danger !px-4 !py-2" data-testid="library-delete-file-submit" x-bind:disabled="actionSubmitting || modalLoading" x-on:click="submitDelete()">Delete File</button>
+            <button type="button" class="btn-danger !px-4 !py-2" data-testid="library-delete-file-submit" x-bind:disabled="actionSubmitting || modalLoading || !modalEntry.deletePreview || modalEntry.deletePreview.unverified.length > 0" x-on:click="submitDelete()">Delete File</button>
           </div>
         </footer>
       </section>
@@ -893,6 +897,10 @@
               {% call inline_alert(tone="danger", icon="warning", attrs='data-testid="library-delete-folder-summary"') %}
                 <p class="text-sm leading-6 text-pb-text" x-text="deleteFolderMessage()"></p>
               {% endcall %}
+              {% set preview = "modalEntry.deletePreview" %}
+              {% set remove_files = "true" %}
+              {% set remove_folder = "true" %}
+              {% include "components/deletion_impact.html" %}
             </div>
 
             <section class="library-browser-modal__section-panel">
@@ -937,7 +945,7 @@
         <footer class="modal-footer">
           <div class="library-browser-modal__actions">
             <button type="button" class="btn-ghost !px-4 !py-2" data-testid="library-delete-folder-cancel" x-on:click="closeModal()">Cancel</button>
-            <button type="button" class="btn-danger !px-4 !py-2" data-testid="library-delete-folder-submit" x-bind:disabled="actionSubmitting || modalLoading" x-on:click="submitDelete()">Delete Folder</button>
+            <button type="button" class="btn-danger !px-4 !py-2" data-testid="library-delete-folder-submit" x-bind:disabled="actionSubmitting || modalLoading || !modalEntry.deletePreview || modalEntry.deletePreview.unverified.length > 0" x-on:click="submitDelete()">Delete Folder</button>
           </div>
         </footer>
       </section>
@@ -975,6 +983,10 @@
               {% call inline_alert(tone="danger", icon="warning", attrs='data-testid="library-delete-series-summary"') %}
                 <p class="text-sm leading-6 text-pb-text" x-text="deleteSeriesModalMessage()"></p>
               {% endcall %}
+              {% set preview = "modalEntry.deletePreview" %}
+              {% set remove_files = "true" %}
+              {% set remove_folder = "true" %}
+              {% include "components/deletion_impact.html" %}
             </div>
 
             <section class="library-browser-modal__section-panel">
@@ -1019,7 +1031,7 @@
         <footer class="modal-footer">
           <div class="library-browser-modal__actions">
             <button type="button" class="btn-ghost !px-4 !py-2" data-testid="library-delete-series-cancel" x-on:click="closeModal()">Cancel</button>
-            <button type="button" class="btn-danger !px-4 !py-2" data-testid="library-delete-series-submit" x-bind:disabled="actionSubmitting || modalLoading" x-on:click="submitDelete()">Delete Folder and Series</button>
+            <button type="button" class="btn-danger !px-4 !py-2" data-testid="library-delete-series-submit" x-bind:disabled="actionSubmitting || modalLoading || !modalEntry.deletePreview || modalEntry.deletePreview.unverified.length > 0" x-on:click="submitDelete()">Delete Folder and Series</button>
           </div>
         </footer>
       </section>

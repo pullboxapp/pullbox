@@ -1,14 +1,29 @@
-{% set delete_message %}
-Are you sure you want to delete {{ series.title }}? This removes the series and all {{ total_issue_count }} issue records from the database.{% if delete_referenced_file_count %} {{ delete_referenced_file_count }} referenced file{{ "s" if delete_referenced_file_count != 1 else "" }} will stay on disk and only be detached from Pullbox.{% endif %}
-{% endset %}
 <div
   x-data="{
+    deletePreview: null,
+    loadingPreview: false,
+    async openDelete() {
+      if (this.loadingPreview || this.showDeleteModal) return;
+      this.loadingPreview = true;
+      try {
+        this.deletePreview = await pbSeriesDeletePreview([{{ series.id }}], '{{ csrf_token }}');
+      } catch (error) {
+        this.deleteError = error.message || 'Unable to review this series.';
+      } finally {
+        this.loadingPreview = false;
+        this.showDeleteModal = true;
+      }
+    },
+    disposition() {
+      return this.deletePreview?.trash_enabled ? 'Move to Trash.' : 'Trash is off. Delete permanently.';
+    },
     showDeleteModal: false,
     deleteFiles: false,
     deleteFolder: false,
     deleting: false,
     deleteError: '',
     closeDeleteModal() {
+      this.deletePreview = null;
       this.deleteError = '';
       this.showDeleteModal = false;
       this.deleteFiles = false;
@@ -32,11 +47,12 @@ Are you sure you want to delete {{ series.title }}? This removes the series and 
         headers: {
           'Content-Type': 'application/json',
           'X-CSRF-Token': '{{ csrf_token }}',
+          'X-Deletion-Preview': pbSeriesDeletionToken(this.deletePreview, this.deleteFiles, this.deleteFolder),
         },
         body: JSON.stringify({
           delete_files: this.deleteFiles,
           delete_folder: this.deleteFolder,
-          expected_trash_enabled: {{ delete_trash_enabled|default(false)|tojson }},
+          expected_trash_enabled: this.deletePreview.trash_enabled,
         }),
       })
         .then(async (response) => {
@@ -53,12 +69,12 @@ Are you sure you want to delete {{ series.title }}? This removes the series and 
         });
     },
   }"
-  @series-delete-open.window="showDeleteModal = true"
+  @series-delete-open.window="openDelete()"
 >
   {% set show_expr = "showDeleteModal" %}
   {% set close_handler = "closeDeleteModal()" %}
   {% set title_expr = "'Delete Series'" %}
-  {% set message_expr = delete_message|trim|tojson|forceescape %}
+  {% set message_expr = "deletePreview ? 'Remove ' + deletePreview.titles[0] + ' and all its issue records from the database? Referenced files stay on disk.' : 'Cannot confirm deletion.'" %}
   {% set error_expr = "deleteError" %}
   {% set delete_files_model = "deleteFiles" %}
   {% set delete_folders_model = "deleteFolder" %}
@@ -68,15 +84,15 @@ Are you sure you want to delete {{ series.title }}? This removes the series and 
   {% set submit_disabled_expr = "deleting" %}
   {% set submit_label_expr = "'Delete Series'" %}
   {% set submitting_label_expr = "'Deleting...'" %}
-  {% set show_files_option = delete_managed_file_count > 0 %}
+  {% set show_files_option = true %}
+  {% set show_files_option_expr = "deletePreview?.managed_file_count > 0" %}
   {% set show_folders_option = true %}
   {% set delete_files_disabled_expr = "deleteFolder" %}
   {% set folders_change_handler = "syncDeleteOptions()" %}
-  {% set files_option_label = "Delete " ~ delete_managed_file_count ~ " file" ~ ("s" if delete_managed_file_count != 1 else "") ~ " from disk" %}
-  {% set disposition = "Move to Trash." if delete_trash_enabled else "Trash is off. Delete permanently." %}
-  {% set files_option_copy = disposition ~ " Only verified managed files are removed. Referenced files stay on disk." %}
+  {% set files_option_label_expr = "'Delete ' + deletePreview?.managed_file_count + (deletePreview?.managed_file_count === 1 ? ' file' : ' files') + ' from disk'" %}
+  {% set files_option_copy_expr = "disposition() + ' Only verified managed files are removed.'" %}
   {% set folders_option_label = "Delete the series folder from disk" %}
-  {% set folders_option_copy = disposition ~ " Includes remaining folder contents. Shared folders and folders with referenced or unregistered comics stay in place." %}
+  {% set folders_option_copy_expr = "disposition() + ' Includes remaining folder contents. Shared folders and folders with referenced or unregistered comics stay in place.'" %}
   {% set modal_testid = "series-detail-delete-modal" %}
 
   {% include "components/series_delete_modal.html" %}

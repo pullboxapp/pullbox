@@ -19,7 +19,7 @@ from sqlalchemy import and_, false, func, select
 from sqlalchemy.orm import joinedload, load_only
 from starlette.responses import Response
 
-from pullbox.api.deps import AuthenticatedUser, DbSession
+from pullbox.api.deps import AuthenticatedUser, DbSession, DeletionToken
 from pullbox.composition.airdcpp import (
     get_airdcpp_search_coordinator,
     get_airdcpp_supervisor_registry,
@@ -58,6 +58,7 @@ from pullbox.services.airdcpp_route_tokens import (
 )
 from pullbox.services.airdcpp_search_types import AirDcppSearchProgress
 from pullbox.services.character_matches import LABELS as CHARACTER_LABELS
+from pullbox.services.deletion_preview import DeleteScope
 from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
 from pullbox.services.metadata_sources import read_source_policies
 from pullbox.services.metadata_sync import sync_settings
@@ -368,7 +369,6 @@ async def series_detail(
             )
         )
     ).scalar_one()
-    delete_context = await SeriesService.build_delete_context(session, [series_id])
     series_read_action = (
         await load_series_read_action(session, user_id=user.id, series_id=series_id)
         if get_settings().reader_enabled
@@ -391,10 +391,6 @@ async def series_detail(
             metadata_sync=await sync_settings(session, series_id),
             file_count=file_count,
             series_read_action=series_read_action,
-            delete_file_count=delete_context.linked_file_count,
-            delete_managed_file_count=delete_context.managed_file_count,
-            delete_trash_enabled=await resolve_configured_utility_trash_dir(session) is not None,
-            delete_referenced_file_count=delete_context.referenced_file_count,
             detail_origin=source if source == "pull-list" else None,
             detail_back_url=(
                 _pull_list_return_url(return_to) if source == "pull-list" else "/series"
@@ -593,8 +589,6 @@ async def issue_detail(
             user,
             issue=issue,
             file_cover=asdict(cover_review) if cover_review else None,
-            delete_trash_enabled=bool(issue.library_file)
-            and await resolve_configured_utility_trash_dir(session) is not None,
             copy_roots=copy_roots,
             digital_copies=extra_copies,
             issue_cover_fallback=await _issue_cover_fallback(session, issue),
@@ -1145,9 +1139,9 @@ async def htmx_delete_series(
     series_id: int,
     user: AuthenticatedUser,
     session: DbSession,
+    preview_token: DeletionToken,
 ) -> Response:
     """Delete a series, optionally removing files and/or folder from disk."""
-    del user
     body = await request.json()
     delete_files: bool = body.get("delete_files", False)
     delete_folder: bool = body.get("delete_folder", False)
@@ -1158,8 +1152,10 @@ async def htmx_delete_series(
         )
 
     from pullbox.core.exceptions import NotFoundError
-    from pullbox.services.series_service import SeriesService
 
+    review = await DeleteScope.series([series_id]).confirm(
+        session, user.id, preview_token, delete_files=delete_files, delete_folder=delete_folder
+    )
     try:
         await SeriesService.delete(
             session,
@@ -1167,6 +1163,7 @@ async def htmx_delete_series(
             delete_files=delete_files,
             delete_folder=delete_folder,
             trash_dir=trash_dir,
+            review=review,
         )
         await session.flush()
     except NotFoundError:

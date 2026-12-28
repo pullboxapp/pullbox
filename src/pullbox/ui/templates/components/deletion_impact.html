@@ -1,0 +1,35 @@
+<template x-if="{{ preview }}">
+  <div class="space-y-2 text-sm leading-6 text-pb-text" data-testid="deletion-impact">
+    <p x-text="'Issues: ' + {{ preview }}.issue_count + ' · Managed files: ' + {{ preview }}.managed_file_count + ' · References: ' + {{ preview }}.referenced_file_count"></p>
+    <p x-show="{{ preview }}.chapter_count" x-text="'Linked Story Arc chapters: ' + {{ preview }}.chapter_count"></p>
+    <p x-show="{{ preview }}.active_download_count" x-text="'Active downloads to cancel: ' + {{ preview }}.active_download_count"></p>
+    <p x-show="{{ preview }}.cover_selection_count" x-text="'Digital cover selections: ' + {{ preview }}.cover_selection_count"></p>
+    <p x-show="{{ remove_files }} && {{ preview }}.outside_files.length" x-text="'Managed files outside the series folder are included: ' + {{ preview }}.outside_files.length"></p>
+    <p x-show="{{ remove_folder }} && {{ preview }}.protected_folders.length" x-text="'Protected folders will stay in place: ' + {{ preview }}.protected_folders.length"></p>
+    <p x-show="{{ remove_folder }} && {{ preview }}.other_files.length" x-text="'Additional folder contents will also be removed: ' + {{ preview }}.other_files.length"></p>
+    <p x-show="{{ remove_files }} && {{ preview }}.unverified.length" role="alert">
+      Some files have no verified checksum. Use Utilities &gt; Reconcile metadata &gt; Legacy file checksums before deleting them.
+    </p>
+    <details x-show="{{ preview }}.titles.length || {{ preview }}.files.length || {{ preview }}.references.length || {{ preview }}.missing.length || {{ remove_folder }}">
+      <summary class="cursor-pointer">Review selection</summary>
+      <div class="max-h-40 overflow-y-auto break-all">
+        {% for key, label, visible in [
+          ('titles', 'Series records to remove', 'true'),
+          ('files', 'Managed files', 'true'),
+          ('references', 'References to detach only', 'true'),
+          ('missing', 'Missing files', 'true'),
+          ('unverified', 'Missing checksums', remove_files),
+          ('outside_files', 'Outside the series folder', remove_files),
+          ('folders', 'Folders to remove', remove_folder),
+          ('protected_folders', 'Protected folders', remove_folder),
+          ('other_files', 'Other files to remove', remove_folder)
+        ] %}
+          <div x-show="{{ visible }} && {{ preview }}.{{ key }}.length">
+            <strong>{{ label }}</strong>
+            <p class="whitespace-pre-line" x-text="{{ preview }}.{{ key }}.join('\n')"></p>
+          </div>
+        {% endfor %}
+      </div>
+    </details>
+  </div>
+</template>

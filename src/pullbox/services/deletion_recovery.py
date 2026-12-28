@@ -17,6 +17,7 @@ from pullbox.models.library_removal import LibraryRemoval
 from pullbox.services.library_mutation_coordination import finish_short_mutation
 from pullbox.services.library_removal import (
     RemovalPlan,
+    _locked_removal,
     decode_removal,
     record_removal,
     recover_uncommitted_removal,
@@ -27,6 +28,7 @@ from pullbox.services.library_removal_workspaces import prune_workspaces
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+    from uuid import UUID
 
     from sqlalchemy import orm
 
@@ -38,6 +40,7 @@ _PENDING = "pullbox.library_deletions"
 class Pending:
     engine: AsyncEngine
     plans: list[RemovalPlan] = field(default_factory=list)
+    rejected: set[UUID] = field(default_factory=set)
     committed: bool = False
     unfinished: int = 0
     file_ids: set[int] = field(default_factory=set)
@@ -116,10 +119,27 @@ async def resume_detached(db: AsyncSession) -> None:
                 )
 
 
+async def _discard_rejected_preview(db: AsyncSession, plan: RemovalPlan) -> None:
+    """Only the reserving request can prove no rename was attempted."""
+    async with db.begin():
+        row = await _locked_removal(db, plan.operation_id)
+        if row is not None and (
+            not row.active or row.state != "intended" or row.plan_json != plan.model_dump_json()
+        ):
+            raise ValidationError("Deletion reservation changed. Review it before retrying.")
+        # This checks both private directories by identity and refuses any payload.
+        await asyncio.to_thread(prune_workspaces, plan)
+        if row is not None:
+            row.active, row.state, row.workspace_cleaned = False, "abandoned", True
+
+
 async def _settle(pending: Pending) -> None:
     async with AsyncSession(pending.engine) as db:
         for plan in reversed(pending.plans):
             try:
+                if plan.operation_id in pending.rejected:
+                    await _discard_rejected_preview(db, plan)
+                    continue
                 state = await recover_uncommitted_removal(db, plan.operation_id)
                 if state == "detached":
                     await finish_detached(db, plan)

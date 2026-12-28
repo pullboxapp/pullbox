@@ -1,5 +1,7 @@
 """Ordinary deletion is reversible until the caller's database transaction commits."""
 
+from types import SimpleNamespace
+
 import pytest
 from sqlalchemy import select
 
@@ -7,6 +9,7 @@ from pullbox.core.exceptions import ValidationError
 from pullbox.models import Issue, LibraryFile, Series, SystemConfig
 from pullbox.models.issue import IssueStatus
 from pullbox.models.library_removal import LibraryRemoval
+from pullbox.services.deletion_preview import DeleteScope
 from pullbox.services.library_removal import decode_removal, recover_library_removals
 from tests.integration.metadata_identity.test_library_disposal import _delete
 from tests.integration.metadata_identity.test_library_disposal import library as library
@@ -144,8 +147,11 @@ async def test_second_rename_failure_restores_entire_selection(library, monkeypa
             try:
                 await bulk_delete_series(
                     SeriesBulkDelete(series_ids=[series.id, second.id], delete_folder=True),
-                    None,
+                    SimpleNamespace(id=7),
                     db,
+                    (await DeleteScope.series([series.id, second.id]).preview(db, 7)).tokens[
+                        "folder"
+                    ],
                 )
             except ValidationError:
                 if not caught:

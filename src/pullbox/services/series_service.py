@@ -73,9 +73,21 @@ if TYPE_CHECKING:
 
     from pullbox.core.metadata_identity import ExternalIdentityRef
     from pullbox.models.import_job import ImportedSeries
+    from pullbox.services.deletion_preview import DeleteReview
     from pullbox.services.metadata_service import MetadataService
 
 logger = structlog.get_logger(__name__)
+
+CANCELLABLE_DOWNLOAD_STATES = frozenset(
+    {
+        DownloadState.QUEUED,
+        DownloadState.SENT,
+        DownloadState.DOWNLOADING,
+        DownloadState.FINALIZING,
+        DownloadState.PAUSED,
+        DownloadState.RETRY_PENDING,
+    }
+)
 
 
 async def want_auto_skipped_issues(
@@ -1003,6 +1015,7 @@ class SeriesService:
         delete_folder: bool,
         trash_dir: Path | None,
         folder_path_override: Path | None = None,
+        review: DeleteReview | None = None,
     ) -> dict[int, SeriesDeletionResult]:
         """Plan every selected series before any client, arc or disk mutation."""
         await check_series_arc_work(session, series_ids)
@@ -1029,7 +1042,12 @@ class SeriesService:
             )
         await check_series_arc_work(session, series_ids)
         removed = await dispose_files(
-            session, files, trash=trash_dir, series_folders=folders, verified=verified
+            session,
+            files,
+            trash=trash_dir,
+            series_folders=folders,
+            verified=verified,
+            review=review,
         )
         results = {}
         for sid, paths in folders.items():
@@ -1061,6 +1079,7 @@ class SeriesService:
         trash_dir: Path | None = None,
         folder_path_override: Path | None = None,
         staged: dict[int, SeriesDeletionResult] | None = None,
+        review: DeleteReview | None = None,
     ) -> SeriesDeletionResult:
         """Stage verified files, remove the records and defer external effects to commit."""
         series = await session.get(Series, series_id)
@@ -1086,26 +1105,16 @@ class SeriesService:
                     delete_folder=delete_folder,
                     trash_dir=trash_dir,
                     folder_path_override=folder_path_override,
+                    review=review,
                 )
             if series_id not in staged:
                 raise ValidationError("The selected series changed. Review the deletion again.")
             await detach_series_arc_entries(session, series)
         # Capture client references before the download rows cascade away.
-        cancellable = frozenset(
-            {
-                DownloadState.QUEUED,
-                DownloadState.SENT,
-                DownloadState.DOWNLOADING,
-                DownloadState.FINALIZING,
-                DownloadState.PAUSED,
-                DownloadState.RETRY_PENDING,
-            }
-        )
-
         dl_result = await session.execute(
             select(DownloadHistory).where(
                 DownloadHistory.issue_id.in_(issue_ids_subq),
-                DownloadHistory.state.in_(cancellable),
+                DownloadHistory.state.in_(CANCELLABLE_DOWNLOAD_STATES),
             )
         )
         active_downloads = list(dl_result.scalars().all())
