@@ -13,19 +13,23 @@ from pullbox.core.exceptions import ConfigurationError, ValidationError
 from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile, LibraryRoot
 from pullbox.models.series import Series
+from pullbox.services import db_check_continuity as continuity
 from pullbox.services import db_check_service
 from pullbox.services.db_check_files import Scope, apply_moves, plan_moves, proof, scan_scope
 from pullbox.services.db_check_missing import (
+    file_details,
     ownership,
     removal_options,
     remove_missing,
 )
 from pullbox.services.file_variants import placement
+from pullbox.services.library_mutation_coordination import require_no_archive_publication
 from pullbox.services.rescan_ownership import missing
 from pullbox.services.series_rescan import inspect_rescan_file
 from pullbox.services.series_rescan_registration import apply_rescan_match
 from pullbox.utilities.db_check_details import apply_details, preview_details
 from pullbox.utilities.db_check_relationships import relationships
+from pullbox.utilities.db_check_roots import repair_root, root_evidence
 from pullbox.utilities.executors.series_rescan import SeriesRescanExecutor
 from pullbox.utilities.import_guards import active_import_file_mutation_job_id
 from pullbox.utilities.schemas import DBCheckPreviewFinding
@@ -90,6 +94,7 @@ async def _untracked(
             and item.get("issue_id") not in occupied
         ):
             candidates[path] = (sid, item)
+    proofs = await continuity.bindings(db, (info["issue_id"] for _, info in candidates.values()))
     findings = []
     for n, path in enumerate(paths, 1):
         key = f"stale-{n}"
@@ -111,6 +116,7 @@ async def _untracked(
                         str(path),
                         "Verified the provider issue ID and edition. Register this file in place.",
                         action="add",
+                        continuity=continuity.stamp(proofs, [item["issue_id"]]),
                         series_id=sid,
                         issue_id=item["issue_id"],
                         digest=sha,
@@ -188,7 +194,8 @@ async def apply_checked(
                 await remove_missing(db, scope, item, receipt)
             return None
         if refresh:
-            return await apply_details(db, scope, item, receipt)
+            async with db.begin_nested():
+                return await apply_details(db, scope, item, receipt)
         if item["operation"] == "add":
             path = Path(item["file_path"])
             if not scope.safe(path):
@@ -206,10 +213,19 @@ async def apply_checked(
             if not issue:
                 return changed
             receipt["status"] = issue.status
+
+            async def verify_registration() -> None:
+                await require_no_archive_publication(db, path, include_descendants=False)
+                if await scan_scope(db, str(scope.folder)) != scope or not scope.safe(path):
+                    raise ValidationError(changed)
+                await continuity.require_current(db, [expected["issue_id"]], expected["continuity"])
+
             async with db.begin_nested():
-                outcome, reason = await apply_rescan_match(db, expected["series_id"], match)
+                outcome, reason = await apply_rescan_match(
+                    db, expected["series_id"], match, verify_registration=verify_registration
+                )
                 if outcome == "review":
-                    return reason
+                    raise ValidationError(reason)
                 if outcome != "added":
                     raise ValidationError(changed)
                 file = (
@@ -217,21 +233,30 @@ async def apply_checked(
                 ).one()
                 receipt.update(
                     path=str(path),
+                    details=file_details(file),
+                    original=continuity.fingerprint(
+                        await db.scalar(
+                            select(LibraryFile.original_metadata).where(LibraryFile.id == file.id)
+                        )
+                    ),
                     file_id=file.id,
                     digest=expected["digest"],
                     placement=placement(file),
                     owner=ownership(issue),
                 )
+                await continuity.remember(db, receipt, [issue.id])
             return None
         if expected.get("repair_kind") == "verified_move":
             # A late placement failure becomes a warning, not a partially saved move.
             async with db.begin_nested():
                 if await apply_moves(db, scope, item["record_id"], expected):
                     receipt.update(series_id=item["record_id"], move=expected)
+                    await continuity.remember(db, receipt, [m["issue"] for m in expected["files"]])
                     return None
             return changed
         if expected.get("repair_kind") in {"library_file_root_id", "series_root_id"}:
-            await db_check_service.apply_db_check_repair(db, item)
+            async with db.begin_nested():
+                await repair_root(db, scope, item)
             receipt.clear()
             return None
     except (OSError, ValidationError, ConfigurationError):
@@ -346,7 +371,14 @@ async def plan(
             if item.suggested_action == "skip":
                 item.allowed_actions = ["skip"]
             elif item.context.get("repair_kind") in {"library_file_root_id", "series_root_id"}:
-                item.description += " Run root repairs separately. They cannot be rolled back."
+                root_proof = await root_evidence(db, scope, item.record_id, item.context)
+                if root_proof:
+                    item.context.update(root_proof)
+                    item.description += " Run root repairs separately. They cannot be rolled back."
+                else:
+                    item.description += " Verify ownership, root permissions and checksum first."
+                    item.suggested_action = "skip"
+                    item.allowed_actions = ["skip"]
             findings.append(item)
     if "reindex" in checks:
         findings.extend(await preview_details(db, scope, files))

@@ -21,13 +21,19 @@ from pullbox.core.file_safety import (
 from pullbox.core.library_file_ownership import build_file_identity_signature
 from pullbox.models import Issue, LibraryFile, LibraryRoot
 from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication
+from pullbox.services import db_check_continuity as continuity
 from pullbox.services import db_check_service
-from pullbox.services.db_check_files import Scope, proof
+from pullbox.services.db_check_files import Scope, proof, scan_scope
 from pullbox.services.db_check_missing import DETAIL_FIELDS, file_details
 from pullbox.services.file_variants import follow_verified_placement, placement
+from pullbox.services.library_mutation_coordination import (
+    lock_file_mutation_admission,
+    require_no_archive_publication,
+)
 from pullbox.services.metadata_sync_size import measure_cbz
 from pullbox.services.rescan_checksums import current_digest, digest_evidence
 from pullbox.services.rescan_size import size_scope
+from pullbox.utilities.import_guards import ensure_no_active_import_file_mutation
 from pullbox.utilities.schemas import DBCheckPreviewFinding
 
 _LABELS = {
@@ -177,6 +183,9 @@ async def preview_details(
             .where(Issue.id.in_(eligible[n : n + 400]))
         ):
             owners[issue.id] = issue
+    proofs = await continuity.bindings(
+        db, (owner for f in selected if (owner := f.issue_id or f.copy_issue_id))
+    )
     results: list[DBCheckPreviewFinding] = []
     # Limit concurrent archive reads. The session stays on this task, never in a worker.
     for n in range(0, len(selected), 3):
@@ -186,7 +195,14 @@ async def preview_details(
                 for f in selected[n : n + 3]
             )
         )
-        results.extend(row for row, _ in batch)
+        for file, (row, proposed) in zip(selected[n : n + 3], batch, strict=True):
+            if proposed:
+                iid = file.issue_id or file.copy_issue_id
+                if iid and iid not in proofs:
+                    row = _finding(file, "changed", _CHANGED)
+                else:
+                    row.context["continuity"] = continuity.stamp(proofs, [iid] if iid else [])
+            results.append(row)
     return results
 
 
@@ -195,9 +211,7 @@ async def apply_details(
 ) -> str | None:
     if item.get("record_type") != "library_file" or type(item.get("record_id")) is not int:
         return _CHANGED
-    file = await db.get(
-        LibraryFile, item["record_id"], populate_existing=True, with_for_update=True
-    )
+    file = await db.get(LibraryFile, item["record_id"], populate_existing=True)
     root = await db.get(LibraryRoot, scope.root["id"], populate_existing=True)
     if (
         not root
@@ -214,12 +228,39 @@ async def apply_details(
         return "A metadata write is in progress. Run preview again once it finishes."
     issue = await db.get(Issue, file.issue_id, populate_existing=True) if file.issue_id else None
     digest = await current_digest(db, file)
-    finding, proposed = await _inspect(
-        scope, file, issue, root, digest, await get_archive_size_limit_bytes(db)
-    )
+    path = Path(file.file_path)
+    if not scope.safe(path):
+        return _CHANGED
+    signature = build_file_identity_signature(path)
+    limit = await get_archive_size_limit_bytes(db)
+    finding, proposed = await _inspect(scope, file, issue, root, digest, limit)
     if not proposed:
         return finding.description
-    if finding.context != item.get("context"):
+    submitted = item.get("context") or {}
+    if not isinstance(submitted, dict) or submitted.get("review") != finding.context["review"]:
+        return _CHANGED
+    # Do not hold the file mutation lock while reading or hashing the archive.
+    version = file.updated_at
+    await lock_file_mutation_admission(db)
+    await ensure_no_active_import_file_mutation(db)
+    await require_no_archive_publication(db, path, include_descendants=False)
+    file = await db.get(
+        LibraryFile, item["record_id"], populate_existing=True, with_for_update=True
+    )
+    if (
+        not file
+        or file.updated_at != version
+        or file.file_path != str(path)
+        or await scan_scope(db, str(scope.folder)) != scope
+        or not scope.safe(path)
+        or await get_archive_size_limit_bytes(db) != limit
+        or build_file_identity_signature(path) != signature
+    ):
+        return _CHANGED
+    iid = file.issue_id or file.copy_issue_id
+    ids = [iid] if iid else []
+    finding.context["continuity"] = continuity.stamp(await continuity.bindings(db, ids), ids)
+    if finding.context != submitted:
         return _CHANGED
     previous = placement(file)
     receipt.update(details=file_details(file), path=file.file_path, digest=digest, file_id=file.id)
@@ -227,4 +268,5 @@ async def apply_details(
         setattr(file, name, getattr(proposed, name))
     await follow_verified_placement(db, file, previous)
     receipt.update(after=file_details(file), placement=placement(file))
+    await continuity.remember(db, receipt, ids)
     return None

@@ -22,14 +22,19 @@ from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import LibraryFile, LibraryFileStorageMode, LibraryRoot
 from pullbox.models.series import Series
 from pullbox.models.story_arc import StoryArc, StoryArcPlacement
+from pullbox.services import db_check_continuity as continuity
 from pullbox.services.file_variants import follow_verified_placement, placement
 from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
-from pullbox.services.library_mutation_coordination import lock_file_mutation_admission
+from pullbox.services.library_mutation_coordination import (
+    lock_file_mutation_admission,
+    require_no_archive_publication,
+)
 from pullbox.services.naming_identity import naming_index, path_ids
 from pullbox.services.rescan_checksums import digest_evidence
 from pullbox.services.rescan_ownership import can_manage, governing_root, missing, policy
 from pullbox.services.series_rescan import COMIC_EXTENSIONS
 from pullbox.services.story_arc_sync_queue import register_arc_file_changes
+from pullbox.utilities.import_guards import ensure_no_active_import_file_mutation
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -235,6 +240,7 @@ async def plan_moves(
                 storage=f.storage_mode.value,
             )
         )
+    proofs = await continuity.bindings(db, (m["issue"] for group in groups.values() for m in group))
     plans = {}
     for sid, items in groups.items():
         original = by_series[sid].path
@@ -246,6 +252,7 @@ async def plan_moves(
             continue
         plans[sid] = dict(
             repair_kind="verified_move",
+            continuity=continuity.stamp(proofs, [m["issue"] for m in items]),
             current_path=original,
             target_path=target,
             root_id=scope.root["id"],
@@ -269,7 +276,13 @@ async def apply_moves(db: AsyncSession, scope: Scope, sid: int, plan: dict[str, 
             return False
         proofs[move["id"]] = current
     await lock_file_mutation_admission(db)
-    series = await db.get(Series, sid, populate_existing=True)
+    await ensure_no_active_import_file_mutation(db)
+    await require_no_archive_publication(
+        db, *(Path(m[k]) for m in plan["files"] for k in ("old", "new")), include_descendants=False
+    )
+    if await scan_scope(db, str(scope.folder)) != scope:
+        return False
+    series = await db.get(Series, sid, populate_existing=True, with_for_update=True)
     if (
         not series
         or not series.path
@@ -277,19 +290,43 @@ async def apply_moves(db: AsyncSession, scope: Scope, sid: int, plan: dict[str, 
         or series.library_root_id != scope.root["id"]
     ):
         return False
-    if series.path != plan["target_path"] and not missing(Path(series.path)):
-        return False
+    if series.path != plan["target_path"]:
+        if (
+            not missing(Path(series.path))
+            or await db.scalar(
+                select(Series.id)
+                .where(Series.id != sid, Series.path.in_([series.path, plan["target_path"]]))
+                .limit(1)
+            )
+            is not None
+        ):
+            return False
+        if (
+            await db.scalar(
+                select(LibraryFile.id)
+                .join(Issue, Issue.id == LibraryFile.copy_issue_id)
+                .where(Issue.series_id == sid)
+                .limit(1)
+            )
+            is not None
+        ):
+            return False
     files = list(
         await db.scalars(
             select(LibraryFile)
             .join(Issue, Issue.id == LibraryFile.issue_id)
             .where(Issue.series_id == sid, Issue.status == IssueStatus.OWNED)
+            .with_for_update()
             .execution_options(populate_existing=True)
         )
     )
     by_id = {f.id: f for f in files}
     if series.path != plan["target_path"] and len(files) != len(proofs):
         return False
+    if "continuity" in plan:
+        await continuity.require_current(
+            db, [m["issue"] for m in plan["files"]], plan["continuity"]
+        )
     digests, _ = await digest_evidence(db, files)
     busy = await db.scalar(
         select(ArchiveMetadataPublication.id)

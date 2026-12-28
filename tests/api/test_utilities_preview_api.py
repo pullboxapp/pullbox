@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sys
 from datetime import UTC, datetime
@@ -293,6 +294,7 @@ async def preview_paths(
                     issue_id=root_mismatch_issue.id,
                     library_root_id=root.id,
                     file_path=str(root_mismatch_file_path),
+                    file_hash=hashlib.sha256(root_mismatch_file_path.read_bytes()).hexdigest(),
                     file_name=root_mismatch_file_path.name,
                     file_size=4096,
                     file_format=FileFormat.CBZ,

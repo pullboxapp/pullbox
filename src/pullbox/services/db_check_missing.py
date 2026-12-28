@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 from collections import Counter
+from itertools import batched
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -13,8 +14,9 @@ from sqlalchemy.orm import joinedload, undefer
 
 from pullbox.core.exceptions import ValidationError
 from pullbox.models.issue import Issue, IssueStatus
-from pullbox.models.issue_variant import IssueCoverRecovery
+from pullbox.models.issue_variant import IssueCoverRecovery, LibraryFileVariant
 from pullbox.models.library import LibraryFile, LibraryFileStorageMode
+from pullbox.services import db_check_continuity as continuity
 from pullbox.services.db_check_files import scan_scope
 from pullbox.services.file_variants import placement, remember_cover_choices
 from pullbox.services.issue_file_service import status_after_removal
@@ -117,13 +119,24 @@ async def removal_options(
             .where(Issue.id.in_([f.issue_id for f in candidates]))
         )
     }
+    proofs = await continuity.bindings(db, issues)
     options = {}
     for f in candidates:
         issue = issues.get(f.issue_id or 0)
         if not issue or duplicates[digests[f.id]] != 1:
             continue
         if choice := _removal(scope, f, issue, digests[f.id]):
+            choice["continuity"] = continuity.stamp(proofs, [issue.id])
             options[f.id] = choice
+    # Hash original metadata only for records that can actually be removed.
+    for group in batched(options, 400):
+        records = await db.stream(
+            select(LibraryFile.id, LibraryFile.original_metadata)
+            .where(LibraryFile.id.in_(group))
+            .execution_options(yield_per=8)
+        )
+        async for file_id, original in records:
+            options[file_id]["original"] = continuity.fingerprint(original)
     return options
 
 
@@ -155,6 +168,20 @@ async def release(
             Path(file.file_path), issue.id, file.library_root_id, digest, None
         )
         await remember_cover_choices(db, {file.id: digest})
+    decision = await db.scalar(
+        select(LibraryFileVariant).where(LibraryFileVariant.library_file_id == file.id)
+    )
+    if decision:
+        await db.flush()
+        saved = await db.scalar(
+            select(IssueCoverRecovery).where(IssueCoverRecovery.issue_id == issue.id)
+        )
+        if (
+            not saved
+            or saved.variant_id != decision.variant_id
+            or saved.evidence != decision.evidence
+        ):
+            raise ValidationError("Review the digital cover before removing this registration.")
     await detach_arc_sources(db, [file.id], evidence, saved_checksum_only=True)
     await db.delete(file)
     issue.status = status
@@ -188,10 +215,14 @@ async def remove_missing(
         or not issue
         or file.file_path != str(path)
         or await scan_scope(db, str(scope.folder)) != scope
-        or _removal(scope, file, issue, await current_digest(db, file)) != expected
+        or continuity.fingerprint(file.original_metadata) != expected.get("original")
+        or _removal(scope, file, issue, await current_digest(db, file))
+        != {k: v for k, v in expected.items() if k not in {"original", "continuity"}}
     ):
         raise ValidationError("The registration changed. Run preview again.")
+    await continuity.require_current(db, [issue.id], expected.get("continuity"))
     receipt.update(
+        history=await continuity.history(db, file.id),
         original_metadata=file.original_metadata,
         naming_snapshot=file.naming_snapshot,
         confidence=file.match_confidence,
@@ -203,7 +234,11 @@ async def remove_missing(
         path=file.file_path,
     )
     await release(db, file, issue, expected["digest"], status_after_removal(issue))
+    receipt["cover"] = await db.scalar(
+        select(IssueCoverRecovery.variant_id).where(IssueCoverRecovery.issue_id == issue.id)
+    )
     receipt["owner"] = ownership(issue)
+    await continuity.remember(db, receipt, [issue.id])
     if not missing(path):
         raise ValidationError("File returned. Run preview again.")
 

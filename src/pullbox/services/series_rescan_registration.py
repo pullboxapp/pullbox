@@ -1,6 +1,7 @@
 """Database application of proven, read-only series rescan matches."""
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -47,7 +48,12 @@ from pullbox.utilities.import_guards import active_import_file_mutation_job_id
 
 
 async def apply_rescan_match(
-    session: Any, series_id: int, item: dict[str, Any], *, remember_size: bool = False
+    session: Any,
+    series_id: int,
+    item: dict[str, Any],
+    *,
+    remember_size: bool = False,
+    verify_registration: Callable[[], Awaitable[None]] | None = None,
 ) -> tuple[str, str]:
     """Recheck ownership immediately before registering a proven local file."""
     if item["outcome"] != "register":
@@ -105,7 +111,7 @@ async def apply_rescan_match(
             )
         # Serialize the final ownership checks with other database writers, without
         # holding that write lock during archive inspection or hashing.
-        if "size_check" in item or manage or relocating:
+        if "size_check" in item or manage or relocating or verify_registration is not None:
             await lock_file_mutation_admission(session)
         await session.execute(
             update(Issue).where(Issue.id == item["issue_id"]).values(status=Issue.status)
@@ -113,6 +119,8 @@ async def apply_rescan_match(
         issue = await session.get(Issue, item["issue_id"], populate_existing=True)
         if issue is None or issue.series_id != series_id:
             return "review", "The catalog issue changed or was removed. Rescan again."
+        if verify_registration is not None:
+            await verify_registration()
         if (
             issue.issue_number_text != item["target_number"]
             or issue.comicvine_id != item["target_cv_id"]

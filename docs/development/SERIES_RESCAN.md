@@ -163,6 +163,13 @@ roots, hidden staging folders, Trash and Story Arc placements. Untracked files
 must pass Rescan identity and edition checks before registration. Otherwise
 **Review in Import** opens the folder in place without starting a scan.
 
+Metadata relationship checks are library-wide and report-only. They never
+change provider links, story or variant records, or descriptive fields.
+File detail updates are scoped to the selected folder and rechecked per file.
+They update registration details only, not the comic, embedded XML or catalog
+page count. Files without a trusted checksum or required size approval stay
+out of the repair plan.
+
 **Remove record** is opt-in. The default is **Skip**, including when a
 registered file is missing. A missing folder, uncertain checksum, competing
 copy or possible move is not proof of a lost file. A verified move repairs
@@ -174,9 +181,14 @@ Database Check rollback uses the recovery data in Utilities history. Keep
 the job until recovery is complete. Return missing or moved comics to their
 original paths before rolling back. Pullbox checks the bytes, location and
 ownership again; rollback does not move files or replace a newer acquisition.
+Changes to provider identities, chapter membership or digital cover choices
+can invalidate the preview or stop rollback. Restoring a missing registration
+reconnects its detached synchronization and conversion history only if every
+record is unchanged and unclaimed. It never replays those operations.
 Retrying a partial rollback only revisits outstanding items. Older jobs,
 warning-only checks and corrections to invalid root assignments do not have
-a complete recovery record. Run root corrections separately.
+a complete recovery record. Run root corrections separately. A file root
+correction verifies the checksum and changes only the root assignment.
 
 ## Comic File Synchronization
 

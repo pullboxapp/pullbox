@@ -17,6 +17,7 @@ from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.issue_variant import LibraryFileVariant
 from pullbox.models.library import FileFormat, LibraryFile, LibraryFileStorageMode, MatchConfidence
 from pullbox.models.series import Series
+from pullbox.services import db_check_continuity as continuity
 from pullbox.services.db_check_files import apply_moves, proof, scan_scope
 from pullbox.services.db_check_missing import DETAIL_FIELDS, file_details, ownership, release
 from pullbox.services.file_variants import (
@@ -163,7 +164,20 @@ async def _restore_missing(
     issue.status = IssueStatus.OWNED
     db.add(file)
     await db.flush()
+    if "history" in receipt:
+        await continuity.restore_history(db, receipt)
     await recover_cover_choice(db, file)
+    if receipt.get("cover") is not None:
+        await db.flush()
+        if (
+            await db.scalar(
+                select(LibraryFileVariant.variant_id).where(
+                    LibraryFileVariant.library_file_id == file.id
+                )
+            )
+            != receipt["cover"]
+        ):
+            raise ValidationError("The saved cover no longer matches the variant catalog.")
     await enqueue_story_arc_sync_work(db, file)
 
 
@@ -181,6 +195,8 @@ async def _undo_move(db: AsyncSession, scope: Scope, receipt: dict[str, Any]) ->
         target_path=previous,
         files=[dict(m, old=m["new"], new=m["old"]) for m in move["files"]],
     )
+    if "continuity" in receipt:
+        reverse["continuity"] = receipt["continuity"]
     if not await apply_moves(db, scope, sid, reverse):
         raise ValidationError(
             "Return the original files to their former paths first. No files were moved."
@@ -203,11 +219,14 @@ async def _undo(db: AsyncSession, receipt: dict[str, Any]) -> None:
             "Restore the original file at its saved path first. Its checksum must match."
         )
     await lock_file_mutation_admission(db)
+    await ensure_no_active_import_file_mutation(db)
     await require_no_archive_publication(db, path, include_descendants=False)
     if await scan_scope(db, receipt["folder"]) != scope or any(
         signature.get(k) != v for k, v in build_file_identity_signature(path).items()
     ):
         raise ValidationError(_CHANGED)
+    if "continuity" in receipt:
+        await continuity.require_current(db, receipt["issues"], receipt["continuity"])
     issue = None
     if kind in {"remove", "add"}:
         issue = await db.scalar(
@@ -234,6 +253,15 @@ async def _undo(db: AsyncSession, receipt: dict[str, Any]) -> None:
     ):
         raise ValidationError(_CHANGED)
     if kind == "add":
+        if any((await continuity.history(db, file.id)).values()):
+            raise ValidationError(_CHANGED)
+        if "original" in receipt:
+            await db.refresh(file, ["original_metadata"])
+            if (
+                file_details(file) != receipt["details"]
+                or continuity.fingerprint(file.original_metadata) != receipt["original"]
+            ):
+                raise ValidationError(_CHANGED)
         if (
             not issue
             or file.issue_id != issue.id
@@ -272,7 +300,8 @@ async def undo_item(db: AsyncSession, item: dict[str, Any]) -> None:
     if receipt is None:
         raise ValidationError("No verified Database Check recovery record is available.")
     try:
-        await _undo(db, receipt)
+        async with db.begin_nested():
+            await _undo(db, receipt)
+            original.state = ItemState.ROLLED_BACK
     except (ConfigurationError, OSError, KeyError, ValueError) as exc:
         raise ValidationError(_CHANGED) from exc
-    original.state = ItemState.ROLLED_BACK
