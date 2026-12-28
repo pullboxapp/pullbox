@@ -121,10 +121,13 @@ class LibraryBrowserManualRenameRequest(BaseModel):
 
     path: str = Field(..., min_length=1, description="Absolute library path to rename")
     proposed_name: str = Field(..., min_length=1, description="Requested new file/folder name")
+    preview_key: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
 class LibraryBrowserManualRenameValidationResponse(BaseModel):
     """Validated single-item rename payload returned to the Library UI."""
+
+    _source_identity: dict[str, int] | None = None
 
     path: str
     current_name: str

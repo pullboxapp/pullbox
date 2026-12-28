@@ -43,6 +43,7 @@
         </a>
       </div>
 
+      <p class="text-sm text-pb-text-secondary">Library-specific templates take precedence over these defaults. Preview shows the template used for each item.</p>
       <div class="utility-tool-table-wrap">
         <div class="overflow-x-auto">
           <table class="utility-tool-table min-w-[760px]">
@@ -206,11 +207,19 @@
                         <span class="block truncate utility-tool-table-mono" data-tooltip-measure x-text="item.current_name"></span>
                       </span>
                     </td>
-                    <td class="utility-tool-table-mono" x-text="item.template_label || 'Rename Template'"></td>
+                    <td class="max-w-[240px]">
+                      <span x-text="item.template_label || 'Rename Template'"></span>
+                      <span class="block break-all utility-tool-table-mono" x-text="item.template || ''"></span>
+                    </td>
                     <td class="max-w-[320px]">
                       <span class="block tooltip-wrap" data-tooltip-auto data-tip-size="wide">
                         <span class="block truncate utility-tool-table-mono utility-tool-table-output" data-tooltip-measure x-text="item.proposed_name"></span>
                       </span>
+                      <span class="block capitalize" x-text="item.status"></span>
+                      <span class="block whitespace-normal" x-show="item.reason" x-text="item.reason"></span>
+                      <template x-for="warning in item.warnings || []" :key="warning">
+                        <span class="block whitespace-normal break-all text-pb-warning" x-text="warning"></span>
+                      </template>
                     </td>
                   </tr>
                 </template>

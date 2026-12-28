@@ -660,6 +660,12 @@
                         <th class="library-browser-modal__detail-label" scope="row">Proposed Name</th>
                         <td class="library-browser-modal__detail-value" x-text="autoRenamePreviewItem().proposed_name"></td>
                       </tr>
+                      <template x-for="warning in autoRenamePreviewItem().warnings || []" :key="warning">
+                        <tr>
+                          <th class="library-browser-modal__detail-label" scope="row">Review</th>
+                          <td class="library-browser-modal__detail-value break-all" x-text="warning"></td>
+                        </tr>
+                      </template>
                       <tr>
                         <th class="library-browser-modal__detail-label" scope="row">Template</th>
                         <td

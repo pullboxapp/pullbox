@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -21,9 +22,13 @@ from pullbox.services.library_mutation_coordination import (
     lock_file_mutation_admission,
     require_no_archive_publication,
 )
+from pullbox.services.rename_targets import occupied, rename_identity, validate_move
 from pullbox.services.rescan_checksums import preserve_rename_digests
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Callable, Coroutine
+    from typing import Any
+
     from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = structlog.get_logger(__name__)
@@ -148,13 +153,54 @@ async def rename_library_entry(
     source: Path,
     target: Path,
     kind: str,
+    expected: dict[str, int] | None = None,
 ) -> LibraryRenameOutcome:
     """Rename a single Library browser target and sync tracked DB paths."""
+    async with staged_rename(
+        session, source=source, target=target, kind=kind, expected=expected
+    ) as commit:
+        if kind == "file":
+            await _sync_file_record(session, before_path=str(source), after_path=str(target))
+        else:
+            await _sync_folder_records(session, before_path=str(source), after_path=str(target))
+        await finish_short_mutation(asyncio.create_task(commit()))
+    return LibraryRenameOutcome(kind=kind, source_path=str(source), target_path=str(target))
+
+
+@asynccontextmanager
+async def staged_rename(
+    session: AsyncSession,
+    *,
+    source: Path,
+    target: Path,
+    kind: str,
+    expected: dict[str, int] | None = None,
+) -> AsyncIterator[Callable[[], Coroutine[Any, Any, None]]]:
+    """Hold admission through the caller's catalog updates and compensate a failed commit."""
     renamed_identity: tuple[int, int] | None = None
+    created: list[tuple[Path, int, int]] = []
     committed = False
 
     def rename() -> None:
         nonlocal renamed_identity
+        if expected is not None and rename_identity(source) != expected:
+            raise ValidationError("The selected item changed. Preview the rename again.")
+        if occupied(source, target):
+            raise ValidationError("A file or folder with that name already exists.")
+        if expected is not None and kind == "folder":
+            missing = []
+            for parent in target.parents:
+                if parent.exists():
+                    break
+                missing.append(parent)
+            for parent in reversed(missing):
+                if parent.parent.resolve(strict=True) != parent.parent:
+                    raise ValidationError("The destination changed. Preview the rename again.")
+                parent.mkdir()
+                info = parent.lstat()
+                created.append((parent, info.st_dev, info.st_ino))
+            if target.parent.resolve(strict=True) != target.parent:
+                raise ValidationError("The destination changed. Preview the rename again.")
         info = source.lstat()
         _rename_path(source, target)
         renamed_identity = info.st_dev, info.st_ino
@@ -212,21 +258,23 @@ async def rename_library_entry(
             include_descendants=kind == "folder",
             operation="renamed",
         )
+        if expected is not None:
+            await validate_move(session, source, target, folder=kind == "folder")
+        if await _destination_is_registered(session, target, kind):
+            raise ValidationError("The destination is already registered in the library.")
         await finish_short_mutation(asyncio.create_task(asyncio.to_thread(rename)))
 
-        if kind == "file":
-            await _sync_file_record(session, before_path=str(source), after_path=str(target))
-        else:
-            await _sync_folder_records(session, before_path=str(source), after_path=str(target))
-
-        await finish_short_mutation(asyncio.create_task(commit()))
-        return LibraryRenameOutcome(
-            kind=kind,
-            source_path=str(source),
-            target_path=str(target),
-        )
+        yield commit
     except BaseException as exc:
         restored = await finish_short_mutation(asyncio.create_task(restore()))
+        if restored or renamed_identity is None:
+            for parent, device, inode in reversed(created):
+                try:
+                    info = parent.lstat()
+                    if (info.st_dev, info.st_ino) == (device, inode):
+                        parent.rmdir()
+                except OSError:
+                    break
         if isinstance(exc, ValidationError) or not isinstance(exc, Exception):
             raise
         message = "Rename could not be completed."

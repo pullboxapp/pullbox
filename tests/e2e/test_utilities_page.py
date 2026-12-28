@@ -3220,6 +3220,8 @@ class TestUtilitiesPage:
                         "file_path": "/library/DC/Batman (2016)",
                         "current_name": "Batman (2016)",
                         "proposed_name": "Batman (2016)",
+                        "preview_key": "a" * 64,
+                        "warnings": ["Move to: /library/DC Comics"],
                         "template_label": "Folder Template",
                         "status": "ready",
                         "actionable": True,
@@ -3228,6 +3230,7 @@ class TestUtilitiesPage:
                         "file_path": "/library/Image/Saga (2012)",
                         "current_name": "Saga (2012)",
                         "proposed_name": "Saga (2012)",
+                        "preview_key": "b" * 64,
                         "template_label": "Folder Template",
                         "status": "ready",
                         "actionable": True,
@@ -3367,6 +3370,15 @@ class TestUtilitiesPage:
             "/library/DC/Batman (2016)",
             "/library/Image/Saga (2012)",
         ]
+        authed_page.get_by_text("Move to: /library/DC Comics", exact=True).wait_for()
+        authed_page.route(
+            "**/api/v1/utilities/jobs", lambda r: r.fulfill(json={"id": "preview-test"})
+        )
+        with authed_page.expect_request("**/api/v1/utilities/jobs") as request:
+            authed_page.get_by_test_id("utilities-mass-rename-start").click()
+        items = request.value.post_data_json["config"]["items"]
+        assert [item["preview_key"] for item in items] == ["a" * 64, "b" * 64]
+        assert all("target_path" not in item for item in items)
 
     def test_mass_rename_preview_table_aligns_with_other_tool_tables(
         self,

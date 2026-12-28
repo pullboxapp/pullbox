@@ -11359,6 +11359,7 @@ function utilitiesMassRenamePage(config) {
           return {
             file_path: item.file_path,
             proposed_name: item.proposed_name,
+            preview_key: item.preview_key,
             operation: "rename",
           };
         });
@@ -12222,6 +12223,7 @@ function libraryBrowserPage(config) {
     },
 
     renameTemplateForPreviewItem: function (previewItem) {
+      if (previewItem && previewItem.template) return previewItem.template;
       var key = previewItem && previewItem.template_key ? previewItem.template_key : "";
       if (this.modalEntry && this.modalEntry.kind === "folder") {
         return this.renameTemplates.folder || "{Series} ({Year})";
@@ -12293,6 +12295,7 @@ function libraryBrowserPage(config) {
           body: JSON.stringify({
             path: this.modalEntry.path,
             proposed_name: previewItem.proposed_name,
+            preview_key: previewItem.preview_key,
           }),
         });
         var refreshUrl = this.refreshUrlAfterRename(

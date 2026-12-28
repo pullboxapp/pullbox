@@ -42,6 +42,14 @@ placement or documented enrichment output. They do not hash the current file to 
 ownership, change the original import evidence, or transfer path-specific size
 approvals. Rescan verifies the actual bytes at the new path.
 
+Library Auto Rename and Mass Rename use each library's effective templates.
+Folder templates are relative to the library root, so a folder can move even
+if its final name is unchanged. Manual browser renames stay in the same parent.
+The server rebuilds previewed destinations before applying them. It rejects
+stale selections and excludes missing, referenced or ambiguous items and
+occupied destinations from the actionable count. The queue publishes each
+move with its path updates and rollback record, not in the preview worker.
+
 Mass Rename rollback uses the same path updates in reverse. It cannot overwrite
 an occupied name or rename a referenced copy. New jobs also record the identity
 of the renamed file or folder to detect replacements before rollback.

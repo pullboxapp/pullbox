@@ -651,6 +651,33 @@ async def _validate_library_browser_rename(
             )
         )
 
+    if Path(body.path).expanduser().absolute() != source:
+        raise ValidationError("Choose the original library path, not a symbolic link.")
+    if body.preview_key:
+        from pullbox.utilities.rename_plan import fresh_targets
+
+        rows = await fresh_targets(
+            session, "folders" if kind == "folder" else "files", [str(source)]
+        )
+        row = rows.get(str(source))
+        if (
+            not row
+            or row.preview_key != body.preview_key
+            or not row.target_path
+            or row.proposed_name != body.proposed_name
+            or not row._source_identity
+        ):
+            raise ValidationError("The item or naming policy changed. Preview the rename again.")
+        result = LibraryBrowserManualRenameValidationResponse(
+            path=str(source),
+            current_name=source.name,
+            proposed_name=row.proposed_name,
+            target_path=row.target_path,
+            kind=kind,
+        )
+        result._source_identity = row._source_identity
+        return result
+
     proposed_name = _sanitize_library_name(body.proposed_name)
     if not proposed_name:
         raise ValidationError("Enter a valid file or folder name.")
@@ -709,6 +736,7 @@ async def rename_library_browser_entry(
         source=Path(validation.path),
         target=Path(validation.target_path),
         kind=validation.kind,
+        **({"expected": validation._source_identity} if body.preview_key else {}),
     )
 
     return {

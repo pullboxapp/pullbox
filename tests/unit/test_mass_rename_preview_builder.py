@@ -198,7 +198,7 @@ async def test_mass_rename_preview_manual_file_reports_ready_and_conflict_status
         session=db_session,
     )
 
-    assert conflict_preview.actionable_count == 1
+    assert conflict_preview.actionable_count == 0
     assert conflict_preview.items[0].status == "conflict"
     assert conflict_preview.items[0].reason == "Target already exists: Batman 001.cbz"
 
@@ -300,7 +300,7 @@ async def test_mass_rename_preview_manual_folder_reports_ready_conflict_and_unma
     await _create_series_fixture(db_session, root_path, folder)
     monkeypatch.setattr(
         preview_builders,
-        "build_series_folder_name",
+        "build_series_relative_path",
         lambda *_args, **_kwargs: "Batman (2026)",
     )
 
@@ -330,6 +330,152 @@ async def test_mass_rename_preview_manual_folder_reports_ready_conflict_and_unma
         session=db_session,
     )
 
-    assert conflict_preview.actionable_count == 1
+    assert conflict_preview.actionable_count == 0
     assert conflict_preview.items[0].status == "conflict"
     assert conflict_preview.items[0].reason == "Target already exists: Batman (2026)"
+
+
+async def _root_templates(db_session, **overrides):
+    from pullbox.models.library import LibraryRootPolicy, LibraryRootPolicySource
+
+    root = (await db_session.scalars(select(LibraryRoot))).one()
+    fields = dict(
+        series_path_template="{Publisher}/{Series} ({Year})",
+        comic_file_template="{Series} local {Issue:03d} {GcdIssueId}",
+        annual_file_template="{Series} Annual {Issue}",
+        non_standard_file_template="{Series} Vol {Volume}",
+        single_non_standard_file_template="{Series} {Type}",
+        replace_illegal_characters=True,
+        colon_replacement="dash",
+        source=LibraryRootPolicySource.MANUAL,
+    )
+    policy = LibraryRootPolicy(library_root_id=root.id, **(fields | overrides))
+    db_session.add(policy)
+    await db_session.flush()
+    return policy
+
+
+async def _preview(db_session, target="folders"):
+    return await build_mass_rename_preview(
+        MassRenamePreviewRequest(target=target, scope="library"), session=db_session
+    )
+
+
+@pytest.mark.asyncio
+async def test_root_specific_nested_preview_is_read_only(db_session, tmp_path):
+    folder = tmp_path / "Old"
+    folder.mkdir()
+    source = folder / "Wrong [met-101].cbz"
+    source.write_bytes(b"comic")
+    await _create_library_file_fixture(db_session, tmp_path, source)
+    await _root_templates(db_session)
+    item = (await _preview(db_session)).items[0]
+    assert item.actionable and item.status == "ready"
+    assert item.target_path == str(tmp_path / "DC Comics 1" / "Batman (2026)")
+    assert item.proposed_name == "Batman (2026)"
+    assert item.preview_key
+    assert not (tmp_path / "DC Comics 1").exists()
+    file = (await _preview(db_session, "files")).items[0]
+    assert file.proposed_name == "Batman local 001.cbz"
+    assert file.preview_key and file.target_path == str(folder / file.proposed_name)
+    assert "GcdIssueId" in " ".join(file.warnings)
+    assert "[met-101]" in " ".join(file.warnings)
+    assert source.read_bytes() == b"comic"
+
+
+@pytest.mark.asyncio
+async def test_missing_sources_are_blocked_even_if_name_matches(db_session, tmp_path):
+    folder = tmp_path / "Batman (2026)"
+    folder.mkdir()
+    source = folder / "old.cbz"
+    source.write_bytes(b"comic")
+    await _create_library_file_fixture(db_session, tmp_path, source)
+    await _root_templates(db_session, series_path_template="{Series} ({Year})")
+    source.unlink()
+    folder.rmdir()
+    for kind in ("files", "folders"):
+        item = (await _preview(db_session, kind)).items[0]
+        assert not item.actionable and item.status == "blocked"
+        assert "missing" in item.reason.lower()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("obstacle", ["symlink", "occupied", "disabled", "inside", "registered"])
+async def test_unsafe_folder_destinations_are_not_actionable(db_session, tmp_path, obstacle):
+    root = tmp_path / "books"
+    root.mkdir()
+    folder = root / "Old"
+    folder.mkdir()
+    await _create_series_fixture(db_session, root, folder)
+    await _root_templates(
+        db_session, series_path_template="Old/{Series}" if obstacle == "inside" else "New/{Series}"
+    )
+    if obstacle == "symlink":
+        (root / "New").symlink_to(tmp_path)
+    if obstacle == "occupied":
+        (root / "New" / "Batman").mkdir(parents=True)
+    if obstacle == "disabled":
+        (await db_session.scalar(select(LibraryRoot))).allow_managed_writes = False
+    if obstacle == "registered":
+        db_session.add(
+            Series(
+                title="Other",
+                sort_title="Other",
+                year_start=2026,
+                library_root_id=(await db_session.scalar(select(LibraryRoot.id))),
+                path=str(root / "New" / "Batman"),
+            )
+        )
+    await db_session.flush()
+    preview = await _preview(db_session)
+    assert not preview.actionable_count
+    item = next(i for i in preview.items if i.file_path == str(folder))
+    assert item.status in {"conflict", "blocked"} and item.reason
+    assert folder.is_dir()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["stale_copy", "conflicting_binding"])
+async def test_edition_ambiguity_cannot_choose_a_filename(db_session, tmp_path, monkeypatch, case):
+    from pullbox.core.naming_fields import NamingMetadata
+    from pullbox.schemas.publication import PublicationRead
+
+    folder = tmp_path / "books"
+    folder.mkdir()
+    source = folder / "Unknown.cbz"
+    source.write_bytes(b"comic")
+    await _create_library_file_fixture(db_session, tmp_path, source)
+    file = await db_session.scalar(select(LibraryFile))
+    if case == "stale_copy":
+        file.naming_snapshot = {"publication": {"issue_id": file.issue_id + 17}}
+    else:
+
+        async def conflicts(*args, **kwargs):
+            return {file.issue_id: NamingMetadata(facts=PublicationRead(conflicts=("binding",)))}
+
+        monkeypatch.setattr(preview_builders, "issue_contexts", conflicts)
+    await db_session.flush()
+    row = (await _preview(db_session, "files")).items[0]
+    assert not row.actionable and row.status == "blocked"
+    assert "edition" in row.reason.lower()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other_path", ["New", "New/Batman/child"])
+async def test_do_not_create_a_series_inside_another_series(db_session, tmp_path, other_path):
+    folder = tmp_path / "old"
+    folder.mkdir()
+    await _create_series_fixture(db_session, tmp_path, folder)
+    await _root_templates(db_session, series_path_template="New/{Series}")
+    db_session.add(
+        Series(
+            title="Other",
+            sort_title="Other",
+            year_start=2025,
+            library_root_id=await db_session.scalar(select(LibraryRoot.id)),
+            path=str(tmp_path / other_path),
+        )
+    )
+    await db_session.flush()
+    row = next(i for i in (await _preview(db_session)).items if i.file_path == str(folder))
+    assert not row.actionable and row.status == "conflict"

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import re
-import stat
 import time
 from pathlib import Path
 from typing import Any
@@ -24,6 +23,7 @@ from pullbox.services.library_rename_service import (
     _sync_file_record,
     _sync_folder_records,
 )
+from pullbox.services.rename_targets import rename_identity as _rename_identity
 from pullbox.utilities.base_executor import (
     ApplyResult,
     ExecutionMode,
@@ -48,14 +48,6 @@ def _sanitize_name(name: str) -> str:
     sanitized = re.sub(r"\s{2,}", " ", sanitized).strip()
     sanitized = sanitized.rstrip(". ")
     return sanitized
-
-
-def _rename_identity(path: Path) -> dict[str, int]:
-    info = path.lstat()
-    identity = {"device": info.st_dev, "inode": info.st_ino}
-    if stat.S_ISREG(info.st_mode):
-        identity.update(size=info.st_size, mtime_ns=info.st_mtime_ns)
-    return identity
 
 
 def _path_would_mutate_reference(
@@ -83,7 +75,14 @@ class MassRenameExecutor(JobExecutor):
         session: Any,
         job_config: dict[str, Any],
     ) -> dict[str, Any]:
-        _ = job_config
+        from pullbox.utilities.rename_plan import fresh_targets
+
+        paths = [
+            str(row["file_path"])
+            for row in job_config.get("items", [])
+            if isinstance(row, dict) and row.get("file_path") and row.get("preview_key")
+        ]
+        approved = await fresh_targets(session, job_config["target"], paths) if paths else {}
         referenced_paths = list(
             (
                 await session.execute(
@@ -95,7 +94,7 @@ class MassRenameExecutor(JobExecutor):
             .scalars()
             .all()
         )
-        return {"referenced_paths": referenced_paths}
+        return {"referenced_paths": referenced_paths, "approved": approved, "stage_rename": True}
 
     def validate_config(self, job_config: dict[str, Any]) -> list[str]:
         errors: list[str] = []
@@ -128,6 +127,7 @@ class MassRenameExecutor(JobExecutor):
                         "file_path": file_path,
                         "operation": str(item.get("operation", "rename") or "rename"),
                         "proposed_name": str(item.get("proposed_name", "") or ""),
+                        **({"preview_key": item["preview_key"]} if item.get("preview_key") else {}),
                     }
                 )
             return items
@@ -204,9 +204,22 @@ class MassRenameExecutor(JobExecutor):
                 )
 
             target = source.parent / sanitized
+            identity = _rename_identity(source)
+            if item_data.get("preview_key"):
+                row = (job_context or {}).get("approved", {}).get(file_path)
+                if (
+                    not row
+                    or row.preview_key != item_data["preview_key"]
+                    or row.proposed_name != proposed_name
+                    or row._source_identity != identity
+                ):
+                    raise ValueError(
+                        "The path, destination or naming policy changed. Preview the rename again."
+                    )
+                target = Path(row.target_path)
+                sanitized = target.name
 
-            # No-change detection
-            if source.name == sanitized:
+            if source == target:
                 return ProcessedItem(
                     item_id=item_id,
                     result=ItemResult.SKIPPED,
@@ -216,8 +229,8 @@ class MassRenameExecutor(JobExecutor):
                     log_entries=[("INFO", f"No change needed: {source.name}", {})],
                 )
 
-            identity = _rename_identity(source)
-            _rename_path(source, target)
+            if not (job_context or {}).get("stage_rename"):
+                _rename_path(source, target)
 
             duration_ms = int((time.monotonic() - start) * 1000)
             return ProcessedItem(
@@ -270,18 +283,27 @@ class MassRenameExecutor(JobExecutor):
 
             if _path_would_mutate_reference(renamed_path, job_context):
                 raise ValueError("Referenced library files cannot be renamed.")
-            if "identity" in after_state and after_state["identity"] != _rename_identity(
-                renamed_path
-            ):
+            identity = _rename_identity(renamed_path)
+            previous = after_state.get("identity")
+            # Folder receipts from before nested moves recorded only device and inode.
+            legacy_folder = renamed_path.is_dir() and previous == {
+                k: identity[k] for k in ("device", "inode")
+            }
+            if previous is not None and previous != identity and not legacy_folder:
                 raise ValueError("The renamed item changed. Review it before restoring its name.")
-            _rename_path(renamed_path, original_path)
+            if not (job_context or {}).get("stage_rename"):
+                _rename_path(renamed_path, original_path)
 
             duration_ms = int((time.monotonic() - start) * 1000)
             return ProcessedItem(
                 item_id=item_id,
                 result=ItemResult.COMPLETED,
                 before_state={"path": str(renamed_path), "name": renamed_path.name},
-                after_state={"path": str(original_path), "name": original_path.name},
+                after_state={
+                    "path": str(original_path),
+                    "name": original_path.name,
+                    "identity": identity,
+                },
                 duration_ms=duration_ms,
                 log_entries=[
                     ("INFO", f"Rolled back: {renamed_path.name} \u2192 {original_path.name}", {}),

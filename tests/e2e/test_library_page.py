@@ -503,6 +503,8 @@ class TestLibraryPage:
       "file_path":"$LIBRARY/01-batman",
       "current_name":"01-batman",
       "proposed_name":"Batman (2016)",
+      "preview_key":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "warnings":["Move to: $LIBRARY/DC"],
       "template_key":"folder_template",
       "template_label":"Series folder",
       "actionable":true,
@@ -562,7 +564,8 @@ class TestLibraryPage:
             library.auto_rename_modal.locator(
                 "[data-testid='library-auto-rename-preview-grid'] tbody tr"
             )
-        ).to_have_count(4)
+        ).to_have_count(5)
+        expect(library.auto_rename_modal.get_by_text("Move to:", exact=False)).to_be_visible()
         assert library.auto_rename_modal.get_by_text("Queue Rename", exact=True).count() == 0
 
         with authed_page.expect_response(
@@ -578,6 +581,7 @@ class TestLibraryPage:
         library.auto_rename_modal.wait_for(state="hidden", timeout=5000)
         assert payload["path"].endswith("/pullbox-e2e-library/01-batman")
         assert payload["proposed_name"] == "Batman (2016)"
+        assert payload["preview_key"] == "a" * 64
         expect(authed_page.get_by_text("Rename completed.", exact=True)).to_be_visible()
 
     def test_library_file_auto_rename_modal_uses_structured_modal_contract(

@@ -160,7 +160,7 @@ class RollbackExecutor(JobExecutor):
             # A copy may have become referenced since the original rename.
             rename = self._executor_registry.get(parent.job_type)
             if rename is not None:
-                rollback_context = await rename().build_job_context(session, parent_config)
+                rollback_context = await rename().build_job_context(session, {})
 
         items = [
             {

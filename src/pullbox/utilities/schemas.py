@@ -253,8 +253,13 @@ class MassRenamePreviewItem(BaseModel):
     file_path: str
     current_name: str
     proposed_name: str
+    target_path: str | None = None
+    preview_key: str | None = None
+    _source_identity: dict[str, int] | None = None
+    warnings: list[str] = Field(default_factory=list)
     template_key: str | None = None
     template_label: str | None = None
+    template: str | None = None
     actionable: bool = Field(description="Whether this item would attempt a rename")
     status: str = Field(
         description="Preview status: ready, unchanged, unmatched, conflict, blocked"

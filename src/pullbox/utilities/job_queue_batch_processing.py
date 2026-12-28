@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pullbox.core.exceptions import ValidationError
@@ -79,7 +81,38 @@ async def process_dispatch_batch(
             item_persistence = None
             persist_error: Exception | None = None
             try:
-                async with session_factory() as session:
+                async with session_factory() as session, AsyncExitStack() as moves:
+                    commit_move = None
+                    rename_context = (
+                        (job_context or {}).get("rollback_context")
+                        if job_type == JobType.ROLLBACK
+                        else job_context
+                    )
+                    if processed.result == ItemResult.COMPLETED and (rename_context or {}).get(
+                        "stage_rename"
+                    ):
+                        from pullbox.services.library_mutation_coordination import (
+                            finish_short_mutation,
+                        )
+                        from pullbox.services.library_rename_service import staged_rename
+
+                        # Publish together with path updates, undo evidence and the job checkpoint.
+                        before = processed.before_state or {}
+                        after = processed.after_state or {}
+                        target = (
+                            config["target"]
+                            if job_type == JobType.MASS_RENAME
+                            else payload_data["original_target"]
+                        )
+                        commit_move = await moves.enter_async_context(
+                            staged_rename(
+                                session,
+                                source=Path(before["path"]),
+                                target=Path(after["path"]),
+                                kind="folder" if target == "folders" else "file",
+                                expected=after["identity"],
+                            )
+                        )
                     item_persistence = await persist_processed_item_result(
                         session,
                         job_id=job_id,
@@ -96,8 +129,13 @@ async def process_dispatch_batch(
                         completed_at=timestamp_factory(),
                     )
                     if item_persistence is None:
+                        if commit_move is not None:
+                            raise ValidationError("The rename job item no longer exists.")
                         continue
-                    await session.commit()
+                    if commit_move is not None:
+                        await finish_short_mutation(asyncio.create_task(commit_move()))
+                    else:
+                        await session.commit()
             except Exception as exc:
                 persist_error = exc
                 logger.error(

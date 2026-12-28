@@ -13,7 +13,6 @@ from sqlalchemy import func, select, update
 
 from pullbox.core.events import EventBus, IssueWanted, SeriesAdded
 from pullbox.core.exceptions import NotFoundError, ValidationError
-from pullbox.core.file_publication import rename_path_without_overwrite
 from pullbox.core.library_file_ownership import (
     require_mutable_library_target,
 )
@@ -44,14 +43,14 @@ from pullbox.services.deletion_recovery import pending_deletion
 from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
 from pullbox.services.library_disposal import dispose_files, verify_files
 from pullbox.services.library_mutation_coordination import (
-    finish_short_mutation,
     lock_file_mutation_admission,
     require_no_archive_publication,
 )
-from pullbox.services.library_rename_service import _sync_folder_records
+from pullbox.services.library_rename_service import _sync_folder_records, staged_rename
 from pullbox.services.library_root_management import validate_managed_library_root
 from pullbox.services.metadata_writer_identity import ImportIdentityOrigin
 from pullbox.services.naming_context import folder_context
+from pullbox.services.rename_targets import check_target, occupied, rename_identity, source_root
 from pullbox.services.series_delete_targets import (
     SeriesDeleteContext as SeriesDeleteContext,
 )
@@ -748,7 +747,7 @@ class SeriesService:
         expected_name = expected_path.name
 
         # No rename needed if already correct
-        if current_path == expected_path:
+        if current_path == expected_path or not current_path.is_dir():
             return None
 
         await require_no_archive_publication(
@@ -765,8 +764,13 @@ class SeriesService:
             operation="renamed",
         )
 
+        roots = list(await session.scalars(select(LibraryRoot)))
+        source_root(current_path, roots, True, root.id)
+        check_target(current_path, expected_path, root, roots)
+        identity = rename_identity(current_path)
+
         # Don't overwrite an existing different folder
-        if expected_path.exists() and expected_path != current_path:
+        if occupied(current_path, expected_path):
             reclaimed = await asyncio.to_thread(reclaim_transient_series_folder, expected_path)
             if reclaimed:
                 logger.warning(
@@ -775,8 +779,8 @@ class SeriesService:
                     path=str(expected_path),
                 )
 
-        if expected_path.exists() and expected_path != current_path:
-            if series.comicvine_id:
+        if occupied(current_path, expected_path):
+            if series.comicvine_id and f"[cv-{series.comicvine_id}]" not in expected_name:
                 expected_name = f"{expected_name} [cv-{series.comicvine_id}]"
                 expected_path = expected_path.with_name(expected_name)
             if expected_path.exists() and expected_path != current_path:
@@ -788,37 +792,20 @@ class SeriesService:
                 )
                 return None
 
-        # Rename on disk
-        if current_path.is_dir():
-            try:
-
-                def rename() -> None:
-                    expected_path.parent.mkdir(parents=True, exist_ok=True)
-                    rename_path_without_overwrite(current_path, expected_path)
-
-                await finish_short_mutation(asyncio.create_task(asyncio.to_thread(rename)))
-                await _sync_folder_records(
-                    session, before_path=str(current_path), after_path=str(expected_path)
-                )
-                logger.info(
-                    "series_folder_renamed",
-                    series_id=series_id,
-                    old_path=str(current_path),
-                    new_path=str(expected_path),
-                )
-                return str(expected_path)
-            except OSError:
-                logger.exception(
-                    "series_folder_rename_failed",
-                    series_id=series_id,
-                    old_path=str(current_path),
-                    new_path=str(expected_path),
-                )
-                return None
-        else:
-            # Folder doesn't exist on disk — just update path
-            series.path = str(expected_path)
-            return str(expected_path)
+        async with staged_rename(
+            session, source=current_path, target=expected_path, kind="folder", expected=identity
+        ):
+            await _sync_folder_records(
+                session, before_path=str(current_path), after_path=str(expected_path)
+            )
+            await session.flush()
+        logger.info(
+            "series_folder_renamed",
+            series_id=series_id,
+            old_path=str(current_path),
+            new_path=str(expected_path),
+        )
+        return str(expected_path)
 
     async def rename_all_series_folders(
         self,

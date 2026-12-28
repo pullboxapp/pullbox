@@ -222,6 +222,23 @@ async def create_job(
 
     mgr = _get_manager()
 
+    if body.job_type == JobType.MASS_RENAME:
+        items = body.config.get("items")
+        if (
+            not isinstance(items, list)
+            or not items
+            or any(
+                not isinstance(row, dict)
+                or not row.get("preview_key")
+                or not isinstance(row.get("file_path"), str)
+                or not row["file_path"].strip()
+                or not isinstance(row.get("proposed_name"), str)
+                for row in items
+            )
+            or len({row["file_path"] for row in items}) != len(items)
+        ):
+            raise ValidationError("Preview the rename again before starting this job.")
+
     # Run executor-level config validation if registered
     executor = mgr.get_executor(body.job_type)
     if executor:
