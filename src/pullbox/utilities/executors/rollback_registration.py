@@ -77,10 +77,50 @@ async def guard_paths(
         raise ValidationError("A rollback path now belongs to a library file. Review both copies.")
 
 
+async def guard_conversion(
+    session: AsyncSession, restore: Restore, before: dict[str, Any], after: dict[str, Any]
+) -> LibraryFile | None:
+    if restore.output is None:
+        raise ValidationError("The converted file is missing from the rollback record.")
+    owner = after.get("registration")
+    file_id = owner["id"] if owner else None
+    file = None
+    await guard_paths(session, restore, registered_id=file_id)
+    if file_id is not None:
+        file = await session.get(LibraryFile, file_id, with_for_update=True, populate_existing=True)
+        if (
+            not file
+            or file.storage_mode != LibraryFileStorageMode.MANAGED
+            or file.file_path != str(restore.output.path)
+            or file.file_hash != restore.output.digest
+            or registration(file) != owner
+        ):
+            raise ValidationError("The converted file's library match changed. Review both copies.")
+        await check_root(session, file.library_root_id, restore.original)
+        await require_unowned_metadata_file(session, file_id)
+        if "initial_projection" in after and (
+            "initial_projection" not in before
+            or (file.naming_snapshot or {}).get("initial_projection") != after["initial_projection"]
+        ):
+            raise ValidationError("The converted file's inheritance changed. Review both copies.")
+    elif after.get("library_file_id") is not None:
+        raise ValidationError("The original library registration cannot be verified.")
+    elif "conversion_plan" in after:
+        from pullbox.services.library_conversion_files import decode_plan
+
+        binding = decode_plan(after["conversion_plan"]).binding
+        if binding.file_id is not None:
+            raise ValidationError("The original library registration cannot be verified.")
+        await check_root(session, binding.root_id, restore.original)
+    return file
+
+
 async def restore_conversion(
     session: AsyncSession,
     item: dict[str, Any],
     processed: ProcessedItem,
+    *,
+    checkpoint_id: str | None = None,
 ) -> ApplyResult:
     if processed.result != ItemResult.COMPLETED or not processed.after_state.get("restore"):
         return ApplyResult()
@@ -88,48 +128,20 @@ async def restore_conversion(
     if restore.output is None:
         raise ValidationError("The converted file is missing from the rollback record.")
     before, after = state(item, "before_state"), state(item, "after_state")
-    owner = after.get("registration")
-    file_id = owner["id"] if owner else None
-    file = None
     immediate = processed.after_state.get("restored")
-    staged = await asyncio.to_thread(stage, restore) if not immediate else None
+    staged = None
+    held = None
     try:
-        await guard_paths(session, restore, registered_id=file_id)
-        if file_id is not None:
-            file = await session.get(
-                LibraryFile, file_id, with_for_update=True, populate_existing=True
-            )
-            if (
-                not file
-                or file.storage_mode != LibraryFileStorageMode.MANAGED
-                or file.file_path != str(restore.output.path)
-                or file.file_hash != restore.output.digest
-                or registration(file) != owner
-            ):
-                raise ValidationError(
-                    "The converted file's library match changed. Review both copies."
-                )
-            await check_root(session, file.library_root_id, restore.original)
-            await require_unowned_metadata_file(session, file_id)
-            if "initial_projection" in after and (
-                "initial_projection" not in before
-                or (file.naming_snapshot or {}).get("initial_projection")
-                != after["initial_projection"]
-            ):
-                raise ValidationError(
-                    "The converted file's inheritance changed. Review both copies."
-                )
-        elif after.get("library_file_id") is not None:
-            raise ValidationError("The original library registration cannot be verified.")
-        elif "conversion_plan" in after:
-            from pullbox.services.library_conversion_files import decode_plan
+        if not immediate:
+            staged = await asyncio.to_thread(stage, restore, keep_backup=checkpoint_id is not None)
+            if checkpoint_id:
+                from pullbox.utilities.file_convert_recovery import checkpoint, held_path
 
-            binding = decode_plan(after["conversion_plan"]).binding
-            if binding.file_id is not None:
-                raise ValidationError("The original library registration cannot be verified.")
-            await check_root(session, binding.root_id, restore.original)
+                held = held_path(restore.output.path, checkpoint_id)
+                await checkpoint(session, checkpoint_id, processed.before_state, staged)
+        file = await guard_conversion(session, restore, before, after)
         restored = (
-            publish_restore(restore, staged, session)
+            publish_restore(restore, staged, session, held_path=held)
             if staged
             else ConversionFile.model_validate(immediate)
         )
@@ -151,10 +163,15 @@ async def restore_conversion(
             session,
             before_path=str(restore.output.path),
             after_path=str(restore.original),
-            expected_file_id=file_id,
+            expected_file_id=file.id,
             verified_output=restored,
             restored_page_count=restore.pages,
             restore_has_comicinfo=flag if isinstance(flag, bool) else None,
+        )
+    if checkpoint_id:
+        processed.after_state.update(
+            restored=restored.model_dump(mode="json"),
+            registration=registration(file) if file else None,
         )
     return ApplyResult(
         extra_logs=[

@@ -148,6 +148,13 @@ class JobQueueManager:
             raise ValueError("Rescans do not support rollback; source files were not changed.")
         if job.job_type == JobType.STORY_ARC_CLEANUP:
             raise ValueError("Story Arc deletion does not support utility rollback.")
+        if job.job_type == JobType.FILE_CONVERT and job.state != JobState.CANCELLING:
+            from pullbox.utilities import file_convert_receipts
+
+            if json.loads(job.config or "{}").get(
+                "file_paths"
+            ) and job.id not in await file_convert_receipts.recoverable(session, [job.id]):
+                raise ValueError(file_convert_receipts.NO_RECEIPT)
         if job.job_type == JobType.LIBRARY_PERMISSIONS:
             from pullbox.utilities.permission_recovery import (
                 NO_RECEIPT,
@@ -461,6 +468,10 @@ class JobQueueManager:
 
         for job in interrupted:
             old_state = job.state
+            if job.job_type == JobType.ROLLBACK:
+                from pullbox.utilities.file_convert_recovery import recover_rollback
+
+                await recover_rollback(session, job)
             if job.job_type in {JobType.LIBRARY_PERMISSIONS, JobType.ROLLBACK}:
                 from pullbox.utilities.permission_recovery import recover_permissions
 
@@ -560,10 +571,10 @@ class JobQueueManager:
     async def recover_and_dispatch(self) -> int:
         """Recover interrupted jobs, then restart serial dispatch for queued work."""
         from pullbox.services.issue_file_metadata_recovery import recover_file_metadata_jobs
-        from pullbox.utilities.executors.mass_paired_conversion import recover_paired_mass_jobs
+        from pullbox.utilities.executors.mass_paired_conversion import recover_conversion_jobs
 
         await recover_file_metadata_jobs(self._session_factory)
-        await recover_paired_mass_jobs(self._session_factory)
+        await recover_conversion_jobs(self._session_factory)
         async with self._session_factory() as session:
             recovered = await self.recover_interrupted_jobs(session)
             await session.commit()

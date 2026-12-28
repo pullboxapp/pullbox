@@ -415,8 +415,8 @@ async def process_paired_mass(
         return ProcessedItem(item_id, ItemResult.FAILED, error_message=str(exc))
 
 
-async def recover_paired_mass_jobs(factory: Any) -> None:
-    """Settle only interrupted Mass items carrying an existing conversion receipt."""
+async def recover_conversion_jobs(factory: Any) -> None:
+    """Settle interrupted converter items carrying an existing conversion receipt."""
     from pullbox.services.utility_operation_progress import project_utility_operation_progress
 
     cursor = 0
@@ -432,7 +432,9 @@ async def recover_paired_mass_jobs(factory: Any) -> None:
                     .join(UtilityJob, UtilityJob.id == UtilityJobItem.job_id)
                     .where(
                         LibraryConversion.id > cursor,
-                        UtilityJob.job_type == JobType.MASS_CONVERT_PIPELINE,
+                        UtilityJob.job_type.in_(
+                            [JobType.MASS_CONVERT_PIPELINE, JobType.FILE_CONVERT]
+                        ),
                         UtilityJobItem.state.in_([ItemState.IN_PROGRESS, ItemState.PENDING]),
                         UtilityJob.state.in_(
                             [
@@ -456,7 +458,7 @@ async def recover_paired_mass_jobs(factory: Any) -> None:
                 if receipt is None:
                     continue
             except (ValidationError, OSError, ValueError):
-                logger.warning("mass_conversion_receipt_needs_review", item_id=item_id)
+                logger.warning("conversion_receipt_needs_review", item_id=item_id)
                 receipt = None
             async with factory.begin() as session:
                 item = await session.get(UtilityJobItem, item_id)
@@ -469,7 +471,7 @@ async def recover_paired_mass_jobs(factory: Any) -> None:
                     # An existing journal is never permission to replay a conversion.
                     item.state = ItemState.FAILED
                     item.error_message = (
-                        "Conversion recovery could not verify the files. Check the source, "
+                        "Conversion recovery could not verify the files. Review the source, "
                         "CBZ and Trash before retrying. No conversion was replayed."
                     )
                 else:
@@ -509,7 +511,12 @@ async def recover_paired_mass_jobs(factory: Any) -> None:
                 if settled == job.total_items and job.state != JobState.CANCELLING:
                     if job.failed_items and not job.completed_items:
                         job.state = JobState.FAILED
-                        job.error_message = "Check the Mass Convert exceptions before retrying."
+                        tool = (
+                            "File Converter"
+                            if job.job_type == JobType.FILE_CONVERT
+                            else "Mass Convert"
+                        )
+                        job.error_message = f"Check the {tool} exceptions before retrying."
                     else:
                         job.state = JobState.COMPLETED
                     job.completed_at = item.completed_at

@@ -18,7 +18,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from pullbox.utilities import integrity_receipts, permission_recovery
+from pullbox.utilities import file_convert_receipts, integrity_receipts, permission_recovery
 from pullbox.utilities.base_executor import (
     ApplyResult,
     ExecutionMode,
@@ -97,6 +97,10 @@ class RollbackExecutor(JobExecutor):
             raise ValueError("Cannot rollback a rollback job")
         if parent.job_type == JobType.INTEGRITY_CHECK:
             return await integrity_receipts.rollback_context(session, parent)
+        if parent.job_type == JobType.FILE_CONVERT and json.loads(parent.config or "{}").get(
+            "file_paths"
+        ):
+            return await file_convert_receipts.rollback_context(session, parent)
 
         result = await session.execute(
             select(UtilityJobItem)
@@ -194,6 +198,8 @@ class RollbackExecutor(JobExecutor):
                 job_context = await self.build_job_context(session, job_config)
         # Only new jobs generate items. On resume the last undo can already be committed.
         items = list(job_context.get("items", []))
+        if not items and "conversions" in (job_context.get("rollback_context") or {}):
+            raise ValueError(file_convert_receipts.NO_RECEIPT)
         if not items and job_context.get("parent_job_type") == JobType.INTEGRITY_CHECK:
             raise ValueError(integrity_receipts.NO_RECEIPT)
         if not items and job_context.get("parent_job_type") == JobType.DB_CHECK_CLEANUP:
@@ -217,6 +223,10 @@ class RollbackExecutor(JobExecutor):
         job_config: dict[str, Any],
         job_context: dict[str, Any] | None = None,
     ) -> ProcessedItem:
+        if job_context and "conversions" in (job_context.get("rollback_context") or {}):
+            return await asyncio.to_thread(
+                file_convert_receipts.prepare, item_data, job_context["rollback_context"]
+            )
         if job_context and job_context.get("parent_job_type") == JobType.INTEGRITY_CHECK:
             return await asyncio.to_thread(
                 integrity_receipts.prepare, item_data, job_context["rollback_context"]
@@ -316,6 +326,10 @@ class RollbackExecutor(JobExecutor):
         job_context: dict[str, Any] | None,
         summary: JobRunSummary,
     ) -> ApplyResult:
+        if job_context and "conversions" in (job_context.get("rollback_context") or {}):
+            return await file_convert_receipts.undo(
+                session, item, item_data, processed, job_context["parent_job_id"]
+            )
         if job_context and job_context.get("parent_job_type") == JobType.INTEGRITY_CHECK:
             await integrity_receipts.undo(
                 session, item, item_data, processed, job_context["parent_job_id"]
@@ -359,6 +373,12 @@ class RollbackExecutor(JobExecutor):
 
         configured_level = str(summary.metadata.get("utility_log_level", "INFO"))
         if JobState(job.state) == JobState.COMPLETED:
+            if parent_job.job_type == JobType.FILE_CONVERT and json.loads(
+                parent_job.config or "{}"
+            ).get("file_paths"):
+                if job_config.get("parent_job_id") != parent_job.id:
+                    raise ValueError(file_convert_receipts.NO_RECEIPT)
+                await file_convert_receipts.verify_completion(session, job)
             if parent_job.job_type == JobType.INTEGRITY_CHECK:
                 if job_config.get("parent_job_id") != parent_job.id:
                     raise ValueError(integrity_receipts.NO_RECEIPT)

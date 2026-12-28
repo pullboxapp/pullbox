@@ -259,6 +259,12 @@ class TestUtilitiesRouteContracts:
             sec_db,
             job_id="history-table-contract",
             display_name="History Table Contract",
+            job_type=JobType.MASS_RENAME,
+        )
+        await _seed_utility_job(
+            sec_db,
+            job_id="old-converter",
+            display_name="Conversion without a receipt",
         )
         response = await authenticated_client.get("/utilities?tab=history")
 
@@ -271,7 +277,8 @@ class TestUtilitiesRouteContracts:
         assert 'data-testid="utilities-history-sort-status"' in response.text
         assert 'data-testid="utilities-history-sort-items"' in response.text
         assert 'data-testid="utilities-history-sort-completed_at"' in response.text
-        assert 'data-testid="utilities-history-rollback"' in response.text
+        assert "Conversion without a receipt" in response.text
+        assert response.text.count('data-testid="utilities-history-rollback"') == 1
         assert (
             'class="table-base table-fixed min-w-[640px] sm:min-w-[760px] lg:min-w-[920px]"'
             in response.text

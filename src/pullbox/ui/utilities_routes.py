@@ -380,10 +380,14 @@ async def load_utility_history_context(
         or 0
     )
 
+    from pullbox.utilities import file_convert_receipts
     from pullbox.utilities.db_check_undo import recoverable_checks
     from pullbox.utilities.integrity_receipts import recoverable_integrity
     from pullbox.utilities.permission_recovery import recoverable_permissions
 
+    available_conversions = await file_convert_receipts.recoverable(
+        session, [j.id for j in jobs if j.job_type == JobType.FILE_CONVERT]
+    )
     available_permissions = await recoverable_permissions(
         session, [j.id for j in jobs if j.job_type == JobType.LIBRARY_PERMISSIONS]
     )
@@ -408,6 +412,7 @@ async def load_utility_history_context(
                 }
                 and job.state in (JobState.COMPLETED, JobState.CANCELLED)
                 and job.id not in blocked_rollback_parent_ids
+                and (job.job_type != JobType.FILE_CONVERT or job.id in available_conversions)
                 and (job.job_type != JobType.LIBRARY_PERMISSIONS or job.id in available_permissions)
                 and (job.job_type != JobType.DB_CHECK_CLEANUP or job.id in available_checks)
                 and (job.job_type != JobType.INTEGRITY_CHECK or job.id in available_integrity)

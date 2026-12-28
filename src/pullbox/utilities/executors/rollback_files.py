@@ -143,13 +143,17 @@ def publish_restore(
     restore: Restore,
     staged: ConversionFile,
     session: AsyncSession | None,
+    *,
+    held_path: Path | None = None,
 ) -> ConversionFile:
     """Move under the queue's short mutation lock. Undo moves on transaction failure."""
     restore.check()
     held = None
     if restore.output:
         path = restore.output.path
-        held = _moved(restore.output, path.with_name(f".pullbox-rollback-{uuid4().hex}"))
+        held = _moved(
+            restore.output, held_path or path.with_name(f".pullbox-rollback-{uuid4().hex}")
+        )
     try:
         restored = _moved(staged, restore.original)
     except BaseException:
