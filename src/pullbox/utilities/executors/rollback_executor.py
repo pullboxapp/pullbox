@@ -18,7 +18,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from pullbox.utilities import permission_recovery
+from pullbox.utilities import integrity_receipts, permission_recovery
 from pullbox.utilities.base_executor import (
     ApplyResult,
     ExecutionMode,
@@ -95,6 +95,8 @@ class RollbackExecutor(JobExecutor):
 
         if parent.job_type == JobType.ROLLBACK:
             raise ValueError("Cannot rollback a rollback job")
+        if parent.job_type == JobType.INTEGRITY_CHECK:
+            return await integrity_receipts.rollback_context(session, parent)
 
         result = await session.execute(
             select(UtilityJobItem)
@@ -153,7 +155,6 @@ class RollbackExecutor(JobExecutor):
         if parent.job_type in {
             JobType.FILE_CONVERT,
             JobType.MASS_CONVERT_PIPELINE,
-            JobType.INTEGRITY_CHECK,
         }:
             rollback_context = {"defer_restore": True}
         if parent.job_type == JobType.MASS_RENAME:
@@ -193,6 +194,8 @@ class RollbackExecutor(JobExecutor):
                 job_context = await self.build_job_context(session, job_config)
         # Only new jobs generate items. On resume the last undo can already be committed.
         items = list(job_context.get("items", []))
+        if not items and job_context.get("parent_job_type") == JobType.INTEGRITY_CHECK:
+            raise ValueError(integrity_receipts.NO_RECEIPT)
         if not items and job_context.get("parent_job_type") == JobType.DB_CHECK_CLEANUP:
             raise ValueError(_MISSING_RECOVERY)
         if not items and job_context.get("parent_job_type") == JobType.LIBRARY_PERMISSIONS:
@@ -214,6 +217,10 @@ class RollbackExecutor(JobExecutor):
         job_config: dict[str, Any],
         job_context: dict[str, Any] | None = None,
     ) -> ProcessedItem:
+        if job_context and job_context.get("parent_job_type") == JobType.INTEGRITY_CHECK:
+            return await asyncio.to_thread(
+                integrity_receipts.prepare, item_data, job_context["rollback_context"]
+            )
         if job_context and job_context.get("parent_job_type") == JobType.LIBRARY_PERMISSIONS:
             from pullbox.utilities.executors.library_permissions import LibraryPermissionsExecutor
 
@@ -309,6 +316,11 @@ class RollbackExecutor(JobExecutor):
         job_context: dict[str, Any] | None,
         summary: JobRunSummary,
     ) -> ApplyResult:
+        if job_context and job_context.get("parent_job_type") == JobType.INTEGRITY_CHECK:
+            await integrity_receipts.undo(
+                session, item, item_data, processed, job_context["parent_job_id"]
+            )
+            return ApplyResult()
         if job_context and job_context.get("parent_job_type") == JobType.LIBRARY_PERMISSIONS:
             if processed.result == ItemResult.COMPLETED:
                 await permission_recovery.mark_restored(
@@ -347,6 +359,10 @@ class RollbackExecutor(JobExecutor):
 
         configured_level = str(summary.metadata.get("utility_log_level", "INFO"))
         if JobState(job.state) == JobState.COMPLETED:
+            if parent_job.job_type == JobType.INTEGRITY_CHECK:
+                if job_config.get("parent_job_id") != parent_job.id:
+                    raise ValueError(integrity_receipts.NO_RECEIPT)
+                await integrity_receipts.verify_completion(session, job)
             if parent_job.job_type == JobType.LIBRARY_PERMISSIONS:
                 await permission_recovery.verify_completion(session, job, parent_job)
             if parent_job.job_type == JobType.DB_CHECK_CLEANUP and not (job_context or {}).get(

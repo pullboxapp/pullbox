@@ -381,6 +381,7 @@ async def load_utility_history_context(
     )
 
     from pullbox.utilities.db_check_undo import recoverable_checks
+    from pullbox.utilities.integrity_receipts import recoverable_integrity
     from pullbox.utilities.permission_recovery import recoverable_permissions
 
     available_permissions = await recoverable_permissions(
@@ -388,6 +389,9 @@ async def load_utility_history_context(
     )
     available_checks = await recoverable_checks(
         session, [j.id for j in jobs if j.job_type == JobType.DB_CHECK_CLEANUP]
+    )
+    available_integrity = await recoverable_integrity(
+        session, [j.id for j in jobs if j.job_type == JobType.INTEGRITY_CHECK]
     )
     history_jobs = [
         _utility_job_payload(
@@ -406,6 +410,7 @@ async def load_utility_history_context(
                 and job.id not in blocked_rollback_parent_ids
                 and (job.job_type != JobType.LIBRARY_PERMISSIONS or job.id in available_permissions)
                 and (job.job_type != JobType.DB_CHECK_CLEANUP or job.id in available_checks)
+                and (job.job_type != JobType.INTEGRITY_CHECK or job.id in available_integrity)
             ),
         )
         for job in jobs

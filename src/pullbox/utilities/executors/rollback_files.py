@@ -124,10 +124,10 @@ def _moved(source: ConversionFile, target: Path) -> ConversionFile:
     return ConversionFile(path=target, fingerprint=fingerprint, digest=source.digest)
 
 
-def stage(restore: Restore) -> ConversionFile:
-    """Only cross-device restores require a copy. Never copy into a live filename."""
+def stage(restore: Restore, *, keep_backup: bool = False) -> ConversionFile:
+    """Stage privately when crossing devices or retaining Trash through a restart."""
     backup = restore.backup
-    if backup.fingerprint[0] == restore.original.parent.stat().st_dev:
+    if not keep_backup and backup.fingerprint[0] == restore.original.parent.stat().st_dev:
         return backup
     fd, name = tempfile.mkstemp(dir=restore.original.parent, prefix=".pullbox-restore-")
     os.close(fd)

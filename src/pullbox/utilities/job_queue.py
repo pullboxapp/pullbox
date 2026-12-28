@@ -160,6 +160,12 @@ class JobQueueManager:
                 and job.id not in await recoverable_permissions(session, [job.id])
             ):
                 raise ValueError(NO_RECEIPT)
+        if job.job_type == JobType.INTEGRITY_CHECK and job.state != JobState.CANCELLING:
+            from pullbox.utilities.integrity_receipts import NO_RECEIPT as NO_INTEGRITY_RECEIPT
+            from pullbox.utilities.integrity_receipts import recoverable_integrity
+
+            if job.id not in await recoverable_integrity(session, [job.id]):
+                raise ValueError(NO_INTEGRITY_RECEIPT)
         if job.job_type == JobType.DB_CHECK_CLEANUP:
             from pullbox.utilities.db_check_undo import recoverable_checks
 

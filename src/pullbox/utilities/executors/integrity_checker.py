@@ -18,13 +18,14 @@ from typing import Any
 
 import structlog
 from sqlalchemy import select
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, selectinload
 
 from pullbox.core.exceptions import ValidationError
 from pullbox.core.filesystem_scan import iter_supported_files
 from pullbox.services.archive_metadata_publication import _fingerprint
 from pullbox.services.db_check_continuity import bindings
 from pullbox.services.rescan_checksums import digest_evidence
+from pullbox.utilities import integrity_receipts
 from pullbox.utilities.base_executor import (
     ApplyResult,
     ExecutionMode,
@@ -101,31 +102,44 @@ class IntegrityCheckerExecutor(JobExecutor):
         job_config: dict[str, Any],
     ) -> dict[str, Any]:
         """Preload tracked library-file metadata using the caller's session."""
+        from pullbox.models import Issue
         from pullbox.models.library import LibraryFile, LibraryRoot
 
         result = await session.execute(
-            select(LibraryFile, LibraryRoot.path)
+            select(LibraryFile, LibraryRoot.path, Issue)
             .outerjoin(LibraryFile.library_root)
+            .outerjoin(LibraryFile.issue)
+            .options(
+                load_only(
+                    Issue.integrity_status,
+                    Issue.integrity_checked_at,
+                    Issue.integrity_details,
+                )
+            )
             .order_by(LibraryFile.file_path)
         )
 
         tracked_files: dict[str, dict[str, Any]] = {}
         library_items: list[dict[str, Any]] = []
         rows = result.all()
-        copies = Counter(file.issue_id or file.copy_issue_id for file, _ in rows)
-        digests, _ = await digest_evidence(session, [file for file, _ in rows])
+        files = [file for file, _, _ in rows]
+        copies = Counter(file.issue_id or file.copy_issue_id for file in files)
+        digests, _ = await digest_evidence(session, files)
         proofs = (
-            await bindings(session, [file.issue_id for file, _ in rows if file.issue_id])
+            await bindings(session, [file.issue_id for file in files if file.issue_id])
             if job_config.get("corrupt_action") == "quarantine"
             else {}
         )
-        for library_file, root_path in rows:
+        for library_file, root_path, issue in rows:
             payload = {
                 "library_file_id": library_file.id,
                 "issue_id": library_file.issue_id,
                 "expected_digest": digests[library_file.id],
                 "multiple_copies": copies[library_file.issue_id] > 1,
                 "owner_proof": proofs.get(library_file.issue_id or 0),
+                "scan_stamp": integrity_receipts.scan_stamp(
+                    library_file, issue, digests[library_file.id]
+                ),
                 "library_root_path": root_path,
                 "storage_mode": library_file.storage_mode.value,
             }
@@ -134,6 +148,7 @@ class IntegrityCheckerExecutor(JobExecutor):
                 {
                     "file_path": library_file.file_path,
                     "owner_proof": payload["owner_proof"],
+                    "scan_stamp": payload["scan_stamp"],
                     "library_file_id": library_file.id,
                     "library_root_path": root_path,
                     "storage_mode": library_file.storage_mode.value,
@@ -192,6 +207,7 @@ class IntegrityCheckerExecutor(JobExecutor):
                 if isinstance(library_file_id, int):
                     item["library_file_id"] = library_file_id
                     item["owner_proof"] = tracked.get("owner_proof")
+                    item["scan_stamp"] = tracked.get("scan_stamp")
                 library_root_path = tracked.get("library_root_path")
                 if isinstance(library_root_path, str) and library_root_path:
                     item["trash_relative_path"] = _relative_trash_path(
@@ -265,6 +281,7 @@ class IntegrityCheckerExecutor(JobExecutor):
                     "operation": "check",
                     "library_file_id": library_file_id,
                     "owner_proof": raw_item.get("owner_proof"),
+                    "scan_stamp": raw_item.get("scan_stamp"),
                 }
                 storage_mode = raw_item.get("storage_mode")
                 if isinstance(storage_mode, str):
@@ -508,6 +525,9 @@ class IntegrityCheckerExecutor(JobExecutor):
                 or tracked["library_file_id"] != file.id
                 or tracked["issue_id"] != file.issue_id
                 or tracked["storage_mode"] != file.storage_mode.value
+                or not item_data.get("scan_stamp")
+                or item_data["scan_stamp"]
+                != integrity_receipts.scan_stamp(file, file.issue, tracked["expected_digest"])
                 or (
                     after.get("fingerprint")
                     and _fingerprint(Path(path)) != tuple(after["fingerprint"])
@@ -537,7 +557,6 @@ class IntegrityCheckerExecutor(JobExecutor):
                     item_data.get("owner_proof"),
                     _resolve_effective_trash_directory(job_config.get("trash_folder")),
                 )
-                item.after_state = json.dumps(after)
 
         issue.integrity_status = after["status"]
         issue.integrity_checked_at = datetime.now(UTC).isoformat()
@@ -554,7 +573,7 @@ class IntegrityCheckerExecutor(JobExecutor):
                 "trash_path": after.get("trash_path", ""),
             }
         )
-        item.before_state = json.dumps(before)
+        integrity_receipts.record(item, issue, before, after)
         if not move:
             return ApplyResult()
 

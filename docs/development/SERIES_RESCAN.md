@@ -165,6 +165,17 @@ ownership. Quarantine is separate: its rollback verifies the saved bytes
 and checks that the file and issue are still available before restoring
 the registration, page count, original metadata, naming and cover decision.
 
+Interrupted Integrity Checks and rollbacks pause for review. Resume continues
+unfinished items only. If a file registration or report changed while the job
+was paused, run a fresh check instead. History offers rollback only for jobs
+with saved recovery records, not older scans or untracked files.
+
+Quarantine rollback requires space for a temporary copy beside the original.
+Keep the Trash copy until the restore commits. After a restart, Pullbox verifies
+both copies and the saved file identity before finishing the restore. A new
+file at the original path is never adopted just because its bytes match.
+If only part of a rollback succeeds, retry addresses only outstanding items.
+
 ## Database Check
 
 Database Check scopes a preview to one enabled library root. It skips nested
