@@ -25,14 +25,16 @@ from pullbox.utilities.base_executor import (
     ProcessedItem,
     RuntimeLogEntry,
 )
-from pullbox.utilities.db_check_plan import apply_checked, execution_plan, key
+from pullbox.utilities.db_check_plan import apply_checked, execution_plan
 from pullbox.utilities.db_check_undo import undo_item
 
 logger = structlog.get_logger(__name__)
 
 _COMIC_EXTENSIONS = frozenset({".cbz", ".cbr", ".cb7", ".cbt", ".pdf", ".epub"})
 
-_VALID_CHECKS = frozenset({"orphans", "stale", "referential", "reindex", "optimize"})
+_VALID_CHECKS = frozenset(
+    {"orphans", "stale", "referential", "reindex", "relationships", "optimize"}
+)
 _IGNORED_STALE_DIR_NAMES = frozenset({".trash"})
 
 
@@ -147,19 +149,7 @@ class DBCheckCleanupExecutor(JobExecutor):
     async def generate_items(
         self, job_config: dict[str, Any], job_context: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
-        items = []
-        current = job_context or {}
-        for action in job_config.get("actions", []):
-            if (
-                action.get("operation") == "reindex"
-                and action.get("record_type") == "library"
-                and current.get("approved", {}).get(key(action)) == action.get("context")
-                and current.get("reindex")
-            ):
-                items.extend(current["reindex"])
-            else:
-                items.append(action)
-        return items
+        return list(job_config.get("actions", []))
 
     def process_item(
         self,

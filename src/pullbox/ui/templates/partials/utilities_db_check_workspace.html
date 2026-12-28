@@ -14,7 +14,7 @@
       </div>
 
       <p class="utility-tool-section-label">Checks to Run</p>
-      <div class="utility-step-grid sm:grid-cols-2">
+      <fieldset class="utility-step-grid sm:grid-cols-2" :disabled="previewLoading || submitting">
         <label
           class="utility-step-card utility-step-card-inline cursor-pointer transition-colors hover:border-pb-border-hover"
           :class="checks.orphans ? 'utility-step-card-active' : ''"
@@ -62,7 +62,7 @@
           :class="checks.reindex ? 'utility-step-card-active' : ''"
         >
           <span class="utility-step-num">04</span>
-          <span class="utility-step-name">Metadata refresh</span>
+          <span class="utility-step-name">Refresh file details</span>
           <input
             x-model="checks.reindex"
             type="checkbox"
@@ -73,9 +73,23 @@
 
         <label
           class="utility-step-card utility-step-card-inline cursor-pointer transition-colors hover:border-pb-border-hover"
-          :class="checks.optimize ? 'utility-step-card-active' : ''"
+          :class="checks.relationships ? 'utility-step-card-active' : ''"
         >
           <span class="utility-step-num">05</span>
+          <span class="utility-step-name">Metadata relationships</span>
+          <input
+            x-model="checks.relationships"
+            type="checkbox"
+            data-testid="utilities-db-check-check-relationships"
+            class="checkbox-pb utility-step-check"
+          />
+        </label>
+
+        <label
+          class="utility-step-card utility-step-card-inline cursor-pointer transition-colors hover:border-pb-border-hover"
+          :class="checks.optimize ? 'utility-step-card-active' : ''"
+        >
+          <span class="utility-step-num">06</span>
           <span class="utility-step-name">Optimize database storage</span>
           <input
             x-model="checks.optimize"
@@ -84,7 +98,13 @@
             class="checkbox-pb utility-step-check"
           />
         </label>
-      </div>
+      </fieldset>
+      <p x-cloak x-show="checks.relationships" class="text-sm text-pb-text-sec">
+        Metadata relationships are checked across the entire database. Findings are for review only.
+      </p>
+      <p x-cloak x-show="checks.reindex" class="text-sm text-pb-text-sec">
+        Refresh file details verifies checksums and updates file records only. Comics, XML and catalog metadata stay unchanged.
+      </p>
 
       <div class="space-y-2">
         <label class="utility-tool-field-label" for="db-check-root">Library root</label>
@@ -126,6 +146,25 @@
           </div>
         </div>
 
+        <p role="status" class="text-sm text-pb-text-sec" x-show="checks.relationships &amp;&amp; !findings.some(row => row.check_type === 'relationships')">
+          No broken metadata relationships found.
+        </p>
+        <div class="flex flex-wrap items-center justify-between gap-2" x-show="findings.length">
+          <div class="flex flex-wrap gap-2" role="group" aria-label="Filter results">
+            <template x-for="filter in resultFilters()" :key="filter.key">
+              <button type="button" class="chip-btn" :aria-pressed="resultFilter === filter.key"
+                :class="resultFilter === filter.key ? 'chip-btn-selected' : 'chip-btn-neutral'"
+                @click="resultFilter = filter.key; resultPage = 1" x-text="filter.label"></button>
+            </template>
+          </div>
+          <div class="flex flex-wrap items-center gap-2" x-show="refreshCount(false)">
+            <span class="text-sm text-pb-text-sec" role="status"
+              x-text="refreshCount(true) + ' selected for refresh across all pages'"></span>
+            <button type="button" class="chip-btn chip-btn-neutral"
+              @click="setRefreshes(!refreshCount(true))"
+              x-text="refreshCount(true) ? 'Skip all refreshes' : 'Select all refreshes'"></button>
+          </div>
+        </div>
         <template x-if="findings.length > 0">
           <div class="utility-tool-table-wrap">
             <table class="utility-tool-table" style="table-layout: fixed">
@@ -133,12 +172,12 @@
                 <tr>
                   <th style="width: 120px">Check</th>
                   <th style="width: calc((100% - 340px) / 2)">Finding</th>
-                  <th class="hidden lg:table-cell" style="width: calc((100% - 340px) / 2)">Path</th>
+                  <th class="hidden lg:table-cell" style="width: calc((100% - 340px) / 2)">Path or record</th>
                   <th class="r" style="width: 220px">Action</th>
                 </tr>
               </thead>
               <tbody>
-                <template x-for="finding in findings" :key="finding.finding_id">
+                <template x-for="finding in visibleResults()" :key="finding.finding_id">
                   <tr>
                     <td>
                       <span
@@ -147,7 +186,7 @@
                           ? 'pill-warning'
                           : finding.check_type === 'stale'
                             ? 'pill-info'
-                            : finding.check_type === 'referential'
+                            : finding.check_type === 'referential' || finding.category === 'review'
                               ? 'pill-warning'
                               : 'pill-neutral'"
                         x-text="finding.checkTypeLabel"
@@ -161,26 +200,40 @@
                           x-text="finding.description"
                         ></span>
                       </span>
+                      <span class="block truncate text-xs text-pb-text-sec lg:hidden" x-text="finding.target"></span>
                     </td>
                     <td class="hidden lg:table-cell">
                       <span class="block tooltip-wrap" data-tooltip-auto data-tip-pos="left" data-tip-size="wide" style="width: 100%; max-width: 100%">
                         <span
                           class="block truncate font-mono text-[11px] text-pb-text-dim"
                           data-tooltip-measure
-                          x-text="finding.file_path || '—'"
+                          x-text="finding.target"
                         ></span>
                       </span>
                     </td>
                     <td class="r">
                       <div class="flex flex-nowrap items-center justify-end gap-2">
+                        <template x-if="finding.reviewUrl">
+                          <a class="chip-btn chip-btn-neutral" :href="finding.reviewUrl">Review</a>
+                        </template>
+                        <template x-if="finding.context?.status === 'missing_checksum'">
+                          <a class="chip-btn chip-btn-neutral" href="/utilities/reconcile-metadata#legacy-checksums">Review checksum</a>
+                        </template>
+                        <template x-if="finding.context?.status === 'oversized' &amp;&amp; finding.context.series_id">
+                          <a class="chip-btn chip-btn-neutral" :href="'/series/' + finding.context.series_id">View series</a>
+                        </template>
+                        <template x-if="['checksum_mismatch', 'unsafe'].includes(finding.context?.status)">
+                          <a class="chip-btn chip-btn-neutral" href="/utilities/integrity">Integrity Check</a>
+                        </template>
                         <template x-if="finding.context?.import_review">
                           <a class="chip-btn chip-btn-neutral whitespace-nowrap" href="/import?tab=collection&amp;from=db-check"
                             @click="prepareImport(finding.file_path)">Review in Import</a>
                         </template>
-                        <template x-for="action in finding.allowed_actions" :key="action">
+                        <template x-for="action in finding.allowed_actions.length > 1 || finding.context?.import_review ? finding.allowed_actions : []" :key="action">
                           <button
                             type="button"
                             class="chip-btn"
+                            :aria-pressed="finding.current_action === action"
                             :class="finding.current_action === action ? 'chip-btn-selected' : 'chip-btn-neutral'"
                             @click="setFindingAction(finding.finding_id, action)"
                             x-text="formatActionLabel(action)"
@@ -195,6 +248,11 @@
           </div>
         </template>
 
+        <div class="flex items-center justify-end gap-2" x-show="resultPages() > 1">
+          <button type="button" class="chip-btn chip-btn-neutral" :disabled="resultPage <= 1" @click="resultPage--">Previous</button>
+          <span class="text-sm text-pb-text-sec" role="status" x-text="'Page ' + resultPage + ' of ' + resultPages()"></span>
+          <button type="button" class="chip-btn chip-btn-neutral" :disabled="resultPage >= resultPages()" @click="resultPage++">Next</button>
+        </div>
         <template x-if="findings.length === 0">
           <div class="utility-empty-state utility-empty-state-compact">
             <p class="text-sm text-pb-text-sec">No findings were returned for the selected checks.</p>
@@ -216,11 +274,11 @@
             type="button"
             @click="runPreview()"
             data-testid="utilities-db-check-preview"
-            :disabled="previewLoading"
+            :disabled="previewLoading || submitting"
             class="btn-ghost"
           >
             <span x-show="!previewLoading">Run preview</span>
-            <span x-show="previewLoading">Scanning...</span>
+            <span x-show="previewLoading" x-text="checks.reindex ? 'Checking files and checksums...' : 'Scanning...'"></span>
           </button>
           <button
             type="button"

@@ -12829,11 +12829,15 @@ function utilitiesDbCheckPage(config) {
       orphans: !cfg.defaultOptimize,
       stale: !cfg.defaultOptimize,
       referential: false,
+      relationships: false,
       reindex: false,
       optimize: !!cfg.defaultOptimize,
     },
     libraryRoot: cfg.defaultLibraryRoot || "",
     findings: [],
+    resultPage: 1,
+    resultFilter: "all",
+    pageSize: 20,
     previewLoaded: false,
     previewLoading: false,
     validationError: "",
@@ -12843,33 +12847,15 @@ function utilitiesDbCheckPage(config) {
     init: function () {
       var self = this;
       if (typeof this.$watch === "function") {
-        this.$watch("checks.orphans", function () {
-          self.validationError = "";
-          self.syncFooterDock();
-        });
-        this.$watch("checks.stale", function () {
-          self.validationError = "";
-          self.syncFooterDock();
-        });
-        this.$watch("checks.referential", function () {
-          self.validationError = "";
-          self.syncFooterDock();
-        });
-        this.$watch("checks.reindex", function () {
-          self.validationError = "";
-          self.syncFooterDock();
-        });
-        this.$watch("checks.optimize", function () {
+        var resetPreview = function () {
           self.validationError = "";
           self.optimizationResult = "";
-          self.syncFooterDock();
-        });
-        this.$watch("libraryRoot", function () {
-          self.validationError = "";
           self.findings = [];
           self.previewLoaded = false;
           self.syncFooterDock();
-        });
+        };
+        this.$watch("checks", resetPreview);
+        this.$watch("libraryRoot", resetPreview);
       }
       this.syncFooterDock();
     },
@@ -12881,7 +12867,7 @@ function utilitiesDbCheckPage(config) {
     },
 
     selectedChecksLabel: function () {
-      return this.selectedChecks().length + " of 5";
+      return this.selectedChecks().length + " of " + Object.keys(this.checks).length;
     },
 
     syncFooterDock: function () {
@@ -12918,7 +12904,7 @@ function utilitiesDbCheckPage(config) {
       if (action === "delete") return "Delete";
       if (action === "add") return "Add";
       if (action === "repair") return "Repair";
-      if (action === "reindex") return "Reindex";
+      if (action === "reindex") return "Refresh";
       if (action === "optimize") return "Optimize";
       return "Skip";
     },
@@ -12927,7 +12913,8 @@ function utilitiesDbCheckPage(config) {
       if (checkType === "orphans") return "Orphans";
       if (checkType === "stale") return "Untracked";
       if (checkType === "referential") return "Consistency";
-      if (checkType === "reindex") return "Metadata";
+      if (checkType === "relationships") return "Relationship";
+      if (checkType === "reindex") return "File details";
       if (checkType === "optimize") return "Optimize";
       return checkType;
     },
@@ -12935,10 +12922,54 @@ function utilitiesDbCheckPage(config) {
     hydrateFindings: function (rawFindings) {
       var self = this;
       return (rawFindings || []).map(function (finding) {
+        var ctx = finding.context || {};
+        var category = ctx.status === "current" ? "current" :
+          finding.allowed_actions.some(function (action) { return action !== "skip"; }) ? "ready" : "review";
+        var routes = { issue: "/issues/", series: "/series/", story_arc: "/story-arcs/" };
+        var link = finding.check_type === "relationships" && routes[finding.record_type];
         return Object.assign({}, finding, {
           current_action: finding.suggested_action,
           checkTypeLabel: self.formatCheckLabel(finding.check_type),
+          category: category,
+          target: finding.file_path || (finding.record_type || "").replaceAll("_", " ") +
+            (finding.record_id ? " #" + finding.record_id : ""),
+          reviewUrl: link && finding.record_id ? link + finding.record_id : "",
         });
+      });
+    },
+
+    resultFilters: function () {
+      var totals = { all: this.findings.length, ready: 0, review: 0, current: 0 };
+      this.findings.forEach(function (row) { totals[row.category]++; });
+      var labels = { all: "All", ready: "Ready", review: "Needs review", current: "Current" };
+      return Object.keys(labels).filter(function (key) { return totals[key] > 0; })
+        .map(function (key) { return { key: key, label: labels[key] + " (" + totals[key] + ")" }; });
+    },
+
+    filteredResults: function () {
+      var filter = this.resultFilter;
+      return filter === "all" ? this.findings :
+        this.findings.filter(function (row) { return row.category === filter; });
+    },
+
+    resultPages: function () {
+      return Math.ceil(this.filteredResults().length / this.pageSize);
+    },
+
+    visibleResults: function () {
+      var first = (this.resultPage - 1) * this.pageSize;
+      return this.filteredResults().slice(first, first + this.pageSize);
+    },
+
+    refreshCount: function (selected) {
+      return this.findings.filter(function (row) {
+        return (selected ? row.current_action : row.suggested_action) === "reindex";
+      }).length;
+    },
+
+    setRefreshes: function (enabled) {
+      this.findings.forEach(function (row) {
+        if (row.suggested_action === "reindex") row.current_action = enabled ? "reindex" : "skip";
       });
     },
 
@@ -12953,12 +12984,15 @@ function utilitiesDbCheckPage(config) {
         !this.libraryRoot.trim()
       ) {
         this.validationError =
-          "Choose a library root when untracked-file or metadata refresh checks are enabled.";
+          "Choose a library root to check untracked files or refresh file details.";
         return;
       }
 
       this.previewLoading = true;
       this.validationError = "";
+      this.previewLoaded = false;
+      this.resultPage = 1;
+      this.resultFilter = "all";
       try {
         var response = await fetch("/api/v1/utilities/db-check/preview", {
           method: "POST",
@@ -13091,7 +13125,7 @@ function utilitiesDbCheckPage(config) {
               checks: this.selectedChecks(),
               mode: "execute",
               library_root: this.libraryRoot.trim() || undefined,
-              actions: this.findings.map(function (finding) {
+              actions: otherActions.map(function (finding) {
                 return {
                   operation: finding.current_action,
                   record_id: finding.record_id,

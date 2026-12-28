@@ -682,9 +682,9 @@ async def db_check_preview(
     checks = list(dict.fromkeys(body.checks))
     if any(check in checks for check in ("stale", "reindex")) and not body.library_root:
         raise ValidationError(
-            "library_root is required when stale-file or metadata refresh checks are selected."
+            "library_root is required to check untracked files or refresh file details."
         )
-    if body.library_root and set(checks) - {"optimize"}:
+    if body.library_root and set(checks) - {"optimize", "relationships"}:
         await _resolve_enabled_library_scan_root(session, body.library_root)
     findings = await plan(session, checks, body.library_root or "", {})
 

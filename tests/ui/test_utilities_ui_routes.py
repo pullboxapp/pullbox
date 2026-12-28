@@ -594,6 +594,8 @@ class TestUtilitiesRouteContracts:
         assert 'data-testid="utilities-db-check-footer-dock"' in response.text
         assert 'data-testid="utilities-db-check-check-orphans"' in response.text
         assert 'data-testid="utilities-db-check-check-stale"' in response.text
+        assert 'data-testid="utilities-db-check-check-relationships"' in response.text
+        assert "Refresh file details" in response.text
         assert 'data-testid="utilities-db-check-check-optimize"' in response.text
         assert "defaultOptimize: false" in response.text
         assert 'data-testid="utilities-db-check-preview"' in response.text
@@ -621,8 +623,8 @@ class TestUtilitiesRouteContracts:
             "findings.length + (findings.length === 1 ? ' finding' : ' findings')" in response.text
         )
         assert (
-            "Orphaned records, untracked files, path repairs, metadata refresh, "
-            "storage optimization" in response.text
+            "Orphaned records, untracked files, path repairs, metadata relationships, "
+            "file details, storage optimization" in response.text
         )
         assert "Stale file references" not in response.text
         assert "Missing series paths" not in response.text

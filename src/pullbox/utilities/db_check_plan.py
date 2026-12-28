@@ -10,29 +10,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
 from pullbox.core.exceptions import ConfigurationError, ValidationError
-from pullbox.core.file_safety import (
-    FileSafetyError,
-    get_archive_size_limit_bytes,
-    run_safety_checks,
-)
-from pullbox.core.library_file_ownership import build_file_identity_signature
 from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile, LibraryRoot
 from pullbox.models.series import Series
 from pullbox.services import db_check_service
 from pullbox.services.db_check_files import Scope, apply_moves, plan_moves, proof, scan_scope
 from pullbox.services.db_check_missing import (
-    DETAIL_FIELDS,
-    file_details,
     ownership,
     removal_options,
     remove_missing,
 )
-from pullbox.services.file_variants import follow_verified_placement, placement
-from pullbox.services.rescan_checksums import digest_evidence
+from pullbox.services.file_variants import placement
 from pullbox.services.rescan_ownership import missing
 from pullbox.services.series_rescan import inspect_rescan_file
 from pullbox.services.series_rescan_registration import apply_rescan_match
+from pullbox.utilities.db_check_details import apply_details, preview_details
+from pullbox.utilities.db_check_relationships import relationships
 from pullbox.utilities.executors.series_rescan import SeriesRescanExecutor
 from pullbox.utilities.import_guards import active_import_file_mutation_job_id
 from pullbox.utilities.schemas import DBCheckPreviewFinding
@@ -139,42 +132,6 @@ async def _untracked(
     return findings
 
 
-async def _reindex(
-    db: AsyncSession, scope: Scope, item: dict[str, Any], limit: int, receipt: dict[str, Any]
-) -> str | None:
-    file = await db.get(LibraryFile, item["record_id"], populate_existing=True)
-    if not file or file.file_path != item["file_path"] or file.library_root_id != scope.root["id"]:
-        return "File registration changed. Run preview again."
-    path = Path(file.file_path)
-    if not scope.safe(path) or not path.is_file():
-        return "File is unavailable. Check its mount or path."
-    digest = item["context"]["digest"]
-    if not digest:
-        return "No verified checksum. Review the file in Reconcile metadata or Import."
-    signature = await asyncio.to_thread(proof, path)
-    if not signature or signature["content_digest"] != digest:
-        return "Checksum mismatch. Review the file in Integrity Check. Saved details were kept."
-    try:
-        await asyncio.to_thread(
-            run_safety_checks, path, block_dangerous=True, max_archive_size=limit
-        )
-        refreshed = LibraryFile(file_path=file.file_path)
-        ok = await db_check_service.refresh_library_file_metadata(refreshed, enabled_roots=[])
-        if not ok or not refreshed.page_count:
-            return "Cannot verify archive pages. Run Integrity Check."
-        if any(signature.get(k) != v for k, v in build_file_identity_signature(path).items()):
-            return "File changed during inspection. Run preview again."
-    except (ConfigurationError, FileSafetyError, ValueError, OSError):
-        return "Archive could not be safely inspected. Run Integrity Check or Rescan."
-    previous = placement(file)
-    receipt.update(details=file_details(file), path=file.file_path, digest=digest, file_id=file.id)
-    for key in DETAIL_FIELDS:
-        setattr(file, key, getattr(refreshed, key))
-    await follow_verified_placement(db, file, previous)
-    receipt.update(after=file_details(file), placement=placement(file))
-    return None
-
-
 def key(action: dict[str, Any]) -> tuple[Any, ...]:
     return tuple(action.get(k) for k in ("operation", "record_type", "record_id", "file_path"))
 
@@ -185,11 +142,13 @@ async def execution_plan(db: AsyncSession, config: dict[str, Any]) -> dict[str, 
     selected = config.get("library_root") or ""
     try:
         scope = await scan_scope(db, selected)
-        rows = await plan(db, config["checks"], selected, registrations)
+        # File detail actions are verified individually when applied, not by
+        # reading the entire library again on every dispatch or resume.
+        checks = [c for c in config["checks"] if c not in {"reindex", "relationships"}]
+        rows = await plan(db, checks, selected, registrations)
     except (ValidationError, OSError):
         return {}
     approved = {}
-    reindex = []
     for row in rows:
         if row.suggested_action == "skip" and "remove" not in row.allowed_actions:
             continue
@@ -201,33 +160,11 @@ async def execution_plan(db: AsyncSession, config: dict[str, Any]) -> dict[str, 
             context=row.context,
         )
         approved[key(action)] = row.context
-        if row.suggested_action == "reindex":
-            files = [
-                f
-                for f in await db.scalars(
-                    select(LibraryFile)
-                    .where(LibraryFile.library_root_id == scope.root["id"])
-                    .order_by(LibraryFile.id)
-                )
-                if scope.safe(Path(f.file_path))
-            ]
-            digests, _ = await digest_evidence(db, files)
-            for file in files:
-                record: dict[str, Any] = dict(
-                    operation="reindex",
-                    record_type="library_file",
-                    record_id=file.id,
-                    file_path=file.file_path,
-                    context=dict(digest=digests[file.id], root_id=scope.root["id"]),
-                )
-                approved[key(record)] = record["context"]
-                reindex.append(record)
     return dict(
         approved=approved,
-        reindex=reindex,
+        refresh="reindex" in config["checks"],
         registrations=registrations,
         scope=scope,
-        limit=await get_archive_size_limit_bytes(db),
     )
 
 
@@ -236,7 +173,8 @@ async def apply_checked(
 ) -> str | None:
     changed = "The file, root or proposed action changed. Run Database Check preview again."
     expected = context.get("approved", {}).get(key(item))
-    if expected is None or expected != item.get("context"):
+    refresh = item.get("operation") == "reindex" and context.get("refresh")
+    if not refresh and (expected is None or expected != item.get("context")):
         return changed
     try:
         scope = await scan_scope(db, str(context["scope"].folder))
@@ -249,10 +187,8 @@ async def apply_checked(
             async with db.begin_nested():
                 await remove_missing(db, scope, item, receipt)
             return None
-        if item["operation"] == "reindex":
-            if item["record_type"] != "library_file":
-                return changed
-            return await _reindex(db, scope, item, context["limit"], receipt)
+        if refresh:
+            return await apply_details(db, scope, item, receipt)
         if item["operation"] == "add":
             path = Path(item["file_path"])
             if not scope.safe(path):
@@ -306,8 +242,9 @@ async def apply_checked(
 async def plan(
     db: AsyncSession, checks: list[str], selected: str, registrations: dict[str, dict[str, Any]]
 ) -> list[DBCheckPreviewFinding]:
+    findings = await relationships(db) if "relationships" in checks else []
     if not set(checks).intersection({"orphans", "stale", "referential", "reindex"}):
-        return []
+        return findings
     if not selected:
         available = (
             await db.scalars(select(LibraryRoot.path).where(LibraryRoot.enabled.is_(True)))
@@ -316,7 +253,6 @@ async def plan(
             raise ValidationError("Select one library root before checking files.")
         selected = available[0]
     scope = await scan_scope(db, selected)
-    findings = []
     files = list(await db.scalars(select(LibraryFile).order_by(LibraryFile.id)))
     series = list(await db.scalars(select(Series)))
     moves = {}
@@ -413,17 +349,5 @@ async def plan(
                 item.description += " Run root repairs separately. They cannot be rolled back."
             findings.append(item)
     if "reindex" in checks:
-        findings.append(
-            _finding(
-                "reindex-1",
-                "reindex",
-                "library",
-                str(scope.folder),
-                "Refresh file details only for comics with verified checksums.",
-                action="reindex",
-                repair_kind="reindex_root",
-                target_root_path=str(scope.folder),
-                root_id=scope.root["id"],
-            )
-        )
+        findings.extend(await preview_details(db, scope, files))
     return findings

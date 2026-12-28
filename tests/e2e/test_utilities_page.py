@@ -3718,7 +3718,7 @@ class TestUtilitiesPage:
         assert page.header.get_by_text("DB CHECK", exact=False).is_visible()
         assert page.header.get_by_text("& CLEANUP", exact=False).is_visible()
         assert page.header.get_by_text(
-            "Orphaned records, untracked files, path repairs, metadata refresh",
+            "Orphaned records, untracked files, path repairs, metadata relationships, file details",
             exact=False,
         ).is_visible()
         assert page.workspace.get_by_text("Checks to Run", exact=True).is_visible()
@@ -3784,6 +3784,50 @@ class TestUtilitiesPage:
         expect(authed_page.get_by_test_id("import-start-scan")).to_be_enabled()
         authed_page.reload()
         expect(authed_page.get_by_test_id("import-collection-source-path")).to_have_value("")
+
+    def test_db_check_selects_file_details_across_pages(
+        self, authed_page, seeded_server: str
+    ) -> None:  # type: ignore[no-untyped-def]
+        page = UtilitiesDbCheckPage(authed_page, seeded_server)
+        page.goto()
+        findings = [
+            {
+                "check_type": "reindex",
+                "finding_id": f"file-{n}",
+                "record_type": "library_file",
+                "record_id": n,
+                "file_path": f"/comics/{n}.cbz",
+                "description": "Update: Publisher." if n else "No trusted checksum.",
+                "context": {"status": "ready" if n else "missing_checksum"},
+                "allowed_actions": ["reindex", "skip"] if n else ["skip"],
+                "suggested_action": "reindex" if n else "skip",
+            }
+            for n in range(23)
+        ]
+        authed_page.route(
+            "**/api/v1/utilities/db-check/preview",
+            lambda route: route.fulfill(json={"findings": findings}),
+        )
+        queued = []
+        authed_page.route(
+            "**/api/v1/utilities/jobs",
+            lambda route: (queued.append(route.request.post_data_json), route.fulfill(json={})),
+        )
+        page.workspace.get_by_test_id("utilities-db-check-check-reindex").check()
+        page.run_preview()
+        results = page.findings
+        expect(results.locator("tbody tr")).to_have_count(20)
+        results.get_by_role("button", name="Needs review (1)").click()
+        expect(results.get_by_role("link", name="Review checksum")).to_be_visible()
+        results.get_by_role("button", name="Ready (22)").click()
+        results.get_by_role("button", name="Skip all refreshes").click()
+        expect(page.workspace.get_by_role("button", name="Start cleanup")).to_be_disabled()
+        results.get_by_role("button", name="Next", exact=True).click()
+        results.get_by_role("button", name="Refresh", exact=True).last.click()
+        results.get_by_role("button", name="Previous").click()
+        page.workspace.get_by_role("button", name="Start cleanup").click()
+        expect(results).to_be_hidden()
+        assert [item["record_id"] for item in queued[0]["config"]["actions"]] == [22]
 
     def test_db_check_removal_requires_confirmation(
         self,
