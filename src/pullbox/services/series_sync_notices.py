@@ -14,7 +14,6 @@ from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models import Issue, Series
 from pullbox.models.metadata_identity import IssueExternalIdentity as Link
 from pullbox.models.metadata_identity import SeriesExternalIdentity as Parent
-from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.providers.metadata.gcd_local import GcdLocalSource
 from pullbox.schemas.series_metadata_links import ProviderMatch, SeriesSyncStatus
 from pullbox.services.gcd_unnumbered import edition_date_warning
@@ -29,7 +28,7 @@ from pullbox.services.locg_editions import collected_series
 from pullbox.services.metadata_discovery import MetadataSourceError
 from pullbox.services.metadata_identity_review import unlinked_issue_ids
 from pullbox.services.metadata_read_cache import cached_issue_details
-from pullbox.services.metadata_sources import load_source_runtime
+from pullbox.services.metadata_sources import load_source_runtime, read_source_policies
 from pullbox.services.series_metadata_links import SOURCE_LABELS
 
 _VERIFIED = IdentityVerificationState.VERIFIED
@@ -414,17 +413,13 @@ async def reconcile_notices(
     }
     if not stale or "gcd" not in parents:
         return
-    revision = await db.scalar(
-        select(MetadataSourceConfig.revision).where(
-            MetadataSourceConfig.source == _API, MetadataSourceConfig.enabled.is_(True)
-        )
-    )
-    if revision is None:
+    policy = next(p for p in await read_source_policies(db) if p.source == _API)
+    if not policy.enabled or not policy.revision:
         return
     rows = await db.execute(_links(sid, "gcd", parents["gcd"]).where(Issue.id.in_(stale)))
     ids = {eid: iid for iid, n, eid in rows if n == stale[iid]}
     resolved = set()
-    async for item in cached_issue_details(db, _API, revision, set(ids)):
+    async for item in cached_issue_details(db, _API, policy.cache_revision, set(ids)):
         if item.series_external_id != parents["gcd"]:
             continue
         iid = ids[item.external_id]

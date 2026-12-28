@@ -491,7 +491,7 @@ async def _cached_details(
         namespace = source.identity_namespace
         if namespace not in ids or (parent and namespace not in parents):
             continue
-        revision = runtime.policy.revision
+        revision = runtime.policy.cache_revision
         if parent:
             issue = await cache.peek_issue(source, revision, ids[namespace])
             if issue and is_gcd_unnumbered(issue[1]) and (not only_issue or record.gcd_edition):
@@ -893,9 +893,9 @@ async def preview_online_gaps(
             f"{label}: needs verified issue and series links.",
             match_review=_missing_link_review(issue, parent, {namespace}),
         )
-    eligible = {p.source: p.revision for p in cached_policies(selected.state.policies)}
+    eligible = {p.source: p for p in cached_policies(selected.state.policies)}
     changed = f"{label} settings changed. Select the provider again."
-    if eligible.get(source) != revision:
+    if source not in eligible or eligible[source].revision != revision:
         return OnlineGapResult(offline, changed)
 
     cache = source_read_cache(session)
@@ -903,7 +903,7 @@ async def preview_online_gaps(
     if cache is None:
         return OnlineGapResult(offline, unavailable)
     identifier = ids[namespace]
-    hit = await cache.peek_issue(source, revision, identifier)
+    hit = await cache.peek_issue(source, eligible[source].cache_revision, identifier)
     if hit and not is_gcd_unnumbered(hit[1]):
         return OnlineGapResult(offline)
 
@@ -971,7 +971,7 @@ async def preview_online_gaps(
             due,
             MatchReview("unmatched") if result.status == SourceStatus.NOT_FOUND else None,
         )
-    if not await cache.peek_issue(source, revision, identifier):
+    if not await cache.peek_issue(source, eligible[source].cache_revision, identifier):
         return OnlineGapResult(offline, unavailable)
     refreshed = await preview_series_enrichment(
         session,

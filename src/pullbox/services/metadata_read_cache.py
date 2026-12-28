@@ -200,7 +200,7 @@ class _Flight:
 
 @dataclass
 class _Coordinator:
-    pending: dict[tuple[str, bool, bool], _Flight] = field(default_factory=dict)
+    pending: dict[tuple[str, bool, bool, object], _Flight] = field(default_factory=dict)
 
 
 # Coordinators do not retain engines; active fetches own their sessions and are
@@ -498,6 +498,8 @@ class MetadataReadCache:
 
     async def _fetch[T](
         self,
+        gate: policy.ResponseGate,
+        generation: object,
         source: MetadataSource,
         key: str,
         request: dict[str, object],
@@ -579,7 +581,9 @@ class MetadataReadCache:
             raise asyncio.CancelledError
         payload = _cache_payload(result)
         if result.status in {SourceStatus.OK, SourceStatus.NOT_FOUND}:
-            await self._store(source, key, request, payload, started_at)
+            async with gate.lock:
+                if gate.generation is generation:
+                    await self._store(source, key, request, payload, started_at)
         return payload
 
     async def get[T](
@@ -597,7 +601,9 @@ class MetadataReadCache:
         revalidate: bool = False,
     ) -> MetadataFetch[T]:
         key, request = _address(source, revision, capability, identifier, page)
-        flight_key = (key, revalidate, self.require_creator_snapshot)
+        gate = policy.response_gate(self.factory.kw["bind"], source.value)
+        generation = gate.generation
+        flight_key = (key, revalidate, self.require_creator_snapshot, generation)
         flight = self.coordinator.pending.get(flight_key)
         if flight is not None and flight.task.cancelling():
             return model(status=SourceStatus.UNAVAILABLE, retry_after_seconds=1)
@@ -607,6 +613,8 @@ class MetadataReadCache:
             flight = _Flight(
                 asyncio.create_task(
                     self._fetch(
+                        gate,
+                        generation,
                         source,
                         key,
                         request,

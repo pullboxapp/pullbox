@@ -257,7 +257,7 @@ class MetadataSourceRegistry:
                 async with asyncio.timeout_at(deadline):
                     result = await self.read_cache.get(
                         source,
-                        runtime.policy.revision,
+                        runtime.policy.cache_revision,
                         SourceCapability.SERIES_SEARCH,
                         key,
                         offset,

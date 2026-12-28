@@ -129,7 +129,7 @@ async def api_parent(
         raise MissingEditionEvidenceError(unavailable)
     if registry.read_cache and (cache_only or not registry.revalidate_reads):
         hit = await registry.read_cache.peek_series(
-            API, registry.runtime[API].policy.revision, identifier
+            API, registry.runtime[API].policy.cache_revision, identifier
         )
         if hit and hit[1].edition_catalog:
             return hit[1]

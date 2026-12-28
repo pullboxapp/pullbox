@@ -83,6 +83,8 @@ _GlobalSeriesSearchInflightKey = tuple[str, int, int, bool]
 
 def clear_search_responses() -> None:
     _GLOBAL_SERIES_SEARCH_CACHE.clear()
+    # Let existing waiters finish, but detach their searches from future readers.
+    _GLOBAL_SERIES_SEARCH_INFLIGHT.clear()
 
 
 class _TokenBucket:
@@ -923,11 +925,15 @@ class ComicVineProvider:
         effective_total = min(total_results, normalized_max) if total_results else len(results)
         effective_total = min(effective_total, len(results))
         result_tuple = tuple(results)
-        _GLOBAL_SERIES_SEARCH_CACHE[cache_key] = (
-            time.monotonic(),
-            result_tuple,
-            effective_total,
-        )
+        if (
+            _GLOBAL_SERIES_SEARCH_INFLIGHT.get((*cache_key, suppress_errors))
+            is asyncio.current_task()
+        ):
+            _GLOBAL_SERIES_SEARCH_CACHE[cache_key] = (
+                time.monotonic(),
+                result_tuple,
+                effective_total,
+            )
         log.debug(
             "comicvine_global_series_search_results",
             count=len(results),

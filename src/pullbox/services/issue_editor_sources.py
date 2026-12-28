@@ -250,7 +250,7 @@ async def compare_issue_sources(
                 and (source not in retained or retained[source] is not None)
             ):
                 saved = await reader.read_cache.peek_issue(
-                    source, reader.runtime[source].policy.revision, external_id
+                    source, reader.runtime[source].policy.cache_revision, external_id
                 )
                 previous = retained.get(source)
                 if (
@@ -290,7 +290,7 @@ async def compare_issue_sources(
             last = retained.get(source)
             if reader.read_cache and (last is not None or source not in retained):
                 cached = await reader.read_cache.peek_issue(
-                    source, reader.runtime[source].policy.revision, external_id
+                    source, reader.runtime[source].policy.cache_revision, external_id
                 )
                 if cached and (not last or cached[0] > last[0]):
                     last = cached

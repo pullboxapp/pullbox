@@ -3,7 +3,9 @@
 import hashlib
 import json
 import re
-from collections.abc import Hashable, Mapping
+from collections.abc import Hashable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -28,6 +30,7 @@ from pullbox.providers.metadata.locg import (
     SeriesHit,
     SeriesPage,
 )
+from pullbox.services import locg_cover_holds
 from pullbox.services import metadata_cache_policy as policy
 from pullbox.services.locg_budget import LocgLedger
 from pullbox.services.whats_new_cache_service import DEFAULT_STALE_AFTER
@@ -96,7 +99,24 @@ def release_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
+_lookup_generation: ContextVar[object | None] = ContextVar("locg_cache_generation", default=None)
+
+
 class LocgStore(LocgLedger):
+    @contextmanager
+    def lookup(self) -> Iterator[None]:
+        gate = policy.response_gate(self.factory.kw["bind"], "locg")
+        token = _lookup_generation.set(gate.generation)
+        try:
+            yield
+        finally:
+            _lookup_generation.reset(token)
+
+    def cleared(self) -> bool:
+        generation = _lookup_generation.get()
+        gate = policy.response_gate(self.factory.kw["bind"], "locg")
+        return generation is not None and generation is not gate.generation
+
     async def has_link_catalog(self, db: AsyncSession, parent: int) -> bool:
         return (
             await db.scalar(
@@ -110,9 +130,21 @@ class LocgStore(LocgLedger):
             is not None
         )
 
-    async def _save(self, kind: str, key: str, payload: dict[str, Any], stamp: datetime) -> None:
+    async def _save(
+        self,
+        kind: str,
+        key: str,
+        payload: dict[str, Any],
+        stamp: datetime,
+        *,
+        page: CatalogPage | None = None,
+    ) -> None:
+        gate = policy.response_gate(self.factory.kw["bind"], "locg")
+        generation = gate.generation
         try:
-            async with self.factory.begin() as db:
+            async with gate.lock, self.factory.begin() as db:
+                if self.cleared() or generation is not gate.generation:
+                    return
                 insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
                 # Catalogs and details retain address evidence longer than descriptive values.
                 ttl = (
@@ -126,13 +158,15 @@ class LocgStore(LocgLedger):
                 stmt = insert(Entry).values(
                     provider_name="locg", cache_kind=kind, cache_key=key, request={}, **fields
                 )
-                await db.execute(
+                stored = await db.scalar(
                     stmt.on_conflict_do_update(
                         index_elements=[Entry.provider_name, Entry.cache_kind, Entry.cache_key],
                         set_=fields,
                         where=Entry.fetched_at <= stamp,
-                    )
+                    ).returning(Entry.id)
                 )
+                if stored is not None and page is not None:
+                    await locg_cover_holds.supersede(db, page)
                 await policy.trim(db, stamp, len(json.dumps(payload)) + 2)
         except SQLAlchemyError:
             logger.warning("locg_cache_store_failed", kind=kind)
@@ -234,6 +268,7 @@ class LocgStore(LocgLedger):
             f"{page.series_id}:{page.offset}",
             {"page": data, "generation": generation, "refresh": refreshing},
             self.now(),
+            page=page,
         )
 
     async def page(
@@ -522,25 +557,30 @@ async def missing_primary_covers(
     db: AsyncSession, parent: int, identifiers: set[str], now: datetime
 ) -> set[str]:
     """Retain placeholder evidence until the next catalog or address-cache expiry."""
-    rows = await _peek_publications(db, parent, identifiers, now, fresh_only=False)
-    return {
-        key
-        for key, (_, item) in rows.items()
-        if item.variant_of is None
-        and "cover_id" in item.model_fields_set
-        and item.cover_id != item.id
+    retained: set[str] = set()
+    rows = await _peek_publications(
+        db, parent, identifiers, now, fresh_only=False, retained=retained
+    )
+    return (retained - rows.keys()) | {
+        key for key, (_, item) in rows.items() if locg_cover_holds.placeholder(item)
     }
 
 
 async def _peek_publications(
-    db: AsyncSession, parent: int, identifiers: set[str], now: datetime, *, fresh_only: bool
+    db: AsyncSession,
+    parent: int,
+    identifiers: set[str],
+    now: datetime,
+    *,
+    fresh_only: bool,
+    retained: set[str] | None = None,
 ) -> dict[str, tuple[datetime, Publication]]:
     if not identifiers:
         return {}
     first = f"{parent}:0"
     query = select(Entry).where(
         Entry.provider_name == "locg",
-        Entry.cache_kind == _PAGE,
+        Entry.cache_kind.in_([_PAGE, locg_cover_holds.KIND] if retained is not None else [_PAGE]),
         Entry.cache_key.startswith(f"{parent}:"),
         Entry.expires_at > now,
         Entry.fetched_at <= now,
@@ -551,13 +591,20 @@ async def _peek_publications(
     # first page that anchors the active generation, not every page per issue.
     if len(identifiers) == 1:
         query = query.where(
-            (Entry.cache_key == first) | cast(Entry.payload, Text).contains(next(iter(identifiers)))
+            (Entry.cache_key == first)
+            | (Entry.cache_key == f"{parent}:{next(iter(identifiers))}")
+            | cast(Entry.payload, Text).contains(next(iter(identifiers)))
         )
     rows = await db.scalars(query.order_by(Entry.cache_key))
     generation = None
     results: dict[str, tuple[datetime, Publication]] = {}
     seen: set[str] = set()
     for row in rows:
+        if row.cache_kind == locg_cover_holds.KIND:
+            key = row.cache_key.partition(":")[2]
+            if retained is not None and key in identifiers:
+                retained.add(key)
+            continue
         try:
             if row.cache_key == first:
                 generation = row.payload["generation"]

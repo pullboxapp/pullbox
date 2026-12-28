@@ -113,7 +113,9 @@ async def verified_cover_date(
             last = retained.get(source)
             if last is None and source in retained:
                 return False
-            cached = await cache.peek_issue(source, policy.revision, links[ns]) if cache else None
+            cached = (
+                await cache.peek_issue(source, policy.cache_revision, links[ns]) if cache else None
+            )
             if cached and (not last or cached[0] > last[0]):
                 last = cached
             detail = last[1] if last else None

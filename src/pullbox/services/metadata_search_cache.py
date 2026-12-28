@@ -77,6 +77,7 @@ class _Flight:
 @dataclass(frozen=True, slots=True)
 class _Entry:
     payload: bytes
+    sources: frozenset[str]
     expires_at: float
     gcd_retry_at: float | None
 
@@ -98,19 +99,24 @@ class MetadataSearchCache:
         self.clock = clock or time.monotonic
         self._entries: OrderedDict[str, _Entry] = OrderedDict()
         self._bytes = 0
-        self._pending: dict[str, _Flight] = {}
+        self._pending: dict[tuple[str, int], _Flight] = {}
+        self._generation = 0
+        self._cleared: dict[str, int] = {}
 
     def _discard(self, key: str) -> None:
         self._bytes -= len(self._entries.pop(key).payload)
 
     def invalidate(self, provider: str) -> None:
+        self._generation += 1
+        self._cleared[provider] = self._generation
         for key, entry in list(self._entries.items()):
-            if provider.encode() in entry.payload:
+            if provider in entry.sources:
                 self._discard(key)
 
     async def _load(
         self,
         key: str,
+        generation: int,
         loader: Callable[[], Awaitable[SeriesDiscoveryRead | StoryArcDiscoveryRead]],
         *,
         cache_result: bool,
@@ -121,6 +127,9 @@ class MetadataSearchCache:
         if task is not None and task.cancelling():
             raise asyncio.CancelledError
         payload = result.model_dump_json().encode()
+        sources = frozenset(s.source.value for s in result.sources)
+        if any(self._cleared.get(name, 0) > generation for name in sources):
+            return payload
         # Account admission already prevents requests during a cooldown. Reusing
         # its snapshot would freeze the countdown or outlive a short local wait.
         if any(
@@ -158,7 +167,9 @@ class MetadataSearchCache:
                 or self._bytes + len(payload) > self.max_bytes
             ):
                 self._discard(next(iter(self._entries)))
-            self._entries[key] = _Entry(payload, expires_at, gcd_retry_at)
+            if key in self._entries:
+                self._discard(key)
+            self._entries[key] = _Entry(payload, sources, expires_at, gcd_retry_at)
             self._bytes += len(payload)
         return payload
 
@@ -207,7 +218,8 @@ class MetadataSearchCache:
                     if source.source is MetadataSource.GCD_API_V2 and source.retry_after_seconds:
                         source.retry_after_seconds = math.ceil(cached.gcd_retry_at - now)
             return snapshot
-        flight = self._pending.get(key)
+        flight_key = (key, self._generation)
+        flight = self._pending.get(flight_key)
         if flight is not None and flight.task.cancelling():
             raise MetadataSearchBusyError("The previous search is stopping. Try again shortly.")
         if flight is None:
@@ -216,9 +228,11 @@ class MetadataSearchCache:
                     "Other metadata searches are running. Try again shortly."
                 )
             flight = _Flight(
-                asyncio.create_task(self._load(key, loader, cache_result=cache_result))
+                asyncio.create_task(
+                    self._load(key, self._generation, loader, cache_result=cache_result)
+                )
             )
-            self._pending[key] = flight
+            self._pending[flight_key] = flight
         flight.waiters += 1
         try:
             payload = await asyncio.shield(flight.task)
@@ -231,5 +245,5 @@ class MetadataSearchCache:
                 try:
                     await asyncio.gather(flight.task, return_exceptions=True)
                 finally:
-                    if self._pending.get(key) is flight:
-                        self._pending.pop(key)
+                    if self._pending.get(flight_key) is flight:
+                        self._pending.pop(flight_key)

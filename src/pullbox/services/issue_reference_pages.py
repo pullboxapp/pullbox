@@ -74,7 +74,7 @@ async def issue_pages(
         if metron and policy.source is MetadataSource.METRON_API:
             cached = await cached_metron_issue_pages(
                 session,
-                policy.revision,
+                policy.cache_revision,
                 metron,
                 {
                     c.external_id

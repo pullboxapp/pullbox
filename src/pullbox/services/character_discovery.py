@@ -89,6 +89,7 @@ class _Link:
     external_id: str
     parent: str
     binding: Binding
+    cache_revision: int
 
     def catalog_proof(self, checksum: str) -> str:
         return _digest(
@@ -105,8 +106,11 @@ class _Link:
         )
 
     def target(self, mode: str, proof: str = "") -> dict[str, Any]:
+        link = asdict(self)
+        # Approval follows the full settings revision, not the cache lookup key.
+        del link["cache_revision"]
         return {
-            **asdict(self),
+            **link,
             "mode": mode,
             "proof": proof,
             "label": f"{self.title} #{self.number} · {_LABELS[self.source]}",
@@ -145,14 +149,18 @@ class DiscoveryPreview:
         return (self.missing + PAGE_SIZE - 1) // PAGE_SIZE
 
 
-async def _sources(db: AsyncSession) -> dict[str, int]:
+async def _sources(db: AsyncSession) -> dict[str, tuple[int, int]]:
     policies = await read_source_policies(db)
-    sources = {p.source.value: p.revision for p in cached_policies(policies) if p.source in _API}
+    sources = {
+        p.source.value: (p.revision, p.cache_revision)
+        for p in cached_policies(policies)
+        if p.source in _API
+    }
     for policy in policies:
         if policy.source == _GCD and policy.enabled and not policy.configuration_status:
-            sources[_GCD.value] = policy.revision
+            sources[_GCD.value] = (policy.revision, policy.revision)
     if locg_cache_enabled() and locg_enabled():
-        sources["locg"] = 0
+        sources["locg"] = (0, 0)
     return sources
 
 
@@ -233,7 +241,7 @@ def _query(
     return query
 
 
-def _link(row: Any, sources: dict[str, int]) -> _Link | None:
+def _link(row: Any, sources: dict[str, tuple[int, int]]) -> _Link | None:
     iid, sid, title, num, text, ns, key, parent, lid, rev, pid, prev = row
     source = {
         IdentityNamespace.METRON: "metron_api",
@@ -249,10 +257,11 @@ def _link(row: Any, sources: dict[str, int]) -> _Link | None:
         title,
         text or format_issue_number(num),
         source,
-        sources[source],
+        sources[source][0],
         key,
         parent,
         Binding(lid, rev, pid, prev),
+        sources[source][1],
     )
 
 
@@ -434,7 +443,7 @@ async def _batch(
         items = [r for r in rows if r.source == api]
         if items:
             async for hit in cached_issue_details(
-                db, api, items[0].revision, {r.external_id for r in items}
+                db, api, items[0].cache_revision, {r.external_id for r in items}
             ):
                 if creators and not has_creator_snapshot(hit):
                     continue
@@ -689,7 +698,7 @@ async def discover(
         detail = await retained_detail(
             db,
             MetadataSource(link.source),
-            link.revision,
+            link.cache_revision,
             link.external_id,
             SourceCapability.ISSUE_DETAILS,
             MetadataFetch[ProviderIssueRead],

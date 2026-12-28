@@ -1,5 +1,6 @@
 """Cache lifetime, storage accounting and eviction for disposable responses only."""
 
+import asyncio
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -18,11 +19,12 @@ from sqlalchemy import (
     select,
     update,
 )
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
 from pullbox.config import get_settings
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
+from pullbox.services import locg_cover_holds
 
 SEARCH = timedelta(hours=24)
 EMPTY = timedelta(minutes=15)
@@ -87,6 +89,28 @@ class _Usage:
 _usage: WeakKeyDictionary[AsyncEngine, _Usage] = WeakKeyDictionary()
 
 
+@dataclass
+class ResponseGate:
+    """Serialize only the final cache write with an operator clear, never provider I/O."""
+
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    generation: object = field(default_factory=object)
+
+
+_gates: WeakKeyDictionary[AsyncEngine, dict[str, ResponseGate]] = WeakKeyDictionary()
+
+
+def response_gate(bind: AsyncEngine | AsyncConnection | None, source: str) -> ResponseGate:
+    engine = bind.engine if isinstance(bind, AsyncConnection) else bind
+    if engine is None:
+        raise ValueError("Metadata cache requires a database")
+    name = "comicvine_api" if source == "comicvine" else source
+    gates = _gates.setdefault(engine, {})
+    if name not in gates:
+        gates[name] = ResponseGate()
+    return gates[name]
+
+
 def touch(session: AsyncSession, row: Entry, now: datetime) -> None:
     # A cache hit must not take SQLite's writer slot. Flush recency on the next store.
     if isinstance(session.bind, AsyncEngine):
@@ -118,7 +142,9 @@ async def trim(session: AsyncSession, now: datetime, added_bytes: int) -> None:
             .values(updated_at=bindparam("touched_at")),
             [{"touched_id": key, "touched_at": stamp} for key, stamp in touches],
         )
-    await session.execute(delete(Entry).where(RESPONSES, Entry.expires_at <= now))
+    await session.execute(
+        delete(Entry).where(RESPONSES | locg_cover_holds.HOLDS, Entry.expires_at <= now)
+    )
     # Avoid scanning the full cache on every import. Overcount replacements and
     # reconcile at least once per MiB, and always as the budget approaches.
     if usage.limit == limit and usage.headroom >= added_bytes:
@@ -139,10 +165,10 @@ async def trim(session: AsyncSession, now: datetime, added_bytes: int) -> None:
             .where(RESPONSES)
             .subquery()
         )
+        victims = Entry.id.in_(select(ranked.c.id).where(ranked.c.size > limit))
+        await locg_cover_holds.retain(session, victims, now)
         await session.execute(
-            delete(Entry)
-            .where(Entry.id.in_(select(ranked.c.id).where(ranked.c.size > limit)))
-            .execution_options(synchronize_session=False)
+            delete(Entry).where(victims).execution_options(synchronize_session=False)
         )
     else:
         usage.headroom = min(limit - total, 1024 * 1024)

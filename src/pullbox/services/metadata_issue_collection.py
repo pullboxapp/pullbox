@@ -111,7 +111,7 @@ async def catalog_only(
             MetadataSource.COMICVINE_API,
             MetadataSource.GCD_API_V2,
         }:
-            revision = registry.runtime[source].policy.revision
+            revision = registry.runtime[source].policy.cache_revision
             hit = await registry.read_cache.peek_issue(source, revision, identifier)
             if not hit:
                 continue

@@ -107,7 +107,7 @@ async def _page(
         if not reader.read_cache:
             return None
         data = await reader.read_cache.peek_list_page(
-            API, reader.runtime[API].policy.revision, key, page, _MODEL
+            API, reader.runtime[API].policy.cache_revision, key, page, _MODEL
         )
         if data is not None:
             try:
@@ -152,7 +152,7 @@ async def _catalog(
         logger.warning("gcd_variant_pages_disagree", series=series)
         if reader.read_cache:
             await reader.read_cache.discard_issue_list(
-                API, reader.runtime[API].policy.revision, _catalog_key(series, number)
+                API, reader.runtime[API].policy.cache_revision, _catalog_key(series, number)
             )
 
     for page in range(1, _MAX_PAGES + 1):
@@ -199,7 +199,7 @@ async def cached_cover_family(
         or reader.source_availability(API, SourceCapability.ISSUE_DETAILS) is not None
     ):
         return None
-    hit = await reader.read_cache.peek_issue(API, reader.runtime[API].policy.revision, base)
+    hit = await reader.read_cache.peek_issue(API, reader.runtime[API].policy.cache_revision, base)
     if not hit:
         return None
     rows = await _catalog(reader, series, cached_only=True)

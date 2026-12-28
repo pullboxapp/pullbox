@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
-from pydantic import SecretStr, ValidationError
+from pydantic import BaseModel, Field, SecretStr, ValidationError
 from sqlalchemy import false, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
@@ -41,6 +41,38 @@ if TYPE_CHECKING:
 # A separate encrypted slot keeps beta and production tokens apart on upgrades and downgrades.
 _GCD_PRODUCTION_SETTING = "gcd_www_comics_org_api_token"
 _LOCG_PRIORITY = "metadata_locg_priority"
+_CACHE_PREFIX = "metadata_response_revision_"
+_REMOTE = {MetadataSource.COMICVINE_API, MetadataSource.METRON_API, MetadataSource.GCD_API_V2}
+
+
+class _ResponseRevision(BaseModel):
+    policy: int = Field(gt=0, strict=True)
+    response: int = Field(gt=0, strict=True)
+
+
+def _response_revision(value: str | None, revision: int) -> int:
+    if value:
+        try:
+            saved = _ResponseRevision.model_validate_json(value)
+        except ValidationError:
+            return revision
+        if saved.policy == revision and saved.response < revision:
+            return saved.response
+    return revision
+
+
+async def _preserve_responses(session: AsyncSession, source: MetadataSource, revision: int) -> None:
+    # The source row is locked by the caller. Only carry forward an exact chain of
+    # priority-only edits. Any other configuration write breaks that chain.
+    if source not in _REMOTE or not revision:
+        return
+    key = _CACHE_PREFIX + source.value
+    row = await session.get(SystemConfig, key, populate_existing=True)
+    previous = _response_revision(row.value if row else None, revision)
+    if row is None:
+        row = SystemConfig(key=key, value_type="json")
+        session.add(row)
+    row.value = _ResponseRevision(policy=revision + 1, response=previous).model_dump_json()
 
 
 class SourceConfigurationConflictError(ValueError):
@@ -85,12 +117,20 @@ def _locg_order(value: str | None) -> LocgPriority | None:
 async def read_source_policies(session: AsyncSession) -> list[SourcePolicyRead]:
     # Read both parts of the order in one snapshot, including during a concurrent save.
     setting = select(SystemConfig.value).where(SystemConfig.key == _LOCG_PRIORITY).scalar_subquery()
+    response = (
+        select(SystemConfig.value)
+        .where(SystemConfig.key == _CACHE_PREFIX + MetadataSourceConfig.source)
+        .scalar_subquery()
+    )
     records = (
         await session.execute(
-            select(MetadataSourceConfig, setting).execution_options(populate_existing=True)
+            select(MetadataSourceConfig, setting, response).execution_options(
+                populate_existing=True
+            )
         )
     ).all()
-    rows = {row.source: row for row, _ in records}
+    rows = {row.source: row for row, _, _ in records}
+    revisions = {row.source: value for row, _, value in records}
     locg = _locg_order(records[0][1]) if records else None
     configured = set(
         await session.scalars(
@@ -145,6 +185,8 @@ async def read_source_policies(session: AsyncSession) -> list[SourcePolicyRead]:
         # A refresh may filter its runtime to just one source. Keep the same
         # ordering context even when the other providers aren't being queried.
         policy.locg_priority = locg
+        if source in _REMOTE and row is not None:
+            policy._response_revision = _response_revision(revisions[source.value], row.revision)
         result.append(policy)
     return sorted(result, key=lambda item: (item.priority, item.source.value))
 
@@ -247,6 +289,16 @@ async def save_source_policy(
             if row is None:
                 row = MetadataSourceConfig(source=source.value)
                 session.add(row)
+            elif (
+                body.credential is None
+                and not body.clear_credential
+                and row.enabled == body.enabled
+                and row.settings == body.settings.model_dump(exclude_none=True)
+                and (
+                    row.priority != body.priority or row.domain_priorities != body.domain_priorities
+                )
+            ):
+                await _preserve_responses(session, source, body.revision)
             row.enabled, row.priority = body.enabled, body.priority
             row.domain_priorities = {
                 key.value: value for key, value in body.domain_priorities.items()
@@ -439,6 +491,7 @@ async def save_source_priorities(
             # Missing default rows follow the same lock order as existing rows.
             for source in sorted(MetadataSource):
                 row = rows.get(source.value)
+                await _preserve_responses(session, source, body.revisions[source])
                 if row is None:
                     row = MetadataSourceConfig(
                         source=source.value, enabled=default_policy(source).enabled

@@ -30,7 +30,9 @@ async def provider_rows(
         if fields & {"issue_metron_url", "series_metron_url"}
         else []
     )
-    revision = next((p.revision for p in policies if p.source == MetadataSource.METRON_API), None)
+    revision = next(
+        (p.cache_revision for p in policies if p.source == MetadataSource.METRON_API), None
+    )
     locg = IdentityNamespace.LOCG
     for batch in batched(series_ids, 400):
         claims = await session.scalars(

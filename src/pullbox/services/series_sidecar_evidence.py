@@ -37,7 +37,7 @@ async def cover_evidence(
         profile = await retained_detail(
             session,
             source,
-            policy.revision,
+            policy.cache_revision,
             external,
             SourceCapability.SERIES_DETAILS,
             MetadataFetch[ProviderSeriesRead],
@@ -64,7 +64,7 @@ async def cover_evidence(
                 issue = await retained_detail(
                     session,
                     source,
-                    policy.revision,
+                    policy.cache_revision,
                     first,
                     SourceCapability.ISSUE_DETAILS,
                     MetadataFetch[ProviderIssueRead],

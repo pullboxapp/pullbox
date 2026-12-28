@@ -209,7 +209,9 @@ async def apply_parent(
             await db.execute(
                 delete(Entry).where(
                     Entry.provider_name == "locg",
-                    Entry.cache_kind.in_(["locg-catalog-v1", "locg-detail-v1"]),
+                    Entry.cache_kind.in_(
+                        ["locg-catalog-v1", "locg-detail-v1", "locg-missing-cover-v1"]
+                    ),
                     Entry.cache_key.startswith(f"{ref.external_id}:"),
                 )
             )

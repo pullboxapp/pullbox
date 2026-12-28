@@ -148,7 +148,7 @@ async def _cached_urls(
     out: dict[tuple[str, str, str], list[Choice]] = defaultdict(list)
     if not identifiers:
         return out
-    revisions = {p.source.value: p.revision for p in policies if p.enabled}
+    revisions = {p.source.value: p.cache_revision for p in policies if p.enabled}
     keys = sorted(identifiers)
     for start in range(0, len(keys), 300):
         batch = keys[start : start + 300]

@@ -224,7 +224,9 @@ async def compare_series_sources(
             and reader.read_cache
             and (old is None or row.checked_at is not None)
         ):
-            cached = await reader.read_cache.peek_series(source, item.policy.revision, external_id)
+            cached = await reader.read_cache.peek_series(
+                source, item.policy.cache_revision, external_id
+            )
             if (
                 cached
                 and (row.checked_at is None or cached[0] >= row.checked_at)

@@ -220,6 +220,12 @@ class SourcePolicyRead(BaseModel):
     last_status: SourceStatus | None = None
     configuration_status: SourceStatus | None = None
     locg_priority: LocgPriority | None = Field(default=None, exclude_if=lambda v: v is None)
+    _response_revision: int | None = None
+
+    @property
+    def cache_revision(self) -> int:
+        """Only raw provider responses can span a change in presentation order."""
+        return self._response_revision or self.revision
 
     def prefers_locg(self, domain: MetadataDomain) -> bool:
         return self.locg_priority is not None and self.locg_priority.rank(

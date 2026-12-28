@@ -192,7 +192,7 @@ async def provider_page(
     if policies is None:
         policies = await read_source_policies(session)
     source = MetadataSource.METRON_API
-    revision = next((p.revision for p in policies if p.source is source), None)
+    revision = next((p.cache_revision for p in policies if p.source is source), None)
     if revision is None:
         return None
     cached = (

@@ -132,7 +132,9 @@ async def verified_repairs(
                 if last is None and other.source in retained:
                     return frozenset()
                 cached = (
-                    await cache.peek_issue(other.source, other.revision, link) if cache else None
+                    await cache.peek_issue(other.source, other.cache_revision, link)
+                    if cache
+                    else None
                 )
                 if cached and (not last or cached[0] > last[0]):
                     last = cached

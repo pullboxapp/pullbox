@@ -8,7 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core import metadata_cache_metrics as metrics
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
-from pullbox.services.metadata_cache_policy import RESPONSES, capacity, entry_bytes
+from pullbox.services import locg_cover_holds
+from pullbox.services.metadata_cache_policy import RESPONSES, capacity, entry_bytes, response_gate
 
 PROVIDERS = {
     "comicvine": ("Comic Vine", ("comicvine_api", "comicvine")),
@@ -72,10 +73,21 @@ async def report(session: AsyncSession, *, locg: bool) -> CacheReport:
 
 async def clear(session: AsyncSession, target: str) -> None:
     if target == "expired":
-        scope = Entry.expires_at <= datetime.now(UTC)
-    else:
-        scope = Entry.provider_name.in_(PROVIDERS[target][1])
-    await session.execute(
-        delete(Entry).where(RESPONSES, scope).execution_options(synchronize_session=False)
-    )
-    await session.commit()
+        await session.execute(
+            delete(Entry)
+            .where(RESPONSES | locg_cover_holds.HOLDS, Entry.expires_at <= datetime.now(UTC))
+            .execution_options(synchronize_session=False)
+        )
+        await session.commit()
+        return
+    names = PROVIDERS[target][1]
+    gate = response_gate(session.bind, names[0])
+    async with gate.lock:
+        scope = Entry.provider_name.in_(names)
+        if target == "locg":
+            await locg_cover_holds.retain(session, scope, datetime.now(UTC))
+        await session.execute(
+            delete(Entry).where(RESPONSES, scope).execution_options(synchronize_session=False)
+        )
+        await session.commit()
+        gate.generation = object()

@@ -513,7 +513,7 @@ async def _retained_detail(
             detail = result.data if result.status is SourceStatus.OK else None
         elif reader.read_cache:
             cached = await reader.read_cache.peek_issue(
-                source, body.source_revision, review.external_id
+                source, reader.runtime[source].policy.cache_revision, review.external_id
             )
             detail = cached[1] if cached else None
         else:

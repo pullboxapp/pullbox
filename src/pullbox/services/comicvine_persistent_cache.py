@@ -34,7 +34,7 @@ _T = TypeVar("_T")
 DEFAULT_COMICVINE_CACHE_TTL = timedelta(hours=24)
 EMPTY_TARGETED_ISSUE_CACHE_TTL = timedelta(minutes=15)
 _PROVIDER_NAME = "comicvine"
-_CACHE_MISS_INFLIGHT: dict[tuple[str, str], asyncio.Task[dict[str, Any]]] = {}
+_CACHE_MISS_INFLIGHT: dict[tuple[str, str, object], asyncio.Task[dict[str, Any]]] = {}
 logger = structlog.get_logger(__name__)
 
 
@@ -80,6 +80,7 @@ class PersistentComicVineCacheProvider:
     ) -> None:
         self._provider = provider
         self._session_factory = session_factory
+        self._gate = policy.response_gate(session_factory.kw["bind"], _PROVIDER_NAME)
         self._stale_after = stale_after
         self._now_func = now_func or _utc_now
         self._stats = ComicVinePersistentCacheStats()
@@ -206,6 +207,7 @@ class PersistentComicVineCacheProvider:
         series_provider_ids: list[str],
     ) -> dict[str, SeriesMetadata]:
         """Resolve series profiles from singular cache rows, batching misses upstream."""
+        generation = self._gate.generation
         provider_ids = _ordered_provider_ids(series_provider_ids)
         found: dict[str, SeriesMetadata] = {}
         missing: list[str] = []
@@ -238,6 +240,7 @@ class PersistentComicVineCacheProvider:
                 found[provider_id] = metadata
                 request = {"series_provider_id": provider_id}
                 await self._store_payload(
+                    generation,
                     "get_series",
                     _cache_key(request),
                     request,
@@ -258,9 +261,11 @@ class PersistentComicVineCacheProvider:
 
     async def refresh_series(self, series_provider_id: str) -> SeriesMetadata:
         """Bypass a fresh cache row, then replace it with current provider data."""
+        generation = self._gate.generation
         metadata = cast("SeriesMetadata", await self._provider.get_series(series_provider_id))
         request = {"series_provider_id": str(series_provider_id)}
         await self._store_payload(
+            generation,
             "get_series",
             _cache_key(request),
             request,
@@ -283,6 +288,7 @@ class PersistentComicVineCacheProvider:
         issue_provider_ids: list[str],
     ) -> dict[str, IssueMetadata]:
         """Resolve full issue metadata from singular cache rows and one batch miss path."""
+        generation = self._gate.generation
         provider_ids = _ordered_provider_ids(issue_provider_ids)
         found: dict[str, IssueMetadata] = {}
         missing: list[str] = []
@@ -315,6 +321,7 @@ class PersistentComicVineCacheProvider:
                 found[provider_id] = metadata
                 request = {"issue_provider_id": provider_id}
                 await self._store_payload(
+                    generation,
                     "get_issue",
                     _cache_key(request),
                     request,
@@ -371,6 +378,7 @@ class PersistentComicVineCacheProvider:
         series_provider_ids: list[str],
     ) -> dict[str, list[IssueSummary]]:
         """Resolve issue catalogs from singular cache rows, batching missing volumes."""
+        generation = self._gate.generation
         provider_ids = _ordered_provider_ids(series_provider_ids)
         found: dict[str, list[IssueSummary]] = {}
         missing: list[str] = []
@@ -408,6 +416,7 @@ class PersistentComicVineCacheProvider:
                 found[provider_id] = summaries
                 request = {"series_provider_id": provider_id}
                 await self._store_payload(
+                    generation,
                     "get_issues_for_series",
                     _cache_key(request),
                     request,
@@ -419,6 +428,7 @@ class PersistentComicVineCacheProvider:
 
     async def refresh_issue_catalog(self, series_provider_id: str) -> list[IssueSummary]:
         """Bypass a fresh catalog cache row, then replace it atomically."""
+        generation = self._gate.generation
         batch_fetch = _declared_provider_method(self._provider, "get_issue_catalog_batch")
         if callable(batch_fetch):
             summaries = cast(
@@ -435,6 +445,7 @@ class PersistentComicVineCacheProvider:
             )
         request = {"series_provider_id": str(series_provider_id)}
         await self._store_payload(
+            generation,
             "get_issues_for_series",
             _cache_key(request),
             request,
@@ -448,6 +459,7 @@ class PersistentComicVineCacheProvider:
         issue_numbers: Sequence[float | str],
     ) -> list[IssueSummary]:
         kind = "get_issues_for_series_by_number"
+        generation = self._gate.generation
         normalized_numbers = normalize_issue_number_queries(issue_numbers)
         summaries: list[IssueSummary] = []
         missing_numbers: list[float | str] = []
@@ -504,6 +516,7 @@ class PersistentComicVineCacheProvider:
         for issue_number in missing_numbers:
             number_summaries = by_number.get(issue_number, [])
             await self._store_payload(
+                generation,
                 kind,
                 _cache_key(_issue_number_request(series_provider_id, issue_number)),
                 _issue_number_request(series_provider_id, issue_number),
@@ -599,6 +612,7 @@ class PersistentComicVineCacheProvider:
         encode: Callable[[_T], dict[str, Any]],
         decode: Callable[[dict[str, Any]], _T],
     ) -> _T:
+        generation = self._gate.generation
         cache_key = _cache_key(request)
         cached_payload = await self._load_cached_payload(kind, cache_key)
         if cached_payload is not None:
@@ -606,11 +620,12 @@ class PersistentComicVineCacheProvider:
             return decode(cached_payload)
 
         self._stats.misses[kind] += 1
-        inflight_key = (kind, cache_key)
+        inflight_key = (kind, cache_key, generation)
         task = _CACHE_MISS_INFLIGHT.get(inflight_key)
         if task is None:
             task = asyncio.create_task(
                 self._fetch_store_payload(
+                    generation,
                     kind,
                     cache_key,
                     request,
@@ -626,6 +641,7 @@ class PersistentComicVineCacheProvider:
 
     async def _fetch_store_payload(
         self,
+        generation: object,
         kind: str,
         cache_key: str,
         request: dict[str, Any],
@@ -637,7 +653,7 @@ class PersistentComicVineCacheProvider:
         self._stats.external_calls[kind] += 1
         self._stats.external_duration_ms[kind] += (time.monotonic() - started_at) * 1000
         payload = encode(value)
-        await self._store_payload(kind, cache_key, request, payload)
+        await self._store_payload(generation, kind, cache_key, request, payload)
         return payload
 
     async def _load_cached_payload(
@@ -670,6 +686,7 @@ class PersistentComicVineCacheProvider:
 
     async def _store_payload(
         self,
+        generation: object,
         cache_kind: str,
         cache_key: str,
         request: dict[str, Any],
@@ -682,7 +699,9 @@ class PersistentComicVineCacheProvider:
         expires_at = now + (ttl or self._stale_after or policy.lifetime(cache_kind, empty=empty))
         if "query" in request:
             request = {k: v for k, v in request.items() if k != "query"}
-        async with self._session_factory() as session:
+        async with self._gate.lock, self._session_factory() as session:
+            if self._gate.generation is not generation:
+                return
             try:
                 await self._upsert_payload(
                     session,
@@ -781,7 +800,7 @@ def _ordered_provider_ids(provider_ids: list[str]) -> list[str]:
 
 
 def _clear_inflight(
-    inflight_key: tuple[str, str],
+    inflight_key: tuple[str, str, object],
     completed: asyncio.Task[dict[str, Any]],
 ) -> None:
     if _CACHE_MISS_INFLIGHT.get(inflight_key) is completed:

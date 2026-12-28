@@ -181,7 +181,7 @@ async def _read[T](
             async with asyncio.timeout_at(deadline):
                 result = await registry.read_cache.get(
                     source,
-                    runtime.policy.revision,
+                    runtime.policy.cache_revision,
                     capability,
                     *cache_identity,
                     model,
