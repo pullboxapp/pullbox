@@ -111,6 +111,7 @@ async def process_dispatch_batch(
                                 target=Path(after["path"]),
                                 kind="folder" if target == "folders" else "file",
                                 expected=after["identity"],
+                                folder_stamp=after.pop("_folder_stamp", None),
                             )
                         )
                     item_persistence = await persist_processed_item_result(

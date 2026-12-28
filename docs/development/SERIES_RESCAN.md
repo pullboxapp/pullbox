@@ -51,8 +51,14 @@ occupied destinations from the actionable count. The queue publishes each
 move with its path updates and rollback record, not in the preview worker.
 
 Mass Rename rollback uses the same path updates in reverse. It cannot overwrite
-an occupied name or rename a referenced copy. New jobs also record the identity
-of the renamed file or folder to detect replacements before rollback.
+an occupied name or rename a referenced copy. New folder jobs record the
+folder identity and a digest of the tree, including relative names, entry
+identities, file contents and link targets. Links are never followed. The
+worker reads the files outside the database lock, then the mover rechecks
+the tree's stat information before publication. This lets a file rename
+and its undo change directory timestamps without blocking a later folder
+undo. A changed tree or replaced folder still blocks rollback. Older jobs
+without a tree digest retain their original identity checks.
 
 ## Integrity Check and Conversion
 

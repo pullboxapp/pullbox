@@ -9,6 +9,8 @@ Run:
 
 from __future__ import annotations
 
+import os
+import shutil
 from pathlib import Path  # noqa: TC003
 
 import pytest
@@ -433,3 +435,75 @@ class TestMassRenameEdgeCases:
 
         assert all(r.result == ItemResult.FAILED for r in results)
         assert all("already exists" in (r.error_message or "").lower() for r in results)
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["added", "removed", "edited", "replaced", "renamed", "empty_directory", "link", "folder"],
+)
+def test_folder_rollback_detects_changes_even_with_restored_timestamps(
+    tmp_path: Path, change: str
+) -> None:
+    source = tmp_path / "before"
+    nested = source / ".extras"
+    nested.mkdir(parents=True)
+    sidecar = nested / "series.json"
+    sidecar.write_bytes(b"original")
+    outside = tmp_path / "outside"
+    outside.write_text("untouched")
+    (nested / "link").symlink_to(outside)
+    runner = MassRenameExecutor()
+    config = {"target": "folders"}
+    move = runner.process_item({"file_path": str(source), "proposed_name": "after"}, config)
+    assert move.result == ItemResult.COMPLETED
+    moved = tmp_path / "after"
+    nested = moved / ".extras"
+    sidecar = nested / "series.json"
+    folder_stat = moved.stat()
+    nested_stat = nested.stat()
+    original = sidecar.stat()
+    if change == "added":
+        (nested / "added.cbz").write_bytes(b"new")
+    elif change == "removed":
+        sidecar.unlink()
+    elif change == "edited":
+        sidecar.write_bytes(b"modified")
+        os.utime(sidecar, ns=(original.st_atime_ns, original.st_mtime_ns))
+    elif change == "replaced":
+        replacement = tmp_path / "other"
+        shutil.copy2(sidecar, replacement)
+        replacement.replace(sidecar)
+    elif change == "renamed":
+        sidecar.rename(nested / "other.json")
+    elif change == "empty_directory":
+        (nested / "empty").mkdir()
+    elif change == "link":
+        (nested / "link").unlink()
+        (nested / "link").symlink_to(tmp_path / "other")
+    else:
+        moved.rename(tmp_path / "detached")
+        moved.mkdir()
+        (tmp_path / "detached" / ".extras").rename(nested)
+    os.utime(nested, ns=(nested_stat.st_atime_ns, nested_stat.st_mtime_ns))
+    os.utime(moved, ns=(folder_stat.st_atime_ns, folder_stat.st_mtime_ns))
+    undo = runner.rollback_item(
+        {"before_state": move.before_state, "after_state": move.after_state}, config
+    )
+    assert undo.result == ItemResult.FAILED
+    assert moved.is_dir() and not source.exists()
+    assert outside.read_text() == "untouched"
+
+
+def test_old_folder_receipt_cannot_waive_a_changed_timestamp(tmp_path: Path) -> None:
+    moved = tmp_path / "after"
+    moved.mkdir()
+    info = moved.stat()
+    old_identity = {"device": info.st_dev, "inode": info.st_ino, "mtime_ns": info.st_mtime_ns - 1}
+    result = MassRenameExecutor().rollback_item(
+        {
+            "before_state": {"path": str(tmp_path / "before")},
+            "after_state": {"path": str(moved), "identity": old_identity},
+        },
+        {"target": "folders"},
+    )
+    assert result.result == ItemResult.FAILED and moved.exists()

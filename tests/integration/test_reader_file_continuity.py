@@ -16,6 +16,7 @@ from sqlalchemy import select, text
 
 from pullbox.api.v1.reader import _manifest_initial_page
 from pullbox.core.file_ops import register_library_file
+from pullbox.core.library_file_ownership import build_managed_placement_signature
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import (
     FileFormat,
@@ -306,9 +307,10 @@ async def test_remove_and_reimport_same_issue_preserve_state_and_restore_readabi
         db_session,
         root_path=tmp_path / "library",
     )
+    removed_path = Path(library_file.file_path)
+    library_file.file_hash = str(build_managed_placement_signature(removed_path)["content_digest"])
     await db_session.commit()
     before = _state_values(state)
-    removed_path = Path(library_file.file_path)
     replacement = tmp_path / "incoming" / "same-issue.cbz"
     _write_cbz(replacement, page_count=3)
 

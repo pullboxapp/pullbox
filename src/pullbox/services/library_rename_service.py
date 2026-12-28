@@ -22,6 +22,7 @@ from pullbox.services.library_mutation_coordination import (
     lock_file_mutation_admission,
     require_no_archive_publication,
 )
+from pullbox.services.rename_folder import require_current_folder
 from pullbox.services.rename_targets import occupied, rename_identity, validate_move
 from pullbox.services.rescan_checksums import preserve_rename_digests
 
@@ -175,6 +176,7 @@ async def staged_rename(
     target: Path,
     kind: str,
     expected: dict[str, int] | None = None,
+    folder_stamp: str | None = None,
 ) -> AsyncIterator[Callable[[], Coroutine[Any, Any, None]]]:
     """Hold admission through the caller's catalog updates and compensate a failed commit."""
     renamed_identity: tuple[int, int] | None = None
@@ -201,6 +203,8 @@ async def staged_rename(
                 created.append((parent, info.st_dev, info.st_ino))
             if target.parent.resolve(strict=True) != target.parent:
                 raise ValidationError("The destination changed. Preview the rename again.")
+        if folder_stamp is not None:
+            require_current_folder(source, folder_stamp)
         info = source.lstat()
         _rename_path(source, target)
         renamed_identity = info.st_dev, info.st_ino

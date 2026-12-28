@@ -23,6 +23,7 @@ from pullbox.services.library_rename_service import (
     _sync_file_record,
     _sync_folder_records,
 )
+from pullbox.services.rename_folder import folder_evidence, require_current_folder
 from pullbox.services.rename_targets import rename_identity as _rename_identity
 from pullbox.utilities.base_executor import (
     ApplyResult,
@@ -63,6 +64,50 @@ def _path_would_mutate_reference(
         if referenced == resolved_path or referenced.is_relative_to(resolved_path):
             return True
     return False
+
+
+def _prepare_move(
+    source: Path,
+    target: Path,
+    identity: dict[str, int],
+    *,
+    staged: bool,
+    undo: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Check the saved receipt and supply a fresh precondition for publication."""
+    folder = source.is_dir()
+    previous = undo.get("identity") if undo is not None else None
+    result: dict[str, Any] = {"path": str(target), "name": target.name, "identity": identity}
+    if undo is not None:
+        if folder:
+            owner = {k: identity[k] for k in ("device", "inode")}
+            # A timestamp exception requires a full receipt from the original job.
+            # Keep the original checks for older timestamp and inode-only receipts.
+            if "folder_digest" in undo:
+                matches = isinstance(previous, dict) and all(
+                    previous.get(k) == v for k, v in owner.items()
+                )
+            else:
+                matches = previous in (identity, owner)
+        else:
+            matches = "folder_digest" not in undo and (previous is None or previous == identity)
+        if not matches:
+            raise ValueError("The renamed item changed. Review it before restoring its name.")
+
+    if folder:
+        digest, stamp = folder_evidence(source)
+        if undo is not None and "folder_digest" in undo and undo["folder_digest"] != digest:
+            raise ValueError(
+                "The renamed folder's contents changed. Review them before restoring its name."
+            )
+        result["folder_digest"] = digest
+        if staged:
+            result["_folder_stamp"] = stamp
+        else:
+            require_current_folder(source, stamp)
+    if not staged:
+        _rename_path(source, target)
+    return result
 
 
 class MassRenameExecutor(JobExecutor):
@@ -229,15 +274,16 @@ class MassRenameExecutor(JobExecutor):
                     log_entries=[("INFO", f"No change needed: {source.name}", {})],
                 )
 
-            if not (job_context or {}).get("stage_rename"):
-                _rename_path(source, target)
+            after = _prepare_move(
+                source, target, identity, staged=bool((job_context or {}).get("stage_rename"))
+            )
 
             duration_ms = int((time.monotonic() - start) * 1000)
             return ProcessedItem(
                 item_id=item_id,
                 result=ItemResult.COMPLETED,
                 before_state={"path": str(source), "name": source.name},
-                after_state={"path": str(target), "name": sanitized, "identity": identity},
+                after_state=after,
                 duration_ms=duration_ms,
                 log_entries=[
                     ("INFO", f"Renamed: {source.name} \u2192 {sanitized}", {}),
@@ -284,26 +330,20 @@ class MassRenameExecutor(JobExecutor):
             if _path_would_mutate_reference(renamed_path, job_context):
                 raise ValueError("Referenced library files cannot be renamed.")
             identity = _rename_identity(renamed_path)
-            previous = after_state.get("identity")
-            # Folder receipts from before nested moves recorded only device and inode.
-            legacy_folder = renamed_path.is_dir() and previous == {
-                k: identity[k] for k in ("device", "inode")
-            }
-            if previous is not None and previous != identity and not legacy_folder:
-                raise ValueError("The renamed item changed. Review it before restoring its name.")
-            if not (job_context or {}).get("stage_rename"):
-                _rename_path(renamed_path, original_path)
+            after = _prepare_move(
+                renamed_path,
+                original_path,
+                identity,
+                staged=bool((job_context or {}).get("stage_rename")),
+                undo=after_state,
+            )
 
             duration_ms = int((time.monotonic() - start) * 1000)
             return ProcessedItem(
                 item_id=item_id,
                 result=ItemResult.COMPLETED,
                 before_state={"path": str(renamed_path), "name": renamed_path.name},
-                after_state={
-                    "path": str(original_path),
-                    "name": original_path.name,
-                    "identity": identity,
-                },
+                after_state=after,
                 duration_ms=duration_ms,
                 log_entries=[
                     ("INFO", f"Rolled back: {renamed_path.name} \u2192 {original_path.name}", {}),
