@@ -180,3 +180,61 @@ async def test_last_credit_cleanup_waits_for_commit(portraits):
         await remove(db)
     assert not path.exists() and not thumb.exists()
     assert (await client.get(url)).status_code == 404
+
+
+async def test_creator_rebuild_is_requested_only_and_uses_local_thumbnails_first(portraits):
+    from pullbox.models import Series
+
+    factory, _, _, fetch, cdn, folder = portraits
+    async with factory() as db:
+        sid = await db.scalar(select(Series.id))
+    worker = library_artwork.CoverQueue(factory, creator_portrait_fetch=cdn)
+    assert not [i for i in (await worker.preview(sid)).items if i.label.startswith("Creator:")]
+    folder.mkdir()
+    stem = character_lifecycle.creator_stem("locg", "71")
+    original = folder / f"{stem}.jpg"
+    original.write_bytes(jpeg((350, 400)))
+    preview = await worker.rebuild_preview(sid, include_skipped=True)
+    (item,) = [i for i in preview.repairs if i.label.startswith("Creator:")]
+    assert item.reason == "Rebuild thumbnail" and not item.sources
+    assert item.iid < library_artwork.PORTRAIT_BASE - 2**63
+    await worker.enqueue(preview)
+    await worker.drain()
+    thumb = folder / "thumbnails" / original.name
+    assert Image.open(thumb).size == (84, 96)
+    assert original.read_bytes() == jpeg((350, 400))
+    original.unlink()
+    preview = await worker.rebuild_preview(sid, include_skipped=True)
+    assert item.iid not in {i.iid for i in preview.repairs}
+    online = await worker.rebuild_preview(sid, online=True, include_skipped=True)
+    (repair,) = [i for i in online.repairs if i.iid == item.iid]
+    assert repair.sources[0].provider == "locg" and repair.sources[0].key == "71"
+    await worker.enqueue(library_artwork.Plan(sid, "Test", (repair,)))
+    await worker.drain()
+    cdn.assert_awaited_once_with(71)
+    fetch.assert_not_called()
+    assert original.is_file()
+    assert not (folder / f"{character_lifecycle.creator_stem('metron', '45')}.jpg").exists()
+
+
+async def test_unlinked_creator_portrait_is_never_rebuilt(portraits):
+    from pullbox.models import Series
+
+    factory, _, _, fetch, cdn, folder = portraits
+    async with factory() as db:
+        sid = await db.scalar(select(Series.id))
+    folder.mkdir()
+    original = folder / f"{character_lifecycle.creator_stem('metron', '45')}.jpg"
+    original.write_bytes(b"broken")
+    worker = library_artwork.CoverQueue(factory, creator_portrait_fetch=cdn)
+    plan = await worker.rebuild_preview(sid, online=True, include_skipped=True)
+    (item,) = [i for i in plan.repairs if i.label.startswith("Creator:")]
+    assert item.sources[0].key == METRON
+    await worker.enqueue(library_artwork.Plan(sid, "Test", (item,)))
+    async with factory.begin() as db:
+        await db.execute(delete(Link).where(Link.identity_namespace == "metron"))
+    await worker.drain()
+    assert (await worker.status(sid))["skipped"] == 1
+    assert original.read_bytes() == b"broken"
+    fetch.assert_not_called()
+    cdn.assert_not_called()

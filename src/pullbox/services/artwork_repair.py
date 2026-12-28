@@ -27,6 +27,8 @@ class Guard(TypedDict):
     attempts: int
     include_skipped: NotRequired[bool]
     comic: NotRequired[str | None]
+    thumbnail: NotRequired[bool]
+    publication: NotRequired[str]
 
 
 @dataclass(frozen=True)
@@ -54,7 +56,13 @@ def _target(item: Item) -> str:
 
 def _file(item: Item) -> str:
     path = item.identity[4] if item.iid >= 0 else None
+    if item.thumbnail is not None:
+        return _digest((item.reason, item.stamp, path, item.thumbnail))
     return _digest((item.reason, item.stamp, path))
+
+
+def publication(item: Item, proof: str) -> str:
+    return _digest((item.identity, sorted(item.bindings), item.local_source, proof))
 
 
 def _providers(item: Item) -> str:
@@ -71,6 +79,7 @@ def guard(item: Item, *, automatic: bool, locg: bool, include_skipped: bool = Tr
         "locg": locg,
         "attempts": 0,
         "include_skipped": include_skipped,
+        "thumbnail": item.thumbnail is not None,
         "comic": next((_digest(s) for s in item.sources if s.provider == "comic"), None),
     }
 
@@ -95,6 +104,11 @@ def evaluate(item: Item | None, token: str, scope: Guard | None) -> Decision:
         return Decision("skipped", "A verified provider link changed. Preview again.")
     if item.reason == "Ready":
         return Decision("satisfied", "The managed cover is already current.")
+    if item.reason == "Reconnect" and scope.get("publication"):
+        # Only the managed output recorded by this still-pending job is eligible.
+        if publication(item, item.stamp.rpartition(":")[2]) == scope["publication"]:
+            return Decision("fetch", "Resume the verified cover write.", item)
+        return Decision("skipped", "The interrupted cover write changed. Preview again.")
     if item.reason in {"Protected", "Local cover"} or _file(item) != scope["file"]:
         return Decision("skipped", "The file changed or is protected. Preview again.")
     if scope.get("comic") and not any(

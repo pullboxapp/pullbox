@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 from weakref import WeakValueDictionary
 
+from sqlalchemy.orm import load_only
+
 from pullbox.core.featured_names import resource_id
 from pullbox.core.metadata_proxy import locg_enabled
+from pullbox.models import CreatorProfile, Issue
+from pullbox.models.issue import IssueStatus
 from pullbox.services import cover_files, cover_resolver, creator_profiles, portrait_cache
 from pullbox.services.character_lifecycle import creator_stem
 from pullbox.services.cover_sources import Choice, ordered
@@ -20,11 +25,14 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from pullbox.models import CreatorProfile
     from pullbox.services.cover_sources import LocgFetch
     from pullbox.services.creator_match_rules import Person
 
 _locks: WeakValueDictionary[tuple[object, str], asyncio.Lock] = WeakValueDictionary()
+
+
+def lock(bind: object, stem: str) -> asyncio.Lock:
+    return _locks.setdefault((bind, stem), asyncio.Lock())
 
 
 async def cached_ids(db: AsyncSession, people: Iterable[Person | CreatorProfile]) -> set[int]:
@@ -69,6 +77,66 @@ def source(people: tuple[CreatorProfile, ...]) -> Choice | None:
     return None
 
 
+@dataclass(frozen=True)
+class Target(portrait_cache.Portrait):
+    cid: int
+    iid: int
+    name: str
+    owner: tuple[object, ...]
+    skipped: bool
+
+
+async def repairs(
+    db: AsyncSession, sid: int, locg: bool, profile_id: int | None = None
+) -> list[Target]:
+    """Inspect previously requested portraits without resolving or fetching profiles."""
+    folder = await cover_resolver.resolve_covers_dir(db) / "creators"
+    if not await asyncio.to_thread(folder.is_dir):
+        return []
+    query = (
+        creator_profiles.verified_credits()
+        .add_columns(CreatorProfile, Issue.id, Issue.status)
+        .options(
+            load_only(
+                CreatorProfile.name,
+                CreatorProfile.namespace,
+                CreatorProfile.external_id,
+                CreatorProfile.created_at,
+                CreatorProfile.image_url,
+            )
+        )
+        .where(Issue.series_id == sid, CreatorProfile.namespace.in_(("locg", "metron")))
+        .order_by(CreatorProfile.id, Issue.status == IssueStatus.SKIPPED, Issue.id)
+    )
+    if profile_id is not None:
+        query = query.where(CreatorProfile.id == profile_id)
+    rows = await db.execute(query)
+    people: dict[int, tuple[CreatorProfile, int, bool, tuple[object, ...]]] = {}
+    for credit, person, iid, status in rows:
+        owner = (person.created_at, credit.identity_id, credit.parent_id, credit.edition_event_id)
+        people.setdefault(person.id, (person, iid, status == IssueStatus.SKIPPED, owner))
+    policies = await read_source_policies(db)
+
+    def inspect() -> list[Target]:
+        targets = []
+        for person, iid, skipped, owner in people.values():
+            stem = creator_stem(person.namespace, person.external_id)
+            path = folder / f"{stem}.jpg"
+            if not (path.is_file() or (folder / "thumbnails" / path.name).is_file()):
+                continue
+            reason, stamp = cover_files.audit(folder, stem, None, None, True, portrait=True)
+            choice = source((person,))
+            sources: tuple[Choice, ...] = ()
+            if choice and (choice.provider != "locg" or (locg and locg_enabled())):
+                sources = ordered([choice], policies)
+            targets.append(
+                Target(path, reason, stamp, sources, person.id, iid, person.name, owner, skipped)
+            )
+        return targets
+
+    return await asyncio.to_thread(inspect)
+
+
 async def portrait(
     db: AsyncSession,
     profile_id: int,
@@ -79,8 +147,6 @@ async def portrait(
 ) -> bytes | None:
     if cached_only:
         # A review shows each provider's own portrait and must not start a lookup.
-        from pullbox.models import CreatorProfile
-
         person = await db.scalar(creator_profiles.verified().where(CreatorProfile.id == profile_id))
         if not person or person.namespace not in ("metron", "locg"):
             return None
@@ -126,8 +192,8 @@ async def portrait(
         sources = ordered([choice], await read_source_policies(db)) if enabled else ()
         return portrait_cache.Portrait(folder / f"{stem}.jpg", reason, stamp, sources)
 
-    lock = _locks.setdefault((db.bind, stem), asyncio.Lock())
-    if lock.locked():
+    guard = lock(db.bind, stem)
+    if guard.locked():
         await db.rollback()
-    async with lock:
+    async with guard:
         return await portrait_cache.serve(db, resolve, fetch, thumbnail)

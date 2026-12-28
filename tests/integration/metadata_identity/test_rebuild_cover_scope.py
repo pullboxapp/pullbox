@@ -26,6 +26,7 @@ def async_engine(identity_probe_db):
 async def comic(library, tmp_path):
     factory, sid, iid, folder = library
     (folder / "series.jpg").write_bytes(jpeg())
+    cover_files.grid_file(folder / "series.jpg", folder, "series")
     path = tmp_path / "test.cbz"
     with ZipFile(path, "w") as cbz:
         cbz.writestr("001.jpg", jpeg())
@@ -201,6 +202,7 @@ async def test_reconnect_verifies_image_again_after_preview(comic):
 async def test_skipped_and_online_are_independent_and_rechecked(library):
     factory, sid, iid, folder = library
     (folder / "series.jpg").write_bytes(jpeg())
+    cover_files.grid_file(folder / "series.jpg", folder, "series")
     worker = CoverQueue(factory, AsyncMock(return_value=jpeg()))
     assert not (await worker.rebuild_preview(sid, include_skipped=True)).repairs
     assert not (await worker.rebuild_preview(sid, online=True)).repairs
@@ -231,3 +233,124 @@ async def test_skipped_representative_needs_explicit_permission(library):
         (await db.get(Issue, iid)).status = IssueStatus.SKIPPED
     await worker.drain()
     worker.locg.assert_not_called()
+
+
+@pytest.mark.parametrize("change", ["none", "replaced", "custom", "source", "link"])
+async def test_interrupted_publish_recovers_only_the_exact_approved_install(
+    comic, monkeypatch, change
+):
+    from sqlalchemy import select
+
+    from pullbox.models.metadata_identity import IssueExternalIdentity
+
+    worker, sid, iid, folder, path, _ = comic
+    target = folder / "issue_001.jpg"
+    plan = await worker.rebuild_preview(sid)
+    assert await worker.enqueue(plan)
+    install = cover_files.install
+
+    class Interrupted(BaseException):
+        pass
+
+    def interrupt(*args, **kwargs):
+        install(*args, **kwargs)
+        raise Interrupted
+
+    monkeypatch.setattr(cover_files, "install", interrupt)
+    with pytest.raises(Interrupted):
+        await worker.drain()
+    assert target.is_file() and (await worker.status(sid))["pending"] == 1
+    async with worker.factory.begin() as db:
+        assert not (await db.get(Issue, iid)).cover_path
+        if change == "link":
+            (await db.scalar(select(IssueExternalIdentity))).external_id = "73"
+    if change == "replaced":
+        target.write_bytes(jpeg((740, 910)))
+    elif change == "custom":
+        (path.parent / "manual").mkdir()
+        from pullbox.models import Series
+
+        async with worker.factory.begin() as db:
+            (await db.get(Series, sid)).path = str(path.parent / "manual")
+        (path.parent / "manual" / target.name).write_bytes(target.read_bytes())
+    elif change == "source":
+        path.write_bytes(b"changed")
+    untouched = target.read_bytes()
+    resumed = CoverQueue(worker.factory, worker.locg)
+    await resumed.restore_jobs()
+    await resumed.drain()
+    await resumed.drain()
+    status = await resumed.status(sid)
+    assert status["pending"] == 0
+    assert status["skipped"] == int(change != "none")
+    assert status["saved"] == int(change == "none")
+    async with worker.factory() as db:
+        assert bool((await db.get(Issue, iid)).cover_path) == (change == "none")
+    assert target.read_bytes() == untouched
+    worker.locg.assert_not_called()
+
+
+@pytest.mark.parametrize("bad", ["missing", "damaged", "stale", "link", "changed"])
+async def test_local_grid_rebuild_preserves_the_original(comic, bad):
+    worker, sid, _, folder, _, _ = comic
+    await worker.enqueue(await worker.rebuild_preview(sid))
+    await worker.drain()
+    original = folder / "issue_001.jpg"
+    before = original.read_bytes()
+    thumb = folder / "thumbnails" / original.name
+    small = thumb.read_bytes()
+    thumb.unlink()
+    if bad == "link":
+        thumb.symlink_to(original)
+    elif bad == "stale":
+        thumb.write_bytes(jpeg((60, 90)))
+        os.utime(thumb, (1, 1))
+    elif bad != "missing":
+        thumb.write_bytes(b"bad")
+    plan = await worker.rebuild_preview(sid, online=True)
+    if bad == "link":
+        assert not plan.repairs and thumb.is_symlink()
+        return
+    assert [i.reason for i in plan.repairs] == ["Rebuild thumbnail"]
+    assert not plan.online_counts
+    await worker.enqueue(plan)
+    if bad == "changed":
+        thumb.write_bytes(b"newer")
+    await CoverQueue(worker.factory, worker.locg).drain()
+    assert thumb.read_bytes() == (b"newer" if bad == "changed" else small)
+    assert original.read_bytes() == before
+    assert cover_files.provenance(original) == "comic"
+    assert (await worker.status(sid))["skipped"] == int(bad == "changed")
+    worker.locg.assert_not_called()
+
+
+def test_grid_view_replaces_newer_damaged_thumbnail_without_download(tmp_path):
+    source = tmp_path / "series.jpg"
+    source.write_bytes(jpeg())
+    target = cover_files.grid_file(source, tmp_path, "series")
+    small = target.read_bytes()
+    target.write_bytes(b"damaged")
+    assert cover_files.grid_file(source, tmp_path, "series").read_bytes() == small
+    assert source.read_bytes() == jpeg()
+
+
+async def test_duplicate_extensions_are_informational_only_for_verified_copies(library):
+    factory, sid, _, folder = library
+    worker = CoverQueue(factory)
+    source = folder / "series.jpg"
+    second = folder / "series.jpeg"
+    source.write_bytes(jpeg())
+    second.write_bytes(source.read_bytes())
+    plan = await worker.rebuild_preview(sid)
+    assert plan.items[0].reason == "Identical copies"
+    assert not plan.repairs and not plan.unavailable
+    second.write_bytes(jpeg((900, 1500)))
+    assert (await worker.rebuild_preview(sid)).items[0].reason == "Protected"
+    assert source.read_bytes() == jpeg()
+    second.unlink()
+    second.symlink_to(source)
+    assert (await worker.rebuild_preview(sid)).items[0].reason == "Protected"
+    second.unlink()
+    source.write_bytes(b"bad")
+    second.write_bytes(b"bad")
+    assert (await worker.rebuild_preview(sid)).items[0].reason == "Protected"

@@ -28,6 +28,7 @@ from pullbox.services import (
     cover_files,
     cover_resolver,
     cover_sources,
+    creator_artwork,
     portrait_cache,
     variant_artwork,
 )
@@ -45,6 +46,8 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger(__name__)
 _KIND = "library-artwork-v1"
+# Negative queue keys below the character range are never passed to SQL.
+CREATOR_BASE = -(1 << 64)
 _queues: dict[object, CoverQueue] = {}
 
 
@@ -66,6 +69,12 @@ class Item:
     bindings: frozenset[str] = field(default_factory=frozenset, repr=False)
     skipped: bool = field(default=False, repr=False)
     local_problem: str = field(default="", repr=False)
+    local_source: Choice | None = field(default=None, repr=False)
+    thumbnail: str | None = field(default=None, repr=False)
+
+    @property
+    def path(self) -> Path:
+        return self.folder / f"{self.stem}.jpg"
 
     @property
     def issue_id(self) -> int:
@@ -74,12 +83,14 @@ class Item:
 
     @property
     def token(self) -> str:
+        if self.thumbnail is not None:
+            return hashlib.sha256(repr((self, self.thumbnail)).encode()).hexdigest()
         return hashlib.sha256(repr(self).encode()).hexdigest()
 
     @property
     def eligible(self) -> bool:
-        return self.reason in {"Missing", "Thumbnail only", "Damaged", "Reconnect"} and (
-            bool(self.sources) or self.reason == "Reconnect"
+        return self.reason in {"Reconnect", "Rebuild thumbnail"} or (
+            self.reason in {"Missing", "Thumbnail only", "Damaged"} and bool(self.sources)
         )
 
     @property
@@ -134,7 +145,21 @@ class Plan:
 
     @property
     def unavailable(self) -> int:
-        return sum(not i.eligible and i.reason not in {"Ready", "Local cover"} for i in self.items)
+        return sum(
+            not i.eligible and i.reason not in {"Ready", "Local cover", "Identical copies"}
+            for i in self.items
+        )
+
+
+def _grid_item(item: Item) -> Item:
+    if item.reason != "Ready":
+        return item
+    reason, state = cover_files.grid_status(
+        item.path, item.folder / "thumbnails" / item.path.name, portrait=item.iid < PORTRAIT_BASE
+    )
+    if reason == "Ready":
+        return item
+    return replace(item, reason=reason, thumbnail=state, sources=())
 
 
 def _inspect(
@@ -167,6 +192,7 @@ def _inspect(
                 legacy if legacy != folder else None,
                 row.cover_path == expected,
                 legacy_stem=f"issue_{iid}" if iid else None,
+                identify_duplicates=True,
             )
             if not row.cover_path and reason == "Local cover":
                 reason = "Reconnect"
@@ -190,6 +216,7 @@ def _inspect(
                 bindings=sources[iid].bindings,
                 skipped=bool(issue and issue.status == IssueStatus.SKIPPED),
                 local_problem=sources[iid].local_problem,
+                local_source=next((s for s in sources[iid].sources if s.provider == "comic"), None),
             )
         )
     return Plan(series.id, series.title, tuple(result))
@@ -205,18 +232,20 @@ async def _plan(
     share_representative: bool = False,
     include_variants: bool = False,
     portraits: bool = False,
+    creators: bool = False,
 ) -> Plan:
     query = select(Series).where(Series.id == sid)
     members = select(Issue).where(Issue.series_id == sid).order_by(Issue.issue_number, Issue.id)
-    cid = PORTRAIT_BASE - iid if iid is not None and iid < PORTRAIT_BASE else None
-    variant_id = -iid if iid is not None and iid < 0 and not cid else None
+    creator_id = CREATOR_BASE - iid if iid is not None and iid < CREATOR_BASE else None
+    cid = PORTRAIT_BASE - iid if iid is not None and CREATOR_BASE < iid < PORTRAIT_BASE else None
+    variant_id = -iid if iid is not None and PORTRAIT_BASE < iid < 0 else None
     if variant_id:
         members = (
             members.join(IssueExternalIdentity, IssueExternalIdentity.issue_id == Issue.id)
             .join(IssueCoverListing, IssueCoverListing.identity_id == IssueExternalIdentity.id)
             .where(IssueCoverListing.id == variant_id)
         )
-    elif iid:
+    elif iid and iid > 0:
         if share_representative:
             share_representative = (
                 await db.scalar(members.with_only_columns(Issue.id).limit(1)) == iid
@@ -231,7 +260,7 @@ async def _plan(
     series = await db.scalar(query)
     if not series:
         raise LookupError("Series no longer available")
-    issues = [] if cid else list(await db.scalars(members))
+    issues = [] if cid or creator_id else list(await db.scalars(members))
     skipped = {i.id for i in issues if i.status == IssueStatus.SKIPPED}
     extras = []
     if include_variants or cid:
@@ -256,7 +285,23 @@ async def _plan(
                     skipped=portrait.iid in skipped,
                 )
             )
-    if cid:
+    if include_variants or creator_id:
+        for creator in await creator_artwork.repairs(db, sid, creators, creator_id):
+            extras.append(
+                Item(
+                    CREATOR_BASE - creator.cid,
+                    f"Creator: {creator.name}",
+                    creator.path.parent,
+                    creator.path.stem,
+                    creator.reason,
+                    creator.stamp,
+                    creator.sources,
+                    (creator.cid, sid, creator.iid, creator.owner),
+                    variant_issue_id=creator.iid,
+                    skipped=creator.skipped,
+                )
+            )
+    if cid or creator_id:
         return Plan(sid, series.title, tuple(extras))
     if include_variants or variant_id:
         numbers = {issue.id: issue.effective_issue_number_text for issue in issues}
@@ -326,6 +371,7 @@ class CoverQueue:
                 self.locg is not None and locg_enabled(),
                 include_variants=True,
                 portraits=self.portrait_fetch is not None,
+                creators=self.creator_portrait_fetch is not None,
             )
 
     async def rebuild_preview(
@@ -350,7 +396,7 @@ class CoverQueue:
             items.append(replace(item, sources=sources, reason=reason))
         return replace(
             plan,
-            items=tuple(items),
+            items=await asyncio.to_thread(lambda: tuple(map(_grid_item, items))),
             online=online,
             locg=online and plan.locg,
             include_skipped=include_skipped,
@@ -693,7 +739,12 @@ class CoverQueue:
         previous: tuple[int, Choice, bytes] | None = None
         data: bytes | None
         while work := await self._next(
-            paused=wait is not None or (self.locg is None and self.portrait_fetch is None)
+            paused=wait is not None
+            or (
+                self.locg is None
+                and self.portrait_fetch is None
+                and self.creator_portrait_fetch is None
+            )
         ):
             sid, iid, token, run, scope = work
             success = False
@@ -708,22 +759,30 @@ class CoverQueue:
                         locg,
                         iid=iid,
                         portraits=self.portrait_fetch is not None,
+                        creators=self.creator_portrait_fetch is not None,
                     )
                 item = next((i for i in current.items if i.iid == iid), None)
+                if item and scope and scope.get("thumbnail"):
+                    item = await asyncio.to_thread(_grid_item, item)
                 decision = artwork_repair.evaluate(item, token, scope)
                 if decision.action == "fetch":
                     item = decision.item
                     assert item
                     target = artwork_target.set((sid, item.issue_id or None))
-                    if item.reason == "Reconnect":
-                        success = await self._save(sid, item, None, run)
+                    if item.reason in {"Reconnect", "Rebuild thumbnail"}:
+                        success = await self._save(sid, item, None, run, pending_token=token)
                     elif iid < PORTRAIT_BASE:
                         choice = item.sources[0]
                         if wait is not None and choice.provider == "locg":
                             raise ArtworkDeferredError(wait.reason, wait.until)
-                        async with character_artwork.lock(
-                            self.factory.kw["bind"], PORTRAIT_BASE - iid
-                        ):
+                        bind = self.factory.kw["bind"]
+                        if iid < CREATOR_BASE:
+                            guard = creator_artwork.lock(bind, item.stem)
+                            fetch = self.creator_portrait_fetch
+                        else:
+                            guard = character_artwork.lock(bind, PORTRAIT_BASE - iid)
+                            fetch = self.portrait_fetch
+                        async with guard:
                             async with self.factory() as db:
                                 latest = await _plan(
                                     db,
@@ -731,9 +790,10 @@ class CoverQueue:
                                     False,
                                     iid=iid,
                                     portraits=self.portrait_fetch is not None,
+                                    creators=self.creator_portrait_fetch is not None,
                                 )
                             if item in latest.repairs:
-                                data = await portrait_cache.download(self.portrait_fetch, choice)
+                                data = await portrait_cache.download(fetch, choice)
                                 if data:
                                     success = await self._save(sid, item, data, run)
                     elif iid < 0:
@@ -840,16 +900,45 @@ class CoverQueue:
             await asyncio.sleep(0.2)
         return wait
 
+    async def _prepare_install(self, sid: int, item: Item, data: bytes, run: str) -> None:
+        # Commit the intended bytes before the filesystem and database can diverge.
+        proof = await asyncio.to_thread(cover_files.image_proof, item.path, data)
+        async with self._changes, self.factory.begin() as db:
+            job = await db.scalar(_work(sid).with_for_update())
+            if (
+                not job
+                or job.payload.get("job_id") != run
+                or [item.iid, item.token] not in job.payload["pending"]
+            ):
+                return
+            guards = dict(job.payload.get("guards", {}))
+            key = str(item.iid)
+            if key in guards:
+                guards[key] = {
+                    **guards[key],
+                    "publication": artwork_repair.publication(item, proof),
+                }
+                job.payload = {**job.payload, "guards": guards}
+
     async def _save(
-        self, sid: int, item: Item, data: bytes | None, run: str, *, source: str | None = None
+        self,
+        sid: int,
+        item: Item,
+        data: bytes | None,
+        run: str,
+        *,
+        source: str | None = None,
+        pending_token: str | None = None,
     ) -> bool:
+        if data is not None and item.iid >= 0 and item.reason == "Missing" and not item.identity[4]:
+            await self._prepare_install(sid, item, data, run)
         async with self._changes, self.factory.begin() as db:
             job = await db.scalar(_work(sid).with_for_update())
             if (
                 not job
                 or job.payload.get("job_id") != run
                 or job.expires_at <= datetime.now(UTC)
-                or [item.iid, item.token] not in job.payload["pending"]
+                or [item.iid, pending_token or item.token] not in job.payload["pending"]
             ):
                 return False
             scope = job.payload.get("guards", {}).get(str(item.iid))
@@ -861,8 +950,11 @@ class CoverQueue:
                 iid=item.iid,
                 writing=True,
                 portraits=self.portrait_fetch is not None,
+                creators=self.creator_portrait_fetch is not None,
             )
             latest = next((i for i in current.items if i.iid == item.iid), None)
+            if latest and scope and scope.get("thumbnail"):
+                latest = await asyncio.to_thread(_grid_item, latest)
             decision = artwork_repair.evaluate(latest, item.token, scope)
             if decision.action != "fetch":
                 raise artwork_repair.ChangedDuringFetchError(decision)
@@ -870,10 +962,19 @@ class CoverQueue:
                 raise artwork_repair.ChangedDuringFetchError(
                     artwork_repair.Decision("skipped", "A provider link changed. Preview again.")
                 )
+            if item.thumbnail is not None:
+                await asyncio.to_thread(
+                    cover_files.rebuild_grid,
+                    item.path,
+                    item.stamp,
+                    item.thumbnail,
+                    portrait=item.iid < PORTRAIT_BASE,
+                )
+                return True
             if data is not None:
                 await asyncio.to_thread(
                     cover_files.install,
-                    item.folder / f"{item.stem}.jpg",
+                    item.path,
                     data,
                     item.stamp,
                     portrait=item.iid < PORTRAIT_BASE,

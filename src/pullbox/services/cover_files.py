@@ -174,27 +174,60 @@ def _atomic(path: Path, content: bytes, expected: str) -> None:
             tmp.unlink(missing_ok=True)
 
 
+def grid_status(source: Path, target: Path, *, portrait: bool) -> tuple[str, str]:
+    """Inspect the derivative without generating it during preview."""
+    try:
+        if source.is_symlink() or not safe_dir(target.parent):
+            return "Protected", "protected"
+        state = fingerprint(target)
+        if state == "protected":
+            return "Protected", state
+        if state != "missing" and target.stat().st_mtime_ns >= source.stat().st_mtime_ns:
+            try:
+                width, height = _size(read(target))
+                if max(width, height) <= 96 if portrait else width <= 320 and height <= 480:
+                    return "Ready", state
+            except (OSError, ValueError, Image.DecompressionBombError):
+                pass
+        return "Rebuild thumbnail", state
+    except OSError:
+        return "Protected", "protected"
+
+
+def rebuild_grid(source: Path, original: str, expected: str, *, portrait: bool) -> None:
+    target = source.parent / "thumbnails" / source.name
+    if (
+        not safe_dir(source.parent)
+        or original in {"protected", "missing"}
+        or fingerprint(source) != original
+    ):
+        raise ValueError("Original artwork changed")
+    data = preview_bytes(read(source), portrait=portrait)
+    if fingerprint(source) != original:
+        raise ValueError("Original artwork changed")
+    _atomic(target, data, expected)
+
+
 def grid_file(source: Path, folder: Path, stem: str, *, portrait: bool = False) -> Path:
     """Provide a local derivative on first use; fall back to original on read-only mounts."""
     target = folder / "thumbnails" / f"{stem}.jpg"
     try:
-        if source.is_symlink() or not safe_dir(target.parent):
+        reason, state = grid_status(source, target, portrait=portrait)
+        if reason == "Protected":
             return source
-        state = fingerprint(target)
-        if state == "protected":
-            return source
-        if state != "missing" and target.stat().st_mtime_ns >= source.stat().st_mtime_ns:
-            if not portrait:
-                return target
-            try:
-                if max(_size(read(target))) <= 96:
-                    return target
-            except (OSError, ValueError, Image.DecompressionBombError):
-                pass  # Regenerate a damaged derivative from the permanent original.
+        if reason == "Ready":
+            return target
         _atomic(target, preview_bytes(read(source), portrait=portrait), state)
         return target
     except (OSError, ValueError, Image.DecompressionBombError):
         return source
+
+
+def image_proof(path: Path, data: bytes) -> str:
+    """Bind interrupted writes to both the exact cache location and the image bytes."""
+    stamp = hashlib.sha256(os.fsencode(path) + b"\0")
+    stamp.update(data)
+    return stamp.hexdigest()
 
 
 def _local_image(path: Path) -> tuple[str, str]:
@@ -206,9 +239,7 @@ def _local_image(path: Path) -> tuple[str, str]:
         data = read(path)
         _size(data)
         if fingerprint(path) == state:
-            stamp = hashlib.sha256(f"{path}:{state}".encode())
-            stamp.update(data)
-            return "Local cover", stamp.hexdigest()
+            return "Local cover", f"{state}:{image_proof(path, data)}"
     except (OSError, ValueError, Image.DecompressionBombError):
         pass
     return "Protected", "protected"
@@ -223,6 +254,7 @@ def audit(
     *,
     portrait: bool = False,
     legacy_stem: str | None = None,
+    identify_duplicates: bool = False,
 ) -> tuple[str, str]:
     try:
         if not safe_dir(folder):
@@ -244,9 +276,25 @@ def audit(
                         return _local_image(local)
         path = folder / f"{stem}.jpg"
         state = fingerprint(path)
-        if state == "protected" or any(
-            (folder / f"{stem}{ext}").exists() for ext in EXTENSIONS[1:]
-        ):
+        alternatives = [
+            folder / f"{stem}{ext}"
+            for ext in EXTENSIONS[1:]
+            if fingerprint(folder / f"{stem}{ext}") != "missing"
+        ]
+        if state == "protected":
+            return "Protected", "protected"
+        if alternatives:
+            if identify_duplicates and managed and state != "missing":
+                try:
+                    data = read(path)
+                    width, height = _size(data)
+                    if (width > 160 or height > 240) and all(
+                        fingerprint(other) not in {"protected", "missing"} and read(other) == data
+                        for other in alternatives
+                    ):
+                        return "Identical copies", "protected"
+                except (ValueError, Image.DecompressionBombError):
+                    pass
             return "Protected", "protected"
         if state == "missing":
             return "Missing", state

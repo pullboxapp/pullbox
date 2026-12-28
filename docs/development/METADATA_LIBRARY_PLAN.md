@@ -207,6 +207,15 @@ Update the preview after changing either. Show online-first covers, local
 fallbacks and possible covers per provider, not guaranteed request counts.
 An excluded issue cannot supply a representative series cover.
 
+Recreate missing, stale or damaged grid thumbnails from healthy managed
+originals, including previously requested variants and verified character
+and creator portraits. Do not fetch profiles to discover missing portraits.
+Keep identical primary copies without counting them as failures. Protect
+disagreeing copies and unsafe paths. Story Arc artwork is separate.
+Before publishing a new primary image, checkpoint its expected fingerprint.
+After an interruption reconnect only that exact output for the same owner,
+destination, registered source and provider links, without another download.
+
 Confirmation queues only missing, damaged, thumbnail-only or disconnected
 covers with an approved source. Preserve that scope across restarts and
 never merge another request into the manual job. Verify the registered
