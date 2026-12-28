@@ -6,6 +6,7 @@ import json
 import os
 import stat
 import tempfile
+import zipfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -15,10 +16,12 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
+from pullbox.core.archive import ArchiveReader, comicinfo_member_name
 from pullbox.core.archive_format import cbz_output_path
 from pullbox.core.exceptions import ValidationError
 from pullbox.core.file_publication import publish_file_without_overwrite
 from pullbox.core.metadata_identity import ExternalIdentityRef
+from pullbox.core.metadata_pdf_source import PdfQuality
 from pullbox.schemas.issue_file_metadata import SharedXmlChoices
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.services.acquisition_projection import InitialProjection
@@ -59,6 +62,31 @@ class ConversionBinding(BaseModel):
     expected_digest: str | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
+class ConversionSelection(BaseModel):
+    """One-off converter input. Revalidate both the physical file and its library owner."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    fingerprint: FileFingerprint
+    root_id: int
+    file_id: int | None
+    issue_id: int | None
+    expected_digest: str | None
+
+    def check(self, source: Path, binding: ConversionBinding) -> None:
+        if (
+            self.root_id != binding.root_id
+            or self.file_id != binding.file_id
+            or self.issue_id != binding.issue_id
+            or self.expected_digest != binding.expected_digest
+            or (self.file_id is not None and not self.expected_digest)
+            or _regular(source) != self.fingerprint
+        ):
+            raise ValidationError(
+                "The selected file or library match changed. Refresh the preview."
+            )
+        require_writable_conversion_source(source)
+
+
 class ConversionPlan(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     schema_version: Literal[1] = 1
@@ -74,6 +102,9 @@ class ConversionPlan(BaseModel):
     projection: InitialProjection | None = Field(default=None, exclude_if=lambda v: v is None)
     issue_only: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
     used_sync_exemption: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
+    preserved_comicinfo: bool | None = Field(
+        default=None, strict=True, exclude_if=lambda v: v is None
+    )
 
     @property
     def same_path(self) -> bool:
@@ -107,10 +138,18 @@ def decode_plan(encoded: str) -> ConversionPlan:
         or len(set(plan.paths)) != (4 if plan.same_path else 5)
         or (
             plan.same_path
+            and plan.preserved_comicinfo is None
             and (
                 plan.metadata_state_digest is None
                 or plan.binding.file_id is None
                 or plan.binding.issue_id is None
+            )
+        )
+        or (
+            plan.preserved_comicinfo is not None
+            and (
+                plan.metadata_state_digest is not None
+                or (plan.binding.file_id is not None and not plan.binding.expected_digest)
             )
         )
         # Earlier journals always recorded lowercase .cbz, even for .CBZ sources.
@@ -237,6 +276,8 @@ async def prepare_conversion(
     shared_choices: SharedXmlChoices | None = None,
     primary_identity: ExternalIdentityRef | None = None,
     expected_source: FileFingerprint | None = None,
+    file_converter: bool = False,
+    pdf_quality: PdfQuality = "medium",
     check_control: ControlCheck | None = None,
     progress: ProgressCallback | None = None,
 ) -> AsyncIterator[ConversionPlan]:
@@ -270,7 +311,13 @@ async def prepare_conversion(
         output_stage = Path(output_dir) / "output.cbz"
         backup_stage = Path(backup_dir) / "original"
         if metadata_state is None:
-            await convert_file_interruptible(source, "cbz", output_path=output_stage)
+            await convert_file_interruptible(
+                source,
+                "cbz",
+                output_path=output_stage,
+                pdf_quality=pdf_quality,
+                cancellation_check=check_control,
+            )
         else:
             assert max_uncompressed_bytes is not None
             series, issue = reviewed or assemble_archive_metadata_state(
@@ -284,6 +331,7 @@ async def prepare_conversion(
                 Path(output_dir),
                 _for_render(series, corrections),
                 _for_render(issue, corrections),
+                pdf_quality=pdf_quality,
                 reviewed_xml_fields=repair_fields(corrections),
                 preserve_genre_variants=file_sync.preserve_genre_variants
                 if file_sync
@@ -314,6 +362,23 @@ async def prepare_conversion(
         def inspect(stop: Event) -> ConversionPlan:
             if _regular(source) != before:
                 raise ValidationError("The original changed during conversion.")
+            comicinfo = None
+            if file_converter:
+                with zipfile.ZipFile(output_stage) as archive:
+                    entries = {
+                        e.filename: e.file_size for e in archive.infolist() if not e.is_dir()
+                    }
+                    if archive.testzip() is not None:
+                        raise ValidationError("The converted CBZ failed verification.")
+                    if metadata_state is None:
+                        comicinfo = comicinfo_member_name(entries) is not None
+                        reader = ArchiveReader(source)
+                        if reader.format != "pdf" and entries != {
+                            m.name: m.size for m in reader.list_members() if m.is_regular_file
+                        }:
+                            raise ValidationError(
+                                "The converted archive did not preserve every file."
+                            )
             # Permission metadata is applied only to new owned stages, never to the source.
             os.chmod(output_stage, stat.S_IMODE(before[5]) & 0o777)
             now = datetime.now(UTC).timestamp()
@@ -340,6 +405,7 @@ async def prepare_conversion(
                 # into the library. Only editor-approved writes persist those snapshots.
                 reviewed_metadata=None if file_sync else reviewed,
                 used_sync_exemption=used_sync_exemption,
+                preserved_comicinfo=comicinfo,
                 projection=projection,
                 issue_only=issue_only,
             )

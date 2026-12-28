@@ -52,12 +52,27 @@
             ],
             root_testid="utilities-converter-pdf-quality",
             class_name="w-full max-w-xs utility-tool-select",
-            local_model="pdfQuality"
+            local_model="pdfQuality",
+            local_on_change="onSelectedFilesChanged()"
           ) }}
         </div>
         <p class="mt-3 text-xs leading-5 text-pb-text-dim">
           Higher quality produces larger files. PDF conversion is lossy because each page is rasterized into images.
         </p>
+      </div>
+
+      <div class="flex items-center justify-between gap-4">
+        <div>
+          <p class="text-sm font-semibold text-pb-text">Synchronize metadata</p>
+          <p id="converter-sync-help" class="text-xs leading-5 text-pb-text-sec"
+             x-text="syncMetadata ? 'Update ComicInfo.xml and MetronInfo.xml for verified library issues. Files with conflicts stay unchanged.' : 'Convert without editing embedded metadata.'"></p>
+        </div>
+        <label class="relative inline-flex shrink-0 items-center">
+          <input type="checkbox" role="switch" class="peer toggle-input"
+                 aria-label="Synchronize metadata" aria-describedby="converter-sync-help"
+                 x-model="syncMetadata" @change="$nextTick(() => onSelectedFilesChanged())">
+          <span class="toggle-switch"></span>
+        </label>
       </div>
 
       <div x-show="validationError" x-cloak data-testid="utilities-converter-error">
@@ -102,6 +117,13 @@
               <tr>
                 <td class="max-w-[280px]">
                   <div class="truncate utility-tool-table-mono" x-text="file.name"></div>
+                  <template x-for="problem in (preview?.blocked || []).filter(row => row.path === file.path)" :key="problem.path">
+                    <div class="text-xs text-pb-warning whitespace-normal">
+                      <span x-text="problem.reason"></span>
+                      <a x-show="problem.missing_checksum" class="underline"
+                         href="/utilities/reconcile-metadata#legacy-checksums">Review checksum</a>
+                    </div>
+                  </template>
                 </td>
                 <td class="r utility-tool-table-mono"
                     x-text="file.size ? formatBytes(file.size) : '—'"></td>
@@ -139,10 +161,14 @@
 
     <div class="utility-tool-action-footer">
       <div class="settings-footer-actions">
+        <span role="status" class="text-xs text-pb-text-sec"
+              x-text="previewLoading ? 'Checking files...' : preview?.blocked?.length ? 'Remove or resolve blocked files to continue.' : ''"></span>
+        <button type="button" class="btn-ghost" x-show="selectedFiles.length && !previewLoading"
+                @click="refreshPreview({ preserveVisible: true })" :disabled="submitting">Refresh preview</button>
         <a href="/utilities" class="btn-ghost">Cancel</a>
         <button type="button" @click="startConversion()"
                 data-testid="utilities-converter-start"
-                :disabled="selectedFiles.length === 0 || submitting"
+                :disabled="!preview?.preview_key || previewLoading || submitting"
                 class="btn-primary">
           <span x-show="!submitting">Start conversion</span>
           <span x-show="submitting">Submitting...</span>
@@ -196,7 +222,7 @@
           </div>
         </template>
 
-        <div x-show="preview && preview.total_count === 0" class="table-empty">
+        <div x-show="preview && preview.total_count === 0 && !preview.blocked?.length" class="table-empty">
           <p class="table-empty-copy">No matching files were found for the current source format.</p>
         </div>
       </div>

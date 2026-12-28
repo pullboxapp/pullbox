@@ -16,10 +16,11 @@ from pullbox.api.deps import DbSession, InteractiveOperatorUser  # noqa: TC001
 from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.core.library_root_resolution import resolve_path_inside_roots
 from pullbox.models.config import DEFAULT_SYSTEM_CONFIG, SystemConfig
-from pullbox.models.library import LibraryFile, LibraryFileStorageMode, LibraryRoot
+from pullbox.models.library import LibraryRoot
 from pullbox.services.database_optimization_service import DatabaseOptimizationService
 from pullbox.services.health_helpers import _sqlite_database_path
 from pullbox.services.library_trash_cleanup import cleanup_trash
+from pullbox.utilities.file_convert_plan import plan_file_convert
 from pullbox.utilities.import_guards import (
     ensure_no_active_import_file_mutation,
     ensure_utility_job_allowed_during_import,
@@ -42,7 +43,6 @@ from pullbox.utilities.models import (
     UtilityJobLog,
 )
 from pullbox.utilities.preview_builders import (
-    build_convert_preview_response,
     build_library_permissions_preview,
     build_mass_convert_preview,
     build_mass_rename_preview,
@@ -245,6 +245,16 @@ async def create_job(
         errors = executor.validate_config(body.config)
         if errors:
             raise ValidationError(f"Invalid config: {'; '.join(errors)}")
+
+    if body.job_type == JobType.FILE_CONVERT and body.config.get("file_paths"):
+        trash, _ = await _resolve_utility_trash_context(session)
+        body.config["trash_folder"] = str(trash)
+        plan = await plan_file_convert(session, body.config, verify_checksum=False)
+        if (
+            not plan.preview.preview_key
+            or body.config.get("preview_key") != plan.preview.preview_key
+        ):
+            raise ValidationError("The selection changed. Refresh the conversion preview.")
 
     await ensure_utility_job_allowed_during_import(
         session,
@@ -620,16 +630,15 @@ async def convert_preview(
     session: DbSession,
 ) -> ConvertPreviewResponse:
     """Preview files that would be converted without submitting a job."""
-    referenced_result = await session.execute(
-        select(LibraryFile.file_path).where(
-            LibraryFile.storage_mode == LibraryFileStorageMode.REFERENCED
-        )
-    )
-    return build_convert_preview_response(
-        body,
-        allowed_roots=await _load_enabled_library_roots(session),
-        excluded_paths=frozenset(referenced_result.scalars().all()),
-    )
+    from pullbox.utilities.executors.file_converter import FileConverterExecutor
+
+    config = body.model_dump()
+    errors = FileConverterExecutor().validate_config(config)
+    if errors:
+        raise ValidationError("; ".join(errors))
+    trash, _ = await _resolve_utility_trash_context(session)
+    config["trash_folder"] = str(trash)
+    return (await plan_file_convert(session, config)).preview
 
 
 @router.post("/mass-convert/preview", response_model=MassConvertPreviewResponse)

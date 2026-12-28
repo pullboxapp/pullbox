@@ -119,8 +119,15 @@ async def restore_conversion(
                 raise ValidationError(
                     "The converted file's inheritance changed. Review both copies."
                 )
-        elif after.get("library_file_id") is not None or "conversion_plan" in after:
+        elif after.get("library_file_id") is not None:
             raise ValidationError("The original library registration cannot be verified.")
+        elif "conversion_plan" in after:
+            from pullbox.services.library_conversion_files import decode_plan
+
+            binding = decode_plan(after["conversion_plan"]).binding
+            if binding.file_id is not None:
+                raise ValidationError("The original library registration cannot be verified.")
+            await check_root(session, binding.root_id, restore.original)
         restored = (
             publish_restore(restore, staged, session)
             if staged

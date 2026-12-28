@@ -24,13 +24,13 @@ from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from pullbox.core.exceptions import ValidationError
 from pullbox.core.file_publication import publish_file_without_overwrite
 from pullbox.core.file_safety import has_archive_member_path_traversal
 from pullbox.core.library_root_resolution import resolve_path_inside_roots
 from pullbox.core.rar_backend import RarBackendUnavailableError, configure_rarfile_backend
-from pullbox.models.library import LibraryFile, LibraryFileStorageMode
 from pullbox.utilities.base_executor import (
     ApplyResult,
     ExecutionMode,
@@ -541,6 +541,9 @@ def _validate_archive_member_names(member_names: list[str]) -> None:
     unsafe = [name for name in member_names if has_archive_member_path_traversal(name)]
     if unsafe:
         raise ValueError(f"Archive contains unsafe archive member path: {unsafe[0]}")
+    normalized = {str(PurePosixPath(name.replace("\\", "/"))).casefold() for name in member_names}
+    if len(normalized) != len(member_names):
+        raise ValueError("Archive contains duplicate entry names. Review the original.")
 
 
 def _archive_extractable_names(member_names: list[str]) -> list[str]:
@@ -657,13 +660,9 @@ def build_convert_preview(
 
 
 class FileConverterExecutor(JobExecutor):
-    """Job queue executor for batch file conversion.
+    """Coordinate manually selected files using the same publication checks as Mass Convert."""
 
-    Wraps the standalone convert_file() function with trash management,
-    rollback support, and batch item generation from config.
-    """
-
-    execution_mode = ExecutionMode.PROCESS
+    execution_mode = ExecutionMode.ASYNC
 
     async def apply_item_result(
         self,
@@ -701,31 +700,42 @@ class FileConverterExecutor(JobExecutor):
         session: Any,
         job_config: dict[str, Any],
     ) -> dict[str, Any]:
-        from pullbox.utilities.executors.conversion_checksums import conversion_claims
+        from pullbox.utilities.file_convert_plan import plan_file_convert
 
-        referenced_paths = list(
-            (
-                await session.execute(
-                    select(LibraryFile.file_path).where(
-                        LibraryFile.storage_mode == LibraryFileStorageMode.REFERENCED
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
-        paths = [str(Path(path)) for path in job_config.get("file_paths", [])]
+        # The coordinated converter hashes the actual source again before staging.
+        plan = await plan_file_convert(session, job_config, verify_checksum=False)
         return {
-            "referenced_paths": referenced_paths,
-            "conversion_claims": await conversion_claims(session, paths),
+            "factory": async_sessionmaker(session.bind, expire_on_commit=False),
+            "items": plan.items,
+            "preview_key": plan.preview.preview_key,
+            "conversion_claims": plan.claims,
         }
 
     def validate_config(self, job_config: dict[str, Any]) -> list[str]:
+        from pullbox.utilities.file_convert_plan import FORMATS
+
         errors: list[str] = []
+        if job_config.get("scope", "manual") != "manual":
+            errors.append("Select individual files for conversion.")
+        if "source_format" in job_config and (
+            not isinstance(job_config["source_format"], str)
+            or job_config["source_format"] not in FORMATS
+        ):
+            errors.append("Choose a supported source format.")
+        if type(job_config.get("sync_metadata", False)) is not bool:
+            errors.append("Synchronize metadata must be on or off.")
+        if job_config.get("pdf_quality", "medium") not in ("low", "medium", "high"):
+            errors.append("Choose a supported PDF quality.")
+        paths = job_config.get("file_paths", [])
+        if not isinstance(paths, list) or any(
+            not isinstance(p, str) or not p.strip() or "\x00" in p or not Path(p).name
+            for p in paths
+        ):
+            errors.append("Select files to convert.")
         target = job_config.get("target_format")
         if not target:
             errors.append("target_format is required")
-        elif target not in _SUPPORTED_TARGET_FORMATS:
+        elif not isinstance(target, str) or target not in _SUPPORTED_TARGET_FORMATS:
             errors.append(
                 f"Invalid target_format: {target}. "
                 f"Supported: {', '.join(sorted(_SUPPORTED_TARGET_FORMATS))}"
@@ -745,6 +755,14 @@ class FileConverterExecutor(JobExecutor):
             source_format: Filter by source extension
             file_paths: List of specific file paths (for scope=manual)
         """
+        if job_context and "items" in job_context:
+            if "preview_key" in job_config and (
+                not job_config["preview_key"]
+                or job_config["preview_key"] != job_context["preview_key"]
+            ):
+                raise ValidationError("The selection changed. Refresh the conversion preview.")
+            return list(job_context["items"])
+
         scope = job_config.get("scope", "manual")
         items: list[dict[str, Any]] = []
 
@@ -771,10 +789,36 @@ class FileConverterExecutor(JobExecutor):
                         }
                     )
 
-        if job_context and "conversion_claims" in job_context:
-            for item in items:
-                item["conversion_claim"] = job_context["conversion_claims"].get(item["file_path"])
         return items
+
+    async def process_item_async(
+        self,
+        item_data: dict[str, Any],
+        job_config: dict[str, Any],
+        job_context: dict[str, Any] | None = None,
+    ) -> ProcessedItem:
+        from pullbox.utilities.executors.mass_paired_conversion import process_paired_mass
+
+        reason = item_data.get("blocked")
+        if reason or not item_data.get("selection"):
+            reason = reason or "This older conversion needs a new preview."
+            return ProcessedItem(
+                item_data["id"],
+                ItemResult.SKIPPED,
+                warning_message=reason,
+                after_state={"path": item_data["file_path"], "reason": reason},
+                log_entries=[("WARNING", reason, {})],
+            )
+        start = time.monotonic()
+        config = {
+            "steps": [1, 2, 4] if job_config.get("sync_metadata") is True else [1, 4],
+            "repack_cbz": Path(item_data["file_path"]).suffix.lower() == ".cbz",
+            "trash_folder": job_config.get("trash_folder"),
+            "pdf_quality": job_config.get("pdf_quality", "medium"),
+        }
+        processed = await process_paired_mass(item_data, config, job_context or {})
+        processed.duration_ms = int((time.monotonic() - start) * 1000)
+        return processed
 
     def process_item(
         self,
@@ -782,7 +826,7 @@ class FileConverterExecutor(JobExecutor):
         job_config: dict[str, Any],
         job_context: dict[str, Any] | None = None,
     ) -> ProcessedItem:
-        """Convert a single file with trash management."""
+        """Legacy synchronous helper. Queued jobs always use process_item_async."""
         start = time.monotonic()
         item_id = item_data.get("id", "unknown")
         file_path = item_data.get("file_path", "")

@@ -121,6 +121,14 @@ class ConvertPreviewRequest(BaseModel):
     target_format: str = Field(..., description="Target format (cbz)")
     scope: str = Field("manual", description="Scope (manual)")
     file_paths: list[str] = Field(default_factory=list, description="File paths for conversion")
+    sync_metadata: bool = Field(False, strict=True)
+    pdf_quality: str = "medium"
+
+
+class ConvertBlockedFile(BaseModel):
+    path: str
+    reason: str
+    missing_checksum: bool = False
 
 
 class ConvertPreviewFileInfo(BaseModel):
@@ -139,6 +147,8 @@ class ConvertPreviewResponse(BaseModel):
     total_count: int = Field(description="Total matching files")
     total_size_bytes: int = Field(description="Total size of matching files")
     lossless: bool = Field(description="Whether conversion is lossless")
+    blocked: list[ConvertBlockedFile] = Field(default_factory=list)
+    preview_key: str | None = None
     files: list[ConvertPreviewFileInfo] = Field(
         default_factory=list, description="Sample files (max 100)"
     )

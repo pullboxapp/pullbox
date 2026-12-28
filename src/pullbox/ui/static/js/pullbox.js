@@ -10408,6 +10408,7 @@ function utilitiesConverterPage(config) {
   return Object.assign(utilitiesSelectedFilesMixin(cfg), {
     sourceFormat: "cbr",
     targetFormat: "cbz",
+    syncMetadata: false,
     scope: "manual",
     pdfQuality: "medium",
     trashFolder: cfg.trashFolder || "",
@@ -10421,11 +10422,7 @@ function utilitiesConverterPage(config) {
         this.clearPreview();
         return;
       }
-      if (this.preview) {
-        this.refreshPreview({ preserveVisible: true });
-        return;
-      }
-      this.clearPreview();
+      this.refreshPreview({ preserveVisible: true });
     },
 
     openFilePicker: function () {
@@ -10487,6 +10484,8 @@ function utilitiesConverterPage(config) {
             target_format: this.targetFormat,
             scope: this.scope,
             file_paths: filePaths,
+            sync_metadata: this.syncMetadata,
+            pdf_quality: this.sourceFormat === "pdf" ? this.pdfQuality : undefined,
           }),
         });
         if (requestSeq !== this._previewRequestSeq) {
@@ -10494,15 +10493,20 @@ function utilitiesConverterPage(config) {
         }
         if (!response.ok) {
           var error = await response.json();
+          if (requestSeq !== this._previewRequestSeq) return;
+          this.preview = null;
           this.validationError = (error.error && error.error.message) || "Preview failed.";
           return;
         }
-        this.preview = await response.json();
+        var nextPreview = await response.json();
+        if (requestSeq !== this._previewRequestSeq) return;
+        this.preview = nextPreview;
         this.validationError = "";
       } catch (_) {
         if (requestSeq !== this._previewRequestSeq) {
           return;
         }
+        this.preview = null;
         this.validationError = "Failed to load preview.";
       } finally {
         if (requestSeq === this._previewRequestSeq) {
@@ -10520,6 +10524,7 @@ function utilitiesConverterPage(config) {
     },
 
     startConversion: async function () {
+      if (this.submitting || this.previewLoading || !this.preview?.preview_key) return;
       this.submitting = true;
       try {
         var response = await fetch("/api/v1/utilities/jobs", {
@@ -10536,6 +10541,8 @@ function utilitiesConverterPage(config) {
               target_format: this.targetFormat,
               scope: this.scope,
               file_paths: this.getFilePaths(),
+              sync_metadata: this.syncMetadata,
+              preview_key: this.preview.preview_key,
               trash_folder: this.trashFolder || undefined,
               pdf_quality: this.sourceFormat === "pdf" ? this.pdfQuality : undefined,
             },

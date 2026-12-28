@@ -485,6 +485,13 @@ class TestFileConverterExecutor:
         )
         assert errors == []
 
+    @pytest.mark.parametrize("path", ["/", ".", "broken\x00file.cbz"])
+    def test_validate_config_requires_a_file_name(self, path: str) -> None:
+        errors = FileConverterExecutor().validate_config(
+            {"target_format": "cbz", "file_paths": [path]}
+        )
+        assert errors
+
     def test_validate_config_invalid_format(self) -> None:
         executor = FileConverterExecutor()
         errors = executor.validate_config({"target_format": "epub"})

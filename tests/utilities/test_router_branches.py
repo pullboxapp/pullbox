@@ -418,15 +418,8 @@ async def test_preview_routes_delegate(
     db_session.add(LibraryRoot(name="Root", path=str(tmp_path), enabled=True))
     await db_session.flush()
 
-    monkeypatch.setattr(
-        utilities_router,
-        "build_convert_preview_response",
-        lambda body, *, allowed_roots, excluded_paths: {
-            "kind": "convert",
-            "roots": allowed_roots,
-            "excluded_paths": excluded_paths,
-        },
-    )
+    plan = AsyncMock(return_value=SimpleNamespace(preview={"kind": "convert"}))
+    monkeypatch.setattr(utilities_router, "plan_file_convert", plan)
     monkeypatch.setattr(
         utilities_router,
         "build_mass_convert_preview",
@@ -449,8 +442,9 @@ async def test_preview_routes_delegate(
         db_session,
     )
     assert convert["kind"] == "convert"
-    assert convert["roots"] == [tmp_path]
-    assert convert["excluded_paths"] == frozenset()
+    assert plan.await_args.args[0] is db_session
+    assert plan.await_args.args[1]["sync_metadata"] is False
+    assert plan.await_args.args[1]["trash_folder"]
 
     assert (
         await utilities_router.mass_convert_preview(

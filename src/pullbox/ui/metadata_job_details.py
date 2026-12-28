@@ -68,7 +68,7 @@ async def _conversion_exceptions(
 async def metadata_exceptions(
     session: AsyncSession, job: UtilityJob, page: int = 1
 ) -> dict[str, Any] | None:
-    if job.job_type == JobType.MASS_CONVERT_PIPELINE:
+    if job.job_type in (JobType.MASS_CONVERT_PIPELINE, JobType.FILE_CONVERT):
         return await _conversion_exceptions(session, job, page)
     if job.job_type not in (JobType.SERIES_METADATA_SYNC, JobType.FILE_METADATA):
         return None

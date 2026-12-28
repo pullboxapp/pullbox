@@ -2768,6 +2768,21 @@ class TestUtilitiesPage:
     ) -> None:
         converter = UtilitiesConverterPage(authed_page, seeded_server)
         converter.goto()
+        toggle = authed_page.get_by_role("switch", name="Synchronize metadata")
+        expect(toggle).not_to_be_checked()
+
+        def preview(route):
+            sync = route.request.post_data_json["sync_metadata"]
+            route.fulfill(
+                json={
+                    "total_count": 1,
+                    "files": [],
+                    "blocked": [],
+                    "preview_key": "sync" if sync else "plain",
+                }
+            )
+
+        authed_page.route("**/api/v1/utilities/convert/preview", preview)
 
         authed_page.route(
             "**/api/v1/utilities/jobs",
@@ -2792,9 +2807,14 @@ class TestUtilitiesPage:
               ];
               data.validationError = "";
               data.submitting = false;
+              data.onSelectedFilesChanged();
             }
             """
         )
+        expect(converter.start_button).to_be_enabled()
+        toggle.press("Space")
+        expect(toggle).to_be_checked()
+        expect(converter.start_button).to_be_enabled()
 
         with authed_page.expect_response(
             lambda response: (
@@ -2804,6 +2824,8 @@ class TestUtilitiesPage:
             converter.start_button.click()
 
         payload = create_response.value.request.post_data_json or {}
+        assert payload["config"]["sync_metadata"] is True
+        assert payload["config"]["preview_key"] == "sync"
         settings = get_settings()
         expected_trash = str(
             resolve_utility_directory(

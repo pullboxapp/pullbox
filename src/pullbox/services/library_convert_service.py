@@ -28,7 +28,11 @@ from pullbox.services.archive_metadata_binding import (
 )
 from pullbox.services.archive_metadata_publication import _fingerprint
 from pullbox.services.file_variants import follow_verified_conversion, placement
-from pullbox.services.library_conversion_files import ConversionFile, prepare_conversion
+from pullbox.services.library_conversion_files import (
+    ConversionFile,
+    ConversionSelection,
+    prepare_conversion,
+)
 from pullbox.services.library_conversion_recovery import (
     publish_conversion,
     read_conversion_binding,
@@ -46,6 +50,7 @@ from pullbox.utilities.settings import build_trash_destination
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from pullbox.core.metadata_pdf_source import PdfQuality
     from pullbox.services.issue_file_metadata import PreparedFileMetadata
     from pullbox.utilities.executors.archive_subprocess import ControlCheck, ProgressCallback
 
@@ -163,6 +168,8 @@ async def convert_library_file(
     repack_cbz: bool = False,
     reviewed_metadata: PreparedFileMetadata | None = None,
     file_sync: bool = False,
+    selection: ConversionSelection | None = None,
+    pdf_quality: PdfQuality = "medium",
     acquisition: bool = False,
     check_control: ControlCheck | None = None,
     progress: ProgressCallback | None = None,
@@ -186,6 +193,8 @@ async def convert_library_file(
             session, source, target, backup, include_descendants=False
         )
         binding = await read_conversion_binding(session, source)
+        if selection is not None:
+            selection.check(source, binding)
         metadata_state = None
         limit = None
         policy_limit = None
@@ -194,7 +203,7 @@ async def convert_library_file(
             (
                 require_paired_metadata
                 or reviewed_metadata is not None
-                or get_settings().metadata_paired_conversion_writer_enabled
+                or (selection is None and get_settings().metadata_paired_conversion_writer_enabled)
             )
             and binding.file_id is not None
             and binding.issue_id is not None
@@ -230,7 +239,11 @@ async def convert_library_file(
             block_dangerous = await is_dangerous_file_blocking_enabled(session)
         if require_paired_metadata and metadata_state is None:
             raise ValidationError("Paired conversion requires a verified library issue match.")
-        same_path_repack = repack_cbz and metadata_state is not None and target == source
+        same_path_repack = (
+            repack_cbz
+            and (metadata_state is not None or selection is not None)
+            and target == source
+        )
         if not same_path_repack and (target.exists() or target.is_symlink() or target == source):
             raise FileExistsError
         owner = (
@@ -282,7 +295,11 @@ async def convert_library_file(
             corrections=reviewed_metadata.comicinfo_corrections
             if reviewed_metadata
             else frozenset(),
-            expected_source=reviewed_metadata.target.fingerprint if reviewed_metadata else None,
+            expected_source=selection.fingerprint
+            if selection
+            else (reviewed_metadata.target.fingerprint if reviewed_metadata else None),
+            file_converter=selection is not None,
+            pdf_quality=pdf_quality,
             check_control=check_control,
             progress=progress,
         ) as plan:

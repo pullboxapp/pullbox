@@ -122,6 +122,10 @@ async def test_rollback_rejects_changed_artifacts_or_ownership(
 ):
     _, factory, _ = identity_probe_db
     source, fid, iid, _, _ = await registered_cb7(factory, tmp_path)
+    if kind == "convert":
+        async with factory.begin() as session:
+            file = await session.get(LibraryFile, fid)
+            file.file_hash = hashlib.sha256(source.read_bytes()).hexdigest()
     job, item = await _run(factory, kind, source, tmp_path / "trash")
     assert job.completed_items == 1, item.error_message
     after = json.loads(item.after_state)

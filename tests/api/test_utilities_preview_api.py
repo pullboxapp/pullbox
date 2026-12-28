@@ -17,6 +17,8 @@ from pullbox.models.library import FileFormat, LibraryFile, LibraryRoot, MatchCo
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import Series, SeriesStatus
 from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
+from pullbox.utilities.job_queue import JobQueueManager
+from tests.unit.test_nonzip_metadata_writing import nonzip_archive
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -54,7 +56,7 @@ async def preview_paths(
     al15_volume_path = al15_folder_path / "al15-002.cbz"
     al15_volume_path.write_text("volume")
     convert_source_path = folder_path / "detective-002.cbr"
-    convert_source_path.write_text("source")
+    nonzip_archive(convert_source_path)
     stale_path = library_root_path / "stale.cbz"
     stale_path.write_text("stale")
     stale_series_actual_folder = library_root_path / "Nightwing [2222]"
@@ -325,7 +327,10 @@ async def preview_paths(
 async def test_convert_preview_returns_output_paths_with_target_extension(
     authenticated_client,
     preview_paths: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:  # type: ignore[no-untyped-def]
+    # Reading this stored RAR directory needs the parser, not the external extractor.
+    monkeypatch.setattr("pullbox.core.archive.configure_rarfile_backend", lambda: None)
     response = await authenticated_client.post(
         "/api/v1/utilities/convert/preview",
         json={
@@ -343,6 +348,36 @@ async def test_convert_preview_returns_output_paths_with_target_extension(
     assert data["files"][0]["path"].endswith(".cbr")
     assert data["files"][0]["output_path"].endswith(".cbz")
     assert data["files"][0]["output_path"] != data["files"][0]["path"]
+    assert data["preview_key"] and data["blocked"] == []
+
+
+@pytest.mark.asyncio
+async def test_file_converter_requires_current_preview_and_owner_for_sync(
+    authenticated_client, preview_paths: dict[str, str], monkeypatch: pytest.MonkeyPatch, sec_db
+) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setattr("pullbox.core.archive.configure_rarfile_backend", lambda: None)
+    monkeypatch.setattr("pullbox.utilities.router._queue_manager", JobQueueManager(sec_db))
+    path = preview_paths["convert_source"]
+    config = {"source_format": "cbr", "target_format": "cbz", "file_paths": [path]}
+    headers = _csrf_header_for(authenticated_client)
+    preview = "/api/v1/utilities/convert/preview"
+    ready = (await authenticated_client.post(preview, json=config, headers=headers)).json()
+    config["sync_metadata"] = True
+    denied = (await authenticated_client.post(preview, json=config, headers=headers)).json()
+    assert not denied["preview_key"] and not denied["total_count"]
+    assert "managed issue" in denied["blocked"][0]["reason"]
+    for key in (None, ready["preview_key"]):
+        response = await authenticated_client.post(
+            "/api/v1/utilities/jobs",
+            json={
+                "job_type": "file_convert",
+                "display_name": "Invalid selection",
+                "config": {**config, "preview_key": key},
+            },
+            headers=headers,
+        )
+        assert response.status_code == 422
+    assert Path(path).is_file() and not Path(path).with_suffix(".cbz").exists()
 
 
 @pytest.mark.asyncio

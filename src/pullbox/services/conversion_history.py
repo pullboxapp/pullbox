@@ -45,7 +45,7 @@ def _receipt(row: Any) -> ConversionReceipt | None:
     if row.active or row.state != "complete":
         return None
     if row.item_id and (
-        row.job_type != JobType.MASS_CONVERT_PIPELINE
+        row.job_type not in (JobType.MASS_CONVERT_PIPELINE, JobType.FILE_CONVERT)
         or row.job_state != JobState.COMPLETED
         or row.item_state != ItemState.COMPLETED
     ):

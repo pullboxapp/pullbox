@@ -345,6 +345,7 @@ async def _apply_inspected_conversion(
                 before_path=str(plan.original.path),
                 after_path=str(plan.output.path),
                 metadata_embedded=plan.metadata_state_digest is not None,
+                restore_has_comicinfo=plan.preserved_comicinfo,
                 verified_output=inspected["output"],
             )
             if plan.binding.file_id is not None:

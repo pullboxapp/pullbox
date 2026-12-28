@@ -1,4 +1,4 @@
-"""Serial Mass Convert adapter for the existing coordinated paired converter."""
+"""Coordinated conversion and optional XML synchronization for both converter utilities."""
 
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ from pullbox.services.archive_metadata_publication import _file_work
 from pullbox.services.archive_metadata_rendering import ArchiveMetadataRenderError
 from pullbox.services.issue_file_metadata import file_metadata_error, prepare_file_metadata
 from pullbox.services.library_conversion_files import (
+    ConversionSelection,
     decode_plan,
     inspect_conversion,
     matches,
@@ -83,14 +84,19 @@ async def completed_receipt(factory: Any, item_id: str) -> ProcessedItem | None:
             plan.binding.root_id,
         ):
             raise ValidationError("The converted file's library match changed; review it first.")
-        owner = await session.get(LibraryFile, binding.file_id)
-        if not owner or owner.file_hash != plan.output.digest:
+        owner = (
+            await session.get(LibraryFile, binding.file_id) if binding.file_id is not None else None
+        )
+        paired = plan.metadata_state_digest is not None
+        if (paired or binding.file_id is not None) and (
+            not owner or owner.file_hash != plan.output.digest
+        ):
             raise ValidationError("The converted file checksum needs review.")
         item = await session.get(UtilityJobItem, item_id)
         before = json.loads(item.before_state or "{}") if item else {}
         before.update(path=str(plan.original.path), format=plan.original.path.suffix.lstrip("."))
         inheritance = {}
-        if plan.projection and "initial_projection" in before:
+        if owner and plan.projection and "initial_projection" in before:
             # Recovery may run long after publication. Never adopt a later edit as our own.
             current = (owner.naming_snapshot or {}).get("initial_projection")
             projected = plan.projection.model_dump(mode="json")
@@ -118,19 +124,23 @@ async def completed_receipt(factory: Any, item_id: str) -> ProcessedItem | None:
                 "path": str(plan.output.path),
                 "format": "cbz",
                 "original_path": str(plan.backup.path),
-                "metadata_embedded": True,
+                "metadata_embedded": paired,
                 "verified": True,
                 "size_exemption_used": plan.used_sync_exemption,
                 "issue_id": binding.issue_id,
                 "conversion_plan": encoded,
-                "registration": registration(owner),
+                "registration": registration(owner) if owner else None,
                 **inheritance,
             },
             log_entries=[
                 (
                     "INFO",
-                    "Converted with reconciled ComicInfo.xml and MetronInfo.xml; "
-                    "original backed up."
+                    (
+                        "Converted with reconciled ComicInfo.xml and MetronInfo.xml; "
+                        "original backed up."
+                        if paired
+                        else "Converted and verified without editing metadata; original backed up."
+                    )
                     + (" Used the saved file size approval." if plan.used_sync_exemption else ""),
                     {"issue_id": binding.issue_id, "size_exemption_used": plan.used_sync_exemption},
                 )
@@ -146,6 +156,12 @@ async def process_paired_mass(
     item_id = item_data["id"]
     source = Path(item_data["file_path"])
     factory = context["factory"]
+    selection = (
+        ConversionSelection.model_validate(item_data["selection"])
+        if "selection" in item_data
+        else None
+    )
+    paired = paired_mass_enabled(config)
     task: asyncio.Task[ProcessedItem | None] | None = None
 
     def skipped(reason: str) -> ProcessedItem:
@@ -187,7 +203,7 @@ async def process_paired_mass(
             return receipt
         if source.suffix.casefold() == ".cbz" and config.get("repack_cbz") is not True:
             return skipped("Repacking existing CBZ files was not selected.")
-        if not paired_mass_enabled(config):
+        if not paired and not selection:
             raise ValidationError("Metadata synchronization was not requested.")
         if source.suffix.casefold() not in {".cbz", ".cb7", ".cbr", ".pdf"}:
             return skipped(
@@ -201,18 +217,19 @@ async def process_paired_mass(
             file = await session.scalar(
                 select(LibraryFile).where(LibraryFile.file_path == str(source))
             )
-            if file is None or file.issue_id is None:
+            if paired and (file is None or file.issue_id is None):
                 return skipped(
                     "A verified library issue match is required; the file was left unchanged."
                 )
-            if file.storage_mode is not LibraryFileStorageMode.MANAGED:
+            if file and file.storage_mode is not LibraryFileStorageMode.MANAGED:
                 return skipped(
                     "Referenced files cannot be converted; the source was left unchanged."
                 )
-            issue_id = file.issue_id
-            file_id = file.id
+            issue_id = file.issue_id if file else None
+            file_id = file.id if file else None
             limit = await get_archive_size_limit_bytes(session)
-            await require_unowned_metadata_file(session, file.id)
+            if file:
+                await require_unowned_metadata_file(session, file.id)
             try:
                 binding = await read_conversion_binding(session, source)
             except ValidationError:
@@ -221,25 +238,42 @@ async def process_paired_mass(
                     "the source was left unchanged."
                 )
             try:
-                require_writable_conversion_source(source)
-            except ValidationError:
-                return skipped(
-                    "Read-only source files cannot be converted; the source was left unchanged."
-                )
+                if selection:
+                    selection.check(source, binding)
+                else:
+                    require_writable_conversion_source(source)
+            except ValidationError as exc:
+                return skipped(str(exc))
             before = json.loads(item.before_state or "{}")
             before.update(
                 {
                     "path": str(source),
                     "format": source.suffix.lstrip("."),
-                    "has_comicinfo": file.has_comicinfo,
+                    "has_comicinfo": file.has_comicinfo if file else None,
                     "issue_id": issue_id,
-                    "initial_projection": (file.naming_snapshot or {}).get("initial_projection"),
+                    "initial_projection": (file.naming_snapshot or {}).get("initial_projection")
+                    if file
+                    else None,
                 }
             )
             item.before_state = json.dumps(before)
         await check_control(job_id)
 
         async def convert() -> ProcessedItem | None:
+            if not paired:
+                async with factory() as session:
+                    await convert_library_file(
+                        session,
+                        source=source,
+                        selection=selection,
+                        trash_dir=_resolve_effective_trash_directory(config.get("trash_folder")),
+                        trash_relative_path=item_data.get("trash_relative_path") or source.name,
+                        operation_id=UUID(item_id),
+                        repack_cbz=config.get("repack_cbz") is True,
+                        pdf_quality=config.get("pdf_quality", "medium"),
+                    )
+                return None
+            assert file is not None and issue_id is not None and file_id is not None
             async with factory() as reader:
                 try:
                     prepared = await prepare_file_metadata(
@@ -278,7 +312,7 @@ async def process_paired_mass(
                     return review(file_metadata_error(exc))
             preview = prepared.preview
             if preview.file_id != file_id or prepared.target.path != source:
-                raise ValidationError("The issue file changed. Preview Mass Convert again.")
+                raise ValidationError("The issue file changed. Refresh the conversion preview.")
             fields = [
                 "Summary" if conflict.key == "issue.description" else conflict.label
                 for conflict in preview.conflicts
@@ -293,7 +327,7 @@ async def process_paired_mass(
                     return review(
                         f"Expanded size exceeds the {limit // 1048576} MiB limit. "
                         "Review the size in Rescan or metadata synchronization, save a "
-                        "file-specific approval, then preview Mass Convert again.",
+                        "file-specific approval, then refresh the conversion preview.",
                         fields=fields,
                         outcome="size_review",
                     )
@@ -321,6 +355,8 @@ async def process_paired_mass(
                     require_paired_metadata=True,
                     reviewed_metadata=prepared,
                     file_sync=True,
+                    selection=selection,
+                    pdf_quality=config.get("pdf_quality", "medium"),
                     repack_cbz=config.get("repack_cbz") is True,
                 )
             return None

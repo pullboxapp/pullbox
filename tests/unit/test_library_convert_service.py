@@ -28,7 +28,15 @@ async def test_convert_library_file_discards_private_artifact_when_backup_fails(
     converted = tmp_path / "Convert Me.cbz"
     source.write_text("source", encoding="utf-8")
 
-    async def convert_file(_source: Path, _target_format: str, *, output_path: Path) -> Path:
+    async def convert_file(
+        _source: Path,
+        _target_format: str,
+        *,
+        output_path: Path,
+        pdf_quality: str,
+        cancellation_check: object,
+    ) -> Path:
+        assert pdf_quality == "medium" and cancellation_check is None
         output_path.write_text("converted", encoding="utf-8")
         return output_path
 
@@ -86,7 +94,15 @@ async def test_convert_library_file_retains_original_and_journal_when_registrati
     converted = tmp_path / "Restore Me.cbz"
     source.write_text("source", encoding="utf-8")
 
-    async def convert_file(_source: Path, _target_format: str, *, output_path: Path) -> Path:
+    async def convert_file(
+        _source: Path,
+        _target_format: str,
+        *,
+        output_path: Path,
+        pdf_quality: str,
+        cancellation_check: object,
+    ) -> Path:
+        assert pdf_quality == "medium" and cancellation_check is None
         output_path.write_text("converted", encoding="utf-8")
         return output_path
 
