@@ -1,13 +1,16 @@
 """Qualify Database Check restart boundaries on disposable managed archives."""
 
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import undefer
 
 from pullbox.models import Issue, IssueCoverRecovery, LibraryFile, Series
+from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication, PublicationState
 from pullbox.models.issue import IssueStatus
+from pullbox.models.library_conversion import LibraryConversion
 from pullbox.models.story_arc import StoryArcPlacement
 from pullbox.services import file_variants
 from pullbox.services.story_arc_sync_queue import process_story_arc_sync_work
@@ -272,3 +275,102 @@ async def test_restart_mid_rollback_only_restores_remaining_file(
         assert (await db.get(LibraryFile, restored.id)).page_count == 72
         assert set(await db.scalars(select(LibraryFile.file_path))) == {str(p) for p in originals}
     assert all(path.read_bytes() == data for path, data in originals.items())
+
+
+@pytest.mark.parametrize("committed", [False, True], ids=["before_commit", "after_commit"])
+async def test_reindex_resume_and_undo_skip_changed_sibling(
+    identity_probe_db, tmp_path, monkeypatch, committed
+):
+    _, factory, _ = identity_probe_db
+    root, series, issue, first, path = await _seed(factory, tmp_path)
+    async with factory.begin() as db:
+        chosen = await _choose_cover(db, await db.get(LibraryFile, first.id))
+        other = Issue(series_id=series.id, issue_number=4, issue_number_text="4", page_count=32)
+        db.add(other)
+        await db.flush()
+        second_path = _comic(path.parent, "Harbor Lights 004.cbz", ci="<Publisher>DC</Publisher>")
+        second = _owned(root, other, second_path)
+        second.page_count = 24
+        db.add(second)
+    before = {p: p.read_bytes() for p in (path, second_path)}
+    config = await _preview(factory, root, "reindex relationships")
+    assert [a["record_id"] for a in config["actions"]] == [first.id, second.id]
+    queue = _queue(factory)
+    async with factory.begin() as db:
+        parent = await queue.create_job(db, "db_check_cleanup", "Refresh details", config)
+    await _interrupt(queue, parent, monkeypatch, committed=committed)
+    async with factory.begin() as db:
+        assert (await db.get(LibraryFile, first.id)).page_count == (2 if committed else 71)
+        # An operator corrects only the second registration while the queue is offline.
+        (await db.get(LibraryFile, second.id)).parsed_publisher = "Reviewed"
+    result = await _restart(factory, parent.id)
+    assert result.state == JobState.COMPLETED and result.warning_count == 1
+    async with factory() as db:
+        items = list(
+            await db.scalars(
+                select(UtilityJobItem)
+                .where(UtilityJobItem.job_id == parent.id)
+                .order_by(UtilityJobItem.item_index)
+            )
+        )
+        assert items[0].after_state and not items[0].warning_message
+        assert items[1].warning_message and items[1].after_state in (None, "{}", "")
+        assert (await db.get(LibraryFile, first.id)).page_count == 2
+        assert (await db.get(LibraryFile, second.id)).page_count == 24
+    undo = await _job(factory, undo=parent.id)
+    assert undo.total_items == undo.completed_items == 1
+    async with factory() as db:
+        restored = await db.get(
+            LibraryFile, first.id, options=[undefer(LibraryFile.original_metadata)]
+        )
+        assert restored.page_count == 71 and restored.original_metadata == first.original_metadata
+        assert (await file_variants.review(db, issue.id, first.id)).variant_id == chosen
+        assert (await db.get(LibraryFile, second.id)).parsed_publisher == "Reviewed"
+        assert (await db.get(Issue, other.id)).page_count == 32
+    assert all(p.read_bytes() == data for p, data in before.items())
+
+
+@pytest.mark.parametrize("committed", [False, True], ids=["before_commit", "after_commit"])
+async def test_restore_history_and_cover_share_one_checkpoint(missing_book, monkeypatch, committed):
+    factory, config, file, _, _, _, original = missing_book
+    async with factory.begin() as db:
+        sync = ArchiveMetadataPublication(
+            library_file_id=file.id,
+            operation_id=str(uuid4()),
+            state=PublicationState.FINALIZED,
+            plan_json='{"sync":"retained"}',
+        )
+        conversion = LibraryConversion(
+            library_file_id=file.id,
+            operation_id=str(uuid4()),
+            active=False,
+            state="complete",
+            plan_json='{"conversion":"retained"}',
+        )
+        db.add_all([sync, conversion])
+    parent = await _job(factory, config)
+    assert not parent.warning_count
+    path = Path(file.file_path)
+    path.write_bytes(original)
+    queue = _queue(factory)
+    async with factory.begin() as db:
+        undo = await queue.queue_rollback_job(db, parent.id)
+    await _interrupt(queue, undo, monkeypatch, committed=committed)
+    async with factory() as db:
+        expected = file.id if committed else None
+        assert await db.scalar(select(LibraryFile.id)) == expected
+        assert (await db.get(ArchiveMetadataPublication, sync.id)).library_file_id == expected
+        assert (await db.get(LibraryConversion, conversion.id)).library_file_id == expected
+        assert (await db.scalar(select(IssueCoverRecovery.id)) is None) == committed
+    result = await _restart(factory, undo.id)
+    assert result.state == JobState.COMPLETED and result.completed_items == 1
+    await _assert_owned(missing_book)
+    async with factory() as db:
+        for journal in (sync, conversion):
+            saved = (await db.scalars(select(type(journal)))).one()
+            assert saved.library_file_id == file.id
+            assert (saved.operation_id, saved.plan_json) == (
+                journal.operation_id,
+                journal.plan_json,
+            )
+    assert path.read_bytes() == original
