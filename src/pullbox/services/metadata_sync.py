@@ -261,6 +261,18 @@ def _verified_file_projection(prepared: PreparedFileMetadata, change: FileMetada
 
 
 def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataChange) -> bool:
+    if change.field in {"ComicInfo/Number[1]", "MetronInfo/Number[1]"}:
+        number = prepared.target.binding.metadata.issues[0].values.issue_number_text
+        return bool(
+            number
+            and change.before
+            and change.after
+            and change.before.isascii()
+            and change.after.isascii()
+            and number.isascii()
+            and len(change.before) < 500
+            and change.before.upper() == change.after.upper() == number.upper()
+        )
     if _verified_file_projection(prepared, change):
         return True
     if prepared.arc_projection and xml_changes_match({"story_arcs"}, [change]):
@@ -409,7 +421,9 @@ def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataCha
     )
 
 
-def pair_review_reason(prepared: PreparedFileMetadata) -> str | None:
+def pair_review_reason(
+    prepared: PreparedFileMetadata, *, allow_conversion: bool = False
+) -> str | None:
     """Filling an absent XML document must not pick a winner between existing values."""
     preview = prepared.preview
     if preview.conflicts:
@@ -459,7 +473,7 @@ def pair_review_reason(prepared: PreparedFileMetadata) -> str | None:
     )
     if (
         not preview.ready
-        or preview.converts_to_cbz
+        or (preview.converts_to_cbz and not allow_conversion)
         or preview.rating_confirmation
         or not (safe_corrections or any(change.field == "Document" for change in preview.changes))
         or len(preview.changes) >= 200

@@ -58,7 +58,6 @@ def _plan(
     trash: Path,
     *,
     repack_cbz: bool,
-    paired: bool,
     embed_metadata: bool,
 ) -> MassConvertPlan:
     eligible: dict[Path, os.stat_result] = {}
@@ -77,7 +76,7 @@ def _plan(
         target = cbz_output_path(path)
         if (
             (record and (Path(record.root) not in roots or not path.is_relative_to(record.root)))
-            or (paired and (not record or record.issue_id is None))
+            or (embed_metadata and (not record or record.issue_id is None))
             or (target != path and os.path.lexists(target))
         ):
             blocked += 1
@@ -92,6 +91,9 @@ def _plan(
             blocked += 1
 
     targets = Counter(cbz_output_path(p) for p in eligible)
+    # Retain existing paired and conversion-only previews. A ComicInfo-only
+    # preview must be renewed before it can authorize writing both documents.
+    paired = embed_metadata
     digest = hashlib.sha256(json.dumps([str(trash), repack_cbz, paired, embed_metadata]).encode())
     files = {}
     for path, info in eligible.items():
@@ -122,7 +124,6 @@ async def plan_mass_convert(
     trash: Path,
     *,
     repack_cbz: bool,
-    paired: bool,
     embed_metadata: bool,
 ) -> MassConvertPlan:
     root_rows = await session.execute(
@@ -168,6 +169,5 @@ async def plan_mass_convert(
         roots,
         trash.expanduser().resolve(),
         repack_cbz=repack_cbz,
-        paired=paired,
         embed_metadata=embed_metadata,
     )

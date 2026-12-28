@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
@@ -35,6 +35,9 @@ from pullbox.utilities.executors.archive_subprocess import (
     convert_file_interruptible,
     transfer_file_interruptible,
 )
+
+if TYPE_CHECKING:
+    from pullbox.services.issue_file_metadata import PreparedFileMetadata
 
 
 class ConversionFile(BaseModel):
@@ -225,6 +228,8 @@ async def prepare_conversion(
     reviewed: tuple[MetadataSnapshot, MetadataSnapshot] | None = None,
     projection: InitialProjection | None = None,
     issue_only: bool = False,
+    file_sync: "PreparedFileMetadata | None" = None,
+    verified_collection: bool = False,
     corrections: frozenset[str] = frozenset(),
     shared_choices: SharedXmlChoices | None = None,
     primary_identity: ExternalIdentityRef | None = None,
@@ -277,7 +282,13 @@ async def prepare_conversion(
                 _for_render(series, corrections),
                 _for_render(issue, corrections),
                 reviewed_xml_fields=repair_fields(corrections),
-                preserve_genre_variants=issue_only,
+                preserve_genre_variants=file_sync.preserve_genre_variants
+                if file_sync
+                else issue_only,
+                verified_collection=verified_collection,
+                verified_series_title=file_sync.verified_series_title if file_sync else None,
+                legacy_artist_projection=file_sync.legacy_artist_projection if file_sync else False,
+                expected_file_pages=file_sync.preview.file_page_count if file_sync else None,
                 genre_projection=projection.genre_projection if projection else None,
                 arc_projection=projection.arc_projection if projection else None,
                 max_uncompressed_bytes=max_uncompressed_bytes,
@@ -322,7 +333,9 @@ async def prepare_conversion(
                 backup_stage=backup_stage,
                 directories=dirs,
                 metadata_state_digest=metadata_digest,
-                reviewed_metadata=reviewed,
+                # A conversion may project the library into XML, not adopt file values
+                # into the library. Only editor-approved writes persist those snapshots.
+                reviewed_metadata=None if file_sync else reviewed,
                 projection=projection,
                 issue_only=issue_only,
             )

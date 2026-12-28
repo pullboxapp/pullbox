@@ -236,47 +236,42 @@ def test_verification_cannot_be_omitted(tmp_path, monkeypatch):
 # ── Config Validation ──────────────────────────────────────────
 
 
+async def _paired_item(factory, tmp_path, scope="manual", fmt=FileFormat.CB7):
+    from tests.integration.metadata_identity.test_mass_paired_conversion import prepare_mass
+
+    return await prepare_mass(factory, tmp_path, fmt, scope)
+
+
 @pytest.mark.parametrize("source_mode", [0o640, 0o600])
-def test_mass_embed_keeps_original_permissions(tmp_path, source_mode):
-    source = _create_test_cbz(tmp_path / "issue.cbz")
-    source.chmod(source_mode)
-    processed = MassConvertPipelineExecutor().process_item(
-        {"file_path": str(source), "metadata": {"Series": "Updated"}},
-        {"steps": [1, 2], "repack_cbz": True, "trash_folder": str(tmp_path / ".trash")},
+async def test_mass_embed_keeps_original_permissions(tmp_path, source_mode, session_factory):
+    executor, config, context, item, source, *_ = await _paired_item(
+        session_factory, tmp_path, fmt=FileFormat.CBZ
     )
-    assert processed.result == ItemResult.COMPLETED, processed.error_message
+    source.chmod(source_mode)
+    processed = await executor.process_item_async(item, config, context)
+    assert processed.result is ItemResult.COMPLETED, (
+        processed.error_message or processed.warning_message
+    )
     assert stat.S_IMODE(source.stat().st_mode) == source_mode
 
 
 @pytest.mark.parametrize("scope", ["manual", "library", "folder"])
-async def test_legacy_mass_embed_fills_missing_issue_web_and_credits(db_session, tmp_path, scope):
-    from pullbox.models.creator import Creator, IssueCreator
-
-    source = _create_test_cbr_as_zip(tmp_path / "issue.cbr")
-    tracked = await _create_tracked_library_file(db_session, source, library_root_path=tmp_path)
-    tracked.issue.comicvine_id = 234
-    creator = Creator(name="Example Writer")
-    db_session.add(creator)
-    await db_session.flush()
-    db_session.add(IssueCreator(issue_id=tracked.issue_id, creator_id=creator.id, role="writer"))
-    await db_session.flush()
-    config = {
-        "steps": [1, 2],
-        "scope": scope,
-        "file_paths": [str(source)],
-        "scan_folder": str(tmp_path),
-        "trash_folder": str(tmp_path / ".trash"),
-    }
-    executor = MassConvertPipelineExecutor()
-    context = await executor.build_job_context(db_session, config)
-    (item,) = await executor.generate_items(config, context)
-    result = executor.process_item(item, config, context)
-    assert result.result == ItemResult.COMPLETED, result.error_message
+async def test_mass_embed_reads_current_issue_and_ignores_stale_payload(
+    session_factory, tmp_path, scope
+):
+    executor, config, context, item, source, file_id, *_ = await _paired_item(
+        session_factory, tmp_path, scope
+    )
+    item["metadata"] = {"Title": "Stale title"}
+    async with session_factory.begin() as session:
+        file = await session.get(LibraryFile, file_id)
+        (await session.get(Issue, file.issue_id)).title = "Current title"
+    result = await executor.process_item_async(item, config, context)
+    assert result.result is ItemResult.COMPLETED, result.error_message or result.warning_message
     with zipfile.ZipFile(source.with_suffix(".cbz")) as archive:
-        assert "MetronInfo.xml" not in archive.namelist()
+        assert "MetronInfo.xml" in archive.namelist()
         xml = ET.fromstring(archive.read("ComicInfo.xml"))
-    assert xml.findtext("Web") == "https://comicvine.gamespot.com/issue/4000-234/"
-    assert xml.findtext("Writer") == "Example Writer"
+    assert xml.findtext("Title") == "Current title"
 
 
 class TestValidateConfig:
@@ -445,7 +440,7 @@ class TestGenerateItems:
         assert str(file_two) in paths
 
     @pytest.mark.asyncio
-    async def test_library_scope_uses_tracked_files_and_builds_metadata(
+    async def test_library_scope_loads_metadata_at_execution_not_discovery(
         self,
         db_session,
         tmp_path: Path,
@@ -472,10 +467,8 @@ class TestGenerateItems:
         assert len(items) == 1
         assert items[0]["file_path"] == str(tracked_file)
         assert items[0]["library_file_id"] is not None
-        assert items[0]["metadata_source"] == "library"
-        assert items[0]["metadata"]["Series"] == "Batman"
-        assert items[0]["metadata"]["Year"] == 2016
-        assert items[0]["metadata"]["Title"] == "Issue Title"
+        assert "metadata_source" not in items[0]
+        assert "metadata" not in items[0]
 
     @pytest.mark.asyncio
     async def test_folder_scope_scans_recursively_and_skips_trash_folder(
@@ -529,46 +522,39 @@ class TestProcessItem:
         ],
     )
     async def test_registered_designation_survives_conversion_and_rollback(
-        self, db_session, tmp_path: Path, scope, number, designation, expected
+        self, session_factory, tmp_path: Path, scope, number, designation, expected
     ) -> None:
-        root = tmp_path / "library"
-        source = _create_test_cb7(root / "Example" / "Example.cb7")
-        original = source.read_bytes()
-        tracked = await _create_tracked_library_file(
-            db_session,
-            source,
-            library_root_path=root,
-            issue_number=number,
-            issue_number_text=designation,
+        executor, config, context, item, source, file_id, *_ = await _paired_item(
+            session_factory, tmp_path, scope
         )
-        executor = MassConvertPipelineExecutor(db_session)
-        config = {
-            "scope": scope,
-            "steps": [1, 2, 4],
-            "file_paths": [str(source)],
-            "scan_folder": str(root),
-            "trash_folder": str(tmp_path / "trash"),
-        }
-        context = await executor.build_job_context(db_session, config)
-        item = next(item for item in context["items"] if item["library_file_id"] == tracked.id)
-        item["id"] = "designation"
-        processed = executor.process_item(item, config, context)
-
-        assert processed.result is ItemResult.COMPLETED, processed.error_message
+        _create_test_cb7(source)
+        original = source.read_bytes()
+        async with session_factory.begin() as session:
+            file = await session.get(LibraryFile, file_id)
+            file.file_size = source.stat().st_size
+            file.file_modified_at = datetime.fromtimestamp(source.stat().st_mtime, UTC)
+            issue = await session.get(Issue, file.issue_id)
+            issue.issue_number = number
+            issue.issue_number_text = designation
+        processed = await executor.process_item_async(item, config, context)
+        assert processed.result is ItemResult.COMPLETED, (
+            processed.error_message or processed.warning_message
+        )
         with zipfile.ZipFile(processed.after_state["path"]) as archive:
-            metadata = ET.fromstring(archive.read("ComicInfo.xml"))
-            assert metadata.findtext("Number") == expected
+            for doc in ("ComicInfo.xml", "MetronInfo.xml"):
+                assert ET.fromstring(archive.read(doc)).findtext("Number") == expected
             assert archive.read("page_000.jpg") == b"\xff\xd8" + b"X" * 500
         assert Path(processed.after_state["original_path"]).read_bytes() == original
-        restored = executor.rollback_item(
-            {
-                "id": item["id"],
-                "before_state": processed.before_state,
-                "after_state": processed.after_state,
-            },
-            config,
-        )
+        rollback = {
+            "id": item["id"],
+            "file_path": processed.after_state["path"],
+            "before_state": processed.before_state,
+            "after_state": processed.after_state,
+        }
+        restored = executor.rollback_item(rollback, config)
         assert restored.result is ItemResult.COMPLETED, restored.error_message
+        async with session_factory.begin() as session:
+            await executor.apply_rollback_result(session, rollback, restored)
         assert source.read_bytes() == original
         assert not Path(processed.after_state["path"]).exists()
 
@@ -598,72 +584,28 @@ class TestProcessItem:
         with zipfile.ZipFile(output) as zf:
             assert len(zf.namelist()) >= 3
 
-    def test_convert_with_metadata_pipeline(self, tmp_path: Path) -> None:
-        """Steps [1, 2]: convert then embed ComicInfo.xml."""
-        source = _create_test_cb7(tmp_path / "saga.cb7", page_count=2)
-        trash_dir = tmp_path / ".trash"
-
-        executor = MassConvertPipelineExecutor()
-        result = executor.process_item(
-            item_data={
-                "id": "item-002",
-                "file_path": str(source),
-                "operation": "pipeline",
-                "metadata": {
-                    "Series": "Saga",
-                    "Number": "1",
-                    "Writer": "Brian K. Vaughan",
-                },
-            },
-            job_config={
-                "steps": [1, 2],
-                "metadata_source": "item",
-                "trash_folder": str(trash_dir),
-            },
+    @pytest.mark.parametrize("payload", [{}, {"metadata": {"Title": "Untrusted"}}])
+    def test_process_worker_never_writes_one_xml_document(self, tmp_path, payload):
+        source = _create_test_cb7(tmp_path / "batman.cb7")
+        before = source.read_bytes()
+        result = MassConvertPipelineExecutor().process_item(
+            {"file_path": str(source), **payload},
+            {"steps": [1, 2, 4], "trash_folder": str(tmp_path / "trash")},
         )
-
-        assert result.result == ItemResult.COMPLETED
-        output = Path(result.after_state.get("path", ""))
-        with zipfile.ZipFile(output) as zf:
-            assert "ComicInfo.xml" in zf.namelist()
-            content = zf.read("ComicInfo.xml").decode("utf-8")
-            root = ET.fromstring(content)
-            assert root.findtext("Series") == "Saga"
-            assert root.findtext("Writer") == "Brian K. Vaughan"
-
-        debug_entries = [entry for entry in result.log_entries if entry[0] == "DEBUG"]
-        assert any("metadata source" in entry[1].lower() for entry in debug_entries)
-        assert any("item" in entry[1].lower() for entry in debug_entries)
+        assert result.result is ItemResult.FAILED
+        assert "paired" in result.error_message
+        assert source.read_bytes() == before
+        assert not source.with_suffix(".cbz").exists()
 
     def test_log_step_labels_follow_enabled_pipeline_order(self, tmp_path: Path) -> None:
-        """User-facing log labels should reflect the enabled steps, not internal ids."""
         source = _create_test_cb7(tmp_path / "detective.cb7", page_count=2)
-        trash_dir = tmp_path / ".trash"
-
-        executor = MassConvertPipelineExecutor()
-        result = executor.process_item(
-            item_data={
-                "id": "item-step-order",
-                "file_path": str(source),
-                "operation": "pipeline",
-                "metadata": {
-                    "Series": "Detective Comics",
-                    "Number": "1050",
-                },
-                "metadata_source": "item",
-            },
-            job_config={
-                "steps": [1, 2, 4],
-                "trash_folder": str(trash_dir),
-            },
+        result = MassConvertPipelineExecutor().process_item(
+            {"file_path": str(source)}, {"steps": [1, 4], "trash_folder": str(tmp_path / ".trash")}
         )
-
-        assert result.result == ItemResult.COMPLETED
-        debug_messages = [entry[1] for entry in result.log_entries if entry[0] == "DEBUG"]
-        assert any("Step 1/3" in message for message in debug_messages)
-        assert any("Step 2/3" in message for message in debug_messages)
-        assert any("Step 3/3" in message for message in debug_messages)
-        assert not any("Step 4/4" in message for message in debug_messages)
+        assert result.result is ItemResult.COMPLETED
+        messages = [entry[1] for entry in result.log_entries if entry[0] == "DEBUG"]
+        assert any("Step 1/2" in message for message in messages)
+        assert any("Step 2/2" in message for message in messages)
 
     def test_convert_only_pipeline(self, tmp_path: Path) -> None:
         """Legacy steps [1] still verify even without a metadata request."""
@@ -867,68 +809,29 @@ class TestRollback:
 class TestPipelineFailureEdgeCases:
     """Verify failure handling at individual pipeline steps."""
 
-    def test_step1_succeeds_step2_fails_no_trash(self, tmp_path: Path) -> None:
-        """Convert succeeds but metadata fails. Original must NOT be in trash."""
-        source = _create_test_cb7(tmp_path / "batman.cb7", page_count=2)
-        trash_dir = tmp_path / ".trash"
+    async def test_failed_pair_preparation_preserves_original(
+        self, tmp_path, session_factory, monkeypatch
+    ):
+        from contextlib import asynccontextmanager
 
-        # Use steps [1, 2] with metadata that will cause embed to fail
-        # by making the CBZ read-only after conversion. Since pipeline
-        # catches all exceptions, the item returns FAILED.
-        executor = MassConvertPipelineExecutor()
+        from pullbox.services import library_conversion_files
 
-        # We'll test that when step 2 fails, the original is NOT moved to trash.
-        # Force step 2 to fail by providing metadata but patching embed to raise.
-        import unittest.mock
+        executor, config, context, item, source, *_ = await _paired_item(session_factory, tmp_path)
+        before = source.read_bytes()
 
-        with unittest.mock.patch(
-            "pullbox.utilities.comicinfo.embed_comicinfo_in_cbz",
-            side_effect=OSError("Permission denied"),
-        ):
-            result = executor.process_item(
-                item_data={
-                    "id": "item-fail-meta",
-                    "file_path": str(source),
-                    "operation": "pipeline",
-                    "metadata": {"Series": "Batman"},
-                },
-                job_config={
-                    "steps": [1, 2],
-                    "metadata_source": "item",
-                    "trash_folder": str(trash_dir),
-                },
-            )
+        @asynccontextmanager
+        async def broken_stage(*args, **kwargs):
+            raise OSError("metadata staging failed")
+            yield
 
-        assert result.result == ItemResult.FAILED
-        # Original should NOT be in trash (pipeline failed before trash step)
-        assert not trash_dir.exists() or len(list(trash_dir.rglob("*.cb7"))) == 0
-        assert not (tmp_path / "batman.cbz").exists()
-
-    def test_metadata_step_skipped_when_no_metadata(self, tmp_path: Path) -> None:
-        """Step 2 with empty metadata produces WARNING, pipeline continues."""
-        source = _create_test_cb7(tmp_path / "saga.cb7", page_count=2)
-        trash_dir = tmp_path / ".trash"
-
-        executor = MassConvertPipelineExecutor()
-        result = executor.process_item(
-            item_data={
-                "id": "item-no-meta",
-                "file_path": str(source),
-                "operation": "pipeline",
-                # No metadata key at all
-            },
-            job_config={
-                "steps": [1, 2],
-                "metadata_source": "item",
-                "trash_folder": str(trash_dir),
-            },
+        monkeypatch.setattr(
+            library_conversion_files, "stage_cbz_metadata_interruptible", broken_stage
         )
-
-        assert result.result == ItemResult.COMPLETED
-        # Check that a WARNING log entry about no metadata was emitted
-        warning_entries = [e for e in result.log_entries if e[0] == "WARNING"]
-        assert len(warning_entries) >= 1
-        assert "no metadata" in warning_entries[0][1].lower()
+        result = await executor.process_item_async(item, config, context)
+        assert result.result is ItemResult.FAILED
+        assert source.read_bytes() == before
+        assert not source.with_suffix(".cbz").exists()
+        assert not any(p.is_file() for p in (tmp_path / "trash").rglob("*"))
 
     def test_step4_detects_corruption(self, tmp_path: Path) -> None:
         """Create a CBZ that passes conversion but has a bad zip entry. Step 4 should catch it."""
@@ -962,31 +865,6 @@ class TestPipelineFailureEdgeCases:
 
 class TestPipelineAdditionalEdgeCases:
     """Additional edge cases for mid-pipeline failures."""
-
-    def test_metadata_step_skipped_when_no_metadata(self, tmp_path: Path) -> None:
-        """Step 2 with empty metadata produces WARNING, pipeline continues."""
-        source = _create_test_cb7(tmp_path / "no_meta.cb7", page_count=2)
-        trash_dir = tmp_path / ".trash"
-
-        executor = MassConvertPipelineExecutor()
-        result = executor.process_item(
-            item_data={
-                "id": "fail-001",
-                "file_path": str(source),
-                "operation": "pipeline",
-                "metadata": {},  # empty metadata
-            },
-            job_config={
-                "steps": [1, 2],
-                "metadata_source": "item",
-                "trash_folder": str(trash_dir),
-            },
-        )
-
-        assert result.result == ItemResult.COMPLETED
-        # Should have a WARNING about no metadata
-        warnings = [e for e in result.log_entries if e[0] == "WARNING"]
-        assert len(warnings) >= 1
 
     def test_convert_only_defaults_to_library_trash(self, tmp_path: Path, monkeypatch) -> None:
         """Blank trash config falls back to the effective {library}/.trash path."""

@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import or_, select
 from sqlalchemy.orm import joinedload
 
-from pullbox.config import get_settings
 from pullbox.core.archive_format import cbz_output_path
 from pullbox.core.exceptions import ValidationError
 from pullbox.core.import_file_edition import saved_publication
@@ -112,7 +111,6 @@ async def build_mass_convert_preview(
         body.file_paths,
         trash_dir,
         repack_cbz=body.repack_cbz,
-        paired=body.embed_metadata and get_settings().metadata_paired_conversion_writer_enabled,
         embed_metadata=body.embed_metadata,
     )
     repacks = sum(path.suffix.lower() == ".cbz" for path in plan.files)

@@ -523,6 +523,7 @@ async def prepare_file_metadata(
     check_catalog_count: bool = False,
     automatic_pair: bool = False,
     interactive_review: bool = False,
+    expected_file_id: int | None = None,
 ) -> PreparedFileMetadata:
     """Release the clean read transaction before archive I/O; never fetch providers."""
     if session.new or session.dirty or session.deleted:
@@ -537,11 +538,10 @@ async def prepare_file_metadata(
         if propagation_fields is not None
         else false()
     )
-    files_for_issue = (
-        await session.execute(
-            select(LibraryFile.id, held).where(LibraryFile.issue_id == issue_id).limit(2)
-        )
-    ).all()
+    targets = select(LibraryFile.id, held).where(LibraryFile.issue_id == issue_id)
+    if expected_file_id is not None:
+        targets = targets.where(LibraryFile.id == expected_file_id)
+    files_for_issue = (await session.execute(targets.limit(2))).all()
     if len(files_for_issue) != 1:
         raise ArchiveMetadataBindingError("target_missing")
     file_id, awaiting_review = files_for_issue[0]

@@ -1,4 +1,4 @@
-"""The CI-only consumer must not publish competing paired metadata."""
+"""No synchronous worker can bypass the coordinated metadata writer."""
 
 import hashlib
 from pathlib import Path
@@ -19,7 +19,7 @@ from tests.integration.metadata_identity.test_library_paired_conversion import r
 @pytest.mark.parametrize("metron_member", ["MetronInfo.xml", "metadata/mEtRoNiNfO.xMl", None])
 @pytest.mark.parametrize("scope", ["manual", "folder", "library"])
 @pytest.mark.parametrize("steps", [[1, 2, 4], [1, 4]])
-async def test_mass_comicinfo_step_preserves_existing_pair_until_coordinated(
+async def test_sync_worker_refuses_metadata_jobs_and_preserves_existing_documents(
     identity_probe_db, tmp_path, monkeypatch, paired_enabled, metron_member, scope, steps
 ):
     monkeypatch.setenv("PULLBOX_METADATA_PAIRED_CONVERSION_WRITER_ENABLED", "true")
@@ -71,7 +71,7 @@ async def test_mass_comicinfo_step_preserves_existing_pair_until_coordinated(
         item = next(item for item in context["items"] if item["library_file_id"] == file_id)
         item["id"] = "preserve-existing-pair"
         processed = executor.process_item(item, config, context)
-        if metron_member is not None and 2 in steps:
+        if 2 in steps:
             assert processed.result is ItemResult.FAILED, "CI-only rewrite published competing XML"
             assert "MetronInfo.xml" in processed.error_message
             assert source.read_bytes() == original
@@ -81,7 +81,7 @@ async def test_mass_comicinfo_step_preserves_existing_pair_until_coordinated(
             assert processed.result is ItemResult.COMPLETED, processed.error_message
             with ZipFile(processed.after_state["path"]) as archive:
                 ci = ElementTree.fromstring(archive.read("ComicInfo.xml"))
-                assert ci.findtext("Number") == ("50-O" if 2 in steps else "50-X")
+                assert ci.findtext("Number") == "50-X"
             restored = executor.rollback_item(
                 {
                     "id": item["id"],

@@ -187,9 +187,9 @@ async def test_same_path_protected_sources_remain_untouched(identity_probe_db, t
     before = _file_snapshot(source)
     try:
         result = await execute(executor, config, context, item)
-        assert result.result is (
-            ItemResult.FAILED if condition == "conflict" else ItemResult.SKIPPED
-        )
+        assert result.result is ItemResult.SKIPPED
+        if condition == "conflict":
+            assert result.after_state["outcome"] == "metadata_review"
         assert _file_snapshot(source) == before
         assert not list(tmp_path.rglob(".pullbox-conversion-*"))
     finally:

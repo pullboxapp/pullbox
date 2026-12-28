@@ -54,6 +54,7 @@ async def test_mass_convert_preview_folder_scope_excludes_trash_folder(
     preview = await build_mass_convert_preview(
         MassConvertPreviewRequest(
             scope="folder",
+            embed_metadata=False,
             file_paths=[str(library)],
             trash_folder=str(trash),
         ),
@@ -85,6 +86,7 @@ async def test_mass_convert_preview_manual_scope_infers_supported_formats(
     preview = await build_mass_convert_preview(
         MassConvertPreviewRequest(
             scope="manual",
+            embed_metadata=False,
             file_paths=[str(pdf), str(cb7), str(ignored)],
             trash_folder=str(tmp_path / ".trash"),
         ),

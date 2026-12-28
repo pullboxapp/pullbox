@@ -179,8 +179,7 @@ async def read_archive_metadata_binding(
         file.file_modified_at,
         metadata,
         placed.archive_format if placed and not protected else None,
-        verified_collection=file.file_format is FileFormat.CBZ
-        and await verified_collection(session, metadata),
+        verified_collection=await verified_collection(session, metadata),
     )
 
 

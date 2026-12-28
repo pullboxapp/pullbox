@@ -10,7 +10,7 @@ pytestmark = pytest.mark.e2e
 
 
 @pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 390), ("tron", 1280)])
-@pytest.mark.parametrize("paired", [True, False], ids=["paired", "comicinfo-only"])
+@pytest.mark.parametrize("paired", [True, False], ids=["library-flag-on", "library-flag-off"])
 def test_mass_paired_metadata_copy_and_keyboard_toggle(
     authed_page, seeded_server, monkeypatch, theme, width, paired
 ):
@@ -24,14 +24,10 @@ def test_mass_paired_metadata_copy_and_keyboard_toggle(
     page.goto(f"{seeded_server}/utilities/mass-convert")
     page.evaluate("theme => applyTheme(theme)", theme)
 
-    label = "Embed paired metadata" if paired else "Embed ComicInfo.xml"
+    label = "Synchronize metadata"
     expect(page.get_by_text(label, exact=True)).to_be_visible()
     help_text = page.locator("#utilities-mass-convert-metadata-help")
-    expect(help_text).to_contain_text(
-        "ComicInfo.xml and MetronInfo.xml" if paired else "This step updates only ComicInfo.xml."
-    )
-    if not paired:
-        expect(help_text).to_contain_text("MetronInfo.xml")
+    expect(help_text).to_contain_text("ComicInfo.xml and MetronInfo.xml")
     expect(help_text).to_be_visible()
     checkbox = page.locator('input[x-model="steps.metadata"]')
     expect(checkbox).to_be_checked()

@@ -1,6 +1,7 @@
 """Mass convert pipeline executor — chains convert, metadata, and verify steps.
 
-Conversion and verification are mandatory. Metadata embedding is optional.
+Conversion and verification are mandatory. Optional XML synchronization
+uses the coordinated asynchronous writer, never a second pass over the output.
 Existing CBZ files are repacked only when explicitly requested.
 
 Each step runs sequentially per item. If any step fails, the item is
@@ -13,10 +14,8 @@ import json
 import os
 import time
 from contextlib import asynccontextmanager
-from datetime import date
 from pathlib import Path
 from typing import Any
-from zipfile import ZipFile
 
 import structlog
 from sqlalchemy import select
@@ -26,9 +25,7 @@ from sqlalchemy.orm import joinedload
 from pullbox.core.archive_format import cbz_output_path
 from pullbox.core.exceptions import JobCancelledError, ValidationError
 from pullbox.core.file_safety import classify_resource_safety_exception
-from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile, LibraryFileStorageMode
-from pullbox.models.series import Series
 from pullbox.utilities.base_executor import (
     ApplyResult,
     ExecutionMode,
@@ -39,8 +36,6 @@ from pullbox.utilities.base_executor import (
     RuntimeLogEntry,
 )
 from pullbox.utilities.cancellation import check_cancelled
-from pullbox.utilities.comicinfo import issue_web_fields, preserve_archive_mode
-from pullbox.utilities.comicinfo_creators import load_batch_comicinfo_creator_fields
 from pullbox.utilities.executors.conversion_checksums import (
     check_input,
     check_output,
@@ -54,7 +49,6 @@ from pullbox.utilities.executors.mass_paired_conversion import (
 )
 from pullbox.utilities.executors.utility_archive_work import (
     convert_utility_file,
-    embed_utility_metadata,
     verify_utility_archive,
 )
 from pullbox.utilities.mass_convert_plan import plan_mass_convert
@@ -66,56 +60,6 @@ from pullbox.utilities.settings import (
 logger = structlog.get_logger(__name__)
 
 _PIPELINE_STEP_ORDER = (1, 2, 4)
-
-
-def _guard_existing_metadata_pair(path: Path) -> None:
-    with ZipFile(path) as archive:
-        contains_metroninfo = any(
-            not entry.is_dir()
-            and entry.filename.replace("\\", "/").rsplit("/", 1)[-1].casefold() == "metroninfo.xml"
-            for entry in archive.infolist()
-        )
-    if contains_metroninfo:
-        raise ValueError(
-            "This file contains MetronInfo.xml. Updating only ComicInfo.xml could leave the "
-            "two documents in disagreement. The original was left unchanged. To review both, "
-            "use Edit metadata on the issue page and select Review comic file if shown. "
-            "To convert without a metadata update, "
-            "turn off Embed ComicInfo.xml and start a new conversion."
-        )
-
-
-def _build_comicinfo_metadata(
-    library_file: LibraryFile,
-    credits: dict[int, dict[str, str]],
-) -> dict[str, Any]:
-    metadata: dict[str, Any] = {}
-    issue = library_file.issue
-    series = issue.series if issue is not None else None
-    publisher = series.publisher if series is not None else None
-
-    if series is not None:
-        metadata["Series"] = series.title
-        if series.year_start is not None:
-            metadata["Year"] = series.year_start
-    if issue is not None:
-        metadata.update(issue_web_fields(issue.comicvine_id, issue.comicvine_url))
-        metadata.update(credits.get(issue.id, {}))
-        number = issue.effective_issue_number_text
-        if number:
-            metadata["Number"] = number
-        if issue.title:
-            metadata["Title"] = issue.title
-        if issue.description:
-            metadata["Summary"] = issue.description
-        if isinstance(issue.release_date, date):
-            metadata["Year"] = issue.release_date.year
-            metadata["Month"] = issue.release_date.month
-            metadata["Day"] = issue.release_date.day
-    if publisher is not None and publisher.name:
-        metadata["Publisher"] = publisher.name
-
-    return metadata
 
 
 def _resolve_effective_trash_directory(trash_folder: str | None) -> Path:
@@ -226,8 +170,6 @@ class MassConvertPipelineExecutor(JobExecutor):
     async def _enrich_paths_with_library_data(
         session: Any,
         candidate_paths: list[Path],
-        *,
-        include_credits: bool,
     ) -> list[dict[str, Any]]:
         if not candidate_paths:
             return []
@@ -236,21 +178,11 @@ class MassConvertPipelineExecutor(JobExecutor):
         result = await session.execute(
             select(LibraryFile)
             .options(
-                joinedload(LibraryFile.issue).joinedload(Issue.series).joinedload(Series.publisher),
                 joinedload(LibraryFile.library_root),
             )
             .where(LibraryFile.file_path.in_(normalized_paths))
         )
         tracked_files = {row.file_path: row for row in result.scalars().all()}
-        credits = (
-            await load_batch_comicinfo_creator_fields(
-                session,
-                (f.issue_id for f in tracked_files.values() if f.issue_id is not None),
-            )
-            if include_credits
-            else {}
-        )
-
         items: list[dict[str, Any]] = []
         for path in candidate_paths:
             item: dict[str, Any] = {
@@ -266,10 +198,6 @@ class MassConvertPipelineExecutor(JobExecutor):
                     item["trash_relative_path"] = _relative_trash_path(
                         path, Path(tracked.library_root.path)
                     )
-                metadata = _build_comicinfo_metadata(tracked, credits)
-                if metadata:
-                    item["metadata"] = metadata
-                    item["metadata_source"] = "library"
             items.append(item)
         return items
 
@@ -284,7 +212,6 @@ class MassConvertPipelineExecutor(JobExecutor):
             if paired_mass_enabled(job_config)
             else {}
         )
-        include_credits = not runtime_context and 2 in job_config.get("steps", [1])
         referenced_paths = list(
             (
                 await session.execute(
@@ -306,7 +233,6 @@ class MassConvertPipelineExecutor(JobExecutor):
             selections,
             trash_dir,
             repack_cbz=job_config.get("repack_cbz") is True,
-            paired=bool(runtime_context),
             embed_metadata=2 in job_config.get("steps", [1]),
         )
         paths = list(plan.files)
@@ -316,7 +242,6 @@ class MassConvertPipelineExecutor(JobExecutor):
                 await self._enrich_paths_with_library_data(
                     session,
                     paths[start : start + 400],
-                    include_credits=include_credits,
                 )
             )
         parent = None
@@ -418,10 +343,14 @@ class MassConvertPipelineExecutor(JobExecutor):
                     ItemResult.SKIPPED,
                     warning_message="Repacking existing CBZ files was not selected.",
                 )
+            if 2 in steps:
+                raise ValueError(
+                    "Metadata synchronization requires the paired ComicInfo.xml and MetronInfo.xml "
+                    "worker. Preview Mass Convert again."
+                )
             original = check_input(source, item_data, job_context)
             current_path = source
             target_path = cbz_output_path(source)
-            embed_metadata = 2 in steps and bool(item_data.get("metadata"))
 
             # ── Step 1: Convert to CBZ ─────────────────────────
             if 1 in steps:
@@ -443,8 +372,6 @@ class MassConvertPipelineExecutor(JobExecutor):
                     temp_target = source.with_name(f"{source.stem}._mass_convert_.cbz")
                     if temp_target.exists():
                         raise FileExistsError(f"Temporary target already exists: {temp_target}")
-                    if embed_metadata:
-                        temp_target.touch(mode=0o600, exist_ok=False)
                     created_paths.append(temp_target)
                     convert_utility_file(source, "cbz", temp_target)
                     current_path = temp_target
@@ -460,8 +387,6 @@ class MassConvertPipelineExecutor(JobExecutor):
                         )
                     )
                 else:
-                    if embed_metadata:
-                        target_path.touch(mode=0o600, exist_ok=False)
                     created_paths.append(target_path)
                     convert_utility_file(source, "cbz", target_path)
                     current_path = target_path
@@ -473,71 +398,6 @@ class MassConvertPipelineExecutor(JobExecutor):
                                 "step": display_steps[1],
                                 "pipeline_step": 1,
                                 "target_path": str(target_path),
-                            },
-                        )
-                    )
-
-            # ── Step 2: Embed ComicInfo.xml ────────────────────
-            check_cancelled()
-            if 2 in steps and current_path.suffix.lower() == ".cbz":
-                metadata = item_data.get("metadata", {})
-                metadata_source = str(
-                    item_data.get("metadata_source")
-                    or job_config.get("metadata_source")
-                    or "unknown"
-                )
-                log_entries.append(
-                    (
-                        "DEBUG",
-                        "Step "
-                        f"{display_steps[2]}/{total_steps}: embedding ComicInfo.xml into "
-                        f"{current_path.name}",
-                        {
-                            "step": display_steps[2],
-                            "pipeline_step": 2,
-                            "target_path": str(current_path),
-                        },
-                    )
-                )
-                if metadata:
-                    _guard_existing_metadata_pair(current_path)
-                    log_entries.append(
-                        (
-                            "DEBUG",
-                            "Metadata source: "
-                            f"{metadata_source} ({len(metadata)} fields) "
-                            f"for {current_path.name}",
-                            {
-                                "step": display_steps[2],
-                                "pipeline_step": 2,
-                                "source": metadata_source,
-                                "fields": len(metadata),
-                            },
-                        )
-                    )
-                    embed_utility_metadata(current_path, metadata)
-                    log_entries.append(
-                        (
-                            "INFO",
-                            f"ComicInfo.xml embedded in {current_path.name}",
-                            {
-                                "step": display_steps[2],
-                                "pipeline_step": 2,
-                                "fields": len(metadata),
-                            },
-                        )
-                    )
-                else:
-                    log_entries.append(
-                        (
-                            "WARNING",
-                            "No metadata available from "
-                            f"{metadata_source} for {current_path.name}, "
-                            "skipping step 2",
-                            {
-                                "step": display_steps[2],
-                                "pipeline_step": 2,
-                                "source": metadata_source,
                             },
                         )
                     )
@@ -571,9 +431,6 @@ class MassConvertPipelineExecutor(JobExecutor):
             # ── Move original to trash ─────────────────────────
             # Once source replacement starts, finish and return its rollback journal.
             check_cancelled()
-            if embed_metadata:
-                with current_path.open("rb") as output:
-                    preserve_archive_mode(output.fileno(), source.stat().st_mode)
             output_proof = check_output(original, current_path)
             check_cancelled()
             original_trash_path: str | None = None
@@ -618,7 +475,7 @@ class MassConvertPipelineExecutor(JobExecutor):
                     "original_path": original_trash_path,
                     "source_digest": original.digest,
                     "output_proof": published_output(output_proof, current_path),
-                    "metadata_embedded": bool(2 in steps and item_data.get("metadata")),
+                    "metadata_embedded": False,
                     "verified": True,
                 },
                 duration_ms=duration_ms,

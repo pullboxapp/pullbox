@@ -13,7 +13,6 @@ from uuid import UUID
 import structlog
 from sqlalchemy import func, select
 
-from pullbox.config import get_settings
 from pullbox.core.exceptions import JobCancelledError, ValidationError
 from pullbox.models import LibraryFile
 from pullbox.models.library import LibraryFileStorageMode
@@ -22,14 +21,19 @@ from pullbox.services.archive_metadata_binding import (
     ArchiveMetadataBindingError,
     require_unowned_metadata_file,
 )
+from pullbox.services.archive_metadata_publication import _file_work
+from pullbox.services.archive_metadata_rendering import ArchiveMetadataRenderError
+from pullbox.services.issue_file_metadata import file_metadata_error, prepare_file_metadata
 from pullbox.services.library_conversion_files import (
     decode_plan,
     inspect_conversion,
     matches,
     require_writable_conversion_source,
+    verify_conversion_source,
 )
 from pullbox.services.library_conversion_recovery import read_conversion_binding, recover_conversion
 from pullbox.services.library_convert_service import convert_library_file
+from pullbox.services.metadata_sync import pair_review_reason
 from pullbox.utilities.base_executor import ItemResult, ProcessedItem
 from pullbox.utilities.executors.rollback_registration import registration
 from pullbox.utilities.import_guards import ensure_no_active_import_file_mutation
@@ -39,7 +43,7 @@ logger = structlog.get_logger(__name__)
 
 
 def paired_mass_enabled(config: dict[str, Any]) -> bool:
-    return get_settings().metadata_paired_conversion_writer_enabled and 2 in config.get("steps", [])
+    return 2 in config.get("steps", [])
 
 
 async def completed_receipt(factory: Any, item_id: str) -> ProcessedItem | None:
@@ -112,7 +116,7 @@ async def process_paired_mass(
     item_id = item_data["id"]
     source = Path(item_data["file_path"])
     factory = context["factory"]
-    task: asyncio.Task[Any] | None = None
+    task: asyncio.Task[ProcessedItem | None] | None = None
 
     def skipped(reason: str) -> ProcessedItem:
         return ProcessedItem(
@@ -123,6 +127,11 @@ async def process_paired_mass(
             after_state={"path": str(source), "reason": reason},
             log_entries=[("WARNING", reason, {})],
         )
+
+    def review(reason: str) -> ProcessedItem:
+        result = skipped(reason)
+        result.after_state.update(outcome="metadata_review", issue_id=issue_id)
+        return result
 
     async def check_control(job_id: str) -> None:
         async with factory() as session:
@@ -138,9 +147,7 @@ async def process_paired_mass(
         if source.suffix.casefold() == ".cbz" and config.get("repack_cbz") is not True:
             return skipped("Repacking existing CBZ files was not selected.")
         if not paired_mass_enabled(config):
-            raise ValidationError(
-                "Paired conversion was disabled. Queue a new job after reviewing settings."
-            )
+            raise ValidationError("Metadata synchronization was not requested.")
         if source.suffix.casefold() not in {".cbz", ".cb7", ".cbr", ".pdf"}:
             return skipped(
                 "Paired Mass Convert supports managed CBZ, CBR, CB7, and PDF files only."
@@ -161,9 +168,11 @@ async def process_paired_mass(
                 return skipped(
                     "Referenced files cannot be converted; the source was left unchanged."
                 )
+            issue_id = file.issue_id
+            file_id = file.id
             await require_unowned_metadata_file(session, file.id)
             try:
-                await read_conversion_binding(session, source)
+                binding = await read_conversion_binding(session, source)
             except ValidationError:
                 return skipped(
                     "This library root does not allow managed conversion; "
@@ -186,7 +195,56 @@ async def process_paired_mass(
             item.before_state = json.dumps(before)
         await check_control(job_id)
 
-        async def convert() -> None:
+        async def convert() -> ProcessedItem | None:
+            async with factory() as reader:
+                try:
+                    prepared = await prepare_file_metadata(
+                        reader,
+                        issue_id,
+                        expected_file_id=file_id,
+                        check_catalog_count=True,
+                        automatic_pair=True,
+                    )
+                except ArchiveMetadataBindingError as exc:
+                    if exc.code == "source_changed" and binding.expected_digest:
+                        # Stat drift may preempt the converter's normal input checksum check.
+                        await _file_work(
+                            lambda stop: verify_conversion_source(
+                                source, binding.expected_digest, stop
+                            )
+                        )
+                    if exc.code not in {
+                        "identity_requires_review",
+                        "metadata_requires_review",
+                        "parent_identity_missing",
+                        "partial_issue",
+                    }:
+                        raise ValidationError(file_metadata_error(exc)) from exc
+                    return review(file_metadata_error(exc))
+                except ArchiveMetadataRenderError as exc:
+                    if exc.code in {
+                        "archive_unreadable",
+                        "archive_decompressed_size",
+                        "unsafe_comicinfo_archive",
+                        "approval_changed",
+                        "file_changed",
+                    }:
+                        raise ValidationError(file_metadata_error(exc)) from exc
+                    return review(file_metadata_error(exc))
+            preview = prepared.preview
+            if preview.file_id != file_id or prepared.target.path != source:
+                raise ValidationError("The issue file changed. Preview Mass Convert again.")
+            if (
+                preview.publisher_id_removal
+                or preview.rating_confirmation
+                or preview.credit_removals
+            ):
+                return review("Confirm the proposed changes in Edit metadata before converting.")
+            if not (preview.ready and preview.unchanged and not preview.conflicts) and (
+                reason := pair_review_reason(prepared, allow_conversion=True)
+            ):
+                return review(reason)
+            await check_control(job_id)
             async with factory() as session:
                 await convert_library_file(
                     session,
@@ -195,15 +253,19 @@ async def process_paired_mass(
                     trash_relative_path=item_data.get("trash_relative_path") or source.name,
                     operation_id=UUID(item_id),
                     require_paired_metadata=True,
+                    reviewed_metadata=prepared,
+                    file_sync=True,
                     repack_cbz=config.get("repack_cbz") is True,
                 )
+            return None
 
         task = asyncio.create_task(convert())
         while not task.done():
             done, _ = await asyncio.wait({task}, timeout=0.2)
             if not done:
                 await check_control(job_id)
-        await task
+        if held := await task:
+            return held
         receipt = await completed_receipt(factory, item_id)
         if receipt is None:
             raise ValidationError(

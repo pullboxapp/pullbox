@@ -104,7 +104,7 @@ class TestUtilitiesRouteContracts:
         assert (
             overview_response.text.count('<span class="utility-launch-tag">Bulk Action</span>') == 2
         )
-        assert "Batch convert to CBZ with ComicInfo embedding" in mass_convert_response.text
+        assert "Convert to CBZ with optional metadata synchronization" in mass_convert_response.text
         assert "Apply naming rules with auto-preview" in mass_rename_response.text
         assert mass_convert_response.text.count("Bulk Action") == 1
         assert mass_rename_response.text.count("Bulk Action") == 1
@@ -411,15 +411,15 @@ class TestUtilitiesRouteContracts:
         response = await authenticated_client.get("/utilities/mass-convert")
 
         assert response.status_code == 200
-        assert ("Embed paired metadata" in response.text) is paired_enabled
-        assert ("Embed ComicInfo.xml" in response.text) is not paired_enabled
-        assert ("Convert to CBZ with reconciled metadata" in response.text) is paired_enabled
-        assert ("ComicInfo.xml and MetronInfo.xml" in response.text) is paired_enabled
+        assert "Synchronize metadata" in response.text
+        assert "Embed ComicInfo.xml" not in response.text
+        assert "Convert to CBZ with optional metadata synchronization" in response.text
+        assert "ComicInfo.xml and MetronInfo.xml" in response.text
         assert "Existing managed CBZ files stay at the same path" in response.text
         assert 'x-model="repackCbz"' in response.text
         assert 'x-model="steps.verify"' not in response.text
         assert 'aria-describedby="utilities-mass-convert-metadata-help"' in response.text
-        assert ("This step updates only ComicInfo.xml." in response.text) is not paired_enabled
+        assert "This step updates only ComicInfo.xml." not in response.text
         assert 'x-model="steps.metadata"' in response.text
         assert 'data-testid="utilities-mass-convert-footer-dock"' in response.text
 
@@ -443,10 +443,10 @@ class TestUtilitiesRouteContracts:
         assert 'data-testid="utilities-mass-convert-scope-files"' in response.text
         assert 'data-testid="utilities-mass-convert-preview-table"' in response.text
         assert 'data-testid="utilities-mass-convert-start"' in response.text
-        assert "Batch convert to CBZ with ComicInfo embedding" in response.text
+        assert "Convert to CBZ with optional metadata synchronization" in response.text
         assert "Pipeline Steps" in response.text
         assert "Convert to CBZ" in response.text
-        assert "Embed ComicInfo.xml" in response.text
+        assert "Synchronize metadata" in response.text
         assert "Verify integrity" in response.text
         assert "Required" in response.text
         assert "Optional" in response.text

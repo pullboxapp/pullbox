@@ -82,9 +82,17 @@ checks the converted bytes, not the original archive.
 Mass Convert previews and queues CBR, CB7 and PDF files by default. Existing
 CBZ files require **Advanced options > Repack existing CBZ files** for each
 job. Repacking preserves the path and saves the original in Trash. All jobs
-verify the output before replacing the original, even with metadata embedding
+verify the output before replacing the original, even with synchronization
 disabled. If the eligible file selection changes before dispatch, preview
 again rather than converting a different set of files.
+
+**Synchronize metadata** requires a managed file linked to an issue. Mass
+Convert checks that specific copy using the existing-file reconciliation
+rules before staging ComicInfo.xml and MetronInfo.xml together. Verified
+collections use CollectionTitle without turning the title into a new story.
+Conflicting files stay untouched for review in Edit metadata; other files
+can finish. With synchronization off, conversion preserves embedded metadata
+without applying library values.
 
 ## Historical Checksum Recovery
 

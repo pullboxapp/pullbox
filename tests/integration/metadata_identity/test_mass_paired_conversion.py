@@ -414,8 +414,9 @@ async def test_mass_metadata_conflict_remains_actionable_without_publication(
         (await session.get(Issue, file.issue_id)).issue_number_text = "50-o"
     before = source.read_bytes(), source.stat()
     result = await execute(executor, config, context, item)
-    assert result.result is ItemResult.FAILED
-    assert "metadata" in result.error_message and "Review" in result.error_message
+    assert result.result is ItemResult.SKIPPED
+    assert result.after_state["outcome"] == "metadata_review"
+    assert "metadata" in result.warning_message
     assert (source.read_bytes(), source.stat()) == before
     assert not source.with_suffix(".cbz").exists()
 
@@ -443,7 +444,7 @@ async def test_mass_lost_success_acknowledgement_keeps_rollback_receipt(
     assert not source.exists()
 
 
-@pytest.mark.parametrize("enabled,steps", [(False, [1, 2, 4]), (True, [1, 4])])
+@pytest.mark.parametrize("enabled,steps", [(False, [1, 4]), (True, [1, 4])])
 async def test_mass_legacy_context_stays_picklable_when_paired_step_is_off(
     identity_probe_db, tmp_path, monkeypatch, enabled, steps
 ):

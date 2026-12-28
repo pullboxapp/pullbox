@@ -158,6 +158,7 @@ async def convert_library_file(
     require_paired_metadata: bool = False,
     repack_cbz: bool = False,
     reviewed_metadata: PreparedFileMetadata | None = None,
+    file_sync: bool = False,
     acquisition: bool = False,
     check_control: ControlCheck | None = None,
     progress: ProgressCallback | None = None,
@@ -165,6 +166,8 @@ async def convert_library_file(
     """Own the conversion session lifecycle, retaining recoverable public artifacts."""
     if session.new or session.dirty or session.deleted or session.in_nested_transaction():
         raise ValidationError("Conversion requires a clean session.")
+    if file_sync and (not require_paired_metadata or reviewed_metadata is None or acquisition):
+        raise ValidationError("File synchronization requires an existing-file metadata plan.")
     source = source.absolute()
     operation_id = operation_id or uuid4()
     target = cbz_output_path(source)
@@ -203,7 +206,10 @@ async def convert_library_file(
             if reviewed_metadata is not None:
                 if (
                     not reviewed_metadata.preview.ready
-                    or not reviewed_metadata.preview.converts_to_cbz
+                    or not (
+                        reviewed_metadata.preview.converts_to_cbz
+                        or (file_sync and repack_cbz and source == target)
+                    )
                     or reviewed_metadata.target.path != source
                     or reviewed_metadata.target.binding != captured
                 ):
@@ -248,6 +254,10 @@ async def convert_library_file(
             shared_choices=reviewed_metadata.shared_choices if reviewed_metadata else None,
             projection=projection,
             issue_only=acquisition,
+            file_sync=reviewed_metadata if file_sync else None,
+            verified_collection=bool(
+                reviewed_metadata and reviewed_metadata.target.binding.verified_collection
+            ),
             corrections=reviewed_metadata.comicinfo_corrections
             if reviewed_metadata
             else frozenset(),

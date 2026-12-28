@@ -140,6 +140,7 @@ async def test_mass_convert_preview_manual_scope_filters_and_dedupes_candidates(
     preview = await build_mass_convert_preview(
         MassConvertPreviewRequest(
             scope="manual",
+            embed_metadata=False,
             file_paths=[
                 str(cbr_file),
                 str(cb7_file),
@@ -190,6 +191,7 @@ async def test_mass_convert_preview_folder_scope_scans_supported_files(
         MassConvertPreviewRequest(
             scope="folder",
             repack_cbz=True,
+            embed_metadata=False,
             file_paths=[str(folder)],
             trash_folder=str(trash_dir),
         ),

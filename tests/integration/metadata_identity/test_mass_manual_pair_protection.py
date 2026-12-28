@@ -56,7 +56,7 @@ async def test_legacy_conversion_keeps_existing_pair(
                 item["id"] = "blocked-embed"
                 blocked = executor.process_item(item, config, context)
                 assert blocked.result is ItemResult.FAILED
-                assert "turn off Embed ComicInfo.xml" in blocked.error_message
+                assert "paired ComicInfo.xml and MetronInfo.xml" in blocked.error_message
                 assert source.read_bytes() == original
                 assert not source.with_suffix(".cbz").exists()
                 config["steps"] = [1, 4]
@@ -136,9 +136,7 @@ async def test_explicitly_written_pair_stays_protected_with_automatic_writing_of
             processed = executor.process_item(item, config, context)
             assert processed.result is ItemResult.FAILED, "Automatic flag bypassed pair protection"
             assert "MetronInfo.xml" in processed.error_message
-            assert "Edit metadata on the issue page" in processed.error_message
-            assert "Review comic file" in processed.error_message
-            assert "turn off Embed ComicInfo.xml" in processed.error_message
+            assert "Preview Mass Convert again" in processed.error_message
             assert path.read_bytes() == original
             assert not path.with_name(f"{path.stem}._mass_convert_.cbz").exists()
     finally:
