@@ -229,6 +229,79 @@ async def _seed_series(
 # ── Bulk Monitor Update Tests ─────────────────────────────────────────
 
 
+class TestMonitoringPreview:
+    async def test_preview_is_read_only_and_explains_search_eligibility(self, client, _db_factory):
+        from datetime import date
+
+        from pullbox.models.pending_match import PendingMatch
+
+        ids = await _seed_series(_db_factory, count=4, monitored=False)
+        async with _db_factory.begin() as db:
+            issues = (
+                await db.scalars(
+                    select(Issue).where(Issue.issue_number == 1).order_by(Issue.series_id)
+                )
+            ).all()
+            issues[1].store_date = date(2099, 10, 10)
+            issues[2].manual_skip = True
+            db.add(
+                PendingMatch(
+                    issue_id=issues[3].id,
+                    release_title="Review",
+                    download_url="https://example.invalid",
+                    confidence="low",
+                )
+            )
+        payload = {"series_ids": ids, "monitored": True}
+        response = await client.post("/api/v1/series/monitor-preview", json=payload)
+        assert response.status_code == 200
+        plan = response.json()
+        assert plan["series_changes"] == 4
+        assert plan["issue_changes"] == 3
+        assert plan["eligible_now"] == plan["waiting_release"] == plan["waiting_review"] == 1
+        async with _db_factory() as db:
+            assert not await db.scalar(select(Series.id).where(Series.monitored))
+            assert not await db.scalar(select(Issue.id).where(Issue.status == IssueStatus.WANTED))
+        confirm = {**payload, "preview_token": plan["token"]}
+        assert (await client.patch("/api/v1/series/bulk", json=confirm)).status_code == 200
+        assert (await client.patch("/api/v1/series/bulk", json=confirm)).status_code == 409
+        async with _db_factory() as db:
+            assert (await db.get(Issue, issues[2].id)).status == IssueStatus.SKIPPED
+            assert (await db.get(Issue, issues[3].id)).status == IssueStatus.WANTED
+
+    async def test_same_count_substitution_and_preview_changes_are_rejected(
+        self, client, _db_factory
+    ):
+        ids = await _seed_series(_db_factory, count=2)
+        payload = {"series_ids": ids, "monitored": False}
+        response = await client.post("/api/v1/series/monitor-preview", json=payload)
+        assert response.status_code == 200
+        plan = response.json()
+        assert plan["issue_changes"] == 2
+        confirm = {**payload, "preview_token": plan["token"]}
+        for change in ({"series_ids": ids[:1]}, {"monitored": True}, {"preview_token": "invalid"}):
+            stale = await client.patch("/api/v1/series/bulk", json={**confirm, **change})
+            assert stale.status_code == 409
+        async with _db_factory.begin() as db:
+            first = await db.scalar(
+                select(Issue).where(Issue.series_id == ids[0], Issue.status == IssueStatus.WANTED)
+            )
+            first.manual_skip = True
+            db.add(Issue(series_id=ids[0], issue_number=3, status=IssueStatus.WANTED))
+        stale = await client.patch("/api/v1/series/bulk", json=confirm)
+        assert stale.status_code == 409
+        async with _db_factory() as db:
+            assert not await db.scalar(select(Series.id).where(~Series.monitored))
+            assert not await db.scalar(select(Issue.id).where(Issue.status == IssueStatus.SKIPPED))
+
+    async def test_preview_requires_all_selected_series(self, client, _db_factory):
+        ids = await _seed_series(_db_factory)
+        response = await client.post(
+            "/api/v1/series/monitor-preview", json={"series_ids": [*ids, 9999], "monitored": False}
+        )
+        assert response.status_code == 409
+
+
 class TestBulkMonitorUpdate:
     """PATCH /api/v1/series/bulk — update monitored status."""
 

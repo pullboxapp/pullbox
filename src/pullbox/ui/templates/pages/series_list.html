@@ -74,6 +74,9 @@
     visibleSelectionIds: [],
     selectionAnchorId: null,
     bulkBusy: false,
+    monitorPlan: null,
+    monitorError: '',
+    monitorLoading: null,
     selectAllMatchingBusy: false,
     totalMatchingCount: {{ total }},
     toolbarMode: 'browse',
@@ -142,6 +145,7 @@
       return this.selectedIds.includes(String(seriesId));
     },
     handleSelectionClick(seriesId, checked, shiftKey, additiveKey) {
+      if (this.selectionBusy()) return;
       const resolved = window.pbResolveCheckboxSelection({
         selectedIds: this.selectedIds,
         visibleIds: this.visibleIds(),
@@ -186,6 +190,7 @@
       this.syncToolbarMode();
     },
     doneSelectMode() {
+      if (this.selectionBusy()) return;
       this.selectedIds = [];
       this.selectionAnchorId = null;
       this.resetDeleteConfirm();
@@ -209,6 +214,7 @@
       return this.visibleIds().some((id) => this.isSelected(id));
     },
     setVisibleSelection(checked) {
+      if (this.selectionBusy()) return;
       const visible = this.visibleIds();
       const hiddenSelections = this.selectedIds.filter((id) => !visible.includes(id));
       if (!checked) {
@@ -231,7 +237,7 @@
       this.setVisibleSelection(true);
     },
     async selectAllMatching() {
-      if (this.bulkBusy || this.selectAllMatchingBusy) {
+      if (this.selectionBusy()) {
         return;
       }
 
@@ -273,7 +279,7 @@
       }
     },
     deselectAll() {
-      if (this.bulkBusy || this.selectAllMatchingBusy) {
+      if (this.selectionBusy()) {
         return;
       }
       this.selectedIds = [];
@@ -295,12 +301,12 @@
       }
     },
     async openDeleteConfirm() {
-      if (this.bulkBusy || this.deleteContextLoading || this.selectedIds.length === 0) {
+      if (this.selectionBusy() || !this.selectedIds.length || this.selectedIds.length > {{ delete_limit }}) {
         return;
       }
       const deleteTargetIds = this.selectedIds.map((id) => Number(id));
       const ready = await this.loadDeleteContext(deleteTargetIds);
-      if (!ready) {
+      if (!ready || !this.sameSelection(deleteTargetIds)) {
         return;
       }
       this.deleteMode = 'bulk';
@@ -348,7 +354,11 @@
       if (this.bulkBusy) {
         return;
       }
-      if (this.deleteTargetIds.length === 0) {
+      if (!this.deleteTargetIds.length || this.deleteTargetIds.length > {{ delete_limit }}) {
+        return;
+      }
+      if (this.deleteMode === 'bulk' && !this.sameSelection(this.deleteTargetIds)) {
+        this.deleteError = 'The selection changed. Close this window and review it again.';
         return;
       }
       this.deleteError = '';
@@ -522,42 +532,96 @@
         this.dispatchToast(`Unable to search ${payload.title} right now`, 'error');
       }
     },
-    async applyBulkMonitored(monitored) {
-      if (this.bulkBusy || this.selectedIds.length === 0) {
+    selectionBusy() {
+      return this.bulkBusy || this.selectAllMatchingBusy || this.deleteContextLoading ||
+        this.showDeleteConfirm || !!this.monitorPlan;
+    },
+    sameSelection(ids) {
+      return ids.length === this.selectedIds.length &&
+        ids.every((id, index) => id === Number(this.selectedIds[index]));
+    },
+    cancelMonitoring() {
+      if (this.bulkBusy || !this.monitorPlan) return;
+      const trigger = this.monitorPlan.monitored ? this.$refs.monitorButton : this.$refs.unmonitorButton;
+      this.monitorPlan = null;
+      this.monitorError = '';
+      this.$nextTick(() => trigger?.focus());
+    },
+    async reviewMonitoring(monitored) {
+      const ids = this.selectedIds.map(Number);
+      if (this.selectionBusy() || !ids.length || ids.length > {{ monitor_limit }}) return;
+      this.monitorLoading = monitored;
+      this.bulkBusy = true;
+      let plan;
+      try {
+        const response = await fetch('/api/v1/series/monitor-preview', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': this.csrfToken() },
+          body: JSON.stringify({ series_ids: ids, monitored }),
+        });
+        const data = await _readJsonBody(response);
+        if (!response.ok || !data?.token) {
+          throw new Error(_extractApiErrorMessage(response, data, 'Unable to preview monitoring changes.'));
+        }
+        plan = { ...data, ids, monitored };
+      } catch (error) {
+        this.dispatchToast(error.message || 'Unable to preview monitoring changes.', 'error');
+        return;
+      } finally {
+        this.monitorLoading = null;
+        this.bulkBusy = false;
+      }
+      if (!this.sameSelection(ids)) return;
+      if (!plan.issue_changes && !plan.reactivated) {
+        if (plan.series_changes) await this.applyMonitoring(plan);
+        else this.dispatchToast('No monitoring changes needed.');
         return;
       }
-
+      this.monitorError = '';
+      this.monitorPlan = plan;
+      this.$nextTick(() => this.$refs.monitorCancel?.focus());
+    },
+    async applyMonitoring(plan) {
+      if (!plan || this.bulkBusy || this.monitorError) return;
+      if (!this.sameSelection(plan.ids)) {
+        this.monitorError = 'The selection changed. Close this window and review it again.';
+        return;
+      }
       this.bulkBusy = true;
-      const seriesIds = this.selectedIds.map((id) => Number(id));
-
       try {
         const response = await fetch('/api/v1/series/bulk', {
           method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-CSRF-Token': this.csrfToken(),
-          },
-          body: JSON.stringify({ series_ids: seriesIds, monitored }),
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': this.csrfToken() },
+          body: JSON.stringify({ series_ids: plan.ids, monitored: plan.monitored, preview_token: plan.token }),
         });
-
         if (!response.ok) {
-          throw new Error('Bulk update failed');
+          throw new Error(_extractApiErrorMessage(response, await _readJsonBody(response),
+            'Unable to update monitoring. Refresh and review the selection.'));
         }
-
-        this.selectedIds = [];
-        this.selectionAnchorId = null;
-        this.resetDeleteConfirm();
-        this.exitSelectMode();
+      } catch (error) {
+        const message = error instanceof TypeError
+          ? 'Could not confirm the changes. Refresh before trying again.' : error.message;
+        this.bulkBusy = false;
+        if (this.monitorPlan) {
+          this.monitorError = message;
+          this.$nextTick(() => this.$refs.monitorCancel?.focus());
+        } else {
+          this.dispatchToast(message, 'error');
+        }
+        return;
+      }
+      this.monitorPlan = null;
+      this.selectedIds = [];
+      this.selectionAnchorId = null;
+      this.exitSelectMode();
+      try {
         await this.refreshResults();
-        this.dispatchToast(
-          monitored
-            ? `Monitoring enabled for ${seriesIds.length} series`
-            : `Monitoring disabled for ${seriesIds.length} series`
-        );
+        this.dispatchToast(plan.monitored ? 'Monitoring enabled.' : 'Monitoring disabled.');
       } catch (_) {
-        this.dispatchToast('Unable to update the selected series right now', 'error');
+        this.dispatchToast('Monitoring saved. Refresh the page to see the changes.', 'warning');
       } finally {
         this.bulkBusy = false;
+        this.$nextTick(() => this.$refs.selectButton?.focus());
       }
     },
   }"
@@ -781,6 +845,7 @@
           <button
             type="button"
             data-testid="series-select-mode-toggle"
+            x-ref="selectButton"
             x-on:click="enterSelectMode()"
             class="select-btn whitespace-nowrap"
             x-text="selectModeButtonLabel()"
@@ -797,22 +862,24 @@
         count_testid="series-bulk-count",
         count_expr="`${selectedIds.length} selected`",
         select_visible_click="selectAllVisible()",
-        select_visible_disabled_expr="bulkBusy || visibleIds().length === 0 || allVisibleSelected()",
+        select_visible_disabled_expr="selectionBusy() || visibleIds().length === 0 || allVisibleSelected()",
         deselect_all_click="deselectAll()",
-        deselect_all_disabled_expr="bulkBusy || selectedIds.length === 0",
+        deselect_all_disabled_expr="selectionBusy() || selectedIds.length === 0",
         done_click="doneSelectMode()",
         done_testid="series-select-mode-done",
         show_select_all_expr="hasMoreMatchingThanVisible()",
         select_all_click="selectAllMatching()",
-        select_all_disabled_expr="bulkBusy || selectAllMatchingBusy || allMatchingSelected()",
+        select_all_disabled_expr="selectionBusy() || allMatchingSelected()",
         select_all_busy_expr="selectAllMatchingBusy",
         select_all_testid="series-select-all-results"
       ) %}
             <button
               type="button"
               data-testid="series-bulk-monitor"
-              @click="applyBulkMonitored(true)"
-              :disabled="bulkBusy || selectedIds.length === 0"
+              x-ref="monitorButton"
+              @click="reviewMonitoring(true)"
+              :disabled="selectionBusy() || !selectedIds.length || selectedIds.length > {{ monitor_limit }}"
+              x-text="monitorLoading === true ? 'Checking...' : 'Monitor'"
               class="select-btn select-btn-success whitespace-nowrap"
             >
               Monitor
@@ -820,8 +887,10 @@
             <button
               type="button"
               data-testid="series-bulk-unmonitor"
-              @click="applyBulkMonitored(false)"
-              :disabled="bulkBusy || selectedIds.length === 0"
+              x-ref="unmonitorButton"
+              @click="reviewMonitoring(false)"
+              :disabled="selectionBusy() || !selectedIds.length || selectedIds.length > {{ monitor_limit }}"
+              x-text="monitorLoading === false ? 'Checking...' : 'Unmonitor'"
               class="select-btn select-btn-warning whitespace-nowrap"
             >
               Unmonitor
@@ -830,11 +899,17 @@
               type="button"
               data-testid="series-bulk-delete"
               @click="openDeleteConfirm()"
-              :disabled="bulkBusy || selectedIds.length === 0"
+              :disabled="selectionBusy() || !selectedIds.length || selectedIds.length > {{ delete_limit }}"
+              :aria-describedby="selectedIds.length > {{ delete_limit }} ? 'series-delete-limit' : null"
               class="select-btn select-btn-danger whitespace-nowrap"
             >
               Delete
             </button>
+            <span id="series-delete-limit" data-testid="series-delete-limit" role="status"
+                  x-show="selectedIds.length > {{ delete_limit }}" x-cloak class="text-xs text-pb-warning">
+              Select up to {{ delete_limit }} series to delete.
+              <span x-show="selectedIds.length > {{ monitor_limit }}">Monitoring is limited to {{ "{:,}".format(monitor_limit) }} series at a time.</span>
+            </span>
       {% endcall %}
   {% endset %}
 
@@ -874,6 +949,7 @@
     results_html=series_results_html
   ) }}
 
+  {% include "components/series_monitor_modal.html" %}
   {% set show_expr = "showDeleteConfirm" %}
   {% set close_handler = "cancelDeleteConfirm()" %}
   {% set title_expr = "deleteModalTitle()" %}

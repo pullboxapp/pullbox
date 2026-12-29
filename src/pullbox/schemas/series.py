@@ -138,10 +138,11 @@ class SeriesRefreshResponse(SeriesResponse):
 
 
 SERIES_BULK_UPDATE_MAX_IDS = 10_000
+SERIES_BULK_DELETE_MAX_IDS = 100
 
 
-class SeriesBulkUpdate(BaseModel):
-    """Request body for bulk-updating series monitored status."""
+class SeriesMonitorSelection(BaseModel):
+    """Selection for reviewing or changing series monitoring."""
 
     series_ids: list[int] = Field(
         ...,
@@ -152,10 +153,28 @@ class SeriesBulkUpdate(BaseModel):
     monitored: bool = Field(..., description="New monitored status")
 
 
+class SeriesBulkUpdate(SeriesMonitorSelection):
+    preview_token: str | None = Field(None, min_length=1, max_length=512)
+
+
+class SeriesMonitorPreview(BaseModel):
+    token: str
+    series_changes: int
+    issue_changes: int
+    reactivated: int
+    eligible_now: int
+    waiting_release: int
+    waiting_review: int
+    arc_monitored: int
+    titles: list[str]
+
+
 class SeriesBulkDelete(BaseModel):
     """Request body for bulk-deleting series."""
 
-    series_ids: list[int] = Field(..., min_length=1, max_length=100, description="IDs to delete")
+    series_ids: list[int] = Field(
+        ..., min_length=1, max_length=SERIES_BULK_DELETE_MAX_IDS, description="IDs to delete"
+    )
     delete_files: bool = Field(False, description="Also delete library files from disk")
     delete_folder: bool = Field(False, description="Also delete series folders from disk")
     expected_trash_enabled: bool | None = None
@@ -164,7 +183,9 @@ class SeriesBulkDelete(BaseModel):
 class SeriesDeleteContextRequest(BaseModel):
     """Request body for series delete-modal preview context."""
 
-    series_ids: list[int] = Field(..., min_length=1, max_length=100, description="IDs to inspect")
+    series_ids: list[int] = Field(
+        ..., min_length=1, max_length=SERIES_BULK_DELETE_MAX_IDS, description="IDs to inspect"
+    )
 
 
 class SeriesDeleteContextResponse(BaseModel):

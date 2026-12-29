@@ -3,10 +3,10 @@
 import asyncio
 import json
 import time
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import structlog
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import ColumnElement, func, inspect, select, update
@@ -41,6 +41,8 @@ from pullbox.schemas.series import (
     SeriesDeleteContextRequest,
     SeriesDeleteContextResponse,
     SeriesListResponse,
+    SeriesMonitorPreview,
+    SeriesMonitorSelection,
     SeriesRefreshResponse,
     SeriesResponse,
     SeriesUpdate,
@@ -66,11 +68,13 @@ from pullbox.services.metadata_sources import load_source_runtime
 from pullbox.services.publication_classification import classification
 from pullbox.services.search_targets import load_series_wanted_search_targets
 from pullbox.services.series_metadata_links import SOURCE_LABELS
-from pullbox.services.series_service import (
-    SeriesService,
-    pause_wanted_issues,
-    want_auto_skipped_issues,
+from pullbox.services.series_monitoring import (
+    BATCH_SIZE,
+    MonitoringChangedError,
+    monitoring_plan,
+    transition_issues,
 )
+from pullbox.services.series_service import SeriesService
 from pullbox.services.series_sidecar import (
     create_added_series_sidecar,
     sync_refreshed_series_sidecars,
@@ -88,7 +92,7 @@ router = APIRouter(prefix="/series", tags=["series"])
 
 # Strong references to background tasks to prevent garbage collection
 _background_tasks: set[asyncio.Task[object]] = set()
-_BULK_UPDATE_CHUNK_SIZE = 500
+_MONITOR_CHANGED = "The preview expired or the selection changed. Review the changes again."
 
 
 # ── Helpers ───────────────────────────────────────────────────────────
@@ -275,40 +279,73 @@ async def list_series(
 # ── Bulk operations (before /{series_id} to avoid path param conflict) ──
 
 
+@router.post("/monitor-preview")
+async def preview_monitoring(
+    body: SeriesMonitorSelection, user: AuthenticatedUser, session: DbSession
+) -> SeriesMonitorPreview:
+    """Review the selection without changing monitoring, scheduling searches or writing files."""
+    try:
+        return (await monitoring_plan(session, body, user.id)).preview
+    except MonitoringChangedError as exc:
+        raise HTTPException(409, "A selected series is missing. Refresh and select again.") from exc
+
+
+def _interactive_monitoring(request: Request) -> bool:
+    # Preserve direct API-key commands. A submitted preview is always checked.
+    return getattr(request.state, "auth_method", None) != "api_key"
+
+
 @router.patch("/bulk", status_code=200)
 async def bulk_update_series(
     body: SeriesBulkUpdate,
     _user: AuthenticatedUser,
     session: DbSession,
+    interactive: Annotated[bool, Depends(_interactive_monitoring)] = False,
 ) -> dict[str, int]:
     """Bulk-update monitoring and reconcile the related issue states."""
-    series_ids = list(dict.fromkeys(body.series_ids))
-    updated = 0
-    issues_updated = 0
-    event_bus = get_event_bus()
-    for offset in range(0, len(series_ids), _BULK_UPDATE_CHUNK_SIZE):
-        chunk = series_ids[offset : offset + _BULK_UPDATE_CHUNK_SIZE]
-        result = await session.execute(
-            update(Series).where(Series.id.in_(chunk)).values(monitored=body.monitored)
+    plan = None
+    if body.preview_token:
+        try:
+            plan = await monitoring_plan(session, body, _user.id, confirm=body.preview_token)
+        except MonitoringChangedError as exc:
+            raise HTTPException(409, _MONITOR_CHANGED) from exc
+    elif interactive:
+        raise HTTPException(409, "Review the monitoring changes before applying them.")
+    series_ids = sorted(set(body.series_ids))
+    updated_ids: set[int] = set()
+    changes: list[tuple[int, int]] = []
+    for offset in range(0, len(series_ids), BATCH_SIZE):
+        chunk = series_ids[offset : offset + BATCH_SIZE]
+        statement = update(Series).where(Series.id.in_(chunk))
+        if plan is not None:
+            statement = statement.where(Series.monitored != body.monitored)
+        changed = await session.scalars(
+            statement.values(monitored=body.monitored).returning(Series.id)
         )
-        updated += int(result.rowcount or 0)  # type: ignore[attr-defined]
+        updated_ids.update(changed)
+        changes.extend(await transition_issues(session, chunk, enabled=body.monitored))
 
-        if body.monitored:
-            wanted_issues = await want_auto_skipped_issues(session, chunk)
-            issues_updated += len(wanted_issues)
-            for issue_id, series_id in wanted_issues:
-                await event_bus.emit(IssueWanted(issue_id=issue_id, series_id=series_id))
-        else:
-            issues_updated += await pause_wanted_issues(session, chunk)
-
+    updated = len(updated_ids)
     skipped = len(series_ids) - updated
-    logger.info(
+    if plan and (updated_ids != plan.series_changes or set(changes) != plan.transitions):
+        raise HTTPException(409, _MONITOR_CHANGED)
+    if body.monitored:
+        event_bus = get_event_bus()
+        for issue_id, series_id in changes:
+            await event_bus.emit(IssueWanted(issue_id=issue_id, series_id=series_id))
+    committed_event(
+        session,
+        logger,
         "bulk_update_series",
         updated=updated,
         skipped=skipped,
-        issues_updated=issues_updated,
+        issues_updated=len(changes),
+        previewed=plan is not None,
         monitored=body.monitored,
     )
+    if interactive:
+        # The listing fetches the new rows immediately on success, before request teardown.
+        await session.commit()
     return {"updated": updated, "skipped": skipped}
 
 

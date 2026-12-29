@@ -1,0 +1,69 @@
+{% from "components/settings_shell.html" import inline_alert %}
+<div x-cloak x-show="monitorPlan" data-testid="series-monitor-modal" class="modal-shell"
+     @keydown.escape.window="monitorPlan && cancelMonitoring()">
+  <div class="modal-backdrop" @click="cancelMonitoring()"></div>
+  <section class="modal-panel library-browser-modal library-browser-modal--compact library-browser-modal--form"
+           role="dialog" aria-modal="true" aria-labelledby="series-monitor-title" tabindex="-1"
+           @keydown.tab="trapImportReviewDialog($event, $el)">
+    <header class="modal-header library-browser-modal__header">
+      <h2 id="series-monitor-title" class="library-browser-modal__title"
+          x-text="monitorPlan?.monitored ? 'Monitor selected series?' : 'Unmonitor selected series?'"></h2>
+      <button type="button" class="library-browser-modal__close shrink-0" aria-label="Close"
+              @click="cancelMonitoring()" :disabled="bulkBusy">
+        <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+        </svg>
+      </button>
+    </header>
+    <div class="modal-body library-browser-modal__body">
+      <template x-if="monitorPlan">
+        <div class="library-browser-modal__body-inset library-browser-modal__body-inset--section text-sm">
+          <p class="font-semibold text-pb-text" x-text="monitorPlan.ids.length + ' series selected'"></p>
+          <p class="text-pb-text-sec break-words" x-text="monitorPlan.titles.join(', ') +
+            (monitorPlan.ids.length > monitorPlan.titles.length ? ' and ' + (monitorPlan.ids.length - monitorPlan.titles.length) + ' more' : '')"></p>
+          <dl class="space-y-2">
+            <div class="flex items-center justify-between gap-4">
+              <dt>Series changing monitoring status</dt><dd x-text="monitorPlan.series_changes.toLocaleString()"></dd>
+            </div>
+            <div class="flex items-center justify-between gap-4 font-semibold">
+              <dt x-text="monitorPlan.monitored ? 'Issues moving to Wanted' : 'Issues moving to Skipped'"></dt>
+              <dd x-text="monitorPlan.issue_changes.toLocaleString()"></dd>
+            </div>
+            <div x-show="monitorPlan.reactivated" class="flex items-center justify-between gap-4">
+              <dt>Already Wanted on paused series</dt><dd x-text="monitorPlan.reactivated"></dd>
+            </div>
+          </dl>
+          <section x-show="monitorPlan.monitored" class="space-y-2">
+            <h3 class="font-semibold text-pb-text">Automatic searches</h3>
+            <dl class="space-y-2">
+              <div class="flex items-center justify-between gap-4">
+                <dt>Eligible now</dt><dd x-text="monitorPlan.eligible_now.toLocaleString()"></dd>
+              </div>
+              <div class="flex items-center justify-between gap-4" x-show="monitorPlan.waiting_release">
+                <dt>Waiting for release</dt><dd x-text="monitorPlan.waiting_release"></dd>
+              </div>
+              <div class="flex items-center justify-between gap-4" x-show="monitorPlan.waiting_review">
+                <dt>Waiting for review</dt><dd x-text="monitorPlan.waiting_review"></dd>
+              </div>
+            </dl>
+          </section>
+          <p x-show="monitorPlan.arc_monitored" class="text-pb-warning"
+             x-text="monitorPlan.arc_monitored + (monitorPlan.arc_monitored === 1 ? ' issue remains' : ' issues remain') + ' monitored through Story Arcs.'"></p>
+          <p class="text-pb-text-sec">Owned issues, manual skips and active downloads stay unchanged.</p>
+          <template x-if="monitorError">
+            {% call inline_alert(tone="danger", attrs='role="alert"') %}
+              <p x-text="monitorError"></p>
+            {% endcall %}
+          </template>
+        </div>
+      </template>
+    </div>
+    <footer class="modal-footer">
+      <button type="button" class="btn-ghost !px-4 !py-2" :disabled="bulkBusy"
+              x-ref="monitorCancel" @click="cancelMonitoring()" x-text="monitorError ? 'Close' : 'Cancel'"></button>
+      <button type="button" class="btn-primary !px-4 !py-2" data-testid="series-monitor-submit"
+              :disabled="bulkBusy || !monitorPlan || !!monitorError" @click="applyMonitoring(monitorPlan)"
+              x-text="bulkBusy ? 'Applying...' : (monitorPlan?.monitored ? 'Monitor' : 'Unmonitor')"></button>
+    </footer>
+  </section>
+</div>

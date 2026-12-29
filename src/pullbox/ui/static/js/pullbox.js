@@ -23069,6 +23069,7 @@ function _parseSeriesPaginationBundle(responseText) {
   wrapper.innerHTML = responseText;
 
   var summary = wrapper.querySelector("#series-summary");
+  var metrics = wrapper.querySelector("#series-registry-metrics");
   var dock = wrapper.querySelector("#page-footer-dock");
   var resultsBody = wrapper.querySelector("#series-results-body");
 
@@ -23085,6 +23086,7 @@ function _parseSeriesPaginationBundle(responseText) {
 
   return {
     summaryHtml: summaryHtml,
+    metricsHtml: metrics ? metrics.innerHTML : null,
     dockHtml: dockHtml,
     resultsHtml: resultsHtml,
   };
@@ -23194,6 +23196,10 @@ function _applySeriesPaginationBundle(bundle) {
     return null;
   }
 
+  var metrics = document.getElementById("series-registry-metrics");
+  if (metrics && typeof bundle.metricsHtml === "string") {
+    metrics.innerHTML = bundle.metricsHtml;
+  }
   summary.innerHTML = bundle.summaryHtml;
   dock.innerHTML = bundle.dockHtml;
 

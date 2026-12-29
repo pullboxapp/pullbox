@@ -39,6 +39,7 @@ from pullbox.schemas.metadata_sources import (
     SourceCapability,
     SourceStatus,
 )
+from pullbox.schemas.series import SERIES_BULK_DELETE_MAX_IDS, SERIES_BULK_UPDATE_MAX_IDS
 from pullbox.services.cover_url_service import build_series_cover_url
 from pullbox.services.detail_acquisition import detail_facts
 from pullbox.services.library_root_management import available_add_series_roots
@@ -458,6 +459,8 @@ async def series_list(
         request,
         user,
         series_data=series_data,
+        delete_limit=SERIES_BULK_DELETE_MAX_IDS,
+        monitor_limit=SERIES_BULK_UPDATE_MAX_IDS,
         active_view=active_view,
         total=total,
         page=page,

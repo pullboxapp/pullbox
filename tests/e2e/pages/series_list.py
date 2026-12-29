@@ -444,6 +444,10 @@ class SeriesListPage(BasePage):
             )
         ):
             button.click()
+            preview = self.page.get_by_test_id("series-monitor-modal")
+            preview.wait_for(state="visible")
+            assert ("Wanted" if action == "monitor" else "Skipped") in preview.inner_text()
+            preview.get_by_test_id("series-monitor-submit").click()
 
         self.page.wait_for_function("() => !document.querySelector('.htmx-request')")
         self.page.wait_for_function(

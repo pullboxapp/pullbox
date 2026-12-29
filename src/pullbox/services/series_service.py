@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import structlog
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 
 from pullbox.core.events import EventBus, IssueWanted, SeriesAdded
 from pullbox.core.exceptions import NotFoundError, ValidationError
@@ -25,7 +25,7 @@ from pullbox.core.library_root_resolution import preferred_managed_root_id
 from pullbox.core.operation_logging import committed_event
 from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
 from pullbox.models.import_job import ImportJob, ImportSourceType
-from pullbox.models.issue import Issue, IssueStatus
+from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile, LibraryFileStorageMode, LibraryRoot
 from pullbox.models.series import (
     IssueCatalogState,
@@ -41,7 +41,6 @@ from pullbox.services.cover_cache_service import (
     purge_series_cover_cache,
 )
 from pullbox.services.deletion_recovery import pending_deletion
-from pullbox.services.issue_acquisition import available_for_monitoring
 from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
 from pullbox.services.library_disposal import dispose_files, verify_files
 from pullbox.services.library_mutation_coordination import (
@@ -65,6 +64,7 @@ from pullbox.services.series_delete_targets import (
     dedupe_existing_paths,
     reclaim_transient_series_folder,
 )
+from pullbox.services.series_monitoring import transition_issues
 from pullbox.services.story_arc_series_detachment import (
     check_series_arc_work,
     detach_series_arc_entries,
@@ -96,32 +96,12 @@ async def want_auto_skipped_issues(
     session: AsyncSession, series_ids: list[int]
 ) -> list[tuple[int, int]]:
     """Return only issues actually transitioned by this monitoring action."""
-    changed = await session.execute(
-        update(Issue)
-        .where(
-            Issue.series_id.in_(series_ids),
-            Issue.status == IssueStatus.SKIPPED,
-            available_for_monitoring(),
-        )
-        .values(status=IssueStatus.WANTED)
-        .returning(Issue.id, Issue.series_id)
-    )
-    return [(issue_id, series_id) for issue_id, series_id in changed]
+    return await transition_issues(session, series_ids, enabled=True)
 
 
 async def pause_wanted_issues(session: AsyncSession, series_ids: list[int]) -> int:
     """Only withdraw new series demand. The client and arc own their existing work."""
-    result = await session.execute(
-        update(Issue)
-        .where(
-            Issue.series_id.in_(series_ids),
-            Issue.status == IssueStatus.WANTED,
-            available_for_monitoring(),
-        )
-        .values(status=IssueStatus.SKIPPED)
-        .returning(Issue.id)
-    )
-    return len(result.all())
+    return len(await transition_issues(session, series_ids, enabled=False))
 
 
 @dataclass(frozen=True, slots=True)

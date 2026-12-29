@@ -54,6 +54,51 @@ def complete_planetary(seeded_server):
     seeded_server.run_on_server(register())
 
 
+@pytest.fixture
+def restore_bulk_monitoring(seeded_server):
+    """Each browser must review the same skipped and wanted issues."""
+    from sqlalchemy import select, update
+
+    from pullbox.database import get_session_factory
+    from pullbox.models.issue import Issue
+    from pullbox.models.series import Series
+
+    flags = {}
+    statuses = {}
+
+    async def snapshot():
+        async with get_session_factory()() as db:
+            flags.update(
+                (
+                    await db.execute(
+                        select(Series.id, Series.monitored).where(
+                            Series.title.in_(["Batman Beyond", "Saga"])
+                        )
+                    )
+                ).all()
+            )
+            statuses.update(
+                (
+                    await db.execute(
+                        select(Issue.id, Issue.status).where(Issue.series_id.in_(list(flags)))
+                    )
+                ).all()
+            )
+
+    async def restore():
+        async with get_session_factory().begin() as db:
+            for sid, monitored in flags.items():
+                await db.execute(update(Series).where(Series.id == sid).values(monitored=monitored))
+            for iid, status in statuses.items():
+                await db.execute(update(Issue).where(Issue.id == iid).values(status=status))
+
+    seeded_server.run_on_server(snapshot())
+    try:
+        yield
+    finally:
+        seeded_server.run_on_server(restore())
+
+
 def _query_param(url: str, name: str) -> str | None:
     values = parse_qs(urlparse(url).query).get(name)
     return values[0] if values else None
@@ -1352,9 +1397,84 @@ class TestSeriesPage:
         assert series.current_view() == "grid"
         assert series.visible_row_checkbox_count() == 0
 
+    def test_bulk_monitor_cancel_and_delete_limit(
+        self,
+        authed_page,
+        seeded_server: str,  # type: ignore[no-untyped-def]
+    ) -> None:
+        page = authed_page
+        series = SeriesListPage(page, seeded_server)
+        series.goto("per_page=2")
+        series.toggle_row_selection(series.visible_series_links().first.inner_text().strip())
+        page.route(
+            "**/series/selection-ids*",
+            lambda route: route.fulfill(json={"ids": list(range(1, 102)), "total": 101}),
+        )
+        page.get_by_test_id("series-select-all-results").click()
+        page.get_by_test_id("series-delete-limit").wait_for(state="visible")
+        assert page.get_by_test_id("series-bulk-delete").is_disabled()
+        assert page.get_by_test_id("series-bulk-monitor").is_enabled()
+        series.clear_bulk_selection()
+        series.goto("per_page=25")
+        series.toggle_row_selection("Batman Beyond")
+        mutations = []
+        page.on(
+            "request",
+            lambda request: (
+                mutations.append(request.method) if request.method in ("PATCH", "DELETE") else None
+            ),
+        )
+        button = page.get_by_test_id("series-bulk-monitor")
+        button.click()
+        dialog = page.get_by_test_id("series-monitor-modal")
+        dialog.wait_for(state="visible")
+        assert "Wanted" in dialog.inner_text()
+        page.keyboard.press("Escape")
+        dialog.wait_for(state="hidden")
+        page.wait_for_function(
+            "() => document.activeElement.dataset.testid === 'series-bulk-monitor'"
+        )
+        assert not mutations
+        assert series.selected_count_text() == "1 selected"
+
+    def test_monitoring_rejects_missing_preview_and_keeps_mobile_selection(
+        self,
+        authed_page,
+        seeded_server: str,  # type: ignore[no-untyped-def]
+    ) -> None:
+        import json
+
+        page = authed_page
+        series = SeriesListPage(page, seeded_server)
+        series.goto("per_page=25")
+        series.toggle_row_selection("Batman Beyond")
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.get_by_test_id("series-bulk-monitor").click()
+        dialog = page.get_by_test_id("series-monitor-modal")
+        dialog.wait_for(state="visible")
+        assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
+
+        def omit_preview(route):
+            data = route.request.post_data_json
+            assert data.pop("preview_token")
+            route.continue_(post_data=json.dumps(data))
+
+        page.route("**/api/v1/series/bulk", omit_preview)
+        submit = dialog.get_by_test_id("series-monitor-submit")
+        with page.expect_response("**/api/v1/series/bulk") as result:
+            submit.click()
+        assert result.value.status == 409
+        dialog.get_by_role("alert").wait_for(state="visible")
+        assert submit.is_disabled()
+        dialog.get_by_role("button", name="Close", exact=True).last.click()
+        dialog.wait_for(state="hidden")
+        assert series.selected_count_text() == "1 selected"
+        assert not series.row_has_monitored_indicator("Batman Beyond")
+
     def test_bulk_monitor_and_unmonitor_refresh_rows_without_shell_swap(
         self,
         authed_page,
+        restore_bulk_monitoring: None,
         seeded_server: str,  # type: ignore[no-untyped-def]
     ) -> None:
         series = SeriesListPage(authed_page, seeded_server)
@@ -1370,17 +1490,21 @@ class TestSeriesPage:
             }"""
         )
 
+        subtitle = authed_page.get_by_test_id("series-registry-subtitle")
+        original_count = int(subtitle.text_content().split()[0])
         assert not series.row_has_monitored_indicator("Batman Beyond")
         series.toggle_row_selection("Batman Beyond")
         series.apply_bulk_action("monitor")
         assert series.selected_count_text() == "0 selected"
         assert series.row_has_monitored_indicator("Batman Beyond")
+        assert int(subtitle.text_content().split()[0]) == original_count + 1
 
         assert series.row_has_monitored_indicator("Saga")
         series.toggle_row_selection("Saga")
         series.apply_bulk_action("unmonitor")
         assert series.selected_count_text() == "0 selected"
         assert not series.row_has_monitored_indicator("Saga")
+        assert int(subtitle.text_content().split()[0]) == original_count
 
         tokens_after = authed_page.evaluate(
             """() => ({
