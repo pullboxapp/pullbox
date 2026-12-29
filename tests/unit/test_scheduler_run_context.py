@@ -29,6 +29,8 @@ def test_scheduler_run_context_binds_and_resets_contextvars() -> None:
     assert bound["run_id"] == context.run_id
     assert bound["task_run_id"] == context.run_id
     assert bound["trigger_request_id"] == "request-123"
+    assert bound["operation_id"] == context.run_id
+    assert bound["correlation_id"] == "request-123"
 
     reset_scheduler_run_context(context)
 
@@ -37,3 +39,5 @@ def test_scheduler_run_context_binds_and_resets_contextvars() -> None:
     assert get_current_task_run_id() is None
     assert "task_id" not in bound_after_reset
     assert "trigger_request_id" not in bound_after_reset
+    assert "operation_id" not in bound_after_reset
+    assert "correlation_id" not in bound_after_reset

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from pullbox.utilities.job_outcomes import history_status_key
 from pullbox.utilities.job_queue_completion import build_completion_decision, merge_finalize_result
 from pullbox.utilities.job_queue_runtime_logs import persist_runtime_log_entries
 from pullbox.utilities.job_queue_runtime_state import apply_job_counter_snapshot
@@ -152,12 +153,22 @@ def persist_completed_dispatch_log(
     if finalize_result.error_message:
         job.error_message = finalize_result.error_message
     merged_completion = merge_finalize_result(completion, finalize_result)
+    outcome = history_status_key(job)
+    seconds = job_duration_seconds(job)
+    duration_ms = round(seconds * 1000) if seconds is not None else None
     persist_log(
         session,
         configured_level=configured_level,
         job_id=job.id,
         level=merged_completion.log_level,
         message=merged_completion.message,
+        duration_ms=duration_ms,
+        extra={
+            "event": "job_dispatch_completed",
+            "outcome": outcome,
+            "final_state": job.state,
+            "job_type": job.job_type,
+        },
     )
     return CompletedDispatchFinalization(
         completion=merged_completion,
@@ -169,7 +180,8 @@ def persist_completed_dispatch_log(
             "failed": summary.failed,
             "skipped": summary.skipped,
             "warnings": summary.warnings,
-            "duration_seconds": job_duration_seconds(job),
+            "duration_ms": duration_ms,
+            "outcome": outcome,
         },
     )
 
@@ -193,11 +205,13 @@ def persist_paused_dispatch_log(
         job_id=job_id,
         level="INFO",
         message=message,
+        extra={"event": "job_dispatch_paused", "outcome": "paused"},
     )
     return PausedDispatchFinalization(
         message=message,
         log_context={
             "job_id": job_id,
+            "outcome": "paused",
             "completed": summary.completed,
             "failed": summary.failed,
             "skipped": summary.skipped,

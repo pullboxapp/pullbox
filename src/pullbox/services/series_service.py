@@ -22,6 +22,7 @@ from pullbox.core.library_policy import (
     load_library_naming_policy,
 )
 from pullbox.core.library_root_resolution import preferred_managed_root_id
+from pullbox.core.operation_logging import committed_event
 from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
 from pullbox.models.import_job import ImportJob, ImportSourceType
 from pullbox.models.issue import Issue, IssueStatus
@@ -1181,7 +1182,9 @@ class SeriesService:
         async with removing_series_records(session, [series_id]):
             await session.delete(series)
         result = staged[series_id] if staged else SeriesDeletionResult(False, 0, referenced)
-        logger.info(
+        committed_event(
+            session,
+            logger,
             "series_deleted",
             series_id=series_id,
             title=series_title,

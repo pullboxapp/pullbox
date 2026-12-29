@@ -35,6 +35,9 @@ def bind_scheduler_run_context(
     run_token = current_run_id_var.set(run_id)
     structlog.contextvars.unbind_contextvars(
         "request_id",
+        "operation_id",
+        "parent_operation_id",
+        "correlation_id",
         "trigger_request_id",
         "task_id",
         "trigger_type",
@@ -46,6 +49,8 @@ def bind_scheduler_run_context(
         trigger_type=trigger_type,
         run_id=run_id,
         task_run_id=run_id,
+        operation_id=run_id,
+        correlation_id=trigger_request_id or run_id,
     )
     if trigger_request_id is not None:
         structlog.contextvars.bind_contextvars(trigger_request_id=trigger_request_id)
@@ -66,4 +71,7 @@ def reset_scheduler_run_context(context: SchedulerRunContext) -> None:
         "run_id",
         "task_run_id",
         "trigger_request_id",
+        "operation_id",
+        "parent_operation_id",
+        "correlation_id",
     )

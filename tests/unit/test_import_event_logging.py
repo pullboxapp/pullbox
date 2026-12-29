@@ -56,6 +56,8 @@ async def test_log_import_event_persists_sanitized_detail_only_event(
     assert log.level == "INFO"
     assert "***REDACTED***" in (log.message or "")
     assert log.data["api_key"] == "***REDACTED***"
+    detail_bound.info.assert_not_called()
+    await db_session.commit()
     detail_bound.info.assert_called_once()
     summary_bound.info.assert_not_called()
 
@@ -82,5 +84,7 @@ async def test_log_import_event_mirrors_lifecycle_summary_event(
         data={"series_found": 12},
     )
 
+    detail_bound.info.assert_not_called()
+    await db_session.commit()
     detail_bound.info.assert_called_once()
     summary_bound.info.assert_called_once()

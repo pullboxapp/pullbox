@@ -36,7 +36,9 @@ async def mark_item_generation_failed(
         return False
 
     transition_job_state(job, JobState.FAILED)
-    job.error_message = f"Item generation failed: {exc}"
+    from pullbox.core.log_sanitizer import sanitize_log_string
+
+    job.error_message = sanitize_log_string(f"Item generation failed: {exc}")
     await project_utility_operation_progress(session, job)
     await session.commit()
     return True

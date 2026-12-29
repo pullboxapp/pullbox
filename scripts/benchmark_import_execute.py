@@ -512,9 +512,9 @@ async def main() -> None:
                 "total_files_imported": job.total_files_imported,
                 "total_files_failed": job.total_files_failed,
             }
-            print(json.dumps(report, indent=2, sort_keys=True))
 
         await engine.dispose()
+        print(json.dumps(report, indent=2, sort_keys=True))
 
 
 if __name__ == "__main__":

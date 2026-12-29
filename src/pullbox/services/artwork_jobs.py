@@ -10,9 +10,12 @@ from uuid import uuid4
 import structlog
 from sqlalchemy import select
 
+from pullbox.core.operation_logging import committed_event, job_scope, trace_fields
 from pullbox.models.series import Series
 from pullbox.services.utility_operation_progress import project_utility_operation_progress
-from pullbox.utilities.models import JobState, JobType, UtilityJob, UtilityJobLog
+from pullbox.utilities.job_outcomes import history_status_key
+from pullbox.utilities.logging_config import persist_runtime_utility_log
+from pullbox.utilities.models import JobState, JobType, UtilityJob
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,29 +27,43 @@ logger = structlog.get_logger(__name__)
 
 
 def record_repair(
-    db: AsyncSession, run: str, sid: int, iid: int, action: str, reason: str, attempts: int
+    db: AsyncSession,
+    run: str,
+    sid: int,
+    iid: int,
+    action: str,
+    reason: str,
+    attempts: int,
+    *,
+    trace: dict[str, str],
 ) -> None:
     # Never log untrusted labels, URLs, paths, or exception messages.
     target = f"Issue ID {iid}" if iid > 0 else f"Artwork ID {iid}" if iid else "Series cover"
     warning = action == "skipped"
-    db.add(
-        UtilityJobLog(
+    details: dict[str, Any] = {
+        "series_id": sid,
+        "artwork_id": iid,
+        "action": action,
+        "replans": attempts,
+        "reason": reason,
+    }
+    with job_scope(run, trace):
+        persist_runtime_utility_log(
+            db,
+            configured_level="INFO",
             job_id=run,
-            timestamp=datetime.now(UTC).isoformat(),
             level="WARNING" if warning else "INFO",
             message=f"{target} {action}: {reason}",
+            extra={**details, "event": "artwork_repair_decision", "phase": "artwork"},
         )
-    )
-    log = logger.warning if warning else logger.info
-    log(
-        "artwork_repair_decision",
-        job_id=run,
-        series_id=sid,
-        artwork_id=iid,
-        action=action,
-        replans=attempts,
-        reason=reason,
-    )
+        committed_event(
+            db,
+            logger,
+            "artwork_repair_decision",
+            job_id=run,
+            level="warning" if warning else "info",
+            **details,
+        )
 
 
 def _status(data: dict[str, Any], waiting: str | None) -> tuple[JobState, str]:
@@ -100,7 +117,8 @@ async def project_artwork(db: AsyncSession, work: MetadataProviderCacheEntry) ->
     sid = int(work.cache_key)
     now = datetime.now(UTC).isoformat()
     if not work.payload.get("job_id"):
-        work.payload = {**work.payload, "job_id": uuid4().hex}
+        run = uuid4().hex
+        work.payload = {**work.payload, "job_id": run, "trace": trace_fields(run)}
     data = work.payload
     job = await db.get(UtilityJob, data["job_id"])
     if job is None:
@@ -148,13 +166,19 @@ async def project_artwork(db: AsyncSession, work: MetadataProviderCacheEntry) ->
     if job.is_terminal:
         job.completed_at = now
     if changed:
-        db.add(
-            UtilityJobLog(
-                job=job,
-                timestamp=now,
+        with job_scope(job.id, data.get("trace", {})):
+            persist_runtime_utility_log(
+                db,
+                configured_level="INFO",
+                job_id=job.id,
                 level="WARNING" if job.warning_count else "INFO",
                 message=message,
+                extra={
+                    "event": "artwork_progress",
+                    "phase": "artwork",
+                    "series_id": sid,
+                    "outcome": "waiting" if waiting else history_status_key(job),
+                },
             )
-        )
     await db.flush()
     await project_utility_operation_progress(db, job)

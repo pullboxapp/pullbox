@@ -67,9 +67,22 @@ class TestKeyNameRedaction:
 class TestExclusionPatterns:
     """Tests for keys that should NOT be redacted."""
 
-    def test_preserves_csrf_token(self) -> None:
+    def test_redacts_csrf_token(self) -> None:
         result = _run({"csrf_token": "abc123"})
-        assert result["csrf_token"] == "abc123"
+        assert result["csrf_token"] == _R
+
+    def test_redacts_containers_and_serialized_credentials(self) -> None:
+        result = _run(
+            {
+                "Set-Cookie": ["private-value"],
+                "Api Key": 12345,
+                "text": 'details: {"ApiKey": "private-value", "access_token": "private-value"}',
+                "header": "Cookie: sid=private-value; other=private-value",
+                "error": "password = 'private-value with spaces'",
+            }
+        )
+        assert "private-value" not in str(result)
+        assert result["Api Key"] == _R
 
     def test_preserves_token_type(self) -> None:
         result = _run({"token_type": "Bearer"})
@@ -221,18 +234,14 @@ class TestDeepNesting:
         assert f"apikey={_R}" in result["outer"]["inner"]["url"]
 
     def test_depth_limit_stops_recursion(self) -> None:
-        """Nesting beyond the depth limit should not be sanitized."""
+        """Truncate beyond the depth limit instead of returning raw content."""
         # Build a dict nested 7 levels deep with a secret at the bottom
         d: dict[str, object] = {"password": "deep_secret"}
         for i in range(7):
             d = {f"level_{i}": d}
         result = _run(d)
-        # Walk down to the bottom
-        node = result
-        for i in range(6, -1, -1):
-            node = node[f"level_{i}"]
-        # At depth 7+, the password should NOT be redacted (beyond limit)
-        assert node["password"] == "deep_secret"
+        assert "deep_secret" not in str(result)
+        assert _R in str(result)
 
     def test_depth_limit_boundary_still_sanitizes(self) -> None:
         """At exactly the depth limit, sanitization should still apply."""

@@ -26,6 +26,8 @@ _SENSITIVE_KEY_PATTERNS: frozenset[str] = frozenset(
         "api_key",
         "apikey",
         "api-key",
+        "api key",
+        "cookie",
         "credential",
         "authorization",
         "auth_token",
@@ -38,7 +40,6 @@ _SENSITIVE_KEY_PATTERNS: frozenset[str] = frozenset(
 # Key names that look sensitive but are NOT secrets
 _EXCLUDED_KEY_PATTERNS: frozenset[str] = frozenset(
     {
-        "csrf_token",
         "token_type",
     }
 )
@@ -51,9 +52,15 @@ _URL_PARAM_RE = re.compile(
 
 # Secret-looking key/value assignments in free-form exception or provider text.
 _SENSITIVE_ASSIGNMENT_RE = re.compile(
-    r"\b(password|passwd|apikey|api_key|api-key|secret|token|authorization|auth_token|"
-    r"secret_key|private_key|access_key)=([^\s&,'\"\\)]+)",
+    r"""\b((?:[\w-]{0,64})?(?:password|passwd|api[-_ ]?key|secret|token|credential|"""
+    r"""secret_key|private_key|access_key)["']?[ \t]*[:=][ \t]*)"""
+    r"""(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s&,'"\\)]+)""",
     re.IGNORECASE,
+)
+
+# Header values may contain spaces, commas and several semicolon-separated secrets.
+_HEADER_RE = re.compile(
+    r"""\b((?:authorization|(?:set-)?cookie)["']?[ \t]*[:=][ \t]*)[^\r\n]+""", re.IGNORECASE
 )
 
 # Bearer tokens in header values
@@ -65,7 +72,7 @@ _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 def _is_sensitive_key(key: str) -> bool:
     """Return True if a key name indicates a sensitive field."""
     lower = key.lower()
-    if any(excl in lower for excl in _EXCLUDED_KEY_PATTERNS):
+    if lower in _EXCLUDED_KEY_PATTERNS:
         return False
     return any(pat in lower for pat in _SENSITIVE_KEY_PATTERNS)
 
@@ -119,8 +126,9 @@ def _sanitize_value(value: str) -> str:
     result = _redact_url_basic_auth(value)
     if _URL_PARAM_RE.search(result):
         result = _URL_PARAM_RE.sub(rf"\1\2={_REDACTED}", result)
-    if _SENSITIVE_ASSIGNMENT_RE.search(result):
-        result = _SENSITIVE_ASSIGNMENT_RE.sub(rf"\1={_REDACTED}", result)
+    if "=" in result or ":" in result:
+        result = _HEADER_RE.sub(rf"\1{_REDACTED}", result)
+        result = _SENSITIVE_ASSIGNMENT_RE.sub(rf"\1{_REDACTED}", result)
     if "bearer " in result.lower():
         result = _BEARER_RE.sub(rf"\1{_REDACTED}", result)
     result = result.replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t")
@@ -151,12 +159,14 @@ def sanitize_log_value(
     depth: int = 0,
 ) -> object:
     """Recursively sanitize one value for logging sinks."""
+    if key is not None and _is_sensitive_key(key):
+        return _REDACTED
     if isinstance(value, str):
-        if key is not None and _is_sensitive_key(key):
-            return _REDACTED
         return _sanitize_value(value)
 
-    if isinstance(value, Mapping) and depth < _MAX_SANITIZE_DEPTH:
+    if isinstance(value, Mapping):
+        if depth >= _MAX_SANITIZE_DEPTH:
+            return _REDACTED
         cleaned: dict[str, object] = {}
         for nested_key, nested_value in value.items():
             cleaned[str(nested_key)] = sanitize_log_value(
@@ -168,7 +178,7 @@ def sanitize_log_value(
 
     if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
         if depth >= _MAX_SANITIZE_DEPTH:
-            return list(value)
+            return _REDACTED
         return [sanitize_log_value(item, depth=depth + 1) for item in value]
 
     return value

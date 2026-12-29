@@ -7,12 +7,13 @@ from typing import Literal
 from uuid import uuid4
 
 import structlog
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from pullbox.core.metadata_proxy import locg_enabled
 from pullbox.core.metadata_scheduling import background_sync
+from pullbox.core.operation_logging import job_scope, trace_fields
 from pullbox.providers.metadata.locg import (
     CatalogPreviewError,
     CheckedIssue,
@@ -24,7 +25,9 @@ from pullbox.providers.metadata.locg import (
 from pullbox.services.locg_budget import MAX_INTERVAL, MIN_INTERVAL
 from pullbox.services.locg_overview_plan import Batch, Group, Profile, current, plan, save
 from pullbox.services.utility_operation_progress import project_utility_operation_progress
-from pullbox.utilities.models import JobState, JobType, UtilityJob, UtilityJobLog
+from pullbox.utilities.job_outcomes import history_status_key
+from pullbox.utilities.logging_config import persist_runtime_utility_log
+from pullbox.utilities.models import JobState, JobType, UtilityJob
 
 _NAME = "LOCG series Overviews"
 _HOLD = "Check LOCG access in Metadata settings before resuming this run."
@@ -33,6 +36,7 @@ logger = structlog.get_logger()
 
 
 class Checkpoint(BaseModel):
+    trace: dict[str, str] = Field(default_factory=dict)
     phase: Literal["overviews"] = "overviews"
     status_message: str = "Checking saved Overviews."
     resume_at: datetime | None = None
@@ -57,11 +61,22 @@ async def _project(
     job.paused_at = now if job.state == JobState.PAUSED else None
     if job.is_terminal:
         job.completed_at = now
-    db.add(
-        UtilityJobLog(
-            job=job, timestamp=now, level="WARNING" if warning else "INFO", message=message
+    with job_scope(job.id, work.trace):
+        persist_runtime_utility_log(
+            db,
+            configured_level="INFO",
+            job_id=job.id,
+            level="WARNING" if warning else "INFO",
+            message=message,
+            extra={
+                "event": "overview_progress",
+                "phase": "overviews",
+                "provider": "locg",
+                "outcome": "waiting"
+                if work.resume_at and job.state == JobState.RUNNING
+                else history_status_key(job),
+            },
         )
-    )
     await db.flush()
     await project_utility_operation_progress(db, job)
 
@@ -113,7 +128,7 @@ class OverviewQueue:
                 warning_count=0,
             )
             db.add(job)
-            work = Checkpoint(pending=preview.pending)
+            work = Checkpoint(pending=preview.pending, trace=trace_fields(key))
             await _project(db, job, work, work.status_message)
         self._changed.set()
         return key

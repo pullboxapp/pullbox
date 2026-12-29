@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 import traceback
 from pathlib import Path
 
@@ -29,6 +30,34 @@ from pullbox.utilities.logging_config import (
 )
 
 # ── JSONFormatter ──────────────────────────────────────────────
+
+
+def test_structured_worker_error_keeps_ids_without_leaking_secrets():
+    try:
+        raise RuntimeError("Cookie: sid=private-value")
+    except RuntimeError:
+        record = logging.LogRecord(
+            "pullbox.utilities",
+            logging.ERROR,
+            "",
+            0,
+            {
+                "event": "worker_failed",
+                "correlation_id": "origin",
+                "job_id": "job-1",
+                "api_key": "private-value",
+            },
+            (),
+            sys.exc_info(),
+        )
+    record.file_path = "https://user:private-value@example.org/file"
+    output = JSONFormatter().format(record)
+    assert "private-value" not in output
+    fields = json.loads(output)
+    assert fields["message"] == "worker_failed"
+    assert fields["correlation_id"] == "origin"
+    assert fields["job_id"] == "job-1"
+    assert "RuntimeError" in fields["exception"]
 
 
 class TestJSONFormatter:

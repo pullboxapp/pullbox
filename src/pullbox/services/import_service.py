@@ -977,6 +977,7 @@ class ImportService(
                 "stream_token": uuid4().hex,
                 "job_id": job_id,
                 "logged_at": entry.logged_at.isoformat(),
+                "database_result": "staged",
                 "level": entry.level,
                 "event": entry.event,
                 "message": entry.message,

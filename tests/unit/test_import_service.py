@@ -5584,6 +5584,8 @@ class TestLogEvent:
                 file_path="/tmp/example.cbz",
             )
 
+        detail_bound.info.assert_not_called()
+        await db_session.commit()
         detail_bound.info.assert_called_once()
         summary_bound.info.assert_not_called()
 
@@ -5612,6 +5614,8 @@ class TestLogEvent:
                 series_found=12,
             )
 
+        detail_bound.info.assert_not_called()
+        await db_session.commit()
         detail_bound.info.assert_called_once()
         summary_bound.info.assert_called_once()
 
@@ -5642,6 +5646,7 @@ class TestLogEvent:
         payload = args[2]
         assert payload["job_id"] == job.id
         assert payload["event"] == "import_file_placed"
+        assert payload["database_result"] == "staged"
         assert payload["message"] == "Placed one file."
         assert payload["data"]["file_path"] == "/tmp/example.cbz"
         assert payload["stream_token"]

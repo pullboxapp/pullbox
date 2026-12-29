@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -19,7 +20,10 @@ import structlog
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: TC002
 
+from pullbox.core.log_sanitizer import sanitize_log_string
+from pullbox.core.operation_logging import committed_event, job_scope
 from pullbox.services.utility_operation_progress import project_utility_operation_progress
+from pullbox.utilities.job_outcomes import history_status_key
 from pullbox.utilities.job_queue_batch_processing import process_dispatch_batches
 from pullbox.utilities.job_queue_cancellation import drain_task
 from pullbox.utilities.job_queue_config import (
@@ -28,6 +32,7 @@ from pullbox.utilities.job_queue_config import (
 )
 from pullbox.utilities.job_queue_creation import build_queued_job, build_rollback_job
 from pullbox.utilities.job_queue_dispatch_start import (
+    load_job_trace,
     start_next_dispatch_job,
 )
 from pullbox.utilities.job_queue_finalization import (
@@ -211,8 +216,12 @@ class JobQueueManager:
         session.add(rollback_job)
         await session.flush()
         await project_utility_operation_progress(session, rollback_job)
-        logger.info(
+        committed_event(
+            session,
+            logger,
             "rollback_job_created",
+            job_id=rollback_job.id,
+            outcome="queued",
             rollback_job_id=rollback_job.id,
             parent_job_id=job.id,
         )
@@ -257,6 +266,7 @@ class JobQueueManager:
         old = transition_job_state(job, new_state)
         logger.debug(
             "job_state_transition",
+            database_result="staged",
             job_id=job.id,
             old=old.value,
             new=new_state.value,
@@ -301,8 +311,27 @@ class JobQueueManager:
         await session.flush()
         await project_utility_operation_progress(session, job)
 
-        logger.info(
+        # Keep job configuration strictly executor-owned. The first log row
+        # carries the originating request across queue drains and restarts.
+        if structlog.contextvars.get_contextvars().keys() & {
+            "request_id",
+            "operation_id",
+            "run_id",
+            "correlation_id",
+        }:
+            persist_runtime_utility_log(
+                session,
+                configured_level=await get_utility_log_level(session),
+                job_id=job.id,
+                level="INFO",
+                message="Job queued.",
+                extra={"job_type": job_type, "event": "job_created", "outcome": "queued"},
+            )
+        committed_event(
+            session,
+            logger,
             "job_created",
+            outcome="queued",
             job_id=job.id,
             job_type=job_type,
             queue_position=next_pos,
@@ -321,130 +350,149 @@ class JobQueueManager:
         """
         async with self._dispatch_lock:
             while True:
-                async with self._session_factory() as session:
-                    start_result = await start_next_dispatch_job(
-                        session,
-                        get_executor=self.get_executor,
-                        get_utility_log_level=get_utility_log_level,
-                        persist_log=self._persist_utility_log,
-                        timestamp_factory=lambda: datetime.now(UTC).isoformat(),
-                    )
-                    if start_result.status == "idle":
-                        return
-                    if start_result.log_event is not None:
-                        logger.info(start_result.log_event, **start_result.log_context)
-                    started_job = start_result.started_job
-                    if started_job is None:
-                        continue
-                    current_job = await session.get(UtilityJob, started_job.job_id)
-                    if current_job is not None:
-                        await project_utility_operation_progress(session, current_job)
-                        await session.commit()
-
-                job_id = started_job.job_id
-                job_type = started_job.job_type
-                executor = started_job.executor
-                raw_config = started_job.raw_config
-                config = json.loads(raw_config) if isinstance(raw_config, str) else raw_config
-                pending_items: list[UtilityJobItem]
-                job_context: dict[str, Any] | None = None
-
-                async with self._session_factory() as session:
-                    runtime = await load_dispatch_runtime_state(
-                        session,
-                        job_id=job_id,
-                        job_type=job_type,
-                        get_worker_count=get_utility_worker_count,
-                        get_utility_log_level=get_utility_log_level,
-                    )
-                summary = runtime.summary
-                worker_count = runtime.worker_count
-
-                try:
-                    prepared_items = await prepare_dispatch_items(
-                        self._session_factory,
-                        job_id=job_id,
-                        executor=executor,
-                        config=config,
-                    )
-                    if prepared_items is None:
-                        continue
-                    job_context = prepared_items.job_context
-                    pending_items = prepared_items.pending_items
-                except Exception as exc:
+                with ExitStack() as scope:
                     async with self._session_factory() as session:
-                        await mark_item_generation_failed(
+                        start_result = await start_next_dispatch_job(
                             session,
-                            job_id=job_id,
-                            exc=exc,
+                            scope=scope,
+                            get_executor=self.get_executor,
+                            get_utility_log_level=get_utility_log_level,
+                            persist_log=self._persist_utility_log,
+                            timestamp_factory=lambda: datetime.now(UTC).isoformat(),
                         )
-                    logger.error("job_item_generation_failed", job_id=job_id, error=str(exc))
-                    continue
+                        if start_result.status == "idle":
+                            return
+                        if start_result.log_event is not None:
+                            logger.info(
+                                start_result.log_event,
+                                database_result="committed",
+                                outcome="started",
+                                **start_result.log_context,
+                            )
+                        started_job = start_result.started_job
+                        if started_job is None:
+                            continue
+                        current_job = await session.get(UtilityJob, started_job.job_id)
+                        if current_job is not None:
+                            await project_utility_operation_progress(session, current_job)
+                            await session.commit()
 
-                worker_runtime = build_worker_runtime(
-                    executor=executor,
-                    config=config,
-                    job_context=job_context,
-                    worker_count=worker_count,
-                    worker_pool_factory=WorkerPool,
-                )
-                batch_size = worker_runtime.batch_size
-                worker_pool = worker_runtime.worker_pool
-                interrupted = False
-                dispatch_error: Exception | None = None
-                try:
-                    await process_dispatch_batches(
-                        session_factory=self._session_factory,
-                        job_id=job_id,
-                        job_type=job_type,
-                        executor=executor,
-                        config=config,
-                        job_context=job_context,
-                        summary=summary,
-                        pending_items=pending_items,
-                        batch_size=batch_size,
-                        worker_pool=worker_pool,
-                        get_utility_log_level=get_utility_log_level,
-                        persist_log=self._persist_utility_log,
-                        project_progress=self._project_dispatch_progress,
-                        logger=logger,
-                        timestamp_factory=lambda: datetime.now(UTC).isoformat(),
-                    )
-                except asyncio.CancelledError:
-                    interrupted = True
-                except Exception as exc:
-                    dispatch_error = exc
-                finally:
-                    await drain_task(asyncio.create_task(asyncio.to_thread(worker_pool.shutdown)))
+                    job_id = started_job.job_id
+                    job_type = started_job.job_type
+                    executor = started_job.executor
+                    raw_config = started_job.raw_config
+                    config = json.loads(raw_config) if isinstance(raw_config, str) else raw_config
+                    pending_items: list[UtilityJobItem]
+                    job_context: dict[str, Any] | None = None
 
-                async with self._session_factory() as session:
-                    if dispatch_error is not None:
-                        await self._record_dispatch_failure(session, job_id, dispatch_error)
-                        continue
-                    try:
-                        finalization = await finalize_dispatch_job(
+                    async with self._session_factory() as session:
+                        runtime = await load_dispatch_runtime_state(
                             session,
                             job_id=job_id,
                             job_type=job_type,
+                            get_worker_count=get_utility_worker_count,
+                            get_utility_log_level=get_utility_log_level,
+                        )
+                    summary = runtime.summary
+                    worker_count = runtime.worker_count
+
+                    try:
+                        prepared_items = await prepare_dispatch_items(
+                            self._session_factory,
+                            job_id=job_id,
                             executor=executor,
-                            summary=summary,
+                            config=config,
+                        )
+                        if prepared_items is None:
+                            continue
+                        job_context = prepared_items.job_context
+                        pending_items = prepared_items.pending_items
+                    except Exception as exc:
+                        async with self._session_factory() as session:
+                            await mark_item_generation_failed(
+                                session,
+                                job_id=job_id,
+                                exc=exc,
+                            )
+                        logger.error(
+                            "job_item_generation_failed",
+                            database_result="committed",
+                            outcome="failed",
+                            job_id=job_id,
+                            error=str(exc),
+                        )
+                        continue
+
+                    worker_runtime = build_worker_runtime(
+                        executor=executor,
+                        config=config,
+                        job_context=job_context,
+                        worker_count=worker_count,
+                        worker_pool_factory=WorkerPool,
+                    )
+                    batch_size = worker_runtime.batch_size
+                    worker_pool = worker_runtime.worker_pool
+                    interrupted = False
+                    dispatch_error: Exception | None = None
+                    try:
+                        await process_dispatch_batches(
+                            session_factory=self._session_factory,
+                            job_id=job_id,
+                            job_type=job_type,
+                            executor=executor,
                             config=config,
                             job_context=job_context,
+                            summary=summary,
+                            pending_items=pending_items,
+                            batch_size=batch_size,
+                            worker_pool=worker_pool,
                             get_utility_log_level=get_utility_log_level,
                             persist_log=self._persist_utility_log,
-                            transition_job=self.transition,
-                            project_progress=project_utility_operation_progress,
+                            project_progress=self._project_dispatch_progress,
+                            logger=logger,
+                            timestamp_factory=lambda: datetime.now(UTC).isoformat(),
                         )
+                    except asyncio.CancelledError:
+                        interrupted = True
                     except Exception as exc:
-                        await session.rollback()
-                        await self._record_dispatch_failure(session, job_id, exc)
-                        if interrupted:
-                            raise asyncio.CancelledError from exc
-                        continue
-                    if finalization.log_event is not None:
-                        logger.info(finalization.log_event, **finalization.log_context)
-                if interrupted:
-                    raise asyncio.CancelledError
+                        dispatch_error = exc
+                    finally:
+                        await drain_task(
+                            asyncio.create_task(asyncio.to_thread(worker_pool.shutdown))
+                        )
+
+                    async with self._session_factory() as session:
+                        if dispatch_error is not None:
+                            await self._record_dispatch_failure(session, job_id, dispatch_error)
+                            continue
+                        try:
+                            finalization = await finalize_dispatch_job(
+                                session,
+                                job_id=job_id,
+                                job_type=job_type,
+                                executor=executor,
+                                summary=summary,
+                                config=config,
+                                job_context=job_context,
+                                get_utility_log_level=get_utility_log_level,
+                                persist_log=self._persist_utility_log,
+                                transition_job=self.transition,
+                                project_progress=project_utility_operation_progress,
+                            )
+                        except Exception as exc:
+                            await session.rollback()
+                            await self._record_dispatch_failure(session, job_id, exc)
+                            if interrupted:
+                                raise asyncio.CancelledError from exc
+                            continue
+                        if finalization.log_event is not None:
+                            logger.info(
+                                finalization.log_event,
+                                database_result="committed",
+                                **finalization.log_context,
+                            )
+                    if interrupted:
+                        raise asyncio.CancelledError
 
     # ── Startup Recovery ───────────────────────────────────────
 
@@ -467,58 +515,70 @@ class JobQueueManager:
         interrupted = list(result.scalars().all())
 
         for job in interrupted:
-            old_state = job.state
-            if job.job_type == JobType.ROLLBACK:
-                from pullbox.utilities.file_convert_recovery import recover_rollback
+            with job_scope(job.id, await load_job_trace(session, job.id)):
+                old_state = job.state
+                if job.job_type == JobType.ROLLBACK:
+                    from pullbox.utilities.file_convert_recovery import recover_rollback
 
-                await recover_rollback(session, job)
-            if job.job_type in {JobType.LIBRARY_PERMISSIONS, JobType.ROLLBACK}:
-                from pullbox.utilities.permission_recovery import recover_permissions
+                    await recover_rollback(session, job)
+                if job.job_type in {JobType.LIBRARY_PERMISSIONS, JobType.ROLLBACK}:
+                    from pullbox.utilities.permission_recovery import recover_permissions
 
-                await recover_permissions(session, job)
-            if old_state == JobState.CANCELLING:
-                uncertain_items = (
-                    await session.scalars(
-                        select(UtilityJobItem).where(
-                            UtilityJobItem.job_id == job.id,
-                            UtilityJobItem.state == ItemState.IN_PROGRESS,
+                    await recover_permissions(session, job)
+                if old_state == JobState.CANCELLING:
+                    uncertain_items = (
+                        await session.scalars(
+                            select(UtilityJobItem).where(
+                                UtilityJobItem.job_id == job.id,
+                                UtilityJobItem.state == ItemState.IN_PROGRESS,
+                            )
                         )
-                    )
-                ).all()
-                for item in uncertain_items:
+                    ).all()
+                    for item in uncertain_items:
+                        self._persist_utility_log(
+                            session,
+                            configured_level="INFO",
+                            job_id=job.id,
+                            item_id=item.id,
+                            file_path=item.file_path,
+                            level="WARNING",
+                            message=(
+                                "Work on this file was interrupted before its result was saved. "
+                                "Inspect the source, output, and trash before retrying; "
+                                "this cancellation will not replay the file."
+                            ),
+                            extra={
+                                "previous_state": str(item.state),
+                                "started_at": item.started_at,
+                            },
+                        )
+                    job.warning_count = (job.warning_count or 0) + len(uncertain_items)
+                    self.transition(job, JobState.CANCELLED)
                     self._persist_utility_log(
                         session,
                         configured_level="INFO",
                         job_id=job.id,
-                        item_id=item.id,
-                        file_path=item.file_path,
                         level="WARNING",
                         message=(
-                            "Work on this file was interrupted before its result was saved. "
-                            "Inspect the source, output, and trash before retrying; "
-                            "this cancellation will not replay the file."
+                            "Finished an interrupted cancellation after restart. "
+                            "Completed work and rollback records were retained; "
+                            "unfinished items will not be restarted. Check any file "
+                            "that was in progress when the server stopped."
                         ),
-                        extra={"previous_state": str(item.state), "started_at": item.started_at},
                     )
-                job.warning_count = (job.warning_count or 0) + len(uncertain_items)
-                self.transition(job, JobState.CANCELLED)
-                self._persist_utility_log(
+                else:
+                    job.state = JobState.PAUSED
+                    job.paused_at = datetime.now(UTC).isoformat()
+                await project_utility_operation_progress(session, job)
+                committed_event(
                     session,
-                    configured_level="INFO",
+                    logger,
+                    "job_recovered",
                     job_id=job.id,
-                    level="WARNING",
-                    message=(
-                        "Finished an interrupted cancellation after restart. "
-                        "Completed work and rollback records were retained; "
-                        "unfinished items will not be restarted. Check any file "
-                        "that was in progress when the server stopped."
-                    ),
+                    old_state=old_state,
+                    state=job.state,
+                    outcome="cancelled" if job.state == JobState.CANCELLED else "paused",
                 )
-            else:
-                job.state = JobState.PAUSED
-                job.paused_at = datetime.now(UTC).isoformat()
-            await project_utility_operation_progress(session, job)
-            logger.info("job_recovered", job_id=job.id, old_state=old_state, state=job.state)
 
         # Reset any IN_PROGRESS items to PENDING
         await session.execute(
@@ -538,7 +598,9 @@ class JobQueueManager:
         await session.flush()
 
         if interrupted:
-            logger.info("startup_recovery_complete", jobs_recovered=len(interrupted))
+            committed_event(
+                session, logger, "startup_recovery_complete", jobs_recovered=len(interrupted)
+            )
 
         return len(interrupted)
 
@@ -556,17 +618,29 @@ class JobQueueManager:
             self.transition(job, JobState.CANCELLED)
         elif job.state in {JobState.RUNNING, JobState.PAUSING}:
             self.transition(job, JobState.FAILED)
-        job.error_message = f"Job finalization failed: {exc}"
+        job.error_message = sanitize_log_string(f"Job finalization failed: {exc}")
+        outcome = history_status_key(job)
         self._persist_utility_log(
             session,
             configured_level="INFO",
             job_id=job_id,
             level="ERROR",
             message=job.error_message,
+            extra={
+                "event": "job_finalization_failed",
+                "outcome": outcome,
+                "final_state": job.state,
+            },
         )
         await project_utility_operation_progress(session, job)
         await session.commit()
-        logger.error("job_finalization_failed", job_id=job_id, error=str(exc))
+        logger.error(
+            "job_finalization_failed",
+            database_result="committed",
+            outcome=outcome,
+            job_id=job_id,
+            error=str(exc),
+        )
 
     async def recover_and_dispatch(self) -> int:
         """Recover interrupted jobs, then restart serial dispatch for queued work."""
@@ -597,6 +671,7 @@ class JobQueueManager:
         self.transition(job, JobState.PAUSING)
         await session.flush()
         await project_utility_operation_progress(session, job)
+        committed_event(session, logger, "job_pause_requested", job_id=job_id, outcome="pausing")
 
     async def resume_job(self, session: AsyncSession, job_id: str) -> None:
         """Resume a paused job by re-queuing ahead of fresh work.
@@ -623,7 +698,14 @@ class JobQueueManager:
         await resequence_queued_jobs(session, ordered_jobs)
         await project_utility_operation_progress(session, job)
 
-        logger.info("job_resumed", job_id=job_id, queue_position=job.queue_position)
+        committed_event(
+            session,
+            logger,
+            "job_resumed",
+            job_id=job_id,
+            outcome="queued",
+            queue_position=job.queue_position,
+        )
 
     async def cancel_job(
         self,
@@ -681,7 +763,15 @@ class JobQueueManager:
         if rollback:
             await self._create_rollback_job(session, job)
 
-        logger.info("job_cancelled", job_id=job_id, rollback=rollback)
+        pending = job.state == JobState.CANCELLING
+        committed_event(
+            session,
+            logger,
+            "job_cancel_requested" if pending else "job_cancelled",
+            job_id=job_id,
+            outcome="cancelling" if pending else "cancelled",
+            rollback=rollback,
+        )
 
     async def queue_rollback_job(
         self,

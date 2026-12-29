@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import suppress
+from contextlib import AsyncExitStack, suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from time import monotonic
@@ -21,6 +21,7 @@ from pullbox.core.metadata_identity import MetadataSource
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.core.metadata_proxy import locg_enabled
 from pullbox.core.metadata_scheduling import background_sync
+from pullbox.core.operation_logging import committed_event, job_scope, trace_fields
 from pullbox.models import Issue, Series
 from pullbox.models.metadata_identity import SeriesExternalIdentity
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
@@ -363,6 +364,7 @@ async def enqueue(
         linked=linked,
         previous=before.values if before else None,
     )
+    work.diagnostics.trace = trace_fields(work.progress.run_id)
     await _bounds(db, sid, work)
     await _checkpoint(db, row, work)
     return work.progress
@@ -474,7 +476,9 @@ async def control(
             raise ValueError("No failed lookups to retry for these links. Reload this series.")
         work.pending, work.targets = work.targets, []
         work.progress.run_id = uuid4().hex
-        work.diagnostics = SyncDiagnostics(retry_of=run_id)
+        work.diagnostics = SyncDiagnostics(
+            retry_of=run_id, trace=trace_fields(work.progress.run_id)
+        )
         work.started = False
         work.progress.retrying = True
         work.progress.phase = "issues"
@@ -488,8 +492,12 @@ async def control(
         work.progress.sidecar_counts = None
         work.waits = 0
         work.due = None
-        logger.info(
+        committed_event(
+            db,
+            logger,
             "series_lookup_retry_queued",
+            job_id=work.progress.run_id,
+            outcome="queued",
             series_id=sid,
             run_id=work.progress.run_id,
             prior_run_id=run_id,
@@ -632,12 +640,13 @@ class SeriesSyncQueue:
                 await asyncio.sleep(10)
 
     async def step(self, sid: int) -> None:
-        async with self.factory() as db:
+        async with AsyncExitStack() as scope, self.factory() as db:
             row = await _row(db, sid, lock=True)
             if not row or not row.request.get("active") or row.expires_at <= datetime.now(UTC):
                 return
             checkpoint = row.payload
             work = _Work.model_validate(checkpoint)
+            scope.enter_context(job_scope(work.progress.run_id, work.diagnostics.trace))
             due = work.deadline(self._reader)
             if due and due > datetime.now(UTC):
                 return
@@ -722,7 +731,8 @@ class SeriesSyncQueue:
             await _checkpoint(db, row, work)
             await db.commit()
         if phase == "catalog" and progress.phase == "issues":
-            async with self.factory() as db:
+            async with AsyncExitStack() as sidecars, self.factory() as db:
+                sidecars.enter_context(job_scope(progress.run_id, work.diagnostics.trace))
                 await refresh_existing_catalog_activity(db, sid)
                 if work.previous:
                     result = await sync_refreshed_series_sidecars(

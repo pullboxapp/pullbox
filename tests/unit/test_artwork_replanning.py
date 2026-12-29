@@ -1,9 +1,11 @@
 """Re-evaluate changed cover sources without changing the queued target or consent."""
 
+import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+import structlog
 from sqlalchemy import select
 
 from pullbox.models import Issue
@@ -69,7 +71,8 @@ async def test_expired_fallback_after_restart_keeps_one_job(repair, monkeypatch)
         lambda choices, policies: tuple(sorted(choices, key=lambda c: c != LOCG)),
     )
     monkeypatch.setattr(cover_sources, "_cached_urls", AsyncMock(return_value=cached))
-    assert await worker.queue_added(sid) == 1
+    with structlog.contextvars.bound_contextvars(request_id="repair-request"):
+        assert await worker.queue_added(sid) == 1
     before = await worker.status(sid)
     assert "not-for-logs" not in str(before)
     cached.clear()
@@ -83,6 +86,14 @@ async def test_expired_fallback_after_restart_keeps_one_job(repair, monkeypatch)
     text = await logs(worker, after["job_id"])
     assert "replan 1 of 3" in text and "from locg, metron to locg" in text
     assert "not-for-logs" not in text
+    async with worker.factory() as db:
+        rows = await db.scalars(
+            select(UtilityJobLog.extra).filter_by(job_id=after["job_id"]).order_by(UtilityJobLog.id)
+        )
+        fields = [json.loads(raw or "{}") for raw in rows]
+        assert {r.get("correlation_id") for r in fields} == {"repair-request"}
+        assert any(r.get("event") == "artwork_repair_decision" for r in fields)
+        assert fields[-1]["outcome"] == "completed"
 
 
 @pytest.mark.parametrize("manual", [False, True])

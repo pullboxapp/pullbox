@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
+from pullbox.core.operation_logging import job_scope
 from pullbox.utilities.job_queue_state import transition_job_state
-from pullbox.utilities.models import JobState, JobType, UtilityJob
+from pullbox.utilities.models import JobState, JobType, UtilityJob, UtilityJobLog
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+    from contextlib import ExitStack
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -110,6 +113,7 @@ async def persist_started_dispatch_job(
         job_id=job.id,
         level="INFO",
         message=f"Job started: {job.display_name}",
+        extra={"event": "job_dispatch_started", "outcome": "started", "job_type": job.job_type},
     )
     await session.commit()
     return StartedDispatchTransition(
@@ -122,6 +126,23 @@ async def persist_started_dispatch_job(
     )
 
 
+async def load_job_trace(session: AsyncSession, job_id: str) -> dict[str, object]:
+    """Recover the original job scope, tolerating old and malformed log rows."""
+    raw = await session.scalar(
+        select(UtilityJobLog.extra)
+        .where(UtilityJobLog.job_id == job_id)
+        .order_by(UtilityJobLog.id)
+        .limit(1)
+    )
+    if not raw or len(raw) > 16384:
+        return {}
+    try:
+        saved = json.loads(raw)
+    except (ValueError, RecursionError):
+        return {}
+    return saved if isinstance(saved, dict) else {}
+
+
 async def start_next_dispatch_job(
     session: AsyncSession,
     *,
@@ -129,6 +150,7 @@ async def start_next_dispatch_job(
     get_utility_log_level: Callable[[Any], Awaitable[str]],
     persist_log: Callable[..., None],
     timestamp_factory: Callable[[], str],
+    scope: ExitStack | None = None,
 ) -> DispatchStartResult:
     """Select and persist the next queued utility job, if one can start."""
     job = await load_next_dispatch_candidate(session)
@@ -137,6 +159,9 @@ async def start_next_dispatch_job(
             status="idle",
             log_context={},
         )
+
+    if scope is not None:
+        scope.enter_context(job_scope(job.id, await load_job_trace(session, job.id)))
 
     executor = get_executor(job.job_type)
     if executor is None:

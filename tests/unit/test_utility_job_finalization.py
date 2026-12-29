@@ -102,7 +102,8 @@ def test_persist_completed_dispatch_log_merges_finalize_result_and_context() -> 
         "failed": 0,
         "skipped": 1,
         "warnings": 2,
-        "duration_seconds": 2.0,
+        "duration_ms": 2000,
+        "outcome": "completed",
     }
     assert calls == [
         {
@@ -110,6 +111,13 @@ def test_persist_completed_dispatch_log_merges_finalize_result_and_context() -> 
             "job_id": "job-1",
             "level": "WARNING",
             "message": "Job completed. 3 succeeded, 1 skipped, dry-run mode.",
+            "duration_ms": 2000,
+            "extra": {
+                "event": "job_dispatch_completed",
+                "outcome": "completed",
+                "job_type": JobType.FILE_CONVERT,
+                "final_state": JobState.COMPLETED,
+            },
         }
     ]
 
@@ -134,6 +142,7 @@ def test_persist_paused_dispatch_log_builds_message_and_logger_context() -> None
     assert finalization.message == "Job paused. 2 completed, 1 failed, 3 skipped."
     assert finalization.log_context == {
         "job_id": "job-1",
+        "outcome": "paused",
         "completed": 2,
         "failed": 1,
         "skipped": 3,
@@ -144,6 +153,7 @@ def test_persist_paused_dispatch_log_builds_message_and_logger_context() -> None
             "job_id": "job-1",
             "level": "INFO",
             "message": "Job paused. 2 completed, 1 failed, 3 skipped.",
+            "extra": {"event": "job_dispatch_paused", "outcome": "paused"},
         }
     ]
 
@@ -193,8 +203,10 @@ async def test_finalize_dispatch_job_completes_job_and_persists_runtime_logs() -
 
     assert result.status == "completed"
     assert result.log_event == "job_dispatch_completed"
-    assert result.log_context.pop("duration_seconds") > 0
+    duration = result.log_context.pop("duration_ms")
+    assert duration > 0
     assert result.log_context == {
+        "outcome": "completed",
         "job_id": "job-1",
         "job_type": JobType.FILE_CONVERT,
         "final_state": JobState.COMPLETED,
@@ -229,6 +241,13 @@ async def test_finalize_dispatch_job_completes_job_and_persists_runtime_logs() -
             "job_id": "job-1",
             "level": "WARNING",
             "message": "Job completed. 2 succeeded, 1 skipped, dry-run mode.",
+            "duration_ms": duration,
+            "extra": {
+                "event": "job_dispatch_completed",
+                "outcome": "completed",
+                "job_type": JobType.FILE_CONVERT,
+                "final_state": JobState.COMPLETED,
+            },
         },
     ]
 
@@ -271,6 +290,7 @@ async def test_finalize_dispatch_job_persists_paused_job_without_executor_finali
     assert result.status == "paused"
     assert result.log_event == "job_dispatch_paused"
     assert result.log_context == {
+        "outcome": "paused",
         "job_id": "job-1",
         "completed": 1,
         "failed": 2,
@@ -284,6 +304,7 @@ async def test_finalize_dispatch_job_persists_paused_job_without_executor_finali
             "job_id": "job-1",
             "level": "INFO",
             "message": "Job paused. 1 completed, 2 failed, 3 skipped.",
+            "extra": {"event": "job_dispatch_paused", "outcome": "paused"},
         }
     ]
 

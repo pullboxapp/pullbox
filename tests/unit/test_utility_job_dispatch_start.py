@@ -150,6 +150,11 @@ async def test_persist_started_dispatch_job_marks_started_logs_and_snapshots() -
             "job_id": "queued",
             "level": "INFO",
             "message": "Job started: Job queued",
+            "extra": {
+                "event": "job_dispatch_started",
+                "outcome": "started",
+                "job_type": JobType.FILE_CONVERT,
+            },
         }
     ]
 
@@ -248,5 +253,10 @@ async def test_start_next_dispatch_job_persists_started_candidate(db_session) ->
             "job_id": "queued",
             "level": "INFO",
             "message": "Job started: Job queued",
+            "extra": {
+                "event": "job_dispatch_started",
+                "outcome": "started",
+                "job_type": JobType.FILE_CONVERT,
+            },
         }
     ]

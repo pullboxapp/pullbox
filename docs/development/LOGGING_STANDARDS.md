@@ -92,6 +92,10 @@ utility logs where available.
 Common fields:
 
 ```text
+correlation_id
+operation_id
+parent_operation_id
+database_result
 request_id
 run_id
 task_id
@@ -115,6 +119,12 @@ outcome
 - If a duration exceeds 1000 ms and is displayed in UI, format it consistently
   with the app duration display rules.
 - Keep structured fields small, JSON-friendly, and safe to persist.
+- Keep `correlation_id` stable across a workflow. Use `operation_id` for the
+  current request, scheduler run, import or job, and `parent_operation_id`
+  for its immediate origin. Keep the native job, item and entity IDs too.
+- Use `database_result` for persistence, not the business outcome. A job can
+  commit its failure record. Use the same `outcome` as History, including
+  `partial` even when the worker's `final_state` is `COMPLETED`.
 
 ### 2.3 Current repo nuances
 
@@ -210,6 +220,8 @@ The app uses standard levels: `debug`, `info`, `warning`, `error`, and
 - URL query tokens
 - credentials embedded in URLs or DSNs
 - secret-looking `key=value` strings
+- cookies, CSRF tokens and quoted credential assignments in exception text
+- nested containers past the traversal limit (discarded, not passed through)
 
 ### 5.2 Required standard
 
@@ -339,6 +351,16 @@ Routine successful requests can stay at `debug`.
 - Import workflows mirror summary events to operator logs and detail events to
   import-specific logs.
 - Utility execution detail is written to utility-specific logs and job detail.
+- Queue workers recover the origin from the first retained job log; older
+  jobs or jobs without that evidence use their own ID. Series refresh keeps
+  the origin in its checkpoint and passes it to file synchronization.
+- Use `committed_event` for database-backed success messages and
+  `mirror_after_commit` for mirrored log rows. Releasing a savepoint does
+  not emit a success. Rollback drops its pending events. A sink failure or
+  exceeding the 2,000-mirror transaction limit cannot undo the write:
+  consult the persisted rows if `log_mirror_incomplete` appears.
+- Live import progress is provisional (`database_result=staged`); use
+  committed rows for durable results.
 - Tests cover utility logging visibility and filtering behavior.
 
 ### 8.2 Required standard

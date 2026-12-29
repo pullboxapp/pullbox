@@ -20,6 +20,7 @@ from pullbox.config import get_settings
 from pullbox.core.exceptions import ConfigurationError, NotFoundError, ValidationError
 from pullbox.core.file_safety import classify_resource_safety_exception
 from pullbox.core.library_import_review import ImportTargetReviewError, import_target_version
+from pullbox.core.operation_logging import committed_event
 from pullbox.models.airdcpp import AirDcppAcquisition
 from pullbox.models.client import DownloadClientConfig
 from pullbox.models.content_attribution import ContentAppearance
@@ -1422,7 +1423,9 @@ async def import_file_for_issue(
             raise HTTPException(status_code=409, detail=resource_block.reason) from exc
         raise
 
-    logger.info(
+    committed_event(
+        session,
+        logger,
         "issue_file_imported",
         issue_id=issue_id,
         library_file_id=library_file.id,
@@ -1464,7 +1467,9 @@ async def delete_file_for_issue(
     result = await delete_issue_library_file(
         session, issue_id, expected_trash_enabled=expected_trash_enabled, review=review
     )
-    logger.info(
+    committed_event(
+        session,
+        logger,
         "issue_file_deleted",
         issue_id=result.issue_id,
         status=result.status.value,

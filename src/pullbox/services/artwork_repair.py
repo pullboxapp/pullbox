@@ -181,7 +181,16 @@ def checkpoint(
             state["failures"] = [*state.get("failures", []), iid]
             state["skip_reasons"] = {**state.get("skip_reasons", {}), str(iid): message}
     if action != "saved":
-        record_repair(db, state["job_id"], int(job.cache_key), iid, action, message, attempts)
+        record_repair(
+            db,
+            state["job_id"],
+            int(job.cache_key),
+            iid,
+            action,
+            message,
+            attempts,
+            trace=state.get("trace", {}),
+        )
     job.payload = {
         **state,
         "pending": pending,

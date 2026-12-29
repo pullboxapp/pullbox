@@ -612,7 +612,7 @@ class CoverQueue:
         if not work:
             return None
         return {
-            **work.payload,
+            **{key: value for key, value in work.payload.items() if key != "trace"},
             "pending": len(work.payload["pending"]),
             "waiting": len(work.payload.get("waiting", [])),
         }

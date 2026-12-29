@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Protocol
 
 from pullbox.core.log_sanitizer import sanitize_log_mapping, sanitize_log_string
+from pullbox.core.operation_logging import mirror_after_commit, trace_fields
 from pullbox.models.import_job import ImportJobLog
 
 if TYPE_CHECKING:
@@ -56,12 +57,16 @@ def log_import_event(
     sanitized_message = sanitize_log_string(message) if message is not None else None
     sanitized_kwargs = sanitize_log_mapping(data or {})
 
-    detail_log = detail_logger.bind(job_id=job_id, **sanitized_kwargs)
-    getattr(detail_log, level.lower())(event, message=sanitized_message)
+    trace = trace_fields(f"import-{job_id}")
+    sanitized_kwargs.update(trace)
+    fields = {**sanitized_kwargs, "job_id": job_id, "database_result": "committed"}
 
-    if event in root_summary_events:
-        summary_log = root_logger.bind(job_id=job_id, **sanitized_kwargs)
-        getattr(summary_log, level.lower())(event, message=sanitized_message)
+    def emit() -> None:
+        detail_log = detail_logger.bind(**fields)
+        getattr(detail_log, level.lower())(event, message=sanitized_message)
+        if event in root_summary_events:
+            summary_log = root_logger.bind(**fields)
+            getattr(summary_log, level.lower())(event, message=sanitized_message)
 
     entry = ImportJobLog(
         import_job_id=job_id,
@@ -72,4 +77,5 @@ def log_import_event(
         data=sanitized_kwargs if sanitized_kwargs else {},
     )
     session.add(entry)
+    mirror_after_commit(session, trace, emit)
     return entry

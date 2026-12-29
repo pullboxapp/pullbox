@@ -1,10 +1,12 @@
 """LOCG Overview discovery never applies metadata and can survive interruption."""
 
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+import structlog
 from sqlalchemy import select
 
 from pullbox.models import Issue, LocgEditionParent, Series, User
@@ -29,7 +31,7 @@ from pullbox.services.locg_cache import LocgStore
 from pullbox.services.locg_refresh import prepare_issue
 from pullbox.services.locg_series_add import record_edition_identity
 from pullbox.services.metadata_series_refresh_state import read_series_refresh_state
-from pullbox.utilities.models import UtilityJob
+from pullbox.utilities.models import UtilityJob, UtilityJobLog
 
 
 async def seed(factory, number, slug="title", *, edition=False):
@@ -318,7 +320,8 @@ async def test_grouped_edition_cache_and_restart(identity_probe_db, reader):
         assert len(preview.pending) == 2 and len(preview.unresolved) == 1
     with pytest.raises(ValueError):
         await worker.enqueue("stale", "operator")
-    key = await worker.enqueue(preview.token, "operator")
+    with structlog.contextvars.bound_contextvars(request_id="overview-request"):
+        key = await worker.enqueue(preview.token, "operator")
     await worker.tick()
     await worker.control(key, "pause")
     worker = overview.OverviewQueue(factory, reader)
@@ -330,6 +333,12 @@ async def test_grouped_edition_cache_and_restart(identity_probe_db, reader):
     async with factory() as db:
         job = await db.get(UtilityJob, key)
         assert job.state == "COMPLETED" and job.completed_items == 2
+        rows = await db.scalars(
+            select(UtilityJobLog.extra).filter_by(job_id=key).order_by(UtilityJobLog.id)
+        )
+        fields = [json.loads(raw or "{}") for raw in rows]
+        assert {r.get("correlation_id") for r in fields} == {"overview-request"}
+        assert fields[-1]["outcome"] == "completed"
         assert (
             list(await db.scalars(select(LocgEditionParent.overview))) == [{"genres": "Crime"}] * 2
         )

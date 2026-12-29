@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from sqlalchemy import select as sa_select
 
 from pullbox.core.exceptions import NotFoundError, ValidationError
+from pullbox.core.operation_logging import committed_event
 from pullbox.models.import_job import (
     ImportJob,
     ImportJobStatus,
@@ -157,7 +158,7 @@ async def clear_import_history_response(session: Any) -> dict[str, int]:
     for job in jobs:
         await session.delete(job)
 
-    logger.info("import_history_cleared", count=len(jobs))
+    committed_event(session, logger, "import_history_cleared", count=len(jobs))
     return {"deleted": len(jobs)}
 
 

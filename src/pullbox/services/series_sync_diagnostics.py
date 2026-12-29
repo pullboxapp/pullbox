@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
 
 class SyncDiagnostics(BaseModel):
+    trace: dict[str, str] = Field(default_factory=dict)
     retry_of: str | None = None
     retry_failures: list[LookupFailure] = Field(default_factory=list)
     providers: dict[str, dict[str, int]] = Field(default_factory=dict)
@@ -81,6 +82,7 @@ def log_refresh(
     current: dict[str, Any],
     *,
     failed: int,
+    outcome: str,
     previous_matches: set[tuple[object, ...]] | None,
 ) -> None:
     """Emit changes only; a warning does not turn subsequent stages into warnings."""
@@ -98,6 +100,7 @@ def log_refresh(
             extra={
                 "series_id": sid,
                 "run_id": state.run_id,
+                "outcome": outcome,
                 "phase": phase,
                 "event" if level == "INFO" else "error_code": code,
                 **details,

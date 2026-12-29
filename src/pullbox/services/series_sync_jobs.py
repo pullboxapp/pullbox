@@ -8,9 +8,11 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 
+from pullbox.core.operation_logging import job_scope
 from pullbox.models.series import Series
 from pullbox.services.series_sync_diagnostics import SyncDiagnostics, clean, log_refresh
 from pullbox.services.utility_operation_progress import project_utility_operation_progress
+from pullbox.utilities.job_outcomes import history_status_key
 from pullbox.utilities.models import JobState, JobType, UtilityJob
 
 if TYPE_CHECKING:
@@ -146,15 +148,17 @@ async def project_sync(
         job.completed_at = now
     if state == JobState.FAILED:
         job.error_message = message
-    log_refresh(
-        db,
-        sid,
-        progress,
-        summary,
-        previous,
-        current,
-        failed=job.failed_items,
-        previous_matches=previous_matches,
-    )
+    with job_scope(progress.run_id, summary.trace):
+        log_refresh(
+            db,
+            sid,
+            progress,
+            summary,
+            previous,
+            current,
+            failed=job.failed_items,
+            outcome="waiting" if scheduled else history_status_key(job),
+            previous_matches=previous_matches,
+        )
     await db.flush()
     await project_utility_operation_progress(db, job)

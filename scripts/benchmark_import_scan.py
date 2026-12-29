@@ -312,9 +312,9 @@ async def main() -> None:
                     "total_files_no_match": job.total_files_no_match,
                     "total_files_conflict": job.total_files_conflict,
                 }
-                print(json.dumps(report, indent=2, sort_keys=True))
 
             await engine.dispose()
+            print(json.dumps(report, indent=2, sort_keys=True))
     finally:
         ArchiveReader._list_zip = original_list_zip  # type: ignore[method-assign]
         ArchiveReader._read_zip = original_read_zip  # type: ignore[method-assign]

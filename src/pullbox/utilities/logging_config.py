@@ -48,9 +48,13 @@ class JSONFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         from pullbox.core.log_sanitizer import sanitize_log_mapping, sanitize_log_string
 
-        message = record.getMessage()
-        if isinstance(message, str):
-            message = sanitize_log_string(message)
+        # structlog's stdlib bridge supplies a mapping, not a rendered string.
+        structured = sanitize_log_mapping(record.msg) if isinstance(record.msg, dict) else {}
+        message = (
+            str(structured.get("event", "utility_event"))
+            if structured
+            else sanitize_log_string(record.getMessage())
+        )
 
         entry: dict[str, Any] = {
             "timestamp": datetime.fromtimestamp(record.created, tz=UTC).isoformat(),
@@ -63,16 +67,33 @@ class JSONFormatter(logging.Formatter):
         for field in self._OPTIONAL_FIELDS:
             value = getattr(record, field, None)
             if value is not None:
-                entry[field] = value
+                entry[field] = sanitize_log_string(value) if isinstance(value, str) else value
 
         # Add extra data dict if present and non-empty; sanitize sensitive keys
         extra_data: dict[str, Any] | None = getattr(record, "extra_data", None)
-        if extra_data:
-            entry["extra"] = sanitize_log_mapping(_make_serializable(extra_data))
+        fields = {**structured, **sanitize_log_mapping(extra_data or {})}
+        for key in (
+            *self._OPTIONAL_FIELDS,
+            "correlation_id",
+            "operation_id",
+            "parent_operation_id",
+            "request_id",
+            "job_type",
+            "run_id",
+            "event",
+            "outcome",
+            "database_result",
+        ):
+            if key in fields:
+                entry.setdefault(key, fields[key])
+        if fields:
+            entry["extra"] = _make_serializable(fields)
 
         # Format exception info inline
         if record.exc_info and record.exc_info[0] is not None:
-            entry["exception"] = "".join(traceback.format_exception(*record.exc_info))
+            entry["exception"] = sanitize_log_string(
+                "".join(traceback.format_exception(*record.exc_info))
+            )
 
         return json.dumps(entry, ensure_ascii=False, default=str)
 
@@ -203,6 +224,7 @@ def persist_runtime_utility_log(
 ) -> bool:
     """Persist one runtime utility log entry and mirror it to utilities.log."""
     from pullbox.core.log_sanitizer import sanitize_log_mapping, sanitize_log_string
+    from pullbox.core.operation_logging import mirror_after_commit, trace_fields
     from pullbox.utilities.models import UtilityJobLog
 
     normalized_level = _normalize_utility_log_level(level)
@@ -210,7 +232,14 @@ def persist_runtime_utility_log(
         return False
 
     sanitized_message = sanitize_log_string(message)
-    sanitized_extra = sanitize_log_mapping(extra or {})
+    trace = trace_fields(job_id)
+    sanitized_extra = {**sanitize_log_mapping(extra or {}), **trace, "database_result": "committed"}
+    if duration_ms is not None:
+        sanitized_extra["duration_ms"] = duration_ms
+    if worker_id is not None:
+        sanitized_extra["worker_id"] = worker_id
+    if file_path:
+        file_path = sanitize_log_string(file_path)
     timestamp = datetime.now(UTC).isoformat()
     session.add(
         UtilityJobLog(
@@ -223,15 +252,19 @@ def persist_runtime_utility_log(
             extra=json.dumps(sanitized_extra) if sanitized_extra else "{}",
         )
     )
-    emit_utility_log_entry(
-        job_id=job_id,
-        level=normalized_level,
-        message=sanitized_message,
-        item_id=item_id,
-        file_path=file_path,
-        worker_id=worker_id,
-        duration_ms=duration_ms,
-        extra=sanitized_extra,
+    mirror_after_commit(
+        session,
+        trace,
+        lambda: emit_utility_log_entry(
+            job_id=job_id,
+            level=normalized_level,
+            message=sanitized_message,
+            item_id=item_id,
+            file_path=file_path,
+            worker_id=worker_id,
+            duration_ms=duration_ms,
+            extra=sanitized_extra,
+        ),
     )
     return True
 
@@ -324,6 +357,12 @@ class UtilityLogger:
         extra: dict[str, Any] | None = None,
     ) -> None:
         """Write to Python logger and collect for DB insertion."""
+        from pullbox.core.log_sanitizer import sanitize_log_mapping, sanitize_log_string
+
+        message = sanitize_log_string(message)
+        extra = sanitize_log_mapping(extra or {})
+        if file_path:
+            file_path = sanitize_log_string(file_path)
         log_level = getattr(logging, level, logging.INFO)
 
         # Build a LogRecord with structured fields for JSONFormatter

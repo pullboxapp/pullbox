@@ -17,6 +17,7 @@ from pullbox.core.events import IssueWanted, get_event_bus
 from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.core.library_policy import load_search_on_add_default
 from pullbox.core.metadata_identity_state import IdentityReviewRequiredError
+from pullbox.core.operation_logging import committed_event
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.search_log import SearchLog, SearchType
 from pullbox.models.series import IssueCatalogState, Series, SeriesStatus
@@ -370,7 +371,14 @@ async def bulk_delete_series(
             deleted += 1
         except NotFoundError:
             skipped += 1
-    logger.info("bulk_delete_series", deleted=deleted, skipped=skipped)
+    committed_event(
+        session,
+        logger,
+        "bulk_delete_series",
+        deleted=deleted,
+        skipped=skipped,
+        outcome="partial" if skipped else "committed",
+    )
     return {"deleted": deleted, "skipped": skipped}
 
 

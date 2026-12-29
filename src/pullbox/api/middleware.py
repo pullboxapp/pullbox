@@ -177,7 +177,9 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
 
         request_id = str(uuid.uuid4())
         request.state.request_id = request_id
-        structlog.contextvars.bind_contextvars(request_id=request_id)
+        tokens = structlog.contextvars.bind_contextvars(
+            request_id=request_id, operation_id=request_id, correlation_id=request_id
+        )
         try:
             start = time.monotonic()
             try:
@@ -220,7 +222,7 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
 
             return response
         finally:
-            structlog.contextvars.unbind_contextvars("request_id")
+            structlog.contextvars.reset_contextvars(**tokens)
 
 
 def _restart_required_response() -> Response:
