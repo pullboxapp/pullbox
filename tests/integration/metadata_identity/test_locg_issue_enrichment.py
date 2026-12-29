@@ -110,6 +110,75 @@ async def setup(factory, *, exact=True, rows=None, age=timedelta(), count=1):
     return series_id, issue_id, data, cache_id
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "primary",
+        "missing_parent",
+        "variant",
+        "printing",
+        "malformed",
+        "conflict",
+        "duplicate",
+        "wrong_parent",
+        "disputed_parent",
+    ],
+)
+async def test_verified_locg_primary_is_independent_of_variant_calendar(
+    identity_probe_db, refresh_command, case
+):
+    _, factory, _ = identity_probe_db
+    item = issue_release(locg_url="https://leagueofcomicgeeks.com/comic/1001/title-1")
+    rows = [
+        item,
+        issue_release(1002, locg_url=item["locg_url"] + "?variant=1002", store_date="2027-01-20"),
+    ]
+    if case == "missing_parent":
+        item.pop("locg_series_id")
+        item["series"].pop("locg_series_id")
+    if case == "variant":
+        item["locg_url"] = "https://leagueofcomicgeeks.com/comic/900/title-1?variant=1001"
+    if case == "printing":
+        item["title"] = "Title #1 2nd Printing"
+    if case == "malformed":
+        item["locg_url"] += "?variant=22"
+    if case == "conflict":
+        item["metron_issue_id"] = 200
+    if case == "duplicate":
+        rows.append(dict(item, store_date="2027-01-20"))
+    if case == "wrong_parent":
+        item["locg_series_id"] = item["series"]["locg_series_id"] = 999
+    if case == "disputed_parent":
+        other = deepcopy(item)
+        other["locg_series_id"] = other["series"]["locg_series_id"] = 999
+        rows.append(other)
+    series_id, issue_id, data, _ = await setup(factory, rows=rows)
+    async with factory.begin() as session:
+        session.add(
+            IssueExternalIdentity(
+                issue_id=issue_id,
+                identity_namespace="locg",
+                external_id="1001",
+                verification_state="verified",
+                evidence_kind="user_selection",
+            )
+        )
+    async with factory() as session:
+        await refresh_command(session, series_id, issue_id, data)
+        await session.commit()
+    async with factory() as session:
+        issue = await session.get(Issue, issue_id)
+        if case not in {"primary", "missing_parent"}:
+            assert issue.store_date is None
+            return
+        assert issue.store_date == DAY
+        record = await session.get(IssueMetadataBaseline, issue_id)
+        snapshot = MetadataSnapshot.model_validate_json(record.snapshot_json)
+        proof = next(o.passive_release for o in snapshot.origins if o.field == "store_date")
+        assert proof.match_kind == "locg_primary"
+        assert proof.issue_identity.external_id == "1001" and proof.release_ids == ("1001",)
+
+
 @pytest.mark.parametrize("exact", [True, False])
 async def test_actual_refresh_fills_only_proven_store_date_and_preserves_issue_state(
     identity_probe_db, exact, refresh_command, tmp_path

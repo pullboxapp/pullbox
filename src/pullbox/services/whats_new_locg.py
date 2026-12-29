@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
@@ -14,7 +15,7 @@ from pullbox.core.metadata_proxy import locg_enabled
 from pullbox.core.publication import binding_options
 from pullbox.models import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.providers.metadata.locg import CatalogPreviewError
-from pullbox.services.locg_cache import release_rows
+from pullbox.services.locg_cache import cached_watch_catalog, release_rows
 from pullbox.services.series_interest import active_watches
 from pullbox.services.whats_new_actions import (
     ReleaseSeriesEvidence,
@@ -198,3 +199,46 @@ async def review_target(
         ):
             raise WhatsNewSelectionError(_CHANGED)
     return target
+
+
+async def watched_selection(
+    session: AsyncSession, identity: str, *, lock: bool = False
+) -> CatalogSelection:
+    """Watch automation may read a complete local catalog, never request one."""
+    cache = WhatsNewCacheService()
+    current = await cache.get_latest_current_week(session)
+    upcoming = await cache.get_upcoming(session)
+    if not locg_enabled() or not current or not upcoming:
+        raise CatalogPreviewError(_CHANGED)
+    if lock:
+        await lock_current_release_feeds(session, current, upcoming)
+    feeds = [current, upcoming]
+    evidence = await current_release_evidence(feeds)
+    if evidence.published_claims.get(identity) != {}:
+        raise CatalogPreviewError(_CHANGED)
+    targets = []
+    for feed in feeds:
+        for item in release_rows(feed.payload):
+            if not series_release(item):
+                continue
+            try:
+                parent = release_series_id(item)
+            except WhatsNewSelectionError:
+                continue
+            if parent != identity:
+                continue
+            target = _target(item, evidence)
+            if not target:
+                raise CatalogPreviewError(_CHANGED)
+            targets.append(target)
+    if not targets or len({t.query for t in targets}) != 1:
+        raise CatalogPreviewError(_CHANGED)
+    selection = await cached_watch_catalog(
+        session, int(identity), targets[0].query, datetime.now(UTC)
+    )
+    if not selection or selection.publication or selection.volume_format:
+        raise CatalogPreviewError("A complete LOCG catalog is required.")
+    numbers = {item.id: item.text for item in selection.issues}
+    if any(numbers.get(t.issue) != t.number for t in targets):
+        raise CatalogPreviewError("The LOCG release and catalog disagree.")
+    return selection

@@ -70,6 +70,7 @@ from pullbox.services.metadata_baselines import (
 )
 from pullbox.services.metadata_identity_attachment import (
     IdentityAttachmentConflictError,
+    attach_verified_identities,
     confirm_locg_catalog,
 )
 from pullbox.services.metadata_imprints import ensure_imprints
@@ -77,6 +78,13 @@ from pullbox.services.metadata_service import MetadataService, classify_issue_me
 from pullbox.services.publication_classification import record_locg_issue
 from pullbox.services.publisher_registry import resolve_publisher
 from pullbox.services.series_service import SeriesService, rollback_series_folder_creation
+
+
+@dataclass(frozen=True, slots=True)
+class WatchedAdd:
+    id: int
+    root_id: int
+    claim: Callable[[int], Awaitable[None]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,7 +127,11 @@ def _series(selection: CatalogSelection) -> Series:
 
 
 async def plan_locg_add(
-    session: AsyncSession, selection: CatalogSelection, user_id: int
+    session: AsyncSession,
+    selection: CatalogSelection,
+    user_id: int,
+    *,
+    watch_root_id: int | None = None,
 ) -> LocgAddPlan:
     row = selection.series
     if selection.publication is not None:
@@ -147,7 +159,9 @@ async def plan_locg_add(
             "A series with this title and year is already in your library. "
             "Review it before adding another copy."
         )
-    roots = await available_add_series_roots(session)
+    roots = await available_add_series_roots(session, require_default=watch_root_id is None)
+    if watch_root_id is not None:
+        roots = [r for r in roots if r["id"] == watch_root_id]
     root = await session.get(LibraryRoot, roots[0]["id"]) if roots else None
     if root is None:
         raise CatalogPreviewError(
@@ -160,7 +174,7 @@ async def plan_locg_add(
     folder = build_series_relative_path(
         series, policy, metadata=NamingMetadata(series_ids={"locg": str(row.id)})
     ).as_posix()
-    monitored = await load_search_on_add_default(session)
+    monitored = watch_root_id is not None or await load_search_on_add_default(session)
     token = hashlib.sha256(
         json.dumps([selection.revision, user_id, root.id, root.path, folder, monitored]).encode()
     ).hexdigest()
@@ -342,6 +356,8 @@ async def _adopt(
     selection: CatalogSelection,
     user_id: int,
     plan: LocgAddPlan,
+    *,
+    watch_id: int | None = None,
 ) -> tuple[Series, ExternalIdentityRef]:
     series = _series(selection)
     series.monitored = plan.monitored
@@ -378,18 +394,48 @@ async def _adopt(
         identity = await _record_new_edition(session, series, issues[0], selection, user_id)
         await _save_date_origins(session, issues, selection, now)
         return series, identity
-    confirmation = locg_confirmation(user_id, selection.revision, series.id, selection.series.id)
-    parent = confirmation.evidence.claim.identity
     session.add_all(issues)
     await session.flush()
-    await confirm_locg_catalog(
-        session,
-        confirmation,
-        [
-            locg_confirmation(user_id, selection.revision, issue.id, item.id, parent)
-            for issue, item in zip(issues, selection.issues, strict=True)
-        ],
-    )
+    if watch_id is None:
+        confirmation = locg_confirmation(
+            user_id, selection.revision, series.id, selection.series.id
+        )
+        parent = confirmation.evidence.claim.identity
+        await confirm_locg_catalog(
+            session,
+            confirmation,
+            [
+                locg_confirmation(user_id, selection.revision, issue.id, item.id, parent)
+                for issue, item in zip(issues, selection.issues, strict=True)
+            ],
+        )
+    else:
+        from pullbox.services.locg_issue_linking import catalog_request
+
+        parent = ExternalIdentityRef(
+            IdentityNamespace.LOCG, MetadataEntityKind.SERIES, str(selection.series.id)
+        )
+        verification = IdentityEventRequest(
+            uuid4(),
+            series.id,
+            IdentityVerificationAction.VERIFY,
+            IdentityEventEvidence(
+                ExactIdentityEvidence(parent, IdentityEvidenceKind.PROVIDER_RESULT),
+                selection.revision,
+                locator=IdentityEvidenceLocator(IdentityEvidenceRecordKind.RELEASE_WATCH, watch_id),
+            ),
+        )
+        await attach_verified_identities(
+            session,
+            [
+                verification,
+                *(
+                    catalog_request(selection.series, issue.id, item.id, selection.revision)
+                    for issue, item in zip(issues, selection.issues, strict=True)
+                ),
+            ],
+            require_current_ownership=True,
+        )
     await _save_date_origins(session, issues, selection, now)
     if selection.series.overview:
         values = profile_values(selection.series)
@@ -440,6 +486,7 @@ async def add_locg_series(
     cover: bytes | None = None,
     reader: LocgDiscovery | None = None,
     before_adopt: Callable[[], Awaitable[None]] | None = None,
+    watch: WatchedAdd | None = None,
 ) -> int:
     """Own the transaction and only clean up empty directories created by this add."""
     folder = None
@@ -475,11 +522,19 @@ async def add_locg_series(
         async with session.begin():
             if before_adopt is not None:
                 await before_adopt()
-            plan = await plan_locg_add(session, selection, user_id)
+            plan = await plan_locg_add(
+                session, selection, user_id, watch_root_id=watch.root_id if watch else None
+            )
             if not hmac.compare_digest(plan.token, token):
                 raise CatalogPreviewError("The catalog or destination changed. Retry the preview.")
-            series, identity = await _adopt(session, selection, user_id, plan)
+            if watch and (selection.publication or selection.volume_format or not before_adopt):
+                raise CatalogPreviewError("The watched series needs confirmation.")
+            series, identity = await _adopt(
+                session, selection, user_id, plan, watch_id=watch.id if watch else None
+            )
             series_id = series.id
+            if watch:
+                await watch.claim(series_id)
             refreshed_at = series.metadata_last_refreshed
             folder = await SeriesService._create_series_folder(
                 session, series, plan.root_id, None, source_identity=identity

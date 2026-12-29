@@ -7,6 +7,8 @@ from contextlib import asynccontextmanager
 from datetime import date
 from typing import TYPE_CHECKING
 
+import pytest
+
 from pullbox.services.whats_new_refresh_queue import (
     RefreshQueueStatus,
     StartupRefreshStatus,
@@ -131,6 +133,24 @@ async def test_run_whats_new_refresh_commits_cache_rows(
     assert current.payload["count"] == 1
     assert upcoming is not None
     assert upcoming.payload["lookahead_weeks"] == 8
+
+
+async def test_release_activity_is_terminal_after_failure_and_retry(db_session):
+    from sqlalchemy import select
+
+    from pullbox.models.operation_progress import OperationProgress
+
+    factory = SessionFactory(db_session)
+    with pytest.raises(RuntimeError):
+        await run_whats_new_refresh(session_factory=factory, client=_FailingClient())
+    status = select(OperationProgress).where(OperationProgress.operation_key == "whats-new:refresh")
+    failed = await db_session.scalar(status)
+    assert failed and failed.state == "failed" and failed.detail_url == "/whats-new"
+    assert "upstream unavailable" not in failed.message
+    await run_whats_new_refresh(session_factory=factory, client=_SuccessfulClient())
+    completed = await db_session.scalar(status)
+    assert completed.state == "completed" and not completed.attention_required
+    assert completed.detail_snapshot["current_week_count"] == 1
 
 
 async def test_startup_refresh_runs_when_cache_is_missing(db_session: AsyncSession) -> None:

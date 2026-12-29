@@ -25,12 +25,24 @@ parent. Opening the review checks the catalog for the parent and primary
 issue IDs and verifies the issue number or binding. Only confirming the
 preview adds anything. Adding a hardcover or paperback does not change
 monitoring on its parent series. An existing Watch keeps its destination
-and confirmation workflow.
+and is rechecked independently of manual Add.
 
 **Watch** requires an upcoming primary numbered release. A variant,
 later printing or separate book alone cannot authorize adding the parent
 run. Existing Watches can still be cancelled when the series is paused;
 cancelling does not turn monitoring back on.
+
+An active Watch with only LOCG evidence can promote automatically when
+LOCG is enabled and a fresh saved search and complete cached catalog
+confirm the parent and every relevant primary issue ID and number. Pullbox
+rechecks both feeds, the Watch, account and destination before saving.
+Missing, stale or contradictory proof requires confirmation. This path
+does not fetch a catalog or issue details from LOCG. It does not bypass
+a paused series or a Watch already awaiting confirmation.
+
+**Background Activity** shows the release feed refresh and its outcome.
+Refresh logs include the phase and counts; Watch promotion and review
+are separate events. A Watch needing confirmation is not a feed failure.
 
 **This Week** and **Coming Soon** can recognize an existing verified LOCG
 issue when the primary release ID agrees with its canonical issue URL. A
@@ -97,16 +109,23 @@ descriptive facts leave the affected gap empty rather than guessing.
 
 ## Canonical Values
 
-Provider assembly runs first. Release context fills only compatible blanks and
-cannot overwrite existing values, deliberate user clears, embedded provenance or
-archive disagreement. A later explicit managed refresh may replace a passive
-value with stronger exact-provider metadata; user edits remain protected.
+Provider assembly runs first. Release context normally fills only compatible
+blanks. It cannot override protected values or clears, embedded provenance,
+archive disagreement or unmanaged dates.
+
+During a managed refresh, a verified primary release may correct a provider
+Store date according to the configured LOCG priority. This requires an enabled
+LOCG source, verified parent and issue links, a matching canonical primary
+URL and issue number. An absent feed parent is acceptable only for that
+already verified issue, never for series fields. Older LOCG observations
+cannot displace newer ones. Browsing the feed never updates library dates.
 
 An issue store date needs a confirmed local series, a verified local issue
 identity and consistent evidence for the issue. Without an exact provider issue
 crosswalk, the normalized issue number and date must corroborate the local
-issue. Disputed crosswalks do not fall back to a number match. Variants that
-disagree about the date cannot fill the gap.
+issue. Disputed crosswalks do not fall back to a number match. Variant,
+book and reprint calendars do not move a primary release. Legacy observations
+without primary URLs remain fill-only and must agree.
 
 If the current and upcoming feeds identify the same issue but disagree about
 its store date, that issue stays unfilled. Independently proven dates for other
@@ -132,12 +151,11 @@ retain their admission, preview and file-safety guarantees. Page rendering remai
 read-only. Enrichment does not create or promote Watches, attach identities,
 or alter import/recovery decisions. Watch promotion is a separate workflow.
 
-To verify a date, open the issue and select **Refresh metadata**, then **Field
-sources**. A date filled by What's New shows **LOCG release context**. To
-write the saved date to a managed comic, choose **Edit metadata**, select
-**Review comic file** if shown, then **Preview file changes**. Review the plan
-and select **Apply selected changes**. Only MetronInfo
-has a store date field. Pullbox does not use it as a ComicInfo cover date.
+To verify a date after refreshing, open the issue's **Edit metadata** and
+check the saved source for **Store date**. A date from What's New shows
+**LOCG release context**. Normal file synchronization rules apply. Only
+MetronInfo has a store date field. Pullbox does not use it as a ComicInfo
+cover date.
 
 ### Public Feed Field Audit
 

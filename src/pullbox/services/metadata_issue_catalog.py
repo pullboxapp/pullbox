@@ -211,7 +211,10 @@ async def apply_issue_batch(
         )
         if existing is not None:
             snapshot = enrich_issue_snapshot(
-                snapshot, release_by_issue.get(existing.local_id), now=now
+                snapshot,
+                release_by_issue.get(existing.local_id),
+                now=now,
+                policies=state.policies if replace_managed and not existing.gcd_edition else (),
             )
         prepared.append((existing, metadata, number, text, snapshot))
     new_metadata = tuple(metadata for old, metadata, *_rest in prepared if old is None)

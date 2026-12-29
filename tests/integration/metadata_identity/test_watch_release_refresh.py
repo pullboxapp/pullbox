@@ -69,6 +69,125 @@ async def saved_watch(factory, tmp_path):
         return interest.id, actor
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "exact",
+        "unavailable",
+        "variant",
+        "incomplete",
+        "number",
+        "stale",
+        "disabled",
+        "cancel",
+        "superseded",
+        "wrong_issue",
+        "paused",
+        "restart",
+    ],
+)
+async def test_locg_only_watch_requires_fresh_complete_catalog(
+    identity_probe_db, tmp_path, watch_refresh_enabled, monkeypatch, case
+):
+    from pullbox.core import metadata_proxy
+    from pullbox.core.events import EventBus
+    from pullbox.models.metadata_identity import IssueExternalIdentity
+    from pullbox.providers.metadata.locg import CatalogPage, Publication, SeriesHit, SeriesPage
+    from pullbox.services.locg_cache import LocgStore
+    from pullbox.services.whats_new_watch_add import finish_watch_adds
+
+    monkeypatch.setattr(metadata_proxy, "_locg_enabled", case != "disabled")
+    emitted = AsyncMock()
+    monkeypatch.setattr(EventBus, "emit", emitted)
+    _, factory, _ = identity_probe_db
+    watch_id, actor = await saved_watch(factory, tmp_path)
+    item = _issue_summary()
+    item["series"].update(
+        publication_state="published", publication_as_of=datetime.now(UTC).date().isoformat()
+    )
+    if case == "variant":
+        item["locg_url"] = (
+            "https://leagueofcomicgeeks.com/comic/100/absolute-flash-1?variant=1514020"
+        )
+    if case == "paused":
+        async with factory.begin() as db:
+            local = Series(title="Absolute Flash", sort_title="Absolute Flash", monitored=False)
+            db.add(local)
+            await db.flush()
+            db.add(
+                SeriesExternalIdentity(
+                    series_id=local.id,
+                    identity_namespace="locg",
+                    external_id="180901",
+                    verification_state="verified",
+                    evidence_kind="user_selection",
+                )
+            )
+    store = LocgStore(factory)
+    await store.save_search(
+        "Absolute Flash",
+        SeriesPage(items=(SeriesHit(id=180901, title="Absolute Flash", year=2026),), total=1),
+    )
+    if case != "unavailable":
+        await store.save_page(
+            CatalogPage(
+                series_id=180901,
+                offset=0,
+                total=2 if case == "incomplete" else 1,
+                more=case == "incomplete",
+                items=(
+                    Publication(
+                        id=123 if case == "wrong_issue" else 1514020,
+                        title="Absolute Flash #2" if case == "number" else "Absolute Flash #1",
+                    ),
+                ),
+            ),
+            "owned-generation",
+        )
+    client = ReleaseClient([item])
+    async with factory.begin() as db:
+        result = await WhatsNewRefreshService(client=client).refresh(db)
+    if case in {"cancel", "superseded", "stale"}:
+        async with factory.begin() as db:
+            if case == "cancel":
+                await cancel_watch(db, watch_id, actor)
+            elif case == "superseded":
+                await WhatsNewCacheService().upsert_upcoming(db, payload={"weeks": []})
+            else:
+                (await WhatsNewCacheService().get_latest_current_week(db)).fetched_at -= timedelta(
+                    hours=7
+                )
+    if case == "restart":
+        await refresh_whats_new_cache_if_needed(session_factory=factory, client=client)
+    else:
+        await finish_watch_adds(factory, result.watch_adds)
+    await finish_watch_adds(factory, result.watch_adds)
+    async with factory() as db:
+        watch = await db.get(SeriesInterest, watch_id)
+        if case in {"exact", "restart"}:
+            assert watch.state == SeriesInterestState.PROMOTED
+            series = (await db.scalars(select(Series))).one()
+            assert series.id == watch.resolved_series_id and series.monitored
+            assert series.preferred_library_root_id == watch.target_library_root_id
+            assert (await db.scalars(select(IssueExternalIdentity))).one().external_id == "1514020"
+            assert (
+                await db.scalars(select(SeriesExternalIdentity))
+            ).one().evidence_kind == "provider_result"
+            assert (await db.scalars(select(Issue))).one().status == IssueStatus.WANTED
+            emitted.assert_awaited_once()
+        else:
+            if case == "paused":
+                assert not (await db.scalars(select(Series))).one().monitored
+            else:
+                assert not await db.scalar(select(Series))
+            if case == "cancel":
+                assert watch.state == SeriesInterestState.CANCELLED
+            elif case != "superseded":
+                assert watch.state == SeriesInterestState.NEEDS_CONFIRMATION
+            emitted.assert_not_awaited()
+            assert not any((tmp_path / "root").iterdir())
+
+
 @pytest.fixture
 def evidence_visits(monkeypatch):
     visits = 0

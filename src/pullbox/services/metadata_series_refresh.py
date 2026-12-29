@@ -309,7 +309,7 @@ async def refresh_series_catalog_from_sources(
         before = await read_series_refresh_state(session, series_id)
         excluded = frozenset(await unlinked_series_ids(session, series_id))
         release_facts = await read_series_release_facts(
-            session, before.series.identities, now=datetime.now(UTC)
+            session, before.series.identities, now=datetime.now(UTC), members=before.issues
         )
         issue_release_facts = await read_issue_release_facts(session, before, release_facts)
         if only_providers is not None and "locg" not in only_providers:
@@ -583,7 +583,11 @@ async def refresh_series_catalog_from_sources(
                     "Check the GCD link and settings before refreshing."
                 )
             rechecked_facts = await read_series_release_facts(
-                session, current.series.identities, now=datetime.now(UTC), lock=True
+                session,
+                current.series.identities,
+                now=datetime.now(UTC),
+                lock=True,
+                members=current.issues,
             )
             if rechecked_facts != release_facts:
                 raise SeriesRefreshError(
@@ -716,7 +720,13 @@ async def refresh_series_catalog_from_sources(
                 snapshot,
                 now,
                 replace_managed=replace_managed,
-                release_facts=rechecked_issues,
+                release_facts=tuple(
+                    fact
+                    for fact in rechecked_issues
+                    if only_providers is None
+                    or "locg" in only_providers
+                    or fact.origin.match_kind != "locg_primary"
+                ),
                 deferred_matches=deferred if defer_unverified else None,
                 link_metron_ids=link_metron_ids,
                 supplemental=supplemental,

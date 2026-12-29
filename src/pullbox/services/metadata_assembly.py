@@ -95,6 +95,13 @@ class FieldPriority:
         if prior.story_title_fallback:
             return True
         saved: PrioritySource | None = prior.managed_source
+        if (
+            prior.passive_release
+            and prior.passive_release.match_kind == "locg_primary"
+            and locg_linked
+            and locg_enabled()
+        ):
+            saved = "locg"
         if prior.provider_managed and prior.copied_from == "locg":
             if not locg_linked or not locg_enabled():
                 return True
@@ -170,6 +177,16 @@ def supplement(
         if _brand_choice(origins.get("publisher"), snapshot.values.publisher, field, value):
             continue
         if missing_metadata_value(value) or not eligible(snapshot, field, policies, source=source):
+            continue
+        prior = origins.get(field)
+        if (
+            field == "store_date"
+            and source == "locg"
+            and prior
+            and prior.passive_release
+            and prior.passive_release.match_kind == "locg_primary"
+            and checked < prior.passive_release.fetched_at
+        ):
             continue
         values[field] = value
         origins[field] = FieldOrigin(

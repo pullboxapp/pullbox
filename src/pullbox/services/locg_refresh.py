@@ -74,7 +74,9 @@ async def refresh_values(
     elif price := locg_issue_editor.verified_dollar_price(state, detail, checked):
         choices["prices"] = price
     fields = detail_values(detail)
-    for key in ("foc_date", "community_rating", "store_date"):
+    # detail_values already includes an actual issue date. A feed date belongs
+    # to the separately rechecked release proof, not the detail timestamp.
+    for key in ("foc_date", "community_rating"):
         if key in choices:
             fields[key] = custom_issue_value(key, choices[key])
     return IssueResult(

@@ -131,6 +131,24 @@ def test_case_bound_is_construction_not_a_second_cover_type_choice():
     assert "cover_type" not in choices
 
 
+async def test_cached_release_date_is_not_a_new_issue_detail_observation():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from pullbox.services.locg_refresh import refresh_values
+    from tests.unit.test_metadata_assembly import NOW
+
+    editor = SimpleNamespace(
+        verified_release=AsyncMock(return_value=(NOW, {"store_date": "2027-01-06"}))
+    )
+    parsed = detail("").model_copy(update={"price": None, "release_date": None})
+    result = await refresh_values(editor, None, NOW, parsed)
+    assert "store_date" not in result.values
+    direct = parsed.model_copy(update={"release_date": "2027-02-03"})
+    result = await refresh_values(editor, None, NOW, direct)
+    assert str(result.values["store_date"]) == "2027-02-03"
+
+
 async def test_unknown_cover_is_still_evidence_against_overwriting_a_different_printing():
     from types import SimpleNamespace
     from unittest.mock import AsyncMock

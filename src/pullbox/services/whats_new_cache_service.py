@@ -134,7 +134,7 @@ class WhatsNewCacheService:
     def is_stale(self, row: WhatsNewReleaseCache) -> bool:
         """Return whether a cache row is older than the configured freshness window."""
 
-        return self._now() - row.fetched_at > self._stale_after
+        return not timedelta(0) <= self._now() - row.fetched_at <= self._stale_after
 
     def cache_status_label(self, row: WhatsNewReleaseCache) -> str:
         """Return the small status label the UI can expose beside cached data."""

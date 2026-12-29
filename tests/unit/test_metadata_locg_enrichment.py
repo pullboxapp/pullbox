@@ -173,6 +173,73 @@ def issue_snapshot(**fields):
     )
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "higher",
+        "lower",
+        "protected",
+        "locked_clear",
+        "embedded",
+        "unmanaged",
+        "newer_detail",
+        "disabled",
+        "older_locg",
+    ],
+)
+def test_primary_release_respects_managed_priority_and_protection(case, monkeypatch):
+    from datetime import timedelta
+
+    from pullbox.core import metadata_proxy
+    from pullbox.schemas.metadata_sources import LocgPriority
+    from tests.unit.test_metadata_discovery import runtime
+
+    monkeypatch.setattr(metadata_proxy, "_locg_enabled", case != "disabled")
+    linked = ExternalIdentityRef(IdentityNamespace.LOCG, Kind.ISSUE, "1001")
+    policy = runtime(Source.METRON_API).policy.model_copy(
+        update={
+            "enabled": True,
+            "priority": 5,
+            "domain_priorities": {},
+            "locg_priority": LocgPriority(
+                priority=8 if case == "lower" else 1, domain_priorities={}
+            ),
+        }
+    )
+    old = DAY + timedelta(days=28) if case != "locked_clear" else None
+    kwargs = {"source": Source.METRON_API}
+    if case in {"protected", "locked_clear"}:
+        kwargs = {"user_override": True}
+    if case == "embedded":
+        kwargs = {"embedded_documents": ("MetronInfo.xml",)}
+    if case in {"newer_detail", "older_locg"}:
+        kwargs = {"copied_from": "locg", "provider_managed": True}
+    origin = FieldOrigin(
+        field="store_date",
+        domain=MetadataDomain.CORE,
+        observed_at=NOW + timedelta(days=1 if case == "newer_detail" else -1),
+        **kwargs,
+    )
+    before = issue_snapshot(
+        identities=(ISSUE_IDENTITY, linked),
+        values=MetadataValues(issue_number_text="50-X", store_date=old),
+        origins=() if case == "unmanaged" else (origin,),
+    )
+    proof = issue_evidence(issue_identity=linked, match_kind="locg_primary", release_ids=("1001",))
+    result = enrich_issue_snapshot(before, IssueReleaseFacts(1, proof), now=NOW, policies=[policy])
+    if case in {"higher", "older_locg"}:
+        assert result.values.store_date == DAY and result.origins[0].passive_release == proof
+        from pullbox.services.metadata_assembly import eligible, supplement
+
+        assert not eligible(result, "store_date", [policy], source=Source.METRON_API)
+        stale = NOW - timedelta(minutes=1)
+        assert supplement(result, {"store_date": old}, stale, [policy]) == result
+        fresh = NOW + timedelta(minutes=1)
+        assert supplement(result, {"store_date": old}, fresh, [policy]).values.store_date == old
+    else:
+        assert result == before
+
+
 @pytest.mark.parametrize("match_kind", ["exact_issue", "number_date"])
 def test_issue_enrichment_retains_native_identity_and_round_trips_provenance(match_kind):
     before = issue_snapshot(values=MetadataValues(issue_number_text="50-X", cover_date=DAY))

@@ -91,7 +91,7 @@ async def refresh_issue_from_sources(
     if not member.identities:
         raise ValueError("Link a verified metadata provider to this issue before refreshing.")
     release_facts = await read_series_release_facts(
-        session, before.series.identities, now=datetime.now(UTC)
+        session, before.series.identities, now=datetime.now(UTC), members=before.issues
     )
     issue_release_facts = await read_issue_release_facts(session, before, release_facts)
     if registry is None:
@@ -333,7 +333,11 @@ async def refresh_issue_from_sources(
             if is_gcd_unnumbered(item):
                 await recheck_standalone_issue(session, registry, series_id, issue_id, item)
         rechecked_facts = await read_series_release_facts(
-            session, current.series.identities, now=datetime.now(UTC), lock=True
+            session,
+            current.series.identities,
+            now=datetime.now(UTC),
+            lock=True,
+            members=current.issues,
         )
         if rechecked_facts != release_facts:
             raise IssueRefreshConflictError(
@@ -348,10 +352,19 @@ async def refresh_issue_from_sources(
                 "Cached release issue matches changed during refresh. Retry the refresh; "
                 "no metadata was changed.",
             )
+        release = next((item for item in rechecked_issues if item.local_id == issue_id), None)
+        if (
+            only_sources is not None
+            and "locg" not in only_sources
+            and release
+            and release.origin.match_kind == "locg_primary"
+        ):
+            release = None
         snapshot = enrich_issue_snapshot(
             fetched.snapshot,
-            next((item for item in rechecked_issues if item.local_id == issue_id), None),
+            release,
             now=datetime.now(UTC),
+            policies=current.policies if not member.gcd_edition else (),
         )
         issue = await session.get(Issue, issue_id)
         assert issue is not None

@@ -14,6 +14,7 @@ from pullbox.core.metadata_identity import (
     IdentityNamespace,
     MetadataEntityKind,
 )
+from pullbox.core.metadata_proxy import locg_enabled
 from pullbox.models import Series
 from pullbox.models.whats_new import WhatsNewCacheKind, WhatsNewReleaseCache
 from pullbox.schemas.metadata_snapshot import (
@@ -23,9 +24,10 @@ from pullbox.schemas.metadata_snapshot import (
     PassiveReleaseOrigin,
     field_domain,
 )
-from pullbox.services.metadata_assembly import missing_metadata_value
+from pullbox.services.metadata_assembly import eligible, missing_metadata_value
 from pullbox.services.whats_new_actions import positive_id
 from pullbox.services.whats_new_cache_service import DEFAULT_STALE_AFTER
+from pullbox.services.whats_new_editions import edition_of, primary_id
 from pullbox.services.whats_new_issue_state import local_release_issues
 
 if TYPE_CHECKING:
@@ -33,7 +35,11 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
+    from pullbox.schemas.metadata_sources import SourcePolicyRead
+    from pullbox.services.metadata_series_refresh_state import (
+        RefreshEntityState,
+        SeriesRefreshState,
+    )
 
 FIELDS = frozenset({"publisher", "year_start", "volume"})
 CROSS_IDS = {
@@ -59,10 +65,12 @@ class CachedIssueRelease:
     store_date: date | None
     cross_ids: tuple[tuple[str, int], ...]
     fetched_at: datetime
+    primary_url: str | None = None
 
     def payload(self, series_id: str) -> dict[str, object]:
         return {
             "locg_issue_id": int(self.release_id),
+            "locg_url": self.primary_url,
             "locg_series_id": int(series_id),
             "series": {"locg_series_id": int(series_id)},
             "issue_number": self.number,
@@ -111,6 +119,7 @@ def _captured_issue(
             if (value := item.get(field)) is not None
         ),
         fetched_at,
+        str(item["locg_url"]) if primary_id(item) else None,
     )
 
 
@@ -120,6 +129,7 @@ async def read_series_release_facts(
     *,
     now: datetime,
     lock: bool = False,
+    members: Sequence[RefreshEntityState] = (),
 ) -> SeriesReleaseFacts | None:
     """At most two cache rows, no historical scan, provider call or per-issue query.
 
@@ -129,6 +139,12 @@ async def read_series_release_facts(
     identity = next((item for item in identities if item.namespace is IdentityNamespace.LOCG), None)
     if identity is None:
         return None
+    verified = {
+        ref.external_id
+        for issue in members
+        for ref in issue.identities
+        if ref.namespace is IdentityNamespace.LOCG
+    }
     latest = (
         select(WhatsNewReleaseCache.id)
         .where(WhatsNewReleaseCache.cache_kind == WhatsNewCacheKind.CURRENT_WEEK)
@@ -152,6 +168,7 @@ async def read_series_release_facts(
     crosswalk: set[ExternalIdentityRef] = set()
     versions: list[tuple[int, datetime, datetime]] = []
     issue_releases: list[CachedIssueRelease] = []
+    disputed_parents: set[str] = set()
     for row in rows:
         age = now - row.fetched_at
         if (
@@ -181,7 +198,12 @@ async def read_series_release_facts(
             if not isinstance(series, dict):
                 continue
             ids = (item.get("locg_series_id"), series.get("locg_series_id"))
-            if identity.external_id not in {positive_id(value) for value in ids}:
+            release_id = positive_id(item.get("locg_issue_id"))
+            # A missing parent can prove an issue date, never descriptive series fields.
+            inferred = ids == (None, None) and primary_id(item) in verified
+            if not inferred and identity.external_id not in {positive_id(value) for value in ids}:
+                if release_id and release_id in verified:
+                    disputed_parents.add(release_id)
                 continue
             if any(
                 value is not None and positive_id(value) != identity.external_id for value in ids
@@ -190,12 +212,20 @@ async def read_series_release_facts(
                     "Cached release series identities disagree. Review the confirmed LOCG link "
                     "and recheck What's New releases before retrying."
                 )
-            release_id = positive_id(item.get("locg_issue_id"))
             if release_id is None:
                 continue
             matched = True
-            releases.add(release_id)
-            issue_releases.append(_captured_issue(item, release_id, row.fetched_at))
+            # Legacy payloads without a URL still need the older independent proof.
+            # A dated variant, reprint or separate book is not a primary observation.
+            edition = edition_of(item)
+            if (
+                not item.get("locg_url")
+                and not any(
+                    item.get(k)
+                    for k in ("is_variant", "variant_of", "variant_parent_issue_id", "variant_id")
+                )
+            ) or (edition and primary_id(item) and not edition.printing and not edition.binding):
+                issue_releases.append(_captured_issue(item, release_id, row.fetched_at))
             for field, namespace in CROSS_IDS.items():
                 raw = series.get(field)
                 if raw is None:
@@ -207,6 +237,9 @@ async def read_series_release_facts(
                         "before retrying."
                     )
                 crosswalk.add(ExternalIdentityRef(namespace, MetadataEntityKind.SERIES, identifier))
+            if inferred:
+                continue
+            releases.add(release_id)
             publisher = item.get("publisher")
             name = publisher.get("name") if isinstance(publisher, dict) else None
             if isinstance(name, str) and name.strip() and len(name.strip()) <= 255:
@@ -219,7 +252,12 @@ async def read_series_release_facts(
                 values["volume"].add(volume.strip())
         if matched:
             versions.append((row.id, row.fetched_at, row.last_successful_refresh_at))
-    if not releases or len(releases) > 10000:
+    if disputed_parents:
+        # Neither feed can establish the date when the same issue has two parents.
+        issue_releases = [r for r in issue_releases if r.release_id not in disputed_parents]
+    if not releases:
+        releases.update(issue.release_id for issue in issue_releases)
+    if not releases or len(releases) > 10000 or len(issue_releases) > 20000:
         return None
     facts = SeriesReleaseFacts(
         MetadataValues.model_validate(
@@ -261,7 +299,11 @@ async def read_issue_release_facts(
         previous = seen.get(release.release_id)
         if previous is None:
             seen[release.release_id] = release
-        elif previous.number != release.number or previous.cross_ids != release.cross_ids:
+        elif (
+            previous.number != release.number
+            or previous.cross_ids != release.cross_ids
+            or previous.primary_url != release.primary_url
+        ):
             return ()
         elif previous.store_date != release.store_date:
             if (not release.number and not release.cross_ids) or any(
@@ -302,7 +344,23 @@ async def read_issue_release_facts(
         anchors = tuple(
             ref for ref in issue.identities if ref.namespace is not IdentityNamespace.LOCG
         )
-        if local_id in blocked or len(days) != 1 or None in days or not anchors:
+        if local_id in blocked or len(days) != 1 or None in days:
+            continue
+        primary = next(
+            (
+                ref
+                for ref in issue.identities
+                if ref.namespace is IdentityNamespace.LOCG
+                and all(
+                    item.primary_url
+                    and item.number == issue.values.issue_number_text
+                    and item.release_id == ref.external_id
+                    for item in members
+                )
+            ),
+            None,
+        )
+        if not primary and not anchors:
             continue
         accepted.append(
             IssueReleaseFacts(
@@ -311,10 +369,12 @@ async def read_issue_release_facts(
                     locg_series_id=facts.origin.locg_series_id,
                     release_ids=tuple(sorted({item.release_id for item in members})),
                     fetched_at=min(item.fetched_at for item in members),
-                    issue_identity=anchors[0],
+                    issue_identity=primary or anchors[0],
                     issue_number_text=issue.values.issue_number_text,
                     matched_store_date=next(iter(days)),
-                    match_kind="exact_issue"
+                    match_kind="locg_primary"
+                    if primary
+                    else "exact_issue"
                     if all(item.cross_ids for item in members)
                     else "number_date",
                 ),
@@ -324,7 +384,11 @@ async def read_issue_release_facts(
 
 
 def enrich_issue_snapshot(
-    snapshot: MetadataSnapshot, facts: IssueReleaseFacts | None, *, now: datetime
+    snapshot: MetadataSnapshot,
+    facts: IssueReleaseFacts | None,
+    *,
+    now: datetime,
+    policies: Sequence[SourcePolicyRead] = (),
 ) -> MetadataSnapshot:
     if facts is None:
         return snapshot
@@ -335,9 +399,20 @@ def enrich_issue_snapshot(
         snapshot.entity_kind is not MetadataEntityKind.ISSUE
         or proof.issue_identity not in snapshot.identities
         or proof.issue_number_text != snapshot.values.issue_number_text
-        or not missing_metadata_value(snapshot.values.store_date)
-        or (origin and (origin.user_override or origin.embedded_documents))
-        or any(item.startswith("archive:issue:store_date:") for item in snapshot.diagnostics)
+        or snapshot.values.store_date == proof.matched_store_date
+        or not eligible(snapshot, "store_date", policies)
+        or (
+            not missing_metadata_value(snapshot.values.store_date)
+            and (
+                proof.match_kind != "locg_primary"
+                or not locg_enabled()
+                or not origin
+                or (origin.copied_from == "locg" and origin.observed_at >= proof.fetched_at)
+                or (
+                    origin.passive_release and origin.passive_release.fetched_at >= proof.fetched_at
+                )
+            )
+        )
         or (
             proof.match_kind == "number_date"
             and snapshot.values.cover_date != proof.matched_store_date

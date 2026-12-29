@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
 
@@ -16,7 +17,10 @@ if TYPE_CHECKING:
 
     from pullbox.models.whats_new import WhatsNewReleaseCache
     from pullbox.services.whats_new_cache_service import WhatsNewCacheService
-    from pullbox.services.whats_new_refresh_service import WhatsNewReleaseClient
+    from pullbox.services.whats_new_refresh_service import (
+        WhatsNewRefreshResult,
+        WhatsNewReleaseClient,
+    )
 
 logger = structlog.get_logger(__name__)
 
@@ -62,6 +66,68 @@ async def noop_refresh_runner() -> None:
     """Placeholder refresh runner until PD-6.4 wires upstream refresh behavior."""
 
 
+async def _activity(
+    factory: async_sessionmaker[AsyncSession],
+    started: datetime,
+    phase: str,
+    result: WhatsNewRefreshResult | None = None,
+) -> None:
+    from pullbox.models.operation_progress import (
+        OperationProgressState as State,
+    )
+    from pullbox.models.operation_progress import (
+        OperationProgressTone,
+        OperationProgressType,
+    )
+    from pullbox.services.operation_progress import (
+        OperationProgressUpdate,
+        publish_operation_progress,
+    )
+    from pullbox.services.operation_progress_dispatch import notify_activity_changed
+
+    counts: dict[str, object] = {}
+    if result:
+        counts.update(
+            current_week_count=result.current_week_count,
+            upcoming_release_count=result.upcoming_release_count,
+            watch_checks=len(result.watch_adds),
+        )
+    state, message = {
+        "feed": (State.RUNNING, "Checking This Week and Coming Soon."),
+        "watch": (State.RUNNING, "Releases saved. Checking watched series."),
+        "complete": (State.COMPLETED, "Release lists updated."),
+        "cancelled": (State.CANCELLED, "Refresh interrupted. Check What's New before retrying."),
+        "failed": (
+            State.FAILED,
+            "Releases saved. Check Watches in Pull List."
+            if result
+            else "Could not update releases. Retry in What's New.",
+        ),
+    }[phase]
+    update = OperationProgressUpdate(
+        operation_type=OperationProgressType.UTILITY,
+        operation_key="whats-new:refresh",
+        revision=None,
+        state=state,
+        phase=phase,
+        title="Refresh What's New",
+        message=message,
+        started_at=started,
+        detail_snapshot=counts,
+        detail_url="/pull-list" if phase == "failed" and result else "/whats-new",
+        attention_required=state == State.FAILED,
+        tone=OperationProgressTone.WARNING if state == State.FAILED else OperationProgressTone.INFO,
+    )
+    try:
+        async with factory() as session:
+            await publish_operation_progress(session, update)
+            await session.commit()
+        await notify_activity_changed(update)
+    except Exception as exc:
+        # Reporting failure must not roll back a release or repeat a successful Add.
+        logger.warning("whats_new_activity_failed", phase=phase, reason=type(exc).__name__)
+
+
 async def run_whats_new_refresh(
     *,
     session_factory: async_sessionmaker[AsyncSession] | None = None,
@@ -74,15 +140,39 @@ async def run_whats_new_refresh(
     from pullbox.services.whats_new_watch_add import finish_watch_adds
 
     factory = session_factory or get_session_factory()
-    async with factory() as session:
-        try:
-            service = WhatsNewRefreshService(client=client)
-            result = await service.refresh(session)
-            await session.commit()
-        except Exception:
-            await session.rollback()
-            raise
-    await finish_watch_adds(factory, result.watch_adds)
+    started = datetime.now(UTC)
+    result = None
+    await _activity(factory, started, "feed")
+    try:
+        async with factory() as session:
+            try:
+                refreshed = await WhatsNewRefreshService(client=client).refresh(session)
+                await session.commit()
+                result = refreshed
+            except BaseException:
+                await session.rollback()
+                raise
+        if result.watch_adds:
+            await _activity(factory, started, "watch", result)
+            await finish_watch_adds(factory, result.watch_adds)
+    except asyncio.CancelledError:
+        await _activity(factory, started, "cancelled", result)
+        raise
+    except Exception as exc:
+        logger.warning(
+            "whats_new_refresh_failed",
+            phase="watch" if result else "feed",
+            reason=type(exc).__name__,
+        )
+        await _activity(factory, started, "failed", result)
+        raise
+    await _activity(factory, started, "complete", result)
+    logger.info(
+        "whats_new_refresh_complete",
+        current_week_count=result.current_week_count,
+        upcoming_release_count=result.upcoming_release_count,
+        watch_checks=len(result.watch_adds),
+    )
 
 
 async def refresh_whats_new_cache_if_needed(
@@ -92,15 +182,12 @@ async def refresh_whats_new_cache_if_needed(
 ) -> StartupRefreshResult:
     """Refresh the cache at startup when it is missing or stale."""
 
-    from datetime import UTC, datetime
-
     from pullbox.config import get_settings
     from pullbox.database import get_session_factory
     from pullbox.services.series_interest import active_watch_series_ids
     from pullbox.services.whats_new_actions import release_series_evidence
     from pullbox.services.whats_new_cache_service import WhatsNewCacheService
-    from pullbox.services.whats_new_refresh_service import WhatsNewRefreshService
-    from pullbox.services.whats_new_watch_add import finish_watch_adds, pending_adds
+    from pullbox.services.whats_new_watch_add import pending_adds
 
     factory = session_factory or get_session_factory()
     async with factory() as session:
@@ -134,17 +221,14 @@ async def refresh_whats_new_cache_if_needed(
         if reason is None:
             return StartupRefreshResult(status=StartupRefreshStatus.SKIPPED, reason="fresh")
 
-        try:
-            await session.rollback()  # Do not hold the startup cache read across network I/O.
-            service = WhatsNewRefreshService(client=client, cache=cache)
-            result = await service.refresh(session)
-            await session.commit()
-        except Exception:
-            await session.rollback()
-            logger.warning("whats_new_startup_refresh_failed", reason=reason, exc_info=True)
-            return StartupRefreshResult(status=StartupRefreshStatus.FAILED, reason=reason)
-
-    await finish_watch_adds(factory, result.watch_adds)
+        await session.rollback()
+    try:
+        await run_whats_new_refresh(session_factory=factory, client=client)
+    except Exception as exc:
+        logger.warning(
+            "whats_new_startup_refresh_failed", reason=reason, failure=type(exc).__name__
+        )
+        return StartupRefreshResult(status=StartupRefreshStatus.FAILED, reason=reason)
     logger.info("whats_new_startup_refresh_complete", reason=reason)
     return StartupRefreshResult(status=StartupRefreshStatus.REFRESHED, reason=reason)
 

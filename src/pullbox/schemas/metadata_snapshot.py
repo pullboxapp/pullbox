@@ -426,7 +426,7 @@ class PassiveReleaseOrigin(BaseModel):
     issue_identity: ExternalIdentityRef | None = None
     issue_number_text: str | None = None
     matched_store_date: date | None = None
-    match_kind: Literal["exact_issue", "number_date"] | None = None
+    match_kind: Literal["exact_issue", "number_date", "locg_primary"] | None = None
 
     @model_validator(mode="after")
     def exact_release_context(self) -> Self:
@@ -455,10 +455,15 @@ class PassiveReleaseOrigin(BaseModel):
             any(value is None for value in proof)
             or self.issue_identity is None
             or self.issue_identity.entity_kind is not MetadataEntityKind.ISSUE
-            or self.issue_identity.namespace is IdentityNamespace.LOCG
+            or (self.issue_identity.namespace is IdentityNamespace.LOCG)
+            != (self.match_kind == "locg_primary")
+            or (
+                self.match_kind == "locg_primary"
+                and self.release_ids != (self.issue_identity.external_id,)
+            )
             or normalize_issue_number_text(self.issue_number_text or "") != self.issue_number_text
         ):
-            raise ValueError("Passive issue provenance requires a complete native issue proof")
+            raise ValueError("Passive issue provenance requires a complete issue proof")
         return self
 
 

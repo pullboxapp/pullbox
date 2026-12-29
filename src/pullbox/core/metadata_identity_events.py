@@ -122,6 +122,15 @@ class IdentityEventEvidence:
                 isinstance(self.locator, IdentityEvidenceLocator)
                 and self.locator.record_kind is IdentityEvidenceRecordKind.RELEASE_WATCH
             ):
+                # A verified LOCG catalog is native evidence, not a user confirmation
+                # or a crosswalk from a different provider.
+                if (
+                    self.claim.evidence_kind is IdentityEvidenceKind.PROVIDER_RESULT
+                    and self.claim.identity.namespace is IdentityNamespace.LOCG
+                    and self.claim.identity.entity_kind is MetadataEntityKind.SERIES
+                    and self.source_identity is None
+                ):
+                    return
                 if (
                     self.claim.evidence_kind is IdentityEvidenceKind.PROVIDER_CROSSWALK
                     and self.claim.identity.namespace is IdentityNamespace.LOCG

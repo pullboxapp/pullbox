@@ -23,12 +23,14 @@ from pullbox.providers.metadata.locg import (
     CATALOG_TTL,
     CatalogPage,
     CatalogPreviewError,
+    CatalogSelection,
     EditionDetail,
     IssueDetails,
     Publication,
     PublicationPage,
     SeriesHit,
     SeriesPage,
+    _Catalog,
 )
 from pullbox.services import locg_cover_holds
 from pullbox.services import metadata_cache_policy as policy
@@ -503,6 +505,50 @@ async def peek_series(
         except (ValueError, TypeError, CatalogPreviewError):
             return None
     return None
+
+
+async def cached_watch_catalog(
+    db: AsyncSession, parent: int, title: str, now: datetime
+) -> CatalogSelection | None:
+    """Reassemble one complete generation without fetching or extending its lifetime."""
+    found = await peek_series(db, parent, title, now)
+    if not found:
+        return None
+    _, hit = found
+    pages = await db.scalars(
+        select(Entry.payload)
+        .where(
+            Entry.provider_name == "locg",
+            Entry.cache_kind == _PAGE,
+            Entry.cache_key.startswith(f"{parent}:"),
+            Entry.expires_at > now,
+            Entry.fetched_at > now - CATALOG_TTL,
+            Entry.fetched_at <= now,
+        )
+        .limit(101)
+        .with_for_update(read=True)
+    )
+    try:
+        rows = list(pages)
+        if not rows or len(rows) > 100:
+            return None
+        catalog = _Catalog(expires=0)
+        by_offset = {row["page"]["offset"]: row for row in rows}
+        if len(by_offset) != len(rows):
+            return None
+        generation = by_offset[0]["generation"]
+        if not isinstance(generation, str) or not generation:
+            return None
+        catalog.generation = generation
+        while catalog.more:
+            row = by_offset[len(catalog.ids)]
+            if row["generation"] != generation:
+                return None
+            page = CatalogPage.model_validate_json(json.dumps(row["page"]))
+            catalog.append(page, parent)
+        return catalog.selection(hit)
+    except (KeyError, ValueError, TypeError, CatalogPreviewError):
+        return None
 
 
 async def peek_details(

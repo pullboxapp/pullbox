@@ -33,9 +33,11 @@ from pullbox.core.metadata_identity_state import (
     IdentityVerificationAction,
     IdentityVerificationState,
 )
+from pullbox.core.metadata_proxy import locg_enabled
 from pullbox.models import LibraryRoot, SeriesExternalIdentity, SeriesInterest, User
 from pullbox.models.series_interest import SeriesInterestState as State
 from pullbox.models.whats_new import WhatsNewReleaseCache
+from pullbox.providers.metadata.locg import CatalogPreviewError
 from pullbox.schemas.metadata_sources import SourceCapability, SourceOutcome, SourceStatus
 from pullbox.services.library_root_management import validate_managed_library_root
 from pullbox.services.metadata_catalog_review import approve_catalog_review
@@ -114,7 +116,7 @@ async def pending_adds(
     *,
     interrupted_only: bool = False,
 ) -> tuple[WatchAdd, ...]:
-    if not any(evidence.values()):
+    if not evidence or (not any(evidence.values()) and not locg_enabled()):
         return ()
     owners = select(SeriesExternalIdentity.id).where(
         SeriesExternalIdentity.identity_namespace == IdentityNamespace.LOCG,
@@ -146,7 +148,8 @@ async def pending_adds(
             refresh_time,
         )
         for w, path in watches
-        if (claims := evidence.get(w.source_series_id))
+        if (claims := evidence.get(w.source_series_id)) is not None
+        and (claims or (locg_enabled() and w.state is State.WATCHING))
         and w.last_actor_user_id is not None
         and w.target_library_root_id is not None
     )
@@ -219,12 +222,68 @@ async def fetch_published_catalog(
     raise SeriesAdoptionError("No available exact catalog.")
 
 
+async def _add_cached(session: AsyncSession, job: WatchAdd) -> None:
+    from pullbox.services.locg_series_add import WatchedAdd, add_locg_series, plan_locg_add
+    from pullbox.services.whats_new_locg import watched_selection
+
+    selection = await watched_selection(session, job.locg)
+    plan = await plan_locg_add(session, selection, job.actor, watch_root_id=job.root_id)
+    await session.rollback()
+
+    async def guard() -> None:
+        current = await watched_selection(session, job.locg, lock=True)
+        if (
+            not get_settings().metadata_whats_new_actions_enabled
+            or current.revision != selection.revision
+            or not await session.scalar(
+                select(User.id)
+                .where(User.id == job.actor, User.is_active.is_(True))
+                .with_for_update(read=True)
+            )
+            or not await session.scalar(
+                select(LibraryRoot.id)
+                .where(LibraryRoot.id == job.root_id, LibraryRoot.path == job.root_path)
+                .with_for_update(read=True)
+            )
+        ):
+            raise SeriesAdoptionError("The Watch or its catalog changed.")
+
+    async def claim(series_id: int) -> None:
+        claimed = await session.scalar(
+            update(SeriesInterest)
+            .where(*job.current(), SeriesInterest.state == State.WATCHING)
+            .values(state=State.PROMOTED, resolved_series_id=series_id)
+            .returning(SeriesInterest.id)
+        )
+        if not claimed:
+            raise SeriesAdoptionError("The Watch changed before the series was added.")
+
+    series_id = await add_locg_series(
+        session,
+        selection,
+        job.actor,
+        plan.token,
+        before_adopt=guard,
+        watch=WatchedAdd(job.watch_id, job.root_id, claim),
+    )
+    logger.info(
+        "whats_new_watch_promoted",
+        watch_id=job.watch_id,
+        locg_series_id=job.locg,
+        series_id=series_id,
+        source="locg_cache",
+    )
+
+
 async def _add(session: AsyncSession, job: WatchAdd) -> None:
     if (
         not get_settings().metadata_whats_new_actions_enabled
-        or datetime.now(UTC).date() != job.observed
+        or (job.claims and datetime.now(UTC).date() != job.observed)
         or not await session.scalar(select(SeriesInterest.id).where(*job.current()))
     ):
+        return
+    if not job.claims:
+        await _add_cached(session, job)
         return
     bundle = await fetch_published_catalog(session, job.locg, job.claims)
     await session.rollback()
@@ -338,6 +397,7 @@ async def finish_watch_adds(
             try:
                 await _add(session, job)
             except (
+                CatalogPreviewError,
                 SeriesAdoptionError,
                 IdentityAttachmentConflictError,
                 IdentityReviewRequiredError,
@@ -353,4 +413,11 @@ async def finish_watch_adds(
                     .values(state=State.WATCHING if retry else State.NEEDS_CONFIRMATION)
                 )
                 await session.commit()
-                logger.info("whats_new_watch_add_deferred", watch_id=job.watch_id, retryable=retry)
+                logger.info(
+                    "whats_new_watch_add_deferred",
+                    watch_id=job.watch_id,
+                    locg_series_id=job.locg,
+                    retryable=retry,
+                    reason=type(exc).__name__,
+                    source="provider" if job.claims else "locg_cache",
+                )
