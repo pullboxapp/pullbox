@@ -108,7 +108,13 @@
             Select
           </button>
         {% elif result_already_added %}
-          {{ comicvine_in_library_badge() }}
+          {% if r.can_complete %}
+            <button type="button" class="btn-primary btn-sm add-series-result-add" aria-haspopup="dialog"
+                    data-series-id="{{ result_library_series_id }}" data-source="{{ r.source }}" data-external-id="{{ result_id }}"
+                    @click="$dispatch('review-series-completion', $el.dataset)">Complete series</button>
+          {% else %}
+            {{ comicvine_in_library_badge() }}
+          {% endif %}
         {% elif r.identity_needs_review %}
           <a href="/series/{{ result_library_series_id }}" class="btn-secondary btn-sm">Identity needs review</a>
         {% else %}

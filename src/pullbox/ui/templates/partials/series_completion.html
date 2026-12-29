@@ -1,0 +1,35 @@
+{% from "components/provider_link_dialog.html" import dialog_panel, provider_body %}
+<dialog x-data="seriesCompletion()" x-ref="completion" aria-labelledby="completion-title"
+        hx-boost="false" class="m-auto max-w-full bg-transparent p-0 text-pb-text"
+        style="width: min(92vw, 48rem)" @review-series-completion.window="review($event)"
+        @cancel.prevent="dismiss()" @click.self="dismiss()">
+  {% call dialog_panel("completion-title", "Complete series", "dismiss()", "saving",
+                       title_attrs={"x-ref":"completionTitle"}) %}
+    {% call provider_body("completion-loading", "loading || saving",
+                          "saving ? 'Completing series' : 'Checking the issue catalog'") %}
+      <p role="alert" class="text-sm text-pb-error" x-show="error" x-text="error"></p>
+      <template x-if="plan">
+        <div class="space-y-4 text-sm">
+          <div>
+            <p class="break-words text-base font-semibold" x-text="plan.title"></p>
+            <p class="text-pb-text-sec" x-text="plan.source_label + ' ' + plan.external_id"></p>
+          </div>
+          <p x-text="plan.existing + ' of ' + (plan.existing + plan.additions.length) + ' issues already in your library.'"></p>
+          <p class="text-pb-text-sec">Existing issues, files, monitoring and story arc reading order will stay unchanged.</p>
+          <div x-show="plan.additions.length" class="space-y-2">
+            <p class="font-semibold" x-text="'Missing issues (' + plan.additions.length + ')'"></p>
+            <p>New issues will be marked Skipped. No searches or downloads will start.</p>
+            <p class="break-words text-pb-text-sec" x-text="plan.additions.map(number => '#' + number).join(', ')"></p>
+          </div>
+          <p x-show="!plan.additions.length">All issues match. Only the catalog status and count need confirmation.</p>
+        </div>
+      </template>
+    {% endcall %}
+    <footer class="modal-footer">
+      <button class="btn-ghost btn-sm" type="button" @click="dismiss()" :disabled="saving">Cancel</button>
+      <button class="btn-secondary btn-sm" type="button" x-show="error" @click="request(false)">Retry preview</button>
+      <button class="btn-primary btn-sm" type="button" x-show="plan" :disabled="!plan || saving"
+              @click="request(true)" x-text="confirmLabel()"></button>
+    </footer>
+  {% endcall %}
+</dialog>

@@ -1,3 +1,72 @@
+function seriesCompletion() {
+  return {
+    plan: null, error: '', loading: false, saving: false,
+    id: null, selection: null, trigger: null, controller: null,
+    review(event) {
+      if (this.$refs.completion.open || !/^[1-9][0-9]*$/.test(event.detail.seriesId)) return;
+      this.trigger = event.target;
+      this.id = event.detail.seriesId;
+      this.selection = { source: event.detail.source, external_id: event.detail.externalId };
+      this.$refs.completion.showModal();
+      this.$refs.completionTitle.focus();
+      this.request(false);
+    },
+    confirmLabel() {
+      const count = this.plan?.additions.length;
+      if (this.saving) return 'Completing...';
+      return count ? 'Add ' + count + (count === 1 ? ' issue' : ' issues') : 'Mark complete';
+    },
+    async request(apply) {
+      if (this.saving || this.loading || (apply && !this.plan)) return;
+      const controller = new AbortController();
+      this.controller = controller;
+      this.error = '';
+      this.loading = !apply;
+      this.saving = apply;
+      const payload = apply ? {
+        source: this.plan.source, external_id: this.plan.external_id, token: this.plan.token,
+      } : this.selection;
+      try {
+        const url = '/api/v1/series/' + this.id + '/completion' + (apply ? '' : '/preview');
+        const response = await fetch(url, {
+          method: 'POST', signal: controller.signal,
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': readCsrfTokenFromBody() },
+          body: JSON.stringify(payload),
+        });
+        const data = await response.json();
+        if (controller.signal.aborted) return;
+        if (!response.ok) {
+          this.error = data.error?.message || (typeof data.detail === 'string' ? data.detail : 'Review the series and try again.');
+          this.plan = null;
+        } else if (apply) {
+          window.location.assign('/series/' + this.id);
+          return;
+        } else {
+          this.plan = data;
+        }
+      } catch {
+        if (controller.signal.aborted) return;
+        this.plan = null;
+        this.error = apply ? 'Could not confirm the result. Check Series Details before trying again.'
+          : 'Could not load the issue catalog. Retry the preview.';
+      }
+      this.loading = this.saving = false;
+      this.$nextTick(() => {
+        if (!controller.signal.aborted) this.$refs.completionTitle.focus();
+      });
+    },
+    dismiss() {
+      if (this.saving) return;
+      this.controller?.abort();
+      this.loading = false;
+      this.plan = null;
+      this.$refs.completion.close();
+      this.trigger?.focus();
+    },
+    destroy() { this.controller?.abort(); },
+  };
+}
+
 function safeSeriesCoverUrl(value) {
   if (typeof value === 'string' && /^\/api\/v1\/metadata\/artwork\/[a-f0-9]{32}$/.test(value)) return value;
   if (typeof value === 'string' && /^\/htmx\/series\/locg-cover\/[1-9][0-9]{0,17}$/.test(value)) return value;

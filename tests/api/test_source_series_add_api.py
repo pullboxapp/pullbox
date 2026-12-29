@@ -141,6 +141,46 @@ async def test_add_native_series_uses_full_server_catalog_and_is_repeat_safe(
         assert await session.scalar(select(func.count()).select_from(Issue)) == 3
 
 
+async def test_complete_series_requires_interactive_preview_and_skips_new_issues(
+    authenticated_client, source_add_setup, sec_db
+):
+    from pullbox.models.series import IssueCatalogState
+
+    fixture = source_add_setup
+    fixture["responses"].append(httpx.Response(200, json=envelope([issue_row(100, "13a")])))
+    client = authenticated_client
+    saved = await client.post("/api/v1/series", json=fixture["body"], headers=csrf(client))
+    assert saved.status_code == 201, saved.text
+    sid = saved.json()["id"]
+    url = f"/api/v1/series/{sid}/completion"
+    async with sec_db.begin() as session:
+        series = await session.get(Series, sid)
+        series.issue_catalog_state = IssueCatalogState.PARTIAL
+        series.metadata_source = "metron_api_partial"
+    assert "Complete series" in (await client.get(f"/series/{sid}")).text
+    assert (await client.post(url + "/preview", json={})).status_code == 403
+    preview = await client.post(url + "/preview", json={}, headers=csrf(client))
+    assert preview.status_code == 200, preview.text
+    plan = preview.json()
+    assert plan["existing"] == 1 and len(plan["additions"]) == 2
+    request = {"source": plan["source"], "external_id": plan["external_id"], "token": plan["token"]}
+    assert (
+        await client.post(url, json={**request, "monitored": True}, headers=csrf(client))
+    ).status_code == 422
+    saved = await client.post(url, json=request, headers=csrf(client))
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["added"] == 2
+    assert (await client.post(url, json=request, headers=csrf(client))).status_code == 409
+    assert "Complete series" not in (await client.get(f"/series/{sid}")).text
+    async with sec_db() as session:
+        assert sorted(await session.scalars(select(Issue.status))) == [
+            "skipped",
+            "skipped",
+            "wanted",
+        ]
+    assert len(fixture["events"]) == 1
+
+
 @pytest.mark.parametrize("detached", [False, True])
 async def test_add_then_preview_and_confirm_only_exact_missing_chapters(
     authenticated_client, source_add_setup, sec_db, detached

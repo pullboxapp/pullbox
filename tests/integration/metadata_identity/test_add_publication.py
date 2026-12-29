@@ -2,6 +2,7 @@
 
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -13,9 +14,12 @@ from pullbox.core.metadata_identity import ExternalIdentityRef, IdentityNamespac
 from pullbox.core.metadata_identity import MetadataEntityKind as Kind
 from pullbox.core.metadata_identity import MetadataSource as Source
 from pullbox.models import Issue, Series
+from pullbox.models.issue import IssueStatus
 from pullbox.models.library import LibraryRoot
+from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.models.publication import PublicationClassification
+from pullbox.models.series import IssueCatalogState
 from pullbox.models.story_arc import IssueStoryArc
 from pullbox.schemas.metadata_sources import (
     ProviderIssueRead,
@@ -219,3 +223,174 @@ async def test_identical_book_needs_review_but_other_binding_can_be_added(librar
     await add(factory, root, other)
     async with factory() as session:
         assert await session.scalar(select(func.count()).select_from(Series)) == 2
+
+
+async def partial_catalog(library, source=Source.METRON_API):
+    factory, root = library
+    seed = book(source, "2")
+    seed.series.issue_count = 3
+    await arc(factory, root, seed)
+    async with factory.begin() as session:
+        series = (await session.scalars(select(Series))).one()
+        series.monitored = True
+        issue = (await session.scalars(select(Issue))).one()
+        issue.status = IssueStatus.OWNED
+        issue.title = "My own title"
+        sid = series.id
+    items = tuple(
+        seed.issues[0].model_copy(
+            update={
+                "issue_number_text": str(index),
+                "external_id": str(1809005 + index),
+                "title": f"Provider {index}",
+            }
+        )
+        for index in (1, 2, 3)
+    )
+    return factory, sid, replace(seed, issues=items, catalog_total=3)
+
+
+@pytest.mark.parametrize("source", [Source.METRON_API, Source.GCD_LOCAL, Source.GCD_API_V2])
+async def test_complete_only_missing_issues_keeps_chapter_and_monitoring(library, source):
+    from pullbox.services.series_completion import apply_completion, preview_completion
+
+    factory, sid, bundle = await partial_catalog(library, source)
+    async with factory.begin() as session:
+        plan = await preview_completion(session, sid, bundle, actor_id=5)
+        assert plan.additions == ("1", "3") and plan.existing == 1
+        assert await session.scalar(select(func.count()).select_from(Issue)) == 1
+        chapter = (await session.scalars(select(IssueStoryArc))).one()
+        original = (chapter.issue_id, chapter.sequence_number)
+    async with factory.begin() as session:
+        await apply_completion(session, sid, bundle, actor_id=5, token=plan.token)
+    async with factory.begin() as session:
+        series = await session.get(Series, sid)
+        assert series.issue_catalog_state == IssueCatalogState.COMPLETE
+        assert series.issue_count == 3 and series.monitored
+        assert not Path(series.path).exists()
+        rows = (await session.scalars(select(Issue).order_by(Issue.issue_number))).all()
+        assert [(i.title, i.status) for i in rows] == [
+            ("Provider 1", IssueStatus.SKIPPED),
+            ("My own title", IssueStatus.OWNED),
+            ("Provider 3", IssueStatus.SKIPPED),
+        ]
+        chapter = (await session.scalars(select(IssueStoryArc))).one()
+        assert (chapter.issue_id, chapter.sequence_number) == original
+        assert rows[1].id == original[0]
+        assert await session.scalar(select(func.count()).select_from(IssueExternalIdentity)) == 3
+        with pytest.raises(ValueError):
+            await apply_completion(session, sid, bundle, actor_id=5, token=plan.token)
+
+
+@pytest.mark.parametrize(
+    "change", ["renumber", "wrong_id", "incomplete", "stale", "actor", "policy", "relinked"]
+)
+async def test_completion_refuses_changed_or_unproven_catalogs(library, change):
+    from pullbox.services.series_completion import apply_completion, preview_completion
+
+    factory, sid, data = await partial_catalog(library)
+    async with factory.begin() as session:
+        plan = await preview_completion(session, sid, data, actor_id=5)
+        if change == "relinked":
+            claim = (await session.scalars(select(IssueExternalIdentity))).one()
+            claim.revision += 1
+    if change == "renumber":
+        data.issues[1].issue_number_text = "4"
+    elif change == "wrong_id":
+        data.issues[1].external_id = "1555"
+    elif change == "stale":
+        data.issues[0].external_id = "1555"
+    elif change == "policy":
+        data = replace(data, source_revision=2)
+    elif change == "incomplete":
+        data = replace(data, issues=data.issues[:-1])
+    async with factory.begin() as session:
+        with pytest.raises(ValueError):
+            await apply_completion(
+                session, sid, data, actor_id=6 if change == "actor" else 5, token=plan.token
+            )
+        assert await session.scalar(select(func.count()).select_from(Issue)) == 1
+        assert (await session.get(Series, sid)).issue_catalog_state == IssueCatalogState.PARTIAL
+
+
+async def test_failed_completion_rolls_back_new_issues_even_when_caught(library, monkeypatch):
+    from pullbox.services import metadata_issue_catalog, series_completion
+
+    factory, sid, bundle = await partial_catalog(library)
+
+    async def fail(*args, **kwargs):
+        raise RuntimeError("late failure")
+
+    monkeypatch.setattr(metadata_issue_catalog, "save_metadata_baselines", fail)
+    async with factory.begin() as session:
+        plan = await series_completion.preview_completion(session, sid, bundle, actor_id=5)
+        with pytest.raises(RuntimeError, match="late failure"):
+            await series_completion.apply_completion(
+                session, sid, bundle, actor_id=5, token=plan.token
+            )
+        assert (await session.get(Series, sid)).issue_catalog_state == IssueCatalogState.PARTIAL
+        assert await session.scalar(select(func.count()).select_from(IssueExternalIdentity)) == 1
+        assert await session.scalar(select(func.count()).select_from(Issue)) == 1
+
+
+async def test_zero_missing_marks_complete_without_rewriting_the_issue(library):
+    from pullbox.services.series_completion import apply_completion, preview_completion
+
+    factory, root = library
+    data = book(Source.METRON_API, "1")
+    await arc(factory, root, data)
+    async with factory.begin() as session:
+        issue = (await session.scalars(select(Issue))).one()
+        sid = issue.series_id
+        issue.title = "Kept"
+    async with factory.begin() as session:
+        plan = await preview_completion(session, sid, data, actor_id=5)
+        assert not plan.additions and plan.existing == 1
+        await apply_completion(session, sid, data, actor_id=5, token=plan.token)
+    async with factory() as session:
+        assert (await session.get(Series, sid)).issue_catalog_state == IssueCatalogState.COMPLETE
+        assert (await session.scalars(select(Issue.title))).all() == ["Kept"]
+
+
+@pytest.mark.parametrize(
+    "local,remote",
+    [
+        (Source.GCD_LOCAL, Source.GCD_API_V2),
+        (Source.COMICVINE_LOCAL, Source.COMICVINE_API),
+    ],
+)
+@pytest.mark.parametrize("case", ["unavailable", "disabled", "identity_conflict", "confirmation"])
+async def test_completion_fallback_is_preview_only_and_never_bypasses_a_conflict(
+    monkeypatch, local, remote, case
+):
+    from pullbox.schemas.metadata_sources import SourceStatus
+    from pullbox.services import series_completion
+    from pullbox.services.metadata_discovery import MetadataSourceRegistry
+    from tests.unit.test_metadata_discovery import runtime
+
+    registry = MetadataSourceRegistry(
+        [runtime(local, revision=1), runtime(remote, revision=2, enabled=case != "disabled")],
+        gcd_api_enabled=True,
+    )
+    calls = []
+
+    async def fetch(registry, source, external_id, *, source_revision, for_add):
+        calls.append((source, external_id, source_revision))
+        if source == local:
+            raise SeriesAdoptionError(
+                "Catalog unavailable",
+                status=(None if case == "identity_conflict" else SourceStatus.UNAVAILABLE),
+            )
+        return book(remote, "1")
+
+    monkeypatch.setattr(series_completion, "fetch_source_series_bundle", fetch)
+    request = series_completion.completion_catalog(
+        registry, local, "124591", preview=case != "confirmation"
+    )
+    if case == "unavailable":
+        assert (await request).series.source == remote
+        assert calls == [(local, "124591", 1), (remote, "124591", 2)]
+    else:
+        with pytest.raises(ValueError):
+            await request
+        assert calls == [(local, "124591", 1)]

@@ -36,6 +36,7 @@ from pullbox.services.metadata_search_cache import (
 )
 from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.provider_artwork import allowed_artwork_url, browser_cover
+from pullbox.services.series_completion import seed_source
 from pullbox.ui.metadata_result_order import EXPIRED_SEARCH
 
 if TYPE_CHECKING:
@@ -182,8 +183,10 @@ async def format_source_series_results(
         return []
     identities = {(item.identity_namespace, item.external_id) for item in results}
     claims = (
-        await session.scalars(
-            select(SeriesExternalIdentity).where(
+        await session.execute(
+            select(SeriesExternalIdentity, Series.issue_catalog_state, Series.metadata_source)
+            .join(Series, Series.id == SeriesExternalIdentity.series_id)
+            .where(
                 or_(
                     *[
                         and_(
@@ -201,8 +204,9 @@ async def format_source_series_results(
             claim.series_id,
             claim.verification_state is IdentityVerificationState.VERIFIED,
         )
-        for claim in claims
+        for claim, _, _ in claims
     }
+    partial = {claim.series_id for claim, state, label in claims if seed_source(state, label)}
     cv_ids = [
         int(external_id)
         for namespace, external_id in identities
@@ -242,6 +246,7 @@ async def format_source_series_results(
                 if row.image_url and allowed_artwork_url(row.image_url)
                 else None,
                 "already_added": bool(owner and owner[1]),
+                "can_complete": bool(owner and owner[1] and owner[0] in partial),
                 "identity_needs_review": bool(owner and not owner[1]),
                 "library_series_id": owner[0] if owner else None,
                 "folder_preview": format_series_folder(

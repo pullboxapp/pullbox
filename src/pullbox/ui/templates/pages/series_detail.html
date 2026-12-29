@@ -53,6 +53,7 @@
 
   {% include "partials/series_detail_hero.html" %}
   {% include "partials/series_detail_catalog_state_banner.html" %}
+  {% if can_complete_series %}{% include "partials/series_completion.html" %}{% endif %}
   {% include "partials/series_metadata_links.html" %}
   {% if series.catalog_exclusions %}
   <details class="card p-4" data-testid="series-catalog-exclusions">

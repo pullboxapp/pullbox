@@ -17,11 +17,14 @@
     </div>
     <div class="min-w-0">
       <p class="text-sm font-semibold text-pb-text">{{ banner_title }}</p>
-      <p class="mt-1 text-sm leading-6 text-pb-text-sec">{{ banner_body }}</p>
+      <p class="mt-1 text-sm leading-6 text-pb-text-sec">{{ 'Only part of this series was added with a story arc. Review the full issue list before adding the rest.' if can_complete_series else banner_body }}</p>
       {% if is_failed_catalog and series.issue_catalog_error %}
       <p class="mt-2 font-mono text-xs text-pb-error">{{ series.issue_catalog_error }}</p>
       {% endif %}
-      {% if catalog_state in ('partial', 'failed') %}
+      {% if can_complete_series %}
+      <button type="button" class="btn-warning btn-sm mt-3" aria-haspopup="dialog" data-series-id="{{ series.id }}"
+              @click="$dispatch('review-series-completion', $el.dataset)">Complete series</button>
+      {% elif catalog_state in ('partial', 'failed') %}
       <button
         type="button"
         data-testid="series-detail-catalog-refresh"

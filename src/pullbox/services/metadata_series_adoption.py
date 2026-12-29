@@ -505,7 +505,7 @@ def _request(
 
 
 async def _series_owner(
-    session: AsyncSession, identities: tuple[ExternalIdentityRef, ...]
+    session: AsyncSession, identities: tuple[ExternalIdentityRef, ...], *, lock: bool = True
 ) -> Series | None:
     owners = set(
         await session.scalars(
@@ -529,10 +529,8 @@ async def _series_owner(
         )
     if not owners:
         return None
-    result = await session.execute(
-        select(Series).where(Series.id == next(iter(owners))).with_for_update()
-    )
-    return result.scalar_one_or_none()
+    query = select(Series).where(Series.id == next(iter(owners)))
+    return await session.scalar(query.with_for_update() if lock else query)
 
 
 async def _require_unowned_issues(

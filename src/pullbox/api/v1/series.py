@@ -8,14 +8,23 @@ from typing import Any, Literal
 import structlog
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import case, func, inspect, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import contains_eager
 
-from pullbox.api.deps import AuthenticatedUser, DbSession, DeletionToken, require_interactive_auth
+from pullbox.api.deps import (
+    AuthenticatedUser,
+    DbSession,
+    DeletionToken,
+    InteractiveOperatorUser,
+    require_interactive_auth,
+)
 from pullbox.config import get_settings
 from pullbox.core.events import IssueWanted, get_event_bus
 from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.core.library_policy import load_search_on_add_default
+from pullbox.core.metadata_identity import MetadataSource
 from pullbox.core.metadata_identity_state import IdentityReviewRequiredError
 from pullbox.core.operation_logging import committed_event
 from pullbox.models.issue import Issue, IssueStatus
@@ -37,6 +46,7 @@ from pullbox.schemas.series import (
     SeriesUpdate,
     SourceSeriesCreate,
 )
+from pullbox.services import series_completion
 from pullbox.services.cover_url_service import build_series_cover_url
 from pullbox.services.deletion_preview import DeletePreview, DeleteScope
 from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
@@ -536,6 +546,84 @@ async def add_series(
     )
     await session.flush()
     return await _load_series_response(session, series.id)
+
+
+class CompletionSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source: MetadataSource | None = None
+    external_id: str | None = Field(default=None, pattern=r"^[1-9][0-9]{0,254}$")
+
+
+class ConfirmCompletion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source: MetadataSource
+    external_id: str = Field(pattern=r"^[1-9][0-9]{0,254}$")
+    token: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+async def _complete_series(
+    session: DbSession, series_id: int, actor_id: int, body: CompletionSelection | ConfirmCompletion
+) -> series_completion.CompletionPreview:
+    try:
+        source, external_id = await series_completion.completion_target(
+            session, series_id, body.source, body.external_id
+        )
+        gcd_enabled = get_settings().metadata_gcd_api_v2_enabled
+        preview = isinstance(body, CompletionSelection)
+        runtime = await load_source_runtime(
+            session,
+            gcd_api_enabled=gcd_enabled,
+            sources=frozenset(series_completion.completion_sources(source, preview=preview)),
+        )
+        await session.rollback()
+        registry = MetadataSourceRegistry(
+            runtime, gcd_api_enabled=gcd_enabled, read_cache=source_read_cache(session)
+        )
+        bundle = await series_completion.completion_catalog(
+            registry, source, external_id, preview=preview
+        )
+        if isinstance(body, ConfirmCompletion):
+            plan = await series_completion.apply_completion(
+                session, series_id, bundle, actor_id=actor_id, token=body.token
+            )
+            committed_event(
+                session,
+                logger,
+                "series_catalog_completed",
+                series_id=series_id,
+                source=source.value,
+                added=len(plan.additions),
+                existing=plan.existing,
+            )
+            return plan
+        return await series_completion.preview_completion(
+            session, series_id, bundle, actor_id=actor_id
+        )
+    except (SeriesAdoptionError, series_completion.CompletionError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except (IntegrityError, ValidationError, ValueError) as exc:
+        logger.warning(
+            "series_completion_conflict", series_id=series_id, error_type=type(exc).__name__
+        )
+        raise HTTPException(
+            409,
+            "The issue catalog could not be verified. Review the provider links on Series Details.",
+        ) from exc
+
+
+@router.post("/{series_id}/completion/preview")
+async def preview_completion(
+    series_id: int, body: CompletionSelection, user: InteractiveOperatorUser, session: DbSession
+) -> series_completion.CompletionPreview:
+    return await _complete_series(session, series_id, user.id, body)
+
+
+@router.post("/{series_id}/completion")
+async def confirm_completion(
+    series_id: int, body: ConfirmCompletion, user: InteractiveOperatorUser, session: DbSession
+) -> dict[str, int]:
+    plan = await _complete_series(session, series_id, user.id, body)
+    return {"id": series_id, "added": len(plan.additions)}
 
 
 # ── Update ────────────────────────────────────────────────────────────

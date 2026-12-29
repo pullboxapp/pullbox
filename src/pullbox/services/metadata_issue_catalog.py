@@ -58,6 +58,7 @@ async def apply_issue_batch(
     release_facts: tuple[IssueReleaseFacts, ...] = (),
     deferred_matches: list[ProviderMatch] | None = None,
     linked_siblings: bool = False,
+    complete_missing_only: bool = False,
 ) -> tuple[int, ...]:
     """Apply to a locked, revalidated read set; return exactly the created IDs.
 
@@ -65,6 +66,8 @@ async def apply_issue_batch(
     checkpoint updates. This writer never starts provider or filesystem work.
     """
     source = batch.source
+    if complete_missing_only and not complete:
+        raise IssueCatalogConflictError("Completion needs a full, verified catalog.")
     if reconcile_crosswalks and not complete:
         raise IssueCatalogConflictError("Linked issue reconciliation requires a complete catalog.")
     parent = ExternalIdentityRef(
@@ -149,6 +152,8 @@ async def apply_issue_batch(
             raise IssueCatalogConflictError(
                 "A provider issue was renumbered. Review the issue match; existing files were kept."
             )
+        if complete_missing_only and existing is not None:
+            continue
         if existing is None and text in by_number:
             local = by_number[text]
             has_provider_id = any(ref.namespace is identity.namespace for ref, _, _ in local.claims)
@@ -239,7 +244,9 @@ async def apply_issue_batch(
                     series_id=series.id,
                     issue_number=number,
                     issue_number_text=text,
-                    status=IssueStatus.WANTED if series.monitored else IssueStatus.SKIPPED,
+                    status=IssueStatus.WANTED
+                    if series.monitored and not complete_missing_only
+                    else IssueStatus.SKIPPED,
                     issue_type=classify_issue_metadata(series.series_type, metadata.title)[1],
                     metadata_source=_metadata_label(source),
                 )
@@ -259,12 +266,15 @@ async def apply_issue_batch(
         )
         from pullbox.services.character_registry import index_issue_cast
         from pullbox.services.issue_reference_pages import remember_metron_pages
+        from pullbox.services.publication_classification import record_issue
 
         await remember_metron_pages(session, ((issue.id, row) for issue, _, row, _ in pending))
         for issue, old, metadata, snapshot in pending:
             await index_issue_cast(session, issue.id, metadata)
             if old is None:
                 created.append(issue.id)
+                if complete_missing_only:
+                    await record_issue(session, issue.id, metadata)
                 for crosswalk in snapshot.observed_identities:
                     await record_identity_observation(
                         session, _request(batch, metadata, crosswalk, issue.id, observation=True)

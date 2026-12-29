@@ -77,6 +77,7 @@ from pullbox.services.reading_query_service import (
     load_visible_issue_states,
 )
 from pullbox.services.search_service import load_issue_search_target
+from pullbox.services.series_completion import seed_source
 from pullbox.services.series_service import SeriesService
 from pullbox.services.whats_new_actions import WhatsNewSelectionError
 from pullbox.services.whats_new_grab import validate_issue_selection
@@ -409,6 +410,9 @@ async def series_detail(
             user,
             series=series,
             detail=await load_detail_metadata(session, series),
+            can_complete_series=bool(
+                seed_source(series.issue_catalog_state, series.metadata_source)
+            ),
             issues_version=_issues_version(series, user.id, issues_ctx, request),
             metadata_sync=await sync_settings(session, series_id),
             file_count=file_count,
