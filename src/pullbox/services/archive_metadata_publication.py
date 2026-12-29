@@ -12,6 +12,7 @@ from threading import Event
 from typing import Literal
 from uuid import UUID
 
+import structlog
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
@@ -20,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pullbox.core.archive_metadata import read_archive_metadata
 from pullbox.core.featured_names import APPEARANCE_GROUP
 from pullbox.core.metadata_identity import MetadataEntityKind
+from pullbox.core.operation_logging import trace_fields
 from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication, PublicationState
 from pullbox.schemas.archive_publication_owner import ImportArchiveOwner
 from pullbox.schemas.issue_unlink import UnlinkIntent
@@ -336,7 +338,7 @@ def _prepare(
         or staged.path.resolve(strict=True) != staged.path
         or staged.output_fingerprint[0] != target.fingerprint[0]
     ):
-        raise ArchivePublicationError("invalid_plan")
+        raise _plan_rejected(target, "invalid_plan", "stage_binding")
     target.check_unchanged()
     staged.check_unchanged()
     files = read_archive_metadata(
@@ -429,12 +431,39 @@ def _prepare(
     return plan
 
 
+def _plan_rejected(
+    target: ArchiveMetadataTarget, code: str, reason: str
+) -> ArchivePublicationError:
+    binding = target.binding
+    structlog.get_logger(__name__).warning(
+        "metadata_archive_plan_rejected",
+        **trace_fields(),
+        outcome="failed",
+        phase="prepare",
+        destination="comic_file",
+        series_id=binding.metadata.series.local_id,
+        issue_id=binding.metadata.issues[0].local_id,
+        library_file_id=binding.library_file_id,
+        error_code=code,
+        reason_code=reason,
+    )
+    return ArchivePublicationError(code)
+
+
 def _encode(plan: ArchivePublicationPlan) -> str:
     encoded = plan.model_dump_json()
     if len(encoded.encode("utf-8")) > _MAX_PLAN_BYTES:
-        raise ArchivePublicationError("plan_too_large")
-    if ArchivePublicationPlan.model_validate_json(encoded) != plan:
-        raise ArchivePublicationError("invalid_plan")
+        raise _plan_rejected(plan.target, "plan_too_large", "plan_size")
+    restored = ArchivePublicationPlan.model_validate_json(encoded)
+    if restored != plan:
+        policies_changed = (
+            restored.target.binding.metadata.policies != plan.target.binding.metadata.policies
+        )
+        raise _plan_rejected(
+            plan.target,
+            "invalid_plan",
+            "source_policy_roundtrip" if policies_changed else "plan_roundtrip",
+        )
     return encoded
 
 

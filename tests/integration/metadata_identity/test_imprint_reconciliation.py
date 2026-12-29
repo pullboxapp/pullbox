@@ -230,11 +230,12 @@ async def test_parent_and_children_across_batches_are_atomic(identity_probe_db, 
         save = imprints.save_metadata_baselines
         batches = []
 
-        async def fail_second(session, writes):
+        async def fail_second(session, writes, *, workflow):
+            assert workflow == "reconcile"
             batches.append(len(writes))
             if len(batches) == 2:
                 raise ValueError("Second batch failed")
-            return await save(session, writes)
+            return await save(session, writes, workflow=workflow)
 
         with monkeypatch.context() as patch:
             patch.setattr(imprints, "save_metadata_baselines", fail_second)

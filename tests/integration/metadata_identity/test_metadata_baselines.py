@@ -131,8 +131,10 @@ async def test_stale_baseline_cannot_overwrite_or_partially_save_a_batch(identit
     issue_id = await seed(factory, Kind.ISSUE)
     async with factory.begin() as session:
         await save_metadata_baselines(session, [MetadataBaselineWrite(local_id, snapshot())])
+    import structlog
+
     async with factory.begin() as session:
-        with pytest.raises(MetadataBaselineConflictError):
+        with structlog.testing.capture_logs() as logs, pytest.raises(MetadataBaselineConflictError):
             await save_metadata_baselines(
                 session,
                 [
@@ -140,6 +142,9 @@ async def test_stale_baseline_cannot_overwrite_or_partially_save_a_batch(identit
                     MetadataBaselineWrite(local_id, snapshot(title="Stale")),
                 ],
             )
+        [event] = [r for r in logs if r["event"] == "metadata_baseline_conflict"]
+        assert (event["series_id"], event["expected"], event["actual"]) == (local_id, 0, 1)
+        assert event["error_code"] == "revision_changed" and "Stale" not in str(event)
     async with factory() as session:
         assert await load_metadata_baseline(session, Kind.ISSUE, issue_id) is None
         saved = await load_metadata_baseline(session, Kind.SERIES, local_id)

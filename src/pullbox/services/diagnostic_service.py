@@ -63,6 +63,7 @@ from pullbox.services.diagnostic_utility_collectors import (
     collect_utility_jobs as _collect_utility_jobs,
 )
 from pullbox.services.import_mylar3_path_reports import latest_report as _collect_mylar_path_report
+from pullbox.services.metadata_journal import EXPORT_LIMIT, journal_evidence
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -424,6 +425,7 @@ async def create_diagnostic_package(
     artifacts["provider_status.json"] = await provider_status(session)
     evidence = await database_evidence(session) if profile == "extended" else None
     artifacts["metadata_decisions.json"] = await collect_decisions(session, evidence)
+    artifacts["metadata_changes.json"] = await journal_evidence(session)
     if evidence is not None:
         artifacts["database_evidence.json"] = evidence
     downloads = await _collect_download_history(session)
@@ -452,6 +454,7 @@ async def create_diagnostic_package(
             "log_input_bytes": MAX_LOG_BYTES,
             "jobs": JOB_LIMITS,
             "recent_baselines_per_type": BASELINE_LIMIT,
+            "recent_metadata_changes": EXPORT_LIMIT,
             "extended_rows_per_table": ROW_LIMIT if evidence is not None else 0,
         },
         "log_events": dict(stats),

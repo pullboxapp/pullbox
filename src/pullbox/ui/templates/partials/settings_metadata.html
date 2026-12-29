@@ -61,6 +61,13 @@
           </label>
         {% endcall %}
 
+        {% call settings_row(label="Metadata change journal", help="Keep field and source changes for troubleshooting, without storing field values. Set to 0 to stop recording and remove existing history at the next history cleanup.") %}
+          <div class="flex items-center gap-2">
+            <input type="number" name="metadata_journal_retention_days" aria-label="Metadata change journal retention in days" value="{{ configs.get('metadata_journal_retention_days', '30') }}" min="0" max="365" required class="input-pb w-24">
+            <span class="text-sm text-pb-text-sec">days</span>
+          </div>
+        {% endcall %}
+
         {% call settings_row(label="Import Match Burst", help="How aggressively bulk import matching may burst ComicVine requests before pacing them out. Lower is safer.") %}
           <div class="flex items-center gap-2">
             <input type="number" name="comicvine_rate_limit_per_second" aria-label="Import Match Burst" value="{{ configs.get('comicvine_rate_limit_per_second', '1') }}" min="1" max="10" class="input-pb w-24">

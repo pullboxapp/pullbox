@@ -4,9 +4,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated
 
-from pydantic import BaseModel, Field, SecretStr, ValidationError
+from pydantic import (
+    BaseModel,
+    Field,
+    SecretStr,
+    SerializerFunctionWrapHandler,
+    ValidationError,
+    ValidatorFunctionWrapHandler,
+    WrapSerializer,
+    WrapValidator,
+)
 from sqlalchemy import false, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
@@ -59,6 +68,36 @@ def _response_revision(value: str | None, revision: int) -> int:
         if saved.policy == revision and saved.response < revision:
             return saved.response
     return revision
+
+
+def _dump_bound_policy(
+    policy: SourcePolicyRead, handler: SerializerFunctionWrapHandler
+) -> dict[str, object]:
+    data: dict[str, object] = handler(policy)
+    if policy.cache_revision != policy.revision:
+        data["response_revision"] = policy.cache_revision
+    return data
+
+
+def _load_bound_policy(value: object, handler: ValidatorFunctionWrapHandler) -> SourcePolicyRead:
+    policy: SourcePolicyRead = handler(value)
+    if isinstance(value, dict) and "response_revision" in value:
+        revision = value["response_revision"]
+        if (
+            policy.source not in _REMOTE
+            or type(revision) is not int
+            or not 0 < revision < policy.revision
+        ):
+            raise ValueError("Invalid provider response revision in saved metadata.")
+        policy._response_revision = revision
+    return policy
+
+
+# Only durable read sets need the cache hint. Keep public policies unchanged
+# and leave the actual settings revision in the approval and replay checks.
+type BoundSourcePolicy = Annotated[
+    SourcePolicyRead, WrapSerializer(_dump_bound_policy), WrapValidator(_load_bound_policy)
+]
 
 
 async def _preserve_responses(session: AsyncSession, source: MetadataSource, revision: int) -> None:
@@ -186,7 +225,9 @@ async def read_source_policies(session: AsyncSession) -> list[SourcePolicyRead]:
         # ordering context even when the other providers aren't being queried.
         policy.locg_priority = locg
         if source in _REMOTE and row is not None:
-            policy._response_revision = _response_revision(revisions[source.value], row.revision)
+            cache_revision = _response_revision(revisions[source.value], row.revision)
+            if cache_revision != row.revision:
+                policy._response_revision = cache_revision
         result.append(policy)
     return sorted(result, key=lambda item: (item.priority, item.source.value))
 

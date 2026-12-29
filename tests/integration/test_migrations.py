@@ -173,6 +173,25 @@ def _get_indexes(sync_url: str, table: str) -> dict[str, list[str]]:
         engine.dispose()
 
 
+def test_metadata_journal_upgrade_and_downgrade(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "z59423ab4567")
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as conn:
+            _insert_download_history_issue(conn)
+        command.upgrade(cfg, "head")
+        with engine.connect() as conn:
+            assert conn.scalar(text("SELECT count(*) FROM metadata_change_journal")) == 0
+            assert len(inspect(conn).get_foreign_keys("metadata_change_journal")) == 3
+        command.downgrade(cfg, "z59423ab4567")
+        with engine.connect() as conn:
+            assert "metadata_change_journal" not in inspect(conn).get_table_names()
+            assert conn.scalar(text("SELECT id FROM issues")) == 1
+    finally:
+        engine.dispose()
+
+
 def test_variant_registry_upgrade_and_downgrade(alembic_cfg):
     cfg, sync_url = alembic_cfg
     command.upgrade(cfg, "n3d201ab2345")
@@ -4243,7 +4262,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["z59423ab4567"]
+        assert script.get_heads() == ["a60534bc5678"]
+        assert script.get_revision("a60534bc5678").down_revision == "z59423ab4567"
         assert script.get_revision("z59423ab4567").down_revision == "y48312fa3456"
         assert script.get_revision("y48312fa3456").down_revision == "x37201ef2345"
         assert script.get_revision("x37201ef2345").down_revision == "w26190de1234"

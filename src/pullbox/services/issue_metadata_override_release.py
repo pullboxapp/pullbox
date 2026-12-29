@@ -86,6 +86,7 @@ async def release_issue_overrides(
                 state.baseline_revision,
             )
         ],
+        workflow="release_override",
     )
     await asyncio.to_thread(target.check_unchanged)
     return RELEASE_OUTCOME

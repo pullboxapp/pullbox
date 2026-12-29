@@ -333,7 +333,7 @@ async def _save_date_origins(
             )
             baseline = supplement(snapshot, {"store_date": item.store_date}, now)
             writes.append(MetadataBaselineWrite(issue.id, baseline))
-        await save_metadata_baselines(session, writes)
+        await save_metadata_baselines(session, writes, workflow="add")
 
 
 async def _adopt(
@@ -403,7 +403,9 @@ async def _adopt(
         series.description = baseline.values.description
         series.year_end = baseline.values.year_end
         series.language = baseline.values.language
-        await save_metadata_baselines(session, [MetadataBaselineWrite(series.id, baseline)])
+        await save_metadata_baselines(
+            session, [MetadataBaselineWrite(series.id, baseline)], workflow="add"
+        )
     await remember_selection(session, series.id, selection.series)
     await remember_addresses(
         session,

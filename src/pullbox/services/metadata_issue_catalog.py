@@ -275,5 +275,6 @@ async def apply_issue_batch(
                 MetadataBaselineWrite(issue.id, item, old.baseline_revision if old else 0)
                 for issue, old, _, item in pending
             ],
+            workflow="catalog",
         )
     return tuple(created)

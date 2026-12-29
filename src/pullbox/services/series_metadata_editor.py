@@ -878,6 +878,7 @@ async def save_series_editor(
         await save_metadata_baselines(
             session,
             [MetadataBaselineWrite(series_id, snapshot, prepared.state.series.baseline_revision)],
+            workflow="editor",
         )
         await session.flush()
         state = await read_series_refresh_state(session, series_id, include_issues=False)

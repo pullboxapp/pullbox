@@ -22,6 +22,7 @@ from pullbox.core.metadata_identity import (
     MetadataSource,
 )
 from pullbox.core.metadata_scheduling import ordered_reads
+from pullbox.core.operation_logging import committed_event
 from pullbox.models import Issue, Series
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.models.series import IssueCatalogState
@@ -50,7 +51,7 @@ from pullbox.services.gcd_unnumbered import (
 )
 from pullbox.services.import_metadata_progress import refresh_existing_catalog_activity
 from pullbox.services.locg_issue_linking import link_refresh_siblings
-from pullbox.services.metadata_assembly import assemble_metadata
+from pullbox.services.metadata_assembly import assemble_metadata, note_locg_offers
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_catalog_checkpoints import (
     CatalogCheckpoint,
@@ -499,6 +500,7 @@ async def refresh_series_catalog_from_sources(
                 else item
                 for source, item in profiles.items()
             }
+        field_offers: dict[str, dict[str, int]] = {}
         snapshot = assemble_metadata(
             MetadataEntityKind.SERIES,
             before.series.identities,
@@ -512,6 +514,7 @@ async def refresh_series_catalog_from_sources(
             verified_edition_parent=before.series.edition is not None,
             fields=SERIES_FIELDS | SERIES_PUBLICATION,
             publisher_names=before.publisher_names,
+            offers=field_offers,
         )
         # Optional lookups may spend only the remaining interactive fetch budget.
         # A timeout here must not discard a complete primary catalog.
@@ -698,6 +701,14 @@ async def refresh_series_catalog_from_sources(
                     "to review the existing match."
                 )
             deferred: list[ProviderMatch] = []
+            locg_offer = supplemental.profile if supplemental else parent_profile
+            if locg_offer:
+                note_locg_offers(
+                    field_offers,
+                    MetadataEntityKind.SERIES,
+                    locg_series_editor.profile_values(locg_offer[1]),
+                    current.policies,
+                )
             result = await _apply(
                 session,
                 current,
@@ -711,6 +722,7 @@ async def refresh_series_catalog_from_sources(
                 supplemental=supplemental,
                 locg_excluded=locg_excluded,
                 anchored_links=frozenset(anchored_links),
+                field_offers=field_offers,
             )
             await record_series(
                 session,
@@ -756,12 +768,6 @@ async def refresh_series_catalog_from_sources(
                     expected_revision=checkpoint.revision if checkpoint else 0,
                 )
             await session.flush()
-        logger.info(
-            "metadata_series_source_refreshed",
-            series_id=series_id,
-            sources=[item.series.source.value for item in bundles],
-            catalog_count=result.series.issue_count,
-        )
         outcomes = tuple(failed.values())
         notices = _series_refresh_notices(
             outcomes,
@@ -772,6 +778,18 @@ async def refresh_series_catalog_from_sources(
             notices += (notice,)
         if older_gcd:
             notices += (older_gcd[1],)
+        committed_event(
+            session,
+            logger,
+            "metadata_series_source_refreshed",
+            outcome="partial"
+            if notices or result.notices or deferred or result.matches
+            else "completed",
+            series_id=series_id,
+            sources=[source.value for source in profiles]
+            + (["locg"] if locg_offer or supplemental else []),
+            catalog_count=result.series.issue_count,
+        )
         return replace(
             result,
             outcomes=outcomes,
@@ -1237,6 +1255,7 @@ async def _apply(
     supplemental: locg_catalog_refresh.Catalog | None = None,
     locg_excluded: frozenset[int] = frozenset(),
     anchored_links: frozenset[MetadataSource] = frozenset(),
+    field_offers: dict[str, dict[str, int]] | None = None,
 ) -> SeriesCatalogRefresh:
     series = await session.get(Series, state.series.local_id)
     assert series is not None
@@ -1319,7 +1338,13 @@ async def _apply(
     series.issue_catalog_last_checked_at = now
     series.issue_catalog_error = None
     await save_metadata_baselines(
-        session, [MetadataBaselineWrite(series.id, snapshot, state.series.baseline_revision)]
+        session,
+        [
+            MetadataBaselineWrite(
+                series.id, snapshot, state.series.baseline_revision, offers=field_offers
+            )
+        ],
+        workflow="refresh",
     )
     return SeriesCatalogRefresh(
         series,

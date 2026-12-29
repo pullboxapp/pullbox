@@ -292,7 +292,8 @@ async def test_failed_issue_baseline_write_rolls_back_rows_and_identity_events(
     series_id, _, _ = await seed(factory)
     data = bundle(numbers=("1", "2"))
 
-    async def fail(*_args):
+    async def fail(*_args, workflow):
+        assert workflow == "catalog"
         raise RuntimeError("baseline rejected")
 
     monkeypatch.setattr(writer, "save_metadata_baselines", fail)

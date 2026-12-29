@@ -402,5 +402,6 @@ async def apply_catalog(
                 for issue, old, _, baseline in pending
                 if baseline
             ],
+            workflow="catalog",
         )
     return tuple(created), tuple(review)

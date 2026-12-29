@@ -180,7 +180,7 @@ def committed_event(
     **fields: Any,
 ) -> None:
     """Report the business outcome separately from successful database persistence."""
-    trace = trace_fields(fields.get("job_id"))
+    trace = trace_fields(fields.get("operation_id") or fields.get("job_id"))
     payload = {
         **sanitize_log_mapping(fields),
         **trace,

@@ -314,8 +314,9 @@ async def test_gcd_credit_and_rating_fill_is_atomic(
 
         original = metadata_enrichment.save_metadata_baselines
 
-        async def fail_after_write(session, writes):
-            await original(session, writes)
+        async def fail_after_write(session, writes, *, workflow):
+            assert workflow == "enrich"
+            await original(session, writes, workflow=workflow)
             raise ValueError("Synthetic failure after a flush")
 
         monkeypatch.setattr(metadata_enrichment, "save_metadata_baselines", fail_after_write)

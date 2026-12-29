@@ -3,6 +3,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+import structlog
 from pydantic import ValidationError
 from sqlalchemy import delete, insert, select, update
 from sqlalchemy.exc import IntegrityError
@@ -15,6 +16,7 @@ from pullbox.core.metadata_identity import (
     MetadataEntityKind,
 )
 from pullbox.core.metadata_identity_state import IdentityVerificationState
+from pullbox.core.operation_logging import trace_fields
 from pullbox.models import Base, Issue, Series, StoryArc, StoryArcExternalIdentity
 from pullbox.models.issue import IssueCoverBrand, IssueSeriesGroup
 from pullbox.models.metadata_baseline import (
@@ -24,7 +26,7 @@ from pullbox.models.metadata_baseline import (
 )
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
-from pullbox.services.metadata_editions import EDITION_FIELDS, accepted_edition, write_editions
+from pullbox.services.metadata_editions import accepted_edition, write_editions
 from pullbox.services.metadata_imprints import accepted_imprint, write_imprints
 from pullbox.services.metadata_issue_appearances import (
     AppearanceLists,
@@ -55,6 +57,7 @@ from pullbox.services.metadata_issue_universes import (
     accepted_universes,
     write_universes,
 )
+from pullbox.services.metadata_journal import Change, Workflow, field_changes, record_changes
 from pullbox.services.metadata_writer_identity import metadata_write_scope
 
 _MODELS: dict[
@@ -80,6 +83,7 @@ class MetadataBaselineWrite:
     local_id: int
     snapshot: MetadataSnapshot
     expected_revision: int = 0
+    offers: dict[str, dict[str, int]] | None = None
 
 
 @dataclass(frozen=True)
@@ -122,7 +126,10 @@ async def load_metadata_baselines(
 
 
 async def save_metadata_baselines(
-    session: AsyncSession, writes: Sequence[MetadataBaselineWrite]
+    session: AsyncSession,
+    writes: Sequence[MetadataBaselineWrite],
+    *,
+    workflow: Workflow = "baseline",
 ) -> tuple[SavedMetadataBaseline, ...]:
     if not writes:
         return ()
@@ -150,6 +157,7 @@ async def save_metadata_baselines(
         async with metadata_write_scope(session):
             await _lock_targets(session, writes)
             results = []
+            changes: list[Change] = []
             for kind in (
                 MetadataEntityKind.STORY_ARC,
                 MetadataEntityKind.SERIES,
@@ -161,7 +169,8 @@ async def save_metadata_baselines(
                     if item.snapshot.entity_kind is kind
                 ]
                 if group:
-                    results.extend(await _save_group(session, kind, group))
+                    results.extend(await _save_group(session, kind, group, changes, workflow))
+            await record_changes(session, workflow, changes)
             await session.flush()
     except IntegrityError as exc:
         raise MetadataBaselineConflictError(
@@ -288,7 +297,11 @@ async def verified_baseline_identities(
 
 
 async def _save_group(
-    session: AsyncSession, kind: MetadataEntityKind, group: list[tuple[MetadataBaselineWrite, str]]
+    session: AsyncSession,
+    kind: MetadataEntityKind,
+    group: list[tuple[MetadataBaselineWrite, str]],
+    changes: list[Change],
+    workflow: Workflow,
 ) -> list[SavedMetadataBaseline]:
     _, model, _ = _MODELS[kind]
     table = Base.metadata.tables[model.__tablename__]
@@ -316,44 +329,47 @@ async def _save_group(
     imprint_changes: dict[int, str | None] = {}
     for item, payload in group:
         row = saved.get(item.local_id)
-        if (row.revision if row else 0) != item.expected_revision or set(
-            item.snapshot.identities
-        ) != verified[item.local_id]:
+        revision = row.revision if row else 0
+        if (
+            revision != item.expected_revision
+            or set(item.snapshot.identities) != verified[item.local_id]
+        ):
+            structlog.get_logger(__name__).warning(
+                "metadata_baseline_conflict",
+                **trace_fields(),
+                **{key: item.local_id},
+                workflow=workflow,
+                outcome="failed",
+                expected=item.expected_revision,
+                actual=revision,
+                error_code="revision_changed"
+                if revision != item.expected_revision
+                else "identity_changed",
+            )
             raise MetadataBaselineConflictError(
                 "Metadata baseline or verified identities changed. Reload before retrying."
             )
+        previous = MetadataSnapshot.model_validate_json(row.snapshot_json) if row else None
+        changes.append(
+            Change(
+                kind,
+                item.local_id,
+                field_changes(previous, item.snapshot, item.offers, workflow=workflow),
+                item.expected_revision + 1,
+            )
+        )
         if kind is MetadataEntityKind.SERIES:
-            previous_series = None
-            if row and any(f'"{field}"' in row.snapshot_json for field in SERIES_LABEL_FIELDS):
-                previous_series = MetadataSnapshot.model_validate_json(row.snapshot_json)
             for field in SERIES_LABEL_FIELDS:
                 names = accepted_labels(item.snapshot, field)
-                if names != accepted_labels(previous_series, field):
+                if names != accepted_labels(previous, field):
                     label_changes[item.local_id, field] = names
         if kind is MetadataEntityKind.ISSUE:
             new = accepted_edition(item.snapshot)
             old = {}
             previous_brands = None
             previous_groups = None
-            previous = None
             previous_imprint = None
-            if row and any(
-                f'"{field}"' in row.snapshot_json
-                for field in (
-                    *EDITION_FIELDS,
-                    "cover_brands",
-                    "imprint",
-                    "series_groups",
-                    *LABEL_FIELDS,
-                    *TITLE_FIELDS,
-                    "community_rating",
-                    *APPEARANCE_FIELDS,
-                    "universes",
-                    "story_arcs",
-                    "web_links",
-                )
-            ):
-                previous = MetadataSnapshot.model_validate_json(row.snapshot_json)
+            if previous:
                 old = accepted_edition(previous)
                 previous_brands = previous.values.cover_brands
                 previous_groups = accepted_series_groups(previous)

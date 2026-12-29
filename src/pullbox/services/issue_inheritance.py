@@ -2,7 +2,10 @@
 
 from typing import Literal, NamedTuple
 
+import structlog
+
 from pullbox.core.metadata_identity import MetadataSource
+from pullbox.core.operation_logging import trace_fields
 from pullbox.core.publication import (
     INHERITABLE_PUBLICATION_FIELDS,
     PUBLICATION_FIELDS,
@@ -92,8 +95,18 @@ def issue_defaults(
             elif raw == "library":
                 source = series_sources.get(key)
             result[key] = IssueDefault(value, "series", source, derived=raw == "legacy")
-    return {
+    defaults = {
         key: default
         for key, default in result.items()
         if key not in protected and not getattr(member.values, key)
     }
+    if defaults:
+        structlog.get_logger(__name__).debug(
+            "metadata_inheritance_projected",
+            **trace_fields(),
+            series_id=state.series.local_id,
+            issue_id=member.local_id,
+            field_count=len(defaults),
+            inherited_fields=",".join(f"{key}:{defaults[key].scope}" for key in sorted(defaults)),
+        )
+    return defaults

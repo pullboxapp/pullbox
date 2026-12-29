@@ -16,13 +16,14 @@ from pullbox.config import get_settings
 from pullbox.core.scheduler import scheduled_task
 from pullbox.database import get_session_factory
 from pullbox.models.download import DownloadHistory, DownloadState
+from pullbox.services.metadata_journal import prune_journal
 
 logger = structlog.get_logger(__name__)
 
 
 @scheduled_task(task_id="cleanup_history", trigger="cron", display_name="Cleanup History", hour=5)
 async def cleanup_history() -> None:
-    """Prune old download history records past the retention period."""
+    """Prune download and metadata histories using independent retention policies."""
     settings = get_settings()
     factory = get_session_factory()
 
@@ -43,8 +44,13 @@ async def cleanup_history() -> None:
             )
             pruned: int = cursor.rowcount  # type: ignore[attr-defined]
 
+            journal_count = await prune_journal(session)
             await session.commit()
 
+            if journal_count:
+                logger.info(
+                    "metadata_journal_pruned", count=journal_count, database_result="committed"
+                )
             if pruned:
                 logger.info(
                     "cleanup_history_complete",

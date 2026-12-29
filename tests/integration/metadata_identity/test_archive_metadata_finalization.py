@@ -168,9 +168,13 @@ async def test_finalization_is_caller_owned_and_can_retry_after_db_rollback(
     async with prepared(factory, tmp_path, comicinfo=XML) as (path, _, plan):
         saved, inspection = await published(factory, plan)
         before = path.read_bytes()
-        async with factory() as session:
-            assert await finalize_archive_publication(session, saved, inspection) is not None
-            await session.rollback()
+        import structlog
+
+        with structlog.testing.capture_logs() as rolled_back:
+            async with factory() as session:
+                assert await finalize_archive_publication(session, saved, inspection) is not None
+                await session.rollback()
+        assert not any(r["event"] == "metadata_archive_finalized" for r in rolled_back)
         assert await load(factory, saved.operation_id) == saved
         async with factory() as session:
             file = await session.get(LibraryFile, plan.target.binding.library_file_id)
@@ -183,7 +187,12 @@ async def test_finalization_is_caller_owned_and_can_retry_after_db_rollback(
                 )
                 is None
             )
-        await finish(factory, saved, inspection)
+        with structlog.testing.capture_logs() as committed:
+            await finish(factory, saved, inspection)
+        [event] = [r for r in committed if r["event"] == "metadata_archive_finalized"]
+        assert event["database_result"] == "committed" and event["checksum_verified"]
+        assert event["library_file_id"] == plan.target.binding.library_file_id
+        assert str(path) not in str(event)
         assert path.read_bytes() == before
 
 
@@ -372,8 +381,9 @@ async def test_caught_late_failure_rolls_back_all_canonical_changes(
         if failure == "baseline":
             original = finalizer.save_metadata_baselines
 
-            async def fail_after_baseline(*args):
-                await original(*args)
+            async def fail_after_baseline(*args, workflow):
+                assert workflow == "synchronize"
+                await original(*args, workflow=workflow)
                 raise RuntimeError("Simulated database write failure")
 
             monkeypatch.setattr(finalizer, "save_metadata_baselines", fail_after_baseline)
@@ -397,6 +407,12 @@ async def test_caught_late_failure_rolls_back_all_canonical_changes(
         assert await load(factory, saved.operation_id) == saved
         async with factory() as session:
             assert await session.scalar(select(Issue.title)) is None
+            from pullbox.models.metadata_baseline import MetadataChange
+
+            assert (
+                await session.scalar(select(MetadataChange).filter_by(workflow="synchronize"))
+                is None
+            )
             assert await session.scalar(select(func.count()).select_from(Publisher)) == 0
             assert (
                 await load_metadata_baseline(

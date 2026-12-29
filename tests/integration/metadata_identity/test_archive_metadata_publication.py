@@ -350,6 +350,34 @@ async def test_publication_requires_committed_intent(identity_probe_db, tmp_path
         assert path.read_bytes() == before
 
 
+async def test_rejected_round_trip_reports_binding_without_serializing_plan(
+    identity_probe_db, tmp_path, monkeypatch
+):
+    import structlog
+
+    from pullbox.services import archive_metadata_publication as publication
+
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path) as (path, _, plan):
+        # Simulate a policy mismatch without relying on any specific cache implementation.
+        binding = plan.target.binding
+        reconstructed = plan.model_copy(deep=True)
+        reconstructed.target.binding.metadata.policies[0].revision = 987654
+        monkeypatch.setattr(
+            publication.ArchivePublicationPlan, "model_validate_json", lambda payload: reconstructed
+        )
+        with (
+            structlog.testing.capture_logs() as logs,
+            pytest.raises(ArchivePublicationError, match="invalid_plan"),
+        ):
+            publication._encode(plan)
+        [event] = [e for e in logs if e["event"] == "metadata_archive_plan_rejected"]
+        assert event["library_file_id"] == binding.library_file_id
+        assert event["issue_id"] == binding.metadata.issues[0].local_id
+        assert event["reason_code"] == "source_policy_roundtrip"
+        assert "987654" not in str(event) and str(path) not in str(event)
+
+
 async def test_journal_retains_the_snapshot_actually_rendered_in_the_stage(
     identity_probe_db, tmp_path
 ):

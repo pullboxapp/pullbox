@@ -295,6 +295,21 @@ def _candidate_values(
     return MetadataValues.model_validate(values)
 
 
+def note_locg_offers(
+    offers: dict[str, dict[str, int]],
+    kind: MetadataEntityKind,
+    values: dict[str, object],
+    policies: Sequence[SourcePolicyRead],
+) -> None:
+    """LOCG enters the cascade separately, after registered adapters."""
+    priority = FieldPriority(policies)
+    for field, value in values.items():
+        if field in MetadataValues.model_fields and not missing_metadata_value(value):
+            offers.setdefault(field, {})["locg"] = priority.rank("locg", field_domain(kind, field))[
+                0
+            ]
+
+
 def assemble_metadata(
     kind: MetadataEntityKind,
     identities: Sequence[ExternalIdentityRef],
@@ -311,6 +326,7 @@ def assemble_metadata(
     fields: frozenset[str] | None = None,
     archive: ArchiveMetadataReconciliation | None = None,
     publisher_names: PublisherNames | None = None,
+    offers: dict[str, dict[str, int]] | None = None,
 ) -> MetadataSnapshot:
     """Apply authority only after identity agreement; never attach observed crosswalks.
 
@@ -389,6 +405,16 @@ def assemble_metadata(
         )
     if len(designations) > 1:
         raise MetadataAssemblyError("Issue designations disagree. Review the issue match.")
+
+    # Record only normalized, identity-checked offers. Presence is not acceptance.
+    if offers is not None:
+        offers.clear()
+        for source, (_, incoming) in normalized.items():
+            for field in incoming.model_fields_set:
+                if not missing_metadata_value(getattr(incoming, field)):
+                    offers.setdefault(field, {})[source.value] = priority.rank(
+                        source, field_domain(kind, field)
+                    )[0]
 
     if current.image_url and not allowed_artwork_url(current.image_url):
         raise MetadataAssemblyError("Existing artwork requires a supported public provider URL.")

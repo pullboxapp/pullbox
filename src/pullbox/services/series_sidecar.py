@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
+import structlog
 from pydantic import TypeAdapter
 from sqlalchemy import or_, select
 from sqlalchemy.exc import SQLAlchemyError
@@ -21,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.core.metadata_plain_text import plain_description_snapshot
+from pullbox.core.operation_logging import trace_fields
 from pullbox.core.series_sidecar import (
     MAX_SIDECAR_BYTES,
     SidecarProviderEvidence,
@@ -474,6 +476,32 @@ def _stage_or_replay(target: SidecarTarget) -> tuple[int, str]:
     return _stage(target)
 
 
+logger = structlog.get_logger(__name__)
+
+
+def _log_sidecars(
+    series_id: int,
+    *,
+    updated: int = 0,
+    current: int = 0,
+    blocked: int = 0,
+    error_type: str | None = None,
+) -> None:
+    # Sidecar publication is a separate filesystem outcome, not another DB commit.
+    emit = logger.warning if blocked or error_type else logger.info
+    emit(
+        "metadata_sidecar_sync",
+        **trace_fields(),
+        series_id=series_id,
+        destination="series.json",
+        updated=updated,
+        current=current,
+        blocked=blocked,
+        error_type=error_type,
+        outcome="failed" if error_type else "partial" if blocked else "completed",
+    )
+
+
 async def write_editor_sidecar_target(
     session: AsyncSession,
     binding: SidecarBinding,
@@ -520,8 +548,10 @@ async def write_editor_sidecar_target(
             os.fsync(descriptor)
 
         await asyncio.to_thread(publish)
+        _log_sidecars(binding.series_id, updated=int(bool(stage)), current=int(not stage))
         return target.read.model_copy(update={"action": "unchanged", "changes": []})
     except (ValueError, ValidationError, OSError) as exc:
+        _log_sidecars(binding.series_id, blocked=1, error_type=type(exc).__name__)
         return target.read.model_copy(
             update={
                 "action": "blocked",
@@ -660,9 +690,10 @@ async def sync_refreshed_series_sidecars(
         if not targets:
             return SidecarRefreshResult("no-folders")
         result = await _write_targets(session, binding, targets)
-    except (ValueError, ValidationError, NotFoundError, OSError, SQLAlchemyError):
+    except (ValueError, ValidationError, NotFoundError, OSError, SQLAlchemyError) as exc:
         # The library refresh is already committed. Only sidecar output needs review.
         await session.rollback()
+        _log_sidecars(series_id, error_type=type(exc).__name__)
         return SidecarRefreshResult("review")
     blocked = sum(target.action == "blocked" for target in result.targets)
     return SidecarRefreshResult(
@@ -686,9 +717,16 @@ async def _write_targets(
         )
         written += result.action == "unchanged"
         results.append(result)
+    current = sum(target.read.action == "unchanged" for target in targets)
+    _log_sidecars(
+        binding.series_id,
+        updated=written,
+        current=current,
+        blocked=sum(item.action == "blocked" for item in results),
+    )
     return SeriesSidecarWriteRead(
         written=written,
-        unchanged=sum(target.read.action == "unchanged" for target in targets),
+        unchanged=current,
         targets=results,
     )
 

@@ -45,6 +45,7 @@ from pullbox.services.metadata_identity_attachment import (
     _validate_issue_parents,
     _validate_legacy_owners,
 )
+from pullbox.services.metadata_journal import Change, provider_decision, record_changes
 from pullbox.services.variant_registry import links_changed
 
 if TYPE_CHECKING:
@@ -111,7 +112,7 @@ async def _replay(
 
 
 async def _append(
-    session: AsyncSession, request: IdentityEventRequest, state: State
+    session: AsyncSession, request: IdentityEventRequest, state: State, *, unlink: bool = False
 ) -> IdentityAttachmentReceipt:
     identity = request.evidence.claim.identity
     _, history, target_key = _tables(identity.entity_kind)
@@ -133,6 +134,20 @@ async def _append(
         .returning(history.c.id)
     )
     assert event_id is not None
+    if request.action in {Action.CONFIRM, Action.REJECT}:
+        decision = provider_decision(
+            request,
+            "unlinked"
+            if unlink
+            else "confirmed"
+            if request.action is Action.CONFIRM
+            else "rejected",
+        )
+        await record_changes(
+            session,
+            "unlink" if unlink else "link",
+            [Change(identity.entity_kind, request.local_id, [decision])],
+        )
     return IdentityAttachmentReceipt(event_id, False)
 
 
@@ -215,6 +230,12 @@ async def record_identity_observation(
                 != owner.verification_state
             ):
                 await links_changed(session, kind, [request.local_id])
+                new_state = values["verification_state"]
+                if new_state in (State.STALE, State.CONFLICTED):
+                    event = provider_decision(
+                        request, "stale" if new_state is State.STALE else "conflicted"
+                    )
+                    await record_changes(session, "link", [Change(kind, request.local_id, [event])])
         return await _append(session, request, state)
 
 
@@ -761,7 +782,7 @@ async def reject_verified_link(
         review_revision=owner.revision if owner is not None else 1,
     )
     await _reject(session, request)
-    await _append(session, request, State.REJECTED)
+    await _append(session, request, State.REJECTED, unlink=True)
 
 
 async def _reject(session: AsyncSession, request: IdentityEventRequest) -> None:

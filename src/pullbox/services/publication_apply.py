@@ -15,6 +15,7 @@ from pullbox.models.issue_edition import IssueEdition
 from pullbox.models.metadata_baseline import IssueMetadataBaseline, SeriesMetadataBaseline
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.models.publication import PublicationClassification
+from pullbox.services import metadata_journal as journal
 from pullbox.services import publication_reconciliation as review
 from pullbox.services.metadata_sources import read_source_policies
 from pullbox.services.metadata_writer_identity import metadata_write_scope
@@ -108,6 +109,7 @@ async def _lock_evidence(db: AsyncSession, sid: int, issue_ids: list[int]) -> No
 
 
 async def _publish(db: AsyncSession, changes: list[Change]) -> None:
+    evidence: dict[tuple[Kind, int], journal.Decisions] = {}
     rows: dict[tuple[Kind, int, str], PublicationClassification] = {}
     for change in changes:
         link_id, external_id, revision = change.identity
@@ -138,4 +140,17 @@ async def _publish(db: AsyncSession, changes: list[Change]) -> None:
                 raise ValueError("The publication identity changed.")
             rows[key] = row
         fill_missing(rows[key], change.values)
+        evidence.setdefault((change.kind, change.local_id), []).append(
+            {
+                "field": change.key,
+                "decision": "filled",
+                "reason": "classification",
+                "new_source": change.source,
+            }
+        )
     await db.flush()
+    await journal.record_changes(
+        db,
+        "reconcile",
+        [journal.Change(kind, local_id, items) for (kind, local_id), items in evidence.items()],
+    )

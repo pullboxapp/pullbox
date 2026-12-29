@@ -520,16 +520,33 @@ async def _attach_batch(
     )
     for event_id, event_key in rows:
         receipts[event_key] = IdentityAttachmentReceipt(event_id, False)
-    touched = {key[0] for key in creates}
-    touched.update(
-        key[0]
+    linked = set(creates)
+    linked.update(
+        key
         for key in changes
         if by_target[key].verification_state != IdentityVerificationState.VERIFIED
     )
-    if touched:
+    if linked:
+        from pullbox.services.metadata_journal import (
+            Change,
+            Decisions,
+            provider_decision,
+            record_changes,
+        )
         from pullbox.services.variant_registry import links_changed
 
-        await links_changed(session, kind, touched)
+        groups: dict[int, Decisions] = {}
+        for request in fresh:
+            target = (request.local_id, request.evidence.claim.identity.namespace)
+            if target in linked:
+                linked.remove(target)
+                groups.setdefault(request.local_id, []).append(
+                    provider_decision(request, "confirmed")
+                )
+        await links_changed(session, kind, set(groups))
+        await record_changes(
+            session, "link", [Change(kind, key, items) for key, items in groups.items()]
+        )
     return receipts
 
 

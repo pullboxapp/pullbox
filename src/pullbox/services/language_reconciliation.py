@@ -154,5 +154,5 @@ async def apply(session: AsyncSession, user_id: int, token: str, selected: list[
                     .where(Series.id == write.local_id)
                     .values(language=write.snapshot.values.language)
                 )
-            await save_metadata_baselines(session, writes)
+            await save_metadata_baselines(session, writes, workflow="reconcile")
     return len(wanted)

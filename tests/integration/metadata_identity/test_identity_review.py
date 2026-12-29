@@ -149,6 +149,18 @@ async def test_review_confirm_reject_reobserve_and_reconfirm(identity_probe_db, 
         await decide(session, kind, target, again.event_id, user)
         assert (await rows(session, kind, "external_identities"))[0].external_id == "42"
         assert rejected.event_id != confirmed.event_id
+        from pullbox.models.metadata_baseline import MetadataChange
+
+        events = await session.scalars(
+            select(MetadataChange)
+            .where(getattr(MetadataChange, f"{kind.value}_id") == target)
+            .order_by(MetadataChange.id)
+        )
+        assert [e.decisions[0]["decision"] for e in events] == [
+            "confirmed",
+            "rejected",
+            "confirmed",
+        ]
 
 
 @pytest.mark.parametrize("kind", list(MetadataEntityKind))
@@ -168,6 +180,18 @@ async def test_lifecycle_retains_owner_and_blocks_automatic_conflict_clear(ident
         await record_identity_observation(session, replace(stale, operation_id=uuid4()))
         owner = (await rows(session, kind, "external_identities"))[0]
         assert owner.verification_state == State.CONFLICTED
+        from pullbox.models.metadata_baseline import MetadataChange
+
+        journal = await session.scalars(
+            select(MetadataChange)
+            .where(getattr(MetadataChange, f"{kind.value}_id") == target)
+            .order_by(MetadataChange.id)
+        )
+        assert [row.decisions[0]["decision"] for row in journal] == [
+            "confirmed",
+            "stale",
+            "conflicted",
+        ]
         with pytest.raises(IdentityReviewRequiredError):
             await attach_verified_identities(session, [replace(request, operation_id=uuid4())])
         await decide(session, kind, target, original.event_id, user)

@@ -508,7 +508,8 @@ async def test_relationship_failure_rolls_back_all_writes(existing_pair, monkeyp
     async with factory.begin() as db:
         token = (await relationships.preview(db)).confirmation(5)
 
-        async def fail(session, writes):
+        async def fail(session, writes, *, workflow):
+            assert workflow == "reconcile"
             assert await session.scalar(select(Imprint.id))
             raise ValueError("interrupted")
 

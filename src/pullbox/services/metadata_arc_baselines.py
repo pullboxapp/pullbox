@@ -139,11 +139,13 @@ async def persist_arc_metadata(
         session, story_arc_id=arc.id
     )
     profiles = candidates if candidates is not None else [evidence.arc]
+    offers: dict[str, dict[str, int]] = {}
     snapshot = assemble_metadata(
         kind,
         identities,
         profiles,
         await read_source_policies(session),
+        offers=offers,
         now=now,
         current=current,
         previous=saved.snapshot if saved else None,
@@ -192,7 +194,9 @@ async def persist_arc_metadata(
     else:
         arc.publisher_id = None
     await save_metadata_baselines(
-        session, [MetadataBaselineWrite(arc.id, snapshot, saved.revision if saved else 0)]
+        session,
+        [MetadataBaselineWrite(arc.id, snapshot, saved.revision if saved else 0, offers=offers)],
+        workflow="add" if created else "refresh",
     )
 
 
@@ -298,4 +302,4 @@ async def persist_seeded_metadata(
             session,
             {item.local_id: item.snapshot.values.credits for item in writes[offset : offset + 200]},
         )
-        await save_metadata_baselines(session, writes[offset : offset + 200])
+        await save_metadata_baselines(session, writes[offset : offset + 200], workflow="add")

@@ -292,6 +292,7 @@ async def _apply_window(
             await save_metadata_baselines(
                 session,
                 [MetadataBaselineWrite(series_id, snapshot, current.series.baseline_revision)],
+                workflow="refresh",
             )
         series.issue_catalog_last_checked_at = started_at
         series.issue_catalog_error = None

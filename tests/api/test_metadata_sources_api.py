@@ -540,7 +540,7 @@ async def test_preview_uses_selected_root_naming_without_creating_folders(
         headers=csrf(authenticated_client),
     )
     assert result.status_code == 200
-    assert result.json()["folder_preview"] == "DC/Batman [10]"
+    assert result.json()["folder_preview"] == "DC Comics/Batman [10]"
     assert list(root_path.iterdir()) == []
 
 

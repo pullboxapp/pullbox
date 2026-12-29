@@ -48,6 +48,7 @@ async def test_diagnostic_profiles(identity_probe_db, tmp_path, monkeypatch):
         timestamp=datetime.now(UTC).isoformat(),
         event="metadata_sync",
         provider="metron_api",
+        sources=["metron_api", "locg", "not-for-export"],
         exception="password=not-for-export",
         payload={"new_field": "not-for-export"},
     )
@@ -190,6 +191,26 @@ async def test_diagnostic_profiles(identity_probe_db, tmp_path, monkeypatch):
                 ),
             )
         )
+        from pullbox.models.metadata_baseline import MetadataChange
+
+        db.add(
+            MetadataChange(
+                series_id=series.id,
+                workflow="editor",
+                revision=3,
+                operation_id="save-3",
+                correlation_id="req-3",
+                decisions=[
+                    {
+                        "field": "publisher",
+                        "new_source": "metron_api",
+                        "locked": True,
+                        "value": "not-for-export",
+                        "candidates": {"metron_api": 2, "not-for-export": 1},
+                    }
+                ],
+            )
+        )
         db.add(
             UtilityJobItem(
                 id="problem",
@@ -236,6 +257,7 @@ async def test_diagnostic_profiles(identity_probe_db, tmp_path, monkeypatch):
         assert b"metron_api" in files["provider_status.json"]
         assert json.loads(files["provider_status.json"])["locg"]["metadata"]["held"] is True
         assert b"metadata_sync" in files["logs/pullbox.log"]
+        assert b"metron_api,locg" in files["logs/pullbox.log"]
         job = next(j for j in json.loads(files["utility_jobs.json"]) if j["id"] == "partial")
         assert job["state"] == "COMPLETED" and job["outcome"] == "partial"
         assert b"older-failure" in files["utility_jobs.json"]
@@ -248,6 +270,16 @@ async def test_diagnostic_profiles(identity_probe_db, tmp_path, monkeypatch):
             "cancelled",
         }
         assert b"publisher" in files["metadata_decisions.json"]
+        [change] = json.loads(files["metadata_changes.json"])["entries"]
+        assert change["operation_id"] == "save-3" and change["correlation_id"] == "req-3"
+        assert change["decisions"] == [
+            {
+                "field": "publisher",
+                "new_source": "metron_api",
+                "locked": True,
+                "candidates": {"metron_api": 2},
+            }
+        ]
         assert ("database_evidence.json" in files) == (profile == "extended")
         if profile == "extended":
             evidence = json.loads(files["database_evidence.json"])

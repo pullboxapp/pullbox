@@ -549,6 +549,22 @@ class TestPutIdentitySettings:
             assert row.value == "https://My-Pullbox.local:9090"
 
     @pytest.mark.asyncio
+    async def test_metadata_journal_retention(self, client: AsyncClient) -> None:
+        key = "metadata_journal_retention_days"
+        for value in ("-1", "366", "bad", "0", "30", "365"):
+            resp = await client.put(
+                "/api/v1/config", json={"values": {key: value}}, headers=_csrf_header_for(client)
+            )
+            if value in ("-1", "366", "bad"):
+                assert resp.status_code in (400, 422)
+            else:
+                assert resp.status_code == 200
+                configs = {
+                    c["key"]: c["value"] for c in (await client.get("/api/v1/config")).json()
+                }
+                assert configs[key] == value
+
+    @pytest.mark.asyncio
     async def test_put_base_url_rejects_invalid_value(self, client: AsyncClient) -> None:
         resp = await client.put(
             "/api/v1/config",

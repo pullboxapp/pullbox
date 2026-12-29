@@ -2,8 +2,10 @@
 
 from datetime import UTC, datetime
 
+import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from pullbox.core.operation_logging import committed_event
 from pullbox.models import Issue, LibraryFile, Series
 from pullbox.models.archive_metadata_publication import PublicationState
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
@@ -93,6 +95,7 @@ async def apply_bound_archive_metadata(
                 for entity, snapshot in entities
                 if entity.baseline != snapshot
             ],
+            workflow="synchronize",
         )
 
 
@@ -172,6 +175,21 @@ async def finalize_archive_publication(
         row.active_file_id = None
         row.active_path_key = None
         await session.flush()
+        binding = plan.target.binding
+        committed_event(
+            session,
+            structlog.get_logger(__name__),
+            "metadata_archive_finalized",
+            outcome="completed",
+            destination="comic_file",
+            library_file_id=binding.library_file_id,
+            issue_id=binding.metadata.issues[0].local_id,
+            series_id=binding.metadata.series.local_id,
+            checksum_verified=True,
+            publication_id=str(receipt.operation_id),
+            recovery_state=row.state.value,
+            revision=row.revision,
+        )
         return _receipt(row)
 
 

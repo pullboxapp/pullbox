@@ -12,6 +12,7 @@ from pullbox.core.exceptions import NotFoundError
 from pullbox.core.featured_names import APPEARANCE_GROUP
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind, MetadataSource
+from pullbox.core.operation_logging import committed_event
 from pullbox.models import Issue, Series
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.providers.metadata.locg import LocgDeniedError, LocgDiscovery, LocgPausedError
@@ -21,7 +22,7 @@ from pullbox.services import gcd_variants, locg_refresh
 from pullbox.services.gcd_edition_fallback import LOCAL_MISSES
 from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, recheck_standalone_issue
 from pullbox.services.locg_budget import DetailTiming, access_kind
-from pullbox.services.metadata_assembly import fill_issue_title
+from pullbox.services.metadata_assembly import fill_issue_title, note_locg_offers
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
@@ -359,6 +360,7 @@ async def refresh_issue_from_sources(
             datetime.now(UTC),
             reviewed_gcd=member.gcd_edition is not None,
         )
+        field_offers = {field: ranks.copy() for field, ranks in fetched.offers.items()}
         if experimental and detail:
             confirmed = await locg_refresh.prepare_issue(session, locg, current)
             if (
@@ -371,6 +373,9 @@ async def refresh_issue_from_sources(
                 )
             snapshot = locg_refresh.supplement(
                 snapshot, detail.values, detail.checked, current.policies
+            )
+            note_locg_offers(
+                field_offers, MetadataEntityKind.ISSUE, detail.values, current.policies
             )
             if detail.edition:
                 offers.append(detail.edition)
@@ -416,13 +421,23 @@ async def refresh_issue_from_sources(
         apply_issue_metadata_values(issue, snapshot.values)
         await write_issue_credits(session, {issue_id: snapshot.values.credits})
         await save_metadata_baselines(
-            session, [MetadataBaselineWrite(issue_id, snapshot, member.baseline_revision)]
+            session,
+            [
+                MetadataBaselineWrite(
+                    issue_id, snapshot, member.baseline_revision, offers=field_offers
+                )
+            ],
+            workflow="refresh",
         )
         await save_issue_catalog(session, issue_id, catalogs)
         await gcd_variants.save_variants(session, issue_id, variants)
         await session.flush()
-    logger.info(
+    committed_event(
+        session,
+        logger,
         "metadata_issue_source_refreshed",
+        outcome="partial" if result.notices or result.locg_deferral else "completed",
+        sources=[item.source.value for item in profiles] + (["locg"] if detail else []),
         issue_id=issue_id,
         series_id=series_id,
         partial=bool(result.notices or result.locg_deferral),

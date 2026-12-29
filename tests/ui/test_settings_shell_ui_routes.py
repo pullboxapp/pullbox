@@ -202,6 +202,8 @@ class TestSettingsRouteContracts:
 
         assert response.status_code == 200
         assert "Get one at" in response.text
+        assert 'name="metadata_journal_retention_days"' in response.text
+        assert 'value="30" min="0" max="365"' in response.text
         assert "comicvine.gamespot.com/api" in response.text
         assert "Current stored key:" in response.text
         assert "••••••••••abcde" in response.text

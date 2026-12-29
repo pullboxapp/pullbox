@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import Sequence
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from pullbox.core.featured_names import APPEARANCE_GROUP
 from pullbox.core.metadata_identity import (
@@ -54,6 +54,7 @@ class MetadataRefreshSnapshot(BaseModel):
     outcomes: tuple[SourceOutcome, ...]
     revisions: dict[MetadataSource, int]
     candidates: tuple[MetadataCandidate, ...] = ()
+    offers: dict[str, dict[str, int]] = Field(default_factory=dict, exclude=True)
 
 
 SUPPLEMENTAL_SERIES_FIELDS = frozenset({"archive_format"})
@@ -130,6 +131,7 @@ async def fetch_metadata_snapshot(
     priority = FieldPriority(policies)
     candidates: list[MetadataCandidate] = []
     unnumbered: dict[MetadataSource, ProviderIssueRead] = {}
+    offers: dict[str, dict[str, int]] = {}
 
     def assemble(*, local: bool) -> MetadataSnapshot:
         return assemble_metadata(
@@ -144,6 +146,7 @@ async def fetch_metadata_snapshot(
             replace_managed=replace_managed,
             parent_identities=parent_identities,
             fields=requested_fields,
+            offers=offers if local else None,
         )
 
     snapshot = assemble(local=True)
@@ -364,6 +367,7 @@ async def fetch_metadata_snapshot(
                 snapshot = assemble(local=True)
     return MetadataRefreshSnapshot(
         snapshot=snapshot,
+        offers=offers,
         outcomes=tuple(outcomes.values()),
         revisions=revisions,
         candidates=tuple(unnumbered.get(item.source, item) for item in candidates),

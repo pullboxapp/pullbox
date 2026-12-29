@@ -29,7 +29,7 @@ from pullbox.models.series import IssueCatalogState
 from pullbox.schemas.metadata_issue_arcs import TrackedChapter
 from pullbox.schemas.metadata_issue_links import ProviderIssueLink
 from pullbox.schemas.metadata_snapshot import ContentRating, MetadataSnapshot, MetadataValues
-from pullbox.schemas.metadata_sources import CatalogExcludedIssue, SourcePolicyRead
+from pullbox.schemas.metadata_sources import CatalogExcludedIssue
 from pullbox.services import locg_editions
 from pullbox.services.gcd_unnumbered import (
     EditionWitness,
@@ -68,7 +68,7 @@ from pullbox.services.metadata_issue_labels import (
 from pullbox.services.metadata_issue_ratings import accepted_rating, read_ratings
 from pullbox.services.metadata_issue_references import accepted_references, read_references
 from pullbox.services.metadata_issue_universes import accepted_universes, read_universes
-from pullbox.services.metadata_sources import read_source_policies
+from pullbox.services.metadata_sources import BoundSourcePolicy, read_source_policies
 from pullbox.services.publisher_registry import ALIAS_KEY, alias_rules
 
 SERIES_FIELDS = frozenset(
@@ -137,7 +137,7 @@ class RefreshEntityState:
 class SeriesRefreshState:
     series: RefreshEntityState
     issues: tuple[RefreshEntityState, ...]
-    policies: tuple[SourcePolicyRead, ...]
+    policies: tuple[BoundSourcePolicy, ...]
     checkpoints: tuple[CatalogCheckpoint, ...] = ()
     catalog_exclusions: tuple[CatalogExcludedIssue, ...] = ()
     publisher_names: PublisherNames = field(default_factory=PublisherNames)

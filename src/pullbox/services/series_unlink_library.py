@@ -225,6 +225,6 @@ async def apply_parent(
     ]
     await apply_series_metadata_values(db, series, after.values, before=state.series.values)
     await save_metadata_baselines(
-        db, [MetadataBaselineWrite(sid, after, state.series.baseline_revision)]
+        db, [MetadataBaselineWrite(sid, after, state.series.baseline_revision)], workflow="unlink"
     )
     await db.flush()

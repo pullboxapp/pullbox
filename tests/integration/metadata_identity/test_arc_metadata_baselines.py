@@ -299,9 +299,10 @@ async def test_large_arc_seeding_uses_bounded_baseline_batches(
     actual = metadata_arc_baselines.save_metadata_baselines
     batches = []
 
-    async def record_batch(session, writes):
+    async def record_batch(session, writes, *, workflow):
+        assert workflow == "add"
         batches.append(len(writes))
-        return await actual(session, writes)
+        return await actual(session, writes, workflow=workflow)
 
     monkeypatch.setattr(metadata_arc_baselines, "save_metadata_baselines", record_batch)
     async with factory.begin() as session:
@@ -322,10 +323,11 @@ async def test_late_baseline_failure_rolls_back_graph_without_losing_callers_wor
     preview = await _preview(2)
     actual = metadata_arc_baselines.save_metadata_baselines
 
-    async def reject_issue_batch(session, writes):
+    async def reject_issue_batch(session, writes, *, workflow):
+        assert workflow == "add"
         if any(item.snapshot.entity_kind is MetadataEntityKind.ISSUE for item in writes):
             raise MetadataBaselineConflictError("Synthetic concurrent baseline change")
-        return await actual(session, writes)
+        return await actual(session, writes, workflow=workflow)
 
     monkeypatch.setattr(metadata_arc_baselines, "save_metadata_baselines", reject_issue_batch)
     async with factory.begin() as session:

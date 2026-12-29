@@ -250,7 +250,7 @@ async def unlink_arc_provider(
         await db.flush()
         if review.baseline:
             await save_metadata_baselines(
-                db, [MetadataBaselineWrite(arc_id, review.baseline, revision)]
+                db, [MetadataBaselineWrite(arc_id, review.baseline, revision)], workflow="unlink"
             )
         if "image_url" in review.cleared:
             await review_arc_cover_cache(db, arc_id, remove=review.artwork)

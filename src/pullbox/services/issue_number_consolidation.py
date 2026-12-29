@@ -94,7 +94,9 @@ async def _transfer(session: AsyncSession, issue_id: int) -> bool:
         issue.legacy_number = None
         if stored and snapshot:
             await save_metadata_baselines(
-                session, [MetadataBaselineWrite(issue_id, snapshot, stored.revision)]
+                session,
+                [MetadataBaselineWrite(issue_id, snapshot, stored.revision)],
+                workflow="reconcile",
             )
         return True
 

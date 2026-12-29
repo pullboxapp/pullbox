@@ -1,6 +1,15 @@
 """Last committed canonical values; not an ownership or provider-response cache."""
 
-from sqlalchemy import CheckConstraint, ForeignKey, Integer, Text, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    CheckConstraint,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from pullbox.models.base import Base, IdentityMixin, TimestampMixin
@@ -41,3 +50,33 @@ class StoryArcMetadataBaseline(Base, IdentityMixin, TimestampMixin, _BaselineFie
     __table_args__ = _constraints("story_arc")
 
     story_arc_id: Mapped[int] = mapped_column(ForeignKey("story_arcs.id", ondelete="CASCADE"))
+
+
+class MetadataChange(Base, IdentityMixin, TimestampMixin):
+    """One committed metadata decision set. No provider payloads or raw field values."""
+
+    __tablename__ = "metadata_change_journal"
+    __table_args__ = (
+        Index("ix_metadata_change_journal_created_at", "created_at"),
+        CheckConstraint(
+            "CASE WHEN series_id IS NULL THEN 0 ELSE 1 END + "
+            "CASE WHEN issue_id IS NULL THEN 0 ELSE 1 END + "
+            "CASE WHEN story_arc_id IS NULL THEN 0 ELSE 1 END = 1",
+            name="ck_metadata_change_target",
+        ),
+    )
+    series_id: Mapped[int | None] = mapped_column(
+        ForeignKey("series.id", ondelete="CASCADE"), index=True
+    )
+    issue_id: Mapped[int | None] = mapped_column(
+        ForeignKey("issues.id", ondelete="CASCADE"), index=True
+    )
+    story_arc_id: Mapped[int | None] = mapped_column(
+        ForeignKey("story_arcs.id", ondelete="CASCADE"), index=True
+    )
+    revision: Mapped[int | None] = mapped_column(Integer)
+    workflow: Mapped[str] = mapped_column(String(48))
+    correlation_id: Mapped[str] = mapped_column(String(160), index=True)
+    operation_id: Mapped[str] = mapped_column(String(160))
+    parent_operation_id: Mapped[str | None] = mapped_column(String(160))
+    decisions: Mapped[list[dict[str, object]]] = mapped_column(JSON)

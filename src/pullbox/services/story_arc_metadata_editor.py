@@ -204,7 +204,9 @@ async def arc_metadata_editor(
         )
         if edited or publication_changed:
             await save_metadata_baselines(
-                session, [MetadataBaselineWrite(arc_id, snapshot, saved.revision if saved else 0)]
+                session,
+                [MetadataBaselineWrite(arc_id, snapshot, saved.revision if saved else 0)],
+                workflow="editor",
             )
             arc.revision += 1
             await session.flush()

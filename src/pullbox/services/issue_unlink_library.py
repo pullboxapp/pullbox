@@ -422,5 +422,7 @@ async def apply_unlink(
     apply_issue_metadata_values(issue, after.values)
     if "credits" in (*intent.cleared, *intent.replaced):
         await write_issue_credits(db, {iid: after.values.credits or ()})
-    await save_metadata_baselines(db, [MetadataBaselineWrite(iid, after, member.baseline_revision)])
+    await save_metadata_baselines(
+        db, [MetadataBaselineWrite(iid, after, member.baseline_revision)], workflow="unlink"
+    )
     await db.flush()

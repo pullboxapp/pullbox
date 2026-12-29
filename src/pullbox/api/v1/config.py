@@ -532,6 +532,13 @@ async def update_config(
                 raise ValidationError(
                     f"Health check interval must be between 1 and 168 hours, got: {hours}"
                 )
+        if key == "metadata_journal_retention_days":
+            from pullbox.services.metadata_journal import MAX_DAYS
+
+            if not 0 <= int(value) <= MAX_DAYS:
+                raise ValidationError(
+                    f"Metadata change history must be between 0 and {MAX_DAYS} days."
+                )
         if key == "health_history_retention_days":
             days = int(value)
             if days < 1 or days > 30:

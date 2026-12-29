@@ -170,11 +170,12 @@ async def test_large_series_keeps_links_but_never_partial_fills(
     sizes = []
     save = metadata_enrichment.save_metadata_baselines
 
-    async def write(session, writes):
+    async def write(session, writes, *, workflow):
+        assert workflow == "enrich"
         sizes.append(len(writes))
         if conflict and len(sizes) == 2:
             raise MetadataBaselineConflictError("Concurrent edit")
-        return await save(session, writes)
+        return await save(session, writes, workflow=workflow)
 
     monkeypatch.setattr(MetadataSourceRegistry, "issues", catalog)
     monkeypatch.setattr(metadata_enrichment, "save_metadata_baselines", write)

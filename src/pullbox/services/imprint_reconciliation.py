@@ -322,4 +322,4 @@ async def _publish(
             .where(model.id == item.id)
             .values(imprint_id=ids[item.publisher_id, item.proposed])
         )
-    await save_metadata_baselines(session, saved)
+    await save_metadata_baselines(session, saved, workflow="reconcile")

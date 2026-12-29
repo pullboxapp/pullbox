@@ -299,5 +299,5 @@ async def apply(session: AsyncSession, user_id: int, token: str, selected: list[
                         )
                     )
         for batch in batched(writes, 200):
-            await save_metadata_baselines(session, batch)
+            await save_metadata_baselines(session, batch, workflow="reconcile")
     return len(writes)

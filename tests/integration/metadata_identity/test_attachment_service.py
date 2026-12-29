@@ -95,6 +95,18 @@ async def test_attachment_dual_writes_and_replay_does_not_mutate(identity_probe_
         assert (await session.get(Series, first)).comicvine_id == 42
         history = await session.scalar(select(SeriesIdentityEvent))
         assert history.request_json == prepare_identity_event(request).request_json
+        from pullbox.models.metadata_baseline import MetadataChange
+
+        rows = list(await session.scalars(select(MetadataChange).filter_by(series_id=first)))
+        assert len(rows) == 1 and rows[0].workflow == "link"
+        assert rows[0].decisions == [
+            {
+                "field": "provider_link",
+                "decision": "confirmed",
+                "provider": "comicvine",
+                "evidence": request.evidence.claim.evidence_kind.value,
+            }
+        ]
     assert await _counts(factory) == (1, 1)
 
 

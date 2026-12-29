@@ -715,6 +715,7 @@ async def _adopt(
                     members, issue_snapshots[offset : offset + 200], strict=True
                 )
             ],
+            workflow="add",
         )
     await session.flush()
     if profile.status is None:
@@ -811,6 +812,8 @@ async def persist_adoption_series_baseline(
     saved = await load_metadata_baseline(session, MetadataEntityKind.SERIES, series.id)
     if saved is None or saved.snapshot != snapshot:
         await save_metadata_baselines(
-            session, [MetadataBaselineWrite(series.id, snapshot, saved.revision if saved else 0)]
+            session,
+            [MetadataBaselineWrite(series.id, snapshot, saved.revision if saved else 0)],
+            workflow="add",
         )
     return snapshot

@@ -10,6 +10,7 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
+from pullbox.core.metadata_identity import MetadataSource
 from pullbox.services.diagnostic_sanitizer import sanitize_package
 
 if TYPE_CHECKING:
@@ -30,6 +31,21 @@ _FIELDS = frozenset(
         "phase",
         "stage",
         "operation",
+        "workflow",
+        "inherited_fields",
+        "publication_id",
+        "catalog_count",
+        "partial",
+        "field_count",
+        "journaled",
+        "destination",
+        "checksum_verified",
+        "recovery_state",
+        "verification_state",
+        "evidence",
+        "savepoint",
+        "omitted",
+        "discarded_events",
         "action",
         "status",
         "outcome",
@@ -108,9 +124,15 @@ def diagnostic_fields(data: object) -> dict[str, object]:
     """Only scalar fields from known events; never forward arbitrary context."""
     if not isinstance(data, dict):
         return {}
-    return {
+    fields: dict[str, object] = {
         k: v for k, v in data.items() if k in _FIELDS and isinstance(v, (str, int, bool, float))
     }
+    sources = data.get("sources")
+    if isinstance(sources, list):
+        fields["sources"] = ",".join(
+            s for s in sources[:10] if isinstance(s, str) and (s == "locg" or s in MetadataSource)
+        )
+    return fields
 
 
 def _events(content: bytes, now: datetime, stats: Counter[str]) -> bytes:

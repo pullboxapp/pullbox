@@ -440,6 +440,16 @@ async def test_issue_refresh_updates_managed_fields_credits_and_keeps_artifacts(
     async with factory() as session:
         issue = await session.get(Issue, issue_id)
         assert issue.title == "Refreshed issue title" and issue.description == "Manual description"
+        from pullbox.models.metadata_baseline import MetadataChange
+
+        journal = await session.scalar(
+            select(MetadataChange).filter_by(issue_id=issue_id, workflow="refresh")
+        )
+        choices = {d["field"]: d for d in journal.decisions}
+        assert choices["title"]["new_source"] == "metron_api"
+        assert choices["title"]["candidates"].keys() == {"metron_api"}
+        assert choices["description"]["locked"]
+        assert "Manual description" not in str(journal.decisions)
         assert issue.status is IssueStatus.OWNED and issue.manual_skip
         assert issue.series_id == series_id and issue.issue_number_text == "1"
         assert issue.page_count == 48

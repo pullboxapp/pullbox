@@ -467,5 +467,5 @@ async def apply(session: AsyncSession, user_id: int, token: str, selected: list[
                     raise ValueError("The cover brand or imprint changed.")
                 saved = _normalized(write.snapshot, item, names, now)
                 changed.append(replace(write, snapshot=saved))
-            await save_metadata_baselines(session, changed)
+            await save_metadata_baselines(session, changed, workflow="reconcile")
     return len(writes)

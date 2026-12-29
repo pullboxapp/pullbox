@@ -41,7 +41,11 @@ from pullbox.services.gcd_unnumbered import (
     recheck_standalone_issue,
     verify_standalone_issue,
 )
-from pullbox.services.metadata_assembly import assemble_metadata, missing_metadata_value
+from pullbox.services.metadata_assembly import (
+    assemble_metadata,
+    missing_metadata_value,
+    note_locg_offers,
+)
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
@@ -344,7 +348,11 @@ class EnrichmentPreview:
 
 
 def _fill_snapshot(
-    record: RefreshEntityState, proposed: MetadataSnapshot, changes: list[Proposal]
+    record: RefreshEntityState,
+    proposed: MetadataSnapshot,
+    changes: list[Proposal],
+    *,
+    offers: dict[str, dict[str, int]] | None = None,
 ) -> MetadataBaselineWrite:
     """Merge only reviewed fields; do not adopt new crosswalks or relabel other edits."""
     keys = {item.key for item in changes}
@@ -361,7 +369,7 @@ def _fill_snapshot(
         observed_identities=tuple(ref for ref in observed if ref.namespace not in verified),
         diagnostics=old.diagnostics if old else (),
     )
-    return MetadataBaselineWrite(record.local_id, snapshot, record.baseline_revision)
+    return MetadataBaselineWrite(record.local_id, snapshot, record.baseline_revision, offers=offers)
 
 
 def _display(key: str, value: object) -> str:
@@ -642,7 +650,14 @@ async def _preview_record(
         )
 
     snapshot = fetched.snapshot
+    offers = {field: ranks.copy() for field, ranks in fetched.offers.items()}
     if locg:
+        note_locg_offers(
+            offers,
+            snapshot.entity_kind,
+            {key: value for key, (_, value) in locg.items()},
+            [runtime.policy for runtime in reader.runtime.values()],
+        )
         snapshot = locg_enrichment.fill(
             snapshot, locg, missing, [runtime.policy for runtime in reader.runtime.values()]
         )
@@ -679,7 +694,7 @@ async def _preview_record(
         label,
         tuple(changes),
         " ".join(notices),
-        _fill_snapshot(record, snapshot, changes) if changes else None,
+        _fill_snapshot(record, snapshot, changes, offers=offers) if changes else None,
         next(
             (
                 c
@@ -1133,7 +1148,7 @@ async def _save_records(
                 credits[write.local_id] = write.snapshot.values.credits
         writes.append(write)
     await write_issue_credits(session, credits)
-    await save_metadata_baselines(session, writes)
+    await save_metadata_baselines(session, writes, workflow="enrich")
     await session.flush()
 
 

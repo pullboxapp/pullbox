@@ -177,6 +177,19 @@ async def test_apply_only_selected_missing_facts_with_provider_and_inheritance(i
         assert saved.series_identity_id == link and saved.identity_revision == 1
         assert saved.source == "metron_api" and saved.external_id == "21"
         assert saved.edition_types == ["omnibus"] and saved.publication_type is None
+        from pullbox.models.metadata_baseline import MetadataChange
+
+        journal = await db.scalar(
+            select(MetadataChange).filter_by(workflow="reconcile", series_id=sid)
+        )
+        assert journal.decisions == [
+            {
+                "field": "edition_types",
+                "decision": "filled",
+                "reason": "classification",
+                "new_source": "metron_api",
+            }
+        ]
         child = await classification(db, series, iid)
         assert child.edition_types == ("omnibus",) and not child.publication_type
         assert child.inherited == ("edition_types",)

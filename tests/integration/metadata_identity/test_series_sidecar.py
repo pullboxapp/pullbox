@@ -228,10 +228,16 @@ async def test_refresh_reconciles_only_corroborated_cover_and_catalog_growth(man
 
 
 async def test_same_verified_provider_identities_and_no_archive_mutation(managed_series):
+    import structlog
+
     factory, series_id, _, folder, comic = managed_series
     before = comic.read_bytes(), comic.stat()
     plan = await prepare(factory, series_id)
-    result = await write(factory, series_id, plan.preview.review_key)
+    with structlog.testing.capture_logs() as logs:
+        result = await write(factory, series_id, plan.preview.review_key)
+    [event] = [r for r in logs if r["event"] == "metadata_sidecar_sync"]
+    assert event["updated"] == 1 and event["series_id"] == series_id and event["blocked"] == 0
+    assert str(folder) not in str(event)
     assert result.written == 1
     data = json.loads((folder / "series.json").read_bytes())
     assert data["pullbox"]["snapshot"] == plan.preview.snapshot.model_dump(mode="json")

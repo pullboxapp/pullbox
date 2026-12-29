@@ -1,15 +1,17 @@
 """One real registered file, not folder names or embedded IDs, binds output."""
 
 import asyncio
+import json
 import os
 from datetime import UTC, datetime
 from zipfile import ZipFile
 
 import pytest
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import delete, event, select, update
 
 from pullbox.core.archive_metadata import read_archive_metadata
-from pullbox.core.metadata_identity import ExternalIdentityRef
+from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataSource
 from pullbox.core.metadata_identity import IdentityNamespace as Namespace
 from pullbox.core.metadata_identity import MetadataEntityKind as Kind
 from pullbox.core.metadata_identity_state import IdentityVerificationState as State
@@ -19,8 +21,9 @@ from pullbox.models.metadata_baseline import IssueMetadataBaseline
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.schemas.metadata_snapshot import FieldOrigin, MetadataSnapshot, MetadataValues
-from pullbox.schemas.metadata_sources import MetadataDomain
+from pullbox.schemas.metadata_sources import MetadataDomain, SourcePriorityWrite
 from pullbox.services.archive_metadata_binding import (
+    ArchiveMetadataBinding,
     ArchiveMetadataBindingError,
     assemble_bound_archive_metadata,
     inspect_archive_metadata_target,
@@ -30,6 +33,7 @@ from pullbox.services.archive_metadata_binding import (
 )
 from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
 from pullbox.services.metadata_series_refresh_state import read_series_refresh_state
+from pullbox.services.metadata_sources import read_source_policies, save_source_priorities
 from pullbox.utilities.executors.archive_metadata_staging import stage_cbz_metadata_interruptible
 
 NOW = datetime(2026, 9, 29, tzinfo=UTC)
@@ -376,6 +380,49 @@ async def test_embedded_exact_identity_cannot_change_registered_target(identity_
     )
     with pytest.raises(ArchiveMetadataBindingError):
         assemble_bound_archive_metadata(saved, evidence, now=NOW)
+
+
+async def test_file_binding_round_trips_cache_revision_and_rechecks_real_policy_changes(
+    identity_probe_db, tmp_path
+):
+    _, factory, _ = identity_probe_db
+    file_id, _, _, _, path = await seed(factory, tmp_path)
+    before = path.read_bytes()
+    codec = TypeAdapter(ArchiveMetadataBinding)
+    async with factory.begin() as session:
+        session.add(MetadataSourceConfig(source="metron_api", enabled=True, priority=30))
+    first = await binding(factory, file_id)
+    async with factory.begin() as session:
+        rows = await read_source_policies(session)
+        await save_source_priorities(
+            session,
+            SourcePriorityWrite(
+                order=list(reversed(list(MetadataSource))),
+                revisions={p.source: p.revision for p in rows},
+            ),
+        )
+    changed = await binding(factory, file_id)
+    metron = next(p for p in changed.metadata.policies if p.source == MetadataSource.METRON_API)
+    assert (metron.revision, metron.cache_revision) == (2, 1)
+    assert "response_revision" not in metron.model_dump_json()
+    assert b"response_revision" not in codec.dump_json(first)
+    encoded = codec.dump_json(changed)
+    restored = codec.validate_json(encoded)
+    assert restored == changed
+    saved = next(p for p in restored.metadata.policies if p.source == MetadataSource.METRON_API)
+    assert (saved.revision, saved.cache_revision) == (2, 1)
+    payload = json.loads(encoded)
+    policies = {p["source"]: p for p in payload["metadata"]["policies"]}
+    for invalid in (True, "1", 0, 2, 3):
+        policies["metron_api"]["response_revision"] = invalid
+        with pytest.raises(ValidationError, match="Invalid provider response revision"):
+            codec.validate_json(json.dumps(payload))
+    assert codec.validate_json(codec.dump_json(first)) == first
+    async with factory() as session:
+        await revalidate_archive_metadata_binding(session, restored)
+        with pytest.raises(ArchiveMetadataBindingError, match="binding_changed"):
+            await revalidate_archive_metadata_binding(session, first)
+    assert path.read_bytes() == before
 
 
 @pytest.mark.parametrize("change", ["priority", "health_only"])

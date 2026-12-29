@@ -54,6 +54,7 @@ Pullbox uses several log planes:
 | `utilities.log` | Per-item utility execution detail |
 | import job logs | Database-backed import workflow history |
 | utility job logs | Database-backed utility run detail |
+| metadata change journal | Retained field and provider decisions, not a copy of the library |
 | audit log | Security-relevant event history |
 | health history | Stored component health outcomes and run history |
 | `/data/logs/startup.log` | Docker startup and bootstrap transcript |
@@ -256,7 +257,9 @@ Never attach the ZIP to a public issue.
 
 - Standard includes sanitized runtime and configuration facts, provider status,
   database counts and current field-source summaries from the most recent 100
-  committed baselines per entity type. These are samples, not a change journal.
+  committed baselines per entity type in `metadata_decisions.json`. These are
+  samples of current state. Both profiles also include `metadata_changes.json`
+  with up to 200 recent journal entries across the library.
 - Start with `manifest.json` for backend, profile, limits and omissions.
   Structured Pullbox, import and utility events are filtered by event time
   (last five days, at most 10 MiB scanned per file and 30 MiB overall).
@@ -274,6 +277,35 @@ Never attach the ZIP to a public issue.
   credential tables, database dumps, raw XML, cached responses or job plans.
   SQLite and PostgreSQL use the same projections. Only SQLite includes its
   runtime PRAGMAs.
+
+### 5.6 Metadata changes and file synchronization
+
+**Settings > Metadata > Refresh policy > Metadata change journal** defaults to
+30 days. Set 1 to 365 days, or 0 to stop recording and exclude the journal
+from diagnostics immediately. Cleanup History removes expired rows (all rows
+when disabled). Deleting a series, issue or story arc removes its entries.
+This is troubleshooting evidence, not an undo log. It starts empty on upgrade.
+
+- Join the operation and correlation IDs to the runtime or utility events.
+  `metadata_changes_committed` summarizes each changed batch after commit.
+  A rollback discards the entries and the success events together. Repeated
+  observations and timestamp-only baseline revisions are not changes.
+- The first saved baseline establishes a starting point. Later entries show
+  field names, source and protection transitions, clears and derivations,
+  not the before/after values. Where available, `candidates` maps normalized
+  provider offers to their domain ranks. Lower numbers have higher priority;
+  an offer does not mean it was accepted. Check the saved source and lock.
+  Projected inheritance is debug-only until a choice is saved. Provider link
+  decisions include the namespace and evidence category, not the request.
+- `metadata_baseline_conflict` identifies revision or identity disagreement.
+  `metadata_archive_plan_rejected` reports the issue and library file:
+  `stage_binding` indicates a target mismatch, `plan_size` the plan size
+  limit, and `source_policy_roundtrip` a provider policy that did not survive
+  serialization. A rejected plan is not evidence that XML was changed.
+- A committed library edit is not proof of file synchronization.
+  `metadata_archive_finalized` confirms the verified comic-file result.
+  `metadata_sidecar_sync` reports updated, current and blocked series.json
+  destinations separately. Neither event includes a path or document body.
 
 ## 6. Request Logging
 

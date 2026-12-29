@@ -327,6 +327,14 @@ async def test_native_refresh_updates_managed_values_and_adds_complete_lettered_
         assert all(item.status is IssueStatus.WANTED for item in issues[1:])
         saved = await load_metadata_baseline(session, Kind.SERIES, series_id)
         assert saved.revision == 2 and saved.snapshot.values.description == result.description
+        from pullbox.models.metadata_baseline import MetadataChange
+
+        journal = await session.scalar(
+            select(MetadataChange).filter_by(series_id=series_id, workflow="refresh")
+        )
+        field = next(d for d in journal.decisions if d["field"] == "description")
+        assert field["new_source"] == "metron_api" and "metron_api" in field["candidates"]
+        assert result.description not in str(journal.decisions)
         assert (await load_metadata_baseline(session, Kind.ISSUE, issue_id)).revision == 2
     assert adapter.calls == [("series", "42"), ("issues", "42", 1)]
 

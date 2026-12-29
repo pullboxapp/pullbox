@@ -289,7 +289,9 @@ async def save_issue_library(
             issue.alternative_number = resolved.alternative_number
             issue.legacy_number = None
             await save_metadata_baselines(
-                session, [MetadataBaselineWrite(issue_id, baseline, member.baseline_revision)]
+                session,
+                [MetadataBaselineWrite(issue_id, baseline, member.baseline_revision)],
+                workflow="editor",
             )
             await session.flush()
             return await read_issue_library(session, issue_id)
@@ -336,7 +338,9 @@ async def save_issue_library(
         if "credits" in review.edits:
             await write_issue_credits(session, {issue_id: updated.values.credits})
         await save_metadata_baselines(
-            session, [MetadataBaselineWrite(issue_id, updated, member.baseline_revision)]
+            session,
+            [MetadataBaselineWrite(issue_id, updated, member.baseline_revision)],
+            workflow="editor",
         )
         await session.flush()
         return await read_issue_library(session, issue_id)
