@@ -40,6 +40,7 @@ def release_page(authed_page, seeded_server, monkeypatch, request):
 def remove_added_series(page, server, series_id, folder=None):
     """Remove the disposable series through the records-only preview contract."""
     url = f"{server}/api/v1/series"
+    page.wait_for_function("typeof readCsrfTokenFromBody === 'function'")
     headers = {"X-CSRF-Token": page.evaluate("readCsrfTokenFromBody()")}
     preview = page.request.post(
         f"{url}/delete-preview", data={"series_ids": [series_id]}, headers=headers
