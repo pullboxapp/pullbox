@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import os
+from functools import cache
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import MetaData, event
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
@@ -21,6 +22,16 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from tests.fixtures.metadata_identity_persistence import IdentityProbeDatabase
+
+
+@cache
+def _postgres_metadata() -> MetaData:
+    # PostgreSQL emits cyclic foreign keys via ALTER TABLE. SQLAlchemy marks those
+    # constraints as non-inline, which drops them from later SQLite DDL on this worker.
+    metadata = MetaData(naming_convention=Base.metadata.naming_convention)
+    for table in Base.metadata.tables.values():
+        table.to_metadata(metadata)
+    return metadata
 
 
 @pytest.fixture(params=["sqlite", "postgresql"])
@@ -58,7 +69,7 @@ async def identity_probe_db(
             if backend == "sqlite":
                 await create_test_schema(connection)
             else:
-                await connection.run_sync(Base.metadata.create_all)
+                await connection.run_sync(_postgres_metadata().create_all)
             await connection.run_sync(probe.series.create)
             await connection.run_sync(probe.issue.create)
             if probe.arc_index is not None:
