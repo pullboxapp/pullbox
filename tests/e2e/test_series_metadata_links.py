@@ -463,6 +463,11 @@ def test_series_match_review_uses_issue_preview_and_rechecks_links(authed_page, 
     page.keyboard.press("Escape")
     expect(dialog).not_to_be_visible()
     expect(trigger).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(dialog.get_by_role("heading", name="Review matches")).to_be_focused()
+    dialog.get_by_role("button", name="Close", exact=True).click()
+    expect(dialog).not_to_be_visible()
+    expect(trigger).to_be_focused()
     matches.clear()
     page.reload()
     expect(panel).to_be_hidden()
@@ -528,10 +533,11 @@ def test_last_provider_match_clears_without_dismissing_other_warnings(authed_pag
     dialog.get_by_role("button", name="Back to matches").click()
     expect(review).to_be_focused()
     source["series_external_id"] = "50"
-    review.click()
+    page.keyboard.press("Enter")
     dialog.get_by_role("button", name="Link this issue").click()
     expect(dialog).to_be_hidden()
     expect(trigger).to_be_hidden()
+    expect(page.get_by_role("button", name="Link provider", exact=True)).to_be_focused()
     expect(panel).to_contain_text("GCD API: check settings.")
 
 

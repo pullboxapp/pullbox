@@ -4,7 +4,8 @@
         @cancel.prevent="closeMatches()" @click.self="closeMatches()">
   {% call dialog_panel("series-match-title", "Review matches", "closeMatches()", "matchSaving",
                        title_attrs={"x-ref":"matchesTitle"}) %}
-    <div x-show="!selectedMatch" x-ref="matchesBody" class="modal-body space-y-3 p-5 text-sm">
+    {# Bind visibility directly so Back can focus the row on the next tick, before x-show would reveal it. #}
+    <div :hidden="!!selectedMatch" x-ref="matchesBody" class="modal-body space-y-3 p-5 text-sm">
       <p class="text-pb-text-sec" x-text="matchSummary()"></p>
       <template x-for="row in matchRows().slice(matchStart, matchStart + 20)"
                 :key="row.issue_id + ':' + row.source + ':' + row.external_id">
@@ -25,7 +26,7 @@
         </article>
       </template>
     </div>
-    <footer x-show="!selectedMatch" class="modal-footer">
+    <footer :hidden="!!selectedMatch" class="modal-footer">
       <div class="mr-auto flex flex-wrap items-center gap-2" x-show="matchRows().length > 20">
         <button type="button" class="btn-ghost btn-sm" @click="matchPage(matchStart - 20)" :disabled="!matchStart">Previous</button>
         <span class="text-sm text-pb-text-sec" x-text="(1 + matchStart / 20) + ' / ' + Math.ceil(matchRows().length / 20)"></span>

@@ -75,7 +75,9 @@ function seriesMatchReview(seriesId) {
       if (this.matchSaving) return;
       this.selectedMatch = this.matchTrigger = null;
       this.$refs.matchesDialog.close();
-      if (!this.matchRows().length) this.$refs.linkProvider?.focus();
+      const target = this.matchRows().length && !this.syncActive() && !this.syncUnavailable
+        ? this.$refs.reviewMatches : this.$refs.linkProvider;
+      target?.focus({preventScroll: true});
     },
     matchPage(offset) {
       const last = Math.floor(Math.max(0, this.matchRows().length - 1) / 20) * 20;
@@ -84,11 +86,15 @@ function seriesMatchReview(seriesId) {
     },
     backToMatches() {
       if (this.matchSaving) return;
+      // Back removes its own Alpine scope, so resolve the parent refs before leaving it.
+      const {matchesDialog, matchesTitle} = this.$refs;
+      const trigger = this.matchTrigger;
+      this.matchTrigger = null;
       this.selectedMatch = null;
       this.$nextTick(() => {
-        const target = this.matchTrigger?.isConnected ? this.matchTrigger : this.$refs.matchesTitle;
-        target?.focus({preventScroll: true});
-        this.matchTrigger = null;
+        if (!matchesDialog.open || this.selectedMatch) return;
+        const target = trigger?.isConnected ? trigger : matchesTitle;
+        target.focus({preventScroll: true});
       });
     },
     matchPicker() {

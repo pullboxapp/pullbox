@@ -75,7 +75,7 @@
        x-text="seriesRun?.pause_error"></p>
     <div class="flex flex-wrap items-center gap-2" x-show="!syncActive() && matchRows().length && !syncUnavailable">
       <p role="status" class="font-semibold text-pb-warning" x-text="matchSummary()"></p>
-      <button type="button" class="btn-ghost btn-sm" aria-haspopup="dialog" @click="openMatches()">Review matches</button>
+      <button type="button" class="btn-ghost btn-sm" aria-haspopup="dialog" x-ref="reviewMatches" @click="openMatches()">Review matches</button>
     </div>
     <div role="status" class="space-y-1" x-show="!syncActive() && seriesRun?.notices?.length">
       <template x-if="seriesRun?.phase === 'finished' && seriesRun.notices?.length">
