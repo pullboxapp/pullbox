@@ -30,6 +30,7 @@ from pullbox.services.pull_list import (
 from pullbox.services.search_targets import missing_issue_filter, wanted_issue_eligibility_filter
 from pullbox.services.series_service import SeriesService
 from pullbox.services.story_arc_search_targets import arc_target_still_eligible
+from pullbox.ui.pull_list_attention import load_attention
 
 
 async def test_resume_rechecks_release_window_and_commits_only_the_current_plan(identity_probe_db):
@@ -202,6 +203,14 @@ async def test_pull_list_acquisition_gates_and_monitoring_round_trip(identity_pr
         row = (await session.execute(select(counts))).one()
         assert (row.total_issues, row.owned_count, row.downloading_count) == (11, 2, 2)
         assert (row.review_count, row.arc_count, row.wanted_count) == (3, 2, 0)
+        assert row.review_arc_count == 1
+        assert await load_attention(session, set()) == {}
+        attention = (await load_attention(session, {series.id}))[series.id]
+        assert attention.matches == {issues[4].id}
+        assert attention.recoveries == set()
+        assert attention.checks == {issues[6].id, issues[9].id}
+        assert attention.arcs == {arc.id: "Chapters"}
+        assert list(attention.issues.values()) == ["1", "4", "6", "9"]
         impact = await resume_impact(session, series.id)
         assert (impact.new_wanted, impact.due, impact.pending, impact.future) == (5, 2, 2, 1)
         svc = SeriesService(metadata_service=AsyncMock(), event_bus=EventBus())
@@ -236,3 +245,9 @@ async def test_pull_list_acquisition_gates_and_monitoring_round_trip(identity_pr
         )
         await session.flush()
         assert await eligible(missing_issue_filter(manual=True)) == {1, 3, 6, 10}
+        assert (await load_attention(session, {series.id}))[series.id].checks == {issues[9].id}
+        arc.monitored = False
+        await session.flush()
+        remaining = (await load_attention(session, {series.id}))[series.id]
+        assert not remaining.arcs
+        assert list(remaining.issues.values()) == ["4", "9"]

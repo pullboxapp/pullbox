@@ -317,20 +317,20 @@ def wanted_issue_eligibility_filter(
     )
 
 
+def monitored_arc_chapter() -> Any:
+    """Only active, monitored arcs with a confirmed library issue contribute gaps."""
+    return and_(
+        IssueStoryArc.story_arc_id == StoryArc.id,
+        IssueStoryArc.resolution_state == StoryArcResolutionState.RESOLVED,
+        StoryArc.lifecycle == StoryArcLifecycle.ACTIVE,
+        StoryArc.monitored.is_(True),
+    )
+
+
 def monitored_arc_member() -> Any:
     """A resolved monitored chapter remains independent of the series toggle."""
     return (
-        exists()
-        .where(
-            and_(
-                IssueStoryArc.issue_id == Issue.id,
-                IssueStoryArc.story_arc_id == StoryArc.id,
-                IssueStoryArc.resolution_state == StoryArcResolutionState.RESOLVED,
-                StoryArc.lifecycle == StoryArcLifecycle.ACTIVE,
-                StoryArc.monitored.is_(True),
-            )
-        )
-        .correlate(Issue)
+        exists().where(IssueStoryArc.issue_id == Issue.id, monitored_arc_chapter()).correlate(Issue)
     )
 
 

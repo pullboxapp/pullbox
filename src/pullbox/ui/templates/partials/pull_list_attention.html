@@ -1,0 +1,29 @@
+<div class="mt-2 text-xs text-pb-text-sec space-y-1">
+  {% if attention.matches or attention.recoveries %}
+    <div class="flex flex-wrap gap-2">
+      {% if attention.matches %}
+        <a class="text-pb-warning hover:underline" hx-boost="false"
+           href="/intervention?tab=queue&amp;search=series:{{ s.id }}">Review matches in Intervention ({{ attention.matches|length }} issue{{ 's' if attention.matches|length != 1 else '' }})</a>
+      {% endif %}
+      {% if attention.recoveries %}
+        <a class="text-pb-warning hover:underline" hx-boost="false"
+           href="/intervention?tab=recovery&amp;search=series:{{ s.id }}">Download recovery ({{ attention.recoveries|length }} issue{{ 's' if attention.recoveries|length != 1 else '' }})</a>
+      {% endif %}
+    </div>
+  {% endif %}
+  {% if attention.arcs %}
+    <div class="break-words">
+      Monitored Story Arc{{ 's' if attention.arcs|length != 1 else '' }}:
+      {% for arc_id, name in attention.arcs.items() %}
+        <a class="text-pb-interactive hover:underline" hx-boost="false" href="/story-arcs/{{ arc_id }}">{{ name }}</a>{% if not loop.last %}, {% endif %}
+      {% endfor %}
+    </div>
+  {% endif %}
+  <div class="flex flex-wrap gap-2 max-h-40 overflow-y-auto">
+    {% for issue_id, number in attention.issues.items() %}
+      {% set label = ('Check status: ' if issue_id in attention.checks else '') ~ '#' ~ number %}
+      <a class="text-pb-interactive hover:underline" hx-boost="false" href="/issues/{{ issue_id }}"
+         aria-label="{{ s.title }} {{ label }}">{{ label }}</a>
+    {% endfor %}
+  </div>
+</div>

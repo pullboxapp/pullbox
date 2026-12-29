@@ -67,6 +67,11 @@
                     {% if s.year_start %} · {{ s.year_start }}{% endif %}
                   </span>
                 </div>
+                {% if item.attention %}
+                  {% with attention=item.attention %}
+                    {% include "partials/pull_list_attention.html" %}
+                  {% endwith %}
+                {% endif %}
               </div>
             </td>
             <td class="is-right downloads-mono-cell text-pb-success">{{ item.owned_count }}</td>

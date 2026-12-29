@@ -24,10 +24,12 @@ from pullbox.services.pull_list import (
     resume_impact,
 )
 from pullbox.services.series_interest import active_watches
+from pullbox.services.whats_new_actions import local_release_series
+from pullbox.ui.pull_list_attention import load_attention
 
 router = APIRouter()
 
-_PULL_LIST_FILTERS = {"wanted", "complete", "paused"}
+_PULL_LIST_FILTERS = {"wanted", "complete", "paused", "review", "arcs"}
 _PULL_LIST_SORTS = {
     "title",
     "-title",
@@ -109,6 +111,9 @@ async def pull_list(
         downloading_series_total,
         owned_issue_total,
         monitored_issue_total,
+        review_total,
+        arc_total,
+        review_arc_total,
     ) = (
         await session.execute(
             select(
@@ -183,13 +188,21 @@ async def pull_list(
                     ),
                     0,
                 ),
+                func.coalesce(func.sum(issue_counts_sq.c.review_count), 0),
+                func.coalesce(func.sum(issue_counts_sq.c.arc_count), 0),
+                func.coalesce(func.sum(issue_counts_sq.c.review_arc_count), 0),
             ).select_from(counts_join)
         )
     ).one()
 
-    filters: list[ColumnElement[bool]] = [
-        Series.monitored.is_(False) if filter_value == "paused" else Series.monitored.is_(True)
-    ]
+    # Pending work and monitored arcs remain visible even if the series is paused.
+    filters: list[ColumnElement[bool]] = []
+    if filter_value == "review":
+        filters.append(issue_counts_sq.c.review_count > 0)
+    elif filter_value == "arcs":
+        filters.append(issue_counts_sq.c.arc_count > 0)
+    else:
+        filters.append(Series.monitored.is_(filter_value != "paused"))
     if search_query:
         search_term = f"%{search_query}%"
         filters.append(
@@ -273,7 +286,11 @@ async def pull_list(
     )
 
     pull_data = []
-    for row in result.all():
+    rows = result.all()
+    attention = await load_attention(
+        session, {r[0].id for r in rows if r.review_count or r.arc_count}
+    )
+    for row in rows:
         series = row[0]
         owned = int(row.owned_count or 0)
         wanted = int(row.wanted_count or 0)
@@ -292,6 +309,7 @@ async def pull_list(
                 "due_count": row.due_count,
                 "review_count": row.review_count,
                 "arc_count": row.arc_count,
+                "attention": attention.get(series.id),
                 "total_issues": total_series_issues,
                 "completion_pct": completion_pct,
             }
@@ -326,10 +344,15 @@ async def pull_list(
         }
     )
 
+    watch_enabled = get_settings().metadata_whats_new_actions_enabled
+    watches = await active_watches(session) if watch_enabled else []
     ctx = _ctx(
         request,
         user,
         pull_data=pull_data,
+        review_total=review_total,
+        arc_total=arc_total,
+        review_arc_total=review_arc_total,
         pull_metrics=pull_metrics,
         total=total,
         page=page,
@@ -339,10 +362,9 @@ async def pull_list(
         search_query=search_query,
         sort=sort_value,
         pull_list_return_url=pull_list_return_url,
-        watching=await active_watches(session)
-        if get_settings().metadata_whats_new_actions_enabled
-        else [],
-        whats_new_actions_enabled=get_settings().metadata_whats_new_actions_enabled,
+        watching=watches,
+        watch_owners=await local_release_series(session, (w.source_series_id for w in watches)),
+        whats_new_actions_enabled=watch_enabled,
     )
 
     if request.headers.get("HX-Request"):

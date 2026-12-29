@@ -27,23 +27,23 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 
-def issue_counts() -> Subquery:
-    """Count each issue once, even if several copies, transfers or arcs reference it."""
+def issue_flags(series_ids: set[int] | None = None) -> Subquery:
+    """Share eligibility between library totals and the current page's action links."""
     # Without materialization SQLite repeats the same probes for each aggregate.
-    facts = (
-        select(
-            Issue.series_id,
-            Issue.status,
-            Issue.manual_skip,
-            registered_file().label("owned"),
-            acquiring().label("active"),
-            pending_review().label("pending"),
-            monitored_arc_member().label("arc"),
-            automatic_search_release_filter().label("due"),
-        )
-        .cte("issue_facts")
-        .prefix_with("MATERIALIZED", dialect="sqlite")
+    stmt = select(
+        Issue.id,
+        Issue.series_id,
+        Issue.status,
+        Issue.manual_skip,
+        registered_file().label("owned"),
+        acquiring().label("active"),
+        pending_review().label("pending"),
+        monitored_arc_member().label("arc"),
+        automatic_search_release_filter().label("due"),
     )
+    if series_ids is not None:
+        stmt = stmt.where(Issue.series_id.in_(series_ids))
+    facts = stmt.cte("issue_facts").prefix_with("MATERIALIZED", dialect="sqlite")
     c = facts.c
     missing = and_(~c.owned, ~c.active)
     available = and_(missing, ~c.manual_skip)
@@ -57,17 +57,34 @@ def issue_counts() -> Subquery:
         ),
     )
     arc = and_(available, c.arc, c.status.in_((IssueStatus.SKIPPED, IssueStatus.WANTED)))
+    return select(
+        c.id,
+        c.series_id,
+        c.owned,
+        c.active,
+        c.due,
+        wanted.label("wanted"),
+        searchable.label("searchable"),
+        review.label("review"),
+        arc.label("arc"),
+    ).subquery()
+
+
+def issue_counts() -> Subquery:
+    """Count each issue once, even if several copies, transfers or arcs reference it."""
+    c = issue_flags().c
     return (
         select(
             c.series_id,
             func.count().label("total_issues"),
             func.sum(case((c.owned, 1), else_=0)).label("owned_count"),
             func.sum(case((c.active, 1), else_=0)).label("downloading_count"),
-            func.sum(case((wanted, 1), else_=0)).label("wanted_count"),
-            func.sum(case((searchable, 1), else_=0)).label("searchable_count"),
-            func.sum(case((searchable & c.due, 1), else_=0)).label("due_count"),
-            func.sum(case((review, 1), else_=0)).label("review_count"),
-            func.sum(case((arc, 1), else_=0)).label("arc_count"),
+            func.sum(case((c.wanted, 1), else_=0)).label("wanted_count"),
+            func.sum(case((c.searchable, 1), else_=0)).label("searchable_count"),
+            func.sum(case((c.searchable & c.due, 1), else_=0)).label("due_count"),
+            func.sum(case((c.review, 1), else_=0)).label("review_count"),
+            func.sum(case((c.arc, 1), else_=0)).label("arc_count"),
+            func.sum(case((c.arc & c.review, 1), else_=0)).label("review_arc_count"),
         )
         .group_by(c.series_id)
         .subquery()

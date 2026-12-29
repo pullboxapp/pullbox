@@ -4,14 +4,27 @@
   <p role="status" aria-live="polite" class="text-sm text-pb-text-sec mt-2" x-text="watchFeedback"></p>
   <div class="max-h-80 overflow-y-auto mt-3">
     {% for interest in watching %}
+    {% set owner = watch_owners.get(interest.source_series_id) %}
     <div data-testid="pull-list-watch-row" data-watch-id="{{ interest.id }}" class="flex flex-wrap items-center justify-between gap-3 border-t border-pb-border py-3">
       <div class="min-w-0">
         <p class="font-semibold text-sm text-pb-text break-words">{{ interest.title_snapshot }}</p>
         <p class="text-xs text-pb-text-sec">{{ interest.publisher_snapshot }}{% if interest.year_snapshot %} · {{ interest.year_snapshot }}{% endif %}{% if interest.state.value == 'watching' and interest.next_known_release_date %} · Next release {{ interest.next_known_release_date }}{% endif %}</p>
-        <span class="badge badge-muted">{{ 'Needs confirmation' if interest.state.value == 'needs_confirmation' else 'Watching' }}</span>
+        {% if owner %}
+          <span class="badge badge-muted">In library · {{ 'Monitored' if owner.monitored else 'Paused' }}</span>
+          {% if owner.title != interest.title_snapshot %}<span class="text-xs text-pb-text-sec">{{ owner.title }}</span>{% endif %}
+          {% if owner.preferred_library_root_id != interest.target_library_root_id %}
+            <p class="text-xs text-pb-warning">The library destination differs from this Watch.</p>
+          {% endif %}
+        {% else %}
+          <span class="badge badge-muted">{{ 'Needs confirmation' if interest.state.value == 'needs_confirmation' else 'Watching' }}</span>
+        {% endif %}
       </div>
       <div class="flex flex-wrap gap-2">
-        <button type="button" class="btn-ghost btn-sm" :disabled="watchBusy" @click="findWatched({{ interest.id }}, $el)">Find &amp; Add</button>
+        {% if owner %}
+          <a class="btn-ghost btn-sm" hx-boost="false" href="/series/{{ owner.id }}?from=pull-list&amp;return_to={{ pull_list_return_url|urlencode }}">Open series</a>
+        {% else %}
+          <button type="button" class="btn-ghost btn-sm" :disabled="watchBusy" @click="findWatched({{ interest.id }}, $el)">Find &amp; Add</button>
+        {% endif %}
         <button type="button" class="btn-ghost btn-sm" :disabled="watchBusy" @click="cancelWatch({{ interest.id }}, '{{ interest.source_series_id }}', $el)">Cancel Watch</button>
       </div>
     </div>

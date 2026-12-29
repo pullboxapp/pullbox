@@ -13,9 +13,12 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from pullbox.models.issue import Issue, IssueStatus
+from pullbox.models.metadata_identity import SeriesExternalIdentity
 from pullbox.models.pending_match import PendingMatch
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import Series
+from pullbox.models.series_interest import SeriesInterest, SeriesInterestState
+from pullbox.models.story_arc import IssueStoryArc, StoryArc, StoryArcResolutionState
 from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
 
 pytest_plugins = ["conftest_security"]
@@ -63,6 +66,133 @@ async def _seed_pull_list_series(
 @pytest.mark.asyncio
 class TestPullListRouteContracts:
     """Verify the pull list matches the slimmed shared UI contract."""
+
+    async def test_attention_includes_paused_series_and_links_to_exact_queue_and_arcs(
+        self, authenticated_client, sec_db
+    ):
+        async with sec_db.begin() as session:
+            runs = [
+                Series(title="Presents", sort_title="Presents", year_start=y, monitored=False)
+                for y in (1988, 2007)
+            ]
+            arcs = [StoryArc(name=name, monitored=True) for name in ("Claw", "Chain")]
+            session.add_all([*runs, *arcs])
+            await session.flush()
+            issues = [
+                Issue(series_id=run.id, issue_number=65, status=IssueStatus.SKIPPED) for run in runs
+            ]
+            session.add_all(issues)
+            await session.flush()
+            sid, iid = runs[0].id, issues[0].id
+            arc_ids = [arc.id for arc in arcs]
+            for aid in arc_ids:
+                session.add(
+                    IssueStoryArc(
+                        story_arc_id=aid,
+                        issue_id=iid,
+                        sequence_number=1,
+                        source_ordinal=1,
+                        resolution_state=StoryArcResolutionState.RESOLVED,
+                    )
+                )
+            for n, issue in enumerate([issues[0], issues[0], issues[0], issues[1]]):
+                session.add(
+                    PendingMatch(
+                        issue_id=issue.id,
+                        release_title=f"Candidate {n}",
+                        download_url=f"https://example.test/{n}",
+                        confidence="medium",
+                        match_details={"source_kind": "direct", "failure_class": "network"}
+                        if n == 2
+                        else {},
+                    )
+                )
+
+        page = await authenticated_client.get("/pull-list?per_page=50")
+        assert 'data-testid="pull-list-row-' not in page.text
+        assert 'data-testid="pull-list-review-link"' in page.text
+        assert "2 issues need review" in page.text
+        assert "1 missing Story Arc issue" in page.text
+        assert "also needs review" in page.text
+        assert "0 total wanted" in page.text
+        empty = await authenticated_client.get("/pull-list?filter=arcs&search=nomatch")
+        assert 'data-testid="pull-list-row-' not in empty.text
+        assert "2 issues need review" in empty.text
+        for mode, total in [("review", 2), ("arcs", 1)]:
+            result = await authenticated_client.get(
+                f"/pull-list?filter={mode}", headers={"HX-Request": "true"}
+            )
+            assert result.text.count('data-testid="pull-list-row-') == total
+            assert f'data-testid="pull-list-row-{sid}"' in result.text
+            assert re.search(rf'data-testid="pull-list-search-{sid}"[^>]*disabled', result.text)
+            assert result.text.count(f'href="/issues/{iid}"') == 1
+            for aid in arc_ids:
+                assert f'href="/story-arcs/{aid}"' in result.text
+            for lane, count in [("queue", 2), ("recovery", 1)]:
+                link = f"/intervention?tab={lane}&search=series:{sid}"
+                assert f'href="{link}"' in unescape(result.text)
+                matches = await authenticated_client.get(link)
+                assert f'data-intervention-total="{count}"' in matches.text
+                assert "Candidate 3" not in matches.text
+        async with sec_db() as session:
+            assert not (await session.get(Series, sid)).monitored
+            assert (await session.get(Issue, iid)).status == IssueStatus.SKIPPED
+
+    async def test_watch_navigation_requires_a_verified_provider_id_not_title(
+        self, authenticated_client, sec_db, monkeypatch
+    ):
+        from pullbox.ui import pull_list_routes
+
+        settings = pull_list_routes.get_settings()
+        monkeypatch.setattr(
+            pull_list_routes,
+            "get_settings",
+            lambda: settings.model_copy(update={"metadata_whats_new_actions_enabled": True}),
+        )
+        async with sec_db.begin() as session:
+            owner = Series(title="Existing", sort_title="Existing", monitored=False)
+            session.add(owner)
+            await session.flush()
+            sid = owner.id
+            session.add(
+                SeriesExternalIdentity(
+                    series_id=sid,
+                    identity_namespace="locg",
+                    external_id="1234",
+                    verification_state="verified",
+                    evidence_kind="user_selection",
+                )
+            )
+            watches = [
+                SeriesInterest(
+                    source_series_id=key,
+                    title_snapshot=title,
+                    state=SeriesInterestState.NEEDS_CONFIRMATION,
+                )
+                for key, title in [("1234", "Alias"), ("5678", "Existing")]
+            ]
+            session.add_all(watches)
+            await session.flush()
+            first, second = (watch.id for watch in watches)
+        page = await authenticated_client.get("/pull-list?filter=review&per_page=50")
+        assert f'href="/series/{sid}?from=pull-list' in page.text
+        assert "In library" in page.text and "Paused" in page.text
+        assert f"findWatched({first}," not in page.text
+        assert f"findWatched({second}," in page.text
+        assert page.text.count("cancelWatch(") == 2
+        async with sec_db() as session:
+            assert not (await session.get(Series, sid)).monitored
+            for wid in (first, second):
+                watch = await session.get(SeriesInterest, wid)
+                assert watch.state == SeriesInterestState.NEEDS_CONFIRMATION
+                assert watch.resolved_series_id is None
+        monkeypatch.setattr(
+            pull_list_routes,
+            "get_settings",
+            lambda: settings.model_copy(update={"metadata_whats_new_actions_enabled": False}),
+        )
+        hidden = await authenticated_client.get("/pull-list")
+        assert "pull-list-watching" not in hidden.text
 
     async def test_pull_list_renders_registry_header_table_and_footer_dock(
         self,

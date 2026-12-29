@@ -1,6 +1,7 @@
 """Real Watch save/cancel and explicit completion, without replacing page content."""
 # ruff: noqa: F811 - reuse the owning discovery/browser fixture.
 
+import re
 from datetime import UTC, date, datetime, timedelta
 from threading import Event
 from unittest.mock import AsyncMock
@@ -221,6 +222,14 @@ def test_refresh_moves_already_tracked_watch_out_of_pull_list(watch_page, seeded
 
     owner = _run_async_blocking(add_verified_owner())
     try:
+        page.reload()
+        expect(watched).to_contain_text("In library")
+        expect(watched).to_contain_text("Atlas Library Edition")
+        expect(watched.get_by_role("link", name="Open series")).to_have_attribute(
+            "href", re.compile(rf"^/series/{owner}\?from=pull-list&return_to=")
+        )
+        expect(watched.get_by_role("button", name="Find & Add")).to_have_count(0)
+        expect(watched.get_by_role("button", name="Cancel Watch")).to_be_enabled()
         _run_async_blocking(publish_watched_fixture(publication_confirmed=True))
         page.reload()
         expect(watched).to_have_count(0)

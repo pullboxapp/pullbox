@@ -5,6 +5,18 @@
       <p class="series-registry-subtitle" data-testid="pull-list-subtitle">
         {{ pull_metrics.monitored_series }} monitored · {{ pull_metrics.wanted_series }} with wanted issues · {{ pull_metrics.total_wanted }} total wanted
       </p>
+      {% if review_total or arc_total %}
+        <div class="flex flex-wrap items-center gap-3 text-sm mt-2">
+          {% if review_total %}
+            <a data-testid="pull-list-review-link" class="text-pb-warning hover:underline"
+               hx-boost="false" href="/pull-list?filter=review&amp;sort={{ sort }}&amp;per_page={{ per_page }}">{{ review_total }} {{ 'issue needs' if review_total == 1 else 'issues need' }} review</a>
+          {% endif %}
+          {% if arc_total %}
+            <a data-testid="pull-list-arcs-link" class="text-pb-interactive hover:underline"
+               hx-boost="false" href="/pull-list?filter=arcs&amp;sort={{ sort }}&amp;per_page={{ per_page }}">{{ arc_total }} missing Story Arc issue{{ 's' if arc_total != 1 else '' }}{% if review_arc_total %} ({{ review_arc_total }} also {{ 'needs' if review_arc_total == 1 else 'need' }} review){% endif %}</a>
+          {% endif %}
+        </div>
+      {% endif %}
     </div>
 
     <div class="series-registry-gauges" data-testid="pull-list-gauges">

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 from sqlalchemy import ColumnElement, String, cast, func, or_, select
@@ -120,7 +121,10 @@ def build_intervention_queue_filters(
         filters.append(PendingMatch.confidence == normalized_confidence)
     if normalized_protocol:
         filters.append(intervention_protocol_clause(normalized_protocol))
-    if normalized_search:
+    # Pull List deep links must not mix series runs that share the same title.
+    if scope := re.fullmatch(r"series:([1-9][0-9]{0,17})", normalized_search):
+        filters.append(Series.id == int(scope[1]))
+    elif normalized_search:
         search_term = f"%{escape_like(normalized_search)}%"
         filters.append(
             or_(
