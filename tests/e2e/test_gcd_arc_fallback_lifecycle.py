@@ -12,7 +12,7 @@ from sqlalchemy import select
 from pullbox.database import get_session_factory
 from pullbox.models.story_arc import IssueStoryArc, StoryArc
 from tests.e2e.conftest import _run_async_blocking, _running_live_server
-from tests.e2e.story_arc_timeout_helpers import observe_preview_deadline
+from tests.e2e.story_arc_timeout_helpers import assert_preview_times_out
 from tests.e2e.test_gcd_api_arcs import enable
 from tests.e2e.test_gcd_api_arcs import gcd_arc_wire as _gcd_arc_wire
 from tests.e2e.test_gcd_api_settings import gcd_flag as _gcd_flag
@@ -99,21 +99,13 @@ def test_local_fallback_add_and_refresh_preserve_review(
     calls_before = gcd_arc_wire["calls"].copy()
     assert "/api/v2/story-arcs/4/issues/" in calls_before
     gcd_arc_wire["detail_unavailable"] = True
-    observe_preview_deadline(page)
-    page.route("**/story-arcs/catalog/gcd_local/4", lambda route: None)
     page.evaluate("delay => { htmx.config.defaultSettleDelay = delay; }", settle_delay)
     expect(
         page.locator(".htmx-settling").get_by_role("link", name="Preview with GCD Local")
     ).to_be_visible()
-    fallback.press("Enter")
-    expect(page.get_by_text("Loading story arc members", exact=True)).to_be_visible()
-    assert page.evaluate("window.previewReadDeadlines") == [150000]
-    expect(
-        page.get_by_text("Loading Story Arc members timed out. Try the preview again.")
-    ).to_be_visible()
+    assert_preview_times_out(page, fallback)
     expect(fallback).to_be_visible()
     assert gcd_arc_wire["calls"] == calls_before
-    page.unroute("**/story-arcs/catalog/gcd_local/4")
     fallback.click()
     form = page.get_by_test_id("story-arc-catalog-add-form")
     expect(form.locator("[data-provider-issue-id]")).to_have_count(3)
@@ -139,6 +131,7 @@ def test_local_fallback_add_and_refresh_preserve_review(
     restored = tmp_path / "restored.db"
     restored.write_bytes(first.read_bytes())
     restored.replace(first)
+    assert gcd_arc_wire["calls"] == calls_before
     page.goto(arc_url)
     page.get_by_test_id("story-arc-action-provider-review").click()
     alert = page.get_by_role("alert").filter(has_text="Couldn't finish the update check")
@@ -147,6 +140,9 @@ def test_local_fallback_add_and_refresh_preserve_review(
     expect(alert).to_contain_text("Your chapters, reading order, and files were not changed.")
     expect(page.get_by_role("button", name="Save reviewed changes")).to_have_count(0)
     assert _run_async_blocking(saved_arc(arc_id)) == (source, initial)
+    # Rejecting the replaced dump permits one same-ID API fallback, not a new search.
+    after_fallback = [*calls_before, "/api/v2/story-arcs/4/"]
+    assert gcd_arc_wire["calls"] == after_fallback
     page.get_by_role("dialog", name="Review chapter changes").locator("footer").get_by_role(
         "link", name="Review GCD Local settings"
     ).click()
@@ -169,7 +165,7 @@ def test_local_fallback_add_and_refresh_preserve_review(
     expect(removed.get_by_text("Second", exact=True)).to_be_visible()
     expect(removed).to_contain_text("GCD local issue ID 11")
     assert _run_async_blocking(saved_arc(arc_id)) == (source, initial)
-    assert gcd_arc_wire["calls"] == calls_before
+    assert gcd_arc_wire["calls"] == after_fallback
     page.get_by_label("I reviewed these provider changes").check()
     page.get_by_role("button", name="Save reviewed changes").click()
     expect(page.get_by_text("Provider changes saved.", exact=False)).to_be_visible()
@@ -179,5 +175,5 @@ def test_local_fallback_add_and_refresh_preserve_review(
     assert source == "gcd_local" and refreshed[:3] == initial
     assert sorted(refreshed[3:]) == [("12", False, True, False), ("64", False, True, False)]
     # Saving may enrich descriptive fields, but the local member list is authoritative.
-    assert set(gcd_arc_wire["calls"][len(calls_before) :]) <= {"/api/v2/story-arcs/4/"}
+    assert set(gcd_arc_wire["calls"][len(after_fallback) :]) <= {"/api/v2/story-arcs/4/"}
     assert [hashlib.sha256(path.read_bytes()).digest() for path in (first, second)] == before

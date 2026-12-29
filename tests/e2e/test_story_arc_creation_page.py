@@ -218,6 +218,7 @@ def test_arc_file_defaults_wait_for_media_loads_and_persist_prefix(
     configure_arc_file_defaults(authed_page, seeded_server, prefix=True)
     configure_arc_file_defaults(authed_page, seeded_server, prefix=False)
     assert premature_actions == []
+    assert not authed_page.evaluate("window.arcMediaPending")
 
 
 @pytest.mark.parametrize("prefix", [False, True])

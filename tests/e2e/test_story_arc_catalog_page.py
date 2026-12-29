@@ -20,7 +20,7 @@ from pullbox.models import StoryArc
 from tests.e2e.accessibility import assert_no_axe_violations
 from tests.e2e.conftest import _TEST_COVER_PNG, _run_async_blocking
 from tests.e2e.story_arc_file_helpers import configure_arc_file_defaults
-from tests.e2e.story_arc_timeout_helpers import observe_preview_deadline
+from tests.e2e.story_arc_timeout_helpers import assert_preview_times_out
 from tests.story_arc_catalog_fixtures import CatalogProvider
 
 if TYPE_CHECKING:
@@ -338,20 +338,10 @@ def test_stalled_member_preview_returns_to_search_and_can_be_retried(
     page = authed_page
     search = f"{seeded_server}/story-arcs/add?q=event"
     page.goto(search)
-    observe_preview_deadline(page)
-    page.route("**/story-arcs/catalog/**", lambda route: None)
     preview = page.get_by_role("link", name="Preview members of Numbering Event")
-    preview.press("Enter")
-    indicator = page.get_by_test_id("story-arc-preview-loading")
-    expect(indicator).to_be_visible()
-    assert page.evaluate("window.previewReadDeadlines") == [150000]
-    expect(
-        page.get_by_text("Loading Story Arc members timed out. Try the preview again.")
-    ).to_be_visible()
-    expect(indicator).to_be_hidden()
+    assert_preview_times_out(page, preview)
     expect(page).to_have_url(search)
     expect(page.locator("#content")).not_to_have_attribute("data-page-swap-phase", "leaving")
-    page.unroute("**/story-arcs/catalog/**")
     preview.press("Enter")
     expect(page.get_by_test_id("story-arc-catalog-preview")).to_be_visible()
 

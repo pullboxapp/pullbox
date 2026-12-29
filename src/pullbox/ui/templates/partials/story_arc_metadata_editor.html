@@ -1,6 +1,6 @@
 {% from "components/metadata_editor.html" import editor_dialog, editor_fields, provider_comparison %}
 <div x-data="storyArcMetadataEditor({{ story_arc.id }})" data-testid="arc-metadata-editor">
-  <button type="button" class="btn-ghost btn-sm" aria-haspopup="dialog" @click="show()">Edit metadata</button>
+  <button type="button" class="btn-ghost btn-sm" aria-haspopup="dialog" @click="show($event.currentTarget)">Edit metadata</button>
   {% call(slot) editor_dialog("arc", "Edit Story Arc metadata", story_arc.name, close_disabled="saving") %}
     {% if slot == "body" %}
       <p class="text-sm text-pb-text-sec">Lock a field to keep its value on refresh, even when blank. Chapters, reading order and files stay unchanged.</p>

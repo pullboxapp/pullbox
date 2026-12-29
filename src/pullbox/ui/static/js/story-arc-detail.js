@@ -139,9 +139,9 @@ function storyArcMetadataEditor(id) {
         && Boolean(this.drafts.title?.value.trim())
         && this.fields().every(field => this.drafts[field.key].value.length <= field.max_length);
     },
-    async show() {
+    async show(trigger) {
       const generation = ++this.generation;
-      this.trigger = document.activeElement;
+      this.trigger = trigger;
       this.resetDraft();
       this.open = true; this.busy = true;
       this.navigate("editor");

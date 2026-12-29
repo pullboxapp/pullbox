@@ -3,8 +3,7 @@
 from playwright.sync_api import Page, expect
 
 
-def configure_arc_file_defaults(page: Page, base_url: str, *, prefix: bool) -> None:
-    page.goto(f"{base_url}/settings?tab=media#story-arc-files", wait_until="load")
+def _wait_for_media_controls(page: Page) -> None:
     # The document load event precedes the asynchronous naming examples. They expand
     # the card above this form and can move controls between pointerdown/up.
     naming = page.get_by_test_id("settings-naming-editor")
@@ -17,6 +16,11 @@ def configure_arc_file_defaults(page: Page, base_url: str, *, prefix: bool) -> N
     expect(roots.locator(':scope > [aria-live="polite"]')).not_to_have_attribute(
         "aria-busy", "true"
     )
+
+
+def configure_arc_file_defaults(page: Page, base_url: str, *, prefix: bool) -> None:
+    page.goto(f"{base_url}/settings?tab=media#story-arc-files", wait_until="load")
+    _wait_for_media_controls(page)
     section = page.get_by_test_id("settings-story-arc-files")
     # Wait for Alpine, then use the visible label rather than its clipped input.
     expect(section.get_by_test_id("arc-files-preview")).to_contain_text("The Court of Owls/")
@@ -52,6 +56,8 @@ def configure_arc_file_defaults(page: Page, base_url: str, *, prefix: bool) -> N
         assert saved.value.status == 200, saved.value.text()
         expect(save).to_be_disabled()
     page.reload(wait_until="load")
+    # Navigating away during startup can cancel WebKit's pending Settings requests.
+    _wait_for_media_controls(page)
     expect(section.get_by_label("Create separate story arc folders")).to_be_checked()
     expect(section.get_by_label("Prefix arc filenames with the reading order")).to_be_checked(
         checked=prefix
