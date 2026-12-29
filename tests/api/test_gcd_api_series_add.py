@@ -28,7 +28,10 @@ async def gcd_add_setup(authenticated_client, sec_app, sec_db, monkeypatch, tmp_
     from pullbox.api.deps import get_settings_dep
     from pullbox.providers.metadata import sources
 
-    settings = get_settings().model_copy(update={"metadata_gcd_api_v2_enabled": True})
+    # These catalogs share a credential, revision and series ID but supply different covers.
+    settings = get_settings().model_copy(
+        update={"metadata_gcd_api_v2_enabled": True, "data_dir": tmp_path}
+    )
     sec_app.dependency_overrides[get_settings_dep] = lambda: settings
     monkeypatch.setattr("pullbox.api.v1.series.get_settings", lambda: settings)
     monkeypatch.setattr("pullbox.services.metadata_series_refresh.get_settings", lambda: settings)

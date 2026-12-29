@@ -1,9 +1,12 @@
 """Provider Add and arc seeding must agree without treating a book as its parent."""
 
+import hashlib
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 from sqlalchemy import func, select
@@ -15,7 +18,7 @@ from pullbox.core.metadata_identity import MetadataEntityKind as Kind
 from pullbox.core.metadata_identity import MetadataSource as Source
 from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueStatus
-from pullbox.models.library import LibraryRoot
+from pullbox.models.library import FileFormat, LibraryFile, LibraryRoot
 from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.models.publication import PublicationClassification
@@ -48,7 +51,9 @@ async def library(identity_probe_db, tmp_path):
     root = await _setup(factory, tmp_path)
     async with factory.begin() as session:
         session.add(_root_policy(root, "{Series} ({Year}) [{ComicVineId}]"))
-        for priority, source in enumerate([Source.GCD_API_V2, Source.GCD_LOCAL], 4):
+        for priority, source in enumerate(
+            [Source.GCD_API_V2, Source.GCD_LOCAL, Source.COMICVINE_LOCAL, Source.COMICVINE_API], 4
+        ):
             session.add(
                 MetadataSourceConfig(
                     source=source.value, enabled=True, priority=priority, revision=1
@@ -250,7 +255,16 @@ async def partial_catalog(library, source=Source.METRON_API):
     return factory, sid, replace(seed, issues=items, catalog_total=3)
 
 
-@pytest.mark.parametrize("source", [Source.METRON_API, Source.GCD_LOCAL, Source.GCD_API_V2])
+@pytest.mark.parametrize(
+    "source",
+    [
+        Source.METRON_API,
+        Source.GCD_LOCAL,
+        Source.GCD_API_V2,
+        Source.COMICVINE_API,
+        Source.COMICVINE_LOCAL,
+    ],
+)
 async def test_complete_only_missing_issues_keeps_chapter_and_monitoring(library, source):
     from pullbox.services.series_completion import apply_completion, preview_completion
 
@@ -311,6 +325,50 @@ async def test_completion_refuses_changed_or_unproven_catalogs(library, change):
             )
         assert await session.scalar(select(func.count()).select_from(Issue)) == 1
         assert (await session.get(Series, sid)).issue_catalog_state == IssueCatalogState.PARTIAL
+
+
+async def test_completion_preserves_owned_chapter_file_and_existing_sidecar(library):
+    from pullbox.services.series_completion import apply_completion, preview_completion
+
+    factory, sid, bundle = await partial_catalog(library)
+    async with factory.begin() as session:
+        folder = Path((await session.get(Series, sid)).path)
+        assert folder.is_relative_to(Path((await session.get(LibraryRoot, library[1])).path))
+        folder.mkdir(parents=True)
+        comic = folder / "chapter.cbz"
+        with ZipFile(comic, "w") as archive:
+            archive.writestr("ComicInfo.xml", "<ComicInfo><Number>2</Number></ComicInfo>")
+        (folder / "series.json").write_bytes(b'{"name":"Custom title"}')
+        before = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in folder.iterdir()}
+        digest = hashlib.sha256(comic.read_bytes()).hexdigest()
+        chapter_id = (await session.scalars(select(IssueStoryArc.issue_id))).one()
+        session.add(
+            LibraryFile(
+                issue_id=chapter_id,
+                library_root_id=library[1],
+                file_path=str(comic),
+                file_name=comic.name,
+                file_format=FileFormat.CBZ,
+                file_size=comic.stat().st_size,
+                file_hash=digest,
+                file_modified_at=datetime.fromtimestamp(comic.stat().st_mtime, UTC),
+            )
+        )
+
+    async with factory.begin() as session:
+        plan = await preview_completion(session, sid, bundle, actor_id=5)
+    async with factory.begin() as session:
+        await apply_completion(session, sid, bundle, actor_id=5, token=plan.token)
+    async with factory() as session:
+        saved = (await session.scalars(select(LibraryFile))).one()
+        assert (saved.issue_id, saved.file_path, saved.file_hash) == (
+            chapter_id,
+            str(comic),
+            digest,
+        )
+        assert (await session.get(Issue, chapter_id)).status == IssueStatus.OWNED
+        assert (await session.scalars(select(IssueStoryArc.issue_id))).one() == chapter_id
+    assert {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in folder.iterdir()} == before
 
 
 async def test_failed_completion_rolls_back_new_issues_even_when_caught(library, monkeypatch):

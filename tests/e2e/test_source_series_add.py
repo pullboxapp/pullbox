@@ -308,10 +308,14 @@ def test_real_local_search_preview_add_refresh_and_existing_owner(
 
     def remove_test_series():
         (Path(record["path"]) / "series.json").unlink(missing_ok=True)
-        result = page.request.delete(
-            f"{seeded_server}/api/v1/series/{record['id']}",
-            headers={"X-CSRF-Token": page.evaluate("readCsrfTokenFromBody()")},
+        url = f"{seeded_server}/api/v1/series"
+        headers = {"X-CSRF-Token": page.evaluate("readCsrfTokenFromBody()")}
+        preview = page.request.post(
+            f"{url}/delete-preview", data={"series_ids": [record["id"]]}, headers=headers
         )
+        assert preview.ok, preview.text()
+        headers["X-Deletion-Preview"] = preview.json()["tokens"]["records"]
+        result = page.request.delete(f"{url}/{record['id']}", headers=headers)
         assert result.status == 204, result.text()
         # Delete only the empty folder this test's Add created, not library data.
         Path(record["path"]).rmdir()

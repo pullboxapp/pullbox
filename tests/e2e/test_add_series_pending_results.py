@@ -50,6 +50,14 @@ def metron(authed_page, seeded_server, tmp_path, monkeypatch):
     page = authed_page
     delayed = DelayedMetron()
     monkeypatch.setattr(sources, "_metron", lambda _: source(delayed.respond))
+
+    # A visible result can request its optional cover after the delayed search returns.
+    def thumbnail(route):
+        assert route.request.headers.get("x-pullbox-thumbnail") == "1"
+        assert route.request.post_data_json["external_id"] == "2999"
+        route.fulfill(json={"status": "ok", "series_cover_url": None})
+
+    page.route("**/api/v1/metadata/series/issues", thumbnail)
     page.goto(seeded_server + "/settings?tab=metadata")
     settings = page.get_by_test_id("metron-access")
     settings.get_by_label("Enable Metron").check()

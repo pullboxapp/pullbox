@@ -75,6 +75,7 @@ def test_locg_discovery_reviews_all_pages_before_explicit_add(
     from pullbox.ui import series_routes
 
     reader = AsyncMock()
+    reader.spacing_remaining = 15
     reader.series.return_value = SeriesPage(
         items=(
             SeriesHit(id=109250, title="Wolverine: Origins", year=2006, cover_id=123),
