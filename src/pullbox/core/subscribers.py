@@ -18,7 +18,6 @@ from sqlalchemy.orm import aliased
 from pullbox.database import get_session_factory
 from pullbox.models.download import DownloadHistory
 from pullbox.models.issue import Issue, IssueStatus
-from pullbox.models.library import LibraryFile, MatchConfidence
 from pullbox.models.search_log import SearchLog
 from pullbox.models.series import IssueCatalogState, Series
 
@@ -98,30 +97,13 @@ async def on_download_failed(event: DownloadFailed) -> None:
 
 
 async def on_file_matched(event: FileMatched) -> None:
-    """Update issue status and link library file on a high-confidence match."""
-    log = logger.bind(
+    """Observe the pending assignment; only the caller's transaction owns it."""
+    logger.info(
+        "library_match_staged",
         library_file_id=event.library_file_id,
         issue_id=event.issue_id,
         confidence=event.confidence,
     )
-    log.info("subscriber_file_matched")
-
-    factory = get_session_factory()
-    async with factory() as session:
-        try:
-            library_file = await session.get(LibraryFile, event.library_file_id)
-            if library_file:
-                library_file.issue_id = event.issue_id
-
-            if event.confidence in (MatchConfidence.HIGH, MatchConfidence.MANUAL):
-                issue = await session.get(Issue, event.issue_id)
-                if issue:
-                    issue.status = IssueStatus.OWNED
-
-            await session.commit()
-        except Exception:
-            await session.rollback()
-            log.exception("subscriber_file_matched_failed")
 
 
 async def on_series_added(event: SeriesAdded) -> None:

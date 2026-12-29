@@ -1,23 +1,16 @@
-"""Matching service — links library files to series/issues.
-
-Provides automated matching via ComicInfo.xml and filename parsing,
-with confidence levels based on match quality.  High-confidence matches
-are auto-accepted; medium and low are placed in a review queue.
-"""
+"""Link library files only after verifying local evidence and ownership."""
 
 from __future__ import annotations
 
 import contextlib
 import re
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import structlog
 from sqlalchemy import select
 
-from pullbox.core.archive import ArchiveError
 from pullbox.core.events import EventBus, FileMatched
-from pullbox.core.exceptions import ValidationError
+from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.core.issue_numbers import (
     issue_number_text_matches_numeric,
     normalize_issue_number_text,
@@ -27,17 +20,23 @@ from pullbox.core.naming import (
     detect_series_type,
     extract_base_series_title,
 )
-from pullbox.core.source_metadata import SourceMetadata, SourceMetadataExtractor
-from pullbox.models.issue import Issue, IssueType
+from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile, MatchConfidence
 from pullbox.models.matching_suggestion import MatchingSuggestion, SuggestionStatus
 from pullbox.models.series import Series
-from pullbox.services.semantic_matching import LibraryMatchPolicy, SemanticMatchEngine
+from pullbox.services.library_match_identity import find_candidate
+from pullbox.services.library_match_ownership import (
+    InspectedFile,
+    claim_file,
+    inspect_file,
+    release_file,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from pullbox.core.release_parser import ParsedRelease
+    from pullbox.core.source_metadata import SourceMetadata
 
 logger = structlog.get_logger(__name__)
 
@@ -57,79 +56,52 @@ class MatchingService:
     def __init__(self, event_bus: EventBus) -> None:
         self._event_bus = event_bus
         self._name_matcher = NameMatcher()
-        self._extractor = SourceMetadataExtractor()
-        self._semantic_engine = SemanticMatchEngine(policy=LibraryMatchPolicy())
 
-    async def match_file(
-        self,
-        session: AsyncSession,
-        library_file: LibraryFile,
-    ) -> MatchConfidence:
-        """Attempt automated matching of a library file to an issue.
-
-        Strategy (highest confidence first):
-        1. ComicInfo.xml with ComicVine ID -> HIGH
-        2. ComicInfo.xml series+issue+year -> HIGH/MEDIUM
-        3. Filename parsing with exact match -> HIGH/MEDIUM
-        4. Fuzzy series name matching -> LOW
-        """
-        if library_file.copy_issue_id is not None:
+    async def match_file(self, session: AsyncSession, library_file: LibraryFile) -> MatchConfidence:
+        """Automatic matching cannot reassign a file or overrule contrary evidence."""
+        if library_file.issue_id is not None or library_file.copy_issue_id is not None:
             return library_file.match_confidence
-        log = logger.bind(file_id=library_file.id, file_name=library_file.file_name)
-        log.info("matching_attempt")
-
-        # Strategy 1 & 2: ComicInfo.xml
-        confidence = await self._match_from_comicinfo(session, library_file)
-        if confidence != MatchConfidence.UNMATCHED:
-            log.info("matching_comicinfo_success", confidence=confidence)
-            return confidence
-
-        # Strategy 3 & 4: Filename parsing
-        confidence = await self._match_from_filename(session, library_file)
-        if confidence != MatchConfidence.UNMATCHED:
-            log.info("matching_filename_success", confidence=confidence)
-            return confidence
-
-        log.info("matching_no_match")
-        return MatchConfidence.UNMATCHED
+        inspected = None
+        issue = None
+        try:
+            inspected = await inspect_file(session, library_file)
+            issue = await find_candidate(session, inspected.evidence)
+            if issue is not None:
+                await self._accept_match(
+                    session, library_file, issue, inspected, MatchConfidence.HIGH
+                )
+                return MatchConfidence.HIGH
+        except ValidationError as exc:
+            logger.info("matching_review", file_id=library_file.id, reason=exc.message)
+        if library_file.issue_id is None and library_file.copy_issue_id is None:
+            library_file.match_confidence = MatchConfidence.UNMATCHED
+            if inspected is not None:
+                metadata = inspected.evidence.metadata
+                self._apply_metadata(library_file, metadata)
+                if issue is None and metadata.parsed_release:
+                    await self._create_suggestion_if_variant(
+                        session, library_file, metadata.parsed_release
+                    )
+        return library_file.match_confidence
 
     async def manual_match(
         self,
         session: AsyncSession,
         library_file_id: int,
         issue_id: int,
+        *,
+        revision: str | None = None,
     ) -> LibraryFile:
-        """Manually match a library file to a specific issue."""
-        log = logger.bind(file_id=library_file_id, issue_id=issue_id)
-
-        library_file = await session.get(LibraryFile, library_file_id)
-        if not library_file:
-            from pullbox.core.exceptions import NotFoundError
-
+        """An explicit choice can supply missing evidence, not contradict it."""
+        file = await session.get(LibraryFile, library_file_id)
+        if not file:
             raise NotFoundError("LibraryFile", library_file_id)
-
         issue = await session.get(Issue, issue_id)
         if not issue:
-            from pullbox.core.exceptions import NotFoundError
-
             raise NotFoundError("Issue", issue_id)
-
-        if library_file.copy_issue_id is not None:
-            raise ValidationError("Unlink this additional digital copy from Issue Details first.")
-        library_file.issue_id = issue_id
-        library_file.match_confidence = MatchConfidence.MANUAL
-
-        await self._event_bus.emit(
-            FileMatched(
-                library_file_id=library_file_id,
-                issue_id=issue_id,
-                confidence=MatchConfidence.MANUAL,
-            )
-        )
-
-        log.info("matching_manual", confidence=MatchConfidence.MANUAL)
-        # noinspection PyTypeChecker
-        return library_file
+        inspected = await inspect_file(session, file, revision=revision)
+        await self._accept_match(session, file, issue, inspected, MatchConfidence.MANUAL)
+        return file
 
     @staticmethod
     async def unmatch_file(
@@ -139,101 +111,18 @@ class MatchingService:
         """Remove the match from a library file."""
         library_file = await session.get(LibraryFile, library_file_id)
         if not library_file:
-            from pullbox.core.exceptions import NotFoundError
-
             raise NotFoundError("LibraryFile", library_file_id)
 
         if library_file.copy_issue_id is not None:
             raise ValidationError("Unlink this additional digital copy from Issue Details instead.")
+        await release_file(session, library_file)
         library_file.issue_id = None
         library_file.match_confidence = MatchConfidence.UNMATCHED
+        await session.flush()
 
         logger.info("matching_removed", file_id=library_file_id)
         # noinspection PyTypeChecker
         return library_file
-
-    async def _match_from_comicinfo(
-        self,
-        session: AsyncSession,
-        library_file: LibraryFile,
-    ) -> MatchConfidence:
-        """Try to match using embedded ComicInfo.xml metadata."""
-        path = Path(library_file.file_path)
-        if not path.exists():
-            return MatchConfidence.UNMATCHED
-
-        try:
-            metadata = self._extractor.from_archive_path(path)
-        except (ArchiveError, OSError):
-            return MatchConfidence.UNMATCHED
-
-        if not metadata.diagnostics.get("has_comicinfo"):
-            return MatchConfidence.UNMATCHED
-
-        library_file.has_comicinfo = True
-        self._apply_metadata(library_file, metadata)
-
-        # Check for ComicVine ID in the web field
-        comicvine_id = metadata.comicvine_issue_id
-        if comicvine_id:
-            issue = await _find_issue_by_comicvine_id(session, comicvine_id)
-            if issue:
-                return await self._accept_match(library_file, issue, MatchConfidence.HIGH)
-
-        if not metadata.series_name:
-            return MatchConfidence.UNMATCHED
-        return await self._match_metadata_to_candidates(
-            session,
-            library_file,
-            metadata,
-            allow_series_only_medium=True,
-        )
-
-    async def _match_from_filename(
-        self,
-        session: AsyncSession,
-        library_file: LibraryFile,
-    ) -> MatchConfidence:
-        """Try to match using parsed filename data."""
-        metadata = self._extractor.from_release_title(library_file.file_name)
-        parsed = metadata.parsed_release
-        if parsed is None or metadata.series_name is None:
-            return MatchConfidence.UNMATCHED
-
-        self._apply_metadata(library_file, metadata)
-
-        # IssueType routing: non-standard types get variant handling
-        if metadata.issue_type not in (IssueType.ISSUE, IssueType.ANNUAL):
-            logger.info(
-                "matching_non_issue_type",
-                file_id=library_file.id,
-                issue_type=metadata.issue_type.value,
-                series=metadata.series_name,
-            )
-            await self._create_suggestion_if_variant(
-                session,
-                library_file,
-                parsed,
-            )
-            return MatchConfidence.UNMATCHED
-
-        confidence = await self._match_metadata_to_candidates(
-            session,
-            library_file,
-            metadata,
-            allow_series_only_medium=False,
-        )
-        if confidence != MatchConfidence.UNMATCHED:
-            return confidence
-
-        # No match found — check if this is a type variant and suggest
-        await self._create_suggestion_if_variant(
-            session,
-            library_file,
-            parsed,
-        )
-
-        return MatchConfidence.UNMATCHED
 
     async def _create_suggestion_if_variant(
         self,
@@ -316,26 +205,24 @@ class MatchingService:
 
     async def _accept_match(
         self,
-        library_file: LibraryFile,
+        session: AsyncSession,
+        file: LibraryFile,
         issue: Issue,
+        inspected: InspectedFile,
         confidence: MatchConfidence,
-    ) -> MatchConfidence:
-        """Record a match and emit the event."""
-        library_file.issue_id = issue.id
-        library_file.match_confidence = confidence
-
+    ) -> None:
+        await claim_file(session, file, issue, inspected, confidence)
+        self._apply_metadata(file, inspected.evidence.metadata)
+        await session.flush()
+        await session.refresh(file, ["updated_at"])
         await self._event_bus.emit(
-            FileMatched(
-                library_file_id=library_file.id,
-                issue_id=issue.id,
-                confidence=confidence,
-            )
+            FileMatched(library_file_id=file.id, issue_id=issue.id, confidence=confidence)
         )
-        return confidence
 
     @staticmethod
     def _apply_metadata(library_file: LibraryFile, metadata: SourceMetadata) -> None:
         """Persist parsed metadata onto the library file row."""
+        library_file.has_comicinfo = bool(metadata.diagnostics.get("has_comicinfo"))
         if metadata.series_name:
             library_file.parsed_series = metadata.series_name
         if metadata.publisher:
@@ -344,86 +231,6 @@ class MatchingService:
             library_file.parsed_year = metadata.year
         if metadata.issue_number is not None:
             library_file.parsed_issue_number = metadata.issue_number
-
-    async def _match_metadata_to_candidates(
-        self,
-        session: AsyncSession,
-        library_file: LibraryFile,
-        metadata: SourceMetadata,
-        *,
-        allow_series_only_medium: bool,
-    ) -> MatchConfidence:
-        """Use the shared semantic engine to match parsed metadata against issues."""
-        if not metadata.series_name:
-            return MatchConfidence.UNMATCHED
-
-        candidates = await _get_candidate_series(session, metadata.series_name)
-        logger.debug(
-            "matching_semantic_candidates",
-            search_term=metadata.series_name,
-            candidate_count=len(candidates),
-            parsed_issue=metadata.issue_number,
-            parsed_year=metadata.year,
-            allow_series_only_medium=allow_series_only_medium,
-        )
-
-        matched_series_only = False
-        for series in candidates:
-            alternates = list(series.alternate_names) if series.alternate_names else None
-            name_match = self._name_matcher.match(
-                metadata.series_name,
-                str(series.title),
-                alternate_names=alternates,
-            )
-            if not name_match.is_match:
-                continue
-
-            if metadata.issue_number is None:
-                matched_series_only = True
-                continue
-
-            issue = await _find_issue(
-                session,
-                series.id,
-                metadata.issue_number,
-                issue_number_text=metadata.issue_number_text,
-            )
-            if issue is None:
-                logger.debug(
-                    "matching_semantic_series_hit_no_issue",
-                    series=series.title,
-                    issue_number=metadata.issue_number,
-                )
-                continue
-
-            decision = self._semantic_engine.match_against_issue(
-                metadata=metadata,
-                wanted_series=str(series.title),
-                wanted_issue=issue.issue_number,
-                wanted_issue_number_text=issue.effective_issue_number_text,
-                wanted_year=series.year_start,
-                wanted_issue_type=issue.issue_type,
-                alternate_names=alternates,
-                wanted_issue_cv_id=issue.comicvine_id,
-                wanted_issue_title=issue.title,
-            )
-            if not decision.is_match:
-                continue
-
-            logger.debug(
-                "matching_semantic_accepted",
-                series=series.title,
-                issue_number=issue.issue_number,
-                match_method=decision.match_method,
-                confidence=str(decision.confidence),
-            )
-            return await self._accept_match(library_file, issue, decision.confidence)
-
-        if allow_series_only_medium and matched_series_only:
-            library_file.match_confidence = MatchConfidence.MEDIUM
-            return MatchConfidence.MEDIUM
-
-        return MatchConfidence.UNMATCHED
 
 
 # ── Helpers ───────────────────────────────────────────────────────────
@@ -445,15 +252,6 @@ def _year_close(a: int | None, b: int | None) -> bool:
     if a is None or b is None:
         return False
     return abs(a - b) <= 1
-
-
-async def _find_issue_by_comicvine_id(
-    session: AsyncSession,
-    comicvine_id: int,
-) -> Issue | None:
-    """Find an issue by its ComicVine ID."""
-    result = await session.execute(select(Issue).where(Issue.comicvine_id == comicvine_id))
-    return result.scalar_one_or_none()
 
 
 async def _get_candidate_series(

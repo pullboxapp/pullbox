@@ -14,6 +14,7 @@ from pullbox.core.db_utils import escape_like
 from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile, MatchConfidence
 from pullbox.models.series import Series
+from pullbox.services.library_match_ownership import match_revision
 
 queue_router = APIRouter()
 htmx_router = APIRouter()
@@ -89,6 +90,7 @@ async def matching_queue(
             request,
             user,
             files=files,
+            revisions={file.id: match_revision(file) for file in files},
             total=total,
             page=page,
             total_pages=total_pages,

@@ -130,6 +130,7 @@ async def test_matching_queue_paginates_unmatched_files(
     assert response.context["page"] == 2
     assert response.context["total_pages"] == 2
     assert len(response.context["files"]) == 5
+    assert set(response.context["revisions"]) == {f.id for f in response.context["files"]}
 
 
 @pytest.mark.asyncio

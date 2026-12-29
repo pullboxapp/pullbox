@@ -34,10 +34,11 @@ def _write_cbz(path: Path, comicinfo_xml: str | None = None) -> None:
         if comicinfo_xml is not None:
             zf.writestr("ComicInfo.xml", comicinfo_xml)
         zf.writestr("page001.jpg", b"fake")
+        zf.writestr("page002.jpg", b"interior")
 
 
 async def _create_root(db_session: AsyncSession, tmp_path: Path) -> LibraryRoot:
-    root = LibraryRoot(name="Main", path=str(tmp_path / "library"))
+    root = LibraryRoot(name="Main", path=str(tmp_path))
     db_session.add(root)
     await db_session.flush()
     return root
@@ -84,14 +85,14 @@ class TestMatchingServiceSharedSemanticCore:
         issue = await _create_series_with_issue(db_session)
         root = await _create_root(db_session, tmp_path)
         file_path = tmp_path / "Batman 001.cbz"
-        file_path.touch()
+        _write_cbz(file_path)
 
         library_file = LibraryFile(
             file_path=str(file_path),
             file_name=file_path.name,
-            file_size=1024,
+            file_size=file_path.stat().st_size,
             file_format=FileFormat.CBZ,
-            file_modified_at=datetime.now(UTC),
+            file_modified_at=datetime.fromtimestamp(file_path.stat().st_mtime, UTC),
             match_confidence=MatchConfidence.UNMATCHED,
             library_root_id=root.id,
         )
@@ -116,13 +117,12 @@ class TestMatchingServiceSharedSemanticCore:
         issue.comicvine_id = 987654
         await db_session.flush()
         root = await _create_root(db_session, tmp_path)
-        file_path = tmp_path / "Batman 999.cbz"
+        file_path = tmp_path / "Loose.cbz"
         _write_cbz(
             file_path,
             """<?xml version="1.0"?>
             <ComicInfo>
               <Series>Batman</Series>
-              <Number>999</Number>
               <Volume>2016</Volume>
               <Web>https://comicvine.gamespot.com/batman-1/4000-987654/</Web>
             </ComicInfo>
@@ -132,9 +132,9 @@ class TestMatchingServiceSharedSemanticCore:
         library_file = LibraryFile(
             file_path=str(file_path),
             file_name=file_path.name,
-            file_size=2048,
+            file_size=file_path.stat().st_size,
             file_format=FileFormat.CBZ,
-            file_modified_at=datetime.now(UTC),
+            file_modified_at=datetime.fromtimestamp(file_path.stat().st_mtime, UTC),
             match_confidence=MatchConfidence.UNMATCHED,
             library_root_id=root.id,
         )
@@ -149,7 +149,7 @@ class TestMatchingServiceSharedSemanticCore:
         assert library_file.has_comicinfo is True
 
     @pytest.mark.asyncio
-    async def test_comicinfo_series_only_match_is_reviewable_medium(
+    async def test_comicinfo_series_only_stays_unmatched(
         self,
         db_session: AsyncSession,
         tmp_path: Path,
@@ -170,9 +170,9 @@ class TestMatchingServiceSharedSemanticCore:
         library_file = LibraryFile(
             file_path=str(file_path),
             file_name=file_path.name,
-            file_size=2048,
+            file_size=file_path.stat().st_size,
             file_format=FileFormat.CBZ,
-            file_modified_at=datetime.now(UTC),
+            file_modified_at=datetime.fromtimestamp(file_path.stat().st_mtime, UTC),
             match_confidence=MatchConfidence.UNMATCHED,
             library_root_id=root.id,
         )
@@ -182,7 +182,7 @@ class TestMatchingServiceSharedSemanticCore:
         service = MatchingService(EventBus())
         confidence = await service.match_file(db_session, library_file)
 
-        assert confidence == MatchConfidence.MEDIUM
+        assert confidence == MatchConfidence.UNMATCHED
         assert library_file.issue_id is None
         assert library_file.parsed_series == "Gotham Gazette"
         assert library_file.has_comicinfo is True
@@ -196,13 +196,13 @@ class TestMatchingServiceSharedSemanticCore:
         issue = await _create_series_with_issue(db_session, title="Nightwing", year=2024)
         root = await _create_root(db_session, tmp_path)
         file_path = tmp_path / "Nightwing 001.cbz"
-        file_path.touch()
+        _write_cbz(file_path)
         library_file = LibraryFile(
             file_path=str(file_path),
             file_name=file_path.name,
-            file_size=1024,
+            file_size=file_path.stat().st_size,
             file_format=FileFormat.CBZ,
-            file_modified_at=datetime.now(UTC),
+            file_modified_at=datetime.fromtimestamp(file_path.stat().st_mtime, UTC),
             match_confidence=MatchConfidence.UNMATCHED,
             library_root_id=root.id,
         )

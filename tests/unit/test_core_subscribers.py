@@ -112,7 +112,7 @@ async def test_download_failed_reverts_downloading_issue_to_wanted(
 
 
 @pytest.mark.asyncio
-async def test_file_matched_links_library_file_and_marks_high_confidence_issue_owned(
+async def test_file_matched_cannot_write_ownership_outside_the_request(
     async_engine: object,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -150,12 +150,12 @@ async def test_file_matched_links_library_file_and_marks_high_confidence_issue_o
         saved_issue = await session.get(Issue, issue_id)
     assert saved_file is not None
     assert saved_issue is not None
-    assert saved_file.issue_id == issue_id
-    assert saved_issue.status == IssueStatus.OWNED
+    assert saved_file.issue_id is None
+    assert saved_issue.status == IssueStatus.DOWNLOADING
 
 
 @pytest.mark.asyncio
-async def test_file_matched_low_confidence_links_file_without_marking_owned(
+async def test_file_matched_low_confidence_does_not_assign_a_file(
     async_engine: object,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -190,7 +190,7 @@ async def test_file_matched_low_confidence_links_file_without_marking_owned(
         saved_file = await session.get(LibraryFile, library_file_id)
         status = await session.scalar(select(Issue.status).where(Issue.id == issue_id))
     assert saved_file is not None
-    assert saved_file.issue_id == issue_id
+    assert saved_file.issue_id is None
     assert status == IssueStatus.DOWNLOADING
 
 

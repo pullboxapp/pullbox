@@ -7,12 +7,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from pullbox.core.archive import ArchiveError
 from pullbox.core.events import EventBus
-from pullbox.core.exceptions import NotFoundError
+from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.core.release_parser import parse_release_title
 from pullbox.core.source_metadata import SourceMetadata
-from pullbox.models.issue import IssueType
 from pullbox.models.library import LibraryFile, MatchConfidence
 from pullbox.services.matching_service import MatchingService, _find_issue, _get_candidate_series
 
@@ -30,13 +28,16 @@ def _library_file(path: str, *, name: str = "Unknown.cbz") -> LibraryFile:
 
 
 @pytest.mark.asyncio
-async def test_match_file_reports_unmatched_after_both_strategies_fail() -> None:
-    service = MatchingService(EventBus())
-    service._match_from_comicinfo = AsyncMock(return_value=MatchConfidence.UNMATCHED)  # type: ignore[method-assign]
-    service._match_from_filename = AsyncMock(return_value=MatchConfidence.UNMATCHED)  # type: ignore[method-assign]
-
-    result = await service.match_file(AsyncMock(), _library_file("/missing.cbz"))
-
+async def test_match_file_keeps_unavailable_files_in_review(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "pullbox.services.matching_service.inspect_file",
+        AsyncMock(side_effect=ValidationError("Missing file")),
+    )
+    result = await MatchingService(EventBus()).match_file(
+        AsyncMock(), _library_file("/missing.cbz")
+    )
     assert result is MatchConfidence.UNMATCHED
 
 
@@ -58,72 +59,26 @@ async def test_manual_match_and_unmatch_reject_missing_rows() -> None:
 
 
 @pytest.mark.asyncio
-async def test_comicinfo_matching_handles_missing_unreadable_and_sparse_sources(
-    tmp_path,
-) -> None:  # type: ignore[no-untyped-def]
+@pytest.mark.parametrize("name", ["unknown", "Batman Omnibus (2025).cbz"])
+async def test_no_candidate_can_suggest_but_not_assign(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     service = MatchingService(EventBus())
-    session = AsyncMock()
-
-    assert (
-        await service._match_from_comicinfo(session, _library_file(str(tmp_path / "missing.cbz")))
-        is MatchConfidence.UNMATCHED
+    parsed = parse_release_title(name) if name != "unknown" else None
+    metadata = SourceMetadata(original_title=name, parsed_release=parsed)
+    inspected = SimpleNamespace(evidence=SimpleNamespace(metadata=metadata))
+    monkeypatch.setattr(
+        "pullbox.services.matching_service.inspect_file", AsyncMock(return_value=inspected)
     )
-
-    source = tmp_path / "source.cbz"
-    source.touch()
-    service._extractor.from_archive_path = MagicMock(side_effect=ArchiveError("broken"))
-    assert (
-        await service._match_from_comicinfo(session, _library_file(str(source)))
-        is MatchConfidence.UNMATCHED
+    monkeypatch.setattr(
+        "pullbox.services.matching_service.find_candidate", AsyncMock(return_value=None)
     )
-
-    service._extractor.from_archive_path = MagicMock(
-        return_value=SourceMetadata(original_title=source.name)
-    )
-    assert (
-        await service._match_from_comicinfo(session, _library_file(str(source)))
-        is MatchConfidence.UNMATCHED
-    )
-
-    service._extractor.from_archive_path = MagicMock(
-        return_value=SourceMetadata(
-            original_title=source.name,
-            diagnostics={"has_comicinfo": True},
-        )
-    )
-    assert (
-        await service._match_from_comicinfo(session, _library_file(str(source)))
-        is MatchConfidence.UNMATCHED
-    )
-
-
-@pytest.mark.asyncio
-async def test_filename_matching_handles_unparsed_and_nonstandard_releases() -> None:
-    service = MatchingService(EventBus())
-    service._extractor.from_release_title = MagicMock(
-        return_value=SourceMetadata(original_title="unknown")
-    )
-    assert (
-        await service._match_from_filename(AsyncMock(), _library_file("/source.cbz"))
-        is MatchConfidence.UNMATCHED
-    )
-
-    parsed = parse_release_title("Batman Omnibus (2025).cbz")
-    assert parsed is not None
-    service._extractor.from_release_title = MagicMock(
-        return_value=SourceMetadata(
-            original_title="Batman Omnibus (2025).cbz",
-            series_name="Batman",
-            issue_type=IssueType.OMNIBUS,
-            parsed_release=parsed,
-        )
-    )
-    service._create_suggestion_if_variant = AsyncMock()  # type: ignore[method-assign]
-
-    result = await service._match_from_filename(AsyncMock(), _library_file("/source.cbz"))
-
-    assert result is MatchConfidence.UNMATCHED
-    service._create_suggestion_if_variant.assert_awaited_once()  # type: ignore[attr-defined]
+    suggestion = AsyncMock()
+    monkeypatch.setattr(service, "_create_suggestion_if_variant", suggestion)
+    file = _library_file("/source.cbz")
+    assert await service.match_file(AsyncMock(), file) is MatchConfidence.UNMATCHED
+    assert file.issue_id is None
+    assert suggestion.await_count == int(parsed is not None)
 
 
 @pytest.mark.asyncio
@@ -170,40 +125,16 @@ def test_apply_metadata_only_overwrites_present_signals() -> None:
 
 
 @pytest.mark.asyncio
-async def test_metadata_candidate_matching_handles_missing_series_and_candidate_misses(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    service = MatchingService(EventBus())
+@pytest.mark.parametrize("column", ["issue_id", "copy_issue_id"])
+async def test_automatic_rematch_cannot_take_a_registered_copy(column: str) -> None:
+    file = _library_file("/source.cbz")
+    setattr(file, column, 42)
+    file.match_confidence = MatchConfidence.MANUAL
     session = AsyncMock()
-    library_file = _library_file("/source.cbz")
-
-    assert (
-        await service._match_metadata_to_candidates(
-            session,
-            library_file,
-            SourceMetadata(original_title="unknown"),
-            allow_series_only_medium=False,
-        )
-        is MatchConfidence.UNMATCHED
-    )
-
-    candidate = SimpleNamespace(id=4, title="Superman", alternate_names=[])
-    monkeypatch.setattr(
-        "pullbox.services.matching_service._get_candidate_series",
-        AsyncMock(return_value=[candidate]),
-    )
-    service._name_matcher = MagicMock(
-        match=MagicMock(return_value=SimpleNamespace(is_match=False, similarity=0.0))
-    )
-    assert (
-        await service._match_metadata_to_candidates(
-            session,
-            library_file,
-            SourceMetadata(original_title="Batman 001", series_name="Batman", issue_number=1),
-            allow_series_only_medium=False,
-        )
-        is MatchConfidence.UNMATCHED
-    )
+    result = await MatchingService(EventBus()).match_file(session, file)
+    assert result is MatchConfidence.MANUAL
+    assert getattr(file, column) == 42
+    session.flush.assert_not_called()
 
 
 @pytest.mark.asyncio

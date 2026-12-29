@@ -875,7 +875,9 @@ async def manual_match(
     from pullbox.composition.services import build_matching_service
 
     matching_svc = build_matching_service()
-    library_file = await matching_svc.manual_match(session, body.library_file_id, body.issue_id)
+    library_file = await matching_svc.manual_match(
+        session, body.library_file_id, body.issue_id, revision=body.revision
+    )
     return LibraryFileResponse.model_validate(library_file)
 
 

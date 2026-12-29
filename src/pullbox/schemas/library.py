@@ -49,6 +49,7 @@ class ManualMatchRequest(BaseModel):
 
     library_file_id: int = Field(..., gt=0, description="Library file to match")
     issue_id: int = Field(..., gt=0, description="Issue to match the file to")
+    revision: str | None = Field(None, pattern=r"^[0-9a-f]{64}$", description="Queue file revision")
 
 
 class LibraryBrowserActionFlags(BaseModel):

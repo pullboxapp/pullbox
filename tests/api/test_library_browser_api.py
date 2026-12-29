@@ -965,7 +965,10 @@ async def test_library_unmatched_stats_and_manual_match_routes(
             _session: AsyncSession,
             library_file_id: int,
             issue_id: int,
+            *,
+            revision: str | None,
         ) -> LibraryFile:
+            assert revision == "a" * 64
             assert library_file_id == unmatched_file.id
             assert issue_id == 99
             return unmatched_file
@@ -975,7 +978,7 @@ async def test_library_unmatched_stats_and_manual_match_routes(
         lambda: FakeMatchingService(),
     )
     matched = await library_api.manual_match(
-        ManualMatchRequest(library_file_id=unmatched_file.id, issue_id=99),
+        ManualMatchRequest(library_file_id=unmatched_file.id, issue_id=99, revision="a" * 64),
         object(),
         db_session,
     )

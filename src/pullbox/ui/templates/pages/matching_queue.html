@@ -363,6 +363,7 @@ function matchingQueue() {
   return {
     showModal: false,
     selectedFileId: null,
+    selectedRevision: null,
     selectedFileName: "",
     selectedParsedSeries: "",
     selectedParsedIssue: "",
@@ -374,8 +375,9 @@ function matchingQueue() {
     selectedSeriesId: null,
     matchError: "",
 
-    openMatch(fileId, fileName, parsedSeries, parsedIssue, parsedYear, libraryRoot, hasComicinfo, fileFormat) {
+    openMatch(fileId, fileName, parsedSeries, parsedIssue, parsedYear, libraryRoot, hasComicinfo, fileFormat, revision) {
       this.selectedFileId = fileId;
+      this.selectedRevision = revision;
       this.selectedFileName = fileName;
       this.selectedParsedSeries = parsedSeries || "";
       this.selectedParsedIssue = parsedIssue;
@@ -412,6 +414,7 @@ function matchingQueue() {
     },
 
     matchToIssue(issueId) {
+      const fileId = this.selectedFileId;
       this.matchError = "";
       fetch("/api/v1/library/match", {
         method: "POST",
@@ -419,20 +422,20 @@ function matchingQueue() {
           "Content-Type": "application/json",
           "X-CSRF-Token": "{{ csrf_token }}",
         },
-        body: JSON.stringify({ library_file_id: this.selectedFileId, issue_id: issueId }),
+        body: JSON.stringify({ library_file_id: fileId, issue_id: issueId, revision: this.selectedRevision }),
       })
         .then(res => {
           if (res.ok) return res.json();
           return res.json().then(data => { throw new Error((data.error && data.error.message) || "Match failed."); });
         })
         .then(() => {
-          this.showModal = false;
+          if (this.selectedFileId === fileId) this.showModal = false;
           if (typeof showToast === "function") showToast({ message: "File matched successfully!", level: "success" });
-          const row = document.getElementById("match-file-" + this.selectedFileId);
+          const row = document.getElementById("match-file-" + fileId);
           if (row) row.remove();
         })
         .catch(err => {
-          this.matchError = err.message;
+          if (this.selectedFileId === fileId) this.matchError = err.message;
         });
     },
 
@@ -461,7 +464,8 @@ function openMatchModal(ds) {
     ds.year || "",
     ds.root || "",
     ds.comicinfo === "true",
-    ds.format || ""
+    ds.format || "",
+    ds.revision
   );
 }
 </script>

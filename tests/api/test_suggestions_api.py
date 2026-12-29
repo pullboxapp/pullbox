@@ -174,7 +174,10 @@ class TestSuggestionAcceptDismissRoutes:
             )
             await session.refresh(suggestion)
 
-        assert result == {"message": "Added 'Batman Annual' and re-matched file.", "series_id": 42}
+        assert result == {
+            "message": "Added 'Batman Annual'. Review the file in Manual Matching.",
+            "series_id": 42,
+        }
         assert suggestion.status == SuggestionStatus.ACCEPTED
         assert suggestion.suggested_comicvine_id == 333
         assert added_calls[0]["comicvine_id"] == 333

@@ -6,6 +6,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
+from zipfile import ZipFile
 
 import pytest
 from sqlalchemy import select
@@ -360,13 +361,15 @@ async def test_matching_exact_suffix_first_and_ambiguous_numeric_fallback_fails_
         session.add_all([after_universe, variant_b])
         await session.flush()
         source = tmp_path / "Suffix Siblings #1B.cbz"
-        source.write_bytes(b"")
+        with ZipFile(source, "w") as comic:
+            comic.writestr("1.jpg", b"cover")
+            comic.writestr("2.jpg", b"interior")
         library_file = LibraryFile(
             file_path=str(source),
             file_name=source.name,
-            file_size=0,
+            file_size=source.stat().st_size,
             file_format=FileFormat.CBZ,
-            file_modified_at=datetime.now(UTC),
+            file_modified_at=datetime.fromtimestamp(source.stat().st_mtime, UTC),
             match_confidence=MatchConfidence.UNMATCHED,
             library_root_id=root.id,
         )

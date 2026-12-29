@@ -118,8 +118,13 @@ async def accept_suggestion(
         comicvine_id=body.comicvine_id,
     )
 
+    message = f"Added '{new_series.title}' and re-matched file."
+    if library_file is None:
+        message = f"Added '{new_series.title}'. The library file is no longer available."
+    elif library_file.issue_id is None:
+        message = f"Added '{new_series.title}'. Review the file in Manual Matching."
     return {
-        "message": f"Added '{new_series.title}' and re-matched file.",
+        "message": message,
         "series_id": new_series.id,
     }
 

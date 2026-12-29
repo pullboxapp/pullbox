@@ -75,7 +75,12 @@ def _publisher_names(
     return PublisherNames(aliases)
 
 
-async def rescan_targets(session: AsyncSession, series: Series) -> dict[int, IssueSearchTarget]:
+async def rescan_targets(
+    session: AsyncSession, series: Series | int, *, issue_id: int | None = None
+) -> dict[int, IssueSearchTarget]:
+    scope = [Issue.series_id == (series.id if isinstance(series, Series) else series)]
+    if issue_id is not None:
+        scope.append(Issue.id == issue_id)
     rows = (
         await session.execute(
             search_target_statement()
@@ -85,14 +90,14 @@ async def rescan_targets(session: AsyncSession, series: Series) -> dict[int, Iss
                 (Imprint.id == func.coalesce(Issue.imprint_id, Series.imprint_id))
                 & (Imprint.publisher_id == Series.publisher_id),
             )
-            .where(Issue.series_id == series.id)
+            .where(*scope)
         )
     ).all()
     brands: dict[int, list[str]] = {}
     for iid, name in await session.execute(
         select(IssueCoverBrand.issue_id, IssueCoverBrand.name)
         .join(Issue, Issue.id == IssueCoverBrand.issue_id)
-        .where(Issue.series_id == series.id)
+        .where(*scope)
     ):
         brands.setdefault(iid, []).append(name)
     targets = await search_targets_from_rows(session, rows)

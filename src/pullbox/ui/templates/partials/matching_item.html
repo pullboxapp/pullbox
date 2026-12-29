@@ -47,6 +47,7 @@
       <div class="match-file-card-actions">
         <button type="button"
                 data-id="{{ f.id }}"
+                data-revision="{{ revisions[f.id] }}"
                 data-name="{{ f.file_name }}"
                 data-series="{{ f.parsed_series or '' }}"
                 data-issue="{{ f.parsed_issue_number|issue_num if f.parsed_issue_number is not none else '' }}"
