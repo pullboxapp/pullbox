@@ -37,6 +37,22 @@ def release_page(authed_page, seeded_server, monkeypatch, request):
     get_settings.cache_clear()
 
 
+def remove_added_series(page, server, series_id, folder=None):
+    """Remove the disposable series through the records-only preview contract."""
+    url = f"{server}/api/v1/series"
+    headers = {"X-CSRF-Token": page.evaluate("readCsrfTokenFromBody()")}
+    preview = page.request.post(
+        f"{url}/delete-preview", data={"series_ids": [series_id]}, headers=headers
+    )
+    assert preview.ok, preview.text()
+    headers["X-Deletion-Preview"] = preview.json()["tokens"]["records"]
+    deleted = page.request.delete(f"{url}/{series_id}", headers=headers)
+    assert deleted.status == 204, deleted.text()
+    if folder:
+        (Path(folder) / "series.json").unlink(missing_ok=True)
+        Path(folder).rmdir()
+
+
 def seed_legacy_week_with_missing_series():
     named = _release_summary(
         locg_issue_id=260001,
@@ -338,13 +354,7 @@ def test_real_local_find_preview_add_link_reload_and_paused_status(
     assert Path(record["path"]).is_dir() and bus.emit.await_count == 1
 
     def cleanup():
-        (Path(record["path"]) / "series.json").unlink(missing_ok=True)
-        result = page.request.delete(
-            f"{seeded_server}/api/v1/series/{record['id']}",
-            headers={"X-CSRF-Token": page.evaluate("readCsrfTokenFromBody()")},
-        )
-        assert result.status == 204, result.text()
-        Path(record["path"]).rmdir()
+        remove_added_series(page, seeded_server, record["id"], record["path"])
 
     request.addfinalizer(cleanup)
     sidecar = json.loads((Path(record["path"]) / "series.json").read_bytes())

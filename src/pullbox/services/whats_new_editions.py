@@ -6,11 +6,43 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from pullbox.core.metadata_identity import (
+    ExternalIdentityRef,
+    IdentityNamespace,
+    MetadataEntityKind,
+)
 from pullbox.core.publication import binding_options, publication_label
-from pullbox.services.whats_new_actions import positive_id, release_base_id
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+
+_LOCG_EDITION_URL = re.compile(
+    r"https://leagueofcomicgeeks\.com/comic/([1-9][0-9]*)/[a-z0-9]+(?:-[a-z0-9]+)*"
+    r"(?:\?variant=([1-9][0-9]*))?"
+)
+
+
+def release_base_id(url: object, release_id: object) -> str | None:
+    """Validate both parts of an edition link. A variant ID is not an issue ID."""
+    if not isinstance(url, str) or len(url) > 2048:
+        return None
+    match = _LOCG_EDITION_URL.fullmatch(url)
+    if match is None:
+        return None
+    base, variant = match.groups()
+    return base if base != variant and (variant or base) == positive_id(release_id) else None
+
+
+def positive_id(value: object) -> str | None:
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        return None
+    try:
+        return ExternalIdentityRef(
+            IdentityNamespace.LOCG, MetadataEntityKind.SERIES, str(value)
+        ).external_id
+    except ValueError:
+        return None
 
 
 _ORDINALS = {
@@ -62,3 +94,15 @@ def primary_id(source: Mapping[str, object]) -> str | None:
     ):
         return None
     return base
+
+
+def series_release(source: Mapping[str, object]) -> bool:
+    """A separate book, reprint or variant cannot authorize the parent run."""
+    edition = edition_of(source)
+    return bool(
+        edition
+        and not edition.printing
+        and not edition.binding
+        and primary_id(source)
+        and str(source.get("issue_number") or "").strip()
+    )

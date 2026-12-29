@@ -159,7 +159,12 @@ async def test_refresh_confirms_only_watched_ids_in_large_feed(
             series["metron_series_id"] = 998
         releases.append(
             dict(
-                base, series=series, locg_series_id=sid, locg_issue_id=1 + offset, store_date=today
+                base,
+                series=series,
+                locg_series_id=sid,
+                locg_issue_id=1 + offset,
+                store_date=today,
+                locg_url=f"https://leagueofcomicgeeks.com/comic/{1 + offset}/primary",
             )
         )
     if case == "issue_collision":

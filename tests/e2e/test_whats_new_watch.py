@@ -2,7 +2,6 @@
 # ruff: noqa: F811 - reuse the owning discovery/browser fixture.
 
 from datetime import UTC, date, datetime, timedelta
-from pathlib import Path
 from threading import Event
 from unittest.mock import AsyncMock
 
@@ -26,7 +25,10 @@ from pullbox.services.whats_new_refresh_queue import (
 )
 from tests.e2e.accessibility import assert_no_axe_violations
 from tests.e2e.conftest import _run_async_blocking
-from tests.e2e.test_whats_new_find_add import release_page  # noqa: F401
+from tests.e2e.test_whats_new_find_add import (
+    release_page,  # noqa: F401
+    remove_added_series,
+)
 
 pytestmark = pytest.mark.e2e
 
@@ -125,13 +127,14 @@ def test_cancel_watch_after_series_publication_returns_to_find_add(watch_page, s
     async def publish_series():
         async with get_session_factory().begin() as session:
             cached = await session.scalar(select(WhatsNewReleaseCache))
+            observed = cached.fetched_at.astimezone(UTC).date()
             issues = [
                 {
                     **release,
                     "series": {
                         **release["series"],
                         "publication_state": "published",
-                        "publication_as_of": datetime.now(UTC).date().isoformat(),
+                        "publication_as_of": observed.isoformat(),
                     },
                 }
                 for release in cached.payload["issues"]
@@ -360,12 +363,7 @@ def test_refresh_now_adds_published_watched_series(
         get_settings.cache_clear()
         for series_id in added:
             path = page.request.get(f"{seeded_server}/api/v1/series/{series_id}").json()["path"]
-            deleted = page.request.delete(
-                f"{seeded_server}/api/v1/series/{series_id}",
-                headers={"X-CSRF-Token": page.evaluate("readCsrfTokenFromBody()")},
-            )
-            assert deleted.status == 204, deleted.text()
-            Path(path).rmdir()
+            remove_added_series(page, seeded_server, series_id, path)
 
 
 @pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 390), ("monitor", 320)])
@@ -657,12 +655,7 @@ def test_real_watched_series_find_add_enables_monitoring_and_leaves_watch_list(
     record = response.json()
 
     def cleanup():
-        deleted = page.request.delete(
-            f"{seeded_server}/api/v1/series/{record['id']}",
-            headers={"X-CSRF-Token": page.evaluate("readCsrfTokenFromBody()")},
-        )
-        assert deleted.status == 204, deleted.text()
-        Path(record["path"]).rmdir()
+        remove_added_series(page, seeded_server, record["id"], record["path"])
 
     request.addfinalizer(cleanup)
     assert record["monitored"] is True and bus.emit.await_count == 1

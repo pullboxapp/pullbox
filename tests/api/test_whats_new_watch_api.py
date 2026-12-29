@@ -121,6 +121,44 @@ async def test_future_issue_watch_uses_series_publication(
     assert not source_add_setup["calls"] and not source_add_setup["events"]
 
 
+@pytest.mark.parametrize("kind", ["book", "printing", "variant", "published_elsewhere"])
+async def test_watch_requires_primary_series_evidence_on_page_resolve_and_save(
+    authenticated_client, future_release, sec_db, kind
+):
+    from pullbox.services.whats_new_cache_service import WhatsNewCacheService
+
+    async with sec_db.begin() as session:
+        row = await session.get(WhatsNewReleaseCache, future_release)
+        release = dict(row.payload["issues"][0])
+        if kind == "book":
+            release.update(title="Absolute Flash Vol. 1 TP", issue_number=None)
+        elif kind == "printing":
+            release["display_title"] = "Absolute Flash #1 2nd Printing"
+        elif kind == "variant":
+            release["locg_url"] = "https://leagueofcomicgeeks.com/comic/99/flash?variant=1514020"
+        else:
+            other = {
+                **release,
+                "series": {
+                    **release["series"],
+                    "publication_state": "published",
+                    "publication_as_of": datetime.now(UTC).date().isoformat(),
+                },
+            }
+            await WhatsNewCacheService().upsert_upcoming(
+                session, payload={"weeks": [{"issues": [other]}]}
+            )
+        row.payload = {**row.payload, "issues": [release]}
+    client = authenticated_client
+    page = await client.get("/whats-new")
+    assert '@click="startWatch(' not in page.text
+    resolved = await client.get(f"/api/v1/whats-new/resolve/{future_release}/1514020")
+    assert resolved.json()["can_watch"] is False
+    assert (await watch(client, future_release)).status_code == 409
+    async with sec_db() as session:
+        assert await session.scalar(select(SeriesInterest)) is None
+
+
 async def test_published_feed_stays_published_across_utc_midnight(
     authenticated_client, future_release, sec_db, monkeypatch
 ):
@@ -156,6 +194,35 @@ async def test_published_feed_stays_published_across_utc_midnight(
     lookup = await authenticated_client.get(f"/api/v1/whats-new/resolve/{future_release}/1514020")
     assert lookup.json()["can_watch"] is False
     assert (await watch(authenticated_client, future_release)).status_code == 409
+
+
+async def test_existing_watch_for_paused_owner_can_be_cancelled_without_reactivating(
+    authenticated_client, future_release, sec_db
+):
+    client = authenticated_client
+    saved = (await watch(client, future_release)).json()
+    async with sec_db.begin() as db:
+        owner = Series(title="Bleeding Hearts", sort_title="Bleeding Hearts", monitored=False)
+        db.add(owner)
+        await db.flush()
+        db.add(
+            SeriesExternalIdentity(
+                series_id=owner.id,
+                identity_namespace="locg",
+                external_id="180901",
+                verification_state="verified",
+                evidence_kind="user_selection",
+            )
+        )
+        owner_id = owner.id
+        interest = await db.get(SeriesInterest, saved["id"])
+        interest.state = SeriesInterestState.NEEDS_CONFIRMATION
+    page = await client.get("/whats-new")
+    assert f'@click="cancelWatch({saved["id"]},' in page.text
+    assert "Needs confirmation" in page.text and 'data-watchable="false"' in page.text
+    assert "data-locg-release=" not in page.text
+    async with sec_db() as db:
+        assert not (await db.get(Series, owner_id)).monitored
 
 
 async def test_existing_watch_after_publication_can_be_cancelled_but_not_reopened(

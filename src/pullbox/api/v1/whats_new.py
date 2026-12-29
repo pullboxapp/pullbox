@@ -2,17 +2,26 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from datetime import date
 from typing import TYPE_CHECKING, Annotated, Any, Never
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Path, Query, status
-from pydantic import BaseModel, ConfigDict
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Path, Query, Request, status
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
 
 from pullbox.api.deps import AuthenticatedUser, DbSession, InteractiveOperatorUser  # noqa: TC001
 from pullbox.config import get_settings
 from pullbox.core.events import IssueWanted, get_event_bus
 from pullbox.core.exceptions import PullboxError, ValidationError
 from pullbox.core.metadata_identity_state import IdentityReviewRequiredError
+from pullbox.core.metadata_proxy import locg_enabled
+from pullbox.providers.metadata.locg import (
+    CatalogPendingError,
+    CatalogPreviewError,
+    LocgDiscovery,
+    LocgPausedError,
+)
 from pullbox.schemas.search import (
     DcGrabRequest,
     DcGrabResponse,
@@ -31,6 +40,7 @@ from pullbox.schemas.whats_new import (
     WhatsNewWatchRequest,
 )
 from pullbox.services.library_root_management import available_add_series_roots
+from pullbox.services.locg_series_add import add_locg_series, plan_locg_add
 from pullbox.services.metadata_identity_attachment import IdentityAttachmentConflictError
 from pullbox.services.metadata_series_adoption import SeriesAdoptionError
 from pullbox.services.series_interest import (
@@ -40,16 +50,17 @@ from pullbox.services.series_interest import (
     resolve_watched_release,
     save_watch,
     unavailable_watch_destination,
+    watch_allowed,
     watch_response,
 )
 from pullbox.services.whats_new_actions import (
     WhatsNewSelectionError,
-    can_offer_watch,
     load_release_selection,
 )
 from pullbox.services.whats_new_cache_service import WhatsNewCacheService
 from pullbox.services.whats_new_exact_add import add_exact_release
 from pullbox.services.whats_new_grab import validate_issue_selection
+from pullbox.services.whats_new_locg import review_target
 from pullbox.services.whats_new_refresh_queue import (
     RefreshQueueStatus,
     WhatsNewRefreshCoordinator,
@@ -66,6 +77,92 @@ router = APIRouter(prefix="/whats-new", tags=["whats-new"], include_in_schema=Fa
 refresh_coordinator = WhatsNewRefreshCoordinator(runner=run_whats_new_refresh)
 
 StoreDateQuery = Annotated[date | None, Query(alias="date")]
+
+
+class ReleaseLocgAdd(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    selection: WhatsNewSeriesSelection
+    token: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+def _release_reader(request: Request) -> LocgDiscovery:
+    reader = getattr(request.app.state, "locg_discovery", None)
+    if (
+        not get_settings().metadata_whats_new_actions_enabled
+        or not locg_enabled()
+        or not isinstance(reader, LocgDiscovery)
+    ):
+        raise HTTPException(404, "LOCG discovery is not enabled.")
+    return reader
+
+
+@router.post("/locg-preview")
+async def review_locg_release(
+    request: Request,
+    body: WhatsNewSeriesSelection,
+    session: DbSession,
+    user: InteractiveOperatorUser,
+) -> JSONResponse:
+    reader = _release_reader(request)
+    actor = user.id
+    try:
+        target = await review_target(session, body)
+        await session.rollback()
+        await target.preview(reader)
+        selection = target.reviewed(reader)
+        if await review_target(session, body) != target:
+            raise WhatsNewSelectionError("The release changed. Reload What's New.")
+        plan = await plan_locg_add(session, selection, actor)
+    except CatalogPendingError as pending:
+        return JSONResponse({"catalog_progress": pending.progress}, status_code=202)
+    except LocgPausedError as exc:
+        raise HTTPException(429, str(exc)) from exc
+    except (CatalogPreviewError, WhatsNewSelectionError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return JSONResponse(
+        {
+            "add": asdict(plan),
+            "title": selection.title,
+            "year": selection.year,
+            "publisher": selection.series.publisher,
+            "issue_count": len(selection.issues),
+            "edition": bool(selection.publication),
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.post("/locg-add", status_code=201)
+async def confirm_locg_release(
+    request: Request, body: ReleaseLocgAdd, session: DbSession, user: InteractiveOperatorUser
+) -> dict[str, object]:
+    reader = _release_reader(request)
+    actor = user.id
+    try:
+        target = await review_target(session, body.selection)
+        selection = target.reviewed(reader)
+        await session.rollback()
+
+        async def guard() -> None:
+            if (
+                _release_reader(request) is not reader
+                or await review_target(session, body.selection, lock=True) != target
+                or target.reviewed(reader).revision != selection.revision
+            ):
+                raise WhatsNewSelectionError("The catalog changed. Review this release again.")
+
+        series_id = await add_locg_series(
+            session,
+            selection,
+            actor,
+            body.token,
+            cover=reader.cached_cover(selection),
+            reader=reader,
+            before_adopt=guard,
+        )
+    except (CatalogPreviewError, WhatsNewSelectionError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"id": series_id, "title": selection.title}
 
 
 class ReleaseGrabRequest(BaseModel):
@@ -269,12 +366,7 @@ async def _release_context_response(
         "active_watch_id": interest.id if interest and interest.state in ACTIVE_STATES else None,
         "watch_roots": watch_roots,
         "watch_default_id": default_id,
-        "can_watch": can_offer_watch(
-            context.locg_series_id,
-            context.store_date,
-            today=date.today(),
-            series_published=context.series_published,
-        ),
+        "can_watch": await watch_allowed(session, context),
     }
 
 

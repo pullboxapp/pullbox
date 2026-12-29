@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from itertools import batched
@@ -438,6 +439,7 @@ async def add_locg_series(
     *,
     cover: bytes | None = None,
     reader: LocgDiscovery | None = None,
+    before_adopt: Callable[[], Awaitable[None]] | None = None,
 ) -> int:
     """Own the transaction and only clean up empty directories created by this add."""
     folder = None
@@ -471,6 +473,8 @@ async def add_locg_series(
                         selection, series=hit.model_copy(update={"overview": result[1].overview})
                     )
         async with session.begin():
+            if before_adopt is not None:
+                await before_adopt()
             plan = await plan_locg_add(session, selection, user_id)
             if not hmac.compare_digest(plan.token, token):
                 raise CatalogPreviewError("The catalog or destination changed. Retry the preview.")

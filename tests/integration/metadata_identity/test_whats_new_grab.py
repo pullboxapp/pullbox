@@ -107,6 +107,22 @@ async def test_verified_primary_rechecks_date_drift_and_sibling_covers(
             await validate_issue_selection(session, selected)
 
 
+async def test_existing_secondary_file_is_owned_not_a_grab_target(identity_probe_db, tmp_path):
+    from sqlalchemy import select
+
+    from pullbox.models import LibraryFile
+
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as session:
+        root, _, issue, _, selected = await prepare_selection(session, tmp_path)
+        await add_file(session, root, issue)
+        file = await session.scalar(select(LibraryFile))
+        file.issue_id, file.copy_issue_id, file.storage_mode = None, issue.id, "referenced"
+        await session.flush()
+        with pytest.raises(WhatsNewSelectionError, match="owned"):
+            await validate_issue_selection(session, selected)
+
+
 async def test_confirmed_missing_issue_is_read_only_admitted(identity_probe_db, tmp_path):
     engine, factory, _ = identity_probe_db
     async with factory.begin() as session:

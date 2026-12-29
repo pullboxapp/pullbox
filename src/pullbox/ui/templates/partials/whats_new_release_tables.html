@@ -139,6 +139,7 @@
             </td>
             {% if whats_new_actions_enabled %}
             <td class="r" data-discovery-series="{{ release.discovery_series_id or '' }}" data-discovery-issue="{{ release.local_issue.issue_id if release.local_issue else '' }}"
+                {% if release.binding_label %}data-release-book{% endif %}
                 data-release-cache="{{ release.discovery_cache_id }}" data-release-id="{{ release.discovery_release_id or '' }}" data-release-fingerprint="{{ release.discovery_fingerprint }}">
               {% if release.local_series %}
                 <a data-testid="whats-new-local-series" class="btn-ghost btn-sm" href="/series/{{ release.local_series.id }}">Added</a>
@@ -160,6 +161,10 @@
                 </div>
                 {% endif %}
               {% endif %}
+              {% if release.locg_offer %}
+                <button type="button" class="btn-primary btn-sm whitespace-nowrap" data-locg-release='{{ release.locg_offer|tojson }}'
+                        :disabled="watchBusy || adding" @click="reviewLocgRelease($el)">{{ 'Review LOCG edition' if release.binding_label else 'Review LOCG series' }}</button>
+              {% endif %}
               {% if release.discovery_release_id and (not release.local_series or release.native_series_match) %}
                 {% if release.exact_offer %}
                 <button type="button" class="btn-primary btn-sm whitespace-nowrap" data-release-offer='{{ release.exact_offer|tojson }}'
@@ -167,6 +172,10 @@
                 {% endif %}
                 <button type="button" class="btn-ghost btn-sm whitespace-nowrap" data-testid="whats-new-find-add" data-discovery-find-add
                         @click="findRelease({{ release.discovery_cache_id }}, {{ release.discovery_release_id }}, $el)">{{ 'Confirm series link' if release.native_series_match else 'Find & Add' }}</button>
+              {% elif not release.local_series %}
+                <span class="text-pb-text-dim">{{ 'Series details unavailable' if not release.series or not release.series.title else 'Release details unavailable' }}</span>
+              {% endif %}
+              {% if release.discovery_release_id and (release.watch_id or not release.local_series or release.native_series_match) %}
                 <span data-discovery-watch="{{ release.discovery_series_id or '' }}" data-watch-cache="{{ release.discovery_cache_id }}" data-watch-release="{{ release.discovery_release_id }}" data-watchable="{{ 'true' if release.watchable else 'false' }}">
                   {% if release.watch_id %}
                   <span class="badge badge-muted">{{ 'Needs confirmation' if release.watch_state == 'needs_confirmation' else 'Watching' }}</span>
@@ -175,8 +184,6 @@
                   <button type="button" class="btn-ghost btn-sm" :disabled="watchBusy" @click="startWatch({{ release.discovery_cache_id }}, {{ release.discovery_release_id }}, '{{ release.discovery_series_id }}', $el)">Watch</button>
                   {% endif %}
                 </span>
-              {% elif not release.local_series %}
-                <span class="text-pb-text-dim">{{ 'Series details unavailable' if not release.series or not release.series.title else 'Release details unavailable' }}</span>
               {% endif %}
             </td>
             {% endif %}

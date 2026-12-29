@@ -92,7 +92,7 @@ class WhatsNewRefreshService:
         )
 
         if evidence:
-            available = evidence.available_by_date | published.keys()
+            available = evidence.available_by_date | evidence.published
             available.difference_update(job.locg for job in jobs)
             await request_watch_confirmation(session, available)
 

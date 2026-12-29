@@ -19,6 +19,7 @@ from pullbox.services.library_root_management import available_add_series_roots
 from pullbox.services.whats_new_actions import (
     ReleaseSelection,
     WhatsNewSelectionError,
+    can_offer_watch,
     load_release_selection,
     validate_release_selection,
     watched_release_id,
@@ -118,6 +119,42 @@ async def find_watch(session: AsyncSession, identity: str) -> SeriesInterest | N
     return rows.one_or_none()
 
 
+async def watch_allowed(session: AsyncSession, context: ReleaseSelection) -> bool:
+    """Recheck the current feeds, including publication on an unshown week."""
+    from pullbox.services.whats_new_exact_add import current_release_evidence
+    from pullbox.services.whats_new_library_matches import native_library_matches
+
+    identity = context.locg_series_id
+    if (
+        not identity
+        or not context.series_release
+        or not can_offer_watch(
+            identity,
+            context.store_date,
+            today=date.today(),
+            series_published=context.series_published,
+        )
+    ):
+        return False
+    cache = WhatsNewCacheService()
+    current, upcoming = (
+        await cache.get_latest_current_week(session),
+        await cache.get_upcoming(session),
+    )
+    if current and upcoming:
+        evidence = await current_release_evidence([current, upcoming])
+        if identity not in evidence.claims or identity in evidence.observed_published:
+            return False
+        if identity in await native_library_matches(session, evidence, {identity}):
+            return False
+    return not await session.scalar(
+        select(SeriesExternalIdentity.id).where(
+            SeriesExternalIdentity.identity_namespace == IdentityNamespace.LOCG,
+            SeriesExternalIdentity.external_id == identity,
+        )
+    )
+
+
 async def save_watch(
     session: AsyncSession, request: WhatsNewWatchRequest, actor: int
 ) -> SeriesInterest:
@@ -125,16 +162,6 @@ async def save_watch(
     if not context.locg_series_id or not context.store_date or context.store_date <= date.today():
         raise WhatsNewSelectionError(
             "Watch needs a future release with a stable series ID. Use Find & Add instead."
-        )
-    owner = await session.scalar(
-        select(SeriesExternalIdentity).where(
-            SeriesExternalIdentity.identity_namespace == IdentityNamespace.LOCG,
-            SeriesExternalIdentity.external_id == context.locg_series_id,
-        )
-    )
-    if owner:
-        raise WhatsNewSelectionError(
-            "This series already has a local or disputed link. Reload its release state."
         )
     roots = await available_add_series_roots(session, require_default=False)
     default_id = roots[0]["id"] if roots and roots[0]["is_default_managed_destination"] else None
@@ -148,6 +175,11 @@ async def save_watch(
         return _check_repeat_destination(interest, root_id)
     if context.series_published:
         raise WhatsNewSelectionError("This series is already published. Use Find & Add instead.")
+    if not await watch_allowed(session, context):
+        raise WhatsNewSelectionError(
+            "Watch needs an upcoming primary issue without a local or disputed link. "
+            "Use Find & Add instead."
+        )
     if interest is None:
         try:
             async with session.begin_nested():

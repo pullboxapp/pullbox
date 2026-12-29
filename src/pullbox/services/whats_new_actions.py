@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from dataclasses import dataclass, field
 from datetime import UTC, date
 from typing import TYPE_CHECKING
@@ -37,6 +36,9 @@ from pullbox.schemas.whats_new import WhatsNewSeriesSelection
 from pullbox.services.metadata_identity_review import (
     confirm_locg_series_selection,
 )
+from pullbox.services.whats_new_editions import positive_id as positive_id
+from pullbox.services.whats_new_editions import release_base_id as release_base_id
+from pullbox.services.whats_new_editions import series_release
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -48,34 +50,6 @@ if TYPE_CHECKING:
 
 class WhatsNewSelectionError(ValueError):
     """The saved release cannot authorize this selection."""
-
-
-_LOCG_EDITION_URL = re.compile(
-    r"https://leagueofcomicgeeks\.com/comic/([1-9][0-9]*)/[a-z0-9]+(?:-[a-z0-9]+)*"
-    r"(?:\?variant=([1-9][0-9]*))?"
-)
-
-
-def release_base_id(url: object, release_id: object) -> str | None:
-    """Validate both parts of an edition link. A variant ID is not an issue ID."""
-    if not isinstance(url, str) or len(url) > 2048:
-        return None
-    match = _LOCG_EDITION_URL.fullmatch(url)
-    if match is None:
-        return None
-    base, variant = match.groups()
-    return base if base != variant and (variant or base) == positive_id(release_id) else None
-
-
-def positive_id(value: object) -> str | None:
-    if isinstance(value, bool) or not isinstance(value, (int, str)):
-        return None
-    try:
-        return ExternalIdentityRef(
-            IdentityNamespace.LOCG, MetadataEntityKind.SERIES, str(value)
-        ).external_id
-    except ValueError:
-        return None
 
 
 def release_series_id(release: dict[str, object]) -> str | None:
@@ -122,6 +96,7 @@ class ReleaseSelection:
     year: int | None
     store_date: date | None
     series_published: bool
+    series_release: bool
 
 
 async def load_release_selection(
@@ -187,6 +162,7 @@ async def load_release_selection(
         context["year"],
         context["store_date"],
         any(series_published_as_of(release.get("series"), as_of) for release, _ in matches),
+        all(series_release(release) for release, _ in matches),
     )
 
 
@@ -255,10 +231,12 @@ class ReleaseSeriesEvidence:
     published: set[str]
     series_by_native_id: dict[tuple[IdentityNamespace, str], str]
     available_by_date: set[str] = field(default_factory=set)
+    observed_published: set[str] = field(default_factory=set)
+    numbered: set[str] = field(default_factory=set)
 
     @property
     def published_claims(self) -> dict[str, dict[IdentityNamespace, str]]:
-        return {key: self.claims[key] for key in self.published}
+        return {key: self.claims[key] for key in self.published & self.numbered}
 
 
 def release_series_evidence(
@@ -271,6 +249,8 @@ def release_series_evidence(
     evidence: dict[str, dict[IdentityNamespace, str]] = {}
     disputed: set[str] = set()
     not_published: set[str] = set()
+    observed_published: set[str] = set()
+    numbered: set[str] = set()
     issue_owners: dict[str, str] = {}
     provider_owners: dict[tuple[IdentityNamespace, str], str] = {}
     available: set[str] = set()
@@ -304,8 +284,13 @@ def release_series_evidence(
             if not issue:
                 disputed.add(nested)
             selected = series_ids is None or nested in series_ids
-            if selected and not series_published_as_of(series, observed):
-                not_published.add(nested)
+            if selected:
+                if series_published_as_of(series, observed):
+                    observed_published.add(nested)
+                else:
+                    not_published.add(nested)
+                if nested not in numbered and series_release(release):
+                    numbered.add(nested)
             claims = evidence.setdefault(nested, {}) if selected else None
             for namespace in (
                 IdentityNamespace.COMICVINE,
@@ -333,7 +318,12 @@ def release_series_evidence(
         identity: claims for identity, claims in evidence.items() if identity not in disputed
     }
     return ReleaseSeriesEvidence(
-        consistent, consistent.keys() - not_published, provider_owners, available
+        consistent,
+        consistent.keys() - not_published,
+        provider_owners,
+        available,
+        observed_published,
+        numbered,
     )
 
 

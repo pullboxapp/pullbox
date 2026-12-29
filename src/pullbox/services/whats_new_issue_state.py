@@ -251,7 +251,11 @@ async def local_release_issues(
     }
     if not owners and not claims:
         return [None for _ in releases]
-    has_file = select(LibraryFile.id).where(LibraryFile.issue_id == Issue.id).exists()
+    has_file = (
+        select(LibraryFile.id)
+        .where(or_(LibraryFile.issue_id == Issue.id, LibraryFile.copy_issue_id == Issue.id))
+        .exists()
+    )
     pending = (
         select(PendingMatch.id)
         .where(PendingMatch.issue_id == Issue.id, PendingMatch.status == PendingMatchStatus.PENDING)

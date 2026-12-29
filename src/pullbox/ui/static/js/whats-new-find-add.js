@@ -152,7 +152,7 @@ function seriesWatchActions() {
           nodes.push(button);
           if (cell.contains(this.watchTrigger)) focus = button;
         } else if (cell.contains(this.watchTrigger)) {
-          focus = cell.closest('[data-discovery-series]')?.querySelector('[data-discovery-find-add]');
+          focus = cell.closest('[data-discovery-series]')?.querySelector('[data-discovery-find-add], [data-testid="whats-new-local-series"]');
         }
         cell.replaceChildren(...nodes);
       }
@@ -188,6 +188,53 @@ function whatsNewFindAdd() {
     findSources: [['all', 'All enabled sources']], findRevisions: {}, findSequence: 0, findController: null,
     releaseContext: null, releaseTrigger: null, releaseCompleted: false,
     findDestinationProblem: null, findRootRecheckUrl: '',
+
+    reviewLocgRelease(trigger) {
+      if (this.watchBusy || this.adding || this.findOpen || this.showModal) return;
+      this.locg = { release: JSON.parse(trigger.dataset.locgRelease) };
+      this.trigger = this.releaseTrigger = trigger;
+      this.releaseContext = null;
+      this.releaseCompleted = false;
+      this.selectedSource = 'locg';
+      this.selectedTitle = trigger.closest('tr').querySelector('.series-mission-control-name').textContent.trim();
+      this.selectedYear = this.selectedVolume = this.selectedIssueCount = this.libraryRootId = null;
+      this.selectedPublisher = this.selectedCoverUrl = this.rootLabel = this.folderPreview = '';
+      this.showModal = true;
+      this.$nextTick(() => this.$refs.dialog.focus({ preventScroll: true }));
+      this.loadPreview();
+    },
+
+    async loadReleaseCatalog(signal, sequence) {
+      const release = this.locg.release;
+      this.previewLabel = 'Checking the LOCG catalog...';
+      while (!signal.aborted) {
+        const response = await fetch('/api/v1/whats-new/locg-preview', {
+          method: 'POST', signal, cache: 'no-store', redirect: 'error', mode: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': readCsrfTokenFromBody() },
+          body: JSON.stringify(release),
+        });
+        const data = await response.json();
+        if (sequence !== this.previewSequence || this.disposed || !this.showModal) return;
+        if (!response.ok) throw new Error(data.error?.message || data.detail || 'The LOCG catalog could not be verified.');
+        if (data.catalog_progress) {
+          if (!await this.waitForCatalog(data.catalog_progress)) return;
+          continue;
+        }
+        if (!data.title || !data.add?.token || !Number.isSafeInteger(data.add.root_id) || !data.issue_count) {
+          throw new Error('The LOCG catalog is incomplete. Retry the preview.');
+        }
+        this.locg = { release, ...data.add, publication_id: data.edition ? release.release_id : null };
+        this.selectedTitle = data.title;
+        this.selectedYear = data.year;
+        this.selectedPublisher = data.publisher || '';
+        this.selectedIssueCount = data.issue_count;
+        this.libraryRootId = data.add.root_id;
+        this.rootLabel = data.add.root_label;
+        this.folderPreview = data.add.folder;
+        this.previewReady = true;
+        return;
+      }
+    },
 
     findRelease(cacheId, releaseId, trigger) {
       return this.openReleaseFinder(`/api/v1/whats-new/resolve/${cacheId}/${releaseId}`, trigger);
@@ -395,7 +442,9 @@ function whatsNewFindAdd() {
 
     closeModal() {
       if (!this.showModal || this.adding) return;
+      const directReview = this.locg?.release;
       shared.closeModal.call(this);
+      if (directReview) return;
       if (!this.releaseCompleted) {
         this.findOpen = true;
         this.$nextTick(() => this.$refs.findQuery.focus({ preventScroll: true }));
@@ -427,6 +476,22 @@ function whatsNewFindAdd() {
 
     afterSeriesAdded(data) {
       const cell = this.releaseTrigger?.closest('[data-discovery-series]');
+      if (this.locg?.release) {
+        if (!Number.isSafeInteger(data.id) || data.id < 1) throw new Error('Reload to verify the new series.');
+        if (this.locg.publication_id) {
+          const link = document.createElement('a');
+          link.className = 'btn-ghost btn-sm';
+          link.href = '/series/' + data.id;
+          link.textContent = 'View edition';
+          this.releaseTrigger.replaceWith(link);
+          this.trigger = link;
+        } else {
+          this.patchAddedRelease({ ...data, monitored: this.locg.monitored }, cell.dataset.discoverySeries);
+          this.trigger = cell.querySelector('[data-testid="whats-new-local-series"]');
+          this.trigger.setAttribute('aria-label', 'View added series');
+        }
+        return;
+      }
       this.patchAddedRelease(data, this.releaseContext.locg_series_id);
       // The same series can appear more than once. Follow only the control we replaced.
       if (cell?.isConnected && !this.releaseTrigger.isConnected) {
@@ -442,7 +507,7 @@ function whatsNewFindAdd() {
       if (!identity) return;
       // Patch only confirmed rows, keeping the release table, scroll and filters intact.
       for (const cell of this.$root.querySelectorAll('[data-discovery-series]')) {
-        if (cell.dataset.discoverySeries !== String(identity)) continue;
+        if (cell.dataset.discoverySeries !== String(identity) || cell.hasAttribute('data-release-book')) continue;
         const link = document.createElement('a');
         link.className = 'btn-ghost btn-sm';
         link.dataset.testid = 'whats-new-local-series';

@@ -18,6 +18,20 @@ must corroborate all supplied IDs; Pullbox rechecks the release and destination
 before saving. Repeat clicks do not create duplicate series. The selected
 release ID is discovery evidence, never a new canonical issue ID.
 
+With the optional LOCG provider enabled, a release with only LOCG IDs
+can offer **Review LOCG series** for a published run or **Review LOCG
+edition** for a separate book. Both feeds must be fresh and agree on the
+parent. Opening the review checks the catalog for the parent and primary
+issue IDs and verifies the issue number or binding. Only confirming the
+preview adds anything. Adding a hardcover or paperback does not change
+monitoring on its parent series. An existing Watch keeps its destination
+and confirmation workflow.
+
+**Watch** requires an upcoming primary numbered release. A variant,
+later printing or separate book alone cannot authorize adding the parent
+run. Existing Watches can still be cancelled when the series is paused;
+cancelling does not turn monitoring back on.
+
 **This Week** and **Coming Soon** can recognize an existing verified LOCG
 issue when the primary release ID agrees with its canonical issue URL. A
 different Store date does not break that link or change the library date.

@@ -360,6 +360,10 @@ function addSeries(config = {}) {
       this.reviewPage = 0;
       this.addError = '';
       try {
+        if (this.locg?.release) {
+          await this.loadReleaseCatalog(controller.signal, sequence);
+          return;
+        }
         if (retry && config.retryDefaultRoot && !this.libraryRootId) {
           const response = await fetch('/api/v1/config/library-roots', {
             signal: controller.signal, cache: 'no-store',
@@ -458,13 +462,15 @@ function addSeries(config = {}) {
       };
 
       const selection = this.locg;
-      fetch(selection ? '/htmx/series/locg-add' : '/api/v1/series', {
+      const endpoint = selection?.release ? '/api/v1/whats-new/locg-add'
+        : selection ? '/htmx/series/locg-add' : '/api/v1/series';
+      fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'X-CSRF-Token': readCsrfTokenFromBody(),
         },
-        body: JSON.stringify(selection ? {
+        body: JSON.stringify(selection?.release ? { selection: selection.release, token: selection.token } : selection ? {
           q: selection.q, series_id: selection.series_id, token: selection.token,
           publication_id: selection.publication_id || undefined,
         } : body),

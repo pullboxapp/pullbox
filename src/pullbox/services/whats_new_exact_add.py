@@ -161,7 +161,7 @@ async def _validate(
         await lock_current_release_feeds(session, current, upcoming)
     selected = await load_release_selection(session, submitted.cache_id, submitted.release_id)
     locg = selected.locg_series_id
-    if not locg or not selected.series_published:
+    if not locg or not selected.series_published or not selected.series_release:
         raise WhatsNewSelectionError("Publication is no longer confirmed. Use Find & Add.")
     evidence = await current_release_evidence([current, upcoming])
     local = await native_library_matches(session, evidence, {locg})

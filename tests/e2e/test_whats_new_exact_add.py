@@ -1,7 +1,6 @@
 """Direct Add uses the real packaged catalog flow without opening the finder."""
 
 from datetime import UTC, datetime
-from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -17,11 +16,87 @@ from pullbox.services.catalog import reader as catalog_reader
 from pullbox.services.whats_new_cache_service import WhatsNewCacheService
 from tests.e2e.accessibility import assert_no_axe_violations
 from tests.e2e.conftest import _run_async_blocking
-from tests.e2e.test_whats_new_find_add import release_page  # noqa: F401
+from tests.e2e.test_whats_new_find_add import (
+    release_page,  # noqa: F401
+    remove_added_series,
+)
 from tests.e2e.test_whats_new_page import isolated_release_feed as isolated_release_feed
 from tests.unit.test_catalog_reader import installed_reader
 
 pytestmark = pytest.mark.e2e
+
+
+def test_review_locg_series_uses_shared_dialog_and_explicit_save(
+    release_page,  # noqa: F811
+    seeded_server,
+    monkeypatch,
+):
+    from pullbox.core import metadata_proxy
+
+    monkeypatch.setattr(metadata_proxy, "_locg_enabled", True)
+
+    async def seed():
+        async with get_session_factory().begin() as session:
+            row = await session.scalar(select(WhatsNewReleaseCache))
+            row.fetched_at = datetime.now(UTC)
+            item = row.payload["issues"][0]
+            parent = dict(
+                item["series"],
+                publication_state="published",
+                publication_as_of=row.fetched_at.date().isoformat(),
+            )
+            row.payload = {**row.payload, "issues": [{**item, "series": parent}]}
+            await WhatsNewCacheService().upsert_upcoming(session, payload={"weeks": []})
+
+    _run_async_blocking(seed())
+    page = release_page
+    page.set_viewport_size({"width": 390, "height": 860})
+    previews = []
+    saves = []
+
+    def preview(route):
+        previews.append(route.request.post_data_json)
+        route.fulfill(
+            json={
+                "title": "Atlas Deluxe",
+                "year": 2026,
+                "publisher": "Zenith Press",
+                "issue_count": 3,
+                "edition": False,
+                "add": {
+                    "root_id": 1,
+                    "root_label": "Comics",
+                    "folder": "Atlas Deluxe",
+                    "token": "a" * 64,
+                    "monitored": False,
+                },
+            }
+        )
+
+    def save(route):
+        saves.append(route.request.post_data_json)
+        route.fulfill(status=201, json={"id": 451, "title": "Atlas Deluxe"})
+
+    page.route("**/api/v1/whats-new/locg-preview", preview)
+    page.route("**/api/v1/whats-new/locg-add", save)
+    page.goto(f"{seeded_server}/whats-new")
+    trigger = page.get_by_role("button", name="Review LOCG series")
+    expect(trigger).to_be_visible()
+    assert not previews
+    trigger.click()
+    dialog = page.get_by_test_id("add-series-dialog")
+    expect(dialog).to_contain_text("3 issues")
+    dialog.get_by_role("button", name="Cancel").click()
+    expect(trigger).to_be_focused()
+    expect(page.get_by_test_id("whats-new-find-dialog")).not_to_be_visible()
+    assert not saves
+    trigger.click()
+    dialog.get_by_role("button", name="Add series", exact=True).click()
+    expect(dialog).not_to_be_visible()
+    assert len(previews) == 2 and saves == [{"selection": previews[-1], "token": "a" * 64}]
+    expect(page.get_by_role("link", name="View added series")).to_have_attribute(
+        "href", "/series/451"
+    )
 
 
 @pytest.mark.parametrize(("theme", "width"), [("light", 1280), ("dark", 390), ("monitor", 320)])
@@ -105,14 +180,8 @@ def test_add_published_series_in_place(
     link.click()
     expect(page).to_have_url(seeded_server + href)
     series_url = seeded_server + "/api/v1" + href
-    path = Path(page.request.get(series_url).json()["path"])
-    assert (
-        page.request.delete(
-            series_url, headers={"X-CSRF-Token": page.evaluate("readCsrfTokenFromBody()")}
-        ).status
-        == 204
-    )
-    path.rmdir()
+    record = page.request.get(series_url).json()
+    remove_added_series(page, seeded_server, record["id"], record["path"])
 
 
 @pytest.mark.parametrize("refresh_fails", [False, True])
@@ -191,10 +260,6 @@ def test_existing_native_owner_opens_locally_without_guessing_the_issue(
     expect(row.get_by_role("button", name="Confirm series link")).to_be_visible()
     expect(row.get_by_role("button", name="Grab")).to_have_count(0)
     expect(page).to_have_url(url)
-    csrf = page.evaluate("readCsrfTokenFromBody()")
     link.press("Enter")
     expect(page).to_have_url(f"{seeded_server}/series/{owner_id}")
-    assert page.request.delete(
-        f"{seeded_server}/api/v1/series/{owner_id}",
-        headers={"X-CSRF-Token": csrf},
-    ).ok
+    remove_added_series(page, seeded_server, owner_id)

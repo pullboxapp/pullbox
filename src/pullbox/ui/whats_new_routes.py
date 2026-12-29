@@ -29,7 +29,7 @@ from pullbox.services.whats_new_actions import (
     series_published_as_of,
 )
 from pullbox.services.whats_new_cache_service import WhatsNewCacheService
-from pullbox.services.whats_new_editions import edition_of, primary_id
+from pullbox.services.whats_new_editions import edition_of, primary_id, series_release
 from pullbox.services.whats_new_exact_add import current_release_evidence, release_offers
 from pullbox.services.whats_new_grab import cache_fingerprint, has_grab_capability
 from pullbox.services.whats_new_issue_state import (
@@ -38,6 +38,7 @@ from pullbox.services.whats_new_issue_state import (
     local_release_issues,
 )
 from pullbox.services.whats_new_library_matches import native_library_matches
+from pullbox.services.whats_new_locg import locg_candidates
 from pullbox.ui.series_routes import _request_search_cache, load_add_series_search_context
 
 if TYPE_CHECKING:
@@ -270,6 +271,7 @@ async def _decorate_release_actions(
             release["series_published"] = False
             try:
                 source = _series_action_source(release)
+                release["series_release"] = series_release(source)
                 release["discovery_release_id"] = selectable_release_id(source)
                 release["discovery_series_id"] = release_series_id(source)
                 release["series_published"] = series_published_as_of(source.get("series"), observed)
@@ -300,11 +302,20 @@ async def _decorate_release_actions(
         and r["discovery_series_id"]
         and r["discovery_series_id"] not in owners
     }
-    evidence = await current_release_evidence(feeds if unresolved else [])
+    evidence = await current_release_evidence(feeds)
+    catalogs = await locg_candidates(session, releases, evidence)
     native = await native_library_matches(session, evidence, unresolved)
     offers = await release_offers(session, evidence, unresolved - native.keys() - watches.keys())
     for release, issue_state in zip(releases, issue_states, strict=True):
         release["local_issue"] = issue_state
+        if release["discovery_series_id"] and (
+            catalog := catalogs.get(str(release.get("locg_issue_id")))
+        ):
+            release["locg_offer"] = {
+                "cache_id": release["discovery_cache_id"],
+                "release_id": catalog.issue,
+                "fingerprint": release["discovery_fingerprint"],
+            }
         if (
             release["discovery_release_id"]
             and can_grab
@@ -333,6 +344,7 @@ async def _decorate_release_actions(
             (offer := offers.get(release["discovery_series_id"]))
             and release["discovery_release_id"]
             and release["series_published"]
+            and release.get("series_release")
         ):
             release_id = int(release["discovery_release_id"])
             release["exact_offer"] = {
@@ -343,11 +355,18 @@ async def _decorate_release_actions(
         if watch is not None:
             release["watch_id"] = watch.id
             release["watch_state"] = watch.state.value
-        release["watchable"] = can_offer_watch(
-            release["discovery_series_id"],
-            release.get("store_date"),
-            today=today,
-            series_published=release["series_published"],
+        release["watchable"] = bool(
+            release.get("series_release")
+            and not release.get("local_series")
+            and release["discovery_series_id"] not in native
+            and (len(feeds) == 1 or release["discovery_series_id"] in evidence.claims)
+            and release["discovery_series_id"] not in evidence.observed_published
+            and can_offer_watch(
+                release["discovery_series_id"],
+                release.get("store_date"),
+                today=today,
+                series_published=release["series_published"],
+            )
         )
 
 
