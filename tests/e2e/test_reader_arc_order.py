@@ -345,6 +345,40 @@ def test_switched_order_follows_next_issue_and_returns_to_arc_on_mobile(
     expect(page).to_have_url(re.compile(rf"/story-arcs/{arc_reader}(?:\?|$)"))
 
 
+def test_story_arc_listing_keeps_review_count_and_destination_across_views(
+    authed_page: Page, seeded_server: str, arc_reader: int
+) -> None:
+    page = authed_page
+    page.goto(f"{seeded_server}/story-arcs?q=Reader+crossover&view_mode=list")
+    metrics = page.locator("#story-arcs-registry-metrics")
+    target = f"/story-arcs/{arc_reader}#story-arc-order-heading"
+    expect(metrics).to_contain_text("1 issue needs attention")
+    expect(page.get_by_test_id("story-arc-review-indicator")).to_have_attribute("href", target)
+
+    lifecycle = page.get_by_test_id("story-arcs-lifecycle-select")
+    for choice, expected in (
+        ("Archived", "0 issues need attention"),
+        ("Active", "1 issue needs attention"),
+    ):
+        lifecycle.locator(".dropdown-select-trigger").click()
+        page.get_by_role("option", name=choice, exact=True).click()
+        expect(metrics).to_contain_text(expected)
+
+    page.get_by_test_id("story-arcs-view-grid").click()
+    badge = page.get_by_test_id("story-arc-grid-review")
+    expect(badge).to_have_attribute("href", target)
+    page.reload()
+    expect(metrics).to_contain_text("1 issue needs attention")
+    page.set_viewport_size({"width": 390, "height": 844})
+    expect(badge).to_be_visible()
+    expect(badge).to_have_text("1")
+    badge.focus()
+    expect(badge).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page).to_have_url(f"{seeded_server}{target}")
+    expect(page.locator("#story-arc-order-heading")).to_be_visible()
+
+
 def test_story_arc_grid_keeps_acquisition_ring_inside_cover(
     authed_page: Page, seeded_server: str, arc_reader: int
 ) -> None:
