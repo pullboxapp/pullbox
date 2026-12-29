@@ -424,11 +424,25 @@ async def test_task_routes_include_durable_search_wanted_progress(
 
 
 @pytest.mark.asyncio
-async def test_download_diagnostic_package_writes_file_response(
+@pytest.mark.parametrize("confirmation", [None, False, "true", 1])
+async def test_extended_requires_explicit_confirmation(confirmation: object) -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        system_api.ExtendedDiagnosticsRequest.model_validate(
+            {"profile": "extended", "confirm_extended": confirmation}
+        )
+
+
+@pytest.mark.asyncio
+async def test_download_diagnostic_package_is_standard_and_not_cached(
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_create_diagnostic_package(_session: AsyncSession) -> tuple[bytes, str]:
+    async def fake_create_diagnostic_package(
+        _session: AsyncSession, *, profile: str
+    ) -> tuple[bytes, str]:
+        assert profile == "standard"
         return b"zip-bytes", "pullbox-diagnostic.zip"
 
     monkeypatch.setattr(
@@ -438,10 +452,9 @@ async def test_download_diagnostic_package_writes_file_response(
 
     response = await system_api.download_diagnostic_package(object(), db_session)
 
-    assert response.filename == "pullbox-diagnostic.zip"
-    assert Path(response.path).read_bytes() == b"zip-bytes"
-    await response.background()
-    assert not Path(response.path).exists()
+    assert "pullbox-diagnostic.zip" in response.headers["Content-Disposition"]
+    assert "no-store" in response.headers["Cache-Control"]
+    assert response.body == b"zip-bytes"
 
 
 @pytest.mark.asyncio

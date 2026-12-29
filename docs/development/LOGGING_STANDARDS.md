@@ -235,6 +235,34 @@ The app uses standard levels: `debug`, `info`, `warning`, `error`, and
 - [ ] Raw secrets, tokens, cookies, and credentials are not logged.
 - [ ] Diagnostic exports do not include unsanitized secret material.
 
+### 5.5 Diagnostic exports
+
+System > Support defaults to **Standard**. Both profiles are interactive
+operator downloads, not scheduled exports. Review each ZIP privately: titles,
+identifiers, host details and troubleshooting messages may still be present.
+Never attach the ZIP to a public issue.
+
+- Standard includes sanitized runtime and configuration facts, provider status,
+  database counts and current field-source summaries from the most recent 100
+  committed baselines per entity type. These are samples, not a change journal.
+- Start with `manifest.json` for backend, profile, limits and omissions.
+  Structured Pullbox, import and utility events are filtered by event time
+  (last five days, at most 10 MiB scanned per file and 30 MiB overall).
+  Raw startup logs, undated lines and unrecognized files are excluded.
+- The job sample is independent of the event time window. It includes recent
+  jobs, separate failed and partial samples, jobs with other exceptions and
+  recent metadata workflows. Join `utility_jobs.json` to
+  `utility_job_items.json` and `utility_job_logs.json` using job and item IDs.
+  `state` is the worker state; `outcome` follows History, including partial
+  completion. Use `error_code`, provider, phase and identifiers when available.
+- Extended requires a new confirmation for each POST. Only this profile adds
+  `database_evidence.json`: sampled baseline revisions and field sources, up to
+  500 recent provider identity rows per entity type, and up to 500 recent file
+  registrations. Catalog and file page counts are separate. No full snapshots,
+  credential tables, database dumps, raw XML, cached responses or job plans.
+  SQLite and PostgreSQL use the same projections. Only SQLite includes its
+  runtime PRAGMAs.
+
 ## 6. Request Logging
 
 ### 6.1 Current Pullbox implementation

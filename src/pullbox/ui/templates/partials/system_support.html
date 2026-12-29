@@ -167,7 +167,7 @@
   ) %}
     <div class="space-y-4">
       <p class="text-sm leading-6 text-pb-text-sec">
-        Download the sanitized ZIP we use for most investigations. It captures the current system state without exposing stored secrets.
+        Start with Standard for most issues. Both packages can contain titles, identifiers and error messages. Review the ZIP before sharing it privately. Neither includes a database backup.
       </p>
 
       <div class="grid gap-2 md:grid-cols-2">
@@ -177,7 +177,7 @@
         </div>
         <div class="checklist-item">
           <span class="text-pb-success">{{ ui_icon("check", "h-4 w-4") }}</span>
-          <span>Last 5 days of log files</span>
+          <span>Sanitized events from the last 5 days</span>
         </div>
         <div class="checklist-item">
           <span class="text-pb-success">{{ ui_icon("check", "h-4 w-4") }}</span>
@@ -185,7 +185,7 @@
         </div>
         <div class="checklist-item">
           <span class="text-pb-success">{{ ui_icon("check", "h-4 w-4") }}</span>
-          <span>Sanitized database copy</span>
+          <span>Database counts and field sources</span>
         </div>
         <div class="checklist-item">
           <span class="text-pb-success">{{ ui_icon("check", "h-4 w-4") }}</span>
@@ -197,20 +197,41 @@
         </div>
         <div class="checklist-item">
           <span class="text-pb-success">{{ ui_icon("check", "h-4 w-4") }}</span>
-          <span>Health check results</span>
+          <span>Provider status and health checks</span>
         </div>
         <div class="checklist-item">
           <span class="text-pb-success">{{ ui_icon("check", "h-4 w-4") }}</span>
-          <span>Import job history</span>
+          <span>Recent jobs, failures and review items</span>
         </div>
       </div>
 
-      <div class="flex flex-col gap-3 border-t border-pb-border pt-4 sm:flex-row sm:items-center sm:justify-between">
-        <span class="pill pill-info gap-2 self-start text-xs">
-          {{ ui_icon("lock", "h-3.5 w-3.5") }}
-          Privacy safe - keys, passwords &amp; tokens stripped
-        </span>
-        <button @click="downloadDiagnostic()" :disabled="diagnosticLoading" class="btn-primary btn-sm gap-2">
+      <div class="space-y-3 border-t border-pb-border pt-4" x-effect="if (diagnosticProfile !== 'extended') confirmExtended = false">
+        <div class="w-full max-w-[16rem]">
+          <label for="diagnostic_profile-dropdown-trigger" class="mb-1.5 block text-xs font-medium text-pb-text-sec">Package type</label>
+          {{ dropdown_select(
+            name="diagnostic_profile",
+            value="standard",
+            options=[("standard", "Standard"), ("extended", "Extended")],
+            root_testid="system-support-diagnostic-profile",
+            class_name="w-full",
+            disabled_expression="diagnosticLoading",
+            local_model="diagnosticProfile"
+          ) }}
+        </div>
+        <div x-show="diagnosticProfile === 'extended'" x-cloak class="space-y-2">
+          <p class="text-sm leading-6 text-pb-text-sec" id="extended-evidence">
+            Extended adds selected database records for provider links, field sources and file registration. Use it only when these details are needed for troubleshooting.
+          </p>
+          <label class="flex items-center gap-2 text-sm text-pb-text">
+            <input type="checkbox" class="checkbox-pb shrink-0" x-model="confirmExtended"
+                   aria-describedby="extended-evidence" :disabled="diagnosticLoading">
+            Include database evidence in this download
+          </label>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-end gap-3">
+        <button @click="downloadDiagnostic()" :disabled="diagnosticLoading || (diagnosticProfile === 'extended' && !confirmExtended)" class="btn-primary btn-sm gap-2">
           <svg x-show="!diagnosticLoading" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
             <path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3"/>
           </svg>
@@ -270,7 +291,7 @@
         <ul class="list-disc space-y-2 pl-5 text-sm leading-6 text-pb-text-sec">
           <li>Steps to reproduce</li>
           <li>Expected result versus actual result</li>
-          <li>The diagnostic package from this page</li>
+          <li>Whether you can provide a diagnostic package privately</li>
           <li>Screenshots or recordings for UI issues</li>
           <li>Browser details when the problem is visual</li>
         </ul>
@@ -285,7 +306,7 @@
         <ul class="list-disc space-y-2 pl-5 text-sm leading-6 text-pb-text-sec">
           <li>“It doesn’t work” without reproduction details</li>
           <li>Multiple unrelated issues in one report</li>
-          <li>Pasting raw logs instead of attaching the diagnostic ZIP</li>
+          <li>Posting raw logs or diagnostic packages publicly</li>
         </ul>
       </div>
     </div>
@@ -339,6 +360,8 @@
 <script>
 function supportManager() {
   return {
+    diagnosticProfile: 'standard',
+    confirmExtended: false,
     diagnosticLoading: false,
     debugLoading: false,
     debugDuration: '15',
@@ -431,9 +454,14 @@ function supportManager() {
     },
 
     downloadDiagnostic() {
+      const extended = this.diagnosticProfile === 'extended';
+      if (this.diagnosticLoading || (extended && !this.confirmExtended)) return;
       this.diagnosticLoading = true;
+      this.confirmExtended = false;
       fetch('/api/v1/system/diagnostic-package', {
-        headers: { 'X-CSRF-Token': '{{ csrf_token }}' },
+        method: extended ? 'POST' : 'GET',
+        headers: { 'X-CSRF-Token': '{{ csrf_token }}', 'Content-Type': 'application/json' },
+        body: extended ? JSON.stringify({ profile: 'extended', confirm_extended: true }) : undefined,
       })
         .then(r => {
           if (!r.ok) throw new Error('Failed to generate diagnostic package');
@@ -456,7 +484,11 @@ function supportManager() {
         .catch(err => {
           if (typeof showToast === 'function') showToast({ message: err.message || 'Failed to generate package.', level: 'error' });
         })
-        .finally(() => { this.diagnosticLoading = false; });
+        .finally(() => {
+          this.diagnosticProfile = 'standard';
+          this.confirmExtended = false;
+          this.diagnosticLoading = false;
+        });
     },
   };
 }

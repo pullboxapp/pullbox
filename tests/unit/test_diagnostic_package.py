@@ -17,6 +17,7 @@ import io
 import json
 import threading
 import zipfile
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -112,6 +113,10 @@ async def test_download_history_redacts_airdcpp_remote_path_only() -> None:
     assert collected[1]["downloaded_path"] == direct_path
 
 
+def _recent_event() -> str:
+    return json.dumps({"timestamp": datetime.now(UTC).isoformat(), "event": "ready"}) + "\n"
+
+
 class TestCollectLogFiles:
     """Log file collection handles edge cases."""
 
@@ -137,16 +142,16 @@ class TestCollectLogFiles:
         from pullbox.services.diagnostic_service import _collect_log_files
 
         logs_dir = Path(str(tmp_path))
-        (logs_dir / "pullbox.log").write_text("line1\nline2\n")
-        (logs_dir / "pullbox.log.1").write_text("old line\n")
+        (logs_dir / "pullbox.log").write_text(_recent_event())
+        (logs_dir / "pullbox.log.1").write_text(_recent_event())
         (logs_dir / "startup.log").write_text("boot line\n")
 
         result = _collect_log_files(logs_dir)
-        assert len(result) == 3
+        assert len(result) == 2
         names = {name for name, _ in result}
         assert "pullbox.log" in names
         assert "pullbox.log.1" in names
-        assert "startup.log" in names
+        assert "startup.log" not in names
 
     def test_truncates_large_log_file(self, tmp_path: object) -> None:
         from pathlib import Path
@@ -159,13 +164,13 @@ class TestCollectLogFiles:
         logs_dir = Path(str(tmp_path))
         # Create a file larger than the max
         large_content = b"x" * (_MAX_LOG_FILE_BYTES + 1000)
-        (logs_dir / "pullbox.log").write_bytes(large_content)
+        (logs_dir / "pullbox.log").write_bytes(large_content + b"\n" + _recent_event().encode())
 
         result = _collect_log_files(logs_dir)
         assert len(result) == 1
         _, content = result[0]
-        assert content.startswith(b"[... truncated ...]")
-        assert len(content) <= _MAX_LOG_FILE_BYTES + 100  # header overhead
+        assert json.loads(content)["event"] == "ready"
+        assert len(content) <= _MAX_LOG_FILE_BYTES
 
     def test_skips_non_log_files(self, tmp_path: object) -> None:
         from pathlib import Path
@@ -173,7 +178,7 @@ class TestCollectLogFiles:
         from pullbox.services.diagnostic_service import _collect_log_files
 
         logs_dir = Path(str(tmp_path))
-        (logs_dir / "pullbox.log").write_text("log content")
+        (logs_dir / "pullbox.log").write_text(_recent_event())
         (logs_dir / "readme.txt").write_text("not a log")
 
         result = _collect_log_files(logs_dir)
@@ -271,7 +276,13 @@ class TestDiagnosticPackageIntegration:
             assert "mylar_path_preflight.json" in base_files
             assert "utility_jobs.json" in base_files
             assert "utility_job_logs.json" in base_files
-            assert any(name.endswith("/logs/startup.log") for name in names)
+            assert not any(name.endswith("/logs/startup.log") for name in names)
+            assert (
+                json.loads(zf.read(next(n for n in names if n.endswith("/manifest.json"))))[
+                    "log_events"
+                ]["unsupported_files"]
+                == 1
+            )
 
     async def test_blocking_packaging_work_does_not_run_on_event_loop(
         self,
@@ -284,7 +295,7 @@ class TestDiagnosticPackageIntegration:
         self._patch_runtime_settings(monkeypatch, tmp_path)
         owner = threading.get_ident()
         calls: list[tuple[str, int]] = []
-        for name in ("_collect_log_files", "_create_sanitized_db_copy", "build_diagnostic_zip"):
+        for name in ("_collect_log_files", "_collect_config_xml_snapshot", "build_diagnostic_zip"):
             original = getattr(service, name)
 
             def wrap(*args, _name=name, _original=original, **kwargs):
@@ -295,7 +306,7 @@ class TestDiagnosticPackageIntegration:
         await service.create_diagnostic_package(db_session)
         assert {name for name, _ in calls} == {
             "_collect_log_files",
-            "_create_sanitized_db_copy",
+            "_collect_config_xml_snapshot",
             "build_diagnostic_zip",
         }
         assert all(thread != owner for _, thread in calls)
@@ -338,7 +349,7 @@ class TestDiagnosticPackageIntegration:
             name = next(n for n in archive.namelist() if n.endswith("mylar_path_preflight.json"))
             evidence = json.loads(archive.read(name))
             assert evidence["report_id"] == report_id
-            assert evidence["exceptions"][0]["stored_path"] == "/comics/Missing"
+            assert evidence["exceptions"][0]["stored_path"] == "[REDACTED]"
             assert evidence["exceptions"][0]["series_name"] == "Missing Series"
 
     async def test_system_info_has_expected_fields(

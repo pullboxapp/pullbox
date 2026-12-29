@@ -207,6 +207,39 @@ class TestSystemPage:
         assert system.dropdown_value("system-support-debug-duration-select") == "120"
         assert system.dropdown_label("system-support-debug-duration-select") == "2 hours"
 
+    def test_diagnostic_packages_require_fresh_consent(
+        self, authed_page, seeded_server: str
+    ) -> None:
+        import zipfile
+
+        from playwright.sync_api import expect
+
+        system = SystemPage(authed_page, seeded_server)
+        system.goto("support")
+        button = authed_page.get_by_role("button", name="Download package")
+        selector = "system-support-diagnostic-profile"
+        assert system.dropdown_value(selector) == "standard"
+        rejected = authed_page.request.get(
+            f"{seeded_server}/api/v1/system/diagnostic-package?profile=extended"
+        )
+        assert rejected.status == 422
+        for profile in ("standard", "extended"):
+            if profile == "extended":
+                system.select_dropdown_option(selector, profile)
+                expect(button).to_be_disabled()
+                authed_page.get_by_role("checkbox", name="Include database evidence").check()
+            with authed_page.expect_download() as download:
+                button.click()
+            with zipfile.ZipFile(download.value.path()) as archive:
+                assert profile in download.value.suggested_filename
+                assert any(n.endswith("database_evidence.json") for n in archive.namelist()) == (
+                    profile == "extended"
+                )
+            expect(button).to_be_enabled()
+        assert system.dropdown_value(selector) == "standard"
+        system.select_dropdown_option(selector, "extended")
+        expect(button).to_be_disabled()
+
     def test_system_tasks_refresh_renders_human_interval_and_run_state(
         self,
         authed_page,

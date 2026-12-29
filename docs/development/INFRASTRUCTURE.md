@@ -539,9 +539,13 @@ TZ
 - Diagnostic collection probes directory permissions and filesystem capacity
   without recursively sizing the comic library. `dir_size_bytes` is `null`
   with an explicit `not_collected` reason, not a zero-byte library. Blocking
-  filesystem collection, sanitized database copying, and ZIP compression run
+  filesystem collection, log filtering, and ZIP compression run
   on worker threads rather than the application event loop. Generation time
   can still depend on database/log size and storage responsiveness.
+- System > Support offers Standard and Extended diagnostic ZIPs. Neither
+  contains a database backup. Both can contain titles, identifiers and error
+  messages. Review before sharing privately. See
+  [Diagnostic exports](LOGGING_STANDARDS.md#55-diagnostic-exports) for scope.
 - Library permission management is chmod-only. It can normalize file and folder
   modes, but it cannot repair ownership, group, NAS ACL, or mount-option
   problems.

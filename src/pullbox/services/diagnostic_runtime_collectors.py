@@ -6,6 +6,7 @@ import os
 import platform
 import resource
 import sys
+from contextlib import suppress
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -13,7 +14,7 @@ import structlog
 from defusedxml import ElementTree as DefusedET
 
 from pullbox.core.xml_security import parse_untrusted_xml
-from pullbox.services.diagnostic_sanitizer import REDACTED, coerce_json_safe, redact_value
+from pullbox.services.diagnostic_sanitizer import REDACTED, coerce_json_safe
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -44,7 +45,21 @@ async def collect_bootstrap_settings() -> dict[str, object]:
     from pullbox.config import get_settings
 
     settings = get_settings()
-    return coerce_json_safe(settings.model_dump(mode="python"))  # type: ignore[return-value]
+    keys = {
+        "debug",
+        "log_level",
+        "log_size_limit_mb",
+        "log_backup_count",
+        "sqlite_journal_mode",
+        "startup_update_check_enabled",
+        "rate_limit_enabled",
+        "metadata_locg_experimental_enabled",
+    }
+    return {
+        **settings.model_dump(mode="json", include=keys),
+        "secret_key": REDACTED,
+        "comicvine_api_key": REDACTED,
+    }
 
 
 def collect_container_runtime() -> dict[str, object]:
@@ -74,7 +89,6 @@ def collect_container_runtime() -> dict[str, object]:
         "container_id_guess": hostname if hostname and len(hostname) >= 12 else None,
         "pid": os.getpid(),
         "cwd": os.getcwd(),
-        "argv": [coerce_json_safe(arg) for arg in sys.argv],
         "timezone": os.environ.get("TZ"),
         "is_docker": os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv"),
         "uid": getattr(os, "getuid", lambda: None)(),
@@ -101,16 +115,42 @@ def collect_config_xml_snapshot() -> tuple[str, bytes] | None:
 
     settings = get_settings()
     config_path = settings.data_dir / "config.xml"
-    if not config_path.is_file():
+    if not config_path.is_file() or config_path.is_symlink():
         return None
 
     try:
-        root = parse_untrusted_xml(config_path.read_bytes())
-        for element in root.iter():
-            if element.text is None:
+        from ipaddress import ip_address
+        from xml.etree.ElementTree import Element, SubElement
+
+        if config_path.stat().st_size > 1024 * 1024:
+            return None
+        source = parse_untrusted_xml(config_path.read_bytes())
+        root = Element("Config")
+        for tag in ("BindAddress", "Port", "LogLevel", "EnableSsl", "SecretKey", "ApiKey"):
+            value = source.findtext(tag)
+            if value is None:
                 continue
-            if redact_value(element.tag, element.text) == REDACTED:
-                element.text = REDACTED
+            safe = REDACTED
+            if tag == "BindAddress":
+                with suppress(ValueError):
+                    safe = str(ip_address(value.split("%", 1)[0]))
+            elif (
+                (tag == "Port" and value.isdecimal() and len(value) <= 5)
+                or (tag == "EnableSsl" and value.lower() in ("true", "false"))
+                or (
+                    tag == "LogLevel"
+                    and value.lower()
+                    in (
+                        "debug",
+                        "info",
+                        "warning",
+                        "error",
+                        "critical",
+                    )
+                )
+            ):
+                safe = value
+            SubElement(root, tag).text = safe
         xml_bytes = DefusedET.tostring(root, encoding="utf-8", xml_declaration=True)
         return "config_xml.xml", xml_bytes + b"\n"
     except Exception:
@@ -144,7 +184,7 @@ def collect_scheduler_state() -> list[dict[str, object]]:
 
 async def collect_runtime_info(session: AsyncSession) -> dict[str, object]:
     """Collect process memory, uptime, and Alembic migration version."""
-    from sqlalchemy import text
+    from sqlalchemy import inspect, text
 
     info: dict[str, object] = {}
 
@@ -167,8 +207,13 @@ async def collect_runtime_info(session: AsyncSession) -> dict[str, object]:
         pass
 
     try:
-        result = await session.execute(text("SELECT version_num FROM alembic_version"))
-        row = result.scalar_one_or_none()
+        connection = await session.connection()
+        exists = await connection.run_sync(lambda conn: inspect(conn).has_table("alembic_version"))
+        row = (
+            await session.scalar(text("SELECT version_num FROM alembic_version"))
+            if exists
+            else None
+        )
         info["alembic_version"] = str(row) if row else None
     except Exception:
         info["alembic_version"] = None

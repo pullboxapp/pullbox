@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import Row, and_, case, func, literal, not_, select
+from sqlalchemy import Row, case, func, literal, not_, select
 from sqlalchemy.exc import IntegrityError
 from starlette.responses import Response
 
@@ -48,6 +48,8 @@ from pullbox.services.metadata_enrichment import (
 )
 from pullbox.ui.metadata_job_details import metadata_exceptions
 from pullbox.utilities import export_catalog
+from pullbox.utilities.job_outcomes import history_partial_clause as _utility_history_partial_clause
+from pullbox.utilities.job_outcomes import history_status_key as _utility_history_status_key
 from pullbox.utilities.models import JobState, JobType, UtilityJob
 
 page_router = APIRouter()
@@ -164,20 +166,6 @@ def _normalize_utility_history_status(status: str | None) -> str:
     return requested if requested in _UTILITY_HISTORY_STATUS_OPTIONS else ""
 
 
-def _utility_history_partial_clause() -> Any:
-    return and_(
-        UtilityJob.state == JobState.COMPLETED,
-        (
-            (func.coalesce(UtilityJob.failed_items, 0) > 0)
-            | (
-                UtilityJob.job_type.in_((JobType.SERIES_METADATA_SYNC, JobType.FILE_METADATA))
-                & (func.coalesce(UtilityJob.warning_count, 0) > 0)
-            )
-            | (func.coalesce(UtilityJob.error_message, "").like("NEEDS_ATTENTION:%"))
-        ),
-    )
-
-
 def _utility_history_filters(status: str) -> list[Any]:
     filters: list[Any] = [UtilityJob.state.in_(_UTILITY_HISTORY_TERMINAL_STATES)]
     partial_clause = _utility_history_partial_clause()
@@ -220,27 +208,6 @@ def _get_utility_history_order_by(sort: str) -> list[Any]:
 
     ordered = primary.desc().nullslast() if desc else primary.asc().nullslast()
     return [ordered, completed_expr.desc().nullslast(), UtilityJob.id.desc()]
-
-
-def _utility_history_status_key(job: UtilityJob) -> str:
-    if job.state == JobState.COMPLETED and (
-        (job.failed_items or 0) > 0
-        or (
-            job.job_type in (JobType.SERIES_METADATA_SYNC, JobType.FILE_METADATA)
-            and job.warning_count
-        )
-        or bool(job.error_message and job.error_message.startswith("NEEDS_ATTENTION:"))
-    ):
-        return "partial"
-    if job.state == JobState.COMPLETED:
-        return "completed"
-    if job.state == JobState.FAILED:
-        return "failed"
-    if job.state == JobState.CANCELLED:
-        return "cancelled"
-    if job.state == JobState.ROLLED_BACK:
-        return "rolled_back"
-    return str(job.state or "").lower()
 
 
 def _utility_history_status_label(status_key: str, state: str | None) -> str:

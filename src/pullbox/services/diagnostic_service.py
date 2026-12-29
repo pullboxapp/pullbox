@@ -3,22 +3,30 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import structlog
 
-from pullbox.services.diagnostic_db_snapshot import (
-    create_sanitized_db_copy as _create_sanitized_db_copy,
-)
 from pullbox.services.diagnostic_import_collectors import (
     collect_import_story_arc_diagnostics as _collect_import_story_arc_diagnostics,
 )
+from pullbox.services.diagnostic_log_collector import LOG_DAYS, MAX_LOG_BYTES
 from pullbox.services.diagnostic_log_collector import (
     MAX_LOG_FILE_BYTES as _MAX_LOG_FILE_BYTES,  # noqa: F401
 )
 from pullbox.services.diagnostic_log_collector import collect_log_files as _collect_log_files
+from pullbox.services.diagnostic_metadata import (
+    BASELINE_LIMIT,
+    ROW_LIMIT,
+    SUMMARY_MODELS,
+    collect_decisions,
+    database_evidence,
+    provider_status,
+)
 from pullbox.services.diagnostic_package_writer import build_diagnostic_zip
 from pullbox.services.diagnostic_runtime_collectors import (
     collect_bootstrap_settings as _collect_bootstrap_settings,
@@ -41,11 +49,13 @@ from pullbox.services.diagnostic_runtime_collectors import (
 from pullbox.services.diagnostic_runtime_collectors import (
     collect_system_info as _collect_system_info,
 )
+from pullbox.services.diagnostic_sanitizer import REDACTED
 from pullbox.services.diagnostic_sanitizer import coerce_json_safe as _coerce_json_safe
-from pullbox.services.diagnostic_sanitizer import redact_value as _redact_value
+from pullbox.services.diagnostic_sanitizer import redact_value as _redact_value  # noqa: F401
 from pullbox.services.diagnostic_storage_collectors import (
     collect_disk_and_permissions as _collect_disk_and_permissions,
 )
+from pullbox.services.diagnostic_utility_collectors import JOB_LIMITS, collect_utility_job_items
 from pullbox.services.diagnostic_utility_collectors import (
     collect_utility_job_logs as _collect_utility_job_logs,
 )
@@ -64,14 +74,31 @@ async def _collect_config(session: AsyncSession) -> list[dict[str, str]]:
     """Dump sanitized SystemConfig rows."""
     from sqlalchemy import select
 
-    from pullbox.models.config import SystemConfig
+    from pullbox.models.config import DEFAULT_SYSTEM_CONFIG, SystemConfig
+
+    def safe_setting(row: SystemConfig) -> str:
+        expected = DEFAULT_SYSTEM_CONFIG.get(row.key)
+        if expected and expected[1] == row.value_type:
+            if row.value_type == "bool" and row.value.lower() in ("true", "false"):
+                return row.value
+            if row.value_type == "int" and row.value.isdecimal() and len(row.value) <= 10:
+                return row.value
+            if row.key == "log_level" and row.value.lower() in (
+                "debug",
+                "info",
+                "warning",
+                "error",
+                "critical",
+            ):
+                return row.value
+        return REDACTED
 
     result = await session.execute(select(SystemConfig).order_by(SystemConfig.key))
     rows = result.scalars().all()
     return [
         {
             "key": row.key,
-            "value": _redact_value(row.key, row.value),
+            "value": safe_setting(row),
             "value_type": row.value_type,
         }
         for row in rows
@@ -122,7 +149,6 @@ async def _collect_health_history(session: AsyncSession) -> list[dict[str, objec
             "subject_label": c.subject_label,
             "status": str(c.status),
             "message": _coerce_json_safe(c.message, key="message"),
-            "details_json": _coerce_json_safe(c.details_json, key="details_json"),
             "response_time_ms": c.response_time_ms,
             "run_id": c.run_id,
             "is_summary": c.is_summary,
@@ -156,10 +182,6 @@ async def _collect_health_incidents(session: AsyncSession) -> list[dict[str, obj
             "resolved_at": str(incident.resolved_at) if incident.resolved_at else None,
             "occurrence_count": incident.occurrence_count,
             "last_message": _coerce_json_safe(incident.last_message, key="last_message"),
-            "last_details_json": _coerce_json_safe(
-                incident.last_details_json,
-                key="last_details_json",
-            ),
             "last_response_time_ms": incident.last_response_time_ms,
             "last_run_id": incident.last_run_id,
         }
@@ -184,38 +206,23 @@ async def _collect_database_stats(session: AsyncSession) -> dict[str, object]:
         "downloads": select(func.count()).select_from(DownloadHistory),
         "library_files": select(func.count()).select_from(LibraryFile),
         "config": select(func.count()).select_from(SystemConfig),
+        **{
+            model.__tablename__: select(func.count()).select_from(model) for model in SUMMARY_MODELS
+        },
     }
 
-    counts: dict[str, int] = {}
-    for name, stmt in tables.items():
-        try:
-            result = await session.execute(stmt)
-            counts[name] = result.scalar() or 0
-        except Exception:
-            counts[name] = -1
-
-    # Database file size
+    counts = {name: await session.scalar(stmt) or 0 for name, stmt in tables.items()}
+    backend = session.get_bind().dialect.name
     db_size: int | None = None
-    try:
-        settings = get_settings()
-        db_url = settings.db_url
+    sqlite_version = None
+    if backend == "sqlite":
+        sqlite_version = await session.scalar(text("SELECT sqlite_version()"))
+        db_url = get_settings().db_url
         if ":///" in db_url:
-            db_path = Path(db_url.split(":///", 1)[1])
-            if db_path.exists():
-                db_size = db_path.stat().st_size
-    except Exception:
-        pass
-
-    # SQLite version
-    sqlite_version: str | None = None
-    try:
-        result = await session.execute(text("SELECT sqlite_version()"))
-        raw = result.scalar()
-        sqlite_version = str(raw) if raw is not None else None
-    except Exception:
-        pass
-
+            with suppress(OSError):
+                db_size = Path(db_url.split(":///", 1)[1]).stat().st_size
     return {
+        "backend": backend,
         "row_counts": counts,
         "db_file_size_bytes": db_size,
         "sqlite_version": sqlite_version,
@@ -315,7 +322,7 @@ async def _collect_search_logs(session: AsyncSession) -> list[dict[str, object]]
             "results_queued": s.results_queued,
             "results_rejected": s.results_rejected,
             "best_confidence": s.best_confidence,
-            "details": s.details,
+            "results_blocklisted": s.results_blocklisted,
             "created_at": str(s.created_at) if s.created_at else None,
         }
         for s in logs
@@ -341,9 +348,7 @@ async def _collect_pending_matches(session: AsyncSession) -> list[dict[str, obje
             "status": m.status,
             "is_torrent": m.is_torrent,
             "file_size": m.file_size,
-            "match_details": m.match_details,
             "resolved_at": str(m.resolved_at) if m.resolved_at else None,
-            "resolved_by": m.resolved_by,
             "created_at": str(m.created_at) if m.created_at else None,
         }
         for m in matches
@@ -387,7 +392,9 @@ async def _collect_import_jobs(session: AsyncSession) -> list[dict[str, object]]
     ]
 
 
-async def create_diagnostic_package(session: AsyncSession) -> tuple[bytes, str]:
+async def create_diagnostic_package(
+    session: AsyncSession, *, profile: Literal["standard", "extended"] = "standard"
+) -> tuple[bytes, str]:
     """Create a diagnostic debug ZIP package.
 
     Returns:
@@ -395,8 +402,10 @@ async def create_diagnostic_package(session: AsyncSession) -> tuple[bytes, str]:
     """
     from pullbox.config import get_settings
 
-    timestamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-    prefix = f"pullbox-diagnostic-{timestamp}"
+    if profile not in ("standard", "extended"):
+        raise ValueError("Unsupported diagnostic profile")
+    now = datetime.now(UTC)
+    prefix = f"pullbox-diagnostic-{profile}-{now:%Y%m%d-%H%M%S}"
     filename = f"{prefix}.zip"
 
     # Collect all data
@@ -409,7 +418,14 @@ async def create_diagnostic_package(session: AsyncSession) -> tuple[bytes, str]:
     health_history = await _collect_health_history(session)
     health_incidents = await _collect_health_incidents(session)
     db_stats = await _collect_database_stats(session)
-    sqlite_runtime = await _collect_sqlite_runtime(session)
+    artifacts: dict[str, object] = {}
+    if db_stats["backend"] == "sqlite":
+        artifacts["sqlite_runtime.json"] = await _collect_sqlite_runtime(session)
+    artifacts["provider_status.json"] = await provider_status(session)
+    evidence = await database_evidence(session) if profile == "extended" else None
+    artifacts["metadata_decisions.json"] = await collect_decisions(session, evidence)
+    if evidence is not None:
+        artifacts["database_evidence.json"] = evidence
     downloads = await _collect_download_history(session)
     search_logs = await _collect_search_logs(session)
     pending_matches = await _collect_pending_matches(session)
@@ -421,25 +437,38 @@ async def create_diagnostic_package(session: AsyncSession) -> tuple[bytes, str]:
     import_story_arc_diagnostics = await _collect_import_story_arc_diagnostics(session)
     mylar_path_report = await asyncio.to_thread(_collect_mylar_path_report)
     utility_jobs = await _collect_utility_jobs(session)
-    utility_job_logs = await _collect_utility_job_logs(
-        session,
-        [str(job["id"]) for job in utility_jobs],
-    )
-
-    # Get logs directory from runtime settings
-    log_files = await asyncio.to_thread(_collect_log_files, get_settings().logs_dir)
-
-    # Create sanitized database copy
-    db_copy: bytes | None = None
-    try:
-        settings = get_settings()
-        if ":///" in settings.db_url:
-            db_path = Path(settings.db_url.split(":///", 1)[1])
-            db_copy = await asyncio.to_thread(_create_sanitized_db_copy, db_path)
-    except Exception:
-        logger.warning("diagnostic_db_snapshot_skipped", exc_info=True)
-
-    binary_artifacts = [config_xml_snapshot] if config_xml_snapshot is not None else []
+    job_ids = [str(job["id"]) for job in utility_jobs]
+    utility_job_logs = await _collect_utility_job_logs(session, job_ids)
+    items = await collect_utility_job_items(session, utility_jobs)
+    stats: Counter[str] = Counter()
+    log_files = await asyncio.to_thread(_collect_log_files, get_settings().logs_dir, stats=stats)
+    artifacts["manifest.json"] = {
+        "schema_version": 2,
+        "profile": profile,
+        "generated_at": now,
+        "backend": db_stats["backend"],
+        "limits": {
+            "log_days": LOG_DAYS,
+            "log_input_bytes": MAX_LOG_BYTES,
+            "jobs": JOB_LIMITS,
+            "recent_baselines_per_type": BASELINE_LIMIT,
+            "extended_rows_per_table": ROW_LIMIT if evidence is not None else 0,
+        },
+        "log_events": dict(stats),
+        "included": {
+            "jobs": len(job_ids),
+            "job_logs": len(utility_job_logs),
+            "exception_items": len(items),
+        },
+        "omitted": [
+            "raw_database",
+            "job_plans",
+            "original_xml",
+            "cache_payloads",
+            "unstructured_logs",
+            "credentials",
+        ],
+    }
     zip_bytes = await asyncio.to_thread(
         build_diagnostic_zip,
         prefix=prefix,
@@ -452,7 +481,8 @@ async def create_diagnostic_package(session: AsyncSession) -> tuple[bytes, str]:
             "health_history.json": health_history,
             "health_incidents.json": health_incidents,
             "database_stats.json": db_stats,
-            "sqlite_runtime.json": sqlite_runtime,
+            **artifacts,
+            "utility_job_items.json": items,
             "download_history.json": downloads,
             "search_logs.json": search_logs,
             "pending_matches.json": pending_matches,
@@ -466,12 +496,12 @@ async def create_diagnostic_package(session: AsyncSession) -> tuple[bytes, str]:
             "utility_jobs.json": utility_jobs,
             "utility_job_logs.json": utility_job_logs,
         },
-        binary_artifacts=binary_artifacts,
+        config_xml=config_xml_snapshot,
         log_files=log_files,
-        db_copy=db_copy,
     )
     logger.info(
         "diagnostic_package_created",
+        profile=profile,
         filename=filename,
         size_bytes=len(zip_bytes),
         log_files_count=len(log_files),

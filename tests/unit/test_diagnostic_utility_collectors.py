@@ -17,6 +17,9 @@ def test_parse_utility_log_extra_returns_dict_payloads() -> None:
     }
 
 
-def test_parse_utility_log_extra_preserves_non_dict_or_invalid_payloads() -> None:
-    assert parse_utility_log_extra("[1, 2]") == "[1, 2]"
-    assert parse_utility_log_extra("{not-json") == "{not-json"
+def test_parse_utility_log_extra_discards_non_dict_or_invalid_payloads() -> None:
+    assert parse_utility_log_extra("[1, 2]") == {}
+    assert parse_utility_log_extra("{not-json") == {}
+    assert parse_utility_log_extra('{"stage": "audit", "new_secret": "private"}') == {
+        "stage": "audit"
+    }

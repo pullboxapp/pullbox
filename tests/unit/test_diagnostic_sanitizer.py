@@ -13,6 +13,25 @@ class _Status(Enum):
     READY = "ready"
 
 
+def test_package_redaction_protects_serialized_nested_and_free_text_credentials():
+    from pullbox.services.diagnostic_sanitizer import sanitize_package
+
+    report = sanitize_package(
+        {
+            "httpHeaders": {"Cookie": "unsafe"},
+            "note": '{"inner":{"CsrfToken":"unsafe"}}',
+            "extra": [{"credentials": {"new": "unsafe"}}],
+            "traceback": "Something failed: Password = 'unsafe'\nmore",
+            "message": "403 https://site/path?custom=unsafe",
+            "db_url": "postgresql://name:unsafe@host/db",
+            "keyed": {"key": "ApiKey", "value": "unsafe"},
+            "blob": b"unsafe",
+        }
+    )
+    assert "unsafe" not in str(report)
+    assert "403" in str(report)
+
+
 def test_redact_value_hides_secret_key_names() -> None:
     assert redact_value("comicvine_api_key", "abc123") == REDACTED
     assert redact_value("db_password", "hunter2") == REDACTED

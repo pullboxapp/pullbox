@@ -16,9 +16,8 @@ def test_build_diagnostic_zip_writes_json_artifacts_and_logs_directory() -> None
             "system_info.json": {"python_version": "3.14.0"},
             "config.json": [{"key": "log_level", "value": "info"}],
         },
-        binary_artifacts=[],
+        config_xml=None,
         log_files=[],
-        db_copy=None,
     )
 
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
@@ -31,16 +30,16 @@ def test_build_diagnostic_zip_writes_json_artifacts_and_logs_directory() -> None
         }
 
 
-def test_build_diagnostic_zip_writes_optional_binary_artifacts_logs_and_db_snapshot() -> None:
+def test_build_diagnostic_zip_sanitizes_json_without_database_snapshot() -> None:
     zip_bytes = build_diagnostic_zip(
         prefix="pullbox-diagnostic-test",
-        json_artifacts={"system_info.json": {"ok": True}},
-        binary_artifacts=[("config_xml.xml", b"<Config />\n")],
-        log_files=[("startup.log", b"booted\n")],
-        db_copy=b"sqlite-bytes",
+        json_artifacts={"system_info.json": {"ok": True, "password": "not-for-export"}},
+        config_xml=("config_xml.xml", b"<Config />\n"),
+        log_files=[("pullbox.log", b'{"event":"ready"}\n')],
     )
 
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
         assert zf.read("pullbox-diagnostic-test/config_xml.xml") == b"<Config />\n"
-        assert zf.read("pullbox-diagnostic-test/logs/startup.log") == b"booted\n"
-        assert zf.read("pullbox-diagnostic-test/pullbox.db") == b"sqlite-bytes"
+        assert zf.read("pullbox-diagnostic-test/logs/pullbox.log") == b'{"event":"ready"}\n'
+        assert b"not-for-export" not in zf.read("pullbox-diagnostic-test/system_info.json")
+        assert "pullbox-diagnostic-test/pullbox.db" not in zf.namelist()

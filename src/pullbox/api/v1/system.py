@@ -9,8 +9,8 @@ from uuid import uuid4
 
 import structlog
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel, Field, StrictBool, field_validator
 
 from pullbox.api.deps import DbSession, InteractiveOperatorUser
 from pullbox.api.v1.system_debug_logging import (
@@ -768,37 +768,49 @@ async def run_task(
 router.include_router(system_log_router)
 
 
-@router.get("/diagnostic-package")
-async def download_diagnostic_package(
-    _user: InteractiveOperatorUser,
-    session: DbSession,
-) -> FileResponse:
-    """Generate and download a diagnostic debug ZIP package.
+class ExtendedDiagnosticsRequest(BaseModel, extra="forbid"):
+    profile: Literal["extended"]
+    confirm_extended: StrictBool
 
-    Contains sanitized system info, config, health status, database stats,
-    recent download history, log files, and installed package versions.
-    All secrets are redacted.
-    """
-    from tempfile import NamedTemporaryFile
+    @field_validator("confirm_extended")
+    @classmethod
+    def require_confirmation(cls, value: bool) -> bool:
+        if not value:
+            raise ValueError("Confirm the additional database evidence for this download.")
+        return value
 
-    from starlette.background import BackgroundTask
 
+async def _diagnostic_response(
+    session: DbSession, profile: Literal["standard", "extended"]
+) -> Response:
     from pullbox.services.diagnostic_service import create_diagnostic_package
 
-    zip_bytes, filename = await create_diagnostic_package(session)
-
-    # Write to a temp file so FileResponse can stream it
-    with NamedTemporaryFile(delete=False, suffix=".zip") as tmp:
-        tmp.write(zip_bytes)
-        tmp.flush()
-        tmp_path = tmp.name
-
-    return FileResponse(
-        path=tmp_path,
+    content, filename = await create_diagnostic_package(session, profile=profile)
+    return Response(
+        content,
         media_type="application/zip",
-        filename=filename,
-        background=BackgroundTask(lambda: Path(tmp_path).unlink(missing_ok=True)),
+        headers={
+            "Cache-Control": "private, no-store",
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-Type-Options": "nosniff",
+        },
     )
+
+
+@router.get("/diagnostic-package")
+async def download_diagnostic_package(
+    _user: InteractiveOperatorUser, session: DbSession, profile: Literal["standard"] = "standard"
+) -> Response:
+    """Download Standard diagnostics. GET cannot authorize Extended evidence."""
+    return await _diagnostic_response(session, profile)
+
+
+@router.post("/diagnostic-package")
+async def download_extended_diagnostic_package(
+    _user: InteractiveOperatorUser, session: DbSession, request: ExtendedDiagnosticsRequest
+) -> Response:
+    """Include additional allowlisted database rows for this download only."""
+    return await _diagnostic_response(session, request.profile)
 
 
 # ── Debug Logging Override ──────────────────────────────────────────
