@@ -19,66 +19,13 @@
 
 {% block content %}
 {% set registry = story_arc_page %}
-{% set gauge_circumference = 138.2 %}
-{% set active_pct = ((registry.active_count / registry.total) * 100)|round(0)|int if registry.total > 0 else 0 %}
-{% set monitored_pct = ((registry.monitored_count / registry.total) * 100)|round(0)|int if registry.total > 0 else 0 %}
-{% set attention_total = registry.review_count %}
-{% set attention_pct = ((attention_total / registry.membership_count) * 100)|round(0)|int if registry.membership_count > 0 else 0 %}
 
 <div class="series-page-shell" data-story-arc-active-view="{{ active_view }}" data-testid="story-arcs-page">
   {% if arc_deleted %}
     <p class="text-sm text-pb-success" role="status">Story Arc deleted. No comic files were removed.</p>
   {% endif %}
   {% set header_left_html %}
-    <div class="series-registry-title-block">
-      <h2 data-testid="story-arcs-registry-title" class="series-registry-title">
-        STORY ARC <span>REGISTRY</span>
-      </h2>
-      <p class="series-registry-subtitle">
-        {{ registry.total }} result{{ "" if registry.total == 1 else "s" }} ·
-        {{ registry.active_count }} active arc{{ "" if registry.active_count == 1 else "s" }} ·
-        {{ attention_total }} issue{{ "" if attention_total == 1 else "s" }} need attention
-      </p>
-    </div>
-
-    <div class="series-registry-gauges" aria-label="Story Arc registry metrics">
-      <div class="series-registry-gauge">
-        <div class="series-registry-gauge-ring">
-          <svg viewBox="0 0 56 56" aria-hidden="true">
-            <circle class="series-registry-gauge-bg" cx="28" cy="28" r="22"></circle>
-            <circle class="series-registry-gauge-fill series-registry-gauge-fill-success" cx="28" cy="28" r="22"
-                    stroke-dasharray="{{ gauge_circumference }}"
-                    stroke-dashoffset="{{ (gauge_circumference * (100 - active_pct) / 100)|round(1) }}"></circle>
-          </svg>
-          <span class="series-registry-gauge-value text-pb-success">{{ registry.active_count }}</span>
-        </div>
-        <div class="series-registry-gauge-label">Active</div>
-      </div>
-      <div class="series-registry-gauge">
-        <div class="series-registry-gauge-ring">
-          <svg viewBox="0 0 56 56" aria-hidden="true">
-            <circle class="series-registry-gauge-bg" cx="28" cy="28" r="22"></circle>
-            <circle class="series-registry-gauge-fill series-registry-gauge-fill-info" cx="28" cy="28" r="22"
-                    stroke-dasharray="{{ gauge_circumference }}"
-                    stroke-dashoffset="{{ (gauge_circumference * (100 - monitored_pct) / 100)|round(1) }}"></circle>
-          </svg>
-          <span class="series-registry-gauge-value text-pb-interactive">{{ registry.monitored_count }}</span>
-        </div>
-        <div class="series-registry-gauge-label">Monitored</div>
-      </div>
-      <div class="series-registry-gauge">
-        <div class="series-registry-gauge-ring">
-          <svg viewBox="0 0 56 56" aria-hidden="true">
-            <circle class="series-registry-gauge-bg" cx="28" cy="28" r="22"></circle>
-            <circle class="series-registry-gauge-fill series-registry-gauge-fill-warning" cx="28" cy="28" r="22"
-                    stroke-dasharray="{{ gauge_circumference }}"
-                    stroke-dashoffset="{{ (gauge_circumference * (100 - attention_pct) / 100)|round(1) }}"></circle>
-          </svg>
-          <span class="series-registry-gauge-value text-pb-warning">{{ attention_total }}</span>
-        </div>
-        <div class="series-registry-gauge-label">Attention</div>
-      </div>
-    </div>
+    {% include "partials/story_arc_registry_metrics.html" %}
   {% endset %}
 
   {% set header_actions_html %}
@@ -187,6 +134,7 @@
 
   {{ mission_control_workspace(
     header_testid="story-arcs-registry-header",
+    header_left_id="story-arcs-registry-metrics",
     header_left_html=header_left_html,
     header_actions_html=header_actions_html,
     header_actions_testid="story-arcs-registry-actions",

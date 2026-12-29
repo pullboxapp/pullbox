@@ -9,11 +9,14 @@ import os
 import re
 import sys
 from datetime import UTC, datetime
-from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 from sqlalchemy import event, select
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -29,7 +32,7 @@ _TEST_COVER_PNG = base64.b64decode(
 
 
 @pytest.fixture
-async def seeded_series_ui_data(sec_db) -> None:  # type: ignore[no-untyped-def]
+async def seeded_series_ui_data(sec_db, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
     """Seed enough series data to exercise filters and pagination."""
     from pullbox.models.issue import Issue, IssueStatus
     from pullbox.models.library import FileFormat, LibraryFile, LibraryRoot, MatchConfidence
@@ -48,7 +51,7 @@ async def seeded_series_ui_data(sec_db) -> None:  # type: ignore[no-untyped-def]
         image = Publisher(name="Image Comics")
         root = LibraryRoot(
             name="UI Test Library",
-            path="/tmp/series-ui",
+            path=str(tmp_path),
             enabled=True,
             is_default_managed_destination=True,
         )
@@ -65,7 +68,7 @@ async def seeded_series_ui_data(sec_db) -> None:  # type: ignore[no-untyped-def]
         ]
 
         for idx, (title, year, status, monitored, publisher) in enumerate(seeded, start=1):
-            series_path = Path(f"/tmp/series-ui/{idx:02d}-{title.lower().replace(' ', '-')}")
+            series_path = tmp_path / f"{idx:02d}-{title.lower().replace(' ', '-')}"
             series_path.mkdir(parents=True, exist_ok=True)
             series = Series(
                 title=title,
@@ -189,6 +192,89 @@ async def seeded_series_sort_ties(sec_db, seeded_series_ui_data) -> None:  # typ
                 )
             )
         await session.commit()
+
+
+async def test_registry_partial_ownership_review_and_filtered_gauges(
+    authenticated_client, sec_db, seeded_series_ui_data
+) -> None:
+    from pullbox.models.issue import Issue, IssueStatus
+    from pullbox.models.series import IssueCatalogState, Series
+
+    async with sec_db.begin() as session:
+        series = (await session.scalars(select(Series).where(Series.title == "Planetary"))).one()
+        series.issue_catalog_state = IssueCatalogState.PARTIAL
+        sid = series.id
+        # A stale download flag is a review, not a new file or an active transfer.
+        session.add(Issue(series_id=sid, issue_number=4, status=IssueStatus.DOWNLOADING))
+
+    params = {"q": "  Planetary  "}
+    selection = await authenticated_client.get("/series/selection-ids", params=params)
+    assert selection.json()["ids"] == [sid]
+    for view in ("grid", "list"):
+        result = await authenticated_client.get(
+            "/series", params={**params, "view_mode": view}, headers={"HX-Request": "true"}
+        )
+        assert 'id="series-registry-metrics" hx-swap-oob="outerHTML"' in result.text
+        assert 'data-testid="series-incomplete-acquisition"' in result.text
+        assert 'data-testid="series-review-link"' in result.text
+        assert f'href="/series/{sid}?issue_status=review#series-issues-panel"' in result.text
+        assert "75%" not in result.text
+    async with sec_db.begin() as session:
+        session.add(Series(title="Test%_literal", sort_title="test", monitored=False))
+    literal = await authenticated_client.get("/series/selection-ids", params={"q": "%_"})
+    assert literal.json()["total"] == 1
+
+
+async def test_registry_types_use_verified_publication_before_pagination(
+    authenticated_client, sec_db, seeded_series_ui_data
+) -> None:
+    from pullbox.core.metadata_identity import IdentityEvidenceKind, IdentityNamespace
+    from pullbox.core.metadata_identity_state import IdentityVerificationState
+    from pullbox.models.metadata_identity import SeriesExternalIdentity
+    from pullbox.models.publication import PublicationClassification
+    from pullbox.models.series import Series
+
+    async with sec_db.begin() as session:
+        sid = await session.scalar(select(Series.id).where(Series.title == "Wonder Woman"))
+        link = SeriesExternalIdentity(
+            series_id=sid,
+            external_id="912",
+            identity_namespace=IdentityNamespace.GCD,
+            verification_state=IdentityVerificationState.VERIFIED,
+            evidence_kind=IdentityEvidenceKind.USER_SELECTION,
+        )
+        session.add(link)
+        await session.flush()
+        session.add(
+            PublicationClassification(
+                series_identity_id=link.id,
+                source="gcd_local",
+                external_id="912",
+                identity_revision=link.revision,
+                raw_labels={
+                    "publication": "collected edition",
+                    "label": "omnibus",
+                    "binding": "hardcover",
+                },
+                edition_types=["omnibus"],
+                binding="hardcover",
+                publication_type="collected_edition",
+            )
+        )
+    result = await authenticated_client.get("/series?sort=series_type&per_page=1")
+    assert _extract_series_titles(result.text) == ["Wonder Woman"]
+    assert "Collected Edition" in result.text
+    assert "Omnibus" in result.text and "Hardcover" in result.text
+    reverse = await authenticated_client.get(
+        "/series?sort=-series_type&per_page=1&page=6&view_mode=grid"
+    )
+    assert _extract_series_titles(reverse.text) == ["Wonder Woman"]
+    assert "Collected Edition" in reverse.text and "Hardcover" in reverse.text
+    async with sec_db.begin() as session:
+        (await session.get(SeriesExternalIdentity, link.id)).revision += 1
+    stale = await authenticated_client.get("/series?q=Wonder")
+    assert "Omnibus" not in stale.text
+    assert "Single Issue" in stale.text
 
 
 class SelectRecorder:

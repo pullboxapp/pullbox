@@ -400,7 +400,6 @@ series_routes.configure_series_routes(
 router.include_router(series_routes.router)
 
 _resolve_series_view = series_routes.resolve_series_view
-_series_type_code = series_routes.series_type_code
 _build_series_filters = series_routes.build_series_filters
 _series_cover_src = series_routes.series_cover_src
 series_list = series_routes.series_list

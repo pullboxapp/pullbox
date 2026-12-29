@@ -49,6 +49,7 @@ from pullbox.services.story_arc_service import (
     StoryArcService,
     StoryArcServiceError,
     StoryArcValidationError,
+    arc_sort_title,
 )
 
 if TYPE_CHECKING:
@@ -230,7 +231,7 @@ async def list_story_arcs(
             )
             .outerjoin(counts, counts.c.story_arc_id == StoryArc.id)
             .where(*filters)
-            .order_by(StoryArc.normalized_name.asc(), StoryArc.id.asc())
+            .order_by(arc_sort_title(), StoryArc.id)
             .limit(limit)
             .offset(offset)
         )

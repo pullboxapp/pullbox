@@ -15959,6 +15959,17 @@ function _renderSearchFieldHistory(root) {
     return [];
   }
 
+  if (!panel.__searchHistoryBound) {
+    // WebKit blurs the input without focusing the button, hiding it before click.
+    panel.addEventListener("mousedown", function (event) {
+      if (event.button === 0 && event.target.closest("button") &&
+          document.activeElement === root.querySelector("[data-search-field-input]")) {
+        event.preventDefault();
+      }
+    });
+    panel.__searchHistoryBound = true;
+  }
+
   var history = _readSearchHistory(storageKey);
   list.innerHTML = "";
 

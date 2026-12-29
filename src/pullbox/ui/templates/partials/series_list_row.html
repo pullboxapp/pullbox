@@ -43,6 +43,11 @@
       {% if not s.monitored %}
         · <span class="text-pb-warning">Paused</span>
       {% endif %}
+      {% if item.review_count %}
+        · <a data-testid="series-review-link" class="pill pill-warning" hx-boost="false"
+             href="/series/{{ s.id }}?issue_status=review#series-issues-panel"
+             aria-label="Review {{ item.review_count }} {{ 'issue' if item.review_count == 1 else 'issues' }} in {{ s.title }}">{{ item.review_count }} {{ 'needs' if item.review_count == 1 else 'need' }} review</a>
+      {% endif %}
       {% if catalog_state_label %}
         · <span
           data-testid="series-catalog-state-badge"
@@ -66,7 +71,7 @@
     {{ status_badge(s.status.value) }}
   </td>
   <td class="c">
-    <span class="series-mission-control-owned">{{ owned_count }}/{{ item.total_issues }}</span>
+    <span class="series-mission-control-owned">{{ owned_count }}/{{ item.total_issues if item.completion_pct is not none else '?' }}</span>
     {% if reader_enabled and item.readable_count > 0 %}
     <span data-testid="series-list-reading" class="series-mission-control-reading">
       Read {{ item.read_count }}/{{ item.readable_count }}
@@ -74,15 +79,20 @@
     {% endif %}
   </td>
   <td class="series-mission-control-bar-cell">
+    {% if item.completion_pct is none %}
+    <span data-testid="series-incomplete-acquisition" class="text-pb-warning">Incomplete catalog</span>
+    {% else %}
     <div class="series-mission-control-bar">
       <div class="series-mission-control-bar-track">
         <div class="series-mission-control-bar-fill series-mission-control-bar-fill-{{ item.acquisition_tone }}" style="width: {{ item.completion_pct }}%"></div>
       </div>
       <span class="series-mission-control-bar-pct series-mission-control-bar-pct-{{ item.acquisition_tone }}">{{ item.completion_pct }}%</span>
     </div>
+    {% endif %}
   </td>
   <td class="c">
-    <span class="series-mission-control-type">{{ item.type_code }}</span>
+    <span class="series-mission-control-type" data-tip="{{ item.publication.description }}"
+          data-tip-pos="left" data-tip-size="wide" aria-label="{{ item.publication.description }}">{{ item.publication.label }}</span>
   </td>
   <td class="r">
     <div class="series-mission-control-actions">

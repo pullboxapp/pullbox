@@ -5,7 +5,7 @@
 {% set dock_status = [
   {"led": "green", "label": "monitored", "value": registry_metrics.monitored_count|string},
   {"led": "off", "label": "paused", "value": registry_metrics.paused_count|string},
-  {"label": "acquisition", "value": registry_metrics.completion_pct|string ~ "%"},
+  {"label": "acquisition", "value": registry_metrics.completion_pct|string ~ "%" if registry_metrics.completion_pct is not none else "Incomplete"},
   {"label": "wanted", "value": registry_metrics.wanted_issue_count|string},
   {"label": "library", "value": registry_metrics.library_size_bytes|filesize},
 ] %}

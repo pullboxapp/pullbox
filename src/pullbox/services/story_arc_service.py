@@ -5,7 +5,7 @@ from __future__ import annotations
 import enum
 from typing import TYPE_CHECKING
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy import update as sa_update
 from sqlalchemy.orm import selectinload
 
@@ -76,6 +76,12 @@ def _display_name_and_key(name: str) -> tuple[str, str]:
     except ValueError as exc:
         raise StoryArcValidationError(str(exc)) from exc
     return display_name, normalized_name
+
+
+def arc_sort_title() -> ColumnElement[str]:
+    return func.lower(
+        func.coalesce(func.nullif(func.trim(StoryArc.sort_title), ""), StoryArc.normalized_name)
+    )
 
 
 def _validate_order_value(value: int, *, label: str) -> int:

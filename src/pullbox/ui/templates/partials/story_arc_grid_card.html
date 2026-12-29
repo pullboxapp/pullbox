@@ -4,9 +4,9 @@
       <span data-testid="story-arc-monitored-indicator" class="series-monitor-badge series-wall-monitor-dot" aria-label="Monitored" title="Monitored"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M5 10.6 8.2 14 15 6" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"></path></svg></span>
     {% endif %}
     {% if item.review_count %}
-      <span data-testid="story-arc-grid-review" class="story-arc-wall-review story-arc-wall-review-{{ item.review_tone }}" data-tip="{{ item.review_summary }}" data-tip-pos="right" data-tip-size="wide" aria-label="{{ item.review_count }} items need review: {{ item.review_summary }}">
+      <a href="/story-arcs/{{ item.id }}#story-arc-order-heading" hx-boost="false" data-testid="story-arc-grid-review" class="story-arc-wall-review story-arc-wall-review-{{ item.review_tone }}" data-tip="{{ item.review_summary }}" data-tip-pos="right" data-tip-size="wide" aria-label="{{ item.review_count }} {{ 'item needs' if item.review_count == 1 else 'items need' }} review: {{ item.review_summary }}">
         <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9.303 3.376c.866 1.5-.217 3.374-1.949 3.374H4.646c-1.732 0-2.815-1.874-1.949-3.374L10.05 3.374c.866-1.5 3.032-1.5 3.898 0l7.353 12.752zM12 15.75h.007v.008H12v-.008z"></path></svg>{{ item.review_count }}
-      </span>
+      </a>
     {% endif %}
     <a href="/story-arcs/{{ item.id }}" hx-boost="false" aria-label="Open {{ item.name }}" class="absolute inset-0 z-[1] block">
       {% if item.cover_src %}

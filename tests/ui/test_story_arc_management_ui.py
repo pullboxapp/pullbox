@@ -1317,6 +1317,28 @@ async def _seed_sync_work_summary(
 class TestStoryArcManagementUI:
     """Verify normal-navigation Story Arc management behavior."""
 
+    async def test_arc_registry_uses_sort_title_and_refreshes_filtered_metrics(
+        self, authenticated_client: AsyncClient, sec_db: async_sessionmaker[AsyncSession]
+    ) -> None:
+        ids = await _seed_list_arcs(sec_db)
+        async with sec_db.begin() as session:
+            arc = await session.get(StoryArc, ids["brainiac"])
+            assert arc is not None
+            arc.sort_title = "A House"
+        response = await authenticated_client.get(
+            "/story-arcs?per_page=1&lifecycle=active", headers={"HX-Request": "true"}
+        )
+        assert 'id="story-arcs-registry-metrics" hx-swap-oob="outerHTML"' in response.text
+        assert "House of Brainiac" in response.text and "Absolute Power" not in response.text
+        assert "2 results" in response.text
+        assert "1 issue needs attention" in response.text
+        for view in ("list", "grid"):
+            result = await authenticated_client.get(f"/story-arcs?view_mode={view}")
+            assert f'href="/story-arcs/{ids["absolute"]}#story-arc-order-heading"' in result.text
+            assert (
+                f'href="/story-arcs/{ids["brainiac"]}#story-arc-order-heading"' not in result.text
+            )
+
     async def test_list_is_searchable_filterable_paginated_and_in_normal_navigation(
         self,
         authenticated_client: AsyncClient,

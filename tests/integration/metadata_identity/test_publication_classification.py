@@ -4,7 +4,7 @@ import pytest
 from sqlalchemy import select
 
 from pullbox.api.v1.issues import _load_issue_response
-from pullbox.api.v1.series import _load_series_response
+from pullbox.api.v1.series import _load_series_response, list_series
 from pullbox.core.metadata_identity import IdentityEvidenceKind, IdentityNamespace, MetadataSource
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.core.publication import comicvine_label, normalize
@@ -18,7 +18,12 @@ from pullbox.providers.metadata.metron_normalization import series as metron_ser
 from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
 from pullbox.services.issue_library_editor import read_issue_library, save_issue_library
 from pullbox.services.metadata_series_adoption import adopt_source_series_bundle
-from pullbox.services.publication_classification import record_locg_issue, record_series
+from pullbox.services.publication_classification import (
+    PublicationTarget,
+    record_locg_issue,
+    record_series,
+)
+from pullbox.ui.series_registry import registry_publications
 from tests.integration.metadata_identity.test_series_adoption import (
     bundle,
     configured_sources,  # noqa: F401
@@ -80,6 +85,10 @@ async def test_inherited_classification_survives_reload_but_not_unlink(identity_
         assert classification is not None
         assert classification.edition_types == ("omnibus",)
         assert classification.sources["publication_type"] == "metron_api"
+        listing = await list_series(None, session, 1, 0, None, None, None, None, "title", "asc")
+        assert listing.items[0].id == sid
+        assert listing.items[0].owned_count == saved.owned_count == 0
+        assert listing.items[0].wanted_count == saved.wanted_count
         iid = await session.scalar(select(Issue.id).where(Issue.series_id == sid).limit(1))
         issue = await _load_issue_response(session, iid)
         assert issue.classification.publication_type == "collected_edition"
@@ -285,6 +294,9 @@ async def test_source_priority_is_dynamic_and_conflicts_are_not_silently_combine
         result = (await _load_series_response(db, sid)).classification
         assert result.binding == "hardcover" and "binding" in result.conflicts
         assert result.publication_type == "graphic_novel"
+        targets = [PublicationTarget(sid, "hardcover", None)]
+        first = (await registry_publications(db, targets))[sid]
+        assert first.label == "Graphic Novel" and "Hardcover" in first.description
         metron = await db.scalar(
             select(MetadataSourceConfig).where(
                 MetadataSourceConfig.source == MetadataSource.METRON_API.value
@@ -294,6 +306,9 @@ async def test_source_priority_is_dynamic_and_conflicts_are_not_silently_combine
         await db.flush()
         result = (await _load_series_response(db, sid)).classification
         assert result.binding == "trade_paperback" and result.sources["binding"] == "gcd_api_v2"
+        second = (await registry_publications(db, targets))[sid]
+        assert second.label == "Graphic Novel" and "Trade Paperback" in second.description
+        assert not db.dirty
 
 
 async def test_disputed_single_issue_cannot_imply_regular_designation(identity_probe_db):

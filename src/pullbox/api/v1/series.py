@@ -9,7 +9,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import case, func, inspect, select, update
+from sqlalchemy import ColumnElement, func, inspect, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import contains_eager
 
@@ -27,7 +27,7 @@ from pullbox.core.library_policy import load_search_on_add_default
 from pullbox.core.metadata_identity import MetadataSource
 from pullbox.core.metadata_identity_state import IdentityReviewRequiredError
 from pullbox.core.operation_logging import committed_event
-from pullbox.models.issue import Issue, IssueStatus
+from pullbox.models.issue import Issue
 from pullbox.models.search_log import SearchLog, SearchType
 from pullbox.models.series import IssueCatalogState, Series, SeriesStatus
 from pullbox.providers.metadata.locg import CatalogPendingError
@@ -49,6 +49,7 @@ from pullbox.schemas.series import (
 from pullbox.services import series_completion
 from pullbox.services.cover_url_service import build_series_cover_url
 from pullbox.services.deletion_preview import DeletePreview, DeleteScope
+from pullbox.services.detail_acquisition import detail_facts
 from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
 from pullbox.services.metadata_catalog_review import approve_catalog_review
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
@@ -93,21 +94,16 @@ _BULK_UPDATE_CHUNK_SIZE = 500
 # ── Helpers ───────────────────────────────────────────────────────────
 
 
-def _issue_status_counts_subquery() -> Any:
-    """Build per-series issue status counts without hydrating issue rows."""
+def _issue_status_counts_subquery(scope: ColumnElement[bool]) -> Any:
+    """Use the listing's registered files and in-flight transfers, not saved status alone."""
+    facts = detail_facts(scope).c
     return (
         select(
-            Issue.series_id.label("series_id"),
-            func.coalesce(
-                func.sum(case((Issue.status == IssueStatus.OWNED, 1), else_=0)),
-                0,
-            ).label("owned_count"),
-            func.coalesce(
-                func.sum(case((Issue.status == IssueStatus.WANTED, 1), else_=0)),
-                0,
-            ).label("wanted_count"),
+            facts.series_id,
+            func.count().filter(facts.owned).label("owned_count"),
+            func.count().filter(facts.wanted).label("wanted_count"),
         )
-        .group_by(Issue.series_id)
+        .group_by(facts.series_id)
         .subquery()
     )
 
@@ -115,32 +111,24 @@ def _issue_status_counts_subquery() -> Any:
 def _enrich_series(
     series: Series,
     *,
-    owned_count: int | None = None,
-    wanted_count: int | None = None,
+    owned_count: int,
+    wanted_count: int,
 ) -> dict[str, object]:
     """Add computed fields (publisher_name, owned_count, wanted_count) to a series."""
     mapper = inspect(type(series))
     data: dict[str, object] = {c.key: getattr(series, c.key) for c in mapper.columns}
     data["cover_path"] = build_series_cover_url(series)
     data["publisher_name"] = series.publisher.name if series.publisher else None
-    data["owned_count"] = (
-        int(owned_count)
-        if owned_count is not None
-        else sum(1 for i in series.issues if i.status == IssueStatus.OWNED)
-    )
-    data["wanted_count"] = (
-        int(wanted_count)
-        if wanted_count is not None
-        else sum(1 for i in series.issues if i.status == IssueStatus.WANTED)
-    )
+    data["owned_count"] = owned_count
+    data["wanted_count"] = wanted_count
     return data
 
 
 def _enrich_series_list(
     series: Series,
     *,
-    owned_count: int | None = None,
-    wanted_count: int | None = None,
+    owned_count: int,
+    wanted_count: int,
 ) -> dict[str, object]:
     """Add computed fields for list view."""
     return {
@@ -157,23 +145,15 @@ def _enrich_series_list(
         "path": series.path,
         "library_root_id": series.library_root_id,
         "preferred_library_root_id": series.preferred_library_root_id,
-        "owned_count": (
-            int(owned_count)
-            if owned_count is not None
-            else sum(1 for i in series.issues if i.status == IssueStatus.OWNED)
-        ),
-        "wanted_count": (
-            int(wanted_count)
-            if wanted_count is not None
-            else sum(1 for i in series.issues if i.status == IssueStatus.WANTED)
-        ),
+        "owned_count": owned_count,
+        "wanted_count": wanted_count,
         "cover_path": build_series_cover_url(series),
     }
 
 
 async def _load_series_response(session: DbSession, series_id: int) -> SeriesResponse:
     """Load a series with relationships and return a validated response."""
-    issue_counts = _issue_status_counts_subquery()
+    issue_counts = _issue_status_counts_subquery(Issue.series_id == series_id)
     result = await session.execute(
         select(
             Series,
@@ -249,7 +229,14 @@ async def list_series(
     }[sort]
     order_clause = sort_column.desc() if order == "desc" else sort_column.asc()
 
-    issue_counts = _issue_status_counts_subquery()
+    visible_ids = (
+        select(Series.id)
+        .where(*filters)
+        .order_by(order_clause, Series.id)
+        .limit(limit)
+        .offset(offset)
+    )
+    issue_counts = _issue_status_counts_subquery(Issue.series_id.in_(visible_ids))
 
     query = (
         select(
@@ -260,10 +247,8 @@ async def list_series(
         .outerjoin(Series.publisher)
         .outerjoin(issue_counts, issue_counts.c.series_id == Series.id)
         .options(contains_eager(Series.publisher))
-        .where(*filters)
-        .order_by(order_clause)
-        .limit(limit)
-        .offset(offset)
+        .where(Series.id.in_(visible_ids))
+        .order_by(order_clause, Series.id)
     )
     result = await session.execute(query)
     rows = result.unique().all()

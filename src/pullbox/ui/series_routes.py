@@ -4,7 +4,6 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict
-from datetime import date, timedelta
 from typing import Annotated, Any, Literal
 from urllib.parse import urlencode
 
@@ -24,7 +23,7 @@ from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile, LibraryRoot
 from pullbox.models.publisher import Publisher
-from pullbox.models.series import IssueCatalogState, Series, SeriesStatus
+from pullbox.models.series import IssueCatalogState, Series
 from pullbox.models.user import User
 from pullbox.providers.metadata.locg import (
     CatalogPendingError,
@@ -48,6 +47,7 @@ from pullbox.services.metadata_discovery import describe_source_policies
 from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_search_cache import MetadataSearchBusyError, MetadataSearchCache
 from pullbox.services.metadata_sources import load_source_runtime, read_source_policies
+from pullbox.services.publication_classification import PublicationTarget
 from pullbox.services.reading_query_service import load_series_reading_aggregates
 from pullbox.ui.comicvine_series_search import (
     ADD_SERIES_PER_PAGE,
@@ -65,6 +65,7 @@ from pullbox.ui.metadata_series_search import (
     search_snapshot,
     source_messages,
 )
+from pullbox.ui.series_registry import registry_publications
 
 logger = structlog.get_logger(__name__)
 
@@ -144,22 +145,6 @@ def resolve_series_view(request: Request, view_mode: str | None) -> str:
     return "list"
 
 
-def series_type_code(series_type_value: str) -> str:
-    """Return the compact mission-control code for a series type."""
-    type_codes = {
-        "standard": "STD",
-        "one_shot": "ONE",
-        "limited": "LTD",
-        "annual": "ANN",
-        "tpb": "TPB",
-        "hardcover": "HC",
-        "omnibus": "OMNI",
-        "graphic_novel": "GN",
-        "special": "SPC",
-    }
-    return type_codes.get(series_type_value, series_type_value[:3].upper())
-
-
 def _lower_enum_sort(column: Any) -> ColumnElement[str]:
     """Return a portable case-insensitive sort for native enum columns."""
     return func.lower(cast(column, String))
@@ -172,13 +157,13 @@ def build_series_filters(
 ) -> list[ColumnElement[bool]]:
     """Build the shared Series page filters."""
     filters: list[ColumnElement[bool]] = []
-    if q:
+    if q and (search := q.strip()):
         from pullbox.core.db_utils import escape_like
 
-        filters.append(Series.title.ilike(f"%{escape_like(q)}%"))
+        filters.append(Series.title.ilike(f"%{escape_like(search)}%", escape="\\"))
     if status:
         filters.append(Series.status == status)
-    if monitored is not None and monitored != "":
+    if monitored in ("true", "false"):
         filters.append(Series.monitored == (monitored == "true"))
     return filters
 
@@ -204,6 +189,7 @@ async def series_list(
 ) -> Response:
     """Render the series listing page with search, filtering, and sorting."""
     del partial
+    q = (q or "").strip()
     active_view = resolve_series_view(request, view_mode)
 
     if sort.startswith("-"):
@@ -215,22 +201,21 @@ async def series_list(
 
     filters = build_series_filters(q, status, monitored)
 
-    count_query = select(func.count(Series.id))
-    if filters:
-        count_query = count_query.where(*filters)
-    total: int = (await session.execute(count_query)).scalar_one()
-
-    filtered_series_ids = select(Series.id)
-    if filters:
-        filtered_series_ids = filtered_series_ids.where(*filters)
-    filtered_series_ids_subquery = filtered_series_ids.subquery()
+    registry_series_counts = await session.execute(
+        select(
+            func.count(Series.id),
+            func.count().filter(Series.monitored.is_(True)),
+            func.count().filter(Series.issue_catalog_state != IssueCatalogState.COMPLETE),
+        ).where(*filters)
+    )
+    total, monitored_count, incomplete_count = registry_series_counts.one()
+    filtered_series_ids_subquery = select(Series.id).where(*filters).subquery()
 
     per_page = normalize_series_per_page(per_page)
     total_pages = max(1, (total + per_page - 1) // per_page)
     page = min(page, total_pages)
 
     status_sort = _lower_enum_sort(Series.status)
-    series_type_sort = _lower_enum_sort(Series.series_type)
     requires_issue_aggregate_sort = sort_field in {"issues", "acquisition"}
 
     registry_facts = detail_facts(Issue.series_id.in_(select(filtered_series_ids_subquery.c.id))).c
@@ -258,6 +243,7 @@ async def series_list(
         else zero_issue_count
     )
     acquisition_sort = case(
+        (Series.issue_catalog_state != IssueCatalogState.COMPLETE, None),
         (
             aggregate_total > 0,
             cast(aggregate_owned, Float) / cast(aggregate_total, Float),
@@ -272,11 +258,10 @@ async def series_list(
         "status": status_sort,
         "issues": aggregate_owned,
         "acquisition": acquisition_sort,
-        "series_type": series_type_sort,
     }
     sort_col = sort_map.get(sort_field, func.lower(Series.sort_title))
     order_clause = sort_col.desc() if sort_desc else sort_col.asc()
-    if sort_field in {"year", "publisher"}:
+    if sort_field in {"year", "publisher", "acquisition"}:
         order_clause = order_clause.nullslast()
 
     order_clauses = [order_clause]
@@ -284,7 +269,6 @@ async def series_list(
         order_clauses.extend(
             [
                 Series.year_start.desc().nullslast(),
-                series_type_sort.asc(),
             ]
         )
     else:
@@ -300,14 +284,39 @@ async def series_list(
     query = select(Series).outerjoin(Series.publisher).options(contains_eager(Series.publisher))
     if issue_counts is not None:
         query = query.outerjoin(issue_counts, issue_counts.c.series_id == Series.id)
-    query = query.order_by(*order_clauses)
     offset = (page - 1) * per_page
-    query = query.limit(per_page).offset(offset)
-    if filters:
-        query = query.where(*filters)
+    query = query.where(*filters)
+    if sort_field == "series_type":
+        # The displayed type is resolved from several sources, not the tracking enum.
+        # Stable-sort the filtered identities, then hydrate just the selected page.
+        targets = [
+            PublicationTarget(sid, kind, binding)
+            for sid, kind, binding in await session.execute(
+                select(Series.id, Series.series_type, Series.binding)
+                .where(*filters)
+                .order_by(
+                    func.lower(Series.sort_title), Series.year_start.desc().nullslast(), Series.id
+                )
+            )
+        ]
+        publications = await registry_publications(session, targets)
+        ordered = sorted(
+            publications, key=lambda sid: publications[sid].label.casefold(), reverse=sort_desc
+        )
+        page_ids = ordered[offset : offset + per_page]
+        query = query.where(Series.id.in_(page_ids))
+    else:
+        query = query.order_by(*order_clauses).limit(per_page).offset(offset)
 
     result = await session.execute(query)
     visible_series = list(result.unique().scalars().all())
+    if sort_field == "series_type":
+        positions = {sid: pos for pos, sid in enumerate(page_ids)}
+        visible_series.sort(key=lambda series: positions[series.id])
+    else:
+        publications = await registry_publications(
+            session, [PublicationTarget(s.id, s.series_type, s.binding) for s in visible_series]
+        )
     visible_series_ids = [series.id for series in visible_series]
     visible_reading_aggregates = await load_series_reading_aggregates(
         session,
@@ -315,8 +324,7 @@ async def series_list(
         series_ids=tuple(visible_series_ids),
     )
 
-    visible_issue_counts: dict[int, tuple[int, int, int, date | None]] = {}
-    searchable_counts: dict[int, int] = {}
+    visible_issue_counts: dict[int, tuple[int, int, int, int, int]] = {}
     if visible_series_ids:
         visible = detail_facts(Issue.series_id.in_(visible_series_ids)).c
         visible_counts_result = await session.execute(
@@ -325,40 +333,25 @@ async def series_list(
                 func.count(),
                 func.count().filter(visible.owned),
                 func.count().filter(visible.wanted),
-                func.max(visible.release_date),
                 func.count().filter(visible.searchable),
+                func.count().filter(visible.review),
             ).group_by(visible.series_id)
         )
-        for sid, total, owned, wanted, latest, searchable in visible_counts_result:
-            visible_issue_counts[sid] = (total, owned, wanted, latest)
-            searchable_counts[sid] = searchable
-
-    series_rows = [
-        (series, *visible_issue_counts.get(series.id, (0, 0, 0, None))) for series in visible_series
-    ]
+        for sid, count, owned, wanted, searchable, reviews in visible_counts_result:
+            visible_issue_counts[sid] = (count, owned, wanted, searchable, reviews)
 
     request.state.series_list_query_ms = round((time.monotonic() - route_query_start) * 1000, 2)
     catalog_sync_refresh_active = any(
-        s.issue_catalog_state == IssueCatalogState.HYDRATING
-        for s, _total_issues, _owned, _wanted, _latest_release_date in series_rows
+        s.issue_catalog_state == IssueCatalogState.HYDRATING for s in visible_series
     )
 
-    for s, total_issues, _owned, _wanted, latest_release_date in series_rows:
-        if s.status == SeriesStatus.UNKNOWN and int(total_issues or 0) > 0:
-            if latest_release_date:
-                cutoff = date.today() - timedelta(days=180)
-                s.status = (
-                    SeriesStatus.CONTINUING if latest_release_date >= cutoff else SeriesStatus.ENDED
-                )
-            else:
-                s.status = SeriesStatus.CONTINUING
-
     series_data = []
-    for index, (s, total_issues, owned, wanted, _latest_release_date) in enumerate(series_rows):
-        owned = int(owned or 0)
-        wanted = int(wanted or 0)
-        total_issues = int(total_issues or 0)
-        completion_pct = round((owned / total_issues) * 100) if total_issues > 0 else 0
+    for index, s in enumerate(visible_series):
+        total_issues, owned, wanted, searchable, reviews = visible_issue_counts.get(
+            s.id, (0, 0, 0, 0, 0)
+        )
+        complete = s.issue_catalog_state == IssueCatalogState.COMPLETE
+        completion_pct = round((owned / total_issues) * 100) if complete and total_issues else 0
         if not s.monitored:
             system_tone = "off"
         elif completion_pct >= 80:
@@ -382,12 +375,13 @@ async def series_list(
                 "series": s,
                 "owned_count": owned,
                 "wanted_count": wanted,
-                "searchable_count": searchable_counts.get(s.id, 0),
+                "searchable_count": searchable,
+                "review_count": reviews,
                 "total_issues": total_issues,
-                "completion_pct": completion_pct,
+                "completion_pct": completion_pct if complete else None,
                 "system_tone": system_tone,
                 "acquisition_tone": acquisition_tone,
-                "type_code": series_type_code(s.series_type.value),
+                "publication": publications[s.id],
                 "cover_src": cover_src,
                 "cover_loading": (
                     "eager" if active_view == "grid" and index < _GRID_EAGER_COVER_COUNT else "lazy"
@@ -414,28 +408,22 @@ async def series_list(
             }
         )
 
-    registry_series_counts = await session.execute(
-        select(
-            func.coalesce(
-                func.sum(case((Series.monitored.is_(True), 1), else_=0)),
-                0,
-            ),
-            func.count(Series.id),
-        ).where(Series.id.in_(select(filtered_series_ids_subquery.c.id)))
-    )
-    monitored_count, total_filtered_series = registry_series_counts.one()
-
     registry_issue_counts = await session.execute(
         select(
             func.count(registry_facts.id),
             func.count().filter(registry_facts.owned),
             func.count().filter(registry_facts.wanted),
             func.count().filter(registry_facts.status == "downloading"),
+            func.count().filter(registry_facts.review),
         )
     )
-    total_issue_count, owned_issue_count, wanted_issue_count, downloading_issue_count = (
-        registry_issue_counts.one()
-    )
+    (
+        total_issue_count,
+        owned_issue_count,
+        wanted_issue_count,
+        downloading_issue_count,
+        review_count,
+    ) = registry_issue_counts.one()
 
     registry_library_size = await session.execute(
         select(func.coalesce(func.sum(LibraryFile.file_size), 0)).where(
@@ -451,7 +439,7 @@ async def series_list(
     registry_completion_pct = (
         round((owned_issue_count / total_issue_count) * 100) if total_issue_count > 0 else 0
     )
-    paused_count = max(int(total_filtered_series) - int(monitored_count), 0)
+    paused_count = total - monitored_count
 
     filter_params: dict[str, str] = {}
     if q:
@@ -484,12 +472,14 @@ async def series_list(
         registry_metrics={
             "monitored_count": int(monitored_count),
             "paused_count": paused_count,
-            "total_series": int(total_filtered_series),
+            "total_series": total,
             "total_issue_count": int(total_issue_count),
             "owned_issue_count": int(owned_issue_count),
             "wanted_issue_count": int(wanted_issue_count),
             "downloading_issue_count": int(downloading_issue_count),
-            "completion_pct": registry_completion_pct,
+            "completion_pct": None if incomplete_count else registry_completion_pct,
+            "incomplete_count": incomplete_count,
+            "review_count": review_count,
             "library_size_bytes": int(library_size_bytes),
         },
     )

@@ -39,10 +39,6 @@
 {% set view_label = "Grid" if active_view == "grid" else "List" %}
 {% set status_label = status_filter|title if status_filter else "All statuses" %}
 {% set monitored_label = "Monitored only" if monitored_filter == "true" else "Unmonitored only" if monitored_filter == "false" else "All monitoring states" %}
-{% set registry = registry_metrics %}
-{% set gauge_circumference = 138.2 %}
-{% set wanted_pct = ((registry.wanted_issue_count / registry.total_issue_count) * 100)|round(0)|int if registry.total_issue_count > 0 else 0 %}
-{% set download_pct = ((registry.downloading_issue_count / registry.total_issue_count) * 100)|round(0)|int if registry.total_issue_count > 0 else 0 %}
 {% set sort_labels = {
   "title": "Title A-Z",
   "-title": "Title Z-A",
@@ -598,70 +594,7 @@
   </div>
 
   {% set series_header_left_html %}
-    <div class="series-registry-title-block">
-      <h2 data-testid="series-registry-title" class="series-registry-title">
-        SERIES <span>REGISTRY</span>
-      </h2>
-      <p data-testid="series-registry-subtitle" class="series-registry-subtitle">
-        {{ registry.monitored_count }} active targets{% if registry.wanted_issue_count > 0 %} · {{ registry.wanted_issue_count }} issues still wanted{% endif %}
-      </p>
-    </div>
-
-    <div data-testid="series-registry-gauges" class="series-registry-gauges">
-      <div data-testid="series-registry-gauge-overall" class="series-registry-gauge">
-        <div class="series-registry-gauge-ring">
-          <svg viewBox="0 0 56 56" aria-hidden="true">
-            <circle class="series-registry-gauge-bg" cx="28" cy="28" r="22"></circle>
-            <circle
-              class="series-registry-gauge-fill series-registry-gauge-fill-success"
-              cx="28"
-              cy="28"
-              r="22"
-              stroke-dasharray="{{ gauge_circumference }}"
-              stroke-dashoffset="{{ (gauge_circumference * (100 - registry.completion_pct) / 100)|round(1) }}"
-            ></circle>
-          </svg>
-          <span class="series-registry-gauge-value text-pb-success">{{ registry.completion_pct }}%</span>
-        </div>
-        <div class="series-registry-gauge-label">Overall</div>
-      </div>
-
-      <div data-testid="series-registry-gauge-wanted" class="series-registry-gauge">
-        <div class="series-registry-gauge-ring">
-          <svg viewBox="0 0 56 56" aria-hidden="true">
-            <circle class="series-registry-gauge-bg" cx="28" cy="28" r="22"></circle>
-            <circle
-              class="series-registry-gauge-fill series-registry-gauge-fill-info"
-              cx="28"
-              cy="28"
-              r="22"
-              stroke-dasharray="{{ gauge_circumference }}"
-              stroke-dashoffset="{{ (gauge_circumference * (100 - wanted_pct) / 100)|round(1) }}"
-            ></circle>
-          </svg>
-          <span class="series-registry-gauge-value text-pb-interactive">{{ registry.wanted_issue_count }}</span>
-        </div>
-        <div class="series-registry-gauge-label">Wanted</div>
-      </div>
-
-      <div data-testid="series-registry-gauge-active-downloads" class="series-registry-gauge">
-        <div class="series-registry-gauge-ring">
-          <svg viewBox="0 0 56 56" aria-hidden="true">
-            <circle class="series-registry-gauge-bg" cx="28" cy="28" r="22"></circle>
-            <circle
-              class="series-registry-gauge-fill series-registry-gauge-fill-warning"
-              cx="28"
-              cy="28"
-              r="22"
-              stroke-dasharray="{{ gauge_circumference }}"
-              stroke-dashoffset="{{ (gauge_circumference * (100 - download_pct) / 100)|round(1) }}"
-            ></circle>
-          </svg>
-          <span class="series-registry-gauge-value text-pb-warning">{{ registry.downloading_issue_count }}</span>
-        </div>
-        <div class="series-registry-gauge-label">Active DL</div>
-      </div>
-    </div>
+    {% include "partials/series_registry_metrics.html" %}
   {% endset %}
 
   {% set series_header_actions_html %}
@@ -709,6 +642,7 @@
               ("", "All Status"),
               ("continuing", "Continuing"),
               ("ended", "Ended"),
+              ("unknown", "Unknown"),
             ],
             root_testid="series-status-select",
             hx_get="/series",
@@ -922,6 +856,7 @@
 
   {{ mission_control_workspace(
     header_testid="series-registry-header",
+    header_left_id="series-registry-metrics",
     header_left_html=series_header_left_html,
     header_actions_html=series_header_actions_html,
     header_actions_testid="series-registry-actions",

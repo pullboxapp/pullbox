@@ -1659,6 +1659,36 @@ class TestSeriesPage:
         assert series.row_count("Batman") >= 1
         assert series.visible_series_links().count() >= 1
 
+    @pytest.mark.parametrize(("path", "key"), [("series", "series"), ("story-arcs", "storyArcs")])
+    def test_recent_search_survives_pointer_press_and_refreshes_registry_header(
+        self, authed_page, seeded_server: str, path: str, key: str
+    ) -> None:
+        page = authed_page
+        page.goto(f"{seeded_server}/{path}")
+        page.evaluate(
+            """key => localStorage.setItem('pullbox.searchHistory.' + key,
+                JSON.stringify(['NoRegistryMatch']))""",
+            key,
+        )
+        page.get_by_test_id(f"{path}-search-input").click()
+        item = page.get_by_test_id(f"{path}-search-history-panel").locator(
+            "[data-search-history-item]", has_text="NoRegistryMatch"
+        )
+        item.hover()
+        page.mouse.down()
+        try:
+            # Let the input's deferred blur run before releasing the mouse.
+            page.evaluate("() => new Promise(resolve => requestAnimationFrame(resolve))")
+            assert item.is_visible()
+        finally:
+            page.mouse.up()
+        page.wait_for_url(f"**/{path}?**q=NoRegistryMatch**")
+        header = page.locator(f"#{path}-registry-metrics")
+        expected = "0 monitored" if path == "series" else "0 results"
+        header.get_by_text(expected, exact=False).first.wait_for()
+        values = header.locator(".series-registry-gauge-value").all_text_contents()
+        assert values == (["0%", "0", "0"] if path == "series" else ["0", "0", "0"])
+
     def test_backspace_to_empty_keeps_history_open(
         self,
         authed_page,

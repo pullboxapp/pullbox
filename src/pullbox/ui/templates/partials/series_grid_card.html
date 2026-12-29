@@ -17,6 +17,12 @@
   class="series-wall-card"
 >
   <div data-testid="series-grid-cover-frame" class="series-wall-cover-wrap">
+    {% if item.review_count %}
+      <a data-testid="series-review-link" class="story-arc-wall-review story-arc-wall-review-warning"
+         href="/series/{{ s.id }}?issue_status=review#series-issues-panel" hx-boost="false"
+         data-tip="Review {{ item.review_count }} {{ 'issue' if item.review_count == 1 else 'issues' }} in {{ s.title }}" data-tip-pos="left"
+         aria-label="Review {{ item.review_count }} {{ 'issue' if item.review_count == 1 else 'issues' }} in {{ s.title }}">Review {{ item.review_count }}</a>
+    {% endif %}
     {% if s.monitored %}
       <span
         data-testid="series-monitored-indicator"
@@ -76,6 +82,7 @@
       {% endif %}
     </a>
 
+    {% if item.completion_pct is not none %}
     <div class="series-wall-ring right-1 bottom-1">
       <svg viewBox="0 0 44 44" aria-hidden="true">
         <circle class="series-wall-ring-bg" cx="22" cy="22" r="18"></circle>
@@ -90,6 +97,7 @@
       </svg>
       <span class="series-wall-ring-center">{{ item.completion_pct }}</span>
     </div>
+    {% endif %}
 
     <div class="series-wall-overlay">
       <div class="series-wall-overlay-title">{{ s.title }}</div>
@@ -104,10 +112,10 @@
             <span class="series-wall-overlay-meta-value">{{ format_series_year_label(s.year_start, s.year_end, s.status) }}</span>
           </div>
         {% endif %}
-        {% if s.series_type.value != 'standard' %}
+        {% if item.publication.description != 'Single Issue' %}
           <div class="series-wall-overlay-meta-line" data-testid="series-grid-hover-type">
             <span class="series-wall-overlay-meta-label">Type</span>
-            <span class="series-wall-overlay-meta-value">{{ s.series_type.ui_display_name }}</span>
+            <span class="series-wall-overlay-meta-value">{{ item.publication.description }}</span>
           </div>
         {% endif %}
         {% if catalog_state_label %}
@@ -126,7 +134,7 @@
       <div class="series-wall-overlay-stats">
         <span class="series-wall-overlay-stat" data-testid="series-grid-hover-owned">
           <span class="series-wall-overlay-meta-label">Owned</span>
-          <span class="series-wall-overlay-meta-value"><strong>{{ owned_count }}</strong>/{{ item.total_issues }}</span>
+          <span class="series-wall-overlay-meta-value"{% if item.completion_pct is none %} data-testid="series-incomplete-acquisition"{% endif %}><strong>{{ owned_count }}</strong>/{{ item.total_issues if item.completion_pct is not none else '?' }}</span>
         </span>
         {% if item.wanted_count > 0 %}
           <span class="series-wall-overlay-stat" data-testid="series-grid-hover-wanted">

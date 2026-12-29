@@ -1,0 +1,70 @@
+{% set registry = registry_metrics %}
+{% set gauge_circumference = 138.2 %}
+{% set wanted_pct = ((registry.wanted_issue_count / registry.total_issue_count) * 100)|round(0)|int if registry.total_issue_count > 0 else 0 %}
+{% set download_pct = ((registry.downloading_issue_count / registry.total_issue_count) * 100)|round(0)|int if registry.total_issue_count > 0 else 0 %}
+<div class="series-registry-title-block">
+  <h2 data-testid="series-registry-title" class="series-registry-title">
+    SERIES <span>REGISTRY</span>
+  </h2>
+  <p data-testid="series-registry-subtitle" class="series-registry-subtitle">
+    {{ registry.monitored_count }} monitored{% if registry.wanted_issue_count %} · {{ registry.wanted_issue_count }} wanted{% endif %}
+    {% if registry.review_count %} · {{ registry.review_count }} {{ 'needs' if registry.review_count == 1 else 'need' }} review{% endif %}
+    {% if registry.incomplete_count %} · {{ registry.incomplete_count }} incomplete{% endif %}
+  </p>
+</div>
+
+<div data-testid="series-registry-gauges" class="series-registry-gauges">
+  <div data-testid="series-registry-gauge-overall" class="series-registry-gauge">
+    <div class="series-registry-gauge-ring">
+      <svg viewBox="0 0 56 56" aria-hidden="true">
+        <circle class="series-registry-gauge-bg" cx="28" cy="28" r="22"></circle>
+        <circle
+          class="series-registry-gauge-fill series-registry-gauge-fill-success"
+          cx="28"
+          cy="28"
+          r="22"
+          stroke-dasharray="{{ gauge_circumference }}"
+          stroke-dashoffset="{{ (gauge_circumference * (100 - (registry.completion_pct or 0)) / 100)|round(1) }}"
+        ></circle>
+      </svg>
+      <span class="series-registry-gauge-value text-pb-success">{{ registry.completion_pct|string ~ '%' if registry.completion_pct is not none else registry.owned_issue_count }}</span>
+    </div>
+    <div class="series-registry-gauge-label">{{ 'Overall' if registry.completion_pct is not none else 'Owned' }}</div>
+  </div>
+
+  <div data-testid="series-registry-gauge-wanted" class="series-registry-gauge">
+    <div class="series-registry-gauge-ring">
+      <svg viewBox="0 0 56 56" aria-hidden="true">
+        <circle class="series-registry-gauge-bg" cx="28" cy="28" r="22"></circle>
+        <circle
+          class="series-registry-gauge-fill series-registry-gauge-fill-info"
+          cx="28"
+          cy="28"
+          r="22"
+          stroke-dasharray="{{ gauge_circumference }}"
+          stroke-dashoffset="{{ (gauge_circumference * (100 - wanted_pct) / 100)|round(1) }}"
+        ></circle>
+      </svg>
+      <span class="series-registry-gauge-value text-pb-interactive">{{ registry.wanted_issue_count }}</span>
+    </div>
+    <div class="series-registry-gauge-label">Wanted</div>
+  </div>
+
+  <div data-testid="series-registry-gauge-active-downloads" class="series-registry-gauge">
+    <div class="series-registry-gauge-ring">
+      <svg viewBox="0 0 56 56" aria-hidden="true">
+        <circle class="series-registry-gauge-bg" cx="28" cy="28" r="22"></circle>
+        <circle
+          class="series-registry-gauge-fill series-registry-gauge-fill-warning"
+          cx="28"
+          cy="28"
+          r="22"
+          stroke-dasharray="{{ gauge_circumference }}"
+          stroke-dashoffset="{{ (gauge_circumference * (100 - download_pct) / 100)|round(1) }}"
+        ></circle>
+      </svg>
+      <span class="series-registry-gauge-value text-pb-warning">{{ registry.downloading_issue_count }}</span>
+    </div>
+    <div class="series-registry-gauge-label">Active DL</div>
+  </div>
+</div>

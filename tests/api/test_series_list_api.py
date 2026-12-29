@@ -112,7 +112,8 @@ async def test_list_series_counts_issues_without_eager_loading_issue_rows() -> N
 
         by_title = {item.title: item for item in response.items}
         assert response.total == 2
-        assert by_title["Batman"].owned_count == 1
+        # A stale OWNED status without a registered copy is not evidence of ownership.
+        assert by_title["Batman"].owned_count == 0
         assert by_title["Batman"].wanted_count == 1
         assert by_title["Superman"].owned_count == 0
         assert by_title["Superman"].wanted_count == 2
@@ -168,7 +169,7 @@ async def test_get_series_counts_issues_without_eager_loading_issue_rows() -> No
                 )
 
         assert response.title == "Batman"
-        assert response.owned_count == 1
+        assert response.owned_count == 0
         assert response.wanted_count == 1
         assert all("issues_1" not in statement for statement in recorder.statements)
     finally:

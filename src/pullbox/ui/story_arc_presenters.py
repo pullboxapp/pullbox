@@ -56,6 +56,7 @@ from pullbox.services.story_arc_placement_integration import (
     StoryArcPlacementView,
 )
 from pullbox.services.story_arc_search_targets import load_story_arc_search_eligible_counts
+from pullbox.services.story_arc_service import arc_sort_title
 from pullbox.ui.reading_presenters import IssueReadingView, present_issue_reading
 from pullbox.ui.story_arc_metadata import (
     ArcProvider,
@@ -121,6 +122,7 @@ class StoryArcListPageView:
     archived_count: int
     monitored_count: int
     membership_count: int
+    active_membership_count: int
     resolved_count: int
     owned_count: int
     review_count: int
@@ -426,6 +428,12 @@ async def load_story_arc_list_page(
                     0,
                 ),
                 func.coalesce(func.sum(counts.c.membership_count), 0),
+                func.coalesce(
+                    func.sum(counts.c.membership_count).filter(
+                        StoryArc.lifecycle == StoryArcLifecycle.ACTIVE
+                    ),
+                    0,
+                ),
                 func.coalesce(func.sum(counts.c.resolved_count), 0),
                 func.coalesce(func.sum(counts.c.owned_count), 0),
                 func.coalesce(func.sum(counts.c.pending_count), 0),
@@ -444,6 +452,7 @@ async def load_story_arc_list_page(
         archived_count,
         monitored_count,
         membership_count,
+        active_membership_count,
         resolved_count,
         owned_count,
         pending_count,
@@ -480,7 +489,7 @@ async def load_story_arc_list_page(
             .join(counts, counts.c.story_arc_id == StoryArc.id)
             .outerjoin(Publisher, Publisher.id == StoryArc.publisher_id)
             .where(*filters)
-            .order_by(StoryArc.normalized_name.asc(), StoryArc.id.asc())
+            .order_by(arc_sort_title(), StoryArc.id)
             .limit(per_page)
             .offset((safe_page - 1) * per_page)
         )
@@ -589,6 +598,7 @@ async def load_story_arc_list_page(
         archived_count=archived_count,
         monitored_count=monitored_count,
         membership_count=membership_count,
+        active_membership_count=active_membership_count,
         resolved_count=resolved_count,
         owned_count=owned_count,
         review_count=review_count,

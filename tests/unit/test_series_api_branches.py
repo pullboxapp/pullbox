@@ -110,11 +110,21 @@ async def test_load_and_list_series_branches(db_session: AsyncSession) -> None:
     await db_session.flush()
     series = await _seed_series(db_session, publisher=publisher, monitored=False)
     series.preferred_library_root_id = preferred_root.id
+    owned = Issue(series_id=series.id, issue_number=1, status=IssueStatus.WANTED)
     db_session.add_all(
-        [
-            Issue(series_id=series.id, issue_number=1, status=IssueStatus.OWNED),
-            Issue(series_id=series.id, issue_number=2, status=IssueStatus.WANTED),
-        ]
+        [owned, Issue(series_id=series.id, issue_number=2, status=IssueStatus.WANTED)]
+    )
+    await db_session.flush()
+    db_session.add(
+        LibraryFile(
+            issue_id=owned.id,
+            library_root_id=preferred_root.id,
+            file_path="/future/issue.cbz",
+            file_name="issue.cbz",
+            file_size=123,
+            file_format=FileFormat.CBZ,
+            file_modified_at=datetime.now(UTC),
+        )
     )
     await db_session.flush()
 
@@ -149,7 +159,7 @@ async def test_load_and_list_series_branches(db_session: AsyncSession) -> None:
     assert listed.has_more is False
 
 
-def test_enrich_series_fallback_counts() -> None:
+def test_enrich_series_uses_resolved_counts() -> None:
     series = Series(
         id=99,
         title="Fallback Series",
@@ -166,12 +176,12 @@ def test_enrich_series_fallback_counts() -> None:
         Issue(series_id=99, issue_number=2, status=IssueStatus.WANTED),
     ]
 
-    detail = series_api._enrich_series(series)
-    listed = series_api._enrich_series_list(series)
+    detail = series_api._enrich_series(series, owned_count=0, wanted_count=1)
+    listed = series_api._enrich_series_list(series, owned_count=0, wanted_count=1)
 
-    assert detail["owned_count"] == 1
+    assert detail["owned_count"] == 0
     assert detail["wanted_count"] == 1
-    assert listed["owned_count"] == 1
+    assert listed["owned_count"] == 0
     assert listed["wanted_count"] == 1
     assert detail["preferred_library_root_id"] == 20
     assert listed["preferred_library_root_id"] == 20

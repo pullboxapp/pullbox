@@ -114,8 +114,6 @@ async def test_series_route_runtime_seams_and_helpers_require_configuration(
     assert series_routes.resolve_series_view(_request(), "list") == "list"
     unknown_view_request = _request(cookies={"series_view": "cards"})
     assert series_routes.resolve_series_view(unknown_view_request, None) == "list"
-    assert series_routes.series_type_code("omnibus") == "OMNI"
-    assert series_routes.series_type_code("custom") == "CUS"
 
 
 @pytest.mark.asyncio
@@ -194,8 +192,9 @@ async def test_series_list_direct_route_builds_full_and_htmx_context(
     assert full_context["registry_metrics"]["owned_issue_count"] == 1  # type: ignore[index]
     assert full_context["registry_metrics"]["wanted_issue_count"] == 1  # type: ignore[index]
     assert full_context["registry_metrics"]["library_size_bytes"] == 1234  # type: ignore[index]
-    assert series.status == SeriesStatus.CONTINUING
-    assert full_context["series_data"][0]["type_code"] == "OMNI"  # type: ignore[index]
+    assert series.status == SeriesStatus.UNKNOWN
+    assert series not in db_session.dirty
+    assert full_context["series_data"][0]["publication"].label == "Collected Edition"  # type: ignore[index]
     assert full_context["series_data"][0]["cover_loading"] == "eager"  # type: ignore[index]
 
     htmx = await series_routes.series_list(

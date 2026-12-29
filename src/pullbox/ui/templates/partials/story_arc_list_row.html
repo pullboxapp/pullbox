@@ -25,14 +25,14 @@
     </div>
   </td>
   <td class="c">
-    <span data-testid="story-arc-review-indicator" class="story-arc-review-indicator story-arc-review-indicator-{{ item.review_tone }}" data-tip="{{ item.review_summary }}" data-tip-pos="left" data-tip-size="wide" aria-label="{{ item.review_count }} item{{ '' if item.review_count == 1 else 's' }} need review: {{ item.review_summary }}">
+    <a {% if item.review_count %}href="/story-arcs/{{ item.id }}#story-arc-order-heading" hx-boost="false" {% endif %}data-testid="story-arc-review-indicator" class="story-arc-review-indicator story-arc-review-indicator-{{ item.review_tone }}" data-tip="{{ item.review_summary }}" data-tip-pos="left" data-tip-size="wide" aria-label="{{ item.review_count }} {{ 'item needs' if item.review_count == 1 else 'items need' }} review: {{ item.review_summary }}">
       {% if item.review_count %}
         <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9.303 3.376c.866 1.5-.217 3.374-1.949 3.374H4.646c-1.732 0-2.815-1.874-1.949-3.374L10.05 3.374c.866-1.5 3.032-1.5 3.898 0l7.353 12.752zM12 15.75h.007v.008H12v-.008z"></path></svg>
       {% else %}
         <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5"></path></svg>
       {% endif %}
       <span data-testid="story-arc-review-count">{{ item.review_count }}</span>
-    </span>
+    </a>
   </td>
   <td class="r">
     <div class="series-mission-control-actions">
