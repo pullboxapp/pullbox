@@ -16,6 +16,7 @@
       {% for gauge in dashboard_view.gauges %}
         <div
           data-testid="dashboard-gauge-{{ gauge.key }}"
+          {% if gauge.description %}title="{{ gauge.description }}"{% endif %}
           class="dashboard-gauge dashboard-gauge--{{ gauge.tone }}"
         >
           <div class="dashboard-gauge__ring">
@@ -33,6 +34,7 @@
             <span class="dashboard-gauge__value">{{ gauge.value_label }}</span>
           </div>
           <span class="dashboard-gauge__label">{{ gauge.label }}</span>
+          {% if gauge.description %}<span class="sr-only">{{ gauge.description }}</span>{% endif %}
         </div>
       {% endfor %}
     </div>

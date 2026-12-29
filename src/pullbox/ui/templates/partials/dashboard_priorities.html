@@ -2,9 +2,6 @@
   id="dashboard-alerts-region"
   data-testid="dashboard-alerts"
   class="dashboard-section"
-  hx-get="/htmx/dashboard/priorities"
-  hx-trigger="every 30s [window.pullboxLiveUpdatesEnabled()], refresh"
-  hx-swap="outerHTML"
 >
   <p class="dashboard-section__label">
     Alerts{% if dashboard_view.alerts %} ({{ dashboard_view.alerts|length }}){% endif %}
@@ -48,7 +45,10 @@
             </td>
             <td class="dashboard-table__mono">{{ alert.timing_label }}</td>
             <td class="r">
-              <a href="{{ alert.href }}" class="dashboard-table__link">View →</a>
+              <a href="{{ alert.href }}" class="dashboard-table__link" aria-label="View {{ alert.title }}">{{ "Wanted" if alert.also_arcs else "View" }} →</a>
+              {% if alert.also_arcs %}
+                <a href="/pull-list?filter=arcs" class="dashboard-table__link">Story arcs →</a>
+              {% endif %}
             </td>
           </tr>
         {% endfor %}

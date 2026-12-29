@@ -1,0 +1,24 @@
+<div
+  id="dashboard-attention-region"
+  class="flex min-w-0 flex-col gap-4"
+  hx-get="/htmx/dashboard/priorities"
+  hx-trigger="every 30s [window.pullboxLiveUpdatesEnabled()], refresh"
+  hx-swap="outerHTML"
+>
+  {% if dashboard_view.all_clear %}
+    <section data-testid="dashboard-quiet-note" class="dashboard-quiet-note">
+      <svg class="h-4 w-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5"/>
+      </svg>
+      <p>All systems nominal. Nothing needs a detour right now.</p>
+    </section>
+  {% else %}
+    {% if dashboard_view.alerts %}
+      {% include "partials/dashboard_priorities.html" %}
+    {% endif %}
+    {% include "partials/dashboard_download_exceptions_panel.html" %}
+  {% endif %}
+</div>
+{% if refresh_footer|default(false) %}
+  {% include "partials/dashboard_footer_strip.html" %}
+{% endif %}

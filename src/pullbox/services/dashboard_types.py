@@ -24,6 +24,7 @@ class DashboardPriority:
     time_label: str
     cta_label: str
     cta_href: str
+    also_arcs: bool = False
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,19 @@ class ActiveDownloadItem:
 
 
 @dataclass(frozen=True)
+class LibrarySummary:
+    """Distinct issues; an issue can have several files, attempts and arc memberships."""
+
+    total: int = 0
+    owned: int = 0
+    monitored: int = 0
+    monitored_owned: int = 0
+    wanted: int = 0
+    active: int = 0
+    checks: int = 0
+
+
+@dataclass(frozen=True)
 class DashboardIntelligence:
     """Full dashboard view model."""
 
@@ -109,6 +123,8 @@ class DashboardIntelligence:
     freshness: datetime
     live_pulse: DashboardLivePulse
     is_first_run: bool
+    library: LibrarySummary
+    review_debt: ReviewDebtSummary
 
 
 @dataclass(frozen=True)
@@ -146,6 +162,15 @@ class ClientReliabilitySummary:
 
 
 @dataclass(frozen=True)
+class ReviewLane:
+    recovery: bool
+    issues: int
+    series_id: int | None
+    series_title: str | None
+    oldest_at: datetime
+
+
+@dataclass(frozen=True)
 class ReviewDebtSummary:
     """Manual review backlog summary."""
 
@@ -155,6 +180,7 @@ class ReviewDebtSummary:
     total: int
     oldest_at: datetime | None
     reference_total: float | None
+    lanes: tuple[ReviewLane, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -165,6 +191,10 @@ class ReleaseRiskSummary:
     next_7d_count: int
     nearest_release_date: date | None
     reference_count: float | None
+    today: date | None = None
+    estimated: int = 0
+    single_issue_id: int | None = None
+    arc_only: int = 0
 
 
 @dataclass(frozen=True)
@@ -257,3 +287,4 @@ class DashboardSnapshot:
     storage: StorageSummary
     failure_clusters: tuple[FailureCluster, ...]
     unmatched_clusters: tuple[FailureCluster, ...]
+    library: LibrarySummary = LibrarySummary()

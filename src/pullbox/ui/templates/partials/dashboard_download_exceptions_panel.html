@@ -2,9 +2,6 @@
   id="dashboard-download-exceptions-region"
   data-testid="dashboard-download-exceptions"
   class="dashboard-section"
-  hx-get="/htmx/dashboard/download-exceptions-panel"
-  hx-trigger="every 30s [window.pullboxLiveUpdatesEnabled()], refresh"
-  hx-swap="outerHTML"
 >
   <p class="dashboard-section__label">
     Download Exceptions{% if dashboard_view.download_exceptions %} ({{ dashboard_view.download_exceptions|length }}){% endif %}
@@ -49,7 +46,7 @@
               </td>
               <td class="dashboard-table__mono">{{ exception.timing_label }}</td>
               <td class="r">
-                <a href="{{ exception.href }}" class="dashboard-table__link">View →</a>
+                <a href="{{ exception.href }}" class="dashboard-table__link" aria-label="View {{ exception.title }}">View →</a>
               </td>
             </tr>
           {% endfor %}

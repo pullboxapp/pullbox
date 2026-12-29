@@ -73,7 +73,15 @@ async def _seed_dashboard_fixture(db_session) -> None:  # type: ignore[no-untype
         status=IssueStatus.OWNED,
         release_date=date(2026, 4, 9),
     )
-    db_session.add_all([urgent_one, urgent_two, next_week, safe_owned])
+    # The pending decision on #1 holds it out of automatic searches. Keep two
+    # genuinely uncovered releases for the priority ranking scenario.
+    uncovered = Issue(
+        series_id=series.id,
+        issue_number=5.0,
+        status=IssueStatus.WANTED,
+        store_date=date(2026, 4, 9),
+    )
+    db_session.add_all([urgent_one, urgent_two, next_week, safe_owned, uncovered])
     await db_session.flush()
 
     current_downloads = [

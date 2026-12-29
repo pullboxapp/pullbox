@@ -47,6 +47,11 @@ class DashboardPresentationBuilder:
             summary = (
                 "The queues can recover, but they need a little help before the next wave hits."
             )
+        elif snapshot.review_debt.total or snapshot.library.checks:
+            state = "watch"
+            state_label = "Watch"
+            headline = "Library items need review."
+            summary = "Check the open decisions before starting another search."
         elif top_score >= 40:
             state = "watch"
             state_label = "Watch"
@@ -151,7 +156,7 @@ class DashboardPresentationBuilder:
             items.append(
                 DashboardWatchItem(
                     key="release-watch",
-                    title="More releases are lining up after the next 72 hours.",
+                    title="More releases are coming later this week.",
                     detail=(
                         f"{snapshot.release_risk.next_7d_count} issues are due in the next "
                         "week and still need coverage."

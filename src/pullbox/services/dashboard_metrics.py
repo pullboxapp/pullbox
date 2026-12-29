@@ -3,20 +3,21 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
-from typing import TYPE_CHECKING, Protocol, cast
+from typing import TYPE_CHECKING, NamedTuple, Protocol, cast
 
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.exc import DatabaseError, OperationalError
 
+from pullbox.core import timezone
 from pullbox.models.dashboard import DashboardMetricRollup, DashboardStorageSnapshot
 from pullbox.models.download import DownloadHistory, DownloadState
 from pullbox.models.health import HealthCurrentStatus, HealthStatus
 from pullbox.models.import_job import ImportJob, ImportJobStatus
-from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import LibraryFile, MatchConfidence
 from pullbox.models.matching_suggestion import MatchingSuggestion, SuggestionStatus
-from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.models.search_log import SearchLog
+from pullbox.services.dashboard_acquisition import acquisition_summary, intervention_summary
+from pullbox.services.dashboard_downloads import current_failure
 from pullbox.services.dashboard_helpers import (
     safe_percent,
 )
@@ -43,6 +44,7 @@ from pullbox.services.dashboard_types import (
     SearchYieldSummary,
     StorageSummary,
 )
+from pullbox.services.download_history_classification import post_processing_failure_clause
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -58,13 +60,14 @@ if TYPE_CHECKING:
     ]
 
 
-_ACTIVE_DOWNLOAD_STATES = (
-    DownloadState.QUEUED,
-    DownloadState.SENT,
-    DownloadState.DOWNLOADING,
-    DownloadState.FINALIZING,
-)
 _SUCCESS_DOWNLOAD_STATES = (DownloadState.COMPLETED, DownloadState.IMPORTED)
+
+
+class ClientWindow(NamedTuple):
+    label: str
+    total: int
+    successes: int
+    unresolved: int
 
 
 class DiskUsageResult(Protocol):
@@ -134,17 +137,23 @@ class DashboardMetricLoader:
         latest_rollup_at = await self.latest_rollup_timestamp()
         reference_metrics = await self.load_reference_metrics(current_time)
 
-        downloads = await self.load_download_summary(window_start, previous_start, current_time)
+        library, release_risk = await acquisition_summary(
+            self._session,
+            current_time.astimezone(timezone.get_timezone()).date(),
+            reference_metrics.get("release_risk_count"),
+        )
+        downloads = await self.load_download_summary(
+            window_start,
+            previous_start,
+            current_time,
+            active_count=library.active,
+        )
         client_reliability = await self.load_client_reliability(
             window_start,
             previous_start,
             current_time,
         )
         review_debt = await self.load_review_debt(reference_metrics.get("review_debt_total"))
-        release_risk = await self.load_release_risk(
-            current_time.date(),
-            reference_metrics.get("release_risk_count"),
-        )
         search_yield = await self.load_search_yield(window_start, previous_start, current_time)
         import_failures = await self.load_import_failures(
             window_start,
@@ -157,6 +166,7 @@ class DashboardMetricLoader:
         unmatched_clusters = await self.load_unmatched_clusters()
 
         return DashboardSnapshot(
+            library=library,
             computed_at=current_time,
             latest_rollup_at=latest_rollup_at,
             downloads=downloads,
@@ -229,6 +239,8 @@ class DashboardMetricLoader:
         window_start: datetime,
         previous_start: datetime,
         current_time: datetime,
+        *,
+        active_count: int | None = None,
     ) -> DownloadSummary:
         """Load download funnel metrics for the current and previous windows."""
         time_expr = func.coalesce(
@@ -247,15 +259,11 @@ class DashboardMetricLoader:
         failure_clause = _download_failure_clause()
         terminal_clause = or_(success_clause, failure_clause)
 
-        active_count = int(
-            (
-                await self._session.execute(
-                    select(func.count(DownloadHistory.id)).where(
-                        DownloadHistory.state.in_(_ACTIVE_DOWNLOAD_STATES)
-                    )
-                )
-            ).scalar_one()
-        )
+        if active_count is None:
+            library, _ = await acquisition_summary(
+                self._session, current_time.astimezone(timezone.get_timezone()).date()
+            )
+            active_count = library.active
 
         current_row = (
             await self._session.execute(
@@ -300,23 +308,22 @@ class DashboardMetricLoader:
         current_stats = await self.load_client_reliability_window(window_start, current_time)
         previous_stats = await self.load_client_reliability_window(previous_start, window_start)
 
-        current_total = sum(total for _, total, _ in current_stats)
-        current_successes = sum(successes for _, _, successes in current_stats)
-        previous_total = sum(total for _, total, _ in previous_stats)
-        previous_successes = sum(successes for _, _, successes in previous_stats)
+        current_total = sum(row.total for row in current_stats)
+        current_successes = sum(row.successes for row in current_stats)
+        previous_total = sum(row.total for row in previous_stats)
+        previous_successes = sum(row.successes for row in previous_stats)
 
         worst_client_label: str | None = None
         worst_client_rate: float | None = None
         worst_client_failures = 0
-        for client_label, total, successes in current_stats:
-            if total <= 0:
+        for row in current_stats:
+            if not row.unresolved or not row.total:
                 continue
-            rate = (successes / total) * 100.0
-            failures = total - successes
+            rate = (row.successes / row.total) * 100.0
             if worst_client_rate is None or rate < worst_client_rate:
-                worst_client_label = client_label
+                worst_client_label = row.label
                 worst_client_rate = rate
-                worst_client_failures = failures
+                worst_client_failures = row.unresolved
 
         return ClientReliabilitySummary(
             rate=safe_percent(current_successes, current_total),
@@ -330,8 +337,8 @@ class DashboardMetricLoader:
         self,
         start: datetime,
         end: datetime,
-    ) -> list[tuple[str, int, int]]:
-        """Load per-client terminal download success counts for a window."""
+    ) -> list[ClientWindow]:
+        """Keep terminal history for trends, but only promote outstanding transfer failures."""
         time_expr = func.coalesce(
             DownloadHistory.imported_at,
             DownloadHistory.completed_at,
@@ -341,7 +348,7 @@ class DashboardMetricLoader:
             DownloadHistory.state.in_(_SUCCESS_DOWNLOAD_STATES),
             DownloadHistory.imported_at.is_not(None),
         )
-        failure_clause = _download_failure_clause()
+        failure_clause = _download_failure_clause() & ~post_processing_failure_clause()
         terminal_clause = or_(success_clause, failure_clause)
         rows = (
             await self._session.execute(
@@ -349,6 +356,7 @@ class DashboardMetricLoader:
                     DownloadHistory.download_client,
                     func.count(DownloadHistory.id),
                     func.coalesce(func.sum(case((success_clause, 1), else_=0)), 0),
+                    func.count().filter(failure_clause & current_failure()),
                 )
                 .where(
                     terminal_clause,
@@ -359,31 +367,16 @@ class DashboardMetricLoader:
             )
         ).all()
 
-        result: list[tuple[str, int, int]] = []
-        for client, total, successes in rows:
-            if client is None:
-                continue
-            result.append((_download_client_label(client), int(total or 0), int(successes or 0)))
-        return result
+        return [
+            ClientWindow(_download_client_label(client), total, successes, unresolved)
+            for client, total, successes, unresolved in rows
+            if client is not None
+        ]
 
     async def load_review_debt(self, reference_total: float | None) -> ReviewDebtSummary:
         """Load pending manual review, suggestion, and unmatched-file debt."""
-        pending_count = int(
-            (
-                await self._session.execute(
-                    select(func.count(PendingMatch.id)).where(
-                        PendingMatch.status == PendingMatchStatus.PENDING
-                    )
-                )
-            ).scalar_one()
-        )
-        pending_oldest = (
-            await self._session.execute(
-                select(func.min(PendingMatch.created_at)).where(
-                    PendingMatch.status == PendingMatchStatus.PENDING
-                )
-            )
-        ).scalar_one_or_none()
+        pending_count, lanes = await intervention_summary(self._session)
+        pending_oldest = min((lane.oldest_at for lane in lanes), default=None)
 
         suggestion_count = int(
             (
@@ -425,6 +418,7 @@ class DashboardMetricLoader:
         oldest_at = min(oldest_candidates) if oldest_candidates else None
 
         return ReviewDebtSummary(
+            lanes=lanes,
             pending_matches=pending_count,
             suggestions=suggestion_count,
             unmatched_backlog=unmatched_count,
@@ -439,51 +433,8 @@ class DashboardMetricLoader:
         reference_count: float | None,
     ) -> ReleaseRiskSummary:
         """Load upcoming wanted/download-risk issue counts."""
-        next_72h = today + timedelta(days=3)
-        next_7d = today + timedelta(days=7)
-        at_risk_clause = Issue.status.notin_((IssueStatus.OWNED, IssueStatus.DOWNLOADING))
-
-        next_72h_count = int(
-            (
-                await self._session.execute(
-                    select(func.count(Issue.id)).where(
-                        Issue.release_date.is_not(None),
-                        Issue.release_date >= today,
-                        Issue.release_date <= next_72h,
-                        at_risk_clause,
-                    )
-                )
-            ).scalar_one()
-        )
-        next_7d_count = int(
-            (
-                await self._session.execute(
-                    select(func.count(Issue.id)).where(
-                        Issue.release_date.is_not(None),
-                        Issue.release_date >= today,
-                        Issue.release_date <= next_7d,
-                        at_risk_clause,
-                    )
-                )
-            ).scalar_one()
-        )
-        nearest_release_date = (
-            await self._session.execute(
-                select(func.min(Issue.release_date)).where(
-                    Issue.release_date.is_not(None),
-                    Issue.release_date >= today,
-                    Issue.release_date <= next_72h,
-                    at_risk_clause,
-                )
-            )
-        ).scalar_one_or_none()
-
-        return ReleaseRiskSummary(
-            next_72h_count=next_72h_count,
-            next_7d_count=next_7d_count,
-            nearest_release_date=nearest_release_date,
-            reference_count=reference_count,
-        )
+        _, risk = await acquisition_summary(self._session, today, reference_count)
+        return risk
 
     async def load_search_yield(
         self,
@@ -654,7 +605,8 @@ class DashboardMetricLoader:
                     func.count(DownloadHistory.id),
                 )
                 .where(
-                    _download_failure_clause(),
+                    current_failure(),
+                    ~post_processing_failure_clause(),
                     time_expr >= window_start,
                     time_expr < current_time,
                 )

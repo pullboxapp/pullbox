@@ -60,8 +60,10 @@ def test_dashboard_interpretations_cover_each_actionable_state() -> None:
     risk = SimpleNamespace(next_72h_count=1, nearest_release_date=None)
     assert "quick check" in helpers.release_risk_interpretation(risk)
 
-    reliability = SimpleNamespace(rate=95.0, worst_client_label=None)
-    assert "enough history" in helpers.client_reliability_interpretation(reliability)
+    reliability = SimpleNamespace(rate=None, worst_client_label=None)
+    assert "Waiting on enough" in helpers.client_reliability_interpretation(reliability)
+    reliability.rate = 95.0
+    assert "No unresolved client failures" in helpers.client_reliability_interpretation(reliability)
     reliability.worst_client_label = "SABnzbd"
     assert "nothing looks alarming" in helpers.client_reliability_interpretation(reliability)
 

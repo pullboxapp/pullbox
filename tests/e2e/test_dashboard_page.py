@@ -24,6 +24,7 @@ class TestDashboardPage:
         assert dashboard.page_root.is_visible()
         assert dashboard.mission_control.is_visible()
         assert dashboard.gauge("completion").is_visible()
+        assert dashboard.gauge("monitored").is_visible()
         assert dashboard.gauge("wanted").is_visible()
         assert dashboard.gauge("downloads").is_visible()
         assert dashboard.gauge("health").is_visible()
@@ -65,6 +66,23 @@ class TestDashboardPage:
         assert dashboard.mission_control.is_visible()
         assert dashboard.scoreboard.is_visible()
         assert dashboard.alerts.is_visible()
+
+    def test_attention_refresh_keeps_one_table_and_footer_on_mobile(
+        self, authed_page, seeded_server: str
+    ) -> None:  # type: ignore[no-untyped-def]
+        authed_page.set_viewport_size({"width": 390, "height": 844})
+        dashboard = DashboardPage(authed_page, seeded_server)
+        dashboard.goto()
+        for _ in range(2):
+            run_htmx_ajax_and_wait(
+                authed_page, "/htmx/dashboard/priorities", "#dashboard-attention-region"
+            )
+            assert authed_page.locator("#dashboard-attention-region").count() == 1
+            assert authed_page.get_by_test_id("dashboard-alerts").count() == 1
+            assert authed_page.get_by_test_id("dashboard-download-exceptions").count() == 1
+            assert authed_page.get_by_test_id("dashboard-footer-dock").count() == 1
+            assert dashboard.gauge("monitored").is_visible()
+            assert authed_page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
 
     def test_dashboard_download_exceptions_refresh_keeps_shell_stable_after_sidebar_toggle(
         self,

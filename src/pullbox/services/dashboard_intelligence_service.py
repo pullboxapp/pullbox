@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING
 
@@ -15,6 +16,8 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from sqlalchemy.ext.asyncio import AsyncSession
+
+    from pullbox.services.dashboard_metrics import ClientWindow
 
 from pullbox.core.log_deduper import log_deduped_warning
 from pullbox.core.log_sanitizer import sanitize_log_string
@@ -83,13 +86,6 @@ from pullbox.services.dashboard_types import (
     StorageSummary as StorageSummary,
 )
 
-_ACTIVE_DOWNLOAD_STATES = (
-    DownloadState.QUEUED,
-    DownloadState.SENT,
-    DownloadState.DOWNLOADING,
-    DownloadState.FINALIZING,
-)
-_SUCCESS_DOWNLOAD_STATES = (DownloadState.COMPLETED, DownloadState.IMPORTED)
 _ROLLUP_KEYS = (
     "active_downloads",
     "review_debt_total",
@@ -215,21 +211,7 @@ class DashboardIntelligenceService:
             await self._ensure_daily_storage_snapshot(snapshot.storage, current_time)
             if await self._should_refresh_rollups(snapshot, current_time):
                 await self._persist_rollups(snapshot, current_time)
-                latest_rollup_at = _hour_bucket_start(current_time)
-                snapshot = DashboardSnapshot(
-                    computed_at=snapshot.computed_at,
-                    latest_rollup_at=latest_rollup_at,
-                    downloads=snapshot.downloads,
-                    client_reliability=snapshot.client_reliability,
-                    review_debt=snapshot.review_debt,
-                    release_risk=snapshot.release_risk,
-                    search_yield=snapshot.search_yield,
-                    import_failures=snapshot.import_failures,
-                    health=snapshot.health,
-                    storage=snapshot.storage,
-                    failure_clusters=snapshot.failure_clusters,
-                    unmatched_clusters=snapshot.unmatched_clusters,
-                )
+                snapshot = replace(snapshot, latest_rollup_at=_hour_bucket_start(current_time))
 
         priorities = self._build_priorities(snapshot)
         briefing = self._build_briefing(snapshot, priorities)
@@ -238,6 +220,8 @@ class DashboardIntelligenceService:
         )
 
         return DashboardIntelligence(
+            library=snapshot.library,
+            review_debt=snapshot.review_debt,
             briefing=briefing,
             priorities=tuple(priorities[:5]),
             scorecards=self._build_scorecards(snapshot),
@@ -301,7 +285,7 @@ class DashboardIntelligenceService:
         self,
         start: datetime,
         end: datetime,
-    ) -> list[tuple[str, int, int]]:
+    ) -> list[ClientWindow]:
         """Compatibility facade for per-client reliability windows."""
         return await self._metric_loader().load_client_reliability_window(start, end)
 

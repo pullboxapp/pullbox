@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pullbox.services.dashboard_helpers import (
     age_in_days,
+    count_label,
     days_until,
     delta_from_reference,
     format_count_delta,
@@ -149,7 +150,7 @@ class DashboardPriorityBuilder:
         client_name = snapshot.client_reliability.worst_client_label or "A client"
         return DashboardPriority(
             key="client-failure-cluster",
-            title=f"{client_name} is the weak spot right now.",
+            title=f"Check {client_name} transfers",
             state=priority_state(score),
             state_label=priority_state_label(score),
             score=score,
@@ -158,9 +159,8 @@ class DashboardPriorityBuilder:
                 "behind retries."
             ),
             evidence=(
-                f"{client_name} landed "
-                f"{snapshot.client_reliability.worst_client_failures} failed terminal downloads "
-                "in the last 7 days."
+                "Unresolved transfer failures in the last 7 days: "
+                f"{snapshot.client_reliability.worst_client_failures}."
             ),
             trend_label=format_rate_delta(
                 rate,
@@ -213,10 +213,9 @@ class DashboardPriorityBuilder:
         if snapshot.release_risk.next_72h_count <= 0:
             return None
 
-        days_to_impact = days_until(
-            snapshot.release_risk.nearest_release_date,
-            snapshot.computed_at.date(),
-        )
+        risk = snapshot.release_risk
+        today = risk.today or snapshot.computed_at.date()
+        days_to_impact = days_until(risk.nearest_release_date, today)
         severity = min(
             100,
             45 + snapshot.release_risk.next_72h_count * 12 + max(0, 25 - days_to_impact * 8),
@@ -230,27 +229,35 @@ class DashboardPriorityBuilder:
         imminence = 95 if days_to_impact <= 1 else 75
         score = priority_score(severity, trend, aging, blast, imminence)
 
+        evidence = (
+            f"{count_label(risk.next_72h_count, singular='issue')} due today or in the "
+            "next two days. No registered file or acquisition in progress."
+        )
+        if risk.estimated:
+            evidence += f" Dates estimated from Cover date: {risk.estimated}."
+        arc_only = risk.arc_only == risk.next_72h_count
         return DashboardPriority(
             key="release-coverage-gap",
-            title="A few releases are about to hit without coverage.",
+            title="Upcoming releases without coverage",
             state=priority_state(score),
             state_label=priority_state_label(score),
             score=score,
             why_it_matters=("If these slip by, the backlog gets more expensive to catch up later."),
-            evidence=(
-                f"{snapshot.release_risk.next_72h_count} issues are due in the next 72 hours "
-                "and still aren't owned or downloading."
-            ),
+            evidence=evidence,
             trend_label=format_count_delta(
                 snapshot.release_risk.next_72h_count,
                 snapshot.release_risk.reference_count,
             ),
-            time_label=release_time_label(
-                snapshot.release_risk.nearest_release_date,
-                snapshot.computed_at.date(),
+            time_label=release_time_label(risk.nearest_release_date, today),
+            cta_label="Open issue" if risk.single_issue_id else "Open pull list",
+            cta_href=(
+                f"/issues/{risk.single_issue_id}"
+                if risk.single_issue_id
+                else "/pull-list?filter=arcs"
+                if arc_only
+                else "/pull-list?filter=wanted"
             ),
-            cta_label="Open pull list",
-            cta_href="/pull-list",
+            also_arcs=0 < risk.arc_only < risk.next_72h_count,
         )
 
     def build_search_yield_priority(self, snapshot: DashboardSnapshot) -> DashboardPriority | None:

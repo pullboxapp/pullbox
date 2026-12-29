@@ -12,6 +12,7 @@ from pullbox.models.indexer import IndexerConfig
 from pullbox.models.issue import Issue
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.services.direct_artifact_pack import RECOVERABLE_PACK_FAILURES
+from pullbox.services.issue_acquisition import intervention_lane_clause as intervention_lane_clause
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -70,16 +71,6 @@ def normalize_intervention_lane(lane: str | None) -> str:
     """Return a valid pending-work lane, defaulting to semantic review."""
     normalized = (lane or "").strip().lower()
     return normalized if normalized in INTERVENTION_LANES else "review"
-
-
-def intervention_lane_clause(lane: str) -> ColumnElement[bool]:
-    """Separate failed direct acquisition from semantic matching decisions."""
-    source_kind = func.coalesce(PendingMatch.match_details["source_kind"].as_string(), "")
-    failure_class = PendingMatch.match_details["failure_class"].as_string()
-    recovery = and_(source_kind.in_(("direct", "dc", "client_file")), failure_class.is_not(None))
-    if lane == "recovery":
-        return recovery
-    return ~recovery
 
 
 def normalize_intervention_confidence_filter(confidence: str | None) -> str:

@@ -173,13 +173,12 @@ def review_debt_interpretation(review_debt: ReviewDebtSummary) -> str:
 def release_risk_interpretation(release_risk: ReleaseRiskSummary) -> str:
     """Interpret near-term release coverage risk."""
     if release_risk.next_72h_count <= 0:
-        return "Nothing in the next 72 hours looks exposed."
+        return "No uncovered releases today or in the next two days."
     if release_risk.nearest_release_date is None:
         return "A few releases are close enough to need a quick check."
-    return (
-        "The next uncovered release lands "
-        f"{release_time_label(release_risk.nearest_release_date, date.today()).lower()}."
-    )
+    today = release_risk.today or date.today()
+    timing = release_time_label(release_risk.nearest_release_date, today)
+    return f"Next uncovered release: {timing.lower()}."
 
 
 def client_reliability_interpretation(summary: ClientReliabilitySummary) -> str:
@@ -187,7 +186,7 @@ def client_reliability_interpretation(summary: ClientReliabilitySummary) -> str:
     if summary.rate is None:
         return "Waiting on enough finished downloads to judge reliability."
     if summary.worst_client_label is None:
-        return "No client has enough history yet."
+        return "No unresolved client failures in this period."
     if summary.rate >= 90.0:
         return f"{summary.worst_client_label} is the slowest lane, but nothing looks alarming."
     return f"{summary.worst_client_label} is dragging the average down."

@@ -339,6 +339,42 @@ class TestDashboardRouteContracts:
         assert 'data-testid="dashboard-recent-activity"' in response.text
         assert 'data-testid="dashboard-continue-reading"' not in response.text
 
+    async def test_quiet_dashboard_picks_up_review_and_clears_after_resolution(
+        self, authenticated_client, sec_db, monkeypatch
+    ) -> None:  # type: ignore[no-untyped-def]
+        monkeypatch.setattr(
+            "pullbox.services.dashboard_intelligence_service.shutil.disk_usage",
+            lambda _path: SimpleNamespace(total=1000, used=100, free=900),
+        )
+        initial = await authenticated_client.get("/")
+        assert 'data-testid="dashboard-quiet-note"' in initial.text
+        assert 'hx-get="/htmx/dashboard/priorities"' in initial.text
+        async with sec_db() as s:
+            series = Series(title="Presents", sort_title="Presents", monitored=False)
+            s.add(series)
+            await s.flush()
+            issue = Issue(series_id=series.id, issue_number=65, status=IssueStatus.SKIPPED)
+            s.add(issue)
+            await s.flush()
+            match = PendingMatch(
+                issue_id=issue.id,
+                release_title="Presents",
+                confidence="medium",
+                download_url="https://example.test/review",
+            )
+            s.add(match)
+            await s.commit()
+            alerts = await authenticated_client.get("/htmx/dashboard/priorities")
+            assert 'data-testid="dashboard-alert-review-matches"' in alerts.text
+            assert f"/intervention?tab=queue&amp;search=series:{series.id}" in alerts.text
+            assert "Presents · 1 issue" in alerts.text
+            assert 'data-testid="dashboard-quiet-note"' not in alerts.text
+            match.status = PendingMatchStatus.REJECTED
+            await s.commit()
+        cleared = await authenticated_client.get("/htmx/dashboard/priorities")
+        assert 'data-testid="dashboard-alert-review-matches"' not in cleared.text
+        assert 'data-testid="dashboard-quiet-note"' in cleared.text
+
     async def test_dashboard_continue_shelf_is_bounded_to_eight_cards(
         self,
         authenticated_client,

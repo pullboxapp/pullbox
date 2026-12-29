@@ -21,13 +21,15 @@ from pullbox.services.issue_acquisition import (
 from pullbox.services.search_targets import automatic_search_release_filter, monitored_arc_member
 
 if TYPE_CHECKING:
+    from datetime import date
+
     from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.sql.selectable import Subquery
 
 logger = structlog.get_logger(__name__)
 
 
-def issue_flags(series_ids: set[int] | None = None) -> Subquery:
+def issue_flags(series_ids: set[int] | None = None, *, today: date | None = None) -> Subquery:
     """Share eligibility between library totals and the current page's action links."""
     # Without materialization SQLite repeats the same probes for each aggregate.
     stmt = select(
@@ -39,7 +41,7 @@ def issue_flags(series_ids: set[int] | None = None) -> Subquery:
         acquiring().label("active"),
         pending_review().label("pending"),
         monitored_arc_member().label("arc"),
-        automatic_search_release_filter().label("due"),
+        automatic_search_release_filter(today=today).label("due"),
     )
     if series_ids is not None:
         stmt = stmt.where(Issue.series_id.in_(series_ids))

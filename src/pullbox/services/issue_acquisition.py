@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from sqlalchemy import ColumnElement, String, and_, cast, exists, or_
+from sqlalchemy import ColumnElement, String, and_, cast, exists, func, or_
 
 from pullbox.models.direct_acquisition import DirectAcquisitionAttempt, DirectAcquisitionState
 from pullbox.models.download import DownloadHistory, DownloadState
@@ -85,6 +85,14 @@ def active_direct_download(
 
 def acquiring(*, search_log_id: int | None = None) -> ColumnElement[bool]:
     return active_issue_download() | active_direct_download(search_log_id=search_log_id)
+
+
+def intervention_lane_clause(lane: str) -> ColumnElement[bool]:
+    """Separate failed acquisitions from match decisions on every review surface."""
+    source_kind = func.coalesce(PendingMatch.match_details["source_kind"].as_string(), "")
+    failure_class = PendingMatch.match_details["failure_class"].as_string()
+    recovery = and_(source_kind.in_(("direct", "dc", "client_file")), failure_class.is_not(None))
+    return recovery if lane == "recovery" else ~recovery
 
 
 def pending_review(*, search_log_id: int | None = None) -> ColumnElement[bool]:

@@ -5,6 +5,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from urllib.parse import urlencode
 
 import structlog
 from fastapi import APIRouter, Request
@@ -17,14 +18,22 @@ from starlette.responses import Response
 
 from pullbox.api.deps import AuthenticatedUser, DbSession
 from pullbox.config import get_settings
+from pullbox.core.timezone import get_timezone
 from pullbox.models.download import DownloadHistory, DownloadState
 from pullbox.models.import_job import ImportJob, ImportJobStatus
-from pullbox.models.issue import Issue, IssueStatus
+from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile
 from pullbox.models.search_log import SearchLog
 from pullbox.models.series import Series
+from pullbox.services.dashboard_acquisition import acquisition_summary
+from pullbox.services.dashboard_downloads import download_exceptions
+from pullbox.services.dashboard_helpers import count_label, oldest_age_label
 from pullbox.services.dashboard_intelligence_service import DashboardIntelligence
 from pullbox.services.dashboard_storage_path import resolve_dashboard_storage_path
+from pullbox.services.download_operation_progress import download_recovery_url
+from pullbox.services.issue_acquisition import acquiring
+from pullbox.services.post_processing_operation_progress import post_processing_history_url
+from pullbox.services.post_processing_recovery import last_processing_reason
 from pullbox.services.reading_query_service import list_continue_reading
 from pullbox.ui.dashboard_display import (
     dashboard_completion_tone as dashboard_completion_tone,
@@ -48,6 +57,7 @@ from pullbox.ui.dashboard_recent_activity import (
     build_download_recent_activity_item,
     build_import_recent_activity_item,
 )
+from pullbox.ui.formatters import format_localtime
 from pullbox.ui.reading_presenters import ReadingIssueCardView, present_reading_issues
 
 logger = structlog.get_logger(__name__)
@@ -64,6 +74,7 @@ class DashboardGaugeView:
     value_label: str
     tone: str
     stroke_offset: float
+    description: str = ""
 
 
 @dataclass(frozen=True)
@@ -88,6 +99,7 @@ class DashboardAlertRowView:
     state_label: str
     timing_label: str
     href: str
+    also_arcs: bool = False
 
 
 @dataclass(frozen=True)
@@ -271,22 +283,7 @@ async def load_dashboard_intelligence(
 
 async def load_dashboard_active_download_count(session: AsyncSession) -> int:
     """Return the count used by the downloads gauge and footer strip."""
-    active_states = (
-        DownloadState.QUEUED,
-        DownloadState.SENT,
-        DownloadState.DOWNLOADING,
-        DownloadState.FINALIZING,
-    )
-    return int(
-        (
-            await session.execute(
-                select(func.count(DownloadHistory.id)).where(
-                    DownloadHistory.state.in_(active_states)
-                )
-            )
-        ).scalar_one()
-        or 0
-    )
+    return int(await session.scalar(select(func.count(Issue.id)).where(acquiring())) or 0)
 
 
 async def load_dashboard_download_exceptions(
@@ -294,51 +291,43 @@ async def load_dashboard_download_exceptions(
     current_time: datetime,
 ) -> list[DashboardAlertRowView]:
     """Return recent download failures that need dashboard attention."""
-    exception_states = (DownloadState.FAILED, DownloadState.RETRY_PENDING)
-    exception_rows = list(
-        (
-            await session.execute(
-                select(DownloadHistory)
-                .options(joinedload(DownloadHistory.issue).joinedload(Issue.series))
-                .where(
-                    DownloadHistory.state.in_(exception_states),
-                    or_(
-                        DownloadHistory.error_message.is_(None),
-                        DownloadHistory.error_message != "Cancelled by user",
-                    ),
-                )
-                .order_by(DownloadHistory.updated_at.desc())
-                .limit(5)
-            )
-        ).scalars()
-    )
-
     rows: list[DashboardAlertRowView] = []
-    for download in exception_rows:
+    for download, processing, recovery in await download_exceptions(session):
         issue_label = "Issue context unavailable."
         if download.issue is not None and download.issue.series is not None:
             issue_label = (
                 f"{download.issue.series.title} · #{_issue_number(download.issue.issue_number)}"
             )
 
-        if download.state == DownloadState.RETRY_PENDING:
-            state = "watch"
+        when = download.updated_at
+        retry_at = None
+        href = download_recovery_url(download.id)
+        state, led_tone = "watch", "amber"
+        if recovery:
+            state_label = recovery.label
+            detail = f"{issue_label} {recovery.message}"
+        elif download.state == DownloadState.RETRY_PENDING:
             state_label = "Retry pending"
-            led_tone = "amber"
-            detail = (
-                f"{issue_label} Retrying after: "
-                f"{download.error_message or 'Download client reported a transient failure.'}"
-            )
-            when = download.next_retry_at or download.updated_at
+            detail = f"{issue_label} Pullbox will retry this download."
+            retry_at = download.next_retry_at
+        elif download.state == DownloadState.PAUSED:
+            state_label = "Paused"
+            detail = f"{issue_label} Check the download queue before resuming."
+        elif processing:
+            state_label = "Post-processing"
+            reason = last_processing_reason(download)
+            advice = {
+                "file_metadata": "Library copy saved. Review file metadata.",
+                "file_conversion": "Library copy saved. Check conversion settings.",
+            }.get(reason or "", "Check the file and recovery options in Post-processing.")
+            detail = f"{issue_label} {advice}"
+            href = post_processing_history_url(download.id)
         else:
-            state = "critical"
+            state, led_tone = "critical", "red"
             state_label = "Failed"
-            led_tone = "red"
-            detail = (
-                f"{issue_label} "
-                f"{download.error_message or 'Download processing stopped with an unknown error.'}"
-            )
-            when = download.completed_at or download.updated_at
+            detail = f"{issue_label} Check the transfer in Downloads history."
+            when = download.completed_at or when
+            href = "/downloads?" + urlencode({"tab": "history", "search": download.title})
 
         rows.append(
             DashboardAlertRowView(
@@ -348,8 +337,12 @@ async def load_dashboard_download_exceptions(
                 detail=detail,
                 state=state,
                 state_label=state_label,
-                timing_label=dashboard_relative_time_label(when, current_time),
-                href="/downloads?tab=history",
+                timing_label=(
+                    f"Retry at {format_localtime(retry_at)}"
+                    if retry_at and retry_at > current_time
+                    else dashboard_relative_time_label(when, current_time)
+                ),
+                href=href,
             )
         )
 
@@ -359,28 +352,12 @@ async def load_dashboard_download_exceptions(
 async def load_dashboard_first_run_counts(session: AsyncSession) -> dict[str, int]:
     """Return first-run summary counts for the onboarding dashboard state."""
     total_series = int((await session.execute(select(func.count(Series.id)))).scalar_one() or 0)
-    total_issues = int((await session.execute(select(func.count(Issue.id)))).scalar_one() or 0)
-    wanted_count = int(
-        (
-            await session.execute(
-                select(func.count(Issue.id)).where(Issue.status == IssueStatus.WANTED)
-            )
-        ).scalar_one()
-        or 0
-    )
-    owned_count = int(
-        (
-            await session.execute(
-                select(func.count(Issue.id)).where(Issue.status == IssueStatus.OWNED)
-            )
-        ).scalar_one()
-        or 0
-    )
+    library, _ = await acquisition_summary(session, datetime.now(get_timezone()).date())
     return {
         "total_series": total_series,
-        "total_issues": total_issues,
-        "wanted_count": wanted_count,
-        "owned_count": owned_count,
+        "total_issues": library.total,
+        "wanted_count": library.wanted,
+        "owned_count": library.owned,
     }
 
 
@@ -404,25 +381,14 @@ async def build_dashboard_view(
     monitored_count = int(series_counts[1] or 0)
     paused_count = max(0, total_series - monitored_count)
 
-    issue_counts = (
-        await session.execute(
-            select(
-                func.count(Issue.id),
-                func.coalesce(
-                    func.sum(case((Issue.status == IssueStatus.OWNED, 1), else_=0)),
-                    0,
-                ),
-                func.coalesce(
-                    func.sum(case((Issue.status == IssueStatus.WANTED, 1), else_=0)),
-                    0,
-                ),
-            )
-        )
-    ).one()
-    total_issues = int(issue_counts[0] or 0)
-    owned_count = int(issue_counts[1] or 0)
-    wanted_count = int(issue_counts[2] or 0)
-    completion_percent = round((owned_count / total_issues) * 100) if total_issues > 0 else 0
+    library = dashboard.library
+    total_issues = library.total
+    owned_count = library.owned
+    wanted_count = library.wanted
+    completion_percent = round(100 * owned_count / total_issues) if total_issues else 0
+    monitored_percent = (
+        round(100 * library.monitored_owned / library.monitored) if library.monitored else 0
+    )
 
     imported_time_expr = func.coalesce(
         DownloadHistory.imported_at,
@@ -464,7 +430,7 @@ async def build_dashboard_view(
     library_size_bytes = int(library_metrics[0] or 0)
     weekly_library_growth_bytes = int(library_metrics[1] or 0)
 
-    active_download_count = await load_dashboard_active_download_count(session)
+    active_download_count = dashboard.live_pulse.active_downloads
     download_exceptions = tuple(await load_dashboard_download_exceptions(session, current_time))
     recent_activity = tuple(await load_dashboard_recent_activity(session, current_time))
     alerts = tuple(build_dashboard_alert_rows(dashboard))
@@ -479,7 +445,8 @@ async def build_dashboard_view(
     gauges = (
         DashboardGaugeView(
             key="completion",
-            label="Completion",
+            label="Library",
+            description=f"{owned_count:,} of {total_issues:,} issues owned across all series",
             value_label=f"{completion_percent}%",
             tone=dashboard_completion_tone(completion_percent),
             stroke_offset=dashboard_gauge_offset(
@@ -487,17 +454,30 @@ async def build_dashboard_view(
             ),
         ),
         DashboardGaugeView(
+            key="monitored",
+            label="Monitored",
+            description=(
+                f"{library.monitored_owned:,} of {library.monitored:,} issues owned "
+                "in monitored series"
+            ),
+            value_label=f"{monitored_percent}%" if library.monitored else "—",
+            tone=dashboard_completion_tone(monitored_percent) if library.monitored else "neutral",
+            stroke_offset=dashboard_gauge_offset(monitored_percent / 100.0),
+        ),
+        DashboardGaugeView(
             key="wanted",
             label="Wanted",
+            description="Wanted issues on monitored series without a file or active acquisition",
             value_label=str(wanted_count),
             tone="info",
             stroke_offset=dashboard_gauge_offset(
-                (wanted_count / total_issues) if total_issues > 0 else 0.0
+                (wanted_count / library.monitored) if library.monitored else 0.0
             ),
         ),
         DashboardGaugeView(
             key="downloads",
-            label="Downloads",
+            label="Acquiring",
+            description="Issues in progress, including paused, retrying and awaiting import",
             value_label=str(active_download_count),
             tone="warning" if active_download_count > 0 else "neutral",
             stroke_offset=dashboard_gauge_offset(min(active_download_count / 10.0, 1.0)),
@@ -583,9 +563,62 @@ async def build_dashboard_view(
 def build_dashboard_alert_rows(
     dashboard: DashboardIntelligence,
 ) -> list[DashboardAlertRowView]:
-    """Convert ranked priorities into the prototype alerts table."""
-    visible = [priority for priority in dashboard.priorities if priority.score >= 40]
+    """Keep explicit decisions independent of the ranked operational alerts."""
     rows: list[DashboardAlertRowView] = []
+    debt = dashboard.review_debt
+    for lane in debt.lanes:
+        tab = "recovery" if lane.recovery else "queue"
+        scope = f"&search=series:{lane.series_id}" if lane.series_id else ""
+        label = count_label(lane.issues, singular="issue")
+        rows.append(
+            DashboardAlertRowView(
+                key="download-recovery" if lane.recovery else "review-matches",
+                led_tone="amber",
+                title="Download recovery" if lane.recovery else "Review matches in Intervention",
+                detail=f"{lane.series_title} · {label}" if lane.series_title else label,
+                state="watch",
+                state_label="Needs review",
+                timing_label=oldest_age_label(lane.oldest_at, dashboard.freshness),
+                href=f"/intervention?tab={tab}{scope}",
+            )
+        )
+    if dashboard.library.checks:
+        rows.append(
+            DashboardAlertRowView(
+                key="issue-checks",
+                led_tone="amber",
+                title="Check issue records",
+                detail=(
+                    f"{count_label(dashboard.library.checks, singular='issue')} "
+                    "without a verified file or transfer."
+                ),
+                state="watch",
+                state_label="Needs review",
+                timing_label="Open",
+                href="/pull-list?filter=review",
+            )
+        )
+    if debt.unmatched_backlog or debt.suggestions:
+        rows.append(
+            DashboardAlertRowView(
+                key="import-review",
+                led_tone="amber",
+                title="Review imported files",
+                detail=(
+                    f"Unmatched files: {debt.unmatched_backlog}. "
+                    f"Pending suggestions: {debt.suggestions}."
+                ),
+                state="watch",
+                state_label="Needs review",
+                timing_label="Open",
+                href="/import?tab=follow-up",
+            )
+        )
+    visible = [
+        priority
+        for priority in dashboard.priorities
+        if priority.score >= 40 and priority.key not in {"review-debt-aging", "unmatched-growth"}
+    ]
     for priority in visible[:5]:
         rows.append(
             DashboardAlertRowView(
@@ -597,6 +630,7 @@ def build_dashboard_alert_rows(
                 state_label=priority.state_label,
                 timing_label=priority.time_label,
                 href=priority.cta_href,
+                also_arcs=priority.also_arcs,
             )
         )
     return rows
@@ -795,8 +829,14 @@ async def dashboard_priorities_partial(
     dashboard_view = await build_dashboard_view(session, dashboard_payload)
     return _templates().TemplateResponse(
         request,
-        "partials/dashboard_priorities.html",
-        _ctx(request, user, dashboard=dashboard_payload, dashboard_view=dashboard_view),
+        "partials/dashboard_attention.html",
+        _ctx(
+            request,
+            user,
+            dashboard=dashboard_payload,
+            dashboard_view=dashboard_view,
+            refresh_footer=True,
+        ),
     )
 
 
