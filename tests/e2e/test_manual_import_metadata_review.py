@@ -252,7 +252,7 @@ def test_manual_editor_requires_updated_preview_and_replacement_consent(
 ):
     page = authed_page
     page.set_viewport_size({"width": width, "height": 780})
-    endpoint = "**/api/v1/issues/2/import-file"
+    endpoint = "**/api/v1/issues/8/import-file"
     starts = []
 
     def preview(route):
@@ -309,17 +309,17 @@ def test_manual_editor_requires_updated_preview_and_replacement_consent(
 
     def start(route):
         starts.append(route.request.post_data_json)
-        route.fulfill(status=202, json={"issue_id": 2, "state": "running", "message": "Importing"})
+        route.fulfill(status=202, json={"issue_id": 8, "state": "running", "message": "Importing"})
 
     page.route(endpoint + "/metadata-preview", preview)
     page.route(endpoint + "/start", start)
     page.route(
         endpoint + "/progress",
         lambda route: route.fulfill(
-            json={"issue_id": 2, "state": "running", "current_file_progress_pct": 40}
+            json={"issue_id": 8, "state": "running", "current_file_progress_pct": 40}
         ),
     )
-    page.goto(f"{seeded_server}/issues/2")
+    page.goto(f"{seeded_server}/issues/8")
     page.evaluate("theme => applyTheme(theme)", theme)
     page.evaluate(
         """() => Alpine.$data(document.querySelector('[data-testid="issue-detail-page"]')).applyImportFileSelection({path:'/imports/manual-editor.cbz',name:'manual-editor.cbz',size:100})"""
@@ -371,7 +371,7 @@ def test_manual_import_reviews_fields_before_start(
     page = authed_page
     page.set_viewport_size({"width": width, "height": 1000})
     starts = []
-    endpoint = "**/api/v1/issues/2/import-file"
+    endpoint = "**/api/v1/issues/8/import-file"
 
     def preview(route):
         selected = route.request.post_data_json.get("choices", {}).get("issue.title")
@@ -398,7 +398,7 @@ def test_manual_import_reviews_fields_before_start(
 
     def start(route):
         starts.append(route.request.post_data_json)
-        route.fulfill(status=202, json={"issue_id": 2, "state": "running", "message": "Importing"})
+        route.fulfill(status=202, json={"issue_id": 8, "state": "running", "message": "Importing"})
 
     page.route(endpoint + "/metadata-preview", preview)
     page.route(endpoint + "/start", start)
@@ -406,13 +406,13 @@ def test_manual_import_reviews_fields_before_start(
         endpoint + "/progress",
         lambda route: route.fulfill(
             json={
-                "issue_id": 2,
+                "issue_id": 8,
                 "state": "running",
                 "current_file_progress_pct": 40,
             }
         ),
     )
-    page.goto(f"{seeded_server}/issues/2")
+    page.goto(f"{seeded_server}/issues/8")
     page.evaluate("theme => applyTheme(theme)", theme)
     expect(page.locator("html")).to_have_attribute("data-theme", theme)
     page.evaluate("""() => Alpine.$data(document.querySelector('[data-testid="issue-detail-page"]'))
@@ -486,7 +486,7 @@ def test_long_manual_review_scrolls_between_visible_header_and_actions(
         },
     ]
     page.route(
-        "**/api/v1/issues/2/import-file/metadata-preview",
+        "**/api/v1/issues/8/import-file/metadata-preview",
         lambda route: route.fulfill(
             headers={"X-Pullbox-Import-Target": "unowned"},
             json={
@@ -497,7 +497,7 @@ def test_long_manual_review_scrolls_between_visible_header_and_actions(
             },
         ),
     )
-    page.goto(f"{seeded_server}/issues/2")
+    page.goto(f"{seeded_server}/issues/8")
     page.evaluate("theme => applyTheme(theme)", theme)
     shell_scroll = page.locator("#content").evaluate("el => el.scrollTop")
     page.evaluate("""() => Alpine.$data(document.querySelector('[data-testid="issue-detail-page"]'))

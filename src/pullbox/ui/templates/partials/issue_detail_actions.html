@@ -4,7 +4,7 @@
 {% set danger_action_classes = "btn-danger" %}
 
 <div data-testid="issue-detail-actions" class="series-domain-actions-buttons">
-  {% if issue.status.value in ["wanted", "unknown"] %}
+  {% if action.searchable %}
   <button
     :disabled="searching"
     data-testid="issue-action-search"
@@ -78,6 +78,7 @@
     x-bind:aria-live="statusIsError ? 'assertive' : 'polite'"
     class="sr-only"
   ></span>
+  {% if not action.active %}
   <button
     @click="openImportFileBrowser()"
     data-testid="issue-action-import"
@@ -88,7 +89,9 @@
     </svg>
     Import File
   </button>
+  {% endif %}
 
+  {% if action.can_browse %}
   <button
     data-testid="issue-action-manual-search"
     @click="openManualSearchModal()"
@@ -97,10 +100,11 @@
     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
       <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z"/>
     </svg>
-    {% if issue.status.value == "owned" %}Find alternative{% else %}Manual search{% endif %}
+    {% if action.status == "owned" %}Find alternative{% else %}Manual search{% endif %}
   </button>
+  {% endif %}
 
-  {% if issue.status.value == "owned" and issue.library_file %}
+  {% if issue.status.value == "owned" and issue.library_file and not action.active %}
   <button
     data-testid="issue-action-delete-file"
     x-ref="issueDeleteAction"
@@ -121,14 +125,14 @@
   </button>
   {% endif %}
 
-  {% if issue.status.value in ["wanted", "skipped", "unknown"] %}
+  {% if action.can_monitor %}
   <button
     data-testid="issue-action-toggle"
-    @click="toggleIssueStatus()"
+    @click="toggleIssueStatus('{{ action.status }}')"
     :disabled="togglingStatus"
     class="{{ secondary_action_classes }}"
   >
-    <span x-show="!togglingStatus">{% if issue.status.value == "wanted" %}Mark Skipped{% else %}Mark Wanted{% endif %}</span>
+    <span x-show="!togglingStatus">{% if action.status == "wanted" %}Mark Skipped{% else %}Mark Wanted{% endif %}</span>
     <span x-show="togglingStatus" x-cloak class="flex items-center gap-1.5">
       <svg class="w-3.5 h-3.5 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/></svg>
       Updating...

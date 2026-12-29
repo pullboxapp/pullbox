@@ -20155,6 +20155,47 @@ function readerMixin(config) {
   };
 }
 
+// Both detail pages use the same endpoint. HTTP 200 may still mean no handoff.
+async function searchIssueWithFeedback(url, label, token, notify) {
+  try {
+    var response = await fetch(url, { method: "POST", headers: { "X-CSRF-Token": token } });
+    var data = await response.json();
+    if (!response.ok || !data || !data.status) {
+      var error = data && (data.error || data.detail);
+      notify((typeof error === "string" ? error : error && error.message) || "Search failed", "error");
+      return;
+    }
+    var message = typeof data.message === "string" ? data.message : "";
+    switch (data.status) {
+      case "downloading":
+        notify("Grabbed " + label + " successfully", "success");
+        break;
+      case "queued":
+        notify(message || "Queued " + label + " for review", "info");
+        break;
+      case "no_results":
+        notify("No results found for " + label, "warning");
+        break;
+      case "no_clients":
+        notify("No search sources are configured. Check Settings.", "warning");
+        break;
+      case "unconfirmed":
+      case "retry_pending":
+        notify(message || "Request unconfirmed. Check Downloads.", "warning");
+        break;
+      case "source_unavailable":
+        message = message || "Matches found, but downloads could not be queued.";
+        if (Array.isArray(data.notices)) message += " " + data.notices.join(" ");
+        notify(message.trim(), "warning");
+        break;
+      default:
+        notify(message || "No eligible match was queued.", "info");
+    }
+  } catch {
+    notify("Search failed", "error");
+  }
+}
+
 function issueDetailPage(config) {
   var cfg = config || {};
 
@@ -20236,31 +20277,26 @@ function issueDetailPage(config) {
       var self = this;
       if (self.searching) return;
       self.searching = true;
-      fetch(cfg.searchUrl, {
-        method: "POST",
-        headers: { "X-CSRF-Token": self.csrfToken() },
-      })
-        .then(function (response) {
-          if (!response.ok) throw new Error("Search failed");
-          self.dispatchToast("Search initiated for " + (cfg.issueLabel || "this issue"), "success");
-        })
-        .catch(function () {
-          self.dispatchToast("Search failed", "error");
-        })
-        .finally(function () {
-          self.searching = false;
-        });
+      return searchIssueWithFeedback(
+        cfg.searchUrl, cfg.issueLabel || "this issue", self.csrfToken(), self.dispatchToast.bind(self)
+      ).finally(function () {
+        self.searching = false;
+      });
     },
 
-    toggleIssueStatus: function () {
+    toggleIssueStatus: function (expected) {
       var self = this;
       if (self.togglingStatus) return;
       self.togglingStatus = true;
       fetch(cfg.toggleUrl, {
         method: "POST",
-        headers: { "X-CSRF-Token": self.csrfToken() },
+        headers: { "X-CSRF-Token": self.csrfToken(), "X-Pullbox-Expected-Status": expected },
       })
         .then(function (response) {
+          if (response.status === 409) {
+            self.dispatchToast("Issue status changed. Reload before trying again.", "warning");
+            return;
+          }
           if (!response.ok) throw new Error("Toggle failed");
           window.location.reload();
         })
@@ -20868,6 +20904,11 @@ function seriesDetailPage(config) {
     monitored: false,
     saving: false,
     statusSaving: false,
+    searchableCount: cfg.searchableCount || 0,
+    syncSearchableCount: function () {
+      var panel = document.getElementById("series-issues-panel");
+      if (panel) this.searchableCount = Number(panel.dataset.searchable || 0);
+    },
     refreshing: false,
     searching: false,
     metadataSyncing: false,
@@ -21131,63 +21172,7 @@ function seriesDetailPage(config) {
         spinner: true,
       });
 
-      fetch(issue.downloadUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-CSRF-Token": self.csrfToken(),
-        },
-      })
-        .then(function (response) {
-          return response
-            .json()
-            .catch(function () {
-              return {};
-            })
-            .then(function (data) {
-              return { ok: response.ok, data: data };
-            });
-        })
-        .then(function (result) {
-          var data = result.data || {};
-          if (!result.ok) {
-            var message =
-              data.error && data.error.message
-                ? data.error.message
-                : typeof data.error === "string"
-                  ? data.error
-                  : "Search failed";
-            emitToast(message, "error");
-            return;
-          }
-
-          if (data.status === "downloading") {
-            emitToast("Grabbed " + issue.label + " successfully", "success");
-          } else if (data.status === "queued") {
-            emitToast("Queued " + issue.label + " for review", "info");
-          } else if (data.status === "no_results") {
-            emitToast("No results found for " + issue.label, "warning");
-          } else if (data.status === "unconfirmed") {
-            emitToast(data.message || "Request unconfirmed. Check Downloads.", "warning");
-          } else if (data.status === "source_unavailable") {
-            var queueMessage = data.message || "Matches found, but downloads could not be queued.";
-            if (Array.isArray(data.notices) && data.notices.length) {
-              queueMessage += " " + data.notices.join(" ");
-            }
-            emitToast(queueMessage, "warning");
-          } else {
-            var infoMessage =
-              data.error && data.error.message
-                ? data.error.message
-                : typeof data.error === "string"
-                  ? data.error
-                  : data.message || "Search completed";
-            emitToast(infoMessage, "info");
-          }
-        })
-        .catch(function () {
-          emitToast("Search failed", "error");
-        })
+      return searchIssueWithFeedback(issue.downloadUrl, issue.label, self.csrfToken(), emitToast)
         .finally(function () {
           self.setIssueAutoSearching(issue.id, false);
         });

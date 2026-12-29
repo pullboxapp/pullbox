@@ -103,7 +103,7 @@ class TestSeriesDetailPage:
         seeded_server: str,
     ) -> None:
         series = SeriesDetailPage(authed_page, seeded_server)
-        series.goto(1)
+        series.goto(3)
         authed_page.route(
             "**/api/v1/issues/*/download",
             lambda route: route.fulfill(
@@ -735,7 +735,7 @@ class TestSeriesDetailPage:
         seeded_server: str,  # type: ignore[no-untyped-def]
     ) -> None:
         series = SeriesDetailPage(authed_page, seeded_server)
-        series.goto(1)
+        series.goto(3)
 
         series.select_issue_status_filter("wanted")
 
@@ -772,7 +772,7 @@ class TestSeriesDetailPage:
         authed_page.on("pageerror", lambda error: page_errors.append(str(error)))
 
         series = SeriesDetailPage(authed_page, seeded_server)
-        series.goto(1)
+        series.goto(3)
 
         series.select_issue_status_filter("downloading")
 
@@ -799,7 +799,7 @@ class TestSeriesDetailPage:
     ) -> None:
         authed_page.set_viewport_size({"width": 1280, "height": 700})
         series = SeriesDetailPage(authed_page, seeded_server)
-        series.goto(1)
+        series.goto(3)
 
         series.select_issue_status_filter("downloading")
 

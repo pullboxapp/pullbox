@@ -663,13 +663,13 @@ async def test_issue_response_and_search_log_grab_helpers(
         assert response.series_title == "Absolute Superman"
         assert response.has_file is True
         assert (await issues_api.get_issue(issue.id, object(), session)).id == issue.id
-        updated = await issues_api.update_issue(
-            issue.id,
-            IssueUpdate(status=IssueStatus.SKIPPED),
-            object(),
-            session,
-        )
-        assert updated.status == IssueStatus.SKIPPED
+        with pytest.raises(HTTPException) as conflict:
+            await issues_api.update_issue(
+                issue.id, IssueUpdate(status=IssueStatus.SKIPPED), object(), session
+            )
+        assert conflict.value.status_code == 409
+        assert issue.status == IssueStatus.WANTED
+        assert (await issues_api.get_issue(issue.id, object(), session)).has_file
         with pytest.raises(NotFoundError):
             await issues_api._load_issue_response(session, 99999)
 
@@ -692,6 +692,11 @@ async def test_issue_response_and_search_log_grab_helpers(
         )
         session.add(other_issue)
         await session.flush()
+        updated = await issues_api.update_issue(
+            other_issue.id, IssueUpdate(status=IssueStatus.SKIPPED), object(), session
+        )
+        assert updated.status == IssueStatus.SKIPPED
+        assert other_issue.manual_skip
         mismatched_log = SearchLog(
             issue_id=other_issue.id,
             series_title="Other",

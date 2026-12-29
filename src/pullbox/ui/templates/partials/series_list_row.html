@@ -88,11 +88,12 @@
     <div class="series-mission-control-actions">
       <button
         type="button"
-        class="series-mission-control-action-btn{% if item.wanted_count == 0 or not s.monitored %} disabled{% endif %}"
-        data-tip="{{ 'Fully owned' if item.wanted_count == 0 else ('Series paused' if not s.monitored else 'Search missing') }}"
+        class="series-mission-control-action-btn{% if item.searchable_count == 0 or not s.monitored %} disabled{% endif %}"
+        data-tip="{{ 'Series paused' if not s.monitored else ('No eligible wanted issues' if not item.searchable_count else 'Search missing') }}"
+        {% if not item.searchable_count or not s.monitored %}disabled{% endif %}
         data-tip-pos="left"
         data-tip-size="narrow"
-        @click="runRowSearch({ id: {{ s.id }}, title: {{ s.title|tojson|forceescape }}, disabled: {{ 'true' if item.wanted_count == 0 or not s.monitored else 'false' }} })"
+        @click="runRowSearch({ id: {{ s.id }}, title: {{ s.title|tojson|forceescape }}, disabled: {{ 'true' if item.searchable_count == 0 or not s.monitored else 'false' }} })"
       >
         <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
           <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z"></path>

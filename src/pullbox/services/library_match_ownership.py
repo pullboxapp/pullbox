@@ -24,11 +24,11 @@ from pullbox.core.file_safety import (
     run_safety_checks,
 )
 from pullbox.core.library_file_ownership import build_file_identity_signature
-from pullbox.models.download import DownloadHistory, DownloadState
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.issue_variant import LibraryFileVariant
 from pullbox.models.library import LibraryFile, LibraryFileStorageMode, LibraryRoot, MatchConfidence
 from pullbox.services.download_identity import FileIdentityError
+from pullbox.services.issue_acquisition import acquiring, registered_file
 from pullbox.services.issue_file_service import mark_file_removed
 from pullbox.services.library_match_identity import MatchEvidence, read_evidence, verify_target
 from pullbox.services.library_mutation_coordination import (
@@ -167,21 +167,13 @@ async def assignment_statuses(session: AsyncSession, issues: list[Issue]) -> dic
 
     result = {issue.id: issue.status for issue in issues}
     for ids in batched(result, 400):
-        busy = await session.scalars(
-            select(DownloadHistory.issue_id).where(
-                DownloadHistory.issue_id.in_(ids),
-                DownloadHistory.state.not_in([DownloadState.FAILED, DownloadState.IMPORTED]),
-                DownloadHistory.imported_at.is_(None),
-            )
-        )
-        for iid in busy:
-            if iid is not None and result[iid] != IssueStatus.OWNED:
-                result[iid] = IssueStatus.DOWNLOADING
-        for primary_id in await session.scalars(
-            select(LibraryFile.issue_id).where(LibraryFile.issue_id.in_(ids))
+        for iid, owned, active in await session.execute(
+            select(Issue.id, registered_file(), acquiring()).where(Issue.id.in_(ids))
         ):
-            if primary_id is not None:
-                result[primary_id] = IssueStatus.OWNED
+            if owned:
+                result[iid] = IssueStatus.OWNED
+            elif active and result[iid] != IssueStatus.OWNED:
+                result[iid] = IssueStatus.DOWNLOADING
     return result
 
 

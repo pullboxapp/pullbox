@@ -12,6 +12,7 @@
 
 <section id="series-issues-panel"
      data-issues-version="{{ issues_version }}"
+     data-searchable="{{ searchable_count }}"
      data-testid="series-detail-issues-section"
      x-data="seriesIssuesPanel()"
      x-init="init()"
@@ -30,6 +31,7 @@
           <span class="pill pill-success">{{ owned_count }} owned</span>
           <span class="pill pill-info">{{ wanted_count }} wanted</span>
           <span class="pill pill-warning">{{ downloading_count }} dl</span>
+          {% if review_count %}<span class="pill pill-warning">{{ review_count }} {{ "needs" if review_count == 1 else "need" }} review</span>{% endif %}
           {% include "partials/series_reading_summary.html" %}
         </div>
       </div>
@@ -43,6 +45,7 @@
             ("owned", "Owned"),
             ("downloading", "Downloading"),
             ("skipped", "Skipped"),
+            ("review", "Needs review"),
           ],
           root_testid="series-detail-issues-status-select",
           hx_get="/htmx/series/" ~ series.id ~ "/issues",

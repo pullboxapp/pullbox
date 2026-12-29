@@ -60,6 +60,7 @@ from pullbox.services.airdcpp_route_tokens import (
     get_airdcpp_route_token_store,
 )
 from pullbox.services.deletion_preview import DeletePreview, DeleteScope
+from pullbox.services.detail_acquisition import detail_state, set_monitoring
 from pullbox.services.direct_acquisition_planner_service import (
     DirectAcquisitionPlanningError,
     plan_direct_acquisition,
@@ -720,7 +721,13 @@ async def update_issue(
 ) -> IssueResponse:
     """Update an issue's status or metadata."""
     if body.status is not None:
-        await IssueService.mark_status(session, issue_id, body.status)
+        issue = await IssueService.get_by_id(session, issue_id)
+        if body.status not in {IssueStatus.WANTED, IssueStatus.SKIPPED} or not await set_monitoring(
+            session, issue, wanted=body.status == IssueStatus.WANTED
+        ):
+            raise HTTPException(
+                409, detail="Only available issues can be marked Wanted or Skipped."
+            )
     return await _load_issue_response(session, issue_id)
 
 
@@ -822,6 +829,30 @@ async def get_search_results(
     )
 
 
+async def _check_manual_grab(session: DbSession, issue_id: int) -> None:
+    if await held_download_id(session, issue_id) is not None:
+        raise HTTPException(409, detail=UNCONFIRMED)
+    state = await detail_state(session, issue_id)
+    if state.recovery and not (state.active or state.match or state.stale):
+        from pullbox.core.partial_issue import needs_complete_copy
+        from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
+
+        recoveries = (
+            await session.execute(
+                select(PendingMatch.match_details, PendingMatch.release_title).where(
+                    PendingMatch.issue_id == issue_id,
+                    PendingMatch.status == PendingMatchStatus.PENDING,
+                )
+            )
+        ).all()
+        if recoveries and all(
+            needs_complete_copy(details or {}, title) for details, title in recoveries
+        ):
+            return
+    if not state.can_browse and (reason := state.blocked):
+        raise HTTPException(409, detail=reason[1])
+
+
 @router.post("/{issue_id}/grab", status_code=201)
 async def grab_release(
     issue_id: int,
@@ -842,6 +873,7 @@ async def grab_release(
     issue = issue_result.unique().scalar_one_or_none()
     if not issue:
         raise NotFoundError("Issue", issue_id)
+    await _check_manual_grab(session, issue_id)
     replace_existing_file = issue.library_file is not None
 
     built = await build_domain_download_service(session)
@@ -936,8 +968,6 @@ async def grab_direct_release(
     attempt = await session.get(DirectAcquisitionAttempt, body.direct_attempt_id)
     if attempt is None or attempt.issue_id != issue_id:
         raise NotFoundError("Direct acquisition", body.direct_attempt_id)
-    if await held_download_id(session, issue_id) is not None:
-        raise HTTPException(status_code=409, detail=UNCONFIRMED)
 
     issue_result = await session.execute(
         select(Issue).options(joinedload(Issue.library_file)).where(Issue.id == issue_id)
@@ -945,6 +975,7 @@ async def grab_direct_release(
     issue = issue_result.unique().scalar_one_or_none()
     if issue is None:
         raise NotFoundError("Issue", issue_id)
+    await _check_manual_grab(session, issue_id)
     attempt.replace_existing_file = issue.library_file is not None
 
     try:
@@ -1069,6 +1100,7 @@ async def grab_direct_connect_release(
         )
     )
     if existing_intent is None:
+        await _check_manual_grab(session, issue_id)
         active_download = await session.scalar(
             select(DownloadHistory.id)
             .where(
@@ -1153,7 +1185,6 @@ async def download_issue(
     if not issue:
         raise NotFoundError("Issue", issue_id)
 
-    issue_was_skipped = issue.status == IssueStatus.SKIPPED
     if (held := await held_download_id(session, issue_id)) is not None:
         return {
             "issue_id": issue_id,
@@ -1161,6 +1192,10 @@ async def download_issue(
             "message": UNCONFIRMED,
             "download_id": held,
         }
+
+    state = await detail_state(session, issue_id)
+    if reason := state.blocked:
+        return {"issue_id": issue_id, "status": reason[0], "message": reason[1]}
 
     bundle = await _run_issue_search(
         session,
@@ -1177,11 +1212,6 @@ async def download_issue(
             outcome=outcome,
             search_time_ms=bundle.search_time_ms + int((time.monotonic() - started_at) * 1000),
         )
-    # Searching a skipped issue implicitly marks it as wanted. Do this after
-    # the search setup transaction has been released so slow indexer calls do
-    # not hold a write transaction open.
-    if issue_was_skipped:
-        issue.status = IssueStatus.WANTED
     if bundle.runtime is None:
         session.add(
             _build_issue_search_log(
@@ -1231,9 +1261,15 @@ async def download_issue(
     search_log = _build_issue_search_log(bundle, search_type=SearchType.AUTOMATED)
     session.add(search_log)
     await session.flush()
+
+    async def still_eligible() -> bool:
+        current = await detail_state(session, issue_id, search_log_id=search_log.id)
+        return current.searchable
+
     routed = await route_search_acquisition(
         session,
         outcome=bundle.outcome,
+        eligibility_check=still_eligible,
         search_log_id=search_log.id,
         eval_kwargs=bundle.runtime.eval_kwargs,
         type_thresholds=bundle.runtime.type_thresholds,
@@ -1288,6 +1324,9 @@ async def download_issue(
     messages = {
         "unconfirmed": UNCONFIRMED,
         "source_unavailable": "Matches found, but downloads could not be queued.",
+        "no_longer_eligible": (
+            "Issue status changed during search. No download was submitted. Reload Issue Details."
+        ),
         "already_downloading": "This issue already has an active download.",
         "already_owned": (
             "This issue already has a library file; use Find Alternative to replace it."

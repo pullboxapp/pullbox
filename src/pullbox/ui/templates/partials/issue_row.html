@@ -1,5 +1,6 @@
 {% from "components/status_badge.html" import status_badge %}
 {% set reading = issue_reading_views.get(issue.id) %}
+{% set action = issue_actions[issue.id] %}
 {% set import_suffix = '?import_source=copy' if request.query_params.get('import_source') == 'copy' else '' %}
 
 <tr
@@ -69,7 +70,7 @@
   </td>
   {% endif %}
   <td class="series-domain-issue-status">
-    {{ status_badge(issue.status.value) }}
+    {% include "partials/issue_acquisition_status.html" %}
   </td>
   <td class="series-domain-issue-actions-cell hidden sm:table-cell">
     <div class="series-domain-issue-actions">
@@ -90,7 +91,7 @@
         </svg>
       </a>
     {% endif %}
-    {% if issue.status.value in ["wanted", "skipped", "unknown"] %}
+    {% if action.searchable %}
       <button data-testid="series-issue-auto-search"
               aria-label="Search"
               @click="runIssueAutoSearch({
@@ -111,6 +112,8 @@
           <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
         </svg>
       </button>
+    {% endif %}
+    {% if action.can_browse and action.status != "owned" %}
       <button data-testid="series-issue-manual-search" aria-label="Manual search" @click="window.dispatchEvent(new CustomEvent('open-search', { detail: { issueId: {{ issue.id }}, issueNum: {{ issue.issue_number|issue_num(issue.issue_number_text|default(none))|tojson|forceescape }}, seriesTitle: {{ series.title|tojson|forceescape }}, seriesYear: {{ (series.year_start or '')|string|tojson|forceescape }} } }))"
               class="series-domain-issue-action-btn"
               data-tip="Manual search"

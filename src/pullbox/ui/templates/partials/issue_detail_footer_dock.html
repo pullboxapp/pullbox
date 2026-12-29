@@ -1,7 +1,7 @@
 {% from "components/page_dock.html" import status_dock %}
 
-{% set _status_led = "green" if issue.status.value == "owned" else "amber" if issue.status.value in ["wanted", "downloading"] else "off" %}
-{% set _status_value = issue.status.value|replace("_", " ")|title %}
+{% set _status_led = "green" if action.status == "owned" else "amber" if action.status in ["wanted", "downloading"] else "off" %}
+{% set _status_value = action.status|replace("_", " ")|title %}
 {% set _file_or_release = issue.library_file.file_size|filesize ~ " · " ~ issue.library_file.file_format.value|upper if issue.library_file else (issue.release_date|string if issue.release_date else "Unknown") %}
 {% set _file_or_release_label = "file" if issue.library_file else "release" %}
 {% set _status_items = [

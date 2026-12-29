@@ -21,7 +21,7 @@ from starlette.responses import Response
 from pullbox.api.deps import AuthenticatedUser, DbSession, InteractiveOperatorUser
 from pullbox.config import get_settings
 from pullbox.core.metadata_identity import MetadataSource
-from pullbox.models.issue import Issue, IssueStatus
+from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile, LibraryRoot
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import IssueCatalogState, Series, SeriesStatus
@@ -41,6 +41,7 @@ from pullbox.schemas.metadata_sources import (
     SourceStatus,
 )
 from pullbox.services.cover_url_service import build_series_cover_url
+from pullbox.services.detail_acquisition import detail_facts
 from pullbox.services.library_root_management import available_add_series_roots
 from pullbox.services.locg_series_add import add_locg_series, plan_locg_add
 from pullbox.services.metadata_discovery import describe_source_policies
@@ -232,24 +233,16 @@ async def series_list(
     series_type_sort = _lower_enum_sort(Series.series_type)
     requires_issue_aggregate_sort = sort_field in {"issues", "acquisition"}
 
+    registry_facts = detail_facts(Issue.series_id.in_(select(filtered_series_ids_subquery.c.id))).c
     issue_counts = None
     if requires_issue_aggregate_sort:
         issue_counts = (
             select(
-                Issue.series_id.label("series_id"),
-                func.count(Issue.id).label("total_issues"),
-                func.coalesce(
-                    func.sum(case((Issue.status == IssueStatus.OWNED, 1), else_=0)),
-                    0,
-                ).label("owned_count"),
-                func.coalesce(
-                    func.sum(case((Issue.status == IssueStatus.WANTED, 1), else_=0)),
-                    0,
-                ).label("wanted_count"),
-                func.max(Issue.release_date).label("latest_release_date"),
+                registry_facts.series_id,
+                func.count().label("total_issues"),
+                func.count().filter(registry_facts.owned).label("owned_count"),
             )
-            .where(Issue.series_id.in_(select(filtered_series_ids_subquery.c.id)))
-            .group_by(Issue.series_id)
+            .group_by(registry_facts.series_id)
             .subquery()
         )
 
@@ -323,28 +316,22 @@ async def series_list(
     )
 
     visible_issue_counts: dict[int, tuple[int, int, int, date | None]] = {}
+    searchable_counts: dict[int, int] = {}
     if visible_series_ids:
+        visible = detail_facts(Issue.series_id.in_(visible_series_ids)).c
         visible_counts_result = await session.execute(
             select(
-                Issue.series_id,
-                func.count(Issue.id),
-                func.coalesce(
-                    func.sum(case((Issue.status == IssueStatus.OWNED, 1), else_=0)),
-                    0,
-                ),
-                func.coalesce(
-                    func.sum(case((Issue.status == IssueStatus.WANTED, 1), else_=0)),
-                    0,
-                ),
-                func.max(Issue.release_date),
-            )
-            .where(Issue.series_id.in_(visible_series_ids))
-            .group_by(Issue.series_id)
+                visible.series_id,
+                func.count(),
+                func.count().filter(visible.owned),
+                func.count().filter(visible.wanted),
+                func.max(visible.release_date),
+                func.count().filter(visible.searchable),
+            ).group_by(visible.series_id)
         )
-        visible_issue_counts = {
-            int(series_id): (int(total), int(owned), int(wanted), latest_release_date)
-            for series_id, total, owned, wanted, latest_release_date in visible_counts_result.all()
-        }
+        for sid, total, owned, wanted, latest, searchable in visible_counts_result:
+            visible_issue_counts[sid] = (total, owned, wanted, latest)
+            searchable_counts[sid] = searchable
 
     series_rows = [
         (series, *visible_issue_counts.get(series.id, (0, 0, 0, None))) for series in visible_series
@@ -395,6 +382,7 @@ async def series_list(
                 "series": s,
                 "owned_count": owned,
                 "wanted_count": wanted,
+                "searchable_count": searchable_counts.get(s.id, 0),
                 "total_issues": total_issues,
                 "completion_pct": completion_pct,
                 "system_tone": system_tone,
@@ -439,20 +427,11 @@ async def series_list(
 
     registry_issue_counts = await session.execute(
         select(
-            func.count(Issue.id),
-            func.coalesce(
-                func.sum(case((Issue.status == IssueStatus.OWNED, 1), else_=0)),
-                0,
-            ),
-            func.coalesce(
-                func.sum(case((Issue.status == IssueStatus.WANTED, 1), else_=0)),
-                0,
-            ),
-            func.coalesce(
-                func.sum(case((Issue.status == IssueStatus.DOWNLOADING, 1), else_=0)),
-                0,
-            ),
-        ).where(Issue.series_id.in_(select(filtered_series_ids_subquery.c.id)))
+            func.count(registry_facts.id),
+            func.count().filter(registry_facts.owned),
+            func.count().filter(registry_facts.wanted),
+            func.count().filter(registry_facts.status == "downloading"),
+        )
     )
     total_issue_count, owned_issue_count, wanted_issue_count, downloading_issue_count = (
         registry_issue_counts.one()

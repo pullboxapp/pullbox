@@ -158,6 +158,41 @@ async def seeded_issue_detail_ui_data(sec_db) -> dict[str, int]:  # type: ignore
 class TestIssueDetailRouteContracts:
     """Verify the server-side issue-detail rendering contract."""
 
+    async def test_pending_actions_and_exact_intervention_scope(
+        self, authenticated_client, seeded_issue_detail_ui_data, sec_db
+    ) -> None:
+        from pullbox.models import Issue
+        from tests.integration.metadata_identity.test_dashboard_acquisition import pending
+
+        sid = seeded_issue_detail_ui_data["series_id"]
+        iid = seeded_issue_detail_ui_data["skipped_issue_id"]
+        other = seeded_issue_detail_ui_data["wanted_issue_id"]
+        async with sec_db.begin() as session:
+            item = await session.get(Issue, iid)
+            session.add_all(
+                [
+                    pending(item, "First listing"),
+                    pending(item, "Second listing"),
+                    pending(await session.get(Issue, other), "Unrelated listing"),
+                ]
+            )
+        for url in (
+            f"/series/{sid}?issue_status=review",
+            f"/htmx/series/{sid}/issues?issue_status=review",
+            f"/htmx/issues/{iid}/reading-row",
+            f"/issues/{iid}",
+            f"/htmx/issues/{iid}/metadata",
+            f"/htmx/issues/{iid}/reading",
+        ):
+            response = await authenticated_client.get(url)
+            assert response.status_code == 200
+            assert f'/intervention?tab=queue&amp;search=issue:{iid}"' in response.text
+            assert 'data-testid="issue-action-search"' not in response.text
+            assert 'data-testid="series-issue-manual-search"' not in response.text
+        queue = await authenticated_client.get(f"/intervention?tab=queue&search=issue:{iid}")
+        assert "First listing" in queue.text and "Second listing" in queue.text
+        assert "Unrelated listing" not in queue.text
+
     async def test_arc_origin_shows_only_its_chapter_copy_alongside_library_path(
         self, authenticated_client, seeded_issue_detail_ui_data, sec_db
     ) -> None:

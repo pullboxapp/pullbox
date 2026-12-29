@@ -35,7 +35,8 @@
   <button
     data-testid="series-action-search"
     @click="searchMissing()"
-    :disabled="searching"
+    :disabled="searching || !monitored || !searchableCount"
+    :title="!monitored ? 'Series paused' : (!searchableCount ? 'No eligible wanted issues' : 'Search missing')"
     class="{{ primary_action_classes }}"
   >
     <span x-show="!searching" class="flex items-center gap-1.5">

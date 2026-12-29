@@ -32,7 +32,7 @@ _TEST_COVER_PNG = base64.b64decode(
 async def seeded_series_ui_data(sec_db) -> None:  # type: ignore[no-untyped-def]
     """Seed enough series data to exercise filters and pagination."""
     from pullbox.models.issue import Issue, IssueStatus
-    from pullbox.models.library import LibraryRoot
+    from pullbox.models.library import FileFormat, LibraryFile, LibraryRoot, MatchConfidence
     from pullbox.models.publisher import Publisher
     from pullbox.models.series import Series, SeriesStatus
 
@@ -128,6 +128,22 @@ async def seeded_series_ui_data(sec_db) -> None:  # type: ignore[no-untyped-def]
                     ),
                 ]
             session.add_all(issues)
+            await session.flush()
+            for issue in issues:
+                if issue.status == IssueStatus.OWNED:
+                    name = f"{title} {int(issue.issue_number):03}.cbz"
+                    session.add(
+                        LibraryFile(
+                            issue_id=issue.id,
+                            library_root_id=root.id,
+                            file_path=str(series_path / name),
+                            file_name=name,
+                            file_size=1024,
+                            file_format=FileFormat.CBZ,
+                            file_modified_at=datetime.now(UTC),
+                            match_confidence=MatchConfidence.HIGH,
+                        )
+                    )
 
         await session.commit()
 
@@ -488,7 +504,6 @@ class TestSeriesRouteContracts:
         seeded_series_ui_data,
     ) -> None:  # type: ignore[no-untyped-def]
         from pullbox.models.issue import Issue
-        from pullbox.models.library import FileFormat, LibraryFile, LibraryRoot, MatchConfidence
         from pullbox.models.reader import IssueReaderState
         from pullbox.models.series import Series
 
@@ -505,27 +520,13 @@ class TestSeriesRouteContracts:
                     )
                 )
             ).scalar_one()
-            root = (await session.execute(select(LibraryRoot))).scalars().first()
-            assert root is not None
-            session.add_all(
-                [
-                    LibraryFile(
-                        issue_id=issue.id,
-                        library_root_id=root.id,
-                        file_path="/tmp/series-ui/01-batman/Batman 001.cbz",
-                        file_name="Batman 001.cbz",
-                        file_size=1024,
-                        file_format=FileFormat.CBZ,
-                        file_modified_at=now,
-                        match_confidence=MatchConfidence.HIGH,
-                    ),
-                    IssueReaderState(
-                        user_id=sec_user.id,
-                        issue_id=issue.id,
-                        completed_at=now,
-                        completion_updated_at=now,
-                    ),
-                ]
+            session.add(
+                IssueReaderState(
+                    user_id=sec_user.id,
+                    issue_id=issue.id,
+                    completed_at=now,
+                    completion_updated_at=now,
+                )
             )
             await session.commit()
 

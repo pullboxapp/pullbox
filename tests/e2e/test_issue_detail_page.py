@@ -236,7 +236,7 @@ pytestmark = pytest.mark.e2e
 def untagged_import_preview(authed_page):
     # These progress-only scenarios use a synthetic file browser, not a disk file.
     authed_page.route(
-        "**/api/v1/issues/2/import-file/metadata-preview",
+        "**/api/v1/issues/8/import-file/metadata-preview",
         lambda route: route.fulfill(
             status=200,
             content_type="application/json",
@@ -249,19 +249,55 @@ def untagged_import_preview(authed_page):
 class TestIssueDetailPage:
     """Behavior-first E2E coverage for /issues/{id}."""
 
+    def test_busy_issue_routes_to_review_instead_of_duplicate_acquisition(
+        self, authed_page, seeded_server: str
+    ) -> None:
+        IssueDetailPage(authed_page, seeded_server).goto(2)
+        expect(authed_page.get_by_text("Review match", exact=True)).to_be_visible()
+        for action in ("search", "manual-search", "toggle", "import"):
+            expect(authed_page.get_by_test_id("issue-action-" + action)).to_have_count(0)
+
+    def test_issue_search_reports_results_instead_of_http_success(
+        self, authed_page, seeded_server: str
+    ) -> None:
+        page = authed_page
+        IssueDetailPage(page, seeded_server).goto(8)
+        outcomes = iter(["no_results", "pending_review", "unconfirmed"])
+
+        def respond(route: Route) -> None:
+            state = next(outcomes)
+            route.fulfill(
+                json={
+                    "status": state,
+                    "message": "Open Intervention" if state == "pending_review" else "",
+                }
+            )
+
+        page.route("**/api/v1/issues/*/download", respond)
+        for message in (
+            "No results found for #2",
+            "Open Intervention",
+            "Request unconfirmed. Check Downloads.",
+        ):
+            button = page.get_by_test_id("issue-action-search")
+            button.click()
+            expect(page.get_by_text(message, exact=True)).to_be_visible()
+            expect(button).to_be_enabled()
+            expect(page.get_by_text("Search initiated", exact=False)).to_have_count(0)
+
     def test_failed_manual_import_can_close_and_choose_another_source(
         self, authed_page, seeded_server: str
     ) -> None:
         issue = IssueDetailPage(authed_page, seeded_server)
-        issue.goto(2)
+        issue.goto(8)
         authed_page.route(
-            "**/api/v1/issues/2/import-file/cancel",
+            "**/api/v1/issues/8/import-file/cancel",
             lambda route: route.fulfill(
                 status=200,
                 content_type="application/json",
                 body=json.dumps(
                     {
-                        "issue_id": 2,
+                        "issue_id": 8,
                         "state": "failed",
                         "error_message": "Import metadata needs review.",
                     }
@@ -1185,7 +1221,7 @@ class TestIssueDetailPage:
         seeded_server: str,  # type: ignore[no-untyped-def]
     ) -> None:
         issue = IssueDetailPage(authed_page, seeded_server)
-        issue.goto(2)
+        issue.goto(8)
 
         authed_page.route(
             "**/api/v1/filesystem/browse?**",
@@ -1199,8 +1235,8 @@ class TestIssueDetailPage:
                         "directories": [],
                         "files": [
                             {
-                                "name": "Batman 002.cbz",
-                                "path": "/tmp/imports/Batman 002.cbz",
+                                "name": "Saga 002.cbz",
+                                "path": "/tmp/imports/Saga 002.cbz",
                                 "size": 52428800,
                             }
                         ],
@@ -1232,7 +1268,7 @@ class TestIssueDetailPage:
         seeded_server: str,  # type: ignore[no-untyped-def]
     ) -> None:
         issue = IssueDetailPage(authed_page, seeded_server)
-        issue.goto(2)
+        issue.goto(8)
 
         authed_page.route(
             "**/api/v1/filesystem/browse?**",
@@ -1246,8 +1282,8 @@ class TestIssueDetailPage:
                         "directories": [],
                         "files": [
                             {
-                                "name": "Batman 002.cbz",
-                                "path": "/tmp/imports/Batman 002.cbz",
+                                "name": "Saga 002.cbz",
+                                "path": "/tmp/imports/Saga 002.cbz",
                                 "size": 52428800,
                             }
                         ],
@@ -1263,10 +1299,10 @@ class TestIssueDetailPage:
                 content_type="application/json",
                 body=json.dumps(
                     {
-                        "issue_id": 2,
+                        "issue_id": 8,
                         "state": "running",
                         "message": "Preparing import...",
-                        "current_file_name": "Batman 002.cbz",
+                        "current_file_name": "Saga 002.cbz",
                         "current_file_stage": "preparing",
                         "current_file_progress_current": 0,
                         "current_file_progress_total": 1,
@@ -1278,18 +1314,18 @@ class TestIssueDetailPage:
                 ),
             )
 
-        authed_page.route("**/api/v1/issues/2/import-file/start", handle_import_start)
+        authed_page.route("**/api/v1/issues/8/import-file/start", handle_import_start)
         authed_page.route(
-            "**/api/v1/issues/2/import-file/progress",
+            "**/api/v1/issues/8/import-file/progress",
             lambda route: route.fulfill(
                 status=200,
                 content_type="application/json",
                 body=json.dumps(
                     {
-                        "issue_id": 2,
+                        "issue_id": 8,
                         "state": "running",
                         "message": "Importing selected file...",
-                        "current_file_name": "Batman 002.cbz",
+                        "current_file_name": "Saga 002.cbz",
                         "current_file_stage": "transferring",
                         "current_file_progress_current": 26214400,
                         "current_file_progress_total": 52428800,
@@ -1303,13 +1339,13 @@ class TestIssueDetailPage:
         )
 
         issue.open_import_file_browser()
-        with authed_page.expect_request("**/api/v1/issues/2/import-file/start") as request_info:
+        with authed_page.expect_request("**/api/v1/issues/8/import-file/start") as request_info:
             authed_page.locator("[data-testid='file-browser-file-entry']").first.click()
 
         assert request_info.value.post_data_json == {
             "allow_resource_safety_exception": False,
             "reviewed_target": "unowned",
-            "file_path": "/tmp/imports/Batman 002.cbz",
+            "file_path": "/tmp/imports/Saga 002.cbz",
             "move_to_library": True,
         }
         issue.import_modal.wait_for(state="visible", timeout=5000)
@@ -1323,7 +1359,7 @@ class TestIssueDetailPage:
         seeded_server: str,  # type: ignore[no-untyped-def]
     ) -> None:
         issue = IssueDetailPage(authed_page, seeded_server)
-        issue.goto(2)
+        issue.goto(8)
 
         authed_page.route(
             "**/api/v1/filesystem/browse?**",
@@ -1337,8 +1373,8 @@ class TestIssueDetailPage:
                         "directories": [],
                         "files": [
                             {
-                                "name": "Batman 002.cbz",
-                                "path": "/tmp/imports/Batman 002.cbz",
+                                "name": "Saga 002.cbz",
+                                "path": "/tmp/imports/Saga 002.cbz",
                                 "size": 52428800,
                             }
                         ],
@@ -1348,16 +1384,16 @@ class TestIssueDetailPage:
             ),
         )
         authed_page.route(
-            "**/api/v1/issues/2/import-file/start",
+            "**/api/v1/issues/8/import-file/start",
             lambda route: route.fulfill(
                 status=202,
                 content_type="application/json",
                 body=json.dumps(
                     {
-                        "issue_id": 2,
+                        "issue_id": 8,
                         "state": "running",
                         "message": "Preparing import...",
-                        "current_file_name": "Batman 002.cbz",
+                        "current_file_name": "Saga 002.cbz",
                         "current_file_stage": "preparing",
                         "current_file_progress_current": 0,
                         "current_file_progress_total": 1,
@@ -1370,16 +1406,16 @@ class TestIssueDetailPage:
             ),
         )
         authed_page.route(
-            "**/api/v1/issues/2/import-file/progress",
+            "**/api/v1/issues/8/import-file/progress",
             lambda route: route.fulfill(
                 status=200,
                 content_type="application/json",
                 body=json.dumps(
                     {
-                        "issue_id": 2,
+                        "issue_id": 8,
                         "state": "running",
                         "message": "Importing selected file...",
-                        "current_file_name": "Batman 002.cbz",
+                        "current_file_name": "Saga 002.cbz",
                         "current_file_stage": "transferring",
                         "current_file_progress_current": 26214400,
                         "current_file_progress_total": 52428800,
@@ -1392,13 +1428,13 @@ class TestIssueDetailPage:
             ),
         )
         authed_page.route(
-            "**/api/v1/issues/2/import-file/cancel",
+            "**/api/v1/issues/8/import-file/cancel",
             lambda route: route.fulfill(
                 status=200,
                 content_type="application/json",
                 body=json.dumps(
                     {
-                        "issue_id": 2,
+                        "issue_id": 8,
                         "state": "cancelled",
                         "message": "Import cancelled.",
                     }
@@ -1410,7 +1446,7 @@ class TestIssueDetailPage:
         authed_page.locator("[data-testid='file-browser-file-entry']").first.click()
         issue.import_modal.wait_for(state="visible", timeout=5000)
 
-        with authed_page.expect_request("**/api/v1/issues/2/import-file/cancel"):
+        with authed_page.expect_request("**/api/v1/issues/8/import-file/cancel"):
             authed_page.locator("[data-testid='issue-import-cancel']").click()
 
         issue.import_modal.wait_for(state="hidden", timeout=5000)
@@ -1421,12 +1457,12 @@ class TestIssueDetailPage:
         seeded_server: str,  # type: ignore[no-untyped-def]
     ) -> None:
         issue = IssueDetailPage(authed_page, seeded_server)
-        issue.goto(2)
+        issue.goto(8)
 
         authed_page.evaluate("() => { window.pbConfirm = async () => true; }")
 
         authed_page.route(
-            "**/htmx/issues/2/search-results",
+            "**/htmx/issues/8/search-results",
             lambda route: route.fulfill(
                 status=200,
                 content_type="text/html",
@@ -1435,11 +1471,11 @@ class TestIssueDetailPage:
   <table class="downloads-table issue-search-results-table">
     <tbody id="issue-search-results-body">
       <tr>
-        <td class="is-right" x-data="{ grabbing: false, blocking: false, blocked: false, blockRelease(btn) { if (this.grabbing || this.blocking || this.blocked) return; pbConfirm({ title: 'Block Release', message: 'Add this release to the blocklist? It won\\'t appear in future search results.', confirmText: 'Block' }).then((ok) => { if (!ok) return; this.blocking = true; fetch('/api/v1/blocklist', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': 'test-csrf' }, body: JSON.stringify({ release_title: btn.dataset.blockTitle, series_id: 1, issue_id: 2 }) }).then((response) => response.json().catch(() => ({})).then((data) => ({ response, data }))).then(({ response, data }) => { const detail = data.detail?.error?.message || data.detail || data.error?.message || ''; const alreadyBlocked = response.status === 409 && String(detail).toLowerCase().includes('already in blocklist'); if (!response.ok && !alreadyBlocked) { throw new Error(detail || 'Failed to block release.'); } this.blocked = true; }).finally(() => { this.blocking = false; }); }); } }">
+        <td class="is-right" x-data="{ grabbing: false, blocking: false, blocked: false, blockRelease(btn) { if (this.grabbing || this.blocking || this.blocked) return; pbConfirm({ title: 'Block Release', message: 'Add this release to the blocklist? It won\\'t appear in future search results.', confirmText: 'Block' }).then((ok) => { if (!ok) return; this.blocking = true; fetch('/api/v1/blocklist', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': 'test-csrf' }, body: JSON.stringify({ release_title: btn.dataset.blockTitle, series_id: 3, issue_id: 8 }) }).then((response) => response.json().catch(() => ({})).then((data) => ({ response, data }))).then(({ response, data }) => { const detail = data.detail?.error?.message || data.detail || data.error?.message || ''; const alreadyBlocked = response.status === 409 && String(detail).toLowerCase().includes('already in blocklist'); if (!response.ok && !alreadyBlocked) { throw new Error(detail || 'Failed to block release.'); } this.blocked = true; }).finally(() => { this.blocking = false; }); }); } }">
           <div class="issue-search-action-row">
             <button
               x-show="!blocked"
-              data-block-title="Batman.018.2026.Digital.Zone-Empire"
+              data-block-title="Saga.018.2026.Digital.Zone-Empire"
               @click="blockRelease($el)"
               class="chip-btn chip-btn-sm chip-btn-error cursor-pointer"
             >
@@ -1464,17 +1500,17 @@ class TestIssueDetailPage:
                 body=json.dumps(
                     {
                         "id": 1,
-                        "release_title": "Batman.018.2026.Digital.Zone-Empire",
-                        "release_title_normalized": "batman.018.2026.digital.zone-empire",
+                        "release_title": "Saga.018.2026.Digital.Zone-Empire",
+                        "release_title_normalized": "saga.018.2026.digital.zone-empire",
                         "download_url": None,
-                        "series_id": 1,
-                        "issue_id": 2,
+                        "series_id": 3,
+                        "issue_id": 8,
                         "indexer_id": None,
                         "reason": "manual",
                         "error_message": None,
                         "release_group": None,
                         "download_history_id": None,
-                        "series_title": "Batman",
+                        "series_title": "Saga",
                         "created_at": "2026-05-02T20:00:00Z",
                         "updated_at": "2026-05-02T20:00:00Z",
                     }
@@ -1489,9 +1525,9 @@ class TestIssueDetailPage:
 
         payload = json.loads(request_info.value.post_data or "{}")
         assert payload == {
-            "release_title": "Batman.018.2026.Digital.Zone-Empire",
-            "series_id": 1,
-            "issue_id": 2,
+            "release_title": "Saga.018.2026.Digital.Zone-Empire",
+            "series_id": 3,
+            "issue_id": 8,
         }
         issue.search_region.locator("text=Blocked").first.wait_for(state="visible", timeout=5000)
 

@@ -560,9 +560,9 @@ async def _seed_series_library_data() -> None:
                             imported_at=datetime.now(tz=UTC),
                         ),
                         DownloadHistory(
-                            issue_id=owned_issue.id,
-                            title="Batman 001 (2016) [Download Only].cbz",
-                            download_url="https://example.com/downloads/batman-001-download",
+                            issue_id=wanted_issue.id,
+                            title="Batman 002 (2016) [Download Only].cbz",
+                            download_url="https://example.com/downloads/batman-002-download",
                             download_client=DownloadClientType.SABNZBD,
                             external_id="e2e-complete-download-history",
                             state=DownloadState.COMPLETED,

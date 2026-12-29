@@ -13,6 +13,47 @@ from tests.e2e.pages.series_list import SeriesListPage
 pytestmark = pytest.mark.e2e
 
 
+@pytest.fixture(scope="module")
+def complete_planetary(seeded_server):
+    """Register the three comics for the completion test, not the shared reader seed."""
+    import shutil
+    from datetime import UTC, datetime
+    from pathlib import Path
+
+    from sqlalchemy import select
+
+    from pullbox.database import get_session_factory
+    from pullbox.models.issue import Issue
+    from pullbox.models.library import FileFormat, LibraryFile, MatchConfidence
+    from pullbox.models.series import Series
+
+    async def register():
+        async with get_session_factory().begin() as session:
+            series = await session.scalar(select(Series).where(Series.title == "Planetary"))
+            sample = await session.scalar(
+                select(LibraryFile.file_path).where(
+                    LibraryFile.file_name == "Batman 001 (2016).cbz"
+                )
+            )
+            for issue in await session.scalars(select(Issue).where(Issue.series_id == series.id)):
+                path = Path(series.path) / f"Planetary {int(issue.issue_number):03}.cbz"
+                shutil.copy2(sample, path)
+                session.add(
+                    LibraryFile(
+                        library_root_id=series.library_root_id,
+                        issue_id=issue.id,
+                        file_path=str(path),
+                        file_name=path.name,
+                        file_size=path.stat().st_size,
+                        file_format=FileFormat.CBZ,
+                        file_modified_at=datetime.now(UTC),
+                        match_confidence=MatchConfidence.MANUAL,
+                    )
+                )
+
+    seeded_server.run_on_server(register())
+
+
 def _query_param(url: str, name: str) -> str | None:
     values = parse_qs(urlparse(url).query).get(name)
     return values[0] if values else None
@@ -681,6 +722,7 @@ class TestSeriesPage:
     def test_paused_complete_series_keeps_green_completion_tone(
         self,
         authed_page,
+        complete_planetary,
         seeded_server: str,  # type: ignore[no-untyped-def]
     ) -> None:
         series = SeriesListPage(authed_page, seeded_server)

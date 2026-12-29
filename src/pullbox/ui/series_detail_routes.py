@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException, Path, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError as SchemaValidationError
-from sqlalchemy import and_, false, func, select
+from sqlalchemy import ColumnElement, and_, false, func, select
 from sqlalchemy.orm import joinedload, load_only
 from starlette.responses import Response
 
@@ -58,6 +58,13 @@ from pullbox.services.airdcpp_route_tokens import (
 from pullbox.services.airdcpp_search_types import AirDcppSearchProgress
 from pullbox.services.character_matches import LABELS as CHARACTER_LABELS
 from pullbox.services.deletion_preview import DeleteScope
+from pullbox.services.detail_acquisition import (
+    DetailState,
+    detail_facts,
+    detail_state,
+    pending_lane,
+    set_monitoring,
+)
 from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
 from pullbox.services.metadata_sources import read_source_policies
 from pullbox.services.metadata_sync import sync_settings
@@ -154,23 +161,32 @@ async def load_series_issues_context(
     sort: str = "-issue_number",
 ) -> dict[str, object]:
     """Load issue stats and paginated issues for a series."""
-    count_result = await session.execute(
-        select(Issue.status, func.count(Issue.id))
-        .where(Issue.series_id == series_id)
-        .group_by(Issue.status)
+    facts = detail_facts(Issue.series_id == series_id)
+    f = facts.c
+    counts = await session.execute(
+        select(
+            f.status, func.count(), func.count().filter(f.review), func.count().filter(f.searchable)
+        ).group_by(f.status)
     )
-    status_counts: dict[str, int] = {str(row[0]): row[1] for row in count_result.all()}
-    owned_count = status_counts.get(IssueStatus.OWNED, 0)
-    wanted_count = status_counts.get(IssueStatus.WANTED, 0)
-    downloading_count = status_counts.get(IssueStatus.DOWNLOADING, 0)
+    status_counts = {}
+    review_count = searchable_count = 0
+    for status, count, review, searchable in counts:
+        status_counts[status] = count
+        review_count += review
+        searchable_count += searchable
+    owned_count = status_counts.get("owned", 0)
+    wanted_count = status_counts.get("wanted", 0)
+    downloading_count = status_counts.get("downloading", 0)
     total_issue_count = sum(status_counts.values())
-
     per_page = 50
-    issue_filters = [Issue.series_id == series_id]
-    if issue_status:
-        issue_filters.append(Issue.status == issue_status)
-
-    filtered_total = status_counts.get(issue_status, 0) if issue_status else total_issue_count
+    issue_filters: list[ColumnElement[bool]] = []
+    filtered_total = total_issue_count
+    if issue_status == "review":
+        issue_filters.append(f.review)
+        filtered_total = review_count
+    elif issue_status:
+        issue_filters.append(f.status == issue_status)
+        filtered_total = status_counts.get(issue_status, 0)
     total_pages = max(1, (filtered_total + per_page - 1) // per_page)
     page = min(page, total_pages)
     offset = (page - 1) * per_page
@@ -186,13 +202,23 @@ async def load_series_issues_context(
         "issue_number": Issue.issue_number,
         "title": Issue.title,
         "release_date": Issue.release_date,
-        "status": Issue.status,
+        "status": f.status,
     }.get(sort_field, Issue.issue_number)
 
     order_clause = sort_column.desc().nullslast() if sort_desc else sort_column.asc().nullslast()
 
     issues_result = await session.execute(
-        select(Issue, readable_issue())
+        select(
+            Issue,
+            readable_issue(),
+            f.status,
+            f.active,
+            f.pending,
+            f.stale,
+            pending_lane("queue"),
+            pending_lane("recovery"),
+        )
+        .join_from(Issue, facts, Issue.id == f.id)
         .options(
             load_only(
                 Issue.id,
@@ -209,7 +235,8 @@ async def load_series_issues_context(
         .offset(offset)
     )
     rows = issues_result.all()
-    issues = [issue for issue, _ in rows]
+    issues = [row[0] for row in rows]
+    issue_actions = {row[0].id: DetailState(*row[2:]) for row in rows}
     issue_ids = tuple(issue.id for issue in issues)
     reading_states = await load_visible_issue_states(
         session,
@@ -222,7 +249,7 @@ async def load_series_issues_context(
             reading_states.get(issue.id),
             readable=reader_enabled and readable,
         )
-        for issue, readable in rows
+        for issue, readable, *_ in rows
     }
     reading_aggregates = await load_series_reading_aggregates(
         session,
@@ -232,6 +259,9 @@ async def load_series_issues_context(
 
     return {
         "issues": issues,
+        "issue_actions": issue_actions,
+        "review_count": review_count,
+        "searchable_count": searchable_count,
         "owned_count": owned_count,
         "wanted_count": wanted_count,
         "downloading_count": downloading_count,
@@ -577,6 +607,7 @@ async def issue_detail(
             request,
             user,
             issue=issue,
+            action=await detail_state(session, issue.id),
             file_cover=asdict(cover_review) if cover_review else None,
             copy_roots=copy_roots,
             digital_copies=extra_copies,
@@ -625,6 +656,7 @@ async def htmx_issue_metadata(
             request,
             user,
             issue=issue,
+            action=await detail_state(session, issue.id),
             creator_cards=await creator_presentation.issue_cards(session, issue.id),
             issue_cast=await character_presentation.issue_cast(session, issue.id),
             character_labels=CHARACTER_LABELS,
@@ -743,6 +775,7 @@ async def htmx_issue_reading_hero(
             request,
             user,
             issue=issue,
+            action=await detail_state(session, issue.id),
             issue_cover_fallback=await _issue_cover_fallback(session, issue),
             reader_enabled=reader_enabled,
             issue_reading=issue_reading,
@@ -786,6 +819,7 @@ async def htmx_issue_reading_row(
             user,
             issue=issue,
             series=issue.series,
+            issue_actions={issue.id: await detail_state(session, issue.id)},
             issue_reading_views=issue_reading_views,
             series_reading_aggregate=aggregates.get(issue.series_id),
         ),
@@ -993,13 +1027,13 @@ async def htmx_toggle_issue_status(
     if issue is None:
         return Response(status_code=404)
 
-    if issue.status == IssueStatus.WANTED:
-        issue.status = IssueStatus.SKIPPED
-        issue.manual_skip = True
-    elif issue.status == IssueStatus.SKIPPED:
-        issue.status = IssueStatus.WANTED
-        issue.manual_skip = False
-
+    if not await set_monitoring(
+        session,
+        issue,
+        wanted=issue.status != IssueStatus.WANTED or issue.manual_skip,
+        expected=request.headers.get("X-Pullbox-Expected-Status"),
+    ):
+        return Response(status_code=409)
     await session.commit()
 
     issue_reading_views = {
@@ -1016,6 +1050,7 @@ async def htmx_toggle_issue_status(
             user,
             issue=issue,
             series=issue.series,
+            issue_actions={issue.id: await detail_state(session, issue.id)},
             issue_reading_views=issue_reading_views,
         ),
     )

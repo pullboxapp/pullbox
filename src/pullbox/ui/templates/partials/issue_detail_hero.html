@@ -67,7 +67,7 @@
         <p data-testid="issue-publication-date" class="text-sm text-pb-text-sec break-words" title="{{ issue.publication_date }}">Publication date: {{ issue.publication_date|publication_date }}</p>
         {% endif %}
         <div data-testid="issue-detail-status-row" class="series-domain-status-row">
-          {{ status_badge(issue.status.value) }}
+          {% include "partials/issue_acquisition_status.html" %}
           {% if issue.library_file %}
           <span class="pill pill-success">File in library</span>
           {% endif %}

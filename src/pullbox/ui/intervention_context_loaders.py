@@ -124,6 +124,8 @@ def build_intervention_queue_filters(
     # Pull List deep links must not mix series runs that share the same title.
     if scope := re.fullmatch(r"series:([1-9][0-9]{0,17})", normalized_search):
         filters.append(Series.id == int(scope[1]))
+    elif scope := re.fullmatch(r"issue:([1-9][0-9]{0,17})", normalized_search):
+        filters.append(Issue.id == int(scope[1]))
     elif normalized_search:
         search_term = f"%{escape_like(normalized_search)}%"
         filters.append(

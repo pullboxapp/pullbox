@@ -12,10 +12,12 @@
   hx-history="false"
   @visibilitychange.document="pollMetadataSyncState()"
   @series-files-rescanned.window="refreshIssuesPanel()"
+  @htmx:after-swap.window="syncSearchableCount()"
   @series-link-enriched.window="if ($event.detail === {{ series.id }}) refreshIssuesPanel()"
   @series-sidecar-written.window="updateSidecarNotice($event.detail)"
   x-data="seriesDetailPage({
     seriesId: {{ series.id }},
+    searchableCount: {{ searchable_count }},
     csrfToken: '{{ csrf_token }}',
     monitored: {{ 'true' if series.monitored else 'false' }},
     metadataSyncing: {{ 'true' if metadata_syncing else 'false' }},
