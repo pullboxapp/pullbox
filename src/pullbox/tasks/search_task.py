@@ -72,6 +72,7 @@ from pullbox.services.search_service import (
     load_wanted_issue_search_targets,
 )
 from pullbox.services.search_source_selection import select_search_source
+from pullbox.services.search_targets import wanted_target_still_eligible
 from pullbox.services.story_arc_search_targets import (
     arc_target_still_eligible,
     load_story_arc_missing_search_targets,
@@ -290,6 +291,7 @@ async def _persist_wanted_search_outcome(
     runtime: SearchRuntime,
     download_svc: DownloadService,
     intervention_svc: InterventionService,
+    manual: bool = False,
 ) -> tuple[int, int, int]:
     """Route and persist one completed wanted-search outcome."""
 
@@ -316,9 +318,17 @@ async def _persist_wanted_search_outcome(
             session.add(search_log)
             await session.flush()
 
+        log_id = search_log.id
+
+        async def still_eligible() -> bool:
+            return await wanted_target_still_eligible(
+                session, target, search_log_id=log_id, manual=manual, series_only=False
+            )
+
         routed = await route_search_acquisition(
             session,
             outcome=outcome,
+            eligibility_check=still_eligible,
             search_log_id=search_log.id,
             eval_kwargs=runtime.eval_kwargs,
             type_thresholds=runtime.type_thresholds,
@@ -421,13 +431,9 @@ async def _persist_series_search_outcome(
     )
     target = primary_outcome.target
 
-    async def arc_eligible() -> bool:
-        assert story_arc_id is not None
-        return await arc_target_still_eligible(
-            session, story_arc_id, target.series_id, target.issue_id, manual=manual
-        )
-
-    if story_arc_id is not None and not await arc_eligible():
+    if story_arc_id is not None and not await arc_target_still_eligible(
+        session, story_arc_id, target.series_id, target.issue_id, manual=manual
+    ):
         if pending_log_id is not None:
             await _complete_pending_bulk_search_logs(
                 session, {target.issue_id: pending_log_id}, action_status="no_longer_eligible"
@@ -492,6 +498,22 @@ async def _persist_series_search_outcome(
             session.add(search_log)
             await session.flush()
 
+        log_id = search_log.id
+
+        async def still_eligible() -> bool:
+            if story_arc_id is not None:
+                return await arc_target_still_eligible(
+                    session,
+                    story_arc_id,
+                    target.series_id,
+                    target.issue_id,
+                    manual=manual,
+                    search_log_id=log_id,
+                )
+            return await wanted_target_still_eligible(
+                session, target, search_log_id=log_id, manual=manual, series_only=True
+            )
+
         routed = await route_search_acquisition(
             session,
             outcome=selected_outcome,
@@ -503,7 +525,7 @@ async def _persist_series_search_outcome(
             runner=(get_direct_acquisition_runner() if runtime.direct_providers else None),
             source_priority=runtime.source_priority,
             planner=plan_direct_acquisition,
-            eligibility_check=arc_eligible if story_arc_id is not None else None,
+            eligibility_check=still_eligible,
         )
         issue_grabbed = routed.grabbed
         issue_queued = routed.queued
@@ -1391,6 +1413,7 @@ async def search_wanted() -> TaskExecutionResult:
             routing_started_at = time.monotonic()
             issue_sent, issue_queued, issue_failed = await _persist_wanted_search_outcome(
                 session,
+                manual=sweep is not None and sweep.trigger_type == "manual",
                 outcome=outcome,
                 pending_log_id=pending_log_ids.get(issue_id),
                 runtime=runtime,

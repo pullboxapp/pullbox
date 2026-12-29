@@ -1,11 +1,12 @@
 """Pull list UI route and context loading."""
 
+import json
 from collections.abc import Callable, Mapping
 from typing import Annotated
 from typing import cast as typing_cast
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Form, Query, Request
+from fastapi import APIRouter, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import ColumnElement, String, and_, asc, case, cast, desc, func, or_, select
@@ -14,8 +15,14 @@ from starlette.responses import Response
 
 from pullbox.api.deps import AuthenticatedUser, DbSession
 from pullbox.config import get_settings
-from pullbox.models.issue import Issue, IssueStatus
+from pullbox.core.events import IssueWanted, get_event_bus
 from pullbox.models.series import Series
+from pullbox.services.pull_list import (
+    ResumeChangedError,
+    confirm_resume,
+    issue_counts,
+    resume_impact,
+)
 from pullbox.services.series_interest import active_watches
 
 router = APIRouter()
@@ -87,26 +94,7 @@ async def pull_list(
     search_query = (search or "").strip()
     sort_value = sort if sort in _PULL_LIST_SORTS else "title"
 
-    issue_counts_sq = (
-        select(
-            Issue.series_id.label("series_id"),
-            func.count(Issue.id).label("total_issues"),
-            func.coalesce(
-                func.sum(case((Issue.status == IssueStatus.OWNED, 1), else_=0)),
-                0,
-            ).label("owned_count"),
-            func.coalesce(
-                func.sum(case((Issue.status == IssueStatus.WANTED, 1), else_=0)),
-                0,
-            ).label("wanted_count"),
-            func.coalesce(
-                func.sum(case((Issue.status == IssueStatus.DOWNLOADING, 1), else_=0)),
-                0,
-            ).label("downloading_count"),
-        )
-        .group_by(Issue.series_id)
-        .subquery()
-    )
+    issue_counts_sq = issue_counts()
 
     counts_join = Series.__table__.outerjoin(
         issue_counts_sq,
@@ -163,10 +151,7 @@ async def pull_list(
                     func.sum(
                         case(
                             (
-                                and_(
-                                    Series.monitored.is_(True),
-                                    func.coalesce(issue_counts_sq.c.downloading_count, 0) > 0,
-                                ),
+                                func.coalesce(issue_counts_sq.c.downloading_count, 0) > 0,
                                 1,
                             ),
                             else_=0,
@@ -273,6 +258,10 @@ async def pull_list(
             func.coalesce(issue_counts_sq.c.owned_count, 0).label("owned_count"),
             func.coalesce(issue_counts_sq.c.wanted_count, 0).label("wanted_count"),
             func.coalesce(issue_counts_sq.c.downloading_count, 0).label("downloading_count"),
+            func.coalesce(issue_counts_sq.c.searchable_count, 0).label("searchable_count"),
+            func.coalesce(issue_counts_sq.c.due_count, 0).label("due_count"),
+            func.coalesce(issue_counts_sq.c.review_count, 0).label("review_count"),
+            func.coalesce(issue_counts_sq.c.arc_count, 0).label("arc_count"),
             func.coalesce(issue_counts_sq.c.total_issues, 0).label("total_issues"),
         )
         .options(joinedload(Series.publisher))
@@ -299,6 +288,10 @@ async def pull_list(
                 "owned_count": owned,
                 "wanted_count": wanted,
                 "downloading_count": downloading,
+                "searchable_count": row.searchable_count,
+                "due_count": row.due_count,
+                "review_count": row.review_count,
+                "arc_count": row.arc_count,
                 "total_issues": total_series_issues,
                 "completion_pct": completion_pct,
             }
@@ -366,6 +359,27 @@ async def pull_list(
     )
 
 
+@router.get("/pull-list/{series_id}/monitoring/preview", include_in_schema=False)
+async def preview_pull_list_resume(
+    series_id: int, user: AuthenticatedUser, session: DbSession, response: Response
+) -> dict[str, str | int]:
+    title = await session.scalar(
+        select(Series.title).where(Series.id == series_id, Series.monitored.is_(False))
+    )
+    if title is None:
+        raise HTTPException(409, "This series is no longer paused. Reload Pull List.")
+    impact = await resume_impact(session, series_id)
+    response.headers["Cache-Control"] = "no-store"
+    return {
+        "title": title,
+        "token": impact.token,
+        "new_wanted": impact.new_wanted,
+        "due": impact.due,
+        "future": impact.future,
+        "pending": impact.pending,
+    }
+
+
 @router.post(
     "/pull-list/{series_id}/monitoring",
     response_class=HTMLResponse,
@@ -377,6 +391,7 @@ async def update_pull_list_monitoring(
     session: DbSession,
     series_id: int,
     monitored: bool = Form(...),
+    resume_token: str = Form("", max_length=64),
     filter: str | None = Form(None),
     search: str | None = Form(None),
     sort: str | None = Form("title"),
@@ -386,9 +401,29 @@ async def update_pull_list_monitoring(
     """Update monitoring from the pull list and return the refreshed list fragment."""
     from pullbox.composition.services import build_domain_series_service
 
-    series_svc = await build_domain_series_service(session)
-    await series_svc.toggle_monitoring(session, series_id, monitored)
+    wanted: list[tuple[int, int]] = []
+    if monitored:
+        try:
+            wanted = await confirm_resume(session, series_id, resume_token)
+        except ResumeChangedError:
+            await session.rollback()
+            message = "The series changed. Reload Pull List and review the issues before resuming."
+            if request.headers.get("HX-Request"):
+                return Response(
+                    status_code=204,
+                    headers={
+                        "HX-Trigger": json.dumps(
+                            {"toast": {"level": "warning", "message": message}}
+                        )
+                    },
+                )
+            raise HTTPException(409, message) from None
+    else:
+        series_svc = await build_domain_series_service(session)
+        await series_svc.toggle_monitoring(session, series_id, False)
     await session.commit()
+    for issue_id, owner_id in wanted:
+        await get_event_bus().emit(IssueWanted(issue_id=issue_id, series_id=owner_id))
 
     return await pull_list(
         request,

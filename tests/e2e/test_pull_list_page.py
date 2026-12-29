@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 import pytest
+from playwright.sync_api import expect
+from sqlalchemy import delete
 
+from pullbox.database import get_session_factory
+from pullbox.models import Issue, IssueStatus, Series
+from tests.e2e.conftest import _run_async_blocking
 from tests.e2e.pages.base import BasePage
+from tests.e2e.test_whats_new_page import isolated_release_feed  # noqa: F401
 
 pytestmark = pytest.mark.e2e
 
@@ -27,3 +33,53 @@ class TestPullListPage:
 
         assert pull_list.dropdown_value("pull-list-per-page-select") == "50"
         assert authed_page.locator("[data-testid='pull-list-results-body']").first.is_visible()
+
+    def test_resume_preview_cancel_and_pause_refresh_the_header(self, authed_page, seeded_server):
+        async def seed():
+            async with get_session_factory().begin() as session:
+                series = Series(title="Resume sample", sort_title="Resume sample", monitored=False)
+                session.add(series)
+                await session.flush()
+                for number in (1, 2):
+                    session.add(
+                        Issue(
+                            series_id=series.id,
+                            issue_number=number,
+                            status=IssueStatus.SKIPPED,
+                            manual_skip=number == 2,
+                        )
+                    )
+                return series.id
+
+        async def cleanup(sid):
+            async with get_session_factory().begin() as session:
+                await session.execute(delete(Issue).where(Issue.series_id == sid))
+                await session.execute(delete(Series).where(Series.id == sid))
+
+        sid = _run_async_blocking(seed())
+        try:
+            page = authed_page
+            view = BasePage(page, seeded_server)
+            view.navigate("/pull-list")
+            gauge = page.get_by_test_id("pull-list-gauge-series").locator("span")
+            expect(gauge).to_be_visible()
+            before = int(gauge.text_content())
+            view.select_dropdown_option("pull-list-filter-select", "paused")
+            button = page.get_by_test_id(f"pull-list-toggle-monitor-{sid}")
+            button.click()
+            dialog = page.locator("#pb-confirm-dialog")
+            expect(dialog).to_contain_text("1 issue will become Wanted.")
+            expect(dialog).to_contain_text("Eligible for automatic search now: 1")
+            page.keyboard.press("Escape")
+            expect(button).to_be_focused()
+            expect(gauge).to_have_text(str(before))
+            button.click()
+            dialog.get_by_role("button", name="Resume monitoring").click()
+            expect(gauge).to_have_text(str(before + 1))
+            expect(button).to_have_count(0)
+            view.select_dropdown_option("pull-list-filter-select", "wanted")
+            button.click()
+            expect(button).to_have_count(0)
+            expect(gauge).to_have_text(str(before))
+        finally:
+            _run_async_blocking(cleanup(sid))

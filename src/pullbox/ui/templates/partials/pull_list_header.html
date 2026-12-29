@@ -1,0 +1,64 @@
+<section id="pull-list-header" {% if header_swap %}hx-swap-oob="outerHTML"{% endif %} class="series-registry-header" data-testid="pull-list-header">
+  <div class="series-registry-header-left">
+    <div class="series-registry-title-block">
+      <h1 class="series-registry-title" data-testid="pull-list-title">PULL <span>LIST</span></h1>
+      <p class="series-registry-subtitle" data-testid="pull-list-subtitle">
+        {{ pull_metrics.monitored_series }} monitored · {{ pull_metrics.wanted_series }} with wanted issues · {{ pull_metrics.total_wanted }} total wanted
+      </p>
+    </div>
+
+    <div class="series-registry-gauges" data-testid="pull-list-gauges">
+      {% set pull_gauges = [
+        {
+          "key": "series",
+          "label": "Series",
+          "value": pull_metrics.monitored_series,
+          "tone": "info",
+          "stroke_offset": 0
+        },
+        {
+          "key": "wanted",
+          "label": "Wanted",
+          "value": pull_metrics.total_wanted,
+          "tone": "warning",
+          "stroke_offset": 138.2 * (1 - pull_metrics.wanted_ratio)
+        },
+        {
+          "key": "downloading",
+          "label": "Active DL",
+          "value": pull_metrics.downloading_series,
+          "tone": "info",
+          "stroke_offset": 138.2 * (1 - pull_metrics.downloading_ratio)
+        },
+        {
+          "key": "paused",
+          "label": "Paused",
+          "value": pull_metrics.paused_series,
+          "tone": "default",
+          "stroke_offset": 138.2 * (1 - pull_metrics.paused_ratio)
+        },
+      ] %}
+      {% for gauge in pull_gauges %}
+        <div class="series-registry-gauge" data-testid="pull-list-gauge-{{ gauge.key }}">
+          <div class="series-registry-gauge-ring">
+            <svg viewBox="0 0 56 56" aria-hidden="true">
+              <circle class="series-registry-gauge-bg" cx="28" cy="28" r="22"></circle>
+              <circle
+                class="series-registry-gauge-fill {% if gauge.tone == 'info' %}series-registry-gauge-fill-info{% elif gauge.tone == 'warning' %}series-registry-gauge-fill-warning{% else %}series-registry-gauge-fill-default{% endif %}"
+                cx="28"
+                cy="28"
+                r="22"
+                stroke-dasharray="138.2"
+                stroke-dashoffset="{{ gauge.stroke_offset }}"
+              ></circle>
+            </svg>
+            <span class="series-registry-gauge-value {% if gauge.tone == 'info' %}text-pb-interactive{% elif gauge.tone == 'warning' %}text-pb-warning{% else %}text-pb-text{% endif %}">
+              {{ gauge.value }}
+            </span>
+          </div>
+          <div class="series-registry-gauge-label">{{ gauge.label }}</div>
+        </div>
+      {% endfor %}
+    </div>
+  </div>
+</section>

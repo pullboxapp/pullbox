@@ -41,6 +41,7 @@ from pullbox.services.cover_cache_service import (
     purge_series_cover_cache,
 )
 from pullbox.services.deletion_recovery import pending_deletion
+from pullbox.services.issue_acquisition import available_for_monitoring
 from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
 from pullbox.services.library_disposal import dispose_files, verify_files
 from pullbox.services.library_mutation_coordination import (
@@ -100,12 +101,27 @@ async def want_auto_skipped_issues(
         .where(
             Issue.series_id.in_(series_ids),
             Issue.status == IssueStatus.SKIPPED,
-            Issue.manual_skip.is_(False),
+            available_for_monitoring(),
         )
         .values(status=IssueStatus.WANTED)
         .returning(Issue.id, Issue.series_id)
     )
     return [(issue_id, series_id) for issue_id, series_id in changed]
+
+
+async def pause_wanted_issues(session: AsyncSession, series_ids: list[int]) -> int:
+    """Only withdraw new series demand. The client and arc own their existing work."""
+    result = await session.execute(
+        update(Issue)
+        .where(
+            Issue.series_id.in_(series_ids),
+            Issue.status == IssueStatus.WANTED,
+            available_for_monitoring(),
+        )
+        .values(status=IssueStatus.SKIPPED)
+        .returning(Issue.id)
+    )
+    return len(result.all())
 
 
 @dataclass(frozen=True, slots=True)
@@ -884,9 +900,8 @@ class SeriesService:
     ) -> Series:
         """Toggle monitoring for a series.
 
-        When enabling: all SKIPPED issues (except manual_skip) become WANTED.
-        When disabling: all WANTED issues become SKIPPED, DOWNLOADING issues
-        are cancelled gracefully.  OWNED issues are never touched.
+        Only unowned, inactive issues move between SKIPPED and WANTED.
+        Never cancel transfers, alter manual skips or toggle Story Arcs.
         """
         series = await session.get(Series, series_id)
         if not series:
@@ -900,9 +915,11 @@ class SeriesService:
         if enabled:
             await self._apply_monitoring_on(session, series)
         else:
-            await self._apply_monitoring_off(session, series)
+            await pause_wanted_issues(session, [series.id])
 
-        logger.info(
+        committed_event(
+            session,
+            logger,
             "series_monitoring_toggled",
             series_id=series_id,
             monitored=enabled,
@@ -1208,23 +1225,3 @@ class SeriesService:
         """
         for issue_id, series_id in await want_auto_skipped_issues(session, [series.id]):
             await self._event_bus.emit(IssueWanted(issue_id=issue_id, series_id=series_id))
-
-    async def _apply_monitoring_off(
-        self,
-        session: AsyncSession,
-        series: Series,
-    ) -> None:
-        """Disable monitoring: WANTED/DOWNLOADING → SKIPPED.
-
-        OWNED issues are never touched.  manual_skip flags are preserved.
-        DOWNLOADING issues are set to SKIPPED — the download client may
-        finish but Pullbox won't process the result.
-        """
-        result = await session.execute(
-            select(Issue).where(
-                Issue.series_id == series.id,
-                Issue.status.in_([IssueStatus.WANTED, IssueStatus.DOWNLOADING]),
-            )
-        )
-        for issue in result.scalars().all():
-            issue.status = IssueStatus.SKIPPED

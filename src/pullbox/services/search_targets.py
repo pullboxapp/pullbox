@@ -23,12 +23,9 @@ from pullbox.core.publisher_names import PublisherNames
 from pullbox.core.release_year_matching import ReleaseYearContext
 from pullbox.core.timezone import get_timezone
 from pullbox.core.type_semantics import TypeFamily, issue_type_family
-from pullbox.models.download import DownloadHistory, DownloadState
 from pullbox.models.issue import Issue, IssueStatus, IssueType
 from pullbox.models.issue_edition import IssueEdition, IssueEditionIdentifier
-from pullbox.models.library import LibraryFile
 from pullbox.models.metadata_identity import SeriesExternalIdentity
-from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import Series, SeriesType
 from pullbox.models.story_arc import (
@@ -40,6 +37,8 @@ from pullbox.models.story_arc import (
 from pullbox.schemas.publication import PublicationRead
 from pullbox.services.catalog.contract import CatalogError
 from pullbox.services.catalog.reader import get_catalog_reader
+from pullbox.services.issue_acquisition import active_issue_download as active_issue_download
+from pullbox.services.issue_acquisition import available_for_monitoring, pending_review
 from pullbox.services.metadata_baselines import load_metadata_baselines
 from pullbox.services.metadata_sources import read_source_policies
 from pullbox.services.publication_classification import PublicationTarget, classifications
@@ -297,7 +296,13 @@ def automatic_search_release_filter(*, today: date | None = None) -> Any:
     return or_(publication_date.is_(None), publication_date <= through)
 
 
-def wanted_issue_eligibility_filter(*, today: date | None = None, manual: bool = False) -> Any:
+def wanted_issue_eligibility_filter(
+    *,
+    today: date | None = None,
+    manual: bool = False,
+    search_log_id: int | None = None,
+    series_only: bool = False,
+) -> Any:
     """Return the shared series-or-story-arc wanted-search eligibility filter.
 
     Story arcs only widen the existing target gate. A resolved arc member may
@@ -305,64 +310,66 @@ def wanted_issue_eligibility_filter(*, today: date | None = None, manual: bool =
     normal wanted-search runner, so provider cooldowns, result selection,
     pending intervention suppression, and duplicate acquisition remain shared.
     """
-    monitored_story_arc = exists().where(
-        and_(
-            IssueStoryArc.issue_id == Issue.id,
-            IssueStoryArc.story_arc_id == StoryArc.id,
-            IssueStoryArc.resolution_state == StoryArcResolutionState.RESOLVED,
-            StoryArc.lifecycle == StoryArcLifecycle.ACTIVE,
-            StoryArc.monitored.is_(True),
-        )
-    )
+    series = and_(Issue.status == IssueStatus.WANTED, Series.monitored.is_(True))
     return and_(
-        missing_issue_filter(today=today, manual=manual),
-        or_(
-            and_(
-                Issue.status == IssueStatus.WANTED,
-                Series.monitored.is_(True),
-            ),
-            monitored_story_arc,
-        ),
+        missing_issue_filter(today=today, manual=manual, search_log_id=search_log_id),
+        series if series_only else or_(series, monitored_arc_member()),
     )
 
 
-def active_issue_download(*, excluding: int | None = None) -> Any:
-    """A completed download still owns the issue until it has been imported."""
-    active = exists().where(
-        DownloadHistory.issue_id == Issue.id,
-        or_(
-            DownloadHistory.state.in_(
-                (
-                    DownloadState.QUEUED,
-                    DownloadState.SENT,
-                    DownloadState.DOWNLOADING,
-                    DownloadState.FINALIZING,
-                    DownloadState.PAUSED,
-                    DownloadState.RETRY_PENDING,
-                    DownloadState.POST_PROCESSING,
-                )
-            ),
+def monitored_arc_member() -> Any:
+    """A resolved monitored chapter remains independent of the series toggle."""
+    return (
+        exists()
+        .where(
             and_(
-                DownloadHistory.state == DownloadState.COMPLETED,
-                DownloadHistory.imported_at.is_(None),
-            ),
-        ),
+                IssueStoryArc.issue_id == Issue.id,
+                IssueStoryArc.story_arc_id == StoryArc.id,
+                IssueStoryArc.resolution_state == StoryArcResolutionState.RESOLVED,
+                StoryArc.lifecycle == StoryArcLifecycle.ACTIVE,
+                StoryArc.monitored.is_(True),
+            )
+        )
+        .correlate(Issue)
     )
-    return active if excluding is None else active.where(DownloadHistory.id != excluding)
 
 
-def missing_issue_filter(*, today: date | None = None, manual: bool = False) -> Any:
+def missing_issue_filter(
+    *, today: date | None = None, manual: bool = False, search_log_id: int | None = None
+) -> Any:
     """Manual bulk searches bypass only the date, never acquisition safeguards."""
     return and_(
         manual or automatic_search_release_filter(today=today),
         Issue.status.in_((IssueStatus.WANTED, IssueStatus.SKIPPED)),
-        Issue.manual_skip.is_(False),
-        ~exists().where(LibraryFile.issue_id == Issue.id),
-        ~active_issue_download(),
-        ~exists().where(
-            PendingMatch.issue_id == Issue.id,
-            PendingMatch.status == PendingMatchStatus.PENDING,
-        ),
+        available_for_monitoring(search_log_id=search_log_id),
+        ~pending_review(search_log_id=search_log_id),
+    )
+
+
+async def wanted_target_still_eligible(
+    session: AsyncSession,
+    target: IssueSearchTarget,
+    *,
+    search_log_id: int,
+    manual: bool,
+    series_only: bool,
+) -> bool:
+    """Search results may return after a pause, import or new acquisition."""
+    return (
+        await session.scalar(
+            select(Issue.id)
+            .join(Series, Series.id == Issue.series_id)
+            .where(
+                Issue.id == target.issue_id,
+                Issue.series_id == target.series_id,
+                wanted_issue_eligibility_filter(
+                    manual=manual,
+                    search_log_id=search_log_id,
+                    series_only=series_only,
+                ),
+            )
+        )
+        is not None
     )
 
 
@@ -749,12 +756,11 @@ async def load_series_wanted_search_targets(
     statement = (
         search_target_statement()
         .where(Issue.series_id == series_id)
-        .where(Issue.status == IssueStatus.WANTED)
-        .where(missing_issue_filter(manual=manual))
+        .where(wanted_issue_eligibility_filter(manual=manual, series_only=True))
         .order_by(Issue.issue_number, Issue.issue_number_text, Issue.id)
     )
     if replacement_issue_id is not None:
-        statement = statement.where(Issue.id == replacement_issue_id, Series.monitored.is_(True))
+        statement = statement.where(Issue.id == replacement_issue_id)
     result = await session.execute(statement)
     return await search_targets_from_rows(session, result.all())
 

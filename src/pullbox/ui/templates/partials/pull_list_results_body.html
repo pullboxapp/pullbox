@@ -104,7 +104,7 @@
                   data-tip-pos="left"
                   aria-label="Search wanted issues"
                   type="button"
-                  {% if item.wanted_count == 0 or not s.monitored %}disabled{% endif %}
+                  {% if item.searchable_count == 0 or not s.monitored %}disabled{% endif %}
                 >
                   <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z"/>
@@ -113,7 +113,12 @@
 
                 <button
                   hx-post="/pull-list/{{ s.id }}/monitoring"
-                  hx-vals='{"monitored": {{ "false" if s.monitored else "true" }}}'
+                  {% if s.monitored %}
+                  hx-vals='{"monitored": false}'
+                  {% else %}
+                  hx-trigger="resume-confirmed"
+                  x-data @click="previewPullListResume($el)"
+                  {% endif %}
                   hx-include="#pull-list-filter-form"
                   hx-target="#pull-list-results-body"
                   hx-swap="outerHTML"

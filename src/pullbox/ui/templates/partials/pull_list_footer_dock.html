@@ -11,7 +11,7 @@
   {"label": "wanted", "value": pull_metrics.total_wanted|string ~ " issues"},
   {"led": "amber" if pull_metrics.downloading_series > 0 else "off", "label": "downloading", "value": pull_metrics.downloading_series|string},
   {"led": "off", "label": "paused", "value": pull_metrics.paused_series|string},
-  {"label": "avg completion", "value": pull_metrics.completion_pct|string ~ "%"},
+  {"label": "monitored completion", "value": pull_metrics.completion_pct|string ~ "%"},
 ] %}
 
 <div data-testid="pull-list-footer-dock">

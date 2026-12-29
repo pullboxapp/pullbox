@@ -148,11 +148,58 @@ async def task_db() -> AsyncGenerator[dict[str, object], None]:
             "factory": factory,
             "tpb_series_id": tpb_series.id,
             "tpb_issue_id": tpb_issue.id,
+            "wanted_series_id": wanted_series.id,
             "wanted_issue_id": wanted_issue.id,
             "indexer_id": indexer.id,
         }
 
     await engine.dispose()
+
+
+@pytest.mark.parametrize("scope", ["series", "wanted"])
+@pytest.mark.parametrize("change", ["pause", "different_series"])
+async def test_ineligible_search_stops_submission(task_db, monkeypatch, scope, change):
+    target = IssueSearchTarget(
+        issue_id=task_db["tpb_issue_id"],
+        series_id=task_db["tpb_series_id"],
+        series_title="Search Task TPB",
+        issue_number=1,
+        issue_type=IssueType.TPB,
+    )
+    release = _make_release()
+    outcome = _make_outcome(
+        target, release=release, validation=_make_validation(release), mode="fast"
+    )
+
+    async def change_during_search(session, outcome, **kwargs):
+        if change == "pause":
+            (await session.get(Series, target.series_id)).monitored = False
+        else:
+            (await session.get(Issue, target.issue_id)).series_id = task_db["wanted_series_id"]
+        await session.commit()
+        return outcome
+
+    monkeypatch.setattr(search_task, "attach_automatic_airdcpp_search", change_during_search)
+    download = AsyncMock()
+    review = AsyncMock()
+    async with task_db["factory"]() as session:
+        kwargs = dict(
+            session=session,
+            pending_log_id=None,
+            runtime=search_task.SearchRuntime(MagicMock(), {}, None, {}, {}, {"tpb": "high"}, 3),
+            download_svc=download,
+            intervention_svc=review,
+        )
+        if scope == "series":
+            await search_task._persist_series_search_outcome(
+                primary_outcome=outcome, fallback_outcome=None, log=MagicMock(), **kwargs
+            )
+        else:
+            await search_task._persist_wanted_search_outcome(outcome=outcome, **kwargs)
+        download.send_to_client.assert_not_awaited()
+        review.create_pending_match.assert_not_awaited()
+        log = await session.scalar(select(SearchLog).where(SearchLog.issue_id == target.issue_id))
+        assert log.details["action_status"] == "no_longer_eligible"
 
 
 @pytest.mark.asyncio
@@ -615,7 +662,7 @@ async def test_search_wanted_real_path_auto_grabs_best_match(
     factory = task_db["factory"]
     target = IssueSearchTarget(
         issue_id=task_db["wanted_issue_id"],
-        series_id=44,
+        series_id=task_db["wanted_series_id"],
         series_title="Search Task Wanted",
         issue_number=9.0,
         issue_type=IssueType.ISSUE,
@@ -661,7 +708,7 @@ async def test_search_wanted_real_path_logs_issue_failures_without_bubbling(
     factory = task_db["factory"]
     target = IssueSearchTarget(
         issue_id=task_db["wanted_issue_id"],
-        series_id=44,
+        series_id=task_db["wanted_series_id"],
         series_title="Search Task Wanted",
         issue_number=9.0,
         issue_type=IssueType.ISSUE,
@@ -706,7 +753,7 @@ async def test_search_wanted_keeps_runtime_configs_loaded_after_routing_rollback
     indexer_id = task_db["indexer_id"]
     target = IssueSearchTarget(
         issue_id=task_db["wanted_issue_id"],
-        series_id=44,
+        series_id=task_db["wanted_series_id"],
         series_title="Search Task Wanted",
         issue_number=9.0,
         issue_type=IssueType.ISSUE,

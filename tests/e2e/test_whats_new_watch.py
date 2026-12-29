@@ -29,6 +29,7 @@ from tests.e2e.test_whats_new_find_add import (
     release_page,  # noqa: F401
     remove_added_series,
 )
+from tests.e2e.test_whats_new_page import isolated_release_feed  # noqa: F401
 
 pytestmark = pytest.mark.e2e
 

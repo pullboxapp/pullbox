@@ -55,7 +55,11 @@ from pullbox.services.metadata_sources import load_source_runtime
 from pullbox.services.publication_classification import classification
 from pullbox.services.search_targets import load_series_wanted_search_targets
 from pullbox.services.series_metadata_links import SOURCE_LABELS
-from pullbox.services.series_service import SeriesService, want_auto_skipped_issues
+from pullbox.services.series_service import (
+    SeriesService,
+    pause_wanted_issues,
+    want_auto_skipped_issues,
+)
 from pullbox.services.series_sidecar import (
     create_added_series_sidecar,
     sync_refreshed_series_sidecars,
@@ -300,15 +304,7 @@ async def bulk_update_series(
             for issue_id, series_id in wanted_issues:
                 await event_bus.emit(IssueWanted(issue_id=issue_id, series_id=series_id))
         else:
-            issue_result = await session.execute(
-                update(Issue)
-                .where(
-                    Issue.series_id.in_(chunk),
-                    Issue.status.in_([IssueStatus.WANTED, IssueStatus.DOWNLOADING]),
-                )
-                .values(status=IssueStatus.SKIPPED)
-            )
-            issues_updated += int(issue_result.rowcount or 0)  # type: ignore[attr-defined]
+            issues_updated += await pause_wanted_issues(session, chunk)
 
     skipped = len(series_ids) - updated
     logger.info(

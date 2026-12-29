@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import select
 
+from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
 from pullbox.models.issue import Issue, IssueStatus
+from pullbox.models.library import FileFormat, LibraryFile, LibraryRoot
 from pullbox.models.series import Series
 from pullbox.ui import pull_list_routes
 
@@ -110,6 +114,33 @@ async def _seed_pull_list_data(db_session) -> None:
             Issue(series_id=paused.id, issue_number=1, status=IssueStatus.WANTED),
         ]
     )
+    await db_session.flush()
+    root = LibraryRoot(name="Pull", path="/comics")
+    db_session.add(root)
+    await db_session.flush()
+    for issue in await db_session.scalars(select(Issue)):
+        if issue.status == IssueStatus.OWNED:
+            db_session.add(
+                LibraryFile(
+                    issue_id=issue.id,
+                    library_root_id=root.id,
+                    file_name=f"{issue.id}.cbz",
+                    file_path=f"/comics/{issue.id}.cbz",
+                    file_format=FileFormat.CBZ,
+                    file_size=80,
+                    file_modified_at=datetime.now(UTC),
+                )
+            )
+        if issue.status == IssueStatus.DOWNLOADING:
+            db_session.add(
+                DownloadHistory(
+                    issue_id=issue.id,
+                    title="Batman #3",
+                    download_url="https://example.test/3",
+                    download_client=DownloadClientType.DIRECT,
+                    state=DownloadState.DOWNLOADING,
+                )
+            )
     await db_session.commit()
 
 

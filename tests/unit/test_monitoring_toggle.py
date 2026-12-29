@@ -282,7 +282,7 @@ class TestToggleMonitoringOn:
 
 @pytest.mark.asyncio
 class TestToggleMonitoringOff:
-    """Disabling monitoring: WANTED/DOWNLOADING → SKIPPED."""
+    """Disabling monitoring stops new work without abandoning downloads."""
 
     async def test_wanted_become_skipped(
         self,
@@ -310,12 +310,12 @@ class TestToggleMonitoringOff:
         assert statuses[2.0] == (IssueStatus.SKIPPED, False)
         assert statuses[3.0] == (IssueStatus.SKIPPED, False)
 
-    async def test_downloading_become_skipped(
+    async def test_downloading_is_preserved(
         self,
         db_factory: async_sessionmaker[AsyncSession],
         series_svc: SeriesService,
     ) -> None:
-        """DOWNLOADING issues move to SKIPPED when monitoring is disabled."""
+        """Pausing is not cancellation, even before client history is available."""
         series_id = await _seed_series(
             db_factory,
             monitored=True,
@@ -330,7 +330,7 @@ class TestToggleMonitoringOff:
             await session.commit()
 
         statuses = await _get_issue_statuses(db_factory, series_id)
-        assert statuses[1.0] == (IssueStatus.SKIPPED, False)
+        assert statuses[1.0] == (IssueStatus.DOWNLOADING, False)
         assert statuses[2.0] == (IssueStatus.SKIPPED, False)
 
     async def test_owned_untouched(

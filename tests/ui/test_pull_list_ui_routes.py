@@ -13,6 +13,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from pullbox.models.issue import Issue, IssueStatus
+from pullbox.models.pending_match import PendingMatch
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import Series
 from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
@@ -92,6 +93,7 @@ class TestPullListRouteContracts:
         assert 'value="25"' in response.text
         assert 'data-dropdown-select-contract="v1"' in response.text
         assert "Paused (Unmonitored)" not in response.text
+        assert 'data-value="paused"' in response.text
         assert 'data-testid="pull-list-add-series"' in response.text
         assert 'data-testid="pull-list-table-shell"' in response.text
         assert 'data-testid="pull-list-results-body"' in response.text
@@ -261,3 +263,65 @@ class TestPullListRouteContracts:
             series = await session.get(Series, series_id)
             assert series is not None
             assert series.monitored is False
+
+    async def test_resume_requires_current_confirmation_even_when_counts_are_unchanged(
+        self,
+        authenticated_client,
+        sec_db,
+    ) -> None:
+        async with sec_db.begin() as session:
+            series = Series(title="Impact", sort_title="Impact", monitored=False)
+            session.add(series)
+            await session.flush()
+            sid = series.id
+            first, second = [
+                Issue(series_id=sid, issue_number=n, status=IssueStatus.SKIPPED, manual_skip=n == 2)
+                for n in (1, 2)
+            ]
+            session.add_all([first, second])
+            await session.flush()
+            ids = first.id, second.id
+
+        path = f"/pull-list/{sid}/monitoring"
+        headers = _csrf_header_for(authenticated_client)
+        denied = await authenticated_client.post(path, data={"monitored": "true"}, headers=headers)
+        assert denied.status_code == 409
+        preview = await authenticated_client.get(f"{path}/preview")
+        assert preview.status_code == 200
+        assert preview.json()["new_wanted"] == 1
+        async with sec_db.begin() as session:
+            assert not (await session.get(Series, sid)).monitored
+            (await session.get(Issue, ids[0])).manual_skip = True
+            (await session.get(Issue, ids[1])).manual_skip = False
+        stale = await authenticated_client.post(
+            path,
+            data={"monitored": "true", "resume_token": preview.json()["token"]},
+            headers=headers,
+        )
+        assert stale.status_code == 409
+        async with sec_db.begin() as session:
+            assert not (await session.get(Series, sid)).monitored
+            assert (await session.get(Issue, ids[1])).status == IssueStatus.SKIPPED
+            session.add(
+                PendingMatch(
+                    issue_id=ids[1],
+                    release_title="Impact #2",
+                    download_url="https://example.test/2",
+                    confidence="low",
+                )
+            )
+        preview = (await authenticated_client.get(f"{path}/preview")).json()
+        assert (preview["new_wanted"], preview["due"], preview["pending"]) == (1, 0, 1)
+        response = await authenticated_client.post(
+            path,
+            data={"monitored": "true", "resume_token": preview["token"]},
+            headers={**headers, "HX-Request": "true"},
+        )
+        assert response.status_code == 200
+        assert 'id="pull-list-header"' in response.text
+        assert "1 monitored" in response.text
+        assert re.search(rf'data-testid="pull-list-search-{sid}"[^>]*disabled', response.text)
+        async with sec_db() as session:
+            assert (await session.get(Series, sid)).monitored
+            assert (await session.get(Issue, ids[0])).status == IssueStatus.SKIPPED
+            assert (await session.get(Issue, ids[1])).status == IssueStatus.WANTED

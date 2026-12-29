@@ -443,7 +443,7 @@ class TestBulkMonitorUpdate:
             assert issue.status == IssueStatus.SKIPPED
 
     @pytest.mark.asyncio
-    async def test_bulk_unmonitor_skips_downloading_issues(
+    async def test_bulk_unmonitor_preserves_downloading_issues(
         self,
         client: AsyncClient,
         _db_factory: async_sessionmaker[AsyncSession],
@@ -470,7 +470,7 @@ class TestBulkMonitorUpdate:
                     select(Issue).where(Issue.series_id == ids[0], Issue.issue_number == 1.0)
                 )
             ).scalar_one()
-            assert issue.status == IssueStatus.SKIPPED
+            assert issue.status == IssueStatus.DOWNLOADING
 
     @pytest.mark.asyncio
     async def test_nonexistent_series_skipped(

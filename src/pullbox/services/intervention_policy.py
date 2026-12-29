@@ -8,16 +8,20 @@ from sqlalchemy import exists, select, update
 
 from pullbox.core.release_parser import parse_release_title
 from pullbox.models.blocklist import BlocklistEntry, normalize_release_title
-from pullbox.models.direct_acquisition import DirectAcquisitionAttempt, DirectAcquisitionState
 from pullbox.models.issue import Issue, IssueStatus
-from pullbox.models.library import LibraryFile
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.services.blocklist_service import BlocklistService, rejected_titles
-from pullbox.services.search_targets import active_issue_download
+from pullbox.services.issue_acquisition import (
+    active_direct_download,
+    active_issue_download,
+    registered_file,
+)
 from pullbox.services.submission_guard import replacement_identity
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
+
+    from pullbox.models.direct_acquisition import DirectAcquisitionAttempt
 
 
 class InterventionConflictError(RuntimeError):
@@ -71,26 +75,11 @@ async def check_download_target(
         )
     normalized = {normalize_release_title(title) for title in titles}
     # Read scalar columns rather than trusting the ORM identity map from page load.
-    direct = exists().where(
-        DirectAcquisitionAttempt.issue_id == Issue.id,
-        DirectAcquisitionAttempt.id != (attempt.id if attempt else None),
-        DirectAcquisitionAttempt.state.in_(
-            (
-                DirectAcquisitionState.RESOLVING,
-                DirectAcquisitionState.PLANNED,
-                DirectAcquisitionState.QUEUED,
-                DirectAcquisitionState.DOWNLOADING,
-                DirectAcquisitionState.VALIDATING,
-                DirectAcquisitionState.POST_PROCESSING,
-                DirectAcquisitionState.RETRY_PENDING,
-                DirectAcquisitionState.PAUSED,
-            )
-        ),
-    )
+    direct = active_direct_download(excluding=attempt.id if attempt else None)
     query = select(
         Issue.status,
         Issue.manual_skip,
-        exists().where(LibraryFile.issue_id == Issue.id),
+        registered_file(),
         active_issue_download(excluding=reconnecting) | direct,
         exists().where(BlocklistEntry.release_title_normalized.in_(normalized)),
     ).where(Issue.id == issue_id)

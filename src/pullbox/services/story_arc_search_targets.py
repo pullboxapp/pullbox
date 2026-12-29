@@ -69,7 +69,13 @@ def _membership(story_arc_id: int) -> Exists:
 
 
 async def arc_target_still_eligible(
-    session: AsyncSession, story_arc_id: int, series_id: int, issue_id: int, *, manual: bool = False
+    session: AsyncSession,
+    story_arc_id: int,
+    series_id: int,
+    issue_id: int,
+    *,
+    manual: bool = False,
+    search_log_id: int | None = None,
 ) -> bool:
     """Recheck at handoff without rebuilding a provider query plan."""
     return (
@@ -77,7 +83,7 @@ async def arc_target_still_eligible(
             select(Issue.id).where(
                 Issue.id == issue_id,
                 Issue.series_id == series_id,
-                missing_issue_filter(manual=manual),
+                missing_issue_filter(manual=manual, search_log_id=search_log_id),
                 _membership(story_arc_id),
             )
         )
