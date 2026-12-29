@@ -18854,6 +18854,10 @@ function readerMixin(config) {
     readerActiveIssueId: null,
     readerTitle: "",
     readerIssueLabel: "",
+    readerSubtitle() {
+      return this.readerManifest?.subtitle ??
+        (this.readerIssueLabel === this.readerTitle ? "" : this.readerIssueLabel);
+    },
     readerIssueTransitioning: false,
     readerIssueStatusMessage: "",
     readerIssueSwitchError: "",

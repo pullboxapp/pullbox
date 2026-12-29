@@ -31,13 +31,13 @@
           <div class="comic-reader__title-slot" data-testid="reader-title-slot"
             x-data="readerTitleDisclosure()"
             :data-reader-title-open="clipped && revealed"
-            x-effect="readerTitle; readerIssueLabel; readerOpen; $nextTick(() => measure())"
+            x-effect="readerTitle; readerSubtitle(); readerOpen; $nextTick(() => measure())"
             @pointerenter="if ($event.pointerType !== 'touch' && clipped) revealed = true"
             @pointerleave="if (!$el.contains(document.activeElement)) revealed = false"
             @keydown.escape.window.capture="if (readerOpen && revealed) { $event.preventDefault(); $event.stopPropagation(); revealed = false }"
             @click.outside="revealed = false">
             <h2 id="comic-reader-title" x-ref="titleLine" x-text="readerTitle || 'Comic reader'">Comic reader</h2>
-            <p x-ref="issueLine" x-text="readerIssueLabel"></p>
+            <p x-ref="issueLine" x-show="readerSubtitle()" x-text="readerSubtitle()"></p>
             <button type="button" x-cloak x-show="clipped" class="comic-reader__reveal-title"
               aria-label="Show full reader title" aria-controls="reader-full-title"
               :aria-expanded="revealed" :aria-describedby="revealed ? 'reader-full-title' : null"
@@ -45,7 +45,7 @@
             <div id="reader-full-title" data-testid="reader-full-title" role="tooltip"
               class="comic-reader__full-title" x-cloak x-show="clipped && revealed">
               <strong x-text="readerTitle"></strong>
-              <span x-show="readerIssueLabel !== readerTitle" x-text="readerIssueLabel"></span>
+              <span x-show="readerSubtitle()" x-text="readerSubtitle()"></span>
             </div>
           </div>
           {% if not reader_preview|default(false) %}

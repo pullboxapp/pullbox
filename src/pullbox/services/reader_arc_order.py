@@ -7,11 +7,11 @@ from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.issue_numbers import format_issue_number
-from pullbox.core.page_sources import SUPPORTED_READER_FORMATS
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import LibraryFile
 from pullbox.models.series import Series
 from pullbox.models.story_arc import IssueStoryArc, StoryArc, StoryArcResolutionState
+from pullbox.services.reading_query_service import readable_issue
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,14 +91,6 @@ async def load_arc_reader_order(
     neighbors: dict[int, ArcNeighbor] = {}
     ids = [key for key in (current.prev_id, current.next_id) if key is not None]
     if ids:
-        has_file = (
-            select(LibraryFile.id)
-            .where(
-                LibraryFile.issue_id == Issue.id,
-                LibraryFile.file_format.in_(SUPPORTED_READER_FORMATS),
-            )
-            .exists()
-        )
         rows = await session.execute(
             select(
                 member.id,
@@ -112,7 +104,7 @@ async def load_arc_reader_order(
                 Issue.title,
                 Issue.status,
                 Series.title.label("series_title"),
-                has_file.label("has_file"),
+                readable_issue().label("readable"),
                 select(LibraryFile.file_format)
                 .where(LibraryFile.issue_id == Issue.id)
                 .order_by(LibraryFile.id)
@@ -132,12 +124,8 @@ async def load_arc_reader_order(
             if matched:
                 number = row.issue_number_text or format_issue_number(row.issue_number)
                 label = f"{row.series_title} #{number}"
-                gap = (
-                    None
-                    if row.status == IssueStatus.OWNED and row.has_file
-                    else f"{label} has no readable library file."
-                )
-                if row.status == IssueStatus.OWNED and not row.has_file and row.registered_format:
+                gap = None if row.readable else f"{label} has no readable library file."
+                if row.status == IssueStatus.OWNED and not row.readable and row.registered_format:
                     fmt = row.registered_format.value.upper()
                     gap = f"{label} is in {fmt} format, which the reader does not support."
             elif row.source_issue_number_text == "[nn]":
@@ -211,13 +199,7 @@ async def _nearest_readable(
                 member.story_arc_id == arc_id,
                 cursor < tuple_(*key) if backwards else cursor > tuple_(*key),
                 member.resolution_state == StoryArcResolutionState.RESOLVED,
-                Issue.status == IssueStatus.OWNED,
-                select(LibraryFile.id)
-                .where(
-                    LibraryFile.issue_id == Issue.id,
-                    LibraryFile.file_format.in_(SUPPORTED_READER_FORMATS),
-                )
-                .exists(),
+                readable_issue(),
             )
             .order_by(*(col.desc() if backwards else col.asc() for col in order))
             .limit(1)

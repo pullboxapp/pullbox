@@ -28,7 +28,6 @@ from pullbox.composition.airdcpp import (
 from pullbox.config import get_settings
 from pullbox.core.metadata_identity import IdentityNamespace
 from pullbox.core.metadata_identity_state import IdentityVerificationState
-from pullbox.core.page_sources import SUPPORTED_READER_FORMATS
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import LibraryFile
 from pullbox.models.metadata_baseline import IssueMetadataBaseline
@@ -65,9 +64,11 @@ from pullbox.services.metadata_sync import sync_settings
 from pullbox.services.reader_arc_order import reader_arc_exists
 from pullbox.services.reader_state_service import load_reader_state
 from pullbox.services.reading_query_service import (
+    load_reader_issue_access,
     load_series_read_action,
     load_series_reading_aggregates,
     load_visible_issue_states,
+    readable_issue,
 )
 from pullbox.services.search_service import load_issue_search_target
 from pullbox.services.series_service import SeriesService
@@ -192,7 +193,7 @@ async def load_series_issues_context(
     order_clause = sort_column.desc().nullslast() if sort_desc else sort_column.asc().nullslast()
 
     issues_result = await session.execute(
-        select(Issue)
+        select(Issue, readable_issue())
         .options(
             load_only(
                 Issue.id,
@@ -202,14 +203,14 @@ async def load_series_issues_context(
                 Issue.release_date,
                 Issue.status,
             ),
-            joinedload(Issue.library_file).load_only(LibraryFile.file_format),
         )
         .where(*issue_filters)
         .order_by(order_clause, Issue.id)
         .limit(per_page)
         .offset(offset)
     )
-    issues = list(issues_result.scalars().all())
+    rows = issues_result.all()
+    issues = [issue for issue, _ in rows]
     issue_ids = tuple(issue.id for issue in issues)
     reading_states = await load_visible_issue_states(
         session,
@@ -220,9 +221,9 @@ async def load_series_issues_context(
     issue_reading_views = {
         issue.id: present_issue_reading(
             reading_states.get(issue.id),
-            readable=_issue_is_readable(issue, reader_enabled=reader_enabled),
+            readable=reader_enabled and readable,
         )
-        for issue in issues
+        for issue, readable in rows
     }
     reading_aggregates = await load_series_reading_aggregates(
         session,
@@ -270,15 +271,6 @@ def _issues_version(
     return hashlib.sha256(repr(inputs).encode()).hexdigest()
 
 
-def _issue_is_readable(issue: Issue, *, reader_enabled: bool) -> bool:
-    return (
-        reader_enabled
-        and issue.status == IssueStatus.OWNED
-        and issue.library_file is not None
-        and issue.library_file.file_format in SUPPORTED_READER_FORMATS
-    )
-
-
 async def _load_issue_detail_record(session: DbSession, issue_id: int) -> Issue | None:
     result = await session.execute(
         select(Issue)
@@ -316,10 +308,8 @@ async def _issue_reading_view(
     reader_enabled: bool,
 ) -> IssueReadingView:
     state = await load_reader_state(session, user_id=user_id, issue_id=issue.id)
-    return present_issue_reading(
-        state,
-        readable=_issue_is_readable(issue, reader_enabled=reader_enabled),
-    )
+    access = await load_reader_issue_access(session, issue_id=issue.id) if reader_enabled else None
+    return present_issue_reading(state, readable=bool(access and access.readable))
 
 
 @router.get("/series/{series_id}", response_class=HTMLResponse, include_in_schema=False)
@@ -774,27 +764,19 @@ async def htmx_issue_reading_row(
 ) -> Response:
     """Refresh one series issue row and its reading aggregate after mutation."""
     result = await session.execute(
-        select(Issue)
-        .options(joinedload(Issue.series), joinedload(Issue.library_file))
-        .where(Issue.id == issue_id)
+        select(Issue).options(joinedload(Issue.series)).where(Issue.id == issue_id)
     )
     issue = result.unique().scalar_one_or_none()
     if issue is None:
         return Response(status_code=404)
-    states = await load_visible_issue_states(
-        session,
-        user_id=user.id,
-        issue_ids=(issue.id,),
-    )
     aggregates = await load_series_reading_aggregates(
         session,
         user_id=user.id,
         series_ids=(issue.series_id,),
     )
     issue_reading_views = {
-        issue.id: present_issue_reading(
-            states.get(issue.id),
-            readable=_issue_is_readable(issue, reader_enabled=get_settings().reader_enabled),
+        issue.id: await _issue_reading_view(
+            session, user_id=user.id, issue=issue, reader_enabled=get_settings().reader_enabled
         )
     }
     return _templates().TemplateResponse(
@@ -1006,9 +988,7 @@ async def htmx_toggle_issue_status(
 ) -> Response:
     """Toggle issue status between wanted and skipped (HTMX partial)."""
     result = await session.execute(
-        select(Issue)
-        .options(joinedload(Issue.series), joinedload(Issue.library_file))
-        .where(Issue.id == issue_id)
+        select(Issue).options(joinedload(Issue.series)).where(Issue.id == issue_id)
     )
     issue = result.scalar_one_or_none()
     if issue is None:
@@ -1023,15 +1003,9 @@ async def htmx_toggle_issue_status(
 
     await session.commit()
 
-    states = await load_visible_issue_states(
-        session,
-        user_id=user.id,
-        issue_ids=(issue.id,),
-    )
     issue_reading_views = {
-        issue.id: present_issue_reading(
-            states.get(issue.id),
-            readable=_issue_is_readable(issue, reader_enabled=get_settings().reader_enabled),
+        issue.id: await _issue_reading_view(
+            session, user_id=user.id, issue=issue, reader_enabled=get_settings().reader_enabled
         )
     }
 

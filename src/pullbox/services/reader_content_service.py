@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
 import anyio
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlalchemy.orm import joinedload
 
 from pullbox.core.exceptions import ConfigurationError
@@ -28,6 +28,8 @@ from pullbox.core.page_sources import (
 )
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import FileFormat, LibraryFile
+from pullbox.services.publication_classification import classification
+from pullbox.services.reading_identity import ReadingIdentity, reading_identity
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -89,6 +91,7 @@ class ReaderSourceRecord:
     file_format: FileFormat
     stored_file_hash: str | None
     copy_signature: dict[str, int | str] | None = None
+    identity: ReadingIdentity | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,6 +108,7 @@ class ResolvedReaderSource:
     path: Path
     file_format: FileFormat
     revision: str
+    identity: ReadingIdentity | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +121,7 @@ class ReaderManifest:
     format: FileFormat
     page_count: int
     revision: str
+    subtitle: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,24 +134,29 @@ class ReaderPageFile:
 
 
 async def load_reader_source_record(
-    session: AsyncSession, issue_id: int, *, copy_id: int | None = None
+    session: AsyncSession, issue_id: int, *, copy_id: int | None = None, describe: bool = False
 ) -> ReaderSourceRecord:
     """Load reader metadata only; perform no filesystem or archive work."""
-    result = await session.execute(
-        select(Issue)
-        .options(
-            joinedload(Issue.series),
-            joinedload(Issue.library_file).joinedload(LibraryFile.library_root),
+    # Match the shelf's first supported primary, even on legacy duplicate registrations.
+    row = (
+        await session.execute(
+            select(Issue, LibraryFile)
+            .join(LibraryFile, LibraryFile.issue_id == Issue.id)
+            .options(joinedload(Issue.series), joinedload(LibraryFile.library_root))
+            .where(Issue.id == issue_id, Issue.status == IssueStatus.OWNED)
+            .order_by(
+                case((LibraryFile.file_format.in_(SUPPORTED_READER_FORMATS), 0), else_=1),
+                LibraryFile.id,
+            )
+            .limit(1)
         )
-        .where(Issue.id == issue_id)
-    )
-    issue = result.unique().scalar_one_or_none()
-    if issue is None or issue.status is not IssueStatus.OWNED or issue.library_file is None:
+    ).one_or_none()
+    if row is None:
         raise PageSourceError(
             PageSourceErrorCode.MISSING_FILE,
             "This issue does not have a readable downloaded file.",
         )
-    library_file = issue.library_file
+    issue, library_file = row
     if copy_id is not None:
         copy = await session.scalar(
             select(LibraryFile)
@@ -168,6 +178,19 @@ async def load_reader_source_record(
             PageSourceErrorCode.UNSUPPORTED_FORMAT,
             "This downloaded format is not supported by the reader.",
         )
+    identity = None
+    if describe:
+        publication = await classification(
+            session, issue.series, issue.id, editor=True, issue_type=issue.issue_type
+        )
+        identity = reading_identity(
+            issue.series.title,
+            issue.series.year_start,
+            issue.effective_issue_number_text,
+            issue.title,
+            issue.series.issue_count,
+            publication,
+        )
     return ReaderSourceRecord(
         issue_id=issue.id,
         issue_title=issue.title,
@@ -181,6 +204,7 @@ async def load_reader_source_record(
         file_format=library_file.file_format,
         stored_file_hash=library_file.file_hash,
         copy_signature=library_file.source_signature if copy_id is not None else None,
+        identity=identity,
     )
 
 
@@ -225,6 +249,7 @@ def resolve_reader_source(record: ReaderSourceRecord) -> ResolvedReaderSource:
         path=path,
         file_format=record.file_format,
         revision=revision,
+        identity=record.identity,
     )
 
 
@@ -277,11 +302,12 @@ class ReaderContentService:
     async def get_manifest(self, source: ResolvedReaderSource) -> ReaderManifest:
         """Build a warm-cache-friendly manifest without retaining a DB session."""
         page_source = await self.get_page_source(source)
-        title = source.issue_title or f"{source.series_title} #{source.issue_number}"
+        label = f"{source.series_title} #{source.issue_number}"
         return ReaderManifest(
             issue_id=source.issue_id,
-            title=title,
-            issue_label=f"{source.series_title} #{source.issue_number}",
+            title=source.identity.title if source.identity else source.issue_title or label,
+            subtitle=source.identity.subtitle if source.identity else None,
+            issue_label=label,
             format=source.file_format,
             page_count=len(page_source.pages),
             revision=source.revision,

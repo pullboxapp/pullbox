@@ -94,6 +94,50 @@ async def _seed_reading_items(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode,view", [("continue", "continue"), ("want", "want-to-read"), ("read", "read")]
+)
+async def test_reading_shelves_preserve_exact_numbers_and_use_local_thumbnails(
+    sec_db, sec_user, authenticated_client, mode: str, view: str
+) -> None:
+    (iid,) = await _seed_reading_items(sec_db, sec_user, count=1, mode=mode)
+    async with sec_db.begin() as session:
+        issue = await session.get(Issue, iid)
+        issue.issue_number_text = "1-A"
+    urls = [f"/reading?view={view}"]
+    if mode == "continue":
+        urls.append("/htmx/dashboard/continue-reading")
+    for url in urls:
+        response = await authenticated_client.get(url)
+        assert response.status_code == 200
+        assert "#1-A" in response.text
+        assert f'src="/api/v1/issues/{iid}/cover?thumbnail=1"' in response.text
+        assert "example.test/" not in response.text
+        assert f'href="/issues/{iid}?read=1"' in response.text
+
+
+@pytest.mark.asyncio
+async def test_collected_edition_card_uses_publication_details_not_format_title(
+    sec_db, sec_user, authenticated_client
+) -> None:
+    from pullbox.models.series import SeriesType
+
+    (iid,) = await _seed_reading_items(sec_db, sec_user, count=1, mode="continue")
+    async with sec_db.begin() as session:
+        issue = await session.get(Issue, iid)
+        issue.title = "HC/TPB"
+        series = await session.get(Series, issue.series_id)
+        series.series_type = SeriesType.OMNIBUS
+        series.binding = "Hardcover"
+        series.issue_count = 1
+    for url in ("/reading", "/htmx/dashboard/continue-reading"):
+        response = await authenticated_client.get(url)
+        assert response.status_code == 200
+        assert "Omnibus · Hardcover · 2026" in response.text
+        assert "HC/TPB" not in response.text
+
+
+@pytest.mark.asyncio
 class TestReadingWorkspaceRoutes:
     async def test_reader_gate_disables_workspace_route(
         self,

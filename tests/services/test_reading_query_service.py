@@ -13,6 +13,7 @@ from pullbox.models.library import FileFormat, LibraryFile, LibraryRoot, MatchCo
 from pullbox.models.reader import IssueReaderState
 from pullbox.models.series import Series, SeriesStatus, SeriesType
 from pullbox.models.user import User
+from pullbox.services.reader_content_service import load_reader_source_record
 from pullbox.services.reader_state_service import set_want_to_read, update_reader_progress
 from pullbox.services.reading_query_service import (
     list_continue_reading,
@@ -332,6 +333,14 @@ async def test_reading_lists_deduplicate_issues_with_multiple_registered_files(
     assert wanted.total == 3
     assert [item.issue_id for item in wanted.items].count(issues[1].id) == 1
 
+    # The manifest must select the same supported file as the shelf.
+    original_file.file_format = FileFormat.EPUB
+    await db_session.flush()
+    continued = await list_continue_reading(db_session, user_id=user.id, page=1, per_page=24)
+    card = next(item for item in continued.items if item.issue_id == issues[1].id)
+    source = await load_reader_source_record(db_session, issues[1].id)
+    assert source.file_format == card.file_format == FileFormat.PDF
+
 
 @pytest.mark.asyncio
 async def test_want_and_read_keep_unavailable_items_and_stable_order(
@@ -578,6 +587,43 @@ async def test_adjacency_skips_unreadable_missing_and_unowned_issues(
     assert around_six.next.issue_id == issues[7].id
     assert not hasattr(around_six.next, "manifest_url")
     assert not hasattr(around_six.next, "file_path")
+
+
+@pytest.mark.asyncio
+async def test_arc_read_actions_require_resolved_owned_supported_files(
+    db_session: AsyncSession, reading_catalog: dict[str, object]
+) -> None:
+    from pullbox.models.story_arc import IssueStoryArc, StoryArc, StoryArcResolutionState
+    from pullbox.ui.story_arc_presenters import load_story_arc_detail
+
+    user, issues = reading_catalog["user"], reading_catalog["issues"]
+    assert isinstance(user, User) and isinstance(issues, list)
+    arc = StoryArc(name="Reading across formats")
+    db_session.add(arc)
+    await db_session.flush()
+    for index, issue in enumerate((issues[0], issues[3], issues[6], issues[2]), 1):
+        db_session.add(
+            IssueStoryArc(
+                story_arc_id=arc.id,
+                issue_id=issue.id,
+                sequence_number=index,
+                source_ordinal=index,
+                resolution_state=StoryArcResolutionState.RESOLVED
+                if index != 4
+                else StoryArcResolutionState.SKIPPED,
+            )
+        )
+    await db_session.flush()
+    detail = await load_story_arc_detail(
+        db_session, story_arc_id=arc.id, page=1, per_page=20, user_id=user.id
+    )
+    assert detail and detail.readable_count == 1
+    assert [bool(m.reading and m.reading.primary_label) for m in detail.memberships] == [
+        True,
+        False,
+        False,
+        False,
+    ]
 
 
 @pytest.mark.asyncio

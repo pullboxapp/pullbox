@@ -112,10 +112,12 @@ def _require_reader_enabled() -> None:
 
 
 async def _load_source(
-    request: Request, issue_id: int, *, copy_id: int | None = None
+    request: Request, issue_id: int, *, copy_id: int | None = None, describe: bool = False
 ) -> ResolvedReaderSource:
     async with get_request_session_factory(request)() as session:
-        record = await load_reader_source_record(session, issue_id, copy_id=copy_id)
+        record = await load_reader_source_record(
+            session, issue_id, copy_id=copy_id, describe=describe
+        )
     return await anyio.to_thread.run_sync(resolve_reader_source, record, abandon_on_cancel=True)
 
 
@@ -354,7 +356,7 @@ async def reader_manifest(
         ) from exc
 
     try:
-        source = await _load_source(request, issue_id)
+        source = await _load_source(request, issue_id, describe=True)
         if reading_series_id is not None and source.series_id != reading_series_id:
             raise HTTPException(
                 409, "This issue changed series. Reopen the series to choose an issue."
@@ -434,6 +436,7 @@ async def reader_manifest(
         issue_id=manifest.issue_id,
         reading_series_id=source.series_id,
         title=manifest.title,
+        subtitle=manifest.subtitle,
         issue_label=manifest.issue_label,
         format=manifest.format,
         page_count=manifest.page_count,
@@ -466,7 +469,7 @@ async def copy_manifest(
     """Extra copies may have different pagination. Never write primary progress."""
     _require_reader_enabled()
     try:
-        source = await _load_source(request, issue_id, copy_id=file_id)
+        source = await _load_source(request, issue_id, copy_id=file_id, describe=True)
         manifest = await _content_service(request).get_manifest(source)
     except ReaderWorkerBusyError as exc:
         _raise_reader_busy(exc)
@@ -475,6 +478,7 @@ async def copy_manifest(
     return JSONResponse(
         content={
             "title": manifest.title,
+            "subtitle": " · ".join(filter(None, (manifest.subtitle, "Additional copy"))),
             "issue_label": f"{manifest.issue_label} · Additional copy",
             "page_count": manifest.page_count,
             "revision": manifest.revision,

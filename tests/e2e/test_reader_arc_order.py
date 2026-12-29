@@ -76,7 +76,7 @@ def test_title_and_order_share_a_row_and_only_clipped_names_expand(
     page = authed_page
     page.set_viewport_size({"width": width, "height": 844})
     issue = IssueDetailPage(page, seeded_server)
-    names = {"title": "Dawn", "issue_label": "Civil War #1"}
+    names = {"title": "Dawn", "subtitle": "Civil War (2006) #1"}
     page.route(
         "**/reader/issues/1/manifest", lambda r: r.fulfill(json={**r.fetch().json(), **names})
     )
@@ -86,6 +86,7 @@ def test_title_and_order_share_a_row_and_only_clipped_names_expand(
     expect(trigger).to_have_text("Series order")
     expect(trigger).to_have_attribute("aria-haspopup", "listbox")
     identity = page.get_by_test_id("reader-title-slot")
+    expect(identity.locator("p")).to_have_text(names["subtitle"])
     reveal = page.get_by_role("button", name="Show full reader title")
     bubble = page.get_by_test_id("reader-full-title")
     expect(reveal).to_be_hidden()
@@ -97,7 +98,7 @@ def test_title_and_order_share_a_row_and_only_clipped_names_expand(
     assert short_slot["y"] < short_menu["y"] + short_menu["height"]
     issue.close_reader()
     long_label = "Captain America: The Death of Captain America - The Complete Collection"
-    names["issue_label" if width == 390 else "title"] = long_label
+    names["subtitle" if width == 390 else "title"] = long_label
     issue.open_reader()
     expect(reveal).to_be_visible()
     assert identity.bounding_box()["width"] == short_slot["width"]

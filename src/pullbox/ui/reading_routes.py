@@ -17,6 +17,7 @@ from pullbox.services.reading_query_service import (
     list_continue_reading,
     list_read_issues,
     list_want_to_read,
+    reading_details,
 )
 from pullbox.ui.reading_presenters import present_reading_issues
 
@@ -150,7 +151,7 @@ async def reading_workspace(
             page=total_pages,
             per_page=page_size,
         )
-    cards = present_reading_issues(result.items, view=view_value)
+    cards = present_reading_issues(await reading_details(session, result.items), view=view_value)
     total_pages = max(result.page_count, 1)
     base_url = "/reading?" + urlencode(
         {

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
+from pullbox.services.cover_cache_service import thumbnail_url
 from pullbox.ui.formatters import format_issue_number
 
 if TYPE_CHECKING:
@@ -24,6 +25,7 @@ class ReadingIssueCardView:
     issue_label: str
     issue_title: str | None
     cover_url: str | None
+    fallback_covers: tuple[str, ...]
     readable: bool
     state_label: str
     progress_percent: int
@@ -107,6 +109,23 @@ def present_issue_reading(
     )
 
 
+def _cover_choices(record: ReadingIssueRecord) -> tuple[str, ...]:
+    """Public cards use local grid endpoints, never provider URLs or fetch tickets."""
+    issue = f"/api/v1/issues/{record.issue_id}"
+    choices = []
+    if record.readable and record.variant_key:
+        choices.append(f"{issue}/variants/{record.variant_key}/cover")
+    for path, url, resource in (
+        (record.issue_cover_path, record.issue_cover_url, issue),
+        (record.series_cover_path, record.series_cover_url, f"/api/v1/series/{record.series_id}"),
+    ):
+        if path and path.startswith("/covers/") and "\\" not in path:
+            choices.append(path)
+        elif path or url:
+            choices.append(f"{resource}/cover")
+    return tuple(src for choice in choices if (src := thumbnail_url(choice)))
+
+
 def present_reading_issue(
     record: ReadingIssueRecord,
     *,
@@ -142,18 +161,26 @@ def present_reading_issue(
         queue_action_label = "Want to Read"
         queue_action_value = True
 
+    covers = _cover_choices(record)
+    identity = record.identity
+    number = format_issue_number(record.issue_number, record.issue_number_text)
+    label = f"#{number}"
+    series = record.series_title
+    title = record.issue_title
+    if identity and identity.book:
+        label, title = identity.subtitle, None
+    elif identity:
+        title = identity.title if identity.title != f"{series} {label}" else None
+        if record.series_year:
+            series = f"{series} ({record.series_year})"
     return ReadingIssueCardView(
         issue_id=record.issue_id,
         series_id=record.series_id,
-        series_title=record.series_title,
-        issue_label=f"#{format_issue_number(record.issue_number)}",
-        issue_title=record.issue_title,
-        cover_url=(
-            record.issue_cover_path
-            or record.issue_cover_url
-            or record.series_cover_path
-            or record.series_cover_url
-        ),
+        series_title=series,
+        issue_label=label,
+        issue_title=title,
+        cover_url=covers[0] if covers else None,
+        fallback_covers=covers[1:],
         readable=record.readable,
         state_label=state_label,
         progress_percent=state.position_percent,

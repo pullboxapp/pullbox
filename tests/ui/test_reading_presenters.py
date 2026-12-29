@@ -5,7 +5,9 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from pullbox.models.library import FileFormat
+from pullbox.schemas.publication import PublicationRead
 from pullbox.services.reader_state_service import ReaderStateSnapshot
+from pullbox.services.reading_identity import reading_identity
 from pullbox.services.reading_query_service import ReadingIssueRecord, ReadingStateProjection
 from pullbox.ui.reading_presenters import present_issue_reading, present_reading_issue
 
@@ -47,6 +49,28 @@ def _record(
             state_version=3,
         ),
     )
+
+
+def test_book_number_is_displayed_once_and_designation_is_formatted() -> None:
+    book = PublicationRead(
+        publication_type="graphic_novel",
+        binding="softcover",
+        volume_designation="book",
+        volume_number=2,
+    )
+    named = reading_identity("Not Drunk Enough", 2017, "2", "Book Two", 2, book)
+    assert named.subtitle == "Book Two · Graphic Novel · Softcover · 2017"
+    unnamed = reading_identity("Not Drunk Enough", 2017, "2", None, 2, book)
+    assert unnamed.subtitle == "Book 2 · Graphic Novel · Softcover · 2017"
+
+
+def test_verified_binding_outweighs_legacy_type_but_not_explicit_single_issue() -> None:
+    book = PublicationRead(
+        publication_type="single_issue", binding="hardcover", sources={"publication_type": "legacy"}
+    )
+    assert reading_identity("Book", 2022, "1", "HC", 1, book).subtitle == "Hardcover · 2022"
+    single = book.model_copy(update={"sources": {"publication_type": "library"}})
+    assert reading_identity("Book", 2022, "1A", "Untitled", 1, single).subtitle == "Book (2022) #1A"
 
 
 def test_presenter_uses_state_precedence_and_action_labels() -> None:

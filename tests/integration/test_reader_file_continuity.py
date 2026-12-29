@@ -211,8 +211,15 @@ async def test_conversion_to_cbz_preserves_reader_state_and_issue_identity(
     source = Path(library_file.file_path)
 
     async def preserving_converter(
-        source_path: Path, _target_format: str, *, output_path: Path
+        source_path: Path,
+        target_format: str,
+        *,
+        output_path: Path,
+        pdf_quality: str,
+        cancellation_check: None,
     ) -> Path:
+        assert target_format == "cbz" and pdf_quality == "medium"
+        assert cancellation_check is None
         await asyncio.to_thread(shutil.copy2, source_path, output_path)
         return output_path
 

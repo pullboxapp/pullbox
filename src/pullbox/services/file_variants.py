@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 
 from pullbox.core.exceptions import ConfigurationError
 from pullbox.core.library_file_ownership import resolve_referenced_library_root
@@ -320,6 +320,54 @@ async def recover_cover_choice(
             revision=uuid4().hex,
         )
     )
+
+
+async def reading_cover_keys(db: AsyncSession, issue_ids: set[int]) -> dict[int, str]:
+    """Only a current manual decision on a unique primary can override the issue cover."""
+    if not issue_ids:
+        return {}
+    unique = (
+        select(LibraryFile.issue_id)
+        .where(LibraryFile.issue_id.in_(issue_ids))
+        .group_by(LibraryFile.issue_id)
+        .having(func.count() == 1)
+    )
+    selected = {
+        file.issue_id: (file, decision)
+        for file, decision in await db.execute(
+            select(LibraryFile, LibraryFileVariant)
+            .join(LibraryFileVariant, LibraryFileVariant.library_file_id == LibraryFile.id)
+            .join(Issue, Issue.id == LibraryFile.issue_id)
+            .where(
+                LibraryFile.issue_id.in_(unique),
+                Issue.status == IssueStatus.OWNED,
+                LibraryFileVariant.variant_id.is_not(None),
+            )
+        )
+        if file.issue_id is not None and decision.placement == placement(file)
+    }
+    if not selected:
+        return {}
+    variants: dict[int, dict[int, IssueVariant]] = defaultdict(dict)
+    members: dict[int, set[int]] = defaultdict(set)
+    for variant, lid in await db.execute(
+        select(IssueVariant, IssueVariantSource.listing_id)
+        .outerjoin(IssueVariantSource, IssueVariantSource.variant_id == IssueVariant.id)
+        .where(IssueVariant.issue_id.in_(selected.keys()))
+    ):
+        variants[variant.issue_id][variant.id] = variant
+        if lid is not None:
+            members[variant.id].add(lid)
+    groups = await catalog(db, None, issue_ids=list(selected))
+    keys = {}
+    for iid, (file, decision) in selected.items():
+        matched, states = catalog_states(
+            [file], {file.id: decision}, variants[iid], members, groups.get(iid, [])
+        )
+        state = states.get(file.id)
+        if state and (vid := state.view.variant_id) is not None and vid in matched:
+            keys[iid] = matched[vid].anchor.key
+    return keys
 
 
 async def reviews(db: AsyncSession, iid: int) -> dict[int, Review]:

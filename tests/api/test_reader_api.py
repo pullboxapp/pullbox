@@ -184,6 +184,41 @@ async def _seed_reader_issue(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "name", "number", "title", "subtitle"),
+    [
+        (SeriesType.OMNIBUS, "HC", "1", "Reader API Series", "Omnibus · Hardcover · 2026"),
+        (SeriesType.TPB, "Volume 2", "2", "Reader API Series", "Volume 2 · Trade Paperback · 2026"),
+        (SeriesType.STANDARD, "A story", "1A", "A story", "Reader API Series (2026) #1A"),
+        (SeriesType.STANDARD, None, "1", "Reader API Series #1", "2026"),
+    ],
+)
+async def test_reader_heading_and_subtitle_do_not_rewrite_issue_metadata(
+    authenticated_client, sec_db, tmp_path, kind, name, number, title, subtitle
+):
+    source = tmp_path / "reader.cbz"
+    _write_cbz(source)
+    iid = await _seed_reader_issue(sec_db, source)
+    async with sec_db.begin() as db:
+        issue = await db.get(Issue, iid)
+        issue.title = name
+        issue.issue_number = float(number[0])
+        issue.issue_number_text = number
+        series = await db.get(Series, issue.series_id)
+        series.series_type = kind
+        if kind == SeriesType.OMNIBUS:
+            series.binding = "Hardcover"
+    response = await authenticated_client.get(f"/api/v1/reader/issues/{iid}/manifest")
+    assert response.status_code == 200
+    data = response.json()
+    assert (data["title"], data["subtitle"]) == (title, subtitle)
+    assert data["issue_label"] == f"Reader API Series #{number}"
+    async with sec_db() as db:
+        assert (await db.get(Issue, iid)).title == name
+        assert await db.scalar(select(IssueReaderState)) is None
+
+
+@pytest.mark.asyncio
 async def test_manifest_and_page_are_private_authenticated_resources(
     authenticated_client: AsyncClient,
     unauthenticated_client: AsyncClient,

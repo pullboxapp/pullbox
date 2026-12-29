@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from sqlalchemy import and_, case, func, select, true, tuple_
@@ -15,11 +15,13 @@ from pullbox.models.library import FileFormat, LibraryFile
 from pullbox.models.reader import IssueReaderState, SeriesReaderBookmark
 from pullbox.models.series import Series
 from pullbox.models.story_arc import IssueStoryArc, StoryArcResolutionState
+from pullbox.services.publication_classification import PublicationTarget, classifications
 from pullbox.services.reader_state_service import (
     ReaderStateSnapshot,
     calculate_reader_position_percent,
     snapshot_reader_state,
 )
+from pullbox.services.reading_identity import ReadingIdentity, reading_identity
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -89,6 +91,11 @@ class ReadingIssueRecord:
     readable: bool
     file_format: FileFormat | None
     state: ReadingStateProjection
+    issue_number_text: str | None = None
+    series_issue_count: int = 0
+    publication_target: PublicationTarget | None = None
+    identity: ReadingIdentity | None = None
+    variant_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,13 +298,6 @@ async def load_series_reading_aggregates(
             func.count(func.distinct(completed_issue)),
             func.count(func.distinct(in_progress_issue)),
         )
-        .join(
-            LibraryFile,
-            and_(
-                LibraryFile.issue_id == Issue.id,
-                LibraryFile.file_format.in_(SUPPORTED_READER_FORMATS),
-            ),
-        )
         .outerjoin(
             IssueReaderState,
             and_(
@@ -307,7 +307,7 @@ async def load_series_reading_aggregates(
         )
         .where(
             Issue.series_id.in_(series_ids),
-            Issue.status == IssueStatus.OWNED,
+            readable_issue(),
         )
         .group_by(Issue.series_id)
     )
@@ -356,13 +356,6 @@ async def load_story_arc_reading_aggregates(
             func.count(func.distinct(in_progress_issue)),
         )
         .join(Issue, Issue.id == IssueStoryArc.issue_id)
-        .join(
-            LibraryFile,
-            and_(
-                LibraryFile.issue_id == Issue.id,
-                LibraryFile.file_format.in_(SUPPORTED_READER_FORMATS),
-            ),
-        )
         .outerjoin(
             IssueReaderState,
             and_(
@@ -373,7 +366,7 @@ async def load_story_arc_reading_aggregates(
         .where(
             IssueStoryArc.story_arc_id.in_(story_arc_ids),
             IssueStoryArc.resolution_state == StoryArcResolutionState.RESOLVED,
-            Issue.status == IssueStatus.OWNED,
+            readable_issue(),
         )
         .group_by(IssueStoryArc.story_arc_id)
     )
@@ -451,35 +444,32 @@ async def load_adjacent_readable_issues(
     )
 
 
+def readable_issue() -> ColumnElement[bool]:
+    """Registered readability, not acquisition status or an additional copy."""
+    return and_(
+        Issue.status == IssueStatus.OWNED,
+        select(LibraryFile.id)
+        .where(
+            LibraryFile.issue_id == Issue.id,
+            LibraryFile.file_format.in_(SUPPORTED_READER_FORMATS),
+        )
+        .correlate(Issue)
+        .exists(),
+    )
+
+
 async def load_reader_issue_access(
     session: AsyncSession,
     *,
     issue_id: int,
 ) -> ReaderIssueAccess | None:
     """Load existence and registered-format readability in one bounded query."""
-    readable_file = case(
-        (
-            and_(
-                Issue.status == IssueStatus.OWNED,
-                LibraryFile.file_format.in_(SUPPORTED_READER_FORMATS),
-            ),
-            LibraryFile.id,
-        )
-    )
     row = (
-        await session.execute(
-            select(
-                Issue.id,
-                func.count(readable_file),
-            )
-            .outerjoin(LibraryFile, LibraryFile.issue_id == Issue.id)
-            .where(Issue.id == issue_id)
-            .group_by(Issue.id)
-        )
+        await session.execute(select(Issue.id, readable_issue()).where(Issue.id == issue_id))
     ).one_or_none()
     if row is None:
         return None
-    return ReaderIssueAccess(issue_id=int(row[0]), readable=int(row[1]) > 0)
+    return ReaderIssueAccess(issue_id=row[0], readable=row[1])
 
 
 def _validate_page(*, page: int, per_page: int) -> None:
@@ -554,6 +544,37 @@ async def _list_reading_issues(
     )
 
 
+async def reading_details(
+    session: AsyncSession, items: tuple[ReadingIssueRecord, ...]
+) -> tuple[ReadingIssueRecord, ...]:
+    """Resolve only the visible page, never all of a user's reading history."""
+    from pullbox.services.file_variants import reading_cover_keys
+
+    if not items:
+        return ()
+    targets = [
+        row.publication_target or PublicationTarget(row.series_id, "standard", None, row.issue_id)
+        for row in items
+    ]
+    publications = await classifications(session, targets, editor=True)
+    covers = await reading_cover_keys(session, {row.issue_id for row in items if row.readable})
+    return tuple(
+        replace(
+            row,
+            identity=reading_identity(
+                row.series_title,
+                row.series_year,
+                row.issue_number_text or format_issue_number(row.issue_number),
+                row.issue_title,
+                row.series_issue_count,
+                publication,
+            ),
+            variant_key=covers.get(row.issue_id),
+        )
+        for row, publication in zip(items, publications, strict=True)
+    )
+
+
 def _reading_record(
     issue: Issue,
     series: Series,
@@ -568,6 +589,11 @@ def _reading_record(
     return ReadingIssueRecord(
         issue_id=issue.id,
         issue_number=issue.issue_number,
+        issue_number_text=issue.effective_issue_number_text,
+        series_issue_count=series.issue_count,
+        publication_target=PublicationTarget(
+            series.id, series.series_type, series.binding, issue.id, issue.issue_type
+        ),
         issue_title=issue.title,
         issue_cover_path=issue.cover_path,
         issue_cover_url=issue.cover_url,
@@ -616,16 +642,9 @@ def _adjacent_statement(
     order = _series_reader_key(Issue)
     return (
         select(Issue.id, Issue.issue_number, Issue.issue_number_text, Issue.title)
-        .join(
-            LibraryFile,
-            and_(
-                LibraryFile.issue_id == Issue.id,
-                LibraryFile.file_format.in_(SUPPORTED_READER_FORMATS),
-            ),
-        )
         .where(
             Issue.series_id == series_id,
-            Issue.status == IssueStatus.OWNED,
+            readable_issue(),
             boundary,
         )
         .order_by(*(column.desc() if descending else column.asc() for column in order))

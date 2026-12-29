@@ -57,6 +57,7 @@ class ReaderManifestResponse(BaseModel):
     issue_id: int
     reading_series_id: int
     title: str
+    subtitle: str | None = None
     issue_label: str
     format: FileFormat
     page_count: int

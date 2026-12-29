@@ -31,7 +31,7 @@ from pullbox.services.download_operation_progress import download_recovery_url
 from pullbox.services.issue_acquisition import acquiring
 from pullbox.services.post_processing_operation_progress import post_processing_history_url
 from pullbox.services.post_processing_recovery import last_processing_reason
-from pullbox.services.reading_query_service import list_continue_reading
+from pullbox.services.reading_query_service import list_continue_reading, reading_details
 from pullbox.ui.dashboard_display import (
     dashboard_completion_tone as dashboard_completion_tone,
 )
@@ -249,7 +249,7 @@ async def load_dashboard_continue_reading(
         page=1,
         per_page=8,
     )
-    return present_reading_issues(page.items, density="dashboard")
+    return present_reading_issues(await reading_details(session, page.items), density="dashboard")
 
 
 @router.get(

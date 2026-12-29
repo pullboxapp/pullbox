@@ -8,8 +8,9 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlencode
 
 from sqlalchemy import case, func, select
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import contains_eager, joinedload
 
+from pullbox.config import get_settings
 from pullbox.core.db_utils import escape_like
 from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models.issue import Issue, IssueStatus
@@ -31,6 +32,7 @@ from pullbox.services.reading_query_service import (
     ReadingStateProjection,
     load_story_arc_reading_aggregates,
     load_visible_issue_states,
+    readable_issue,
 )
 from pullbox.services.story_arc_chapter_matches import can_preview
 from pullbox.services.story_arc_editing_policy import can_manually_edit_arc
@@ -904,23 +906,20 @@ async def load_story_arc_detail(
     total_pages = max(1, (membership_total + per_page - 1) // per_page)
     safe_page = min(page, total_pages)
     offset = (safe_page - 1) * per_page
-    memberships = list(
-        (
-            await session.scalars(
-                select(IssueStoryArc)
-                .where(IssueStoryArc.story_arc_id == story_arc_id)
-                .options(
-                    joinedload(IssueStoryArc.issue).joinedload(Issue.series),
-                    joinedload(IssueStoryArc.issue).joinedload(Issue.library_file),
-                )
-                .order_by(*_CHAPTER_ORDER)
-                .limit(per_page)
-                .offset(offset)
-            )
-        ).unique()
-    )
+    rows = (
+        await session.execute(
+            select(IssueStoryArc, (resolved_chapter_filter() & readable_issue()).label("readable"))
+            .outerjoin(Issue, Issue.id == IssueStoryArc.issue_id)
+            .where(IssueStoryArc.story_arc_id == story_arc_id)
+            .options(contains_eager(IssueStoryArc.issue).joinedload(Issue.series))
+            .order_by(*_CHAPTER_ORDER)
+            .limit(per_page)
+            .offset(offset)
+        )
+    ).all()
+    reader_enabled = get_settings().reader_enabled
     issue_ids = tuple(
-        membership.issue_id for membership in memberships if membership.issue_id is not None
+        membership.issue_id for membership, _ in rows if membership.issue_id is not None
     )
     reading_states: dict[int, ReadingStateProjection] = {}
     for batch_start in range(0, len(issue_ids), 50):
@@ -939,14 +938,13 @@ async def load_story_arc_detail(
             reading=(
                 present_issue_reading(
                     reading_states.get(membership.issue_id),
-                    readable=membership.issue is not None
-                    and membership.issue.library_file is not None,
+                    readable=reader_enabled and bool(readable),
                 )
                 if membership.issue_id is not None
                 else None
             ),
         )
-        for index, membership in enumerate(memberships, start=1)
+        for index, (membership, readable) in enumerate(rows, start=1)
     )
     reading = (
         await load_story_arc_reading_aggregates(

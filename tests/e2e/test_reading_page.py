@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from itertools import groupby
 from typing import TYPE_CHECKING
 
 import pytest
+from playwright.sync_api import expect
 
 if TYPE_CHECKING:
-    from playwright.sync_api import Page
+    from playwright.sync_api import Page, Route
 
 pytestmark = [
     pytest.mark.e2e,
@@ -21,6 +23,30 @@ def _goto_reading(page: Page, base_url: str, *, view: str = "continue") -> None:
 
 
 class TestReadingPage:
+    def test_missing_cover_falls_back_to_series_then_placeholder(
+        self,
+        authed_page: Page,
+        seeded_server: str,
+    ) -> None:
+        attempts: list[str] = []
+
+        def missing(route: Route) -> None:
+            attempts.append(route.request.url.removeprefix(seeded_server))
+            route.fulfill(status=404)
+
+        authed_page.route("**/cover?thumbnail=1", missing)
+        _goto_reading(authed_page, seeded_server)
+        frame = authed_page.locator("[data-testid='reading-card'] .reading-card-cover-frame")
+        expect(frame.locator(".reading-card-cover-placeholder")).to_be_visible()
+        expect(frame.locator("img")).to_be_hidden()
+        # Browsers may repeat a speculative image fetch after an immediate 404.
+        # The fallback must progress in order, never cycling to an earlier cover.
+        assert [path for path, _ in groupby(attempts)] == [
+            "/api/v1/issues/1/cover?thumbnail=1",
+            "/api/v1/series/1/cover?thumbnail=1",
+        ]
+        assert frame.locator("img").get_attribute("src") == attempts[-1]
+
     def test_workspace_is_keyboard_reachable_and_responsive(
         self,
         authed_page: Page,

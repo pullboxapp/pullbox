@@ -54,6 +54,45 @@ async def test_even_a_corroborated_filename_upc_cannot_assign_a_cover(digital):
         await covers.choose(db, iid, file.id, result.revision, "automatic")
 
 
+async def test_reading_thumbnail_follows_only_a_current_primary_cover_choice(digital):
+    from pullbox.models import IssueReaderState, User
+    from pullbox.services.variant_artwork import variants
+    from pullbox.ui.dashboard_routes import load_dashboard_continue_reading
+
+    db, iid, file = digital
+    user = User(username="cover-reader", password_hash="unused")
+    db.add(user)
+    await db.flush()
+    issue = await db.get(Issue, iid)
+    issue.cover_url = "https://example.test/cover.jpg"
+    db.add(
+        IssueReaderState(
+            user_id=user.id,
+            issue_id=iid,
+            last_page_index=0,
+            page_count=3,
+            last_opened_at=datetime.now(UTC),
+            content_revision="example",
+        )
+    )
+    await db.flush()
+    primary = f"/api/v1/issues/{iid}/cover?thumbnail=1"
+
+    async def thumbnail():
+        (card,) = await load_dashboard_continue_reading(db, user_id=user.id)
+        return card.cover_url
+
+    assert await thumbnail() == primary
+    review = await covers.review(db, iid, file.id)
+    chosen = next(o for o in review.options if "Momoko" in o.name)
+    await covers.choose(db, iid, file.id, review.revision, str(chosen.id))
+    selected = next(v for v in await variants(db, iid) if v.variant_id == chosen.id)
+    assert await thumbnail() == selected.cover_url + "?thumbnail=1"
+    file.source_signature = {"inode": 9999}
+    await db.flush()
+    assert await thumbnail() == primary
+
+
 def _book(path):
     from zipfile import ZipFile
 
