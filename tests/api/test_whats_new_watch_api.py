@@ -121,6 +121,43 @@ async def test_future_issue_watch_uses_series_publication(
     assert not source_add_setup["calls"] and not source_add_setup["events"]
 
 
+async def test_published_feed_stays_published_across_utc_midnight(
+    authenticated_client, future_release, sec_db, monkeypatch
+):
+    from pullbox.services import whats_new_exact_add
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 29, 1, tzinfo=UTC)
+
+    monkeypatch.setattr(whats_new_exact_add, "datetime", Clock)
+    async with sec_db.begin() as session:
+        row = await session.get(WhatsNewReleaseCache, future_release)
+        row.fetched_at = datetime(2026, 12, 28, 22, tzinfo=UTC)
+        item = row.payload["issues"][0]
+        series = {
+            **item["series"],
+            "publication_state": "published",
+            "publication_as_of": "2026-12-28",
+        }
+        row.payload = {**row.payload, "issues": [{**item, "series": series}]}
+        other = {**item, "series": {**series, "publication_as_of": "2026-12-29"}}
+        upcoming = WhatsNewReleaseCache(
+            fetched_at=Clock.now(UTC), payload={"weeks": [{"issues": [other]}]}
+        )
+        evidence = await whats_new_exact_add.current_release_evidence([row, upcoming])
+        assert evidence.published == {"180901"}
+        row.fetched_at -= timedelta(hours=4)
+        assert not (await whats_new_exact_add.current_release_evidence([row, upcoming])).published
+        row.fetched_at += timedelta(hours=4)
+    page = await authenticated_client.get("/whats-new")
+    assert '@click="startWatch(' not in page.text
+    lookup = await authenticated_client.get(f"/api/v1/whats-new/resolve/{future_release}/1514020")
+    assert lookup.json()["can_watch"] is False
+    assert (await watch(authenticated_client, future_release)).status_code == 409
+
+
 async def test_existing_watch_after_publication_can_be_cancelled_but_not_reopened(
     authenticated_client, future_release, sec_db
 ):

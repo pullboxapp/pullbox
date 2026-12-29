@@ -58,12 +58,14 @@ class ExactOffer:
 
 
 async def current_release_evidence(rows: list[WhatsNewReleaseCache]) -> ReleaseSeriesEvidence:
-    cache = WhatsNewCacheService()
     now = datetime.now(UTC)
+    cache = WhatsNewCacheService(now_func=lambda: now)
     if len(rows) != 2 or any(row.fetched_at > now or cache.is_stale(row) for row in rows):
         return ReleaseSeriesEvidence({}, set(), {})
     return await asyncio.to_thread(
-        release_series_evidence, *(row.payload for row in rows), as_of=now.date()
+        release_series_evidence,
+        *(row.payload for row in rows),
+        as_of=tuple(row.fetched_at.astimezone(UTC).date() for row in rows),
     )
 
 

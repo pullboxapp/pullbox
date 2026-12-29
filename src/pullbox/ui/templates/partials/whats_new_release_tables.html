@@ -135,7 +135,7 @@
               {% if release.local_series %}
                 <a data-testid="whats-new-local-series" class="btn-ghost btn-sm" href="/series/{{ release.local_series.id }}">Added</a>
                 <span class="badge badge-muted" data-monitor-series="{{ release.local_series.id }}">{{ 'Tracked' if release.local_series.monitored else 'Paused' }}</span>
-                {% if not release.local_series.monitored and release.discovery_release_id %}
+                {% if not release.local_series.monitored and release.discovery_release_id and release.discovery_series_id %}
                 <button type="button" class="btn-ghost btn-sm" data-testid="whats-new-track"
                         @click="trackRelease($el, {{ release.local_series.id }})">Track</button>
                 {% endif %}

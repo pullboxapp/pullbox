@@ -20,6 +20,7 @@ from pullbox.services.whats_new_actions import (
     WhatsNewSelectionError,
     local_release_series,
     positive_id,
+    release_base_id,
     release_series_id,
     selectable_release_id,
 )
@@ -83,24 +84,28 @@ async def validate_issue_selection(
         raise WhatsNewSelectionError("This release has no series details. Recheck releases.")
     source = selected[0]
     identity = release_series_id(source)
-    if not identity:
-        raise WhatsNewSelectionError("This release has no confirmed series link.")
+    base = release_base_id(source.get("locg_url"), source.get("locg_issue_id"))
     # Recheck all copies of this discovery number/date, not just its primary cover.
     siblings = list(selected)
     for candidate in sources:
-        if candidate in siblings or (
-            _number(candidate.get("issue_number")) != _number(source.get("issue_number"))
-            or candidate.get("store_date") != source.get("store_date")
+        if candidate in siblings or candidate.get("store_date") != source.get("store_date"):
+            continue
+        if (
+            base
+            and release_base_id(candidate.get("locg_url"), candidate.get("locg_issue_id")) == base
         ):
+            siblings.append(candidate)
+            continue
+        if _number(candidate.get("issue_number")) != _number(source.get("issue_number")):
             continue
         nested = candidate.get("series")
         candidate_ids = {
             positive_id(candidate.get("locg_series_id")),
             positive_id(nested.get("locg_series_id")) if isinstance(nested, dict) else None,
         }
-        if identity in candidate_ids:
+        if identity and identity in candidate_ids:
             siblings.append(candidate)
-    owners = await local_release_series(session, [identity])
+    owners = await local_release_series(session, [identity] if identity else [])
     states = await local_release_issues(
         session, [{**source, "_discovery_releases": siblings}], owners
     )

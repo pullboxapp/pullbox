@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Iterable, Mapping
-from datetime import UTC, date, datetime
+from datetime import UTC, date
 from functools import cmp_to_key
 from math import ceil, isfinite
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -24,7 +23,7 @@ from pullbox.services.whats_new_actions import (
     can_offer_watch,
     load_release_selection,
     local_release_series,
-    positive_id,
+    release_base_id,
     release_series_id,
     selectable_release_id,
     series_published_as_of,
@@ -86,10 +85,6 @@ async def find_release_series(
 
 
 _DEFAULT_SORT = "release"
-_LOCG_EDITION_URL = re.compile(
-    r"https://leagueofcomicgeeks\.com/comic/([1-9][0-9]*)/[a-z0-9]+(?:-[a-z0-9]+)*"
-    r"(?:\?variant=([1-9][0-9]*))?"
-)
 _VALID_WINDOWS = {"current", "upcoming"}
 _VALID_SORTS = {
     "release",
@@ -238,6 +233,7 @@ def _view_model(
         return None
     return {
         "cache_id": row.id,
+        "publication_day": row.fetched_at.astimezone(UTC).date(),
         "discovery_fingerprint": cache_fingerprint(row.payload),
         "payload": _payload_view(row.payload),
         "store_date": row.store_date,
@@ -261,8 +257,11 @@ async def _decorate_release_actions(
             continue
         payload = model["payload"]
         assert isinstance(payload, dict)
+        observed = model["publication_day"]
+        assert isinstance(observed, date)
         for release in payload.get("issues", []):
             release["discovery_cache_id"] = model["cache_id"]
+            release["series_published"] = series_published_as_of(release.get("series"), observed)
             release["discovery_fingerprint"] = model["discovery_fingerprint"]
             release["discovery_release_id"] = selectable_release_id(release)
             try:
@@ -286,7 +285,6 @@ async def _decorate_release_actions(
             session, (r["discovery_series_id"] for r in releases if r["discovery_series_id"])
         )
     }
-    as_of = datetime.now(UTC).date()
     today = date.today()
     unresolved = {
         r["discovery_series_id"]
@@ -315,6 +313,8 @@ async def _decorate_release_actions(
         series = owners.get(release["discovery_series_id"])
         if series is not None:
             release["local_series"] = {"id": series.id, "monitored": series.monitored}
+        elif issue_state and issue_state.inferred_series:
+            release["local_series"] = issue_state.inferred_series
         elif release["discovery_release_id"] and (
             badge := native.get(release["discovery_series_id"])
         ):
@@ -324,7 +324,7 @@ async def _decorate_release_actions(
         if (
             (offer := offers.get(release["discovery_series_id"]))
             and release["discovery_release_id"]
-            and series_published_as_of(release.get("series"), as_of)
+            and release["series_published"]
         ):
             release_id = int(release["discovery_release_id"])
             release["exact_offer"] = {
@@ -339,7 +339,7 @@ async def _decorate_release_actions(
             release["discovery_series_id"],
             release.get("store_date"),
             today=today,
-            series_published=series_published_as_of(release.get("series"), as_of),
+            series_published=release["series_published"],
         )
 
 
@@ -848,14 +848,7 @@ def _release_view(value: object) -> object:
 
 
 def _edition_link(url: object, release_id: object) -> str | None:
-    if not isinstance(url, str) or len(url) > 2048:
-        return None
-    match = _LOCG_EDITION_URL.fullmatch(url)
-    if match is None:
-        return None
-    # Cover editions use their parent's path and identify themselves in the query.
-    base, variant = match.groups()
-    return url if base != variant and (variant or base) == positive_id(release_id) else None
+    return url if isinstance(url, str) and release_base_id(url, release_id) else None
 
 
 def _price_label(price: float | None, currency: object) -> str | None:

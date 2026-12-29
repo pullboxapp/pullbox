@@ -117,7 +117,10 @@ async def refresh_whats_new_cache_if_needed(
         ):
             observed = datetime.now(UTC).date()
             evidence = release_series_evidence(
-                current.payload, upcoming.payload, as_of=observed, series_ids=watch_ids
+                current.payload,
+                upcoming.payload,
+                as_of=(current.fetched_at.date(), upcoming.fetched_at.date()),
+                series_ids=watch_ids,
             )
             if await pending_adds(
                 session,

@@ -17,20 +17,21 @@ from pullbox.models.direct_acquisition import DirectAcquisitionAttempt, DirectAc
 from pullbox.models.download import DownloadHistory, DownloadState
 from pullbox.models.issue import Issue, IssueStatus, IssueType
 from pullbox.models.library import LibraryFile
-from pullbox.models.metadata_identity import IssueExternalIdentity
+from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
+from pullbox.models.series import Series
 from pullbox.services.whats_new_actions import (
     WhatsNewSelectionError,
     positive_id,
+    release_base_id,
     release_series_id,
 )
+from pullbox.services.whats_new_library_matches import LibrarySeriesBadge
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from sqlalchemy.ext.asyncio import AsyncSession
-
-    from pullbox.models.series import Series
 
 
 class ReleaseIssueStatus(StrEnum):
@@ -49,6 +50,7 @@ class ReleaseIssueStatus(StrEnum):
 class ReleaseIssueState:
     state: ReleaseIssueStatus
     issue_id: int | None = None
+    inferred_series: LibrarySeriesBadge | None = None
 
     @property
     def label(self) -> str:
@@ -125,6 +127,30 @@ def _provider_id(value: object) -> str | None:
     return str(value) if type(value) is int and 0 < value < 2**63 else None
 
 
+def _base(source: Mapping[str, object]) -> str | None:
+    return release_base_id(source.get("locg_url"), source.get("locg_issue_id"))
+
+
+def _primary(source: Mapping[str, object]) -> str | None:
+    base = _base(source)
+    if base != positive_id(source.get("locg_issue_id")) or any(
+        source.get(key)
+        for key in ("is_variant", "variant_of", "variant_parent_issue_id", "variant_id")
+    ):
+        return None
+    return base
+
+
+@dataclass(frozen=True)
+class _IssueIndex:
+    claims: Mapping[tuple[IdentityNamespace, str], IssueExternalIdentity]
+    disputed: set[int]
+    issues: Mapping[int, Issue]
+    by_number: Mapping[tuple[int, str], list[Issue]]
+    by_cv_id: Mapping[int, Issue]
+    locg_by_issue: Mapping[int, str]
+
+
 async def local_release_issues(
     session: AsyncSession,
     releases: Sequence[Mapping[str, object]],
@@ -135,7 +161,7 @@ async def local_release_issues(
     Number/date is discovery evidence only under a confirmed LOCG series. An
     explicit unknown, disputed or contradictory cross-ID never falls back to it.
     """
-    if not releases or not owners:
+    if not releases:
         return [None for _ in releases]
     sources = [source for release in releases for source in _sources(release)]
     pairs: set[tuple[int, str]] = set()
@@ -159,6 +185,11 @@ async def local_release_issues(
         for namespace, external_id in _refs(source).items()
         if external_id
     }
+    requested.update(
+        (IdentityNamespace.LOCG, base) for source in sources if (base := _base(source))
+    )
+    if not owners and not requested:
+        return [None for _ in releases]
     legacy_cv_ids = {
         int(value) for namespace, value in requested if namespace is IdentityNamespace.COMICVINE
     }
@@ -170,27 +201,40 @@ async def local_release_issues(
         ),
         Issue.comicvine_id.in_(legacy_cv_ids),
     )
+    # Read sibling claims too: a direct ID hit must not bypass a disputed link
+    # just because a sparse feed omitted the parent or issue number.
+    direct = select(IssueExternalIdentity.issue_id).where(
+        tuple_(IssueExternalIdentity.identity_namespace, IssueExternalIdentity.external_id).in_(
+            requested
+        )
+    )
     claims = list(
         (
             await session.scalars(
-                select(IssueExternalIdentity).where(
+                select(IssueExternalIdentity)
+                .execution_options(populate_existing=True)
+                .where(
                     or_(
                         IssueExternalIdentity.issue_id.in_(select(Issue.id).where(candidate)),
-                        tuple_(
-                            IssueExternalIdentity.identity_namespace,
-                            IssueExternalIdentity.external_id,
-                        ).in_(requested),
+                        IssueExternalIdentity.issue_id.in_(direct),
                     )
                 )
             )
         ).all()
     )
     claimed = {(claim.identity_namespace, claim.external_id): claim for claim in claims}
+    linked = {
+        claim.issue_id: claim.external_id
+        for claim in claims
+        if claim.identity_namespace is IdentityNamespace.LOCG
+    }
     disputed = {
         claim.issue_id
         for claim in claims
         if claim.verification_state is not IdentityVerificationState.VERIFIED
     }
+    if not owners and not claims:
+        return [None for _ in releases]
     has_file = select(LibraryFile.id).where(LibraryFile.issue_id == Issue.id).exists()
     pending = (
         select(PendingMatch.id)
@@ -199,18 +243,33 @@ async def local_release_issues(
     )
     rows = (
         await session.execute(
-            select(Issue, has_file, pending)
+            select(Issue, has_file, pending, Series.monitored, SeriesExternalIdentity.external_id)
+            .join(Series, Series.id == Issue.series_id)
+            .outerjoin(
+                SeriesExternalIdentity,
+                and_(
+                    SeriesExternalIdentity.series_id == Series.id,
+                    SeriesExternalIdentity.identity_namespace == IdentityNamespace.LOCG,
+                    SeriesExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
+                ),
+            )
             .execution_options(populate_existing=True)
             .where(or_(candidate, Issue.id.in_({claim.issue_id for claim in claims})))
         )
     ).all()
-    issues = {issue.id: issue for issue, _, _ in rows}
-    files = {issue.id for issue, registered, _ in rows if registered}
-    pending_issues = {issue.id for issue, _, held in rows if held}
+    issues = {issue.id: issue for issue, *_ in rows}
+    files = {issue.id for issue, registered, *_ in rows if registered}
+    pending_issues = {issue.id for issue, _, held, *_ in rows if held}
+    parents = {
+        issue.id: (external, LibrarySeriesBadge(issue.series_id, monitored))
+        for issue, _, _, monitored, external in rows
+        if external
+    }
     by_number: dict[tuple[int, str], list[Issue]] = defaultdict(list)
     by_cv_id = {issue.comicvine_id: issue for issue in issues.values() if issue.comicvine_id}
     for issue in issues.values():
         by_number[(issue.series_id, issue.effective_issue_number_text)].append(issue)
+    index = _IssueIndex(claimed, disputed, issues, by_number, by_cv_id, linked)
     downloads = (
         await session.execute(
             union_all(
@@ -255,12 +314,27 @@ async def local_release_issues(
         identity = positive_id(nested.get("locg_series_id")) if isinstance(nested, dict) else None
         identity = identity or positive_id(release.get("locg_series_id"))
         owner = owners.get(identity or "")
-        if owner is None:
+        group = _sources(release)
+        # Only an actual primary listing can explain date drift. Same-day covers
+        # must point back to it; a separately released variant is not proof.
+        base_id = _base(release)
+        anchor = (
+            claimed.get((IdentityNamespace.LOCG, base_id))
+            if base_id and any(_primary(source) == base_id for source in group)
+            else None
+        )
+        inferred = None
+        if owner is not None:
+            series_id = owner.id
+        elif not identity and anchor and anchor.issue_id in parents:
+            identity, inferred = parents[anchor.issue_id]
+            series_id = inferred.id
+        else:
             result.append(None)
             continue
+        group_date = _date(release.get("store_date"))
         resolved = [
-            _resolve(source, owner.id, identity, claimed, disputed, issues, by_number, by_cv_id)
-            for source in _sources(release)
+            _resolve(source, series_id, identity, index, anchor, group_date) for source in group
         ]
         if not resolved or None in resolved or len(set(resolved)) != 1:
             result.append(ReleaseIssueState(ReleaseIssueStatus.UNRESOLVED))
@@ -284,7 +358,7 @@ async def local_release_issues(
                     if issue.status is IssueStatus.SKIPPED
                     else ReleaseIssueStatus.MISSING
                 )
-        result.append(ReleaseIssueState(state, issue_id))
+        result.append(ReleaseIssueState(state, issue_id, inferred))
     return result
 
 
@@ -292,31 +366,50 @@ def _resolve(
     release: Mapping[str, object],
     series_id: int,
     locg_series_id: str | None,
-    claimed: Mapping[tuple[IdentityNamespace, str], IssueExternalIdentity],
-    disputed: set[int],
-    issues: Mapping[int, Issue],
-    by_number: Mapping[tuple[int, str], list[Issue]],
-    by_cv_id: Mapping[int, Issue],
+    index: _IssueIndex,
+    anchor: IssueExternalIdentity | None,
+    group_date: date | None,
 ) -> int | None:
+    nested = release.get("series")
+    for value in (
+        release.get("locg_series_id"),
+        nested.get("locg_series_id") if isinstance(nested, dict) else None,
+    ):
+        if value is not None and not positive_id(value):
+            return None
     try:
-        if release_series_id(dict(release)) != locg_series_id or not positive_id(
-            release.get("locg_issue_id")
-        ):
+        parent = release_series_id(dict(release))
+        if parent != locg_series_id and (parent is not None or anchor is None):
+            return None
+        if not positive_id(release.get("locg_issue_id")):
             return None
     except WhatsNewSelectionError:
         return None
     number = _number(release.get("issue_number"))
+    if release.get("issue_number") not in (None, "") and not number:
+        return None
+    base = _base(release)
+    base_claim = index.claims.get((IdentityNamespace.LOCG, base)) if base else None
+    linked = index.locg_by_issue
     refs = _refs(release)
+    if anchor:
+        if base != anchor.external_id or _date(release.get("store_date")) != group_date:
+            return None
+        refs[IdentityNamespace.LOCG] = base
     if refs:
         matches = []
         for namespace, external_id in refs.items():
-            claim = claimed.get((namespace, external_id)) if external_id else None
-            issue = issues.get(claim.issue_id) if claim else None
+            claim = index.claims.get((namespace, external_id)) if external_id else None
+            issue = index.issues.get(claim.issue_id) if claim else None
             if claim and claim.verification_state is not IdentityVerificationState.VERIFIED:
                 return None
             if claim is None and namespace is IdentityNamespace.COMICVINE and external_id:
-                issue = by_cv_id.get(int(external_id))
-            if issue is None or issue.series_id != series_id or issue.id in disputed:
+                issue = index.by_cv_id.get(int(external_id))
+            if issue is None or issue.series_id != series_id or issue.id in index.disputed:
+                return None
+            if base_claim and base_claim.issue_id != issue.id:
+                return None
+            if issue.id in linked and linked[issue.id] != base:
                 return None
             if namespace is IdentityNamespace.COMICVINE and issue.comicvine_id not in {
                 None,
@@ -330,10 +423,12 @@ def _resolve(
     observed = _date(release.get("store_date"))
     candidates = [
         issue
-        for issue in by_number.get((series_id, number or ""), [])
+        for issue in index.by_number.get((series_id, number or ""), [])
         if observed
         and (issue.store_date or issue.release_date) == observed
         and issue.issue_type is IssueType.ISSUE
-        and issue.id not in disputed
+        and (issue.id not in linked or linked[issue.id] == base)
+        and (not base_claim or base_claim.issue_id == issue.id)
+        and issue.id not in index.disputed
     ]
     return candidates[0].id if len(candidates) == 1 else None

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
@@ -49,6 +50,23 @@ class WhatsNewSelectionError(ValueError):
     """The saved release cannot authorize this selection."""
 
 
+_LOCG_EDITION_URL = re.compile(
+    r"https://leagueofcomicgeeks\.com/comic/([1-9][0-9]*)/[a-z0-9]+(?:-[a-z0-9]+)*"
+    r"(?:\?variant=([1-9][0-9]*))?"
+)
+
+
+def release_base_id(url: object, release_id: object) -> str | None:
+    """Validate both parts of an edition link. A variant ID is not an issue ID."""
+    if not isinstance(url, str) or len(url) > 2048:
+        return None
+    match = _LOCG_EDITION_URL.fullmatch(url)
+    if match is None:
+        return None
+    base, variant = match.groups()
+    return base if base != variant and (variant or base) == positive_id(release_id) else None
+
+
 def positive_id(value: object) -> str | None:
     if isinstance(value, bool) or not isinstance(value, (int, str)):
         return None
@@ -79,7 +97,7 @@ def selectable_release_id(release: dict[str, object]) -> str | None:
 
 
 def series_published_as_of(series: object, as_of: date) -> bool:
-    """Publication describes the series, not the selected issue's store date."""
+    """Compare against the feed's UTC observation day, not the viewer's clock."""
     return (
         isinstance(series, dict)
         and series.get("publication_state") == "published"
@@ -160,7 +178,7 @@ async def load_release_selection(
     fingerprint = hashlib.sha256(
         json.dumps(context, sort_keys=True, default=str).encode()
     ).hexdigest()
-    as_of = datetime.now(UTC).date()
+    as_of = row.fetched_at.astimezone(UTC).date()
     return ReleaseSelection(
         WhatsNewSeriesSelection(cache_id=cache_id, release_id=release_id, fingerprint=fingerprint),
         context["locg_series_id"],
@@ -245,7 +263,7 @@ class ReleaseSeriesEvidence:
 
 def release_series_evidence(
     *payloads: dict[str, object],
-    as_of: date,
+    as_of: date | tuple[date, ...],
     series_ids: set[str] | None = None,
     available_as_of: date | None = None,
 ) -> ReleaseSeriesEvidence:
@@ -256,7 +274,8 @@ def release_series_evidence(
     issue_owners: dict[str, str] = {}
     provider_owners: dict[tuple[IdentityNamespace, str], str] = {}
     available: set[str] = set()
-    for payload in payloads:
+    observations = (as_of,) * len(payloads) if isinstance(as_of, date) else as_of
+    for payload, observed in zip(payloads, observations, strict=True):
         for release, group_date in _release_rows(payload):
             series = release.get("series")
             direct = positive_id(release.get("locg_series_id"))
@@ -285,7 +304,7 @@ def release_series_evidence(
             if not issue:
                 disputed.add(nested)
             selected = series_ids is None or nested in series_ids
-            if selected and not series_published_as_of(series, as_of):
+            if selected and not series_published_as_of(series, observed):
                 not_published.add(nested)
             claims = evidence.setdefault(nested, {}) if selected else None
             for namespace in (

@@ -257,6 +257,48 @@ async def test_no_confirmed_series_does_not_match_similar_titles(identity_probe_
         assert await local_release_issues(session, [release()], {}) == [None]
 
 
+async def test_verified_locg_identity_blocks_other_editions_and_contradictory_evidence(
+    identity_probe_db, tmp_path
+):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as session:
+        _, series, issue = await prepare(session, tmp_path)
+        await claim(session, issue, IdentityNamespace.LOCG, 8204875)
+        url = "https://leagueofcomicgeeks.com/comic/8204875/badrock-3"
+        exact = release(locg_url=url, store_date=date(2026, 10, 28))
+        other = release(
+            locg_issue_id=99, locg_url="https://leagueofcomicgeeks.com/comic/99/badrock-3"
+        )
+        sources = [
+            other,
+            release(locg_url=url, metron_issue_id=999),
+            release(locg_url=url, issue_number="4"),
+            release(locg_url=url, issue_number="not a number"),
+            release(locg_url=url, locg_series_id=0),
+            release(locg_url=other["locg_url"]),
+            {**exact, "_discovery_releases": [exact, other]},
+            {**exact, "locg_url": url.replace("8204875", "99") + "?variant=8204875"},
+        ]
+        states = await local_release_issues(session, sources, {"210209": series})
+        assert all(state and state.issue_id is None for state in states)
+        verified = await local_release_issues(session, [exact], {"210209": series})
+        assert verified[0].issue_id == issue.id
+
+
+async def test_variant_alone_cannot_override_store_date(identity_probe_db, tmp_path):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as session:
+        _, series, issue = await prepare(session, tmp_path)
+        await claim(session, issue, IdentityNamespace.LOCG, 8204875)
+        variant = release(
+            locg_issue_id=99,
+            locg_url="https://leagueofcomicgeeks.com/comic/8204875/badrock-3?variant=99",
+            store_date=date(2026, 10, 28),
+        )
+        state = (await local_release_issues(session, [variant], {"210209": series}))[0]
+        assert state is not None and state.issue_id is None
+
+
 @pytest.mark.parametrize(
     "case", ["different_variant_series", "duplicate_number", "malformed_variant"]
 )

@@ -20,6 +20,30 @@ from tests.ui.test_whats_new_issue_state import actions_enabled  # noqa: F401
 pytest_plugins = ["conftest_security"]
 
 
+async def test_sparse_primary_shows_verified_issue_and_series_without_inventing_a_feed_link(
+    authenticated_client, sec_db, selected_release
+):
+    from pullbox.core.metadata_identity import IdentityNamespace
+    from tests.integration.metadata_identity.test_whats_new_issue_state import claim
+
+    async with sec_db.begin() as session:
+        row = await session.get(WhatsNewReleaseCache, selected_release.cache_id)
+        issue = await session.get(Issue, selected_release.issue_id)
+        await claim(session, issue, IdentityNamespace.LOCG, 8204875)
+        source = {
+            **row.payload["issues"][0],
+            "series": {"title": "Badrock"},
+            "locg_series_id": None,
+        }
+        row.payload = {**row.payload, "issues": [source]}
+        series_id = issue.series_id
+    page = await authenticated_client.get("/whats-new")
+    assert f'href="/issues/{selected_release.issue_id}"' in page.text
+    assert f'href="/series/{series_id}"' in page.text
+    assert 'data-testid="whats-new-find-add"' not in page.text
+    assert 'data-testid="whats-new-track"' not in page.text
+
+
 @pytest.mark.parametrize("series_details", [True, False])
 async def test_confirmed_missing_release_opens_shared_picker_only_with_series_details(
     authenticated_client, sec_db, selected_release, series_details, monkeypatch

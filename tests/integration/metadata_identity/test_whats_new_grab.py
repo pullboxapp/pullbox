@@ -1,6 +1,6 @@
 """Discovery cannot search or replace a stale, ambiguous, owned or active issue."""
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import pytest
 from sqlalchemy import event
@@ -24,6 +24,7 @@ from tests.integration.metadata_identity.test_whats_new_issue_state import (
     DAY,
     add_download,
     add_file,
+    claim,
     prepare,
     release,
 )
@@ -51,6 +52,7 @@ async def prepare_selection(session, tmp_path):
     )
     source = {**_issue_summary(), **release(store_date=DAY.isoformat())}
     source["locg_issue_id"] = 8204875
+    source["locg_url"] = "https://leagueofcomicgeeks.com/comic/8204875/badrock-3"
     payload = {"store_date": DAY.isoformat(), "issues": [source]}
     row = WhatsNewReleaseCache(
         cache_key="current-week:2026-09-30",
@@ -71,6 +73,40 @@ async def prepare_selection(session, tmp_path):
     return root, series, issue, row, selected
 
 
+@pytest.mark.parametrize("missing_parent", [False, True])
+async def test_verified_primary_rechecks_date_drift_and_sibling_covers(
+    identity_probe_db, tmp_path, missing_parent
+):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as session:
+        _, _, issue, row, selected = await prepare_selection(session, tmp_path)
+        await claim(session, issue, IdentityNamespace.LOCG, 8204875)
+        issue.store_date = date(2026, 10, 28)
+        primary = dict(row.payload["issues"][0])
+        variant = {
+            **primary,
+            "locg_issue_id": 8204876,
+            "locg_url": primary["locg_url"] + "?variant=8204876",
+        }
+        if missing_parent:
+            primary.update(locg_series_id=None, series={"title": "Badrock"})
+        row.payload = {**row.payload, "issues": [primary, variant]}
+        await session.flush()
+        selected.fingerprint = cache_fingerprint(row.payload)
+        state = await validate_issue_selection(session, selected)
+        assert state.issue_id == issue.id and issue.store_date == date(2026, 10, 28)
+        assert not session.new and not session.dirty and not session.deleted
+        cover = selected.model_copy(update={"release_id": 8204876})
+        assert (await validate_issue_selection(session, cover)).issue_id == issue.id
+
+        # Contradictory crosswalks must block even a selection with no feed parent.
+        row.payload = {**row.payload, "issues": [primary, {**variant, "metron_issue_id": 999}]}
+        await session.flush()
+        selected.fingerprint = cache_fingerprint(row.payload)
+        with pytest.raises(WhatsNewSelectionError):
+            await validate_issue_selection(session, selected)
+
+
 async def test_confirmed_missing_issue_is_read_only_admitted(identity_probe_db, tmp_path):
     engine, factory, _ = identity_probe_db
     async with factory.begin() as session:
@@ -87,6 +123,35 @@ async def test_confirmed_missing_issue_is_read_only_admitted(identity_probe_db, 
             event.remove(engine.sync_engine, "before_cursor_execute", observe)
         assert statements and all(sql.lstrip().startswith("SELECT") for sql in statements)
         assert not session.new and not session.dirty and not session.deleted
+
+
+@pytest.mark.parametrize("conflict", ["parent", "issue", "other_provider", "number", "url"])
+async def test_sparse_release_never_bypasses_a_dispute(identity_probe_db, tmp_path, conflict):
+    from sqlalchemy import select
+
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as session:
+        _, _, issue, row, selected = await prepare_selection(session, tmp_path)
+        await claim(session, issue, IdentityNamespace.LOCG, 8204875, verified=conflict != "issue")
+        primary = {
+            **row.payload["issues"][0],
+            "locg_series_id": None,
+            "series": {"title": "Badrock"},
+        }
+        if conflict == "parent":
+            parent = await session.scalar(select(SeriesExternalIdentity))
+            parent.verification_state = IdentityVerificationState.STALE
+        elif conflict == "other_provider":
+            await claim(session, issue, IdentityNamespace.METRON, 99, verified=False)
+        elif conflict == "number":
+            primary["issue_number"] = "4"
+        elif conflict == "url":
+            primary["locg_url"] = "https://leagueofcomicgeeks.com/comic/99/badrock-3"
+        row.payload = {**row.payload, "issues": [primary]}
+        selected.fingerprint = cache_fingerprint(row.payload)
+        await session.flush()
+        with pytest.raises(WhatsNewSelectionError):
+            await validate_issue_selection(session, selected)
 
 
 async def test_unrelated_invalid_release_does_not_block_selected_issue(identity_probe_db, tmp_path):

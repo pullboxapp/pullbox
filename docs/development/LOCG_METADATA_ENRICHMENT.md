@@ -16,7 +16,22 @@ evidence and a configured source for at least one exact series ID. Rendering
 the table does not search providers. On click, one complete provider catalog
 must corroborate all supplied IDs; Pullbox rechecks the release and destination
 before saving. Repeat clicks do not create duplicate series. The selected
-release ID is discovery evidence, never a canonical issue ID.
+release ID is discovery evidence, never a new canonical issue ID.
+
+**This Week** and **Coming Soon** can recognize an existing verified LOCG
+issue when the primary release ID agrees with its canonical issue URL. A
+different Store date does not break that link or change the library date.
+If the feed omits the parent ID, the issue and its series must both have
+verified LOCG links. This can show the local series and issue, but it
+does not supply a missing parent for **Track**, **Watch** or **Add Series**.
+**Grab** rechecks the cached selection, related covers and current issue
+state before searching or acquiring. A variant URL alone cannot override
+a different Store date. Conflicting IDs or numbers block the match.
+
+Publication status describes the series on the UTC day each feed was
+fetched. Crossing midnight does not turn a published series back into a
+Watch candidate. Direct Add still requires fresh feeds; a future Store
+date alone does not prove publication.
 
 **Find & Add** remains available when the feed names the series but omits
 provider IDs. If the series record itself is missing, the edition is still
