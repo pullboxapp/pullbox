@@ -10,7 +10,8 @@
       <dt class="font-semibold">Library file to copy</dt><dd>{{ review.source_path }} ({{ review.source_size|filesizeformat(true) }}, {{ "{:,}".format(review.source_size) }} bytes)</dd>
     </dl>
     <p class="text-sm text-pb-text-sec">Keeping acknowledges only these versions of the two files. Neither file is changed.{% if review.trash_root %} Replacing keeps the old arc copy in Trash and leaves the library file unchanged.{% else %} Configure a utility trash folder before replacing the arc copy.{% endif %}</p>
-    <form hx-post="/story-arcs/{{ arc_id }}/file-sync/{{ work_id }}/replacement"
+    {% set replacement_url = "/story-arcs/" ~ arc_id ~ "/file-sync/" ~ work_id ~ "/replacement" %}
+    <form method="post" action="{{ replacement_url }}" hx-post="{{ replacement_url }}"
           hx-target="#story-arc-file-sync" hx-swap="morph:outerHTML" hx-disabled-elt="find fieldset" hx-indicator="find .htmx-indicator">
       <input type="hidden" name="preview_token" value="{{ review.token }}">
       <fieldset class="flex flex-wrap items-center gap-2" aria-label="Arc copy decision">

@@ -66,8 +66,9 @@ def test_grid_review_badge_fits_opposite_monitored_check(
 
 
 @pytest.mark.parametrize("decision", ["keep", "replace"])
+@pytest.mark.parametrize("activation", ["click", "keyboard"])
 def test_changed_copy_preview_button_toggles_only_its_chapter(
-    authed_page: Page, seeded_server: str, decision: str
+    authed_page: Page, seeded_server: str, decision: str, activation: str
 ) -> None:
     page = authed_page
     page.goto(f"{seeded_server}/story-arcs")
@@ -148,20 +149,40 @@ def test_changed_copy_preview_button_toggles_only_its_chapter(
             "target_size": 1233,
         },
     )
+    # Make the gap between a visible preview and HTMX binding a form reproducible.
+    page.evaluate("htmx.config.defaultSettleDelay = 2000")
     with page.expect_request("**/file-sync/71/replacement"):
         toggle.click()
     held[-1].fulfill(content_type="text/html", body=review)
     expect(panel.get_by_text("MetronInfo.xml added.")).to_be_visible()
-    with page.expect_request("**/file-sync/71/replacement") as submission:
-        panel.get_by_role(
-            "button", name="Keep current copy" if decision == "keep" else "Replace arc copy"
-        ).click()
-    assert submission.value.method == "POST"
-    assert parse_qs(submission.value.post_data or "") == {
+    action = panel.get_by_role(
+        "button", name="Keep current copy" if decision == "keep" else "Replace arc copy"
+    )
+    endpoint = f"{seeded_server}/story-arcs/2/file-sync/71/replacement"
+    with page.expect_request(
+        lambda request: request.is_navigation_request() or request.url == endpoint
+    ) as submission:
+        if activation == "keyboard":
+            action.press("Enter")
+        else:
+            action.click()
+    request = submission.value
+    assert not request.is_navigation_request()
+    assert request.method == "POST" and request.url == endpoint
+    assert request.headers["hx-request"] == "true"
+    assert request.headers["x-csrf-token"]
+    assert parse_qs(request.post_data or "") == {
         "decision": [decision],
         "preview_token": ["exact-preview"],
     }
+    assert panel.locator("form").evaluate("form => [form.method, form.action]") == [
+        "post",
+        endpoint,
+    ]
+    expect(action).to_be_disabled()
     held[-1].fulfill(status=204)
+    expect(action).to_be_enabled()
+    assert [route.request.method for route in held] == ["GET", "GET", "GET", "POST"]
 
 
 @pytest.mark.parametrize("delayed_endpoint", ["library-roots", "naming/preview"])

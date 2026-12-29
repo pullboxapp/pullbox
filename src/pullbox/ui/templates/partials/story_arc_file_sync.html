@@ -32,7 +32,7 @@
                       aria-controls="arc-copy-review-{{ item.work_id }}" aria-expanded="false" :aria-expanded="expanded.toString()"
                       @click="expanded = !expanded; if (expanded) { $refs.preview.replaceChildren(); $dispatch('arc-copy-preview') }"
                       hx-get="/story-arcs/{{ file_sync.arc_id }}/file-sync/{{ item.work_id }}/replacement"
-                      hx-trigger="arc-copy-preview" hx-target="#arc-copy-review-{{ item.work_id }}" hx-swap="innerHTML"
+                      hx-trigger="arc-copy-preview" hx-target="#arc-copy-review-{{ item.work_id }}" hx-swap="innerHTML settle:0ms"
                       hx-sync="this:drop" hx-push-url="false" hx-indicator="find .htmx-indicator">
                 <span x-text="expanded ? 'Hide preview' : 'Preview replacement'">Preview replacement</span><span class="htmx-indicator ml-2" aria-hidden="true">...</span>
               </button>
