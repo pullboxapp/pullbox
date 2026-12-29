@@ -116,7 +116,7 @@ def test_real_release_state_links_reflow_and_accessibility(
     rows = page.get_by_test_id("whats-new-release-row")
     for title, label in [
         ("Atlas Deluxe", "Missing"),
-        ("Budget Hero", "Owned"),
+        ("Budget Hero", "Issue owned"),
         ("Midnight Flight", "Downloading"),
         ("Omega Patrol", "Issue not linked"),
     ]:

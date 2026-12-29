@@ -125,6 +125,51 @@ async def test_confirmed_missing_issue_is_read_only_admitted(identity_probe_db, 
         assert not session.new and not session.dirty and not session.deleted
 
 
+async def test_number_and_date_cannot_identify_two_distinct_primary_editions(
+    identity_probe_db, tmp_path
+):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as session:
+        _, _, issue, row, selected = await prepare_selection(session, tmp_path)
+        source = row.payload["issues"][0]
+        other = {
+            **source,
+            "locg_issue_id": 920,
+            "locg_url": "https://leagueofcomicgeeks.com/comic/920/another-edition",
+            "issue_number": "03",
+        }
+        row.payload = {**row.payload, "issues": [source, other]}
+        selected.fingerprint = cache_fingerprint(row.payload)
+        await session.flush()
+        with pytest.raises(WhatsNewSelectionError):
+            await validate_issue_selection(session, selected)
+        await claim(session, issue, IdentityNamespace.LOCG, 8204875)
+        assert (await validate_issue_selection(session, selected)).issue_id == issue.id
+
+
+@pytest.mark.parametrize("title_key", ["title", "display_title"])
+async def test_grab_never_substitutes_a_separately_listed_printing(
+    identity_probe_db, tmp_path, title_key
+):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as session:
+        _, _, issue, row, selected = await prepare_selection(session, tmp_path)
+        await claim(session, issue, IdentityNamespace.LOCG, 8204875)
+        source = row.payload["issues"][0]
+        reprint = {
+            **source,
+            "locg_issue_id": 919,
+            "locg_url": source["locg_url"] + "?variant=919",
+            title_key: "Badrock #3 2nd Printing",
+        }
+        row.payload = {**row.payload, "issues": [source, reprint]}
+        selected.fingerprint = cache_fingerprint(row.payload)
+        await session.flush()
+        assert (await validate_issue_selection(session, selected)).issue_id == issue.id
+        with pytest.raises(WhatsNewSelectionError):
+            await validate_issue_selection(session, selected.model_copy(update={"release_id": 919}))
+
+
 @pytest.mark.parametrize("conflict", ["parent", "issue", "other_provider", "number", "url"])
 async def test_sparse_release_never_bypasses_a_dispute(identity_probe_db, tmp_path, conflict):
     from sqlalchemy import select

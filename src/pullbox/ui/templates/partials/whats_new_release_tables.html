@@ -109,6 +109,14 @@
                     {{ release.series.title }}
                     {% if release.series.volume %} &middot; Vol. {{ release.series.volume }}{% endif %}
                   </div>
+                  {% if release.binding_label %}
+                    <span class="badge badge-muted">{{ release.binding_label }}</span>
+                  {% endif %}
+                  {% if release.additional_printing and not release.local_issue %}
+                    <span class="badge badge-muted">Additional printing</span>
+                  {% elif release.variant_only and not release.local_issue %}
+                    <span class="badge badge-muted">Variant release</span>
+                  {% endif %}
                 </div>
               </div>
             </td>

@@ -867,6 +867,7 @@ async def test_whats_new_page_groups_variant_rows_by_logical_issue(
     cover_a["variant_count"] = 0
     cover_b = _issue_summary()
     cover_b["locg_issue_id"] = 1514021
+    cover_b["locg_url"] = cover_a["locg_url"] + "?variant=1514021"
     cover_b["display_title"] = "Absolute Flash #1 Cover B Variant"
     cover_b["title"] = "Absolute Flash #1 Cover B Variant"
     cover_b["cover_url"] = "https://cdn.example.com/1514021.jpg"

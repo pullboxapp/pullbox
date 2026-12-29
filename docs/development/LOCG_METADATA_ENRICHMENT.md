@@ -28,6 +28,19 @@ does not supply a missing parent for **Track**, **Watch** or **Add Series**.
 state before searching or acquiring. A variant URL alone cannot override
 a different Store date. Conflicting IDs or numbers block the match.
 
+Cover listings share one row only when their validated LOCG issue URLs
+identify the same base issue, Store date, binding and printing. Searching
+still includes the individual cover titles. When only variants are listed,
+the count includes every listed variant; Pullbox does not invent a primary
+cover. **Issue owned** means a library file is registered for the issue,
+not that any particular cover is owned. Separate variant releases, later
+printings and different collected editions do not inherit that status.
+
+If the primary lacks a parent ID, a same-edition cover can supply its own
+cached selection for series actions when all supplied parent IDs agree.
+This does not change the primary listing, its issue link or its eligibility
+for **Grab**.
+
 Publication status describes the series on the UTC day each feed was
 fetched. Crossing midnight does not turn a published series back into a
 Watch candidate. Direct Add still requires fresh feeds; a future Store

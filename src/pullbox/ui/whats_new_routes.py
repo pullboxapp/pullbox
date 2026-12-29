@@ -29,9 +29,14 @@ from pullbox.services.whats_new_actions import (
     series_published_as_of,
 )
 from pullbox.services.whats_new_cache_service import WhatsNewCacheService
+from pullbox.services.whats_new_editions import edition_of, primary_id
 from pullbox.services.whats_new_exact_add import current_release_evidence, release_offers
 from pullbox.services.whats_new_grab import cache_fingerprint, has_grab_capability
-from pullbox.services.whats_new_issue_state import ReleaseIssueStatus, local_release_issues
+from pullbox.services.whats_new_issue_state import (
+    ReleaseIssueStatus,
+    ambiguous_primary_ids,
+    local_release_issues,
+)
 from pullbox.services.whats_new_library_matches import native_library_matches
 from pullbox.ui.series_routes import _request_search_cache, load_add_series_search_context
 
@@ -261,11 +266,13 @@ async def _decorate_release_actions(
         assert isinstance(observed, date)
         for release in payload.get("issues", []):
             release["discovery_cache_id"] = model["cache_id"]
-            release["series_published"] = series_published_as_of(release.get("series"), observed)
             release["discovery_fingerprint"] = model["discovery_fingerprint"]
-            release["discovery_release_id"] = selectable_release_id(release)
+            release["series_published"] = False
             try:
-                release["discovery_series_id"] = release_series_id(release)
+                source = _series_action_source(release)
+                release["discovery_release_id"] = selectable_release_id(source)
+                release["discovery_series_id"] = release_series_id(source)
+                release["series_published"] = series_published_as_of(source.get("series"), observed)
             except WhatsNewSelectionError:
                 release["discovery_release_id"] = None
                 release["discovery_series_id"] = None
@@ -303,10 +310,11 @@ async def _decorate_release_actions(
             and can_grab
             and issue_state
             and issue_state.state is ReleaseIssueStatus.MISSING
+            and selectable_release_id(release)
         ):
             release["grab_selection"] = {
                 "cache_id": release["discovery_cache_id"],
-                "release_id": int(release["discovery_release_id"]),
+                "release_id": int(release["locg_issue_id"]),
                 "fingerprint": release["discovery_fingerprint"],
                 "issue_id": issue_state.issue_id,
             }
@@ -570,7 +578,10 @@ def _release_search_blob(release: dict[str, Any]) -> str:
         release.get("issue_number"),
         series.get("title") if isinstance(series, dict) else None,
         publisher.get("name") if isinstance(publisher, dict) else None,
+        release.get("binding_label"),
     ]
+    for listing in release.get("_discovery_releases", []):
+        values.extend([listing.get("title"), listing.get("display_title")])
     return " ".join(_normalize_text(value) for value in values)
 
 
@@ -807,7 +818,7 @@ def _upcoming_release_list_view(weeks: list[dict[str, Any]]) -> list[dict[str, A
             if not isinstance(issue, dict):
                 continue
             release = dict(issue)
-            release["store_date"] = _parse_date(week_store_date or release.get("store_date"))
+            release["store_date"] = _parse_date(release.get("store_date") or week_store_date)
             releases.append(release)
     releases.sort(key=_release_store_date_sort_key)
     return releases
@@ -824,6 +835,11 @@ def _release_list_view(values: list[dict[str, Any]]) -> list[dict[str, Any]]:
         grouped.setdefault(key, []).append(release)
 
     releases = [_primary_release(group) for group in grouped.values()]
+    ambiguous = ambiguous_primary_ids(values)
+    if ambiguous:
+        for row in releases:
+            if primary_id(row) in ambiguous:
+                row["_ambiguous_primary"] = True
     releases.extend(passthrough)
     return releases
 
@@ -864,6 +880,11 @@ def _price_label(price: float | None, currency: object) -> str | None:
 
 
 def _release_group_key(release: dict[str, Any]) -> tuple[object, ...] | None:
+    if release.get("locg_issue_id") is not None:
+        edition = edition_of(release)
+        day = _normalize_text(release.get("store_date"))
+        return ("locg", edition, day) if edition and day else None
+    # Legacy summaries without listing IDs have no canonical edition URL.
     series = release.get("series")
     series_id = series.get("locg_series_id") if isinstance(series, dict) else None
     series_title = series.get("title") if isinstance(series, dict) else None
@@ -879,17 +900,40 @@ def _release_group_key(release: dict[str, Any]) -> tuple[object, ...] | None:
     return None
 
 
-def _primary_release(group: list[dict[str, Any]]) -> dict[str, Any]:
-    if len(group) == 1:
-        release = dict(group[0])
-        release["variant_count"] = _parse_int(release.get("variant_count")) or 0
+def _series_action_source(release: dict[str, Any]) -> dict[str, Any]:
+    """Bind series actions to an actual cache row, never a synthetic parent."""
+    group = release.get("_discovery_releases")
+    if not isinstance(group, list):
         return release
+    parents = {parent for item in group if (parent := release_series_id(item))}
+    if len(parents) > 1:
+        raise WhatsNewSelectionError("These covers disagree about the series.")
+    if parents and not release_series_id(release):
+        return next(
+            (item for item in group if release_series_id(item) and selectable_release_id(item)),
+            release,
+        )
+    return release
 
-    primary = next((release for release in group if _is_primary_cover(release)), group[0])
+
+def _primary_release(group: list[dict[str, Any]]) -> dict[str, Any]:
+    edition = edition_of(group[0])
+    if edition:
+        primary = next((row for row in group if primary_id(row)), group[0])
+    else:
+        primary = next((row for row in group if _is_primary_cover(row)), group[0])
     release = dict(primary)
-    release["_discovery_releases"] = group
+    if len(group) > 1:
+        release["_discovery_releases"] = group
+    if edition:
+        release["binding_label"] = edition.binding_label
+        release["variant_only"] = not primary_id(primary)
+        release["additional_printing"] = bool(edition.printing)
+        listed = len({item["locg_issue_id"] for item in group if not primary_id(item)})
+    else:
+        listed = len(group) - 1
     existing_variant_count = _parse_int(release.get("variant_count")) or 0
-    release["variant_count"] = max(existing_variant_count, len(group) - 1)
+    release["variant_count"] = max(existing_variant_count, listed)
     release["variant_rows_hidden"] = len(group) - 1
     return release
 

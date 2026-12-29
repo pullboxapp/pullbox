@@ -20,13 +20,14 @@ from pullbox.services.whats_new_actions import (
     WhatsNewSelectionError,
     local_release_series,
     positive_id,
-    release_base_id,
     release_series_id,
     selectable_release_id,
 )
+from pullbox.services.whats_new_editions import edition_of
 from pullbox.services.whats_new_issue_state import (
     ReleaseIssueState,
     ReleaseIssueStatus,
+    ambiguous_primary_ids,
     local_release_issues,
 )
 
@@ -84,17 +85,15 @@ async def validate_issue_selection(
         raise WhatsNewSelectionError("This release has no series details. Recheck releases.")
     source = selected[0]
     identity = release_series_id(source)
-    base = release_base_id(source.get("locg_url"), source.get("locg_issue_id"))
-    # Recheck all copies of this discovery number/date, not just its primary cover.
+    edition = edition_of(source)
+    # Recheck covers of this edition, not separate printings on the same day.
     siblings = list(selected)
     for candidate in sources:
         if candidate in siblings or candidate.get("store_date") != source.get("store_date"):
             continue
-        if (
-            base
-            and release_base_id(candidate.get("locg_url"), candidate.get("locg_issue_id")) == base
-        ):
-            siblings.append(candidate)
+        if edition and (other := edition_of(candidate)):
+            if other == edition:
+                siblings.append(candidate)
             continue
         if _number(candidate.get("issue_number")) != _number(source.get("issue_number")):
             continue
@@ -106,16 +105,19 @@ async def validate_issue_selection(
         if identity and identity in candidate_ids:
             siblings.append(candidate)
     owners = await local_release_series(session, [identity] if identity else [])
-    states = await local_release_issues(
-        session, [{**source, "_discovery_releases": siblings}], owners
-    )
+    release = {
+        **source,
+        "_discovery_releases": siblings,
+        "_ambiguous_primary": bool(edition and edition.base in ambiguous_primary_ids(sources)),
+    }
+    states = await local_release_issues(session, [release], owners)
     state = states[0]
     if state is None or state.issue_id != selection.issue_id:
         raise WhatsNewSelectionError("This release's issue match changed. Reload What's New.")
     if require_missing and state.state is not ReleaseIssueStatus.MISSING:
+        reason = "owned" if state.state is ReleaseIssueStatus.OWNED else state.label.lower()
         raise WhatsNewSelectionError(
-            f"This issue is now {state.label.lower()}. "
-            "Reload What's New before searching or grabbing."
+            f"This issue is now {reason}. Reload What's New before searching or grabbing."
         )
     return state
 

@@ -203,7 +203,12 @@ class TestWhatsNewPage:
         page.context.route("https://leagueofcomicgeeks.com/**", lambda r: r.fulfill(body="Edition"))
         page.goto(f"{seeded_server}/whats-new")
         table = page.get_by_test_id("whats-new-current-release-table")
-        expect(table.get_by_test_id("whats-new-release-row")).to_have_count(3)
+        # The malformed #3 link cannot hide its independently verified cover.
+        expect(table.get_by_test_id("whats-new-release-row")).to_have_count(4)
+        expect(table.get_by_role("link", name="Example #3 Cover B", exact=True)).to_have_attribute(
+            "href", "https://leagueofcomicgeeks.com/comic/3500003/example-3?variant=3500034"
+        )
+        expect(table.get_by_text("Absolute Batman #1 Cover B", exact=True)).to_have_count(0)
         for title, destination in [("Absolute Batman #1", base), ("Example #2 Cover B", variant)]:
             with page.expect_popup() as opened:
                 table.get_by_role("link", name=title, exact=True).click()

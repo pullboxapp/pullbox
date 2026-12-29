@@ -26,6 +26,7 @@ from pullbox.services.whats_new_actions import (
     release_base_id,
     release_series_id,
 )
+from pullbox.services.whats_new_editions import edition_of, primary_id
 from pullbox.services.whats_new_library_matches import LibrarySeriesBadge
 
 if TYPE_CHECKING:
@@ -44,6 +45,9 @@ class ReleaseIssueStatus(StrEnum):
     SKIPPED = "skipped"
     NEEDS_REVIEW = "needs_review"
     UNRESOLVED = "unresolved"
+    EDITION = "edition"
+    PRINTING = "printing"
+    VARIANT = "variant"
 
 
 @dataclass(frozen=True)
@@ -55,6 +59,10 @@ class ReleaseIssueState:
     @property
     def label(self) -> str:
         return {
+            ReleaseIssueStatus.EDITION: "Different edition",
+            ReleaseIssueStatus.PRINTING: "Additional printing",
+            ReleaseIssueStatus.VARIANT: "Variant release",
+            ReleaseIssueStatus.OWNED: "Issue owned",
             ReleaseIssueStatus.NEEDS_REVIEW: "Needs review",
             ReleaseIssueStatus.UNRESOLVED: "Issue not linked",
         }.get(self.state, self.state.value.capitalize())
@@ -131,14 +139,22 @@ def _base(source: Mapping[str, object]) -> str | None:
     return release_base_id(source.get("locg_url"), source.get("locg_issue_id"))
 
 
-def _primary(source: Mapping[str, object]) -> str | None:
-    base = _base(source)
-    if base != positive_id(source.get("locg_issue_id")) or any(
-        source.get(key)
-        for key in ("is_variant", "variant_of", "variant_parent_issue_id", "variant_id")
-    ):
-        return None
-    return base
+def ambiguous_primary_ids(sources: Sequence[dict[str, object]]) -> set[str]:
+    """Find competing primaries before filtering or paging can hide one."""
+    by_release: dict[tuple[str, str, date], set[str]] = defaultdict(set)
+    for source in sources:
+        base = primary_id(source)
+        if not base:
+            continue
+        number = _number(source.get("issue_number"))
+        day = _date(source.get("store_date"))
+        try:
+            parent = release_series_id(source)
+        except WhatsNewSelectionError:
+            continue
+        if parent and number and day and (edition := edition_of(source)) and not edition.printing:
+            by_release[parent, number, day].add(base)
+    return {base for bases in by_release.values() if len(bases) > 1 for base in bases}
 
 
 @dataclass(frozen=True)
@@ -317,12 +333,19 @@ async def local_release_issues(
         group = _sources(release)
         # Only an actual primary listing can explain date drift. Same-day covers
         # must point back to it; a separately released variant is not proof.
+        edition = edition_of(release)
+        primary = bool(edition and any(primary_id(source) == edition.base for source in group))
+        # A later printing or variant-only drop is not an offer of the base issue.
+        # Never infer its ownership or authorize Grab from the issue number/date.
+        if edition and (edition.printing or not primary):
+            kind = ReleaseIssueStatus.PRINTING if edition.printing else ReleaseIssueStatus.VARIANT
+            result.append(ReleaseIssueState(kind) if owner else None)
+            continue
         base_id = _base(release)
-        anchor = (
-            claimed.get((IdentityNamespace.LOCG, base_id))
-            if base_id and any(_primary(source) == base_id for source in group)
-            else None
-        )
+        anchor = claimed.get((IdentityNamespace.LOCG, base_id)) if base_id and primary else None
+        if release.get("_ambiguous_primary") and not anchor and not any(_refs(s) for s in group):
+            result.append(ReleaseIssueState(ReleaseIssueStatus.UNRESOLVED) if owner else None)
+            continue
         inferred = None
         if owner is not None:
             series_id = owner.id
@@ -337,7 +360,17 @@ async def local_release_issues(
             _resolve(source, series_id, identity, index, anchor, group_date) for source in group
         ]
         if not resolved or None in resolved or len(set(resolved)) != 1:
-            result.append(ReleaseIssueState(ReleaseIssueStatus.UNRESOLVED))
+            separate_book = (
+                edition
+                and edition.binding
+                and not anchor
+                and not any(_refs(source) for source in group)
+            )
+            result.append(
+                ReleaseIssueState(
+                    ReleaseIssueStatus.EDITION if separate_book else ReleaseIssueStatus.UNRESOLVED
+                )
+            )
             continue
         issue_id = resolved[0]
         assert issue_id is not None
