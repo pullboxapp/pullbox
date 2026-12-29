@@ -1586,11 +1586,15 @@ def test_read_in_arc_order_then_open_independently(
     expect(context).to_have_text("Reading: Reader crossover · 1 of 3")
     next_issue = page.get_by_test_id("comic-reader-next-issue")
     expect(next_issue).to_have_accessible_name("Next issue, Batman Beyond #91")
+    expect(next_issue).to_be_enabled()
     next_issue.press("Enter")
     expect(context).to_have_text("Reading: Reader crossover · 2 of 3")
+    # The chapter label updates before the first image is ready for keyboard navigation.
+    previous_issue = page.get_by_test_id("comic-reader-previous-issue")
+    expect(previous_issue).to_be_enabled()
     expect(next_issue).to_be_disabled()
     expect(page.get_by_test_id("comic-reader-arc-gaps")).to_contain_text("Lost chapter")
-    page.get_by_test_id("comic-reader-previous-issue").press("Enter")
+    previous_issue.press("Enter")
     expect(context).to_have_text("Reading: Reader crossover · 1 of 3")
     issue.close_reader()
     expect(page.get_by_test_id("issue-detail-back-link")).to_have_attribute(

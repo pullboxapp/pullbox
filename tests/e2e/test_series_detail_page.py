@@ -282,6 +282,34 @@ class TestSeriesDetailPage:
         expect(trigger).to_be_focused()
         expect(menu.locator("[role='menu']")).to_be_visible()
 
+    def test_inflight_issue_poll_preserves_open_reading_menu_until_dismissed(
+        self, authed_page, seeded_server: str
+    ) -> None:
+        page = authed_page
+        SeriesDetailPage(page, seeded_server).goto(1)
+        panel = page.locator("#series-issues-panel")
+        menu = panel.locator("#issue-1 [data-testid='series-issue-reading-menu']")
+        # Request a full response, then open the menu before the browser can deliver it.
+        # WebKit can leave focus outside the menu despite the disclosure being open.
+        with page.expect_response("**/htmx/series/1/issues") as response:
+            panel.evaluate("""panel => {
+                panel.removeAttribute('data-issues-version');
+                htmx.trigger(panel, 'refresh');
+                const button = panel.querySelector('#issue-1 [data-reading-interaction] > button');
+                button.click();
+                button.blur();
+            }""")
+        assert response.value.status == 200
+        expect(panel).not_to_have_class(re.compile(r"\bhtmx-request\b"))
+        expect(menu.get_by_role("menu")).to_be_visible()
+        assert page.evaluate("window.pullboxSeriesIssuesCanPoll()") is False
+
+        page.get_by_test_id("series-reading-summary").first.click()
+        expect(menu.get_by_role("menu")).to_be_hidden()
+        assert page.evaluate("window.pullboxSeriesIssuesCanPoll()") is True
+        panel.evaluate("el => htmx.trigger(el, 'refresh')")
+        expect(panel).to_have_attribute("data-issues-version", re.compile(".+"))
+
     def test_reading_menu_updates_the_row_and_series_summary_in_place(
         self,
         authed_page,

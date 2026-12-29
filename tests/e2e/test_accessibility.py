@@ -220,7 +220,7 @@ def test_comic_reader_dialog_has_no_wcag_aa_violations_and_contains_focus(
     )
 
     issue.close_reader()
-    assert issue.read_button.evaluate("element => element === document.activeElement") is True
+    expect(issue.read_button).to_be_focused()
 
 
 def test_comic_reader_completion_and_issue_controls_have_no_wcag_aa_violations(

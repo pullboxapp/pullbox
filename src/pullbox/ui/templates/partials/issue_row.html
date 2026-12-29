@@ -133,7 +133,7 @@
           class="series-domain-issue-action-btn"
           aria-label="Reading options for {{ series.title }} #{{ issue.issue_number|issue_num(issue.issue_number_text|default(none)) }}"
           :aria-expanded="readingMenuOpen ? 'true' : 'false'"
-          @click="readingMenuOpen = !readingMenuOpen"
+          @click="$event.currentTarget.focus({ preventScroll: true }); readingMenuOpen = !readingMenuOpen"
           data-tip="Reading options"
           data-tip-pos="left"
           data-tip-size="narrow"

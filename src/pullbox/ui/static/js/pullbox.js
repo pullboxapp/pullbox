@@ -237,6 +237,13 @@ window.pbResolveCheckboxSelection = function (options) {
     // An action can retarget its response to a dialog instead of this polled list.
     if (!isPollingElement(elt) || evt.detail.target !== elt) return;
 
+    // A menu can open while a panel poll is in flight. Let the next poll pick up the change.
+    if (elt.id === "series-issues-panel" && evt.detail.requestConfig?.elt === elt &&
+        seriesReadingInteractionActive()) {
+      evt.detail.shouldSwap = false;
+      return;
+    }
+
     // A poll may already be in flight when a lazy detail opens. Preserve the
     // interactive row instead of letting that stale response replace it.
     if (
@@ -1288,6 +1295,8 @@ function applyImportReviewWorkspace(html, shell) {
       if (!current || !shell.contains(current)) { continue; }
       Idiomorph.morph(current, regions[i], {
         morphStyle: "outerHTML",
+        // WebKit can focus the tabpanel on click. Protect active inputs, not the whole lane.
+        ignoreActiveValue: document.activeElement?.id !== "import-review-lane-panel",
         callbacks: {
           beforeNodeMorphed: function (before, after) {
             return !before.isEqualNode(after);
@@ -21402,14 +21411,15 @@ function seriesIssuesPanel() {
   };
 }
 
-window.pullboxSeriesIssuesCanPoll = function () {
-  if (document.hidden || !window.pullboxLiveUpdatesEnabled()) return false;
-  var active = document.activeElement;
-  return !(
-    active &&
-    active.closest &&
-    active.closest("#series-issues-panel [data-reading-interaction]")
+function seriesReadingInteractionActive() {
+  return Boolean(
+    document.activeElement?.closest("#series-issues-panel [data-reading-interaction]") ||
+    document.querySelector("#series-issues-panel [data-reading-interaction] > [aria-expanded='true']")
   );
+}
+
+window.pullboxSeriesIssuesCanPoll = function () {
+  return !document.hidden && window.pullboxLiveUpdatesEnabled() && !seriesReadingInteractionActive();
 };
 
 function issueSearchModal() {
