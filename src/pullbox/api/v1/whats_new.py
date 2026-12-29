@@ -6,7 +6,16 @@ from dataclasses import asdict
 from datetime import date
 from typing import TYPE_CHECKING, Annotated, Any, Never
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Path, Query, Request, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    HTTPException,
+    Path,
+    Query,
+    Request,
+    Response,
+    status,
+)
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -81,6 +90,7 @@ StoreDateQuery = Annotated[date | None, Query(alias="date")]
 
 class ReleaseLocgAdd(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    create_series_json: bool = Field(False, strict=True)
     selection: WhatsNewSeriesSelection
     token: str = Field(pattern=r"^[a-f0-9]{64}$")
 
@@ -134,7 +144,11 @@ async def review_locg_release(
 
 @router.post("/locg-add", status_code=201)
 async def confirm_locg_release(
-    request: Request, body: ReleaseLocgAdd, session: DbSession, user: InteractiveOperatorUser
+    request: Request,
+    body: ReleaseLocgAdd,
+    session: DbSession,
+    user: InteractiveOperatorUser,
+    response: Response,
 ) -> dict[str, object]:
     reader = _release_reader(request)
     actor = user.id
@@ -151,18 +165,21 @@ async def confirm_locg_release(
             ):
                 raise WhatsNewSelectionError("The catalog changed. Review this release again.")
 
-        series_id = await add_locg_series(
+        added = await add_locg_series(
             session,
             selection,
             actor,
             body.token,
+            create_series_json=body.create_series_json,
             cover=reader.cached_cover(selection),
             reader=reader,
             before_adopt=guard,
         )
     except (CatalogPreviewError, WhatsNewSelectionError) as exc:
         raise HTTPException(409, str(exc)) from exc
-    return {"id": series_id, "title": selection.title}
+    if added.sidecar:
+        response.headers["X-Pullbox-Series-Json"] = added.sidecar
+    return {"id": added.series_id, "title": selection.title}
 
 
 class ReleaseGrabRequest(BaseModel):

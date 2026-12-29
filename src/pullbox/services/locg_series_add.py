@@ -11,7 +11,7 @@ from itertools import batched
 from uuid import uuid4
 
 import structlog
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -44,6 +44,7 @@ from pullbox.core.metadata_identity_state import (
 )
 from pullbox.core.naming import classify_series_type
 from pullbox.core.naming_fields import NamingMetadata
+from pullbox.core.publication import normalize
 from pullbox.core.type_semantics import canonical_issue_type_for_series_type
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import LibraryRoot
@@ -57,6 +58,7 @@ from pullbox.models.series import IssueCatalogState, Series, SeriesStatus, Serie
 from pullbox.models.user import User
 from pullbox.providers.metadata.locg import CatalogPreviewError, CatalogSelection, LocgDiscovery
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
+from pullbox.services.add_publication import folder_facts, matching_book
 from pullbox.services.cover_cache_service import cache_added_series_thumbnail
 from pullbox.services.library_root_management import available_add_series_roots
 from pullbox.services.locg_addresses import remember_addresses
@@ -149,11 +151,12 @@ async def plan_locg_add(
         )
     ):
         raise CatalogPreviewError("This LOCG series is already linked in your library.")
-    if await session.scalar(
-        select(Series.id).where(
-            func.lower(Series.title) == func.lower(selection.title),
-            Series.year_start == selection.year,
-        )
+    if await matching_book(
+        session,
+        selection.title,
+        selection.year,
+        normalize(title=selection.title).binding if selection.publication else None,
+        conservative=True,
     ):
         raise CatalogPreviewError(
             "A series with this title and year is already in your library. "
@@ -169,10 +172,19 @@ async def plan_locg_add(
         )
     policy = await load_effective_library_ingest_policy(session, root)
     series = _series(selection)
-    if row.publisher:
-        series.publisher = Publisher(name=(await resolve_publisher(session, row.publisher)).name)
+    owner = await resolve_publisher(session, row.publisher) if row.publisher else None
+    if owner:
+        series.publisher = Publisher(name=owner.name)
+    # Standalone titles describe the issue, not a verified parent-series classification.
+    facts = normalize(title=None if selection.publication else row.title)
     folder = build_series_relative_path(
-        series, policy, metadata=NamingMetadata(series_ids={"locg": str(row.id)})
+        series,
+        policy,
+        metadata=NamingMetadata(
+            series_ids={"locg": str(row.id)},
+            facts=folder_facts(facts, series.series_type),
+            fields={"Imprint": (owner.imprint or "") if owner else ""},
+        ),
     ).as_posix()
     monitored = watch_root_id is not None or await load_search_on_add_default(session)
     token = hashlib.sha256(
@@ -477,6 +489,12 @@ async def _adopt(
     return series, parent
 
 
+@dataclass(frozen=True, slots=True)
+class LocgAddResult:
+    series_id: int
+    sidecar: str | None
+
+
 async def add_locg_series(
     session: AsyncSession,
     selection: CatalogSelection,
@@ -487,7 +505,8 @@ async def add_locg_series(
     reader: LocgDiscovery | None = None,
     before_adopt: Callable[[], Awaitable[None]] | None = None,
     watch: WatchedAdd | None = None,
-) -> int:
+    create_series_json: bool = False,
+) -> LocgAddResult:
     """Own the transaction and only clean up empty directories created by this add."""
     folder = None
     try:
@@ -559,6 +578,21 @@ async def add_locg_series(
                 "Could not create the series folder. Check the default library root and retry."
             ) from exc
         raise
+    sidecar = None
+    if create_series_json and watch is None:
+        from pullbox.services.series_sidecar import create_initial_sidecar
+
+        edition = identity.entity_kind is MetadataEntityKind.ISSUE
+        sidecar = await create_initial_sidecar(
+            session,
+            series_id,
+            folder,
+            () if edition else (identity,),
+            initial_edition=identity.external_id if edition else None,
+        )
+        structlog.get_logger(__name__).info(
+            "series_add_sidecar_result", series_id=series_id, outcome=sidecar
+        )
     if cover and refreshed_at is not None:
         # Artwork is optional. Never report a failed Add after the catalog has committed.
         try:
@@ -568,4 +602,4 @@ async def add_locg_series(
                 "locg_thumbnail_cache_failed", series_id=series_id, kind=type(exc).__name__
             )
     await get_event_bus().emit(SeriesAdded(series_id=series_id, comicvine_id=None))
-    return series_id
+    return LocgAddResult(series_id, sidecar)

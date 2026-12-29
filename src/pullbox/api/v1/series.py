@@ -472,6 +472,7 @@ async def add_series(
                 body.source,
                 body.external_id,
                 source_revision=body.source_revision,
+                for_add=True,
             )
             bundle = approve_catalog_review(bundle, body.catalog_review_token)
             # This command owns commit/cleanup; serialize before committing so

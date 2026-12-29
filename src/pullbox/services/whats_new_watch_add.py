@@ -258,7 +258,7 @@ async def _add_cached(session: AsyncSession, job: WatchAdd) -> None:
         if not claimed:
             raise SeriesAdoptionError("The Watch changed before the series was added.")
 
-    series_id = await add_locg_series(
+    added = await add_locg_series(
         session,
         selection,
         job.actor,
@@ -270,7 +270,7 @@ async def _add_cached(session: AsyncSession, job: WatchAdd) -> None:
         "whats_new_watch_promoted",
         watch_id=job.watch_id,
         locg_series_id=job.locg,
-        series_id=series_id,
+        series_id=added.series_id,
         source="locg_cache",
     )
 

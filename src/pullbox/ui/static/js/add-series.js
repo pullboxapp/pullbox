@@ -470,9 +470,12 @@ function addSeries(config = {}) {
           'Content-Type': 'application/json',
           'X-CSRF-Token': readCsrfTokenFromBody(),
         },
-        body: JSON.stringify(selection?.release ? { selection: selection.release, token: selection.token } : selection ? {
+        body: JSON.stringify(selection?.release ? {
+          selection: selection.release, token: selection.token, create_series_json: body.create_series_json,
+        } : selection ? {
           q: selection.q, series_id: selection.series_id, token: selection.token,
           publication_id: selection.publication_id || undefined,
+          create_series_json: body.create_series_json,
         } : body),
       })
         .then(async res => {

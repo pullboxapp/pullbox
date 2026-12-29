@@ -49,7 +49,9 @@ from pullbox.services.metadata_series_refresh_state import read_series_refresh_s
 from pullbox.utilities.import_guards import ensure_no_active_import_file_mutation
 
 if TYPE_CHECKING:
+    from pullbox.core.metadata_identity import ExternalIdentityRef
     from pullbox.services.metadata_series_adoption import SeriesAdoptionResult
+    from pullbox.services.series_service import SeriesFolderCreationResult
 
 _MAX_FILES = 10000
 _MAX_FOLDERS = 50
@@ -75,6 +77,7 @@ class SidecarBinding:
     evidence: bytes
     previous_catalog: MetadataSnapshot | None = None
     provider_evidence: tuple[SidecarProviderEvidence, ...] = ()
+    initial_edition: str | None = None
 
 
 @dataclass(frozen=True)
@@ -95,12 +98,21 @@ class PreparedSeriesSidecar:
 
 
 async def _binding(
-    session: AsyncSession, series_id: int, *, check_catalog_count: bool = False
+    session: AsyncSession,
+    series_id: int,
+    *,
+    check_catalog_count: bool = False,
+    initial_edition: str | None = None,
 ) -> SidecarBinding:
     if session.new or session.dirty or session.deleted:
         raise ValueError("Finish pending library changes before previewing series metadata.")
     state = await read_series_refresh_state(session, series_id, include_issues=False)
-    _require_verified(state.series)
+    if initial_edition is not None:
+        # The confirmed sole issue can authorize creation, not a parent-series claim.
+        edition = state.series.edition
+        if state.series.claims or not edition or edition.external_id != initial_edition:
+            raise ValueError("The reviewed standalone edition changed.")
+    _require_verified(state.series, standalone=initial_edition is not None)
     series = await session.get(Series, series_id, populate_existing=True)
     assert series is not None
     snapshot = assemble_metadata(
@@ -262,6 +274,7 @@ async def _binding(
         evidence,
         previous_catalog,
         provider_evidence,
+        initial_edition,
     )
 
 
@@ -642,10 +655,25 @@ async def create_added_series_sidecar(
     receipt = added.created_folder
     if not added.created or receipt is None or not added.snapshot or not added.snapshot.identities:
         return "review"
+    return await create_initial_sidecar(
+        session, added.series.id, receipt, added.snapshot.identities
+    )
+
+
+async def create_initial_sidecar(
+    session: AsyncSession,
+    series_id: int,
+    receipt: "SeriesFolderCreationResult",
+    identities: tuple["ExternalIdentityRef", ...],
+    *,
+    initial_edition: str | None = None,
+) -> Literal["created", "review"]:
+    if not identities and not initial_edition:
+        return "review"
     try:
-        binding = await _binding(session, added.series.id)
+        binding = await _binding(session, series_id, initial_edition=initial_edition)
         await session.commit()
-        if not set(added.snapshot.identities) <= set(binding.snapshot.identities):
+        if not set(identities) <= set(binding.snapshot.identities):
             return "review"
         for location in binding.locations:
             if not location.managed or (Path(location.directory), Path(location.root)) != (
@@ -750,6 +778,7 @@ async def _write_target(
                 binding.series_id,
                 check_catalog_count=binding.previous_catalog is not None
                 or bool(binding.provider_evidence),
+                initial_edition=binding.initial_edition,
             )
             != binding
         ):

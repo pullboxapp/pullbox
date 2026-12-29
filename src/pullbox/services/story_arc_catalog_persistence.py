@@ -34,6 +34,7 @@ from pullbox.models.library import LibraryRoot
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import IssueCatalogState, Series, SeriesStatus, SeriesType
 from pullbox.models.story_arc import StoryArc, StoryArcExternalIdentity
+from pullbox.services.add_publication import add_naming, matching_book, verified_gcd_books
 from pullbox.services.library_root_management import validate_managed_library_root
 from pullbox.services.metadata_identity_attachment import (
     IdentityAttachmentConflictError,
@@ -92,6 +93,15 @@ async def seed_members(
     The caller's savepoint makes identity/path conflicts atomic. Paths are reserved
     in the database only; normal acquisition creates canonical folders later.
     """
+    selected = set(provider_ids)
+    exact_books = await verified_gcd_books(
+        session,
+        (
+            (row.series_provider_id, row.provider_id)
+            for row in preview.issues
+            if isinstance(row, UnnumberedGcdChapter) and row.provider_id in selected
+        ),
+    )
     metadata_by_id = {
         issue.provider_id: issue
         for issue in preview.issues
@@ -198,6 +208,8 @@ async def seed_members(
     from pullbox.services.metadata_arc_baselines import persist_seeded_metadata
 
     await persist_seeded_metadata(session, preview, new_parents, new_issues)
+    # These pairs already have both verified links. Do not reattach or reseed them.
+    result.update(exact_books)
     return result
 
 
@@ -338,19 +350,40 @@ async def _new_series(
         )
         if profile.series_type is not None and profile.series_type in SeriesType:
             series.series_type = SeriesType(profile.series_type)
+    imprint = None
     if metadata.publisher:
         owner = await resolve_publisher(session, metadata.publisher, create=True)
+        imprint = owner.imprint
         if owner.id:
             series.publisher = await session.get(Publisher, owner.id)
             if owner.imprint:
                 pair = (owner.id, owner.imprint)
                 series.imprint_id = (await ensure_imprints(session, {pair}))[pair]
+    naming = (
+        add_naming(profile, imprint=imprint, series_type=series.series_type)
+        if profile
+        else NamingMetadata(series_ids={source.identity_namespace: str(metadata.provider_id)})
+    )
+    if (
+        profile
+        and profile.issue_count == 1
+        and await matching_book(session, profile.title, profile.year_start, naming.facts.binding)
+    ):
+        raise StoryArcCatalogError(
+            "identity_conflict",
+            "A book with the same title, year and binding is already in the library. "
+            "Use Link provider on that series before adding the arc.",
+        )
+    if profile:
+        series.language = profile.language
     session.add(series)
     policy = await load_effective_library_ingest_policy(session, root)
+    cv_id = naming.series_ids.get("comicvine")
     path = Path(root.path) / build_series_relative_path(
         series,
         policy,
-        metadata=NamingMetadata(series_ids={source.identity_namespace: str(metadata.provider_id)}),
+        comicvine_id_override=int(cv_id) if cv_id else None,
+        metadata=naming,
     )
     if await _path_claimed(session, path):
         label = (

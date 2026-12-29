@@ -6,9 +6,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.library_naming import build_series_relative_path
 from pullbox.core.library_policy import load_effective_library_ingest_policy
-from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
+from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.core.naming import classify_series_type
-from pullbox.core.naming_fields import NamingMetadata
 from pullbox.models.library import LibraryRoot
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import Series, SeriesType
@@ -19,6 +18,7 @@ from pullbox.schemas.metadata_sources import (
     SeriesPreviewRead,
     SourceStatus,
 )
+from pullbox.services.add_publication import add_naming
 from pullbox.services.metadata_catalog_review import catalog_review
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_series_adoption import fetch_source_series_bundle
@@ -32,25 +32,22 @@ async def preview_series_folder(
 ) -> str:
     """Render a naming suggestion without adopting metadata or touching the filesystem."""
     policy = await load_effective_library_ingest_policy(session, root)
+    owner = (
+        await resolve_publisher(
+            session,
+            profile.publisher,
+            comicvine_id=profile.publisher_comicvine_id
+            if profile.source is MetadataSource.COMICVINE_API
+            else None,
+        )
+        if profile.publisher
+        else None
+    )
     series = Series(
         title=profile.title,
         year_start=profile.year_start,
-        publisher=Publisher(
-            name=(
-                await resolve_publisher(
-                    session,
-                    profile.publisher,
-                    comicvine_id=profile.publisher_comicvine_id
-                    if profile.source is MetadataSource.COMICVINE_API
-                    else None,
-                )
-            ).name
-        )
-        if profile.publisher
-        else None,
-        comicvine_id=int(profile.external_id)
-        if profile.identity_namespace is IdentityNamespace.COMICVINE
-        else None,
+        publisher=Publisher(name=owner.name) if owner else None,
+        language=profile.language,
         series_type=SeriesType(profile.series_type)
         if profile.series_type is not None and profile.series_type in SeriesType
         else SeriesType(
@@ -62,10 +59,15 @@ async def preview_series_folder(
             )
         ),
     )
+    metadata = add_naming(
+        profile, imprint=owner.imprint if owner else None, series_type=series.series_type
+    )
+    cv = metadata.series_ids.get("comicvine")
     return build_series_relative_path(
         series,
         policy,
-        metadata=NamingMetadata(series_ids={profile.identity_namespace: str(profile.external_id)}),
+        comicvine_id_override=int(cv) if cv else None,
+        metadata=metadata,
     ).as_posix()
 
 
@@ -84,7 +86,7 @@ async def preview_source_series(
     try:
         if source is MetadataSource.GCD_LOCAL:
             bundle = await fetch_source_series_bundle(
-                registry, source, identifier, source_revision=preview.source_revision
+                registry, source, identifier, source_revision=preview.source_revision, for_add=True
             )
             preview.series = MetadataFetch(status=SourceStatus.OK, data=bundle.series)
             preview.issues = MetadataFetch(

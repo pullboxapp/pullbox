@@ -31,6 +31,7 @@ from pullbox.services.metadata_baselines import (
 from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_series_adoption import persist_adoption_series_baseline
 from pullbox.services.metadata_sources import read_source_policies
+from pullbox.services.publication_classification import record_issue, record_series
 from pullbox.services.story_arc_catalog_types import StoryArcCatalogPreview
 from pullbox.services.story_arc_service import StoryArcService
 
@@ -267,6 +268,7 @@ async def persist_seeded_metadata(
             now=now,
         )
         parent.cover_url = snapshot.values.image_url
+        await record_series(session, parent.id, [profile])
         await persist_adoption_series_baseline(session, parent, snapshot)
     writes = []
     for issue in issues:
@@ -296,6 +298,7 @@ async def persist_seeded_metadata(
             ],
         )
         issue.cover_url = snapshot.values.image_url
+        await record_issue(session, issue.id, issue_profile)
         writes.append(MetadataBaselineWrite(issue.id, snapshot))
     for offset in range(0, len(writes), 200):
         await write_issue_credits(

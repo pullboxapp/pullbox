@@ -262,7 +262,7 @@ def project_source_arc_catalog(
         source_record_identities(issue, MetadataEntityKind.ISSUE)
         if issue.source is not arc.source:
             raise StoryArcCatalogError("identity_conflict", "Arc members belong to another source")
-        if arc.source is MetadataSource.GCD_LOCAL and issue.issue_number_text == "[nn]":
+        if arc.identity_namespace is IdentityNamespace.GCD and issue.issue_number_text == "[nn]":
             issues.append(
                 UnnumberedGcdChapter(
                     issue.external_id,

@@ -88,8 +88,9 @@ def _members(preview: StoryArcCatalogPreview) -> list[dict[str, str]]:
             **(
                 {
                     "chapter_note": (
-                        "Unnumbered chapter. Kept in reading order without creating "
-                        "or downloading a library issue."
+                        "Unnumbered chapter. Only an exact, verified library match will be used. "
+                        "Otherwise it stays in reading order without creating or downloading "
+                        "a library issue."
                     )
                 }
                 if isinstance(issue, UnnumberedGcdChapter)

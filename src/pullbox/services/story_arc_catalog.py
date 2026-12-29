@@ -509,8 +509,8 @@ class StoryArcCatalogService:
         position: int,
     ) -> IssueStoryArc:
         metadata = next(value for value in preview.issues if value.provider_id == provider_id)
-        unnumbered = isinstance(metadata, UnnumberedGcdChapter)
-        if (issue is None) != unnumbered:
+        unnumbered = isinstance(metadata, UnnumberedGcdChapter) and issue is None
+        if issue is None and not unnumbered:
             raise StoryArcCatalogError("identity_conflict", "Arc member identity needs review")
         member = await self.domain.add_membership(
             session,
@@ -519,7 +519,7 @@ class StoryArcCatalogService:
             sequence_number=position,
             source_ordinal=preview.metadata.issue_provider_ids.index(provider_id) + 1,
             source_kind=StoryArcSourceKind.PROVIDER,
-            source_issue_number_text="[nn]"
+            source_issue_number_text=(issue.effective_issue_number_text if issue else "[nn]")
             if isinstance(metadata, UnnumberedGcdChapter)
             else metadata.issue_number_text or metadata.issue_number,
             gcd_unnumbered_chapter=unnumbered,
@@ -546,6 +546,11 @@ class StoryArcCatalogService:
             "order_basis": preview.order_basis,
             "provider_response_ordinal": member.source_ordinal,
             **({"unnumbered_gcd_chapter": True} if unnumbered else {}),
+            **(
+                {"provider_designation": "[nn]"}
+                if isinstance(metadata, UnnumberedGcdChapter)
+                else {}
+            ),
         }
         return member
 
@@ -614,7 +619,7 @@ class StoryArcCatalogService:
         for issue in issues:
             catalog_provider_id(issue.series_provider_id, source)
             if isinstance(issue, UnnumberedGcdChapter):
-                if source is not MetadataSource.GCD_LOCAL:
+                if source.identity_namespace is not IdentityNamespace.GCD:
                     raise StoryArcCatalogError(
                         "invalid_issue_number", "Arc member designation needs review"
                     )

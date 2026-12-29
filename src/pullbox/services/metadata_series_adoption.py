@@ -47,6 +47,7 @@ from pullbox.schemas.metadata_sources import (
     ProviderSeriesRead,
     SourceStatus,
 )
+from pullbox.services.add_publication import add_naming, matching_book, verified_gcd_books
 from pullbox.services.metadata_assembly import assemble_metadata
 from pullbox.services.metadata_baselines import (
     MetadataBaselineWrite,
@@ -58,7 +59,7 @@ from pullbox.services.metadata_catalog_checkpoints import (
     save_full_catalog_checkpoint,
 )
 from pullbox.services.metadata_credits import write_issue_credits
-from pullbox.services.metadata_discovery import MetadataSourceRegistry
+from pullbox.services.metadata_discovery import MetadataSourceError, MetadataSourceRegistry
 from pullbox.services.metadata_identity_attachment import attach_verified_identities
 from pullbox.services.metadata_identity_review import record_identity_observation
 from pullbox.services.metadata_imprints import ensure_imprints, series_labels
@@ -145,6 +146,7 @@ async def fetch_source_series_bundle(
     max_issues: int = 10000,
     timeout: float = 120,
     profile: ProviderSeriesRead | None = None,
+    for_add: bool = False,
 ) -> SourceSeriesBundle:
     identifier = source_id(source, MetadataEntityKind.SERIES, external_id)
     runtime = registry.runtime.get(source)
@@ -230,14 +232,80 @@ async def fetch_source_series_bundle(
                             summary_count=profile.issue_count,
                             catalog_count=total,
                         )
-                    return SourceSeriesBundle(
+                    bundle = SourceSeriesBundle(
                         profile, tuple(issues), source_revision, total, started_at
                     )
+                    if for_add and source is MetadataSource.GCD_LOCAL and _single_nn(bundle):
+                        return await _local_book(registry, bundle)
+                    return bundle
                 page = current.next_page
     except TimeoutError as exc:
         raise SeriesAdoptionError(
             "The issue catalog request timed out. Retry the add.", status=SourceStatus.TIMEOUT
         ) from exc
+
+
+def _single_nn(bundle: SourceSeriesBundle) -> bool:
+    return (
+        bundle.series.source in (MetadataSource.GCD_LOCAL, MetadataSource.GCD_API_V2)
+        and bundle.catalog_total == 1
+        and len(bundle.issues) == 1
+        and not bundle.excluded_issues
+        and bundle.issues[0].issue_number_text == "[nn]"
+    )
+
+
+async def _local_book(
+    registry: MetadataSourceRegistry, bundle: SourceSeriesBundle
+) -> SourceSeriesBundle:
+    from pullbox.providers.metadata.gcd_local import GcdLocalSource
+    from pullbox.services.series_issue_linking import project_standalone
+
+    profile = bundle.series
+    runtime = registry.runtime[profile.source]
+    if runtime.gcd_snapshot is None or not profile.year_start or profile.issue_count != 1:
+        return bundle
+    catalog = GcdLocalSource(runtime.gcd_snapshot)
+    try:
+        found = await catalog.standalone_edition(profile.external_id, require_single_printing=True)
+    except (OSError, ValueError, MetadataSourceError):
+        return bundle
+    if found is None:
+        return bundle
+    parent, base = found
+    if (
+        parent.external_id != profile.external_id
+        or parent.year_start != profile.year_start
+        or parent.year_end not in (None, profile.year_start)
+        or parent.publication_choices.get("year_start_uncertain")
+        or parent.publication_choices.get("year_end_uncertain")
+        or base.external_id != bundle.issues[0].external_id
+        or base.series_external_id != profile.external_id
+        or base.source_updated_at != profile.source_updated_at
+    ):
+        return bundle
+    return project_standalone(bundle)
+
+
+async def _number_for_add(session: AsyncSession, bundle: SourceSeriesBundle) -> SourceSeriesBundle:
+    from pullbox.services.gcd_edition_fallback import verify_api_edition
+    from pullbox.services.series_issue_linking import project_standalone
+
+    parent, member = bundle.series, bundle.issues[0]
+    existing = await verified_gcd_books(session, [(parent.external_id, member.external_id)])
+    if not existing:
+        if parent.source is not MetadataSource.GCD_API_V2 or not parent.year_start:
+            raise SeriesAdoptionError(
+                "GCD could not verify a standalone edition. Review the series and printing."
+            )
+        try:
+            verify_api_edition(parent, member.model_copy(), parent.year_start, member.store_date)
+        except ValueError as exc:
+            raise SeriesAdoptionError(
+                "GCD lists this issue as unnumbered [nn]. Check the standalone edition "
+                "and printing before adding it."
+            ) from exc
+    return project_standalone(bundle)
 
 
 async def adopt_source_series_bundle(
@@ -253,7 +321,6 @@ async def adopt_source_series_bundle(
     monitoring and files. Only explicit Metron issue mappings with a verified
     corresponding parent are eligible for automatic attachment.
     """
-    numbers = _validate_bundle(bundle)
     try:
         async with metadata_write_scope(session):
             config = await session.scalar(
@@ -266,6 +333,9 @@ async def adopt_source_series_bundle(
                 raise SeriesAdoptionError(
                     "Metadata source settings changed. Preview the series again."
                 )
+            if _single_nn(bundle):
+                bundle = await _number_for_add(session, bundle)
+            numbers = _validate_bundle(bundle)
             return await _adopt(
                 session,
                 bundle,
@@ -509,6 +579,14 @@ async def _adopt(
     profile = bundle.series
     identities = _identities(profile, MetadataEntityKind.SERIES)
     series = await _series_owner(session, identities)
+    if series is not None and bundle.uses_library_number:
+        member = bundle.issues[0].external_id
+        books = await verified_gcd_books(session, [(profile.external_id, member)])
+        if member not in books or books[member].series_id != series.id:
+            raise SeriesAdoptionError(
+                "This GCD series is in your library, but the unnumbered issue does not "
+                "have the same verified link. Open the issue and use Link provider to review it."
+            )
     if expected_existing_series_id is not None:
         message = "The library match changed. Close the preview and search again."
         if series is None or series.id != expected_existing_series_id:
@@ -538,6 +616,13 @@ async def _adopt(
     issue_snapshots: tuple[MetadataSnapshot, ...] = ()
     if series is None:
         await _require_unowned_issues(session, bundle)
+        if bundle.catalog_total == 1 and await matching_book(
+            session, profile.title, profile.year_start, add_naming(profile).facts.binding
+        ):
+            raise SeriesAdoptionError(
+                "A book with this title, year and binding is already in your library. "
+                "Use Link provider on that series to review the edition."
+            )
         policies = await read_source_policies(session)
         now = datetime.now(UTC)
         eligible = {profile.identity_namespace}

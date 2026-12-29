@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from PIL import Image
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from pullbox.core.metadata_identity import (
     IdentityEvidenceKind,
@@ -207,6 +207,8 @@ async def test_locg_add_only_reviewed_primary_issues(authenticated_client, reade
     async with sec_db() as session:
         series = (await session.scalars(select(Series))).one()
         assert (series.title, series.issue_count, series.year_start) == ("Thor", 3, 2007)
+        assert "X-Pullbox-Series-Json" not in result.headers
+        assert not (Path(series.path) / "series.json").exists()
         assert series.comicvine_id is None and series.metadata_source == "locg"
         parent = (await session.scalars(select(SeriesExternalIdentity))).one()
         assert (
@@ -320,6 +322,79 @@ async def reviewed(authenticated_client, reader, managed):
     )
     preview = (await authenticated_client.get(CATALOG)).json()
     return {"q": "Thor by Straczynski", "series_id": "108391", "token": preview["add"]["token"]}
+
+
+@pytest.mark.parametrize("edition", [True, False])
+async def test_reviewed_locg_add_can_create_initial_sidecar(
+    authenticated_client, reader, managed, sec_db, edition
+):
+    import json
+
+    from tests.unit.test_story_arc_catalog import _root_policy
+
+    async with sec_db.begin() as session:
+        root = (await session.scalars(select(LibraryRoot))).one()
+        session.add(
+            _root_policy(root.id, "{Series} [{LocgSeriesId}] [{PublicationType}] [{EditionType}]")
+        )
+    client = authenticated_client
+    await client.get(QUERY)
+    item = Publication(id=601, title="Thor Omnibus HC" if edition else "Thor #1")
+    reader.catalog.return_value = CatalogPage(series_id=108391, offset=0, total=1, items=(item,))
+    info = (await client.get(CATALOG + ("&publication_id=9827427" if edition else ""))).json()
+    body = {
+        "q": "Thor by Straczynski",
+        "series_id": "108391",
+        "token": info["add"]["token"],
+        "create_series_json": True,
+    }
+    if edition:
+        body["publication_id"] = "9827427"
+    saved = await client.post(ADD, json=body, headers=csrf(client))
+    assert saved.status_code == 201, saved.text
+    assert saved.headers["X-Pullbox-Series-Json"] == "created"
+    async with sec_db() as session:
+        series = (await session.scalars(select(Series))).one()
+        sidecar = Path(series.path) / "series.json"
+        assert info["add"]["folder"] == Path(series.path).name
+        assert "108391" in info["add"]["folder"] and "9827427" not in info["add"]["folder"]
+        original = sidecar.read_bytes()
+        snapshot = json.loads(original)["pullbox"]["snapshot"]
+        assert snapshot["values"]["title"] == series.title
+        assert not edition or not snapshot["identities"]
+    assert (await client.post(ADD, json=body, headers=csrf(client))).status_code == 409
+    assert sidecar.read_bytes() == original
+
+
+async def test_edition_changed_before_sidecar_write_needs_review(
+    authenticated_client, reader, managed, sec_db, monkeypatch
+):
+    from pullbox.services import series_sidecar
+
+    write = series_sidecar._write_targets
+
+    async def change_link(session, binding, targets):
+        async with sec_db.begin() as worker:
+            await worker.execute(update(IssueExternalIdentity).values(external_id="1324567"))
+        return await write(session, binding, targets)
+
+    monkeypatch.setattr(series_sidecar, "_write_targets", change_link)
+    client = authenticated_client
+    await client.get(QUERY)
+    info = (await client.get(CATALOG + "&publication_id=9827427")).json()
+    body = {
+        "q": "Thor by Straczynski",
+        "series_id": "108391",
+        "publication_id": "9827427",
+        "token": info["add"]["token"],
+        "create_series_json": True,
+    }
+    saved = await client.post(ADD, json=body, headers=csrf(client))
+    assert saved.status_code == 201, saved.text
+    assert saved.headers["X-Pullbox-Series-Json"] == "review"
+    async with sec_db() as session:
+        series = (await session.scalars(select(Series))).one()
+        assert not (Path(series.path) / "series.json").exists()
 
 
 @pytest.fixture

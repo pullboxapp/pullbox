@@ -132,7 +132,7 @@
             <p x-text="locg?.monitored ? 'Monitoring is on. Issues will be marked Wanted.' : 'Monitoring is off. Issues will be marked Skipped.'"></p>
           </div>
           </template>
-          <label x-show="!locg && !sidecarReviewId" class="flex items-center gap-2 text-sm text-pb-text">
+          <label x-show="!sidecarReviewId && !existingReleaseSeriesId" class="flex items-center gap-2 text-sm text-pb-text">
             <input type="checkbox" class="checkbox-pb" x-model="createSeriesJson" :disabled="adding || !previewReady">
             <span>Create series.json in the new folder</span>
           </label>

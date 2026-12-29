@@ -1065,6 +1065,7 @@ async def preview_locg_issues(
 
 class LocgSeriesChoice(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    create_series_json: bool = Field(False, strict=True)
     q: str = Field(min_length=2, max_length=120)
     series_id: int = Field(gt=0, lt=2**63)
     publication_id: int | None = Field(default=None, gt=0, lt=2**63)
@@ -1086,18 +1087,21 @@ async def confirm_locg_add(
     headers = {"Cache-Control": "no-store"}
     try:
         selection = reader.selection(choice.q, choice.series_id, choice.publication_id)
-        series_id = await add_locg_series(
+        added = await add_locg_series(
             session,
             selection,
             user_id,
             choice.token,
+            create_series_json=choice.create_series_json,
             cover=reader.cached_cover(selection),
             reader=reader,
         )
     except CatalogPreviewError as exc:
         return JSONResponse({"detail": str(exc)}, status_code=409, headers=headers)
+    if added.sidecar:
+        headers["X-Pullbox-Series-Json"] = added.sidecar
     return JSONResponse(
-        {"id": series_id, "title": selection.title}, status_code=201, headers=headers
+        {"id": added.series_id, "title": selection.title}, status_code=201, headers=headers
     )
 
 
