@@ -350,6 +350,24 @@ class TestIssueDetailPage:
         next_page.click()
         expect(issue.reader_status).to_have_text("Page 3 of 3")
 
+    def test_reader_mark_unread_updates_issue_on_close_and_reopens_at_page_one(
+        self, authed_page: Page, seeded_server: str, seeded_reader_state_guard: None
+    ) -> None:
+        page = authed_page
+        issue = IssueDetailPage(page, seeded_server)
+        issue.goto(1)
+        issue.open_reader()
+        expect(issue.reader_status).to_have_text("Page 2 of 3")
+        page.get_by_test_id("comic-reader-next").click()
+        page.get_by_test_id("comic-reader-mark-unread").click()
+        expect(page.get_by_test_id("comic-reader-completion")).to_be_hidden()
+        issue.close_reader()
+        expect(page.get_by_test_id("issue-reading-state")).to_have_text("Unread")
+        expect(issue.read_button).to_have_text("Read")
+        expect(issue.read_button).to_be_focused()
+        issue.open_reader()
+        expect(issue.reader_status).to_have_text("Page 1 of 3")
+
     def test_reader_switches_issues_only_after_saving_and_preserves_preferences(
         self,
         authed_page,

@@ -403,6 +403,41 @@ async def test_progress_is_explicit_private_and_resumed_from_manifest(
 
 
 @pytest.mark.asyncio
+async def test_progress_rechecks_primary_registration_after_opening_archive(
+    authenticated_client, sec_db, sec_app, tmp_path, monkeypatch
+):
+    from pullbox.models.reader import SeriesReaderBookmark
+
+    source = tmp_path / "book.cbz"
+    _write_cbz(source, page_count=3)
+    iid = await _seed_reader_issue(sec_db, source)
+    reader = ReaderContentService(cache_dir=tmp_path / "cache")
+    sec_app.state.reader_content_service = reader
+    url = f"/api/v1/reader/issues/{iid}"
+    manifest = (await authenticated_client.get(url + "/manifest")).json()
+    get_manifest = reader.get_manifest
+
+    async def replace_during_open(resolved):
+        opened = await get_manifest(resolved)
+        async with sec_db.begin() as db:
+            file = await db.scalar(select(LibraryFile).where(LibraryFile.issue_id == iid))
+            file.file_hash = "a" * 64
+        return opened
+
+    monkeypatch.setattr(reader, "get_manifest", replace_during_open)
+    saved = await authenticated_client.put(
+        url + "/progress",
+        headers=_csrf_headers(authenticated_client),
+        json={"page_index": 1, "page_count": 3, "revision": manifest["revision"]},
+    )
+    assert saved.status_code == 409
+    assert saved.json()["detail"]["code"] == "stale_revision"
+    async with sec_db() as db:
+        assert await db.scalar(select(IssueReaderState)) is None
+        assert await db.scalar(select(SeriesReaderBookmark)) is None
+
+
+@pytest.mark.asyncio
 async def test_manifest_reconciles_replacement_count_and_final_state_without_writing(
     authenticated_client: AsyncClient,
     sec_db: async_sessionmaker[AsyncSession],

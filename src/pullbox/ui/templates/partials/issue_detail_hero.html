@@ -9,6 +9,7 @@
   data-reading-refresh-url="/htmx/issues/{{ issue.id }}/reading"
   data-reading-issue-id="{{ issue.id }}"
   x-data="readingStateActions()"
+  @reader-saved="refreshReadingSurface()"
   class="detail-hero-shell"
 >
   <div class="series-domain-hero-inner issue-domain-hero-inner">

@@ -29,6 +29,7 @@ from pullbox.core.page_sources import (
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import FileFormat, LibraryFile
 from pullbox.services.publication_classification import classification
+from pullbox.services.reader_eligibility import readable_file_id
 from pullbox.services.reading_identity import ReadingIdentity, reading_identity
 
 if TYPE_CHECKING:
@@ -108,6 +109,8 @@ class ResolvedReaderSource:
     path: Path
     file_format: FileFormat
     revision: str
+    registered_path: str
+    stored_file_hash: str | None
     identity: ReadingIdentity | None = None
 
 
@@ -249,7 +252,30 @@ def resolve_reader_source(record: ReaderSourceRecord) -> ResolvedReaderSource:
         path=path,
         file_format=record.file_format,
         revision=revision,
+        registered_path=record.file_path,
+        stored_file_hash=record.stored_file_hash,
         identity=record.identity,
+    )
+
+
+async def current_reader_registration(session: AsyncSession, source: ResolvedReaderSource) -> bool:
+    """Recheck the primary after archive I/O, in the progress and bookmark transaction."""
+    return (
+        await session.scalar(
+            select(LibraryFile.id)
+            .join(Issue, Issue.id == LibraryFile.issue_id)
+            .where(
+                Issue.id == source.issue_id,
+                Issue.status == IssueStatus.OWNED,
+                LibraryFile.id == source.library_file_id,
+                LibraryFile.id == readable_file_id(),
+                LibraryFile.file_path == source.registered_path,
+                LibraryFile.file_format == source.file_format,
+                LibraryFile.file_hash == source.stored_file_hash,
+            )
+            .with_for_update()
+        )
+        is not None
     )
 
 

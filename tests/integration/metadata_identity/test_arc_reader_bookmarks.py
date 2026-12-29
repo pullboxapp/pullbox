@@ -100,6 +100,15 @@ async def test_migrated_bookmarks_are_private_and_do_not_follow_replaced_entries
         assert not await save_arc_bookmark(
             session, user_id=u, arc_id=b, entry_id=second, issue_id=j
         )
+        primary = await session.scalar(select(LibraryFile).where(LibraryFile.issue_id == i))
+        assert primary is not None
+        primary.file_format = FileFormat.EPUB
+        await session.flush()
+        assert not await save_arc_bookmark(session, user_id=u, arc_id=a, entry_id=first, issue_id=i)
+        missing = await load_arc_read_action(session, user_id=u, arc_id=b)
+        assert missing.resume and missing.issue_id is None
+        primary.file_format = FileFormat.CBZ
+        await session.flush()
     async with factory.begin() as session:
         own = await load_arc_read_action(session, user_id=u, arc_id=a)
         assert own.resume and own.entry_id == second

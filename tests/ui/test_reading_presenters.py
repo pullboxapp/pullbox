@@ -102,7 +102,8 @@ def test_presenter_uses_state_precedence_and_action_labels() -> None:
     assert completed.primary_label == "Reread"
     assert completed.view == "read"
     assert completed.completion_action_label == "Mark unread"
-    assert final_unread.state_label == "Page 5 of 5 · Unread"
+    assert final_unread.state_label == "Unread"
+    assert final_unread.progress_percent == 0
     assert final_unread.primary_label == "Read"
 
 
@@ -146,6 +147,17 @@ def _snapshot(
         state_version=4,
         updated_at=now,
     )
+
+
+def test_unread_last_page_has_no_progress_bar_but_partial_reread_keeps_its_place() -> None:
+    final = _snapshot(page_index=43, page_count=44, explicitly_unread=True)
+    view = present_issue_reading(final, readable=True)
+    assert (view.primary_label, view.state_label) == ("Read", "Unread")
+    assert view.progress_label is None and view.progress_percent == 0
+    assert final.last_page_index == 43
+    partial = _snapshot(page_index=3, page_count=44, explicitly_unread=True)
+    resumed = present_issue_reading(partial, readable=True)
+    assert (resumed.primary_label, resumed.state_label) == ("Continue", "Page 4 of 44")
 
 
 def test_issue_presenter_keeps_reading_state_distinct_from_acquisition() -> None:

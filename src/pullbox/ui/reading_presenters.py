@@ -72,7 +72,7 @@ def present_issue_reading(
         if completed:
             state_label = "Read"
         elif (
-            state.has_progress
+            state.is_continue_candidate
             and state.last_page_index is not None
             and state.page_count is not None
         ):
@@ -183,7 +183,7 @@ def present_reading_issue(
         fallback_covers=covers[1:],
         readable=record.readable,
         state_label=state_label,
-        progress_percent=state.position_percent,
+        progress_percent=state.position_percent if state.is_continue_candidate else 0,
         primary_label=primary_label,
         primary_url=primary_url,
         completion_action_label=completion_action_label,
@@ -213,11 +213,15 @@ def _state_label(record: ReadingIssueRecord) -> str:
         return "Read"
     if not record.readable and state.want_to_read:
         return "File unavailable"
-    if state.has_progress and state.last_page_index is not None and state.page_count is not None:
+    if (
+        state.is_continue_candidate
+        and state.last_page_index is not None
+        and state.page_count is not None
+    ):
         position = f"Page {state.last_page_index + 1} of {state.page_count}"
-        if state.is_explicitly_unread and state.last_page_index >= state.page_count - 1:
-            return f"{position} · Unread"
         return f"{position} · {state.position_percent}%"
+    if state.is_explicitly_unread or state.has_progress:
+        return "Unread"
     if state.want_to_read:
         return "Not started"
     return "Unread"

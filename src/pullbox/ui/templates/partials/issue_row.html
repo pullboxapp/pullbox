@@ -58,6 +58,8 @@
           <span class="series-domain-reading-progress-fill" style="width: {{ reading.progress_percent }}%"></span>
         </span>
       </div>
+    {% elif reading and reading.state_label %}
+      <span class="text-pb-text-sec">{{ reading.state_label }}</span>
     {% else %}
       <span aria-hidden="true">—</span><span class="sr-only">No reading state</span>
     {% endif %}

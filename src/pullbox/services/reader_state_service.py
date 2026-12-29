@@ -13,6 +13,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from pullbox.models.issue import Issue
 from pullbox.models.reader import IssueReaderState, SeriesReaderBookmark
+from pullbox.services.reader_eligibility import readable_issue, resumable_position
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,7 +24,7 @@ async def save_series_bookmark(
 ) -> bool:
     """Update only the series the issue still belongs to, in the page-save transaction."""
     values = select(literal(user_id), Issue.series_id, Issue.id).where(
-        Issue.id == issue_id, Issue.series_id == series_id
+        Issue.id == issue_id, Issue.series_id == series_id, readable_issue()
     )
     insert = postgresql_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
     stmt = insert(SeriesReaderBookmark).from_select(["user_id", "series_id", "issue_id"], values)
@@ -131,9 +132,7 @@ class ReaderStateSnapshot:
         return (
             self.has_progress
             and not self.is_completed
-            and self.last_page_index is not None
-            and self.page_count is not None
-            and self.last_page_index < self.page_count - 1
+            and resumable_position(self.last_page_index, self.page_count)
         )
 
 

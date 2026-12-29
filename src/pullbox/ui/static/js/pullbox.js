@@ -18883,6 +18883,7 @@ function readerMixin(config) {
     readerFullscreenAvailable: false,
     readerFullscreenActive: false,
     readerProgressSaveFailed: false,
+    readerOriginSaved: false,
     readerLastSettledPage: null,
     readerLastSettledCompletion: false,
     readerRereadPending: false,
@@ -18999,6 +19000,7 @@ function readerMixin(config) {
 
     resetReaderSession: function () {
       this.clearReaderWork();
+      this.readerOriginSaved = false;
       this.readerOrderChanged = Boolean(cfg.resumeExplicitOrder);
       cfg.resumeExplicitOrder = false;
       this.readerOriginDetail = "";
@@ -19102,8 +19104,12 @@ function readerMixin(config) {
 
     closeReaderDialog: function () {
       var dialog = this.$refs.readerDialog;
-      this.saveReaderProgress(true).catch(function () {
-        return null;
+      // Keep the origin page in sync without swapping its header on every page turn.
+      this.saveReaderProgress(true).catch(() => null).then(() => {
+        if (this.readerOpen || !this.readerOriginSaved) return;
+        this.readerOriginSaved = false;
+        const hero = this.$root.querySelector('[data-reading-refresh-root="issue-detail"]');
+        if (hero) hero.dispatchEvent(new CustomEvent("reader-saved"));
       });
       this.readerOpen = false;
       this.clearReaderWork();
@@ -19127,8 +19133,11 @@ function readerMixin(config) {
       var scrollX = this.readerSavedScrollX;
       var scrollY = this.readerSavedScrollY;
       this.readerOpen = false;
-      window.requestAnimationFrame(function () {
+      window.requestAnimationFrame(() => {
+        if (this.readerOpen) return;
         window.scrollTo(scrollX, scrollY);
+        // A fast header refresh may already have replaced the original button.
+        if (opener?.id && !opener.isConnected) opener = document.getElementById(opener.id);
         if (opener && document.contains(opener) && typeof opener.focus === "function") {
           opener.focus({ preventScroll: true });
         }
@@ -19355,6 +19364,7 @@ function readerMixin(config) {
         });
         if (!response.ok) throw new Error("Reading position was not saved.");
         var canonical = await response.json();
+        if (manifest.issue_id === cfg.issueId) self.readerOriginSaved = true;
         self.readerProgressSaveFailed = false;
         if (canonical.arc_bookmark_saved === false && self.readerManifest === manifest) {
           self.readerArcProblem = canonical.arc_available === true ? "arc_membership_changed" : "arc_entry_unavailable";
@@ -19762,6 +19772,9 @@ function readerMixin(config) {
         if (!response.ok) throw new Error("Reading status was not saved.");
         var canonical = await response.json();
         if (canonical.state) this.readerManifest.state = canonical.state;
+        if (this.readerManifest.issue_id === cfg.issueId) this.readerOriginSaved = true;
+        this.readerLastSettledPage = null;
+        this.readerLastSettledCompletion = false;
         this.readerRereadPending = false;
         this.readerCompletionVisible = false;
         this.readerIssueStatusMessage = this.readerIssueLabel + " marked unread";

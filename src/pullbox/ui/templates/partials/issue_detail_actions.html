@@ -22,6 +22,7 @@
   {% if reader_enabled and issue_reading.primary_label %}
   <button
     type="button"
+    id="issue-action-read-{{ issue.id }}"
     data-testid="issue-action-read"
     @click="openReader($event)"
     class="{{ primary_action_classes }}"

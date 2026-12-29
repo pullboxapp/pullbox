@@ -7,8 +7,10 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from pullbox.models.issue import Issue
 from pullbox.models.reader import StoryArcReaderBookmark
 from pullbox.models.story_arc import IssueStoryArc, StoryArcResolutionState
+from pullbox.services.reader_eligibility import readable_issue
 from pullbox.services.reading_query_service import load_reader_issue_access
 
 
@@ -26,11 +28,16 @@ async def save_arc_bookmark(
     """Validate membership at write time, in the settled-page transaction."""
     member = IssueStoryArc
     bookmark = StoryArcReaderBookmark
-    values = select(literal(user_id), member.story_arc_id, member.id, member.issue_id).where(
-        member.id == entry_id,
-        member.story_arc_id == arc_id,
-        member.issue_id == issue_id,
-        member.resolution_state == StoryArcResolutionState.RESOLVED,
+    values = (
+        select(literal(user_id), member.story_arc_id, member.id, member.issue_id)
+        .join(Issue, Issue.id == member.issue_id)
+        .where(
+            member.id == entry_id,
+            member.story_arc_id == arc_id,
+            member.issue_id == issue_id,
+            member.resolution_state == StoryArcResolutionState.RESOLVED,
+            readable_issue(),
+        )
     )
     insert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
     statement = insert(bookmark).from_select(

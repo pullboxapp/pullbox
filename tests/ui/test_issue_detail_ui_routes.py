@@ -320,7 +320,7 @@ class TestIssueDetailRouteContracts:
                     issue_id=issue_id,
                     last_page_index=1,
                     content_revision="issue-detail-revision",
-                    page_count=5,
+                    page_count=37,
                     progress_updated_at=now,
                     last_opened_at=now,
                     want_to_read=True,
@@ -334,7 +334,7 @@ class TestIssueDetailRouteContracts:
         assert response.status_code == 200
         assert 'data-testid="issue-reading-state"' in response.text
         assert re.search(
-            r'data-testid="issue-reading-state"[^>]*>\s*Page 2 of 5\s*</span>',
+            r'data-testid="issue-reading-state"[^>]*>\s*Page 2 of 37\s*</span>',
             response.text,
         )
         assert 'data-testid="issue-action-read"' in response.text
@@ -349,6 +349,43 @@ class TestIssueDetailRouteContracts:
         assert 'data-reading-refresh-root="issue-detail"' in response.text
         assert f'data-reading-refresh-url="/htmx/issues/{issue_id}/reading"' in response.text
         assert 'x-data="readingStateActions()"' in response.text
+
+    async def test_reading_fragment_does_not_apply_progress_from_different_pagination(
+        self, authenticated_client, sec_db, sec_user, seeded_issue_detail_ui_data
+    ) -> None:  # type: ignore[no-untyped-def]
+        from sqlalchemy import select
+
+        from pullbox.models.library import LibraryFile
+        from pullbox.models.reader import IssueReaderState
+
+        issue_id = seeded_issue_detail_ui_data["owned_issue_id"]
+        async with sec_db.begin() as session:
+            session.add(
+                IssueReaderState(
+                    user_id=sec_user.id,
+                    issue_id=issue_id,
+                    last_page_index=1,
+                    content_revision="old-file",
+                    page_count=5,
+                    last_opened_at=datetime.now(UTC),
+                    want_to_read=True,
+                )
+            )
+        url = f"/htmx/issues/{issue_id}/reading"
+        response = await authenticated_client.get(url)
+        assert response.status_code == 200
+        assert "Page 2 of 5" not in response.text
+        assert "In Want to Read" in response.text
+        assert re.search(r'data-testid="issue-action-read"[\s\S]*?Read\s*</button>', response.text)
+        async with sec_db.begin() as session:
+            file = await session.scalar(select(LibraryFile).where(LibraryFile.issue_id == issue_id))
+            assert file is not None
+            file.page_count = 5
+        restored = await authenticated_client.get(url)
+        assert "Page 2 of 5" in restored.text
+        assert re.search(
+            r'data-testid="issue-action-read"[\s\S]*?Continue\s*</button>', restored.text
+        )
 
     async def test_issue_detail_omits_other_users_private_reading_state(
         self,
@@ -375,7 +412,7 @@ class TestIssueDetailRouteContracts:
                     issue_id=issue_id,
                     last_page_index=3,
                     content_revision="private-revision",
-                    page_count=5,
+                    page_count=37,
                     progress_updated_at=now,
                     last_opened_at=now,
                 )
@@ -386,7 +423,7 @@ class TestIssueDetailRouteContracts:
 
         assert response.status_code == 200
         assert 'data-testid="issue-reading-state"' not in response.text
-        assert "Page 4 of 5" not in response.text
+        assert "Page 4 of 37" not in response.text
         assert re.search(r'data-testid="issue-action-read"[\s\S]*?Read\s*</button>', response.text)
 
     async def test_read_query_deep_opens_only_for_allowlisted_value_and_readable_issue(

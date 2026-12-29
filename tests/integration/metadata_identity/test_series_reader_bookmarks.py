@@ -77,6 +77,8 @@ async def test_series_resume_is_private_and_does_not_substitute_for_a_lost_issue
         for target in (i, j):
             assert await save_series_bookmark(session, user_id=u, series_id=a, issue_id=target)
         assert not await save_series_bookmark(session, user_id=u, series_id=b, issue_id=j)
+        # A late save for a detached file must not replace the last readable bookmark.
+        assert not await save_series_bookmark(session, user_id=u, series_id=a, issue_id=missing.id)
     async with factory.begin() as session:
         assert await load_series_read_action(session, user_id=u, series_id=a) == SeriesReadAction(
             True, j

@@ -62,13 +62,12 @@ from pullbox.services.issue_file_service import resolve_configured_utility_trash
 from pullbox.services.metadata_sources import read_source_policies
 from pullbox.services.metadata_sync import sync_settings
 from pullbox.services.reader_arc_order import reader_arc_exists
-from pullbox.services.reader_state_service import load_reader_state
+from pullbox.services.reader_eligibility import readable_issue
 from pullbox.services.reading_query_service import (
     load_reader_issue_access,
     load_series_read_action,
     load_series_reading_aggregates,
     load_visible_issue_states,
-    readable_issue,
 )
 from pullbox.services.search_service import load_issue_search_target
 from pullbox.services.series_service import SeriesService
@@ -307,9 +306,9 @@ async def _issue_reading_view(
     issue: Issue,
     reader_enabled: bool,
 ) -> IssueReadingView:
-    state = await load_reader_state(session, user_id=user_id, issue_id=issue.id)
+    states = await load_visible_issue_states(session, user_id=user_id, issue_ids=(issue.id,))
     access = await load_reader_issue_access(session, issue_id=issue.id) if reader_enabled else None
-    return present_issue_reading(state, readable=bool(access and access.readable))
+    return present_issue_reading(states.get(issue.id), readable=bool(access and access.readable))
 
 
 @router.get("/series/{series_id}", response_class=HTMLResponse, include_in_schema=False)

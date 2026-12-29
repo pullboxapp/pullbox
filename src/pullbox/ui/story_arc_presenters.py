@@ -28,11 +28,11 @@ from pullbox.schemas.metadata_sources import SourceOutcome, SourceStatus
 from pullbox.services.cover_url_service import build_story_arc_cover_url
 from pullbox.services.library_root_management import list_library_roots
 from pullbox.services.metadata_source_notices import source_access_detail
+from pullbox.services.reader_eligibility import readable_issue
 from pullbox.services.reading_query_service import (
     ReadingStateProjection,
     load_story_arc_reading_aggregates,
     load_visible_issue_states,
-    readable_issue,
 )
 from pullbox.services.story_arc_chapter_matches import can_preview
 from pullbox.services.story_arc_editing_policy import can_manually_edit_arc

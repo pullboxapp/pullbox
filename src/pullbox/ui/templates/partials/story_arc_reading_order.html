@@ -98,7 +98,7 @@
                   {% endif %}
                   <div class="mt-0.5 text-xs text-pb-text-sec">{{ membership.issue_title }}</div>
                   <div class="mt-1 text-xs text-pb-text-sec sm:hidden">
-                    {% if membership.reading and membership.reading.completed %}Read{% elif membership.reading and membership.reading.progress_label %}{{ membership.reading.progress_label }}{% else %}No reading state{% endif %}
+                    {% if membership.reading and membership.reading.state_label %}{{ membership.reading.progress_label or membership.reading.state_label }}{% else %}No reading state{% endif %}
                   </div>
                 </td>
                 <td class="series-domain-issue-reading hidden sm:table-cell">
@@ -109,6 +109,8 @@
                       <span>{{ membership.reading.progress_label }}</span>
                       <span class="series-domain-reading-progress-track" aria-hidden="true"><span class="series-domain-reading-progress-fill" style="width: {{ membership.reading.progress_percent }}%"></span></span>
                     </div>
+                  {% elif membership.reading and membership.reading.state_label %}
+                    <span class="text-pb-text-sec">{{ membership.reading.state_label }}</span>
                   {% else %}
                     <span aria-hidden="true">—</span><span class="sr-only">No reading state</span>
                   {% endif %}

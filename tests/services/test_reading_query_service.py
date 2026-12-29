@@ -22,6 +22,7 @@ from pullbox.services.reading_query_service import (
     load_adjacent_readable_issues,
     load_reader_issue_access,
     load_series_reading_aggregates,
+    load_story_arc_reading_aggregates,
     load_visible_issue_states,
 )
 
@@ -295,6 +296,70 @@ async def test_settled_reread_moves_read_issue_to_continue_and_preserves_want(
     assert issue.id in {item.issue_id for item in continued.items}
     assert issue.id in {item.issue_id for item in wanted.items}
     assert issue.id not in {item.issue_id for item in read.items}
+
+
+@pytest.mark.asyncio
+async def test_only_current_file_pagination_affects_resume_across_all_views(
+    db_session: AsyncSession,
+    reading_catalog: dict[str, object],
+) -> None:
+    from pullbox.models.story_arc import IssueStoryArc, StoryArc, StoryArcResolutionState
+    from pullbox.ui.dashboard_routes import load_dashboard_continue_reading
+    from pullbox.ui.reading_presenters import present_issue_reading, present_reading_issue
+
+    user, issues = reading_catalog["user"], reading_catalog["issues"]
+    assert isinstance(user, User) and isinstance(issues, list)
+    issue = issues[1]
+    file = (
+        await db_session.scalars(select(LibraryFile).where(LibraryFile.issue_id == issue.id))
+    ).one()
+    arc = StoryArc(name="Reading continuity")
+    db_session.add(arc)
+    await db_session.flush()
+    db_session.add(
+        IssueStoryArc(
+            story_arc_id=arc.id,
+            issue_id=issue.id,
+            sequence_number=1,
+            source_ordinal=1,
+            resolution_state=StoryArcResolutionState.RESOLVED,
+        )
+    )
+    issue.page_count = 40  # Catalog pages are never a resume boundary.
+    for count, resume in ((5, True), (4, False), (6, False), (None, True), (5, True)):
+        file.page_count = count
+        await db_session.flush()
+        continued = await list_continue_reading(db_session, user_id=user.id, page=1, per_page=24)
+        assert continued.total == 1 + int(resume)
+        dashboard = await load_dashboard_continue_reading(db_session, user_id=user.id)
+        assert (issue.id in {card.issue_id for card in dashboard}) is resume
+        wanted = await list_want_to_read(db_session, user_id=user.id, page=1, per_page=24)
+        card = present_reading_issue(next(r for r in wanted.items if r.issue_id == issue.id))
+        assert card.want_to_read and (card.primary_label == "Continue") is resume
+        visible = await load_visible_issue_states(
+            db_session, user_id=user.id, issue_ids=(issue.id,)
+        )
+        view = present_issue_reading(visible[issue.id], readable=True)
+        assert (view.progress_label is not None) is resume
+        assert view.progress_percent == card.progress_percent == (60 if resume else 0)
+        series = await load_series_reading_aggregates(
+            db_session, user_id=user.id, series_ids=(issue.series_id,)
+        )
+        arcs = await load_story_arc_reading_aggregates(
+            db_session, user_id=user.id, story_arc_ids=(arc.id,)
+        )
+        assert series[issue.series_id].in_progress_count == continued.total
+        assert arcs[arc.id].in_progress_count == int(resume)
+    saved = await db_session.scalar(
+        select(IssueReaderState).where(
+            IssueReaderState.issue_id == issue.id, IssueReaderState.user_id == user.id
+        )
+    )
+    assert saved and (saved.last_page_index, saved.page_count, saved.content_revision) == (
+        2,
+        5,
+        "r2",
+    )
 
 
 @pytest.mark.asyncio

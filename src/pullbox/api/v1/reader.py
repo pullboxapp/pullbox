@@ -50,6 +50,7 @@ from pullbox.services.reader_content_service import (
     ReaderWorkerBusyError,
     ResolvedReaderSource,
     StaleReaderRevisionError,
+    current_reader_registration,
     load_reader_source_record,
     resolve_reader_source,
 )
@@ -575,6 +576,8 @@ async def reader_progress(
     factory = get_request_session_factory(request)
     try:
         async with factory() as session:
+            if not await current_reader_registration(session, source):
+                raise ReaderStateValidationError("stale_revision", "The comic file has changed.")
             transition = await update_reader_progress(
                 session,
                 user_id=user.id,
@@ -704,15 +707,9 @@ def _manifest_initial_page(
     *,
     current_page_count: int,
 ) -> int:
-    if state is None or not state.has_progress:
+    if state is None or not state.is_continue_candidate or state.page_count != current_page_count:
         return 0
-    if state.is_completed or state.last_page_index is None or state.page_count is None:
-        return 0
-    if state.last_page_index >= state.page_count - 1:
-        return 0
-    if state.page_count != current_page_count:
-        return 0
-    return max(0, min(state.last_page_index, current_page_count - 1))
+    return state.last_page_index or 0
 
 
 def _state_response(state: ReaderStateSnapshot | None) -> ReaderStateResponse:

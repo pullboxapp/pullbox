@@ -11,7 +11,7 @@ from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import LibraryFile
 from pullbox.models.series import Series
 from pullbox.models.story_arc import IssueStoryArc, StoryArc, StoryArcResolutionState
-from pullbox.services.reading_query_service import readable_issue
+from pullbox.services.reader_eligibility import readable_issue
 
 
 @dataclass(frozen=True, slots=True)

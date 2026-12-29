@@ -16,6 +16,7 @@ from pullbox.models.reader import IssueReaderState, SeriesReaderBookmark
 from pullbox.models.series import Series
 from pullbox.models.story_arc import IssueStoryArc, StoryArcResolutionState
 from pullbox.services.publication_classification import PublicationTarget, classifications
+from pullbox.services.reader_eligibility import readable_file_id, readable_issue, resumable_position
 from pullbox.services.reader_state_service import (
     ReaderStateSnapshot,
     calculate_reader_position_percent,
@@ -46,6 +47,7 @@ class ReadingStateProjection:
     want_to_read: bool
     want_to_read_updated_at: datetime | None
     state_version: int
+    file_page_count: int | None = None
 
     @property
     def has_progress(self) -> bool:
@@ -68,9 +70,7 @@ class ReadingStateProjection:
         return (
             self.has_progress
             and not self.is_completed
-            and self.last_page_index is not None
-            and self.page_count is not None
-            and self.last_page_index < self.page_count - 1
+            and resumable_position(self.last_page_index, self.page_count, self.file_page_count)
         )
 
 
@@ -165,6 +165,18 @@ class ReaderIssueAccess:
     readable: bool
 
 
+def _resumable_progress() -> ColumnElement[bool]:
+    """SQL counterpart of resumable_position, joined to the supported primary."""
+    state = IssueReaderState
+    return and_(
+        state.completed_at.is_(None),
+        state.content_revision.is_not(None),
+        state.last_page_index >= 0,
+        state.last_page_index < state.page_count - 1,
+        func.coalesce(LibraryFile.page_count, state.page_count) == state.page_count,
+    )
+
+
 async def list_continue_reading(
     session: AsyncSession,
     *,
@@ -176,13 +188,7 @@ async def list_continue_reading(
     filters = (
         IssueReaderState.user_id == user_id,
         IssueReaderState.last_opened_at.is_not(None),
-        IssueReaderState.last_page_index.is_not(None),
-        IssueReaderState.content_revision.is_not(None),
-        IssueReaderState.page_count.is_not(None),
-        IssueReaderState.last_page_index >= 0,
-        IssueReaderState.page_count > 0,
-        IssueReaderState.last_page_index < IssueReaderState.page_count - 1,
-        IssueReaderState.completed_at.is_(None),
+        _resumable_progress(),
         Issue.status == IssueStatus.OWNED,
     )
     return await _list_reading_issues(
@@ -257,12 +263,15 @@ async def load_visible_issue_states(
     if len(issue_ids) > 50:
         raise ValueError("Visible issue state queries are limited to 50 issues.")
     result = await session.execute(
-        select(IssueReaderState).where(
+        select(IssueReaderState, LibraryFile.page_count)
+        .join(Issue, Issue.id == IssueReaderState.issue_id)
+        .outerjoin(LibraryFile, LibraryFile.id == readable_file_id())
+        .where(
             IssueReaderState.user_id == user_id,
             IssueReaderState.issue_id.in_(issue_ids),
         )
     )
-    return {state.issue_id: _state_projection(state) for state in result.scalars()}
+    return {state.issue_id: _state_projection(state, count) for state, count in result}
 
 
 async def load_series_reading_aggregates(
@@ -277,20 +286,7 @@ async def load_series_reading_aggregates(
         raise ValueError("Visible series aggregate queries are limited to 500 series.")
 
     completed_issue = case((IssueReaderState.completed_at.is_not(None), Issue.id))
-    in_progress_issue = case(
-        (
-            and_(
-                IssueReaderState.last_page_index.is_not(None),
-                IssueReaderState.content_revision.is_not(None),
-                IssueReaderState.page_count.is_not(None),
-                IssueReaderState.last_page_index >= 0,
-                IssueReaderState.page_count > 0,
-                IssueReaderState.completed_at.is_(None),
-                IssueReaderState.last_page_index < IssueReaderState.page_count - 1,
-            ),
-            Issue.id,
-        )
-    )
+    in_progress_issue = case((_resumable_progress(), Issue.id))
     result = await session.execute(
         select(
             Issue.series_id,
@@ -298,6 +294,7 @@ async def load_series_reading_aggregates(
             func.count(func.distinct(completed_issue)),
             func.count(func.distinct(in_progress_issue)),
         )
+        .join(LibraryFile, LibraryFile.id == readable_file_id())
         .outerjoin(
             IssueReaderState,
             and_(
@@ -307,7 +304,7 @@ async def load_series_reading_aggregates(
         )
         .where(
             Issue.series_id.in_(series_ids),
-            readable_issue(),
+            Issue.status == IssueStatus.OWNED,
         )
         .group_by(Issue.series_id)
     )
@@ -334,20 +331,7 @@ async def load_story_arc_reading_aggregates(
     if len(story_arc_ids) > 100:
         raise ValueError("Visible Story Arc aggregate queries are limited to 100 arcs.")
     completed_issue = case((IssueReaderState.completed_at.is_not(None), Issue.id))
-    in_progress_issue = case(
-        (
-            and_(
-                IssueReaderState.last_page_index.is_not(None),
-                IssueReaderState.content_revision.is_not(None),
-                IssueReaderState.page_count.is_not(None),
-                IssueReaderState.last_page_index >= 0,
-                IssueReaderState.page_count > 0,
-                IssueReaderState.completed_at.is_(None),
-                IssueReaderState.last_page_index < IssueReaderState.page_count - 1,
-            ),
-            Issue.id,
-        )
-    )
+    in_progress_issue = case((_resumable_progress(), Issue.id))
     result = await session.execute(
         select(
             IssueStoryArc.story_arc_id,
@@ -356,6 +340,7 @@ async def load_story_arc_reading_aggregates(
             func.count(func.distinct(in_progress_issue)),
         )
         .join(Issue, Issue.id == IssueStoryArc.issue_id)
+        .join(LibraryFile, LibraryFile.id == readable_file_id())
         .outerjoin(
             IssueReaderState,
             and_(
@@ -366,7 +351,7 @@ async def load_story_arc_reading_aggregates(
         .where(
             IssueStoryArc.story_arc_id.in_(story_arc_ids),
             IssueStoryArc.resolution_state == StoryArcResolutionState.RESOLVED,
-            readable_issue(),
+            Issue.status == IssueStatus.OWNED,
         )
         .group_by(IssueStoryArc.story_arc_id)
     )
@@ -444,20 +429,6 @@ async def load_adjacent_readable_issues(
     )
 
 
-def readable_issue() -> ColumnElement[bool]:
-    """Registered readability, not acquisition status or an additional copy."""
-    return and_(
-        Issue.status == IssueStatus.OWNED,
-        select(LibraryFile.id)
-        .where(
-            LibraryFile.issue_id == Issue.id,
-            LibraryFile.file_format.in_(SUPPORTED_READER_FORMATS),
-        )
-        .correlate(Issue)
-        .exists(),
-    )
-
-
 async def load_reader_issue_access(
     session: AsyncSession,
     *,
@@ -490,43 +461,15 @@ async def _list_reading_issues(
 ) -> ReadingPage:
     issue_join = IssueReaderState.issue_id == Issue.id
     count_statement = select(func.count(IssueReaderState.id)).join(Issue, issue_join)
-    canonical_file = (
-        select(
-            LibraryFile.issue_id.label("issue_id"),
-            func.min(LibraryFile.id).label("file_id"),
-        )
-        .where(
-            LibraryFile.issue_id.is_not(None),
-            LibraryFile.file_format.in_(SUPPORTED_READER_FORMATS),
-        )
-        .group_by(LibraryFile.issue_id)
-        .subquery()
-    )
+    primary = LibraryFile.id == readable_file_id()
     item_statement = (
         select(Issue, Series, LibraryFile, IssueReaderState)
         .join(Issue, issue_join)
         .join(Series, Series.id == Issue.series_id)
     )
     if require_file:
-        count_statement = count_statement.join(
-            canonical_file,
-            canonical_file.c.issue_id == Issue.id,
-        )
-        item_statement = item_statement.join(
-            canonical_file,
-            canonical_file.c.issue_id == Issue.id,
-        ).join(
-            LibraryFile,
-            LibraryFile.id == canonical_file.c.file_id,
-        )
-    else:
-        item_statement = item_statement.outerjoin(
-            canonical_file,
-            canonical_file.c.issue_id == Issue.id,
-        ).outerjoin(
-            LibraryFile,
-            LibraryFile.id == canonical_file.c.file_id,
-        )
+        count_statement = count_statement.join(LibraryFile, primary)
+    item_statement = item_statement.join(LibraryFile, primary, isouter=not require_file)
     total = int((await session.execute(count_statement.where(*filters))).scalar_one())
     rows = (
         await session.execute(
@@ -604,14 +547,17 @@ def _reading_record(
         series_cover_url=series.cover_url,
         readable=readable,
         file_format=library_file.file_format if library_file is not None else None,
-        state=_state_projection(state),
+        state=_state_projection(state, library_file.page_count if library_file else None),
     )
 
 
-def _state_projection(state: IssueReaderState) -> ReadingStateProjection:
+def _state_projection(
+    state: IssueReaderState, file_page_count: int | None
+) -> ReadingStateProjection:
     snapshot: ReaderStateSnapshot = snapshot_reader_state(state)
     return ReadingStateProjection(
-        last_page_index=snapshot.last_page_index,
+        last_page_index=snapshot.last_page_index if snapshot.has_progress else None,
+        file_page_count=file_page_count,
         page_count=snapshot.page_count,
         progress_updated_at=snapshot.progress_updated_at,
         last_opened_at=snapshot.last_opened_at,
