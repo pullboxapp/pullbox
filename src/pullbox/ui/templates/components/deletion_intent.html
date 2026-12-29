@@ -1,0 +1,19 @@
+<template x-if="fileRemoval.preview?.tokens.skipped">
+  <fieldset class="series-delete-modal__options" :disabled="{{ busy }}">
+    <legend class="library-browser-modal__section-heading-row">After removal</legend>
+    <label class="series-delete-modal__option">
+      <input type="radio" name="{{ prefix }}-intent" value="skipped" x-model="fileRemoval.intent">
+      <span class="series-delete-modal__option-copy">
+        <span class="block series-delete-modal__option-title">Skip</span>
+        <span class="block series-delete-modal__option-text">Prevent automatic downloads, including through monitored Story Arcs.</span>
+      </span>
+    </label>
+    <label class="series-delete-modal__option">
+      <input type="radio" name="{{ prefix }}-intent" value="wanted" x-model="fileRemoval.intent">
+      <span class="series-delete-modal__option-copy">
+        <span class="block series-delete-modal__option-title">Keep wanted</span>
+        <span class="block series-delete-modal__option-text" x-text="fileRemoval.wantedHint()"></span>
+      </span>
+    </label>
+  </fieldset>
+</template>

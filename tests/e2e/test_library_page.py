@@ -755,6 +755,50 @@ class TestLibraryPage:
             == 4
         )
 
+    def test_library_file_delete_submits_default_skip_approval(
+        self, authed_page, seeded_server: str
+    ) -> None:  # type: ignore[no-untyped-def]
+        library = LibraryPage(authed_page, seeded_server)
+        library.goto_path(str(seeded_library_dir() / "01-batman"))
+        base = "**/api/v1/library/browser/delete"
+        path = str(seeded_library_dir() / "01-batman" / "Batman 001 (2016).cbz")
+        authed_page.route(
+            base + "-preview",
+            lambda route: route.fulfill(
+                json={
+                    "delete_context": {"mode": "file", "trash_enabled": False},
+                    "preview": {
+                        "tokens": {
+                            "files": "legacy",
+                            "skipped": "skip-approved",
+                            "wanted": "wanted-approved",
+                        },
+                        "files": [path],
+                        "references": [],
+                        "missing": [],
+                        "unverified": [],
+                        "trash_enabled": False,
+                        "issue_count": 1,
+                        "monitored_issue_count": 0,
+                    },
+                }
+            ),
+        )
+        authed_page.route(
+            base, lambda route: route.fulfill(status=422, json={"detail": "Review again"})
+        )
+        library.right_click_row("Batman 001 (2016).cbz")
+        library.context_action("delete").click()
+        dialog = library.delete_file_modal
+        expect(dialog.get_by_role("radio", name="Skip")).to_be_checked()
+        expect(dialog).to_contain_text("Monitoring will not change")
+        submit = dialog.get_by_role("button", name="Delete permanently")
+        with authed_page.expect_request(base) as request:
+            submit.click()
+        assert request.value.headers["x-deletion-preview"] == "skip-approved"
+        expect(dialog.get_by_role("alert").filter(has_text="Review again")).to_be_visible()
+        expect(submit).to_be_disabled()
+
     def test_library_delete_action_opens_structured_file_delete_modal(
         self,
         authed_page,
@@ -771,6 +815,11 @@ class TestLibraryPage:
             "library-delete-file-warning-row"
         ).is_visible()
         assert library.delete_file_modal.get_by_test_id("library-delete-file-summary").is_visible()
+        expect(library.delete_file_modal.get_by_role("radio", name="Skip")).to_be_checked()
+        expect(library.delete_file_modal.get_by_role("radio", name="Keep wanted")).to_be_visible()
+        expect(
+            library.delete_file_modal.get_by_test_id("library-delete-file-submit")
+        ).to_be_disabled()
         assert (
             library.delete_file_modal.locator(
                 "[data-testid='library-delete-file-warning-row'] .settings-row-label"

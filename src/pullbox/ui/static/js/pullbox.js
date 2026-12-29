@@ -11397,6 +11397,81 @@ function utilitiesMassRenamePage(config) {
   });
 }
 
+function pbFileDeletion(preview = null, selectedPath = "") {
+  return {
+    preview,
+    intent: "skipped",
+    token(fallback = "files") {
+      const tokens = this.preview?.tokens;
+      if (!tokens) return null;
+      if (tokens.skipped || tokens.wanted) return tokens[this.intent];
+      if (fallback === "files" && !this.registered()) return null;
+      return tokens[fallback];
+    },
+    registered() {
+      return Boolean(preview && (preview.files.length || preview.references.length || preview.missing.length));
+    },
+    path() {
+      return preview?.files[0] || preview?.references[0] || preview?.missing[0] || selectedPath;
+    },
+    name() {
+      return this.path().split("/").pop();
+    },
+    title() {
+      if (preview?.references.length) return "Detach file";
+      if (preview?.missing.length) return "Remove missing file";
+      return "Delete file";
+    },
+    action() {
+      if (preview?.references.length) return "Detach file";
+      if (preview?.missing.length) return "Remove record";
+      return preview?.trash_enabled ? "Move to Trash" : "Delete permanently";
+    },
+    message() {
+      if (!this.registered()) return "No verified file record is available. Rescan the folder before deleting.";
+      if (preview?.references.length) return "Only the library link will be removed. The referenced file stays on disk.";
+      if (preview?.missing.length) return "The file is missing. Only its file record will be removed.";
+      if (preview?.unverified.length) return "This file has no verified checksum. Nothing will be removed.";
+      return preview?.trash_enabled
+        ? "The comic file will move to the configured Trash folder."
+        : "Trash is off. The comic file will be permanently deleted.";
+    },
+    tracking() {
+      return preview?.issue_count ? "Issue metadata stays in the library." : "No linked issue.";
+    },
+    status() {
+      if (!preview?.tokens.skipped) return "No change";
+      return this.intent === "wanted" ? "Wanted" : "Skipped";
+    },
+    wantedHint() {
+      if (!preview?.monitored_issue_count) {
+        return "Automatic searches require a monitored series or Story Arc. Monitoring will not change.";
+      }
+      if (preview.monitored_issue_count < preview.issue_count) {
+        return "Mark all linked issues Wanted. Only the " + preview.monitored_issue_count + " monitored issues can be searched automatically.";
+      }
+      return "Allow automatic searches through a monitored series or Story Arc. No search starts now.";
+    },
+  };
+}
+
+function pbSeriesRemovalSummary(preview, files, folder) {
+  if (!preview) return "Cannot confirm deletion.";
+  const scope = folder ? "Records, managed files and eligible folders" :
+    files ? "Records and managed files" : "Records only";
+  const subject = preview.titles.length === 1 ? preview.titles[0] : preview.titles.length + " selected series";
+  let message = scope + ": Remove " + subject + " and all associated issue records from Pullbox.";
+  if (!files && !folder) return message + " All files and folders stay on disk.";
+  if (!preview.managed_file_count && !(folder && preview.folders.length)) {
+    return message + " No files or folders will be removed from disk.";
+  }
+  const target = folder && preview.folders.length
+    ? "Managed comics and eligible folders, including series.json and other contents,"
+    : "Managed comics";
+  message += " " + target + (preview.trash_enabled ? " will move to Trash." : " will be permanently deleted. Trash is off.");
+  return message + (folder ? "" : " Folders stay on disk.");
+}
+
 function libraryBrowserPage(config) {
   var cfg = config || {};
 
@@ -11445,6 +11520,7 @@ function libraryBrowserPage(config) {
     contextMenu: { open: false, x: 0, y: 0 },
     contextTarget: null,
     modal: "",
+    fileRemoval: pbFileDeletion(),
     modalEntry: {},
     modalLoading: false,
     modalError: "",
@@ -11599,6 +11675,7 @@ function libraryBrowserPage(config) {
       this.modal = "";
       this.modalEntry = {};
       this.modalLoading = false;
+      this.fileRemoval = pbFileDeletion();
       this.modalError = "";
       this.actionSubmitting = false;
       this.renameForm = { name: "", extension: "" };
@@ -11609,6 +11686,7 @@ function libraryBrowserPage(config) {
     },
 
     closeModal: function () {
+      if (this.actionSubmitting && this.modal.startsWith("delete-")) return;
       this.resetModalState();
       this.contextTarget = null;
     },
@@ -11660,11 +11738,8 @@ function libraryBrowserPage(config) {
         data = null;
       }
       if (!response.ok) {
-        throw new Error(
-          (data && data.error && data.error.message) ||
-            (data && data.message) ||
-            "Request failed."
-        );
+        const fallback = typeof data?.message === "string" ? data.message : "Request failed.";
+        throw new Error(_extractApiErrorMessage(response, data, fallback));
       }
       return data || {};
     },
@@ -11769,15 +11844,6 @@ function libraryBrowserPage(config) {
       );
     },
 
-    deleteSubmitLabel: function () {
-      if (this.deleteReferencedFileCount() > 0 && this.deleteManagedFileCount() === 0) {
-        return "Remove from Pullbox";
-      }
-      if (this.deleteMode() === "series") return "Delete Series";
-      if (this.deleteMode() === "folder") return "Delete Folder";
-      return "Delete File";
-    },
-
     deleteSeriesLinkedFileCount: function () {
       return (
         (this.modalEntry &&
@@ -11788,14 +11854,7 @@ function libraryBrowserPage(config) {
     },
 
     deleteSeriesModalMessage: function () {
-      var title =
-        (this.modalEntry &&
-          this.modalEntry.deleteContext &&
-          this.modalEntry.deleteContext.series_title) ||
-        (this.modalEntry && this.modalEntry.name) ||
-        "this series";
-      var base = "This folder is associated with the series " + title + " in Pullbox.";
-      return base + " The series and its issue records will be removed. " + this.deleteFolderMessage();
+      return pbSeriesRemovalSummary(this.modalEntry.deletePreview, true, true);
     },
 
     deleteSeriesDispositionLabel: function () {
@@ -11814,98 +11873,11 @@ function libraryBrowserPage(config) {
       return action + " Shared folders, referenced files and unregistered comics stay on disk.";
     },
 
-    deleteFileMessage: function () {
-      if (this.deleteReferencedFileCount() > 0) {
-        return "This referenced file will stay exactly where it is. Pullbox will remove only its tracked record and update the linked issue state.";
-      }
-      var disposition = this.deleteUsesTrash()
-        ? "move the selected file into the configured trash folder"
-        : "permanently delete the selected file";
-      if (this.deleteHasLinkedIssue()) {
-        return (
-          "This will " +
-          disposition +
-          ", remove its tracked file record from Pullbox, and update the linked issue to " +
-          this.deleteFileIssueStatusShortLabel() +
-          "."
-        );
-      }
-      if (this.deleteTrackedFileCount() > 0) {
-        return (
-          "This will " +
-          disposition +
-          " and remove its tracked file record from Pullbox."
-        );
-      }
-      if (this.deleteUsesTrash()) {
-        return "This will move the selected file into the configured trash folder.";
-      }
-      return "This will permanently delete the selected file.";
-    },
-
     deleteDispositionLabel: function () {
       if (this.deleteReferencedFileCount() > 0 && this.deleteManagedFileCount() === 0) {
         return "Detach from Pullbox";
       }
       return this.deleteUsesTrash() ? "Move to trash" : "Permanent delete";
-    },
-
-    deleteFileTrackingLabel: function () {
-      if (this.deleteHasLinkedIssue()) {
-        return "Tracked file linked to a series issue.";
-      }
-      if (this.deleteTrackedFileCount() > 0) {
-        return "Tracked file record only. No linked issue will be updated.";
-      }
-      return "No tracked library record will be updated.";
-    },
-
-    deleteHasLinkedIssue: function () {
-      return !!(
-        this.modalEntry &&
-        this.modalEntry.deleteContext &&
-        this.modalEntry.deleteContext.has_linked_issue
-      );
-    },
-
-    deleteFileIssueStatusShortLabel: function () {
-      var status =
-        this.modalEntry &&
-        this.modalEntry.deleteContext &&
-        this.modalEntry.deleteContext.issue_status_after_delete;
-      if (status === "wanted") return "Wanted";
-      if (status === "skipped") return "Skipped";
-      return "its next tracked state";
-    },
-
-    deleteFileIssueStatusLabel: function () {
-      if (!this.deleteHasLinkedIssue()) {
-        return "No linked issue status change.";
-      }
-      var status =
-        this.modalEntry &&
-        this.modalEntry.deleteContext &&
-        this.modalEntry.deleteContext.issue_status_after_delete;
-      var reason =
-        this.modalEntry &&
-        this.modalEntry.deleteContext &&
-        this.modalEntry.deleteContext.issue_status_reason;
-      if (status === "wanted" && reason === "series_monitored") {
-        return "Wanted — the series is monitored.";
-      }
-      if (status === "skipped" && reason === "manual_skip") {
-        return "Skipped — the issue is manually skipped.";
-      }
-      if (status === "skipped" && reason === "series_unmonitored") {
-        return "Skipped — the series is not monitored.";
-      }
-      if (status === "wanted") {
-        return "Wanted";
-      }
-      if (status === "skipped") {
-        return "Skipped";
-      }
-      return "No linked issue status change.";
     },
 
     deleteTrackedFileCount: function () {
@@ -12061,7 +12033,7 @@ function libraryBrowserPage(config) {
     },
 
     openDelete: async function () {
-      if (!this.contextTarget || !this.contextTarget.canMutate) return;
+      if (!this.contextTarget?.canMutate || this.actionSubmitting || this.modalLoading) return;
       var entry = cloneEntry(this.contextTarget);
       this.closeContextMenu({ preserveTarget: true });
       this.modalLoading = true;
@@ -12075,6 +12047,7 @@ function libraryBrowserPage(config) {
           headers: { "Content-Type": "application/json", "X-CSRF-Token": this.csrfToken() },
           body: JSON.stringify({ path: entry.path }),
         });
+        this.fileRemoval = pbFileDeletion(result.preview, entry.path);
         this.modalEntry = Object.assign(entry, {
           deleteContext: result.delete_context,
           deletePreview: result.preview,
@@ -12089,6 +12062,10 @@ function libraryBrowserPage(config) {
         } else {
           this.modal = "delete-file";
         }
+        this.$nextTick(() => {
+          const cancel = this.$root.querySelector('[data-testid="library-delete-' + mode + '-cancel"]');
+          cancel?.focus();
+        });
       } catch (error) {
         this.modalError = error.message || "Failed to load delete details.";
         this.dispatchToast(this.modalError, "error");
@@ -12386,7 +12363,9 @@ function libraryBrowserPage(config) {
     },
 
     submitDelete: async function () {
-      if (!this.modalEntry || !this.modalEntry.deletePreview || this.actionSubmitting) return;
+      if (!this.modalEntry?.deletePreview || this.actionSubmitting || this.modalError) return;
+      const approval = this.fileRemoval.token(this.deleteMode() === "file" ? "files" : "folder");
+      if (!approval || this.modalEntry.deletePreview.unverified.length) return;
       this.actionSubmitting = true;
       this.modalError = "";
       try {
@@ -12395,7 +12374,7 @@ function libraryBrowserPage(config) {
           headers: {
             "Content-Type": "application/json",
             "X-CSRF-Token": this.csrfToken(),
-            "X-Deletion-Preview": this.modalEntry.deletePreview.tokens[this.deleteMode() === "file" ? "files" : "folder"],
+            "X-Deletion-Preview": approval,
           },
           body: JSON.stringify({
             path: this.modalEntry.path,
@@ -12407,7 +12386,8 @@ function libraryBrowserPage(config) {
         this.queueToastForNextPage("Delete completed.", "success");
         this.dispatchToast("Delete completed.", "success");
         var refreshUrl = this.refreshUrlAfterDelete(this.modalEntry.path);
-        this.closeModal();
+        this.resetModalState();
+        this.contextTarget = null;
         window.setTimeout(function () {
           window.location.href = refreshUrl;
         }, 350);
@@ -20172,6 +20152,8 @@ function issueDetailPage(config) {
     togglingStatus: false,
     reviewingIssueFile: false,
     deletingIssueFile: false,
+    issueDeletionError: "",
+    fileRemoval: pbFileDeletion(),
     importing: false,
     cancellingImport: false,
     importConfirmedTarget: null,
@@ -20796,7 +20778,7 @@ function issueDetailPage(config) {
     },
 
     deleteIssueFile: async function () {
-      if (this.reviewingIssueFile || this.deletingIssueFile || !cfg.deleteFileUrl) return;
+      if (this.reviewingIssueFile || this.deletingIssueFile || this.fileRemoval.preview || !cfg.deleteFileUrl) return;
 
       this.reviewingIssueFile = true;
       try {
@@ -20808,31 +20790,31 @@ function issueDetailPage(config) {
         if (!result.ok || !preview?.tokens) {
           throw new Error(_extractApiErrorMessage(result, preview, "Unable to review this file. Refresh and try again."));
         }
-        if (preview.unverified.length) {
-          throw new Error("Verify this file in Utilities > Reconcile metadata > Legacy file checksums before deleting it.");
-        }
-        var detach = preview.references.length || preview.missing.length;
-        var action = preview.references.length
-          ? "The referenced file will stay on disk. Only its link will be removed."
-          : preview.missing.length
-            ? "This file is missing. Only its library record will be removed."
-            : preview.trash_enabled
-              ? "The verified comic file will move to Trash."
-              : "Trash is off. The verified comic file will be permanently deleted.";
-        var confirmed = await pbConfirm({
-          title: "Delete Issue File",
-          message: action + " This issue will be marked " + preview.next_status + ". " +
-            (preview.chapter_count ? "Linked Story Arc chapters: " + preview.chapter_count + ". " : "") +
-            (preview.cover_selection_count ? "A digital cover is selected for this file. " : "") +
-            (preview.files[0] || preview.references[0] || preview.missing[0]),
-          confirmText: detach ? "Detach file" : preview.trash_enabled ? "Move to Trash" : "Delete File",
-          destructive: true,
-        });
-        if (!confirmed) return;
-        this.deletingIssueFile = true;
+        this.issueDeletionError = "";
+        this.fileRemoval = pbFileDeletion(preview);
+        this.$nextTick(() => this.$refs.fileDeleteCancel?.focus());
+      } catch (error) {
+        this.dispatchToast(error.message || "Failed to review issue file.", "error");
+      } finally {
+        this.reviewingIssueFile = false;
+      }
+    },
+
+    closeIssueDeletion: function () {
+      if (this.deletingIssueFile) return;
+      this.fileRemoval = pbFileDeletion();
+      this.issueDeletionError = "";
+      this.$refs.issueDeleteAction?.focus();
+    },
+
+    submitIssueDeletion: async function () {
+      const approval = this.fileRemoval.token();
+      if (!approval || this.fileRemoval.preview.unverified.length || this.deletingIssueFile || this.issueDeletionError) return;
+      this.deletingIssueFile = true;
+      try {
         var response = await fetch(cfg.deleteFileUrl, {
           method: "DELETE",
-          headers: { "X-CSRF-Token": this.csrfToken(), "X-Deletion-Preview": preview.tokens.files },
+          headers: { "X-CSRF-Token": this.csrfToken(), "X-Deletion-Preview": approval },
         });
         if (!response.ok) {
           var data = await response.json().catch(function () {
@@ -20840,16 +20822,10 @@ function issueDetailPage(config) {
           });
           throw new Error(_extractApiErrorMessage(response, data, "Failed to delete issue file."));
         }
-        this.dispatchToast("Issue file deleted", "success");
         window.location.reload();
       } catch (error) {
         this.deletingIssueFile = false;
-        this.dispatchToast(
-          error.message || "Failed to delete issue file.",
-          "error"
-        );
-      } finally {
-        this.reviewingIssueFile = false;
+        this.issueDeletionError = error.message || "Could not confirm removal. Close and review again.";
       }
     },
   });

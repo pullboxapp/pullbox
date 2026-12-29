@@ -79,6 +79,11 @@
   {% include "partials/issue_metadata_links.html" %}
   {% include "partials/issue_detail_library_file.html" %}
 
+  {% if issue.status.value == "owned" and issue.library_file %}
+    {% with issue_page = true %}
+      {% include "components/file_delete_modal.html" %}
+    {% endwith %}
+  {% endif %}
   {% include "components/file_browser.html" %}
   {% include "partials/issue_import_progress_modal.html" %}
   {% include "partials/issue_search_modal.html" %}

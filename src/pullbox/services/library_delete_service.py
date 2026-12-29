@@ -342,7 +342,7 @@ async def delete_library_entry(
     result_path = removed.get(target)
 
     for issue in linked_issues:
-        mark_file_removed(issue)
+        mark_file_removed(issue, status=review.issue_status if review else None)
     for library_file in tracked_files:
         await session.delete(library_file)
 

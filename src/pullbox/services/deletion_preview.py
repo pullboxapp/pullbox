@@ -17,11 +17,17 @@ from sqlalchemy import or_, select
 from pullbox.core.config_resolver import get_application_secret
 from pullbox.core.exceptions import ValidationError
 from pullbox.models.download import DownloadHistory
-from pullbox.models.issue import Issue
+from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.issue_variant import LibraryFileVariant
 from pullbox.models.library import LibraryFile, LibraryFileStorageMode, LibraryRoot
 from pullbox.models.series import Series
-from pullbox.models.story_arc import IssueStoryArc, StoryArcPlacement
+from pullbox.models.story_arc import (
+    IssueStoryArc,
+    StoryArc,
+    StoryArcLifecycle,
+    StoryArcPlacement,
+    StoryArcResolutionState,
+)
 from pullbox.services.archive_metadata_publication import _fingerprint
 from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
 from pullbox.services.library_disposal import FolderBlockers, _exclusive_folder, selected_folders
@@ -47,6 +53,7 @@ class DeletePreview(BaseModel):
     tokens: dict[str, str] = Field(default_factory=dict)
     titles: list[str] = Field(default_factory=list)
     issue_count: int = 0
+    monitored_issue_count: int = 0
     chapter_count: int = 0
     active_download_count: int = 0
     cover_selection_count: int = 0
@@ -160,16 +167,33 @@ async def _relationship_signature(
     selected_files: Select[int],
     *,
     removing_series: bool,
+    monitored: set[int],
 ) -> str:
     """Capture linked decisions without exposing client or provider identifiers."""
     chapters = (
         await db.execute(
-            select(IssueStoryArc.id, IssueStoryArc.issue_id, IssueStoryArc.story_arc_id)
+            select(
+                IssueStoryArc.id,
+                IssueStoryArc.issue_id,
+                IssueStoryArc.story_arc_id,
+                IssueStoryArc.resolution_state,
+                StoryArc.lifecycle,
+                StoryArc.monitored,
+            )
+            .join(StoryArc, StoryArc.id == IssueStoryArc.story_arc_id)
             .where(IssueStoryArc.issue_id.in_(issue_ids))
             .order_by(IssueStoryArc.id)
         )
     ).all()
     view.chapter_count = len(chapters)
+    monitored.update(
+        row.issue_id
+        for row in chapters
+        if row.monitored
+        and row.lifecycle == StoryArcLifecycle.ACTIVE
+        and row.resolution_state == StoryArcResolutionState.RESOLVED
+    )
+    view.monitored_issue_count = len(monitored)
     decisions = (
         await db.execute(
             select(
@@ -294,7 +318,12 @@ class DeleteScope:
                 "wanted" if issues[0].monitored and not issues[0].manual_skip else "skipped"
             )
         relationships = await _relationship_signature(
-            db, view, issue_ids, select(f.id).where(where), removing_series=bool(self.series_ids)
+            db,
+            view,
+            issue_ids,
+            select(f.id).where(where),
+            removing_series=bool(self.series_ids),
+            monitored={row.id for row in issues if row.monitored},
         )
         series = (
             list(
@@ -389,10 +418,15 @@ class DeleteScope:
             if self.series_ids and not self.browser_path
             else ("folder" if self.browser_kind == "folder" else "files",)
         )
+        signer = _signer()
         for action in actions:
-            view.tokens[action] = _signer().dumps(
-                [action, base, folders if action == "folder" else None]
-            )
+            selection = [action, base, folders if action == "folder" else None]
+            # Keep the monitoring-based approval for existing API clients. A dialog
+            # selects a signed outcome, not an independent, mutable status parameter.
+            view.tokens[action] = signer.dumps(selection)
+            if view.issue_count and not self.series_ids:
+                for status in (IssueStatus.SKIPPED, IssueStatus.WANTED):
+                    view.tokens[status.value] = signer.dumps([*selection, status.value])
         return view
 
     async def confirm(
@@ -414,7 +448,13 @@ class DeleteScope:
         if action == "records":
             await lock_file_mutation_admission(db)
             await reserve_series_arc_work(db, self.series_ids)
-        review = DeleteReview(self, actor, action, expected)
+        status = None
+        if len(expected) == 4:
+            if self.series_ids or expected[3] not in ("wanted", "skipped"):
+                raise ValidationError(_CHANGED)
+            status = IssueStatus(expected[3])
+            expected = expected[:3]
+        review = DeleteReview(self, actor, action, expected, status)
         await review.recheck(db)
         return review
 
@@ -425,6 +465,7 @@ class DeleteReview:
     actor: int
     action: str
     expected: list[Any]
+    issue_status: IssueStatus | None = None
 
     async def recheck(
         self, db: AsyncSession, plans: list[RemovalPlan] | None = None, *, trash: Path | None = None

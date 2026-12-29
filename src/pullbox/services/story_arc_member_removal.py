@@ -424,6 +424,4 @@ async def stage_member_removal(
         mark_file_removed(
             issue, status=IssueStatus.OWNED if review.remaining else IssueStatus.SKIPPED
         )
-        if not review.remaining:
-            issue.manual_skip = True
         await db.flush()

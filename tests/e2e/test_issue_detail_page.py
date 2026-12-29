@@ -287,13 +287,16 @@ class TestIssueDetailPage:
         issue.goto(1)
         url = "**/api/v1/issues/1/file"
         approvals: list[str] = []
+        path = "/library/Batman-" + "x" * 110 + ".cbz"
 
         def preview(route: Route) -> None:
             approvals.append(f"approval-{len(approvals)}")
             route.fulfill(
                 json={
-                    "tokens": {"files": approvals[-1]},
-                    "files": ["/library/Batman.cbz"],
+                    "tokens": {"files": "legacy", "skipped": "skip", "wanted": approvals[-1]},
+                    "issue_count": 1,
+                    "monitored_issue_count": 1,
+                    "files": [path],
                     "unverified": [],
                     "references": [],
                     "missing": [],
@@ -307,16 +310,27 @@ class TestIssueDetailPage:
             url, lambda route: route.fulfill(status=422, json={"detail": "Stale preview"})
         )
         action = authed_page.get_by_test_id("issue-action-delete-file")
-        dialog = authed_page.locator("#pb-confirm-dialog")
+        dialog = authed_page.get_by_test_id("issue-delete-file-modal")
         action.click()
-        expect(dialog).to_contain_text("/library/Batman.cbz")
+        expect(dialog).to_contain_text(path)
+        expect(dialog.get_by_label("Skip", exact=False).first).to_be_checked()
+        dialog.get_by_role("radio", name="Keep wanted").check()
         expect(action).to_contain_text("Delete File")
         dialog.get_by_role("button", name="Cancel").click()
+        authed_page.set_viewport_size({"width": 375, "height": 667})
         action.click()
+        expect(dialog.get_by_role("radio", name="Skip")).to_be_checked()
+        dialog.get_by_role("radio", name="Keep wanted").check()
+        expect(dialog.get_by_test_id("issue-delete-file-submit")).to_be_in_viewport()
+        expect(dialog.get_by_test_id("issue-delete-file-close")).to_be_in_viewport()
+        assert dialog.evaluate("e => e.scrollWidth <= e.clientWidth")
         with authed_page.expect_request(lambda request: request.method == "DELETE") as sent:
             dialog.get_by_role("button", name="Move to Trash").click()
         assert approvals == ["approval-0", "approval-1"]
         assert sent.value.headers["x-deletion-preview"] == approvals[-1]
+        expect(dialog.get_by_role("alert").filter(has_text="Stale preview")).to_be_visible()
+        authed_page.keyboard.press("Escape")
+        expect(dialog).not_to_be_visible()
         expect(action).to_be_enabled()
 
     def test_reader_opens_seeded_cbz_through_real_backend(

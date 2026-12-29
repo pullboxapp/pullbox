@@ -6,19 +6,7 @@
 {% set busy_expr = busy_expr|default('false') %}
 {% set cancel_disabled_expr = cancel_disabled_expr|default(busy_expr) %}
 {% set submit_disabled_expr = submit_disabled_expr|default(busy_expr) %}
-{% set show_files_option = show_files_option|default(true) %}
-{% set show_folders_option = show_folders_option|default(true) %}
-{% set show_files_option_expr = show_files_option_expr|default(None) %}
-{% set show_folders_option_expr = show_folders_option_expr|default(None) %}
 {% set delete_files_disabled_expr = delete_files_disabled_expr|default('false') %}
-{% set files_option_label = files_option_label|default('Delete linked files from disk') %}
-{% set files_option_copy = files_option_copy|default('Also remove any library files associated with the selected series.') %}
-{% set folders_option_label = folders_option_label|default('Delete series folders from disk') %}
-{% set folders_option_copy = folders_option_copy|default('Remove the series folders and any remaining contents from disk. This also requires deleting linked files.') %}
-{% set files_option_label_expr = files_option_label_expr|default(None) %}
-{% set files_option_copy_expr = files_option_copy_expr|default(None) %}
-{% set folders_option_label_expr = folders_option_label_expr|default(None) %}
-{% set folders_option_copy_expr = folders_option_copy_expr|default(None) %}
 
 <div>
   <div
@@ -38,6 +26,7 @@
       role="dialog"
       aria-modal="true"
       aria-labelledby="series-delete-title"
+      tabindex="-1" @keydown.tab="trapImportReviewDialog($event, $el)"
     >
       <header class="modal-header library-browser-modal__header">
         <div class="library-browser-modal__title-block">
@@ -55,6 +44,7 @@
         <button
           type="button"
           data-testid="{{ close_button_testid }}"
+          :disabled="{{ busy_expr }}"
           @click="{{ close_handler }}"
           class="library-browser-modal__close shrink-0"
           aria-label="Close"
@@ -72,7 +62,7 @@
             data-testid="series-delete-warning-row"
           >
             {% call inline_alert(tone="danger", icon="warning", attrs='data-testid="series-delete-summary"') %}
-              <p class="text-sm leading-6 text-pb-text" x-text="{{ message_expr }}"></p>
+              <p class="text-sm leading-6 text-pb-text" aria-live="polite" x-text="pbSeriesRemovalSummary(deletePreview, deleteFiles, deleteFolder)"></p>
             {% endcall %}
             {% set preview = "deletePreview" %}
             {% set remove_files = "(deleteFiles || deleteFolder)" %}
@@ -99,39 +89,36 @@
               data-testid="series-delete-options-panel"
             >
               <div class="series-delete-modal__options">
-                {% if show_files_option %}
-                <label class="series-delete-modal__option" {% if show_files_option_expr %}x-show="{{ show_files_option_expr }}"{% endif %}>
+                <label class="series-delete-modal__option" x-show="deletePreview?.managed_file_count > 0">
                   <input
                     type="checkbox"
                     data-testid="series-delete-files"
                     x-model="{{ delete_files_model }}"
-                    :disabled="{{ delete_files_disabled_expr }}"
+                    :disabled="{{ delete_files_disabled_expr }} || {{ busy_expr }}"
                     class="series-delete-modal__checkbox"
                   >
                   <div class="series-delete-modal__option-copy">
-                    <p class="series-delete-modal__option-title" {% if files_option_label_expr %}x-text="{{ files_option_label_expr }}"{% endif %}>{{ files_option_label }}</p>
-                    <p class="series-delete-modal__option-text" {% if files_option_copy_expr %}x-text="{{ files_option_copy_expr }}"{% endif %}>{{ files_option_copy }}</p>
+                    <p class="series-delete-modal__option-title">Include managed comic files</p>
+                    <p class="series-delete-modal__option-text">Remove the verified files listed above, including any outside the series folder.</p>
                   </div>
                 </label>
-                {% endif %}
 
-                {% if show_folders_option %}
-                <label class="series-delete-modal__option" {% if show_folders_option_expr %}x-show="{{ show_folders_option_expr }}"{% endif %}>
+                <label class="series-delete-modal__option">
                   <input
                     type="checkbox"
                     data-testid="series-delete-folders"
                     x-model="{{ delete_folders_model }}"
+                    :disabled="{{ busy_expr }}"
                     {% if folders_change_handler is defined and folders_change_handler %}
                     @change="{{ folders_change_handler }}"
                     {% endif %}
                     class="series-delete-modal__checkbox"
                   >
                   <div class="series-delete-modal__option-copy">
-                    <p class="series-delete-modal__option-title" {% if folders_option_label_expr %}x-text="{{ folders_option_label_expr }}"{% endif %}>{{ folders_option_label }}</p>
-                    <p class="series-delete-modal__option-text" {% if folders_option_copy_expr %}x-text="{{ folders_option_copy_expr }}"{% endif %}>{{ folders_option_copy }}</p>
+                    <p class="series-delete-modal__option-title">Include eligible series folders</p>
+                    <p class="series-delete-modal__option-text">Also remove managed files, series.json and other folder contents. Protected folders stay in place.</p>
                   </div>
                 </label>
-                {% endif %}
               </div>
             </div>
           </section>

@@ -1,0 +1,94 @@
+{% from "components/settings_shell.html" import inline_alert %}
+{% set prefix = "issue-delete-file" if issue_page else "library-delete-file" %}
+{% set busy = "deletingIssueFile" if issue_page else "actionSubmitting" %}
+{% set close = "closeIssueDeletion()" if issue_page else "closeModal()" %}
+{% set submit = "submitIssueDeletion()" if issue_page else "submitDelete()" %}
+{% set error = "issueDeletionError" if issue_page else "modalError" %}
+{% set show = "fileRemoval.preview" if issue_page else "modal === 'delete-file'" %}
+<div x-cloak x-show="{{ show }}" {% if issue_page %}@keydown.escape.window="fileRemoval.preview && {{ close }}"{% endif %} class="modal-shell" data-testid="{{ prefix }}-modal">
+  <div class="modal-backdrop" x-on:click="{{ close }}"></div>
+  <section class="modal-panel library-browser-modal library-browser-modal--compact library-browser-modal--form library-delete-modal" role="dialog" aria-modal="true" aria-labelledby="{{ prefix }}-title" tabindex="-1" @keydown.tab="trapImportReviewDialog($event, $el)">
+    <header class="modal-header library-browser-modal__header">
+      <div class="library-browser-modal__title-block">
+        <div class="library-browser-modal__icon library-browser-modal__icon--danger">
+          <svg fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3 6.75h18"/>
+            <path stroke-linecap="round" stroke-linejoin="round" d="M8.25 6.75V5.25A1.5 1.5 0 019.75 3.75h4.5a1.5 1.5 0 011.5 1.5v1.5m-9 0v11.25A2.25 2.25 0 009 20.25h6A2.25 2.25 0 0017.25 18V6.75"/>
+          </svg>
+        </div>
+        <div class="min-w-0">
+          <p class="library-delete-modal__eyebrow">Danger Zone</p>
+          <h2 class="library-browser-modal__title" id="{{ prefix }}-title" x-text="fileRemoval.title()"></h2>
+          <p class="library-browser-modal__subtitle truncate" x-text="fileRemoval.name()" :title="fileRemoval.name()"></p>
+        </div>
+      </div>
+      <button type="button" class="library-browser-modal__close shrink-0" data-testid="{{ prefix }}-close" x-on:click="{{ close }}" aria-label="Close" :disabled="{{ busy }}">
+        <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>
+        </svg>
+      </button>
+    </header>
+    <div class="modal-body library-browser-modal__body">
+      <div class="library-browser-modal__section-stack library-browser-modal__section-stack--delete">
+        <div
+          class="library-browser-modal__body-inset library-browser-modal__body-inset--section"
+          data-testid="{{ prefix }}-warning-row"
+        >
+          {% call inline_alert(tone="danger", icon="warning", attrs='data-testid="' ~ prefix ~ '-summary"') %}
+            <p class="text-sm leading-6 text-pb-text" x-text="fileRemoval.message()"></p>
+          {% endcall %}
+          <p x-show="fileRemoval.preview?.unverified.length" role="alert" class="text-sm text-pb-warning">
+            Verify this checksum in Utilities &gt; Reconcile metadata &gt; Legacy file checksums first.
+          </p>
+        </div>
+
+        <section class="library-browser-modal__section-panel">
+          <div
+            class="library-browser-modal__section-heading-row"
+            data-testid="{{ prefix }}-impact-header"
+          >
+            Impact
+          </div>
+          <div
+            class="library-browser-modal__body-inset library-browser-modal__body-inset--section library-browser-modal__body-inset--compact-top"
+            data-testid="{{ prefix }}-impact-grid"
+          >
+            <table class="library-browser-modal__details-table library-browser-modal__details-table--flush">
+              <tbody>
+                {% for label, value in [
+                  ('Path', 'fileRemoval.path()'),
+                  ('Action', 'fileRemoval.action()'),
+                  ('Tracking', 'fileRemoval.tracking()'),
+                  ('Issue status', 'fileRemoval.status()')
+                ] %}
+                  <tr>
+                    <th class="library-browser-modal__detail-label" scope="row">{{ label }}</th>
+                    <td class="library-browser-modal__detail-value{% if label == 'Path' %} break-all{% endif %}" x-text="{{ value }}"></td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+            <p class="text-sm text-pb-text-sec" x-show="fileRemoval.preview?.chapter_count"
+               x-text="'Linked Story Arc chapters: ' + fileRemoval.preview?.chapter_count"></p>
+            <p class="text-sm text-pb-text-sec" x-show="fileRemoval.preview?.cover_selection_count">A digital cover is selected for this file.</p>
+          </div>
+        </section>
+        <div class="library-browser-modal__body-inset library-browser-modal__body-inset--roomy-bottom">
+          {% include "components/deletion_intent.html" %}
+        </div>
+      </div>
+    </div>
+    <footer class="modal-footer">
+      <div class="w-full">
+        <p x-show="{{ error }}" role="alert" class="library-browser-modal__error mb-2" x-text="{{ error }}"></p>
+        <div class="library-browser-modal__actions flex-wrap justify-end">
+          <button type="button" class="btn-ghost !px-4 !py-2" data-testid="{{ prefix }}-cancel" x-ref="fileDeleteCancel"
+                  :disabled="{{ busy }}" @click="{{ close }}">Cancel</button>
+          <button type="button" class="btn-danger !px-4 !py-2" data-testid="{{ prefix }}-submit"
+                  :disabled="{{ busy }} || !fileRemoval.token() || fileRemoval.preview?.unverified.length > 0 || !!{{ error }}"
+                  @click="{{ submit }}" x-text="{{ busy }} ? 'Removing...' : fileRemoval.action()"></button>
+        </div>
+      </div>
+    </footer>
+  </section>
+</div>

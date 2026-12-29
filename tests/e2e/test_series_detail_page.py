@@ -640,8 +640,13 @@ class TestSeriesDetailPage:
         assert not series.delete_files_checked()
         assert not series.delete_files_disabled()
 
+        summary = authed_page.get_by_test_id("series-delete-summary")
+        expect(summary).to_contain_text("Records only")
+        series.toggle_delete_files()
+        expect(summary).to_contain_text("Records and managed files")
         series.toggle_delete_folders()
 
+        expect(summary).to_contain_text("Records, managed files and eligible folders")
         assert series.delete_folder_checked()
         assert series.delete_files_checked()
         assert series.delete_files_disabled()

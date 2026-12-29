@@ -779,95 +779,13 @@
       </section>
     </div>
 
-    <div x-cloak x-show="modal === 'delete-file'" class="modal-shell" data-testid="library-delete-file-modal">
-      <div class="modal-backdrop" x-on:click="closeModal()"></div>
-      <section class="modal-panel library-browser-modal library-browser-modal--compact library-browser-modal--form library-delete-modal" role="dialog" aria-modal="true" aria-label="Delete file">
-        <header class="modal-header library-browser-modal__header">
-          <div class="library-browser-modal__title-block">
-            <div class="library-browser-modal__icon library-browser-modal__icon--danger">
-              <svg fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24" aria-hidden="true">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M3 6.75h18"/>
-                <path stroke-linecap="round" stroke-linejoin="round" d="M8.25 6.75V5.25A1.5 1.5 0 019.75 3.75h4.5a1.5 1.5 0 011.5 1.5v1.5m-9 0v11.25A2.25 2.25 0 009 20.25h6A2.25 2.25 0 0017.25 18V6.75"/>
-              </svg>
-            </div>
-            <div>
-              <p class="library-delete-modal__eyebrow">Danger Zone</p>
-              <h2 class="library-browser-modal__title">Delete File</h2>
-              <p class="library-browser-modal__subtitle" x-text="modalEntry.name || 'Selected file'"></p>
-            </div>
-          </div>
-          <button type="button" class="library-browser-modal__close shrink-0" data-testid="library-delete-file-close" x-on:click="closeModal()" aria-label="Close delete file dialog">
-            <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>
-            </svg>
-          </button>
-        </header>
-        <div class="modal-body library-browser-modal__body">
-          <div class="library-browser-modal__section-stack library-browser-modal__section-stack--delete">
-            <div
-              class="library-browser-modal__body-inset library-browser-modal__body-inset--section"
-              data-testid="library-delete-file-warning-row"
-            >
-              {% call inline_alert(tone="danger", icon="warning", attrs='data-testid="library-delete-file-summary"') %}
-                <p class="text-sm leading-6 text-pb-text" x-text="deleteFileMessage()"></p>
-              {% endcall %}
-              {% set preview = "modalEntry.deletePreview" %}
-              {% set remove_files = "true" %}
-              {% set remove_folder = "false" %}
-              {% include "components/deletion_impact.html" %}
-            </div>
-
-            <section class="library-browser-modal__section-panel">
-              <div
-                class="library-browser-modal__section-heading-row"
-                data-testid="library-delete-file-impact-header"
-              >
-                Impact
-              </div>
-              <div
-                class="library-browser-modal__body-inset library-browser-modal__body-inset--section library-browser-modal__body-inset--compact-top"
-                data-testid="library-delete-file-impact-grid"
-              >
-                <table class="library-browser-modal__details-table library-browser-modal__details-table--flush">
-                  <tbody>
-                    <tr>
-                      <th class="library-browser-modal__detail-label" scope="row">Path</th>
-                      <td class="library-browser-modal__detail-value library-browser-modal__detail-value--mono" x-text="modalEntry.path || '—'"></td>
-                    </tr>
-                    <tr>
-                      <th class="library-browser-modal__detail-label" scope="row">Action</th>
-                      <td class="library-browser-modal__detail-value" x-text="deleteDispositionLabel()"></td>
-                    </tr>
-                    <tr>
-                      <th class="library-browser-modal__detail-label" scope="row">Tracking</th>
-                      <td class="library-browser-modal__detail-value" x-text="deleteFileTrackingLabel()"></td>
-                    </tr>
-                    <tr x-show="deleteHasLinkedIssue()">
-                      <th class="library-browser-modal__detail-label" scope="row">Issue Status</th>
-                      <td class="library-browser-modal__detail-value" x-text="deleteFileIssueStatusLabel()"></td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          </div>
-
-          <div class="library-browser-modal__body-inset">
-            <p class="library-browser-modal__error" x-show="modalError" x-text="modalError"></p>
-          </div>
-        </div>
-        <footer class="modal-footer">
-          <div class="library-browser-modal__actions">
-            <button type="button" class="btn-ghost !px-4 !py-2" data-testid="library-delete-file-cancel" x-on:click="closeModal()">Cancel</button>
-            <button type="button" class="btn-danger !px-4 !py-2" data-testid="library-delete-file-submit" x-bind:disabled="actionSubmitting || modalLoading || !modalEntry.deletePreview || modalEntry.deletePreview.unverified.length > 0" x-on:click="submitDelete()">Delete File</button>
-          </div>
-        </footer>
-      </section>
-    </div>
+    {% with issue_page = false %}
+      {% include "components/file_delete_modal.html" %}
+    {% endwith %}
 
     <div x-cloak x-show="modal === 'delete-folder'" class="modal-shell" data-testid="library-delete-folder-modal">
       <div class="modal-backdrop" x-on:click="closeModal()"></div>
-      <section class="modal-panel library-browser-modal library-browser-modal--compact library-browser-modal--form library-delete-modal" role="dialog" aria-modal="true" aria-label="Delete folder">
+      <section class="modal-panel library-browser-modal library-browser-modal--compact library-browser-modal--form library-delete-modal" role="dialog" tabindex="-1" @keydown.tab="trapImportReviewDialog($event, $el)" aria-modal="true" aria-label="Delete folder">
         <header class="modal-header library-browser-modal__header">
           <div class="library-browser-modal__title-block">
             <div class="library-browser-modal__icon library-browser-modal__icon--danger">
@@ -936,16 +854,21 @@
                 </table>
               </div>
             </section>
+            <div class="library-browser-modal__body-inset">
+              {% with prefix = "library-delete-folder", busy = "actionSubmitting" %}
+                {% include "components/deletion_intent.html" %}
+              {% endwith %}
+            </div>
           </div>
 
           <div class="library-browser-modal__body-inset">
-            <p class="library-browser-modal__error" x-show="modalError" x-text="modalError"></p>
+            <p class="library-browser-modal__error" role="alert" x-show="modalError" x-text="modalError"></p>
           </div>
         </div>
         <footer class="modal-footer">
           <div class="library-browser-modal__actions">
-            <button type="button" class="btn-ghost !px-4 !py-2" data-testid="library-delete-folder-cancel" x-on:click="closeModal()">Cancel</button>
-            <button type="button" class="btn-danger !px-4 !py-2" data-testid="library-delete-folder-submit" x-bind:disabled="actionSubmitting || modalLoading || !modalEntry.deletePreview || modalEntry.deletePreview.unverified.length > 0" x-on:click="submitDelete()">Delete Folder</button>
+            <button type="button" class="btn-ghost !px-4 !py-2" data-testid="library-delete-folder-cancel" :disabled="actionSubmitting" x-on:click="closeModal()">Cancel</button>
+            <button type="button" class="btn-danger !px-4 !py-2" data-testid="library-delete-folder-submit" x-bind:disabled="actionSubmitting || modalLoading || !!modalError || !fileRemoval.token('folder') || modalEntry.deletePreview.unverified.length > 0" x-on:click="submitDelete()">Delete Folder</button>
           </div>
         </footer>
       </section>
@@ -953,7 +876,7 @@
 
     <div x-cloak x-show="modal === 'delete-series'" class="modal-shell" data-testid="library-delete-series-modal">
       <div class="modal-backdrop" x-on:click="closeModal()"></div>
-      <section class="modal-panel library-browser-modal library-browser-modal--compact library-browser-modal--form library-delete-modal" role="dialog" aria-modal="true" aria-label="Delete series folder">
+      <section class="modal-panel library-browser-modal library-browser-modal--compact library-browser-modal--form library-delete-modal" role="dialog" tabindex="-1" @keydown.tab="trapImportReviewDialog($event, $el)" aria-modal="true" aria-label="Delete series folder">
         <header class="modal-header library-browser-modal__header">
           <div class="library-browser-modal__title-block">
             <div class="library-browser-modal__icon library-browser-modal__icon--danger">
@@ -1025,13 +948,13 @@
           </div>
 
           <div class="library-browser-modal__body-inset">
-            <p class="library-browser-modal__error" x-show="modalError" x-text="modalError"></p>
+            <p class="library-browser-modal__error" role="alert" x-show="modalError" x-text="modalError"></p>
           </div>
         </div>
         <footer class="modal-footer">
           <div class="library-browser-modal__actions">
-            <button type="button" class="btn-ghost !px-4 !py-2" data-testid="library-delete-series-cancel" x-on:click="closeModal()">Cancel</button>
-            <button type="button" class="btn-danger !px-4 !py-2" data-testid="library-delete-series-submit" x-bind:disabled="actionSubmitting || modalLoading || !modalEntry.deletePreview || modalEntry.deletePreview.unverified.length > 0" x-on:click="submitDelete()">Delete Folder and Series</button>
+            <button type="button" class="btn-ghost !px-4 !py-2" data-testid="library-delete-series-cancel" :disabled="actionSubmitting" x-on:click="closeModal()">Cancel</button>
+            <button type="button" class="btn-danger !px-4 !py-2" data-testid="library-delete-series-submit" x-bind:disabled="actionSubmitting || modalLoading || !!modalError || !fileRemoval.token('folder') || modalEntry.deletePreview.unverified.length > 0" x-on:click="submitDelete()">Delete Folder and Series</button>
           </div>
         </footer>
       </section>

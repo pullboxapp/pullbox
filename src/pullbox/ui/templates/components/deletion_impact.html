@@ -4,6 +4,8 @@
     <p x-show="{{ preview }}.chapter_count" x-text="'Linked Story Arc chapters: ' + {{ preview }}.chapter_count"></p>
     <p x-show="{{ preview }}.active_download_count" x-text="'Active downloads to cancel: ' + {{ preview }}.active_download_count"></p>
     <p x-show="{{ preview }}.cover_selection_count" x-text="'Digital cover selections: ' + {{ preview }}.cover_selection_count"></p>
+    <p x-show="{{ preview }}.referenced_file_count">Referenced files stay on disk. Only their library links will be removed.</p>
+    <p x-show="{{ remove_folder }} && {{ preview }}.folders.length" x-text="'Eligible folders to remove: ' + {{ preview }}.folders.length"></p>
     <p x-show="!{{ remove_files }} && {{ preview }}.managed_file_count">Kept files return to Unmatched. Their original metadata stays with them.</p>
     <p x-show="{{ remove_files }} && {{ preview }}.outside_files.length" x-text="'Managed files outside the series folder are included: ' + {{ preview }}.outside_files.length"></p>
     <p x-show="{{ remove_folder }} && {{ preview }}.protected_folders.length" x-text="'Protected folders will stay in place: ' + {{ preview }}.protected_folders.length"></p>

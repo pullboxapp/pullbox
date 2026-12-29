@@ -86,9 +86,6 @@
     deleteFiles: false,
     deleteFolder: false,
     deletePreview: null,
-    deleteManagedFileCount: 0,
-    deleteTrashEnabled: false,
-    deleteReferencedFileCount: 0,
     deleteContextLoading: false,
     deleteMode: null,
     deleteTargetIds: [],
@@ -292,34 +289,14 @@
       try {
         const payload = await pbSeriesDeletePreview(seriesIds, this.csrfToken());
         this.deletePreview = payload;
-        this.deleteManagedFileCount = Number(payload.managed_file_count) || 0;
-        this.deleteTrashEnabled = payload.trash_enabled === true;
-        this.deleteReferencedFileCount = Number(payload.referenced_file_count) || 0;
         return true;
       } catch (error) {
         this.deletePreview = null;
-        this.deleteManagedFileCount = 0;
-        this.deleteReferencedFileCount = 0;
         this.dispatchToast(error.message || 'Unable to load delete options right now', 'error');
         return false;
       } finally {
         this.deleteContextLoading = false;
       }
-    },
-    deleteFileOptionLabel() {
-      if (this.deleteManagedFileCount === 1) {
-        return 'Delete 1 file from disk';
-      }
-      return `Delete ${this.deleteManagedFileCount} files from disk`;
-    },
-    deleteDisposition() {
-      return this.deleteTrashEnabled ? 'Move to Trash.' : 'Trash is off. Delete permanently.';
-    },
-    deleteFileOptionCopy() {
-      return this.deleteDisposition() + ' Only verified managed files are removed. Referenced files stay on disk.';
-    },
-    deleteFolderOptionCopy() {
-      return this.deleteDisposition() + ' Includes remaining folder contents. Shared folders and folders with referenced or unregistered comics stay in place.';
     },
     async openDeleteConfirm() {
       if (this.bulkBusy || this.deleteContextLoading || this.selectedIds.length === 0) {
@@ -371,21 +348,6 @@
       }
       return `Delete ${this.deleteTargetIds.length} selected series?`;
     },
-    deleteModalMessage() {
-      const referenceNotice = this.deleteReferencedFileCount > 0
-        ? ` ${this.deleteReferencedFileCount} referenced file${this.deleteReferencedFileCount === 1 ? '' : 's'} will stay on disk and be detached from Pullbox.`
-        : '';
-      if (this.deleteMode === 'single') {
-        return 'This removes the series and its issue records from the database.' + referenceNotice + ' Review the disk deletion options below before continuing.';
-      }
-      return 'This removes the selected series and their issue records from the database.' + referenceNotice + ' Review the disk deletion options below before continuing.';
-    },
-    deleteSubmitLabel() {
-      if (this.bulkBusy) {
-        return 'Deleting...';
-      }
-      return this.deleteMode === 'single' ? 'Delete Series' : 'Delete Selected';
-    },
     async applyDelete() {
       if (this.bulkBusy) {
         return;
@@ -418,7 +380,7 @@
             series_ids: seriesIds,
             delete_files: this.deleteFiles || this.deleteFolder,
             delete_folder: this.deleteFolder,
-            expected_trash_enabled: this.deleteTrashEnabled,
+            expected_trash_enabled: this.deletePreview.trash_enabled,
           }),
         });
 
@@ -465,7 +427,7 @@
       this.deleteFiles = false;
     },
     cancelDeleteConfirm() {
-      this.resetDeleteConfirm();
+      if (!this.bulkBusy) this.resetDeleteConfirm();
     },
     resetDeleteConfirm() {
       this.deleteError = '';
@@ -473,8 +435,6 @@
       this.deleteFiles = false;
       this.deleteFolder = false;
       this.deletePreview = null;
-      this.deleteManagedFileCount = 0;
-      this.deleteReferencedFileCount = 0;
       this.deleteMode = null;
       this.deleteTargetIds = [];
       this.deleteTargetTitle = '';
@@ -982,7 +942,6 @@
   {% set show_expr = "showDeleteConfirm" %}
   {% set close_handler = "cancelDeleteConfirm()" %}
   {% set title_expr = "deleteModalTitle()" %}
-  {% set message_expr = "deleteModalMessage()" %}
   {% set error_expr = "deleteError" %}
   {% set delete_files_model = "deleteFiles" %}
   {% set delete_folders_model = "deleteFolder" %}
@@ -993,14 +952,9 @@
   {% set submit_label_expr = "deleteMode === 'single' ? 'Delete Series' : 'Delete Selected'" %}
   {% set submitting_label_expr = "'Deleting...'" %}
   {% set show_folders_option = true %}
-  {% set show_files_option_expr = "deleteManagedFileCount > 0" %}
   {% set delete_files_disabled_expr = "deleteFolder" %}
   {% set folders_change_handler = "syncDeleteOptions()" %}
   {% set cancel_ref = "deleteCancelButton" %}
-  {% set files_option_label_expr = "deleteFileOptionLabel()" %}
-  {% set files_option_copy_expr = "deleteFileOptionCopy()" %}
-  {% set folders_option_label = "Delete series folders from disk" %}
-  {% set folders_option_copy_expr = "deleteFolderOptionCopy()" %}
   {% include "components/series_delete_modal.html" %}
 </div>
 {% endblock %}

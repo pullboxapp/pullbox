@@ -102,6 +102,7 @@
   {% if issue.status.value == "owned" and issue.library_file %}
   <button
     data-testid="issue-action-delete-file"
+    x-ref="issueDeleteAction"
     @click="deleteIssueFile()"
     :disabled="reviewingIssueFile || deletingIssueFile"
     class="{{ danger_action_classes }} disabled:cursor-wait"
