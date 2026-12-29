@@ -6,7 +6,7 @@ from sqlalchemy import delete, func, select
 
 from pullbox.api.deps import AuthenticatedUser, DbSession
 from pullbox.core.exceptions import NotFoundError
-from pullbox.models.library import LibraryFile, MatchConfidence
+from pullbox.models.library import LibraryFile
 from pullbox.models.search_log import SearchLog
 from pullbox.models.series import Series
 from pullbox.schemas.search import (
@@ -122,7 +122,7 @@ async def search_library(
     result = await session.execute(
         select(LibraryFile)
         .where(LibraryFile.file_name.ilike(pattern) | LibraryFile.parsed_series.ilike(pattern))
-        .order_by(LibraryFile.file_name)
+        .order_by(LibraryFile.file_name, LibraryFile.id)
         .limit(limit)
     )
     files = result.scalars().all()
@@ -134,7 +134,7 @@ async def search_library(
             file_path=f.file_path,
             series_title=f.parsed_series,
             issue_number=f.parsed_issue_number,
-            matched=f.match_confidence != MatchConfidence.UNMATCHED,
+            matched=f.is_matched,
         )
         for f in files
     ]

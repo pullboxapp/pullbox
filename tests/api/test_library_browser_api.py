@@ -935,9 +935,16 @@ async def test_library_unmatched_stats_and_manual_match_routes(
         file_modified_at=datetime.now(tz=UTC),
         match_confidence=MatchConfidence.UNMATCHED,
     )
+    series = Series(title="Assigned", sort_title="assigned")
+    db_session.add(series)
+    await db_session.flush()
+    issue = Issue(series_id=series.id, issue_number=1, status=IssueStatus.OWNED)
+    db_session.add(issue)
+    await db_session.flush()
     matched_file = LibraryFile(
         library_root_id=root.id,
         file_path=str(matched_path),
+        issue_id=issue.id,
         file_name=matched_path.name,
         file_size=matched_path.stat().st_size,
         file_format=FileFormat.CBZ,

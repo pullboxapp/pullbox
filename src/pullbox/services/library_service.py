@@ -9,7 +9,7 @@ import structlog
 from sqlalchemy import func, select
 
 from pullbox.models.config import SystemConfig
-from pullbox.models.library import FileFormat, LibraryFile, LibraryRoot, MatchConfidence
+from pullbox.models.library import FileFormat, LibraryFile, LibraryRoot
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,8 +34,8 @@ class LibraryService:
         """Get files in the matching queue (unmatched)."""
         result = await session.execute(
             select(LibraryFile)
-            .where(LibraryFile.match_confidence == MatchConfidence.UNMATCHED)
-            .order_by(LibraryFile.file_name)
+            .where(~LibraryFile.is_matched)
+            .order_by(LibraryFile.file_name, LibraryFile.id)
             .limit(limit)
             .offset(offset)
         )
@@ -47,11 +47,7 @@ class LibraryService:
         total = (await session.execute(select(func.count(LibraryFile.id)))).scalar_one()
 
         matched = (
-            await session.execute(
-                select(func.count(LibraryFile.id)).where(
-                    LibraryFile.match_confidence != MatchConfidence.UNMATCHED
-                )
-            )
+            await session.execute(select(func.count(LibraryFile.id)).where(LibraryFile.is_matched))
         ).scalar_one()
 
         unmatched = total - matched

@@ -21,11 +21,14 @@ from sqlalchemy import (
 from sqlalchemy import (
     Enum as SQLAlchemyEnum,
 )
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from pullbox.models.base import Base, IdentityMixin, TimestampMixin, UTCDateTime
 
 if TYPE_CHECKING:
+    from sqlalchemy.sql.elements import ColumnElement
+
     from pullbox.models.issue import Issue
     from pullbox.models.series import Series
 
@@ -123,6 +126,7 @@ class LibraryFile(Base, IdentityMixin, TimestampMixin):
     issue_id: Mapped[int | None] = mapped_column(ForeignKey("issues.id", ondelete="SET NULL"))
     # Extra copies are read-only references, never primary acquisition or write targets.
     copy_issue_id: Mapped[int | None] = mapped_column(ForeignKey("issues.id", ondelete="CASCADE"))
+
     library_root_id: Mapped[int] = mapped_column(
         ForeignKey("library_roots.id", ondelete="RESTRICT")
     )
@@ -132,6 +136,16 @@ class LibraryFile(Base, IdentityMixin, TimestampMixin):
         back_populates="library_file", foreign_keys=[issue_id]
     )
     library_root: Mapped[LibraryRoot] = relationship(back_populates="files")
+
+    @hybrid_property
+    def is_matched(self) -> bool:
+        """A score describes evidence, not an assignment."""
+        return self.issue_id is not None or self.copy_issue_id is not None
+
+    @is_matched.inplace.expression
+    @classmethod
+    def _matched_expression(cls) -> ColumnElement[bool]:
+        return cls.issue_id.is_not(None) | cls.copy_issue_id.is_not(None)
 
 
 class LibraryRoot(Base, IdentityMixin, TimestampMixin):

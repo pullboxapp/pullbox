@@ -11762,6 +11762,7 @@ function libraryBrowserPage(config) {
         kindLabel: data.kind_label || "File",
         rootName: data.root_name || "",
         rootPath: data.root_path || "",
+        libraryFileId: data.library_file_id || null,
         fileFormat: (data.file_format || "").toLowerCase(),
         sizeBytes:
           typeof data.size_bytes === "number" ? data.size_bytes : data.size_bytes === 0 ? 0 : null,

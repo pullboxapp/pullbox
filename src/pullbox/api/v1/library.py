@@ -27,7 +27,6 @@ from pullbox.models.library import (
     LibraryFile,
     LibraryFileStorageMode,
     LibraryRoot,
-    MatchConfidence,
 )
 from pullbox.models.series import Series
 from pullbox.schemas.library import (
@@ -225,22 +224,20 @@ def _build_library_actions(
     )
 
 
-async def _tracked_library_file_exists(session: DbSession, target: Path) -> bool:
-    target_str = str(target).rstrip("/")
-    if (
-        await session.execute(select(LibraryFile.id).where(LibraryFile.file_path == target_str))
-    ).scalar_one_or_none() is not None:
-        return True
+async def _tracked_library_file_id(session: DbSession, target: Path) -> int | None:
+    file_id = await session.scalar(
+        select(LibraryFile.id).where(LibraryFile.file_path == str(target).rstrip("/"))
+    )
+    if file_id is not None:
+        return file_id
 
     normalized_target = _normalize_library_path(target)
-    for stored_path in (
-        await session.execute(
-            select(LibraryFile.file_path).where(LibraryFile.file_name == target.name)
-        )
-    ).scalars():
+    for stored_id, stored_path in await session.execute(
+        select(LibraryFile.id, LibraryFile.file_path).where(LibraryFile.file_name == target.name)
+    ):
         if _normalize_library_path(stored_path) == normalized_target:
-            return True
-    return False
+            return stored_id
+    return None
 
 
 async def _folder_is_direct_tracked_file_parent(session: DbSession, target: Path) -> bool:
@@ -309,30 +306,29 @@ async def _library_browser_tracking_scope(
     target: Path,
     kind: str,
     delete_context: LibraryDeleteContext | None = None,
-) -> str:
-    """Return how strongly the Library catalog owns this browser path."""
+) -> tuple[str, int | None]:
+    """Return the catalog scope and the corresponding file registration, if any."""
     if kind == "root":
-        return "root"
+        return "root", None
     if kind == "file":
-        return (
-            "tracked_file" if await _tracked_library_file_exists(session, target) else "untracked"
-        )
+        file_id = await _tracked_library_file_id(session, target)
+        return ("tracked_file" if file_id is not None else "untracked"), file_id
     if delete_context is not None and delete_context.mode == "series":
-        return "tracked_series_folder"
+        return "tracked_series_folder", None
 
     normalized_target = _normalize_library_path(target)
     for series_path in (
         await session.execute(select(Series.path).where(Series.path.is_not(None)))
     ).scalars():
         if _normalize_library_path(series_path) == normalized_target:
-            return "tracked_series_folder"
+            return "tracked_series_folder", None
 
     if await _folder_is_direct_tracked_file_parent(session, target):
-        return "tracked_file_parent_folder"
+        return "tracked_file_parent_folder", None
 
     if await _folder_has_tracked_descendants(session, target):
-        return "tracked_descendant_folder"
-    return "untracked"
+        return "tracked_descendant_folder", None
+    return "untracked", None
 
 
 def _require_library_catalog_entry(tracking_scope: str) -> None:
@@ -491,7 +487,7 @@ async def _validate_library_browser_convert(
     kind = _library_entry_kind(source, root_path=root_path)
     if kind != "file":
         raise ValidationError("Only files can be converted from the browser.")
-    if not await _tracked_library_file_exists(session, source):
+    if await _tracked_library_file_id(session, source) is None:
         raise ValidationError("This path is not tracked by Pullbox's library catalog.")
     storage_mode = (
         await session.execute(
@@ -528,11 +524,7 @@ async def list_unmatched(
     from pullbox.services.library_service import LibraryService
 
     total = (
-        await session.execute(
-            select(func.count(LibraryFile.id)).where(
-                LibraryFile.match_confidence == MatchConfidence.UNMATCHED
-            )
-        )
+        await session.execute(select(func.count(LibraryFile.id)).where(~LibraryFile.is_matched))
     ).scalar_one()
 
     files = await LibraryService.get_unmatched(session, limit, offset)
@@ -569,7 +561,7 @@ async def library_browser_entry(
         kind=kind,
         trash_enabled=trash_dir is not None,
     )
-    tracking_scope = await _library_browser_tracking_scope(
+    tracking_scope, file_id = await _library_browser_tracking_scope(
         session,
         target=resolved,
         kind=kind,
@@ -584,6 +576,7 @@ async def library_browser_entry(
     )
 
     return LibraryBrowserEntryResponse(
+        library_file_id=file_id if not rename_context.stale_reference else None,
         name=resolved.name or str(resolved),
         path=str(resolved),
         kind=kind,
@@ -624,7 +617,7 @@ async def _validate_library_browser_rename(
         kind=kind,
         trash_enabled=trash_dir is not None,
     )
-    tracking_scope = await _library_browser_tracking_scope(
+    tracking_scope, _ = await _library_browser_tracking_scope(
         session,
         target=source,
         kind=kind,
@@ -772,7 +765,7 @@ async def _browser_deletion(
         kind=kind,
         trash_enabled=trash_dir is not None,
     )
-    tracking_scope = await _library_browser_tracking_scope(
+    tracking_scope, _ = await _library_browser_tracking_scope(
         session,
         target=target,
         kind=kind,

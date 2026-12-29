@@ -14,7 +14,7 @@ from pullbox.models.dashboard import DashboardMetricRollup, DashboardStorageSnap
 from pullbox.models.download import DownloadHistory, DownloadState
 from pullbox.models.health import HealthCurrentStatus, HealthStatus
 from pullbox.models.import_job import ImportJob, ImportJobStatus
-from pullbox.models.library import LibraryFile, MatchConfidence
+from pullbox.models.library import LibraryFile
 from pullbox.models.matching_suggestion import MatchingSuggestion, SuggestionStatus
 from pullbox.models.search_log import SearchLog
 from pullbox.services.dashboard_acquisition import acquisition_summary, intervention_summary
@@ -434,17 +434,13 @@ class DashboardMetricLoader:
         unmatched_count = int(
             (
                 await self._session.execute(
-                    select(func.count(LibraryFile.id)).where(
-                        LibraryFile.match_confidence == MatchConfidence.UNMATCHED
-                    )
+                    select(func.count(LibraryFile.id)).where(~LibraryFile.is_matched)
                 )
             ).scalar_one()
         )
         unmatched_oldest = (
             await self._session.execute(
-                select(func.min(LibraryFile.created_at)).where(
-                    LibraryFile.match_confidence == MatchConfidence.UNMATCHED
-                )
+                select(func.min(LibraryFile.created_at)).where(~LibraryFile.is_matched)
             )
         ).scalar_one_or_none()
 
@@ -685,7 +681,7 @@ class DashboardMetricLoader:
                     func.count(LibraryFile.id),
                 )
                 .where(
-                    LibraryFile.match_confidence == MatchConfidence.UNMATCHED,
+                    ~LibraryFile.is_matched,
                     LibraryFile.parsed_series.is_not(None),
                 )
                 .group_by(LibraryFile.parsed_series)

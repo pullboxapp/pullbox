@@ -17,7 +17,7 @@ from starlette.responses import Response
 
 from pullbox.api.deps import AuthenticatedUser, DbSession
 from pullbox.models.issue import Issue
-from pullbox.models.library import LibraryFile, LibraryRoot, MatchConfidence
+from pullbox.models.library import LibraryFile, LibraryRoot
 from pullbox.models.series import Series
 from pullbox.ui.library_presenters import (
     LibraryBreadcrumbView,
@@ -234,7 +234,7 @@ async def load_library_file_summary(
                 func.coalesce(
                     func.sum(
                         case(
-                            (LibraryFile.match_confidence != MatchConfidence.UNMATCHED, 1),
+                            (LibraryFile.is_matched, 1),
                             else_=0,
                         )
                     ),

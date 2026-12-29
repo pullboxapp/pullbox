@@ -7,6 +7,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import batched
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -18,6 +19,7 @@ from pullbox.core.archive_format import archive_format
 from pullbox.core.exceptions import ConfigurationError, ValidationError
 from pullbox.core.file_safety import (
     FileSafetyError,
+    classify_resource_safety_exception,
     get_archive_size_limit_bytes,
     run_safety_checks,
 )
@@ -130,7 +132,14 @@ def _inspect(
         return InspectedFile(evidence, _registration(file), signature, digest)
     except (ConfigurationError, OSError) as exc:
         raise ValidationError(UNAVAILABLE) from exc
-    except (ArchiveError, FileIdentityError, FileSafetyError, ValueError) as exc:
+    except FileIdentityError as exc:
+        raise ValidationError(exc.reason) from exc
+    except (ArchiveError, FileSafetyError, ValueError) as exc:
+        block = classify_resource_safety_exception(exc)
+        if block and block.kind == "archive_decompressed_size":
+            raise ValidationError(
+                "The expanded archive exceeds the size limit. Review this file through Import."
+            ) from exc
         raise ValidationError(
             "Cannot verify this archive safely. Review the file through Import."
         ) from exc
@@ -150,6 +159,61 @@ async def inspect_file(
         await _roots(session),
         await current_digest(session, file),
         await get_archive_size_limit_bytes(session),
+    )
+
+
+async def assignment_statuses(session: AsyncSession, issues: list[Issue]) -> dict[int, IssueStatus]:
+    """Use the same active-work and primary-file checks in the picker and at commit."""
+
+    result = {issue.id: issue.status for issue in issues}
+    for ids in batched(result, 400):
+        busy = await session.scalars(
+            select(DownloadHistory.issue_id).where(
+                DownloadHistory.issue_id.in_(ids),
+                DownloadHistory.state.not_in([DownloadState.FAILED, DownloadState.IMPORTED]),
+                DownloadHistory.imported_at.is_(None),
+            )
+        )
+        for iid in busy:
+            if iid is not None and result[iid] != IssueStatus.OWNED:
+                result[iid] = IssueStatus.DOWNLOADING
+        for primary_id in await session.scalars(
+            select(LibraryFile.issue_id).where(LibraryFile.issue_id.in_(ids))
+        ):
+            if primary_id is not None:
+                result[primary_id] = IssueStatus.OWNED
+    return result
+
+
+async def check_selection(
+    session: AsyncSession,
+    current: LibraryFile,
+    selected: Issue,
+    inspected: InspectedFile,
+    *,
+    manual: bool,
+) -> None:
+    """Read-only preview; claim_file repeats these checks under the admission lock."""
+    status = (await assignment_statuses(session, [selected]))[selected.id]
+    if status == IssueStatus.OWNED:
+        raise ValidationError(
+            "This issue is already owned. Check the existing file on Issue Details."
+        )
+    if status == IssueStatus.DOWNLOADING:
+        raise ValidationError("Wait for the active download or post-processing job to finish.")
+    if await active_import_file_mutation_job_id(session) is not None:
+        raise ValidationError("Wait for the active import to finish, then try again.")
+    await require_no_archive_publication(
+        session, inspected.evidence.path, include_descendants=False
+    )
+    await verify_target(
+        session,
+        inspected.evidence,
+        selected,
+        manual=manual,
+        verified_file=current
+        if await current_digest(session, current) == inspected.digest
+        else None,
     )
 
 
@@ -173,37 +237,8 @@ async def claim_file(
     ):
         raise ValidationError(STALE)
     _check_unassigned(current)
-    existing = await session.scalar(
-        select(LibraryFile.id).where(LibraryFile.issue_id == issue.id).limit(1)
-    )
-    if existing is not None or selected.status == IssueStatus.OWNED:
-        raise ValidationError(
-            "This issue is already owned. Check the existing file on Issue Details."
-        )
-    busy = await session.scalar(
-        select(DownloadHistory.id)
-        .where(
-            DownloadHistory.issue_id == selected.id,
-            DownloadHistory.state.not_in([DownloadState.FAILED, DownloadState.IMPORTED]),
-            DownloadHistory.imported_at.is_(None),
-        )
-        .limit(1)
-    )
-    if busy is not None or selected.status == IssueStatus.DOWNLOADING:
-        raise ValidationError("Wait for the active download or post-processing job to finish.")
-    if await active_import_file_mutation_job_id(session) is not None:
-        raise ValidationError("Wait for the active import to finish, then try again.")
-    await require_no_archive_publication(
-        session, inspected.evidence.path, include_descendants=False
-    )
-    await verify_target(
-        session,
-        inspected.evidence,
-        selected,
-        manual=confidence == MatchConfidence.MANUAL,
-        verified_file=current
-        if await current_digest(session, current) == inspected.digest
-        else None,
+    await check_selection(
+        session, current, selected, inspected, manual=confidence == MatchConfidence.MANUAL
     )
     if await asyncio.to_thread(_check_path, current, await _roots(session)) != inspected.signature:
         raise ValidationError(STALE)

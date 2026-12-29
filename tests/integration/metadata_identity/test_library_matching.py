@@ -10,7 +10,7 @@ from pullbox.core.events import EventBus, FileMatched
 from pullbox.core.exceptions import ValidationError
 from pullbox.core.metadata_identity import IdentityNamespace
 from pullbox.models.issue import Issue, IssueStatus, IssueType
-from pullbox.models.library import LibraryFile, MatchConfidence
+from pullbox.models.library import LibraryFile, LibraryFileStorageMode, MatchConfidence
 from pullbox.services.library_service import LibraryService
 from pullbox.services.matching_service import MatchingService
 from tests.integration.metadata_identity.test_rescan_identity import _catalog, _comic, _owned
@@ -25,6 +25,25 @@ async def _unlinked(session, root, issue, path):
     session.add(file)
     await session.flush()
     return file
+
+
+async def test_queue_tracks_assignments_not_confidence(identity_probe_db, tmp_path):
+    _, factory, _ = identity_probe_db
+    async with factory() as session:
+        root, _, issue, folder = await _catalog(session, tmp_path)
+        loose = await _unlinked(session, root, issue, _comic(folder, "missing.cbz"))
+        loose.match_confidence = MatchConfidence.HIGH
+        primary = _owned(root, issue, _comic(folder, "primary.cbz"))
+        primary.match_confidence = MatchConfidence.UNMATCHED
+        copy = _owned(root, issue, _comic(folder, "copy.cbz"))
+        copy.issue_id, copy.copy_issue_id = None, issue.id
+        copy.storage_mode = LibraryFileStorageMode.REFERENCED
+        copy.match_confidence = MatchConfidence.UNMATCHED
+        session.add_all([primary, copy])
+        await session.flush()
+        assert await LibraryService.get_unmatched(session) == [loose]
+        stats = await LibraryService.get_stats(session)
+        assert stats["matched"] == 2 and stats["unmatched"] == 1
 
 
 @pytest.mark.parametrize("namespace", list(IdentityNamespace))

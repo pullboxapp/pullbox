@@ -67,6 +67,8 @@ def read_evidence(path: Path, inspection: FileSafetyInspection, limit: int) -> M
         raise ValidationError("Review the archive contents through Import before matching.")
     data = read_comic_identity(path, limit)
     metadata = SourceMetadataExtractor().from_archive_path(path)
+    # Presence is an archive fact, independent of which fields the parser could use.
+    metadata.diagnostics["has_comicinfo"] = bool(data and data.files.comicinfo.payload is not None)
     if metadata.diagnostics.get("identity_conflicts") or (data and data.identity_conflicts):
         raise ValidationError(
             "The provider IDs in this file or its folder disagree. Review the IDs."

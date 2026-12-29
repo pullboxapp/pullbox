@@ -1,0 +1,19 @@
+{% macro matching_issue(issue, details) %}
+  <div class="min-w-0 space-y-1 break-words text-sm">
+    <p class="font-semibold text-pb-text">
+      {{ details.series }} #{{ issue.effective_issue_number_text }}{% if issue.title %}: {{ issue.title }}{% endif %}
+    </p>
+    {% if details.publisher %}<p class="text-pb-text-sec">{{ details.publisher }}</p>{% endif %}
+    <p class="text-pb-text-sec">{{ details.edition or "Edition not recorded" }}</p>
+    {% if details.dates %}<p class="text-xs leading-5 text-pb-text-sec">{{ details.dates|join(" · ") }}</p>{% endif %}
+    <div class="flex flex-wrap items-center gap-2 pt-1 text-xs">
+      <span class="{{ 'pill-neutral' if details.available else 'pill-warning' }}">{{ details.status.value|title }}</span>
+      {% for identity in details.providers %}
+        <span class="pill-info">{{ identity }}</span>
+      {% else %}
+        <span class="text-pb-text-sec">No verified issue IDs</span>
+      {% endfor %}
+      <a class="text-pb-accent underline" href="/issues/{{ issue.id }}" target="_blank" rel="noopener">Issue details</a>
+    </div>
+  </div>
+{% endmacro %}

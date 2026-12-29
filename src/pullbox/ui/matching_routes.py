@@ -9,12 +9,13 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import joinedload
 from starlette.responses import Response
 
-from pullbox.api.deps import AuthenticatedUser, DbSession
+from pullbox.api.deps import AuthenticatedUser, DbSession, InteractiveOperatorUser
 from pullbox.core.db_utils import escape_like
 from pullbox.models.issue import Issue
-from pullbox.models.library import LibraryFile, MatchConfidence
+from pullbox.models.library import LibraryFile, LibraryRoot
 from pullbox.models.series import Series
 from pullbox.services.library_match_ownership import match_revision
+from pullbox.ui.matching_review import issue_details, review_file
 
 queue_router = APIRouter()
 htmx_router = APIRouter()
@@ -63,11 +64,7 @@ async def matching_queue(
 ) -> Response:
     """Render the matching queue page with unmatched library files."""
     total: int = (
-        await session.execute(
-            select(func.count(LibraryFile.id)).where(
-                LibraryFile.match_confidence == MatchConfidence.UNMATCHED
-            )
-        )
+        await session.execute(select(func.count(LibraryFile.id)).where(~LibraryFile.is_matched))
     ).scalar_one()
     total_pages = max(1, (total + _MATCHING_PER_PAGE - 1) // _MATCHING_PER_PAGE)
     page = min(page, total_pages)
@@ -76,8 +73,8 @@ async def matching_queue(
     result = await session.execute(
         select(LibraryFile)
         .options(joinedload(LibraryFile.library_root))
-        .where(LibraryFile.match_confidence == MatchConfidence.UNMATCHED)
-        .order_by(LibraryFile.file_name)
+        .where(~LibraryFile.is_matched)
+        .order_by(LibraryFile.file_name, LibraryFile.id)
         .limit(_MATCHING_PER_PAGE)
         .offset(offset)
     )
@@ -116,8 +113,8 @@ async def htmx_matching_series_search(
     result = await session.execute(
         select(Series)
         .options(joinedload(Series.publisher))
-        .where(Series.title.ilike(f"%{escape_like(q.strip())}%"))
-        .order_by(Series.sort_title)
+        .where(Series.title.ilike(f"%{escape_like(q.strip())}%", escape="\\"))
+        .order_by(Series.sort_title, Series.year_start, Series.id)
         .limit(20)
     )
     series_list = list(result.unique().scalars().all())
@@ -141,12 +138,75 @@ async def htmx_matching_issues(
     series_title = series_result.scalar_one_or_none() or "Unknown"
 
     result = await session.execute(
-        select(Issue).where(Issue.series_id == series_id).order_by(Issue.issue_number.asc())
+        select(Issue).where(Issue.series_id == series_id).order_by(Issue.issue_number, Issue.id)
     )
     issues = list(result.scalars().all())
 
     return _templates().TemplateResponse(
         request,
         "partials/matching_issues.html",
-        _ctx(request, user, issues=issues, series_title=series_title, series_id=series_id),
+        _ctx(
+            request,
+            user,
+            issues=issues,
+            series_title=series_title,
+            series_id=series_id,
+            details=await issue_details(session, series_id, issues),
+        ),
+    )
+
+
+@htmx_router.get("/htmx/matching/assignment", response_class=HTMLResponse, include_in_schema=False)
+async def htmx_matching_assignment(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    file_id: int = Query(..., gt=0),
+) -> Response:
+    """Show assignment in Properties without scanning the archive or the whole directory."""
+    file = await session.scalar(
+        select(LibraryFile)
+        .join(LibraryRoot)
+        .where(LibraryFile.id == file_id, LibraryRoot.enabled.is_(True))
+    )
+    page = None
+    issue = None
+    selection = None
+    if file and (owner := file.issue_id or file.copy_issue_id):
+        issue = await session.get(Issue, owner)
+        if issue:
+            selection = (await issue_details(session, issue.series_id, [issue])).get(issue.id)
+    elif file:
+        preceding = await session.scalar(
+            select(func.count(LibraryFile.id)).where(
+                ~LibraryFile.is_matched,
+                (LibraryFile.file_name < file.file_name)
+                | ((LibraryFile.file_name == file.file_name) & (LibraryFile.id < file.id)),
+            )
+        )
+        page = (preceding or 0) // _MATCHING_PER_PAGE + 1
+    return _templates().TemplateResponse(
+        request,
+        "partials/matching_assignment.html",
+        _ctx(request, user, file=file, issue=issue, selection=selection, page=page),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@htmx_router.get("/htmx/matching/review", response_class=HTMLResponse, include_in_schema=False)
+async def htmx_matching_review(
+    request: Request,
+    user: AuthenticatedUser,
+    session: DbSession,
+    file_id: int = Query(..., gt=0),
+    revision: str = Query(..., pattern=r"^[0-9a-f]{64}$"),
+    issue_id: int | None = Query(None, gt=0),
+) -> Response:
+    """Inspect only the selected registration. A GET never reserves an issue or writes XML."""
+    review = await review_file(session, file_id, revision, issue_id)
+    return _templates().TemplateResponse(
+        request,
+        "partials/matching_review.html",
+        _ctx(request, user, review=review),
+        headers={"Cache-Control": "no-store"},
     )

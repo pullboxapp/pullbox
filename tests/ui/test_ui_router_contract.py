@@ -624,6 +624,12 @@ def test_ui_router_manifest_remains_stable_during_decomposition() -> None:
         ("/security", ("GET",), "security_page", "security_page"),
         ("/pull-list", ("GET",), "pull_list", "pull_list"),
         (
+            "/pull-list/{series_id}/monitoring/preview",
+            ("GET",),
+            "preview_pull_list_resume",
+            "preview_pull_list_resume",
+        ),
+        (
             "/pull-list/{series_id}/monitoring",
             ("POST",),
             "update_pull_list_monitoring",
@@ -1077,6 +1083,13 @@ def test_ui_router_manifest_remains_stable_during_decomposition() -> None:
             "htmx_matching_series_search",
         ),
         ("/htmx/matching/issues", ("GET",), "htmx_matching_issues", "htmx_matching_issues"),
+        (
+            "/htmx/matching/assignment",
+            ("GET",),
+            "htmx_matching_assignment",
+            "htmx_matching_assignment",
+        ),
+        ("/htmx/matching/review", ("GET",), "htmx_matching_review", "htmx_matching_review"),
         ("/logout", ("GET", "POST"), "ui_logout", "ui_logout"),
         ("/intervention", ("GET",), "intervention_page", "intervention_page"),
         (

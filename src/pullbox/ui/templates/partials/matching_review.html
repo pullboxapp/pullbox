@@ -1,0 +1,47 @@
+{% from "components/matching_issue.html" import matching_issue %}
+{% from "components/settings_shell.html" import inline_alert %}
+<div class="space-y-4 text-sm" data-review data-query="{{ review.query }}"
+     data-ready="{{ 'true' if review.ready else 'false' }}"
+     data-inspected="{{ 'true' if review.evidence is not none else 'false' }}"
+     data-issue="{{ review.issue.id if review.issue else '' }}">
+  {% if review.problem %}
+    {% call inline_alert(tone="warning", attrs='role="alert"') %}
+      <p class="font-semibold">Cannot match this file{% if review.issue %} to #{{ review.issue.effective_issue_number_text }}{% endif %}</p>
+      <p>{{ review.problem }}</p>
+      {% if review.reload_required %}
+        <a class="inline-block underline" href="/library/matching">Reload matching queue</a>
+      {% elif review.evidence is none %}
+        <a class="inline-block underline" href="/import">Open Import</a>
+      {% endif %}
+    {% endcall %}
+  {% elif review.ready %}
+    <p class="text-pb-text-sec">Confirm the match to mark this issue as owned. The file and its embedded metadata will not change.</p>
+  {% else %}
+    <p class="text-pb-text-sec">No single issue could be verified. Search your library and compare the edition before matching.</p>
+  {% endif %}
+  {% if review.evidence is not none %}
+    <div class="grid gap-4 sm:grid-cols-2">
+      <div class="min-w-0 space-y-2">
+        <h3 class="font-semibold text-pb-text">File evidence</h3>
+        <dl class="space-y-2 break-words">
+          {% for source, value in review.evidence.items() %}
+            <div>
+              <dt class="text-xs font-medium text-pb-text-sec">{{ source }}</dt>
+              <dd>{{ value }}</dd>
+            </div>
+          {% else %}
+            <dd class="text-pb-text-sec">No embedded issue details.</dd>
+          {% endfor %}
+        </dl>
+      </div>
+      {% if review.issue and review.selection %}
+        <div class="min-w-0 space-y-2">
+          <h3 class="font-semibold text-pb-text">Library issue</h3>
+          {{ matching_issue(review.issue, review.selection) }}
+          <a href="/series/{{ review.issue.series_id }}" target="_blank" rel="noopener"
+             class="inline-block text-xs text-pb-accent underline">Series details</a>
+        </div>
+      {% endif %}
+    </div>
+  {% endif %}
+</div>

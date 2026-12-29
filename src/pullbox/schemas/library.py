@@ -100,6 +100,8 @@ class LibraryBrowserRenameContext(BaseModel):
 class LibraryBrowserEntryResponse(BaseModel):
     """Detailed entry metadata for the Library browser context-menu modals."""
 
+    library_file_id: int | None = None
+
     name: str
     path: str
     kind: str = Field(description="Entry kind: root, folder, or file")

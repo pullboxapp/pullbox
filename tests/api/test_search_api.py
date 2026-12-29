@@ -222,10 +222,17 @@ class TestLibrarySearchRouteFunction:
             session.add(root)
             await session.flush()
 
+            series = Series(title="Batman", sort_title="batman")
+            session.add(series)
+            await session.flush()
+            issue = Issue(series_id=series.id, issue_number=1)
+            session.add(issue)
+            await session.flush()
             session.add_all(
                 [
                     LibraryFile(
                         file_path="/comics/Batman/Batman 001.cbz",
+                        issue_id=issue.id,
                         file_name="Batman 001.cbz",
                         file_size=1_000,
                         file_format=FileFormat.CBZ,
@@ -241,7 +248,7 @@ class TestLibrarySearchRouteFunction:
                         file_size=2_000,
                         file_format=FileFormat.CBR,
                         file_modified_at=datetime(2026, 6, 2, tzinfo=UTC),
-                        match_confidence=MatchConfidence.UNMATCHED,
+                        match_confidence=MatchConfidence.HIGH,  # score alone is not a link
                         parsed_series="Detective Comics",
                         parsed_issue_number=None,
                         library_root_id=root.id,

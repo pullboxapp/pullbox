@@ -3,7 +3,7 @@
 {% if series_list is defined and series_list|length > 0 %}
 <div class="space-y-2 max-h-64 overflow-y-auto pr-1">
   {% for s in series_list %}
-  <button type="button" onclick="Alpine.$data(document.getElementById('matching-queue-app')).selectSeries({{ s.id }})"
+  <button type="button" data-series-id="{{ s.id }}"
           class="selection-card w-full text-left">
     <div class="flex items-start justify-between gap-4">
       <div class="min-w-0">

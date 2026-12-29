@@ -1,0 +1,12 @@
+{% from "components/matching_issue.html" import matching_issue %}
+{% if file and issue and selection %}
+  <div class="library-browser-modal__section-label">
+    {{ "Additional copy" if file.copy_issue_id else "Primary file" }} · {{ file.storage_mode.value|title }}
+  </div>
+  {{ matching_issue(issue, selection) }}
+{% elif page %}
+  <div class="library-browser-modal__section-label">Unmatched file</div>
+  <a href="/library/matching?page={{ page }}#match-file-{{ file.id }}" class="text-sm text-pb-accent underline">Review in Manual Matching</a>
+{% else %}
+  <p class="text-sm text-pb-text-sec">Assignment not available. Reload the library to check this file.</p>
+{% endif %}

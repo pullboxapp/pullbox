@@ -185,7 +185,7 @@
             {{ unmatched_files }} unmatched file{{ "s" if unmatched_files != 1 else "" }}
           </span>
           <span class="library-matching-banner__copy">
-            Review the matching queue before they turn into cleanup debt.
+            Compare file details with library issues and confirm matches.
           </span>
         </div>
         <span class="count-badge count-badge-warning">{{ unmatched_files }}</span>
@@ -365,6 +365,12 @@
           </template>
           <template x-if="!modalLoading">
             <div class="library-browser-modal__content">
+              <template x-if="modal === 'properties' && modalEntry.libraryFileId">
+                <section class="library-browser-modal__section" aria-live="polite" hx-boost="false"
+                         x-init="htmx.ajax('GET', '/htmx/matching/assignment?file_id=' + modalEntry.libraryFileId, {target: $el, swap: 'innerHTML'})">
+                  <span class="text-sm text-pb-text-sec">Checking issue assignment…</span>
+                </section>
+              </template>
               <section class="library-browser-modal__section">
                 <div class="library-browser-modal__section-label">General</div>
                 <table class="library-browser-modal__details-table">
