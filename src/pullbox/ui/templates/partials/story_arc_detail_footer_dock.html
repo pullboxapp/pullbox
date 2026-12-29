@@ -6,7 +6,7 @@
   {"label": "acquisition", "value": story_arc.acquisition_pct|string ~ "%"},
   {"label": "owned", "value": _owned_label},
   {"label": "review", "value": story_arc.review_count|string, "value_id": "story-arc-review-footer"},
-  {"label": "cvid", "value": story_arc.comicvine_id|string if story_arc.comicvine_id else "Unlinked"},
+  {"label": story_arc.provider.label if story_arc.provider else "provider", "value": story_arc.provider.external_id if story_arc.provider else "Unlinked"},
 ] %}
 
 <div data-testid="story-arc-detail-footer-dock">

@@ -57,6 +57,12 @@ from pullbox.services.story_arc_placement_integration import (
 )
 from pullbox.services.story_arc_search_targets import load_story_arc_search_eligible_counts
 from pullbox.ui.reading_presenters import IssueReadingView, present_issue_reading
+from pullbox.ui.story_arc_metadata import (
+    ArcProvider,
+    ArcPublishers,
+    arc_publishers,
+    heading_provider,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -200,9 +206,8 @@ class StoryArcDetailView:
     per_page: int
     total_pages: int
     next_sequence_number: int
-    comicvine_id: int | None = None
-    comicvine_url: str | None = None
-    publisher_name: str | None = None
+    provider: ArcProvider | None
+    publishers: ArcPublishers
     cover_src: str | None = None
     catalog_removed_count: int = 0
     catalog_added_review_count: int = 0
@@ -481,6 +486,7 @@ async def load_story_arc_list_page(
         )
     ).all()
     visible_arc_ids = tuple(int(row[0].id) for row in rows)
+    publishers = await arc_publishers(session, {row[0].id: row[1] for row in rows})
     reading_aggregates = await load_story_arc_reading_aggregates(
         session,
         user_id=user_id,
@@ -492,7 +498,7 @@ async def load_story_arc_list_page(
     )
     items: list[StoryArcListItemView] = []
     for index, row in enumerate(rows):
-        arc, publisher_name, fallback_issue_id = row[:3]
+        arc, _, fallback_issue_id = row[:3]
         membership_total = int(row.membership_count)
         resolved_total = int(row.resolved_count)
         owned_total = int(row.owned_count)
@@ -521,7 +527,7 @@ async def load_story_arc_list_page(
                 monitored=arc.monitored,
                 sync_enabled=arc.sync_enabled,
                 revision=arc.revision,
-                publisher_name=publisher_name,
+                publisher_name=publishers[arc.id].display,
                 cover_src=cover_src,
                 cover_loading="eager" if index < 8 else "lazy",
                 cover_fetchpriority="high" if index < 4 else "auto",
@@ -641,18 +647,19 @@ def _present_membership(
     if exact_issue_number is None and issue is not None:
         exact_issue_number = issue.effective_issue_number_text
     exact_issue_number = exact_issue_number or "Unknown"
-    series_name = membership.source_series_name
-    if series_name is None and issue is not None:
+    state = membership.resolution_state.for_issue(membership.issue_id)
+    series_name: str | None
+    if state is StoryArcResolutionState.RESOLVED and issue is not None:
         series_name = issue.series.title
-    issue_title = membership.source_issue_title
-    if issue_title is None and issue is not None:
         issue_title = issue.title
+    else:
+        series_name = membership.source_series_name or (issue.series.title if issue else None)
+        issue_title = membership.source_issue_title or (issue.title if issue else None)
     source_series_query = (membership.source_series_name or "").strip()
     if not source_series_query and issue is not None:
         source_series_query = issue.series.title
     metadata_query = source_series_query
     add_params = {"q": metadata_query} if metadata_query else {}
-    state = membership.resolution_state.for_issue(membership.issue_id)
     exact_preview = can_preview(membership)
     if exact_preview:
         add_params.update(arc_id=str(membership.story_arc_id), chapter_id=str(membership.id))
@@ -751,6 +758,8 @@ async def load_story_arc_detail(
     if arc_row is None:
         return None
     arc, publisher_name = arc_row
+    publishers = await arc_publishers(session, {arc.id: publisher_name})
+    provider = await heading_provider(session, arc)
 
     counts = (await session.execute(select(arc_counts(story_arc_id)))).one()
     membership_total = int(counts.membership_count)
@@ -845,9 +854,7 @@ async def load_story_arc_detail(
     )
     detached = bool(arc.diagnostics.get("catalog_detached"))
     if detached:
-        from pullbox.services.story_arc_linked_sources import verified_ids
-
-        source_label = "linked providers" if await verified_ids(session, arc) else None
+        source_label = "linked providers" if provider else None
     return StoryArcDetailView(
         id=arc.id,
         name=arc.name,
@@ -892,16 +899,8 @@ async def load_story_arc_detail(
         per_page=per_page,
         total_pages=total_pages,
         next_sequence_number=membership_total + 1,
-        comicvine_id=arc.comicvine_id,
-        comicvine_url=(
-            arc.comicvine_url
-            or (
-                f"https://comicvine.gamespot.com/story-arc/4045-{arc.comicvine_id}/"
-                if arc.comicvine_id is not None
-                else None
-            )
-        ),
-        publisher_name=publisher_name,
+        provider=provider,
+        publishers=publishers[arc.id],
         cover_src=cover_src,
         catalog_removed_count=_catalog_diagnostic_count(arc, "removed_issue_provider_ids"),
         catalog_added_review_count=pending_count

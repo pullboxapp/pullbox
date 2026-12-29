@@ -27,14 +27,14 @@
     <div data-testid="story-arc-detail-hero-summary-panel" class="detail-summary-panel">
       <div data-testid="story-arc-detail-header">
         <h2 data-testid="story-arc-detail-title" class="series-domain-hero-title">
-          {% if story_arc.comicvine_url %}
+          {% if story_arc.provider and story_arc.provider.url %}
             <a
-              href="{{ story_arc.comicvine_url }}"
+              href="{{ story_arc.provider.url }}"
               target="_blank"
-              rel="noopener"
+              rel="noopener noreferrer"
               data-testid="story-arc-detail-title-link"
               class="series-domain-hero-title-link"
-              aria-label="Open {{ story_arc.name }} on ComicVine"
+              aria-label="Open {{ story_arc.name }} on {{ story_arc.provider.label }}"
             >
               {{ story_arc_title_parts[0]|upper }}{% if story_arc_title_parts|length > 1 %} <span>{{ story_arc_title_parts[1]|upper }}</span>{% endif %}
             </a>
@@ -58,7 +58,12 @@
         <span class="pill {{ 'pill-info' if story_arc.monitored and story_arc.active else 'pill-neutral' }}">
           {{ 'Monitored' if story_arc.monitored and story_arc.active else 'Paused' }}
         </span>
-        {% if story_arc.publisher_name %}<span class="pill pill-neutral">{{ story_arc.publisher_name }}</span>{% endif %}
+        {% if story_arc.publishers.arc %}
+          <span class="pill pill-neutral">{% if story_arc.publishers.series %}Arc publisher: {% endif %}{{ story_arc.publishers.arc }}</span>
+        {% endif %}
+        {% if story_arc.publishers.series %}
+          <span class="pill pill-neutral">Series publisher: {{ story_arc.publishers.series }}</span>
+        {% endif %}
       </div>
     </div>
 
@@ -167,12 +172,12 @@
       <p class="series-domain-info-value">{{ story_arc.source_kind|replace('_', ' ')|title }}</p>
     </div>
     <div class="series-domain-info-box">
-      <p class="series-domain-info-label">ComicVine</p>
+      <p class="series-domain-info-label">{{ story_arc.provider.label if story_arc.provider else "Provider" }}</p>
       <p class="series-domain-info-value">
-        {% if story_arc.comicvine_url %}
-          <a href="{{ story_arc.comicvine_url }}" target="_blank" rel="noopener" class="mono">{{ story_arc.comicvine_id }}</a>
-        {% elif story_arc.comicvine_id %}
-          <span class="mono">{{ story_arc.comicvine_id }}</span>
+        {% if story_arc.provider and story_arc.provider.url %}
+          <a href="{{ story_arc.provider.url }}" target="_blank" rel="noopener noreferrer" class="mono">{{ story_arc.provider.external_id }}</a>
+        {% elif story_arc.provider %}
+          <span class="mono">{{ story_arc.provider.external_id }}</span>
         {% else %}
           Unlinked
         {% endif %}

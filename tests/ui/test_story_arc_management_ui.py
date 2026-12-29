@@ -17,15 +17,18 @@ from sqlalchemy import event, select, text
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from pullbox.config import get_settings
+from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models.config import SystemConfig
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import FileFormat, LibraryFile, LibraryRoot, MatchConfidence
+from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.models.publisher import Publisher
 from pullbox.models.reader import IssueReaderState
 from pullbox.models.series import Series
 from pullbox.models.story_arc import (
     IssueStoryArc,
     StoryArc,
+    StoryArcExternalIdentity,
     StoryArcLifecycle,
     StoryArcPlacement,
     StoryArcPlacementMode,
@@ -866,6 +869,172 @@ async def _seed_detail_arc(factory: async_sessionmaker[AsyncSession]) -> dict[st
         }
 
 
+@pytest.mark.parametrize(
+    ("cv_state", "metron_url", "expected"),
+    [
+        ("verified", "https://metron.cloud/arc/event/", "Metron"),
+        ("verified", "https://other.example/arc/event/", "Comic Vine"),
+        ("stale", "https://other.example/arc/event/", None),
+        ("conflicted", "https://metron.cloud/arc/event/", "Metron"),
+    ],
+)
+async def test_arc_heading_uses_verified_pages_and_story_arc_priority(
+    authenticated_client: AsyncClient,
+    sec_db: async_sessionmaker[AsyncSession],
+    cv_state: str,
+    metron_url: str,
+    expected: str | None,
+) -> None:
+    ids = await _seed_detail_arc(sec_db)
+    async with sec_db.begin() as session:
+        arc = await session.get(StoryArc, ids["arc"])
+        arc.comicvine_id = 31
+        arc.comicvine_url = "https://other.example/stale"
+        for source, key, url, state, rank in (
+            ("comicvine", "31", None, cv_state, 1),
+            ("metron", "639", metron_url, "verified", 2),
+        ):
+            session.add(
+                StoryArcExternalIdentity(
+                    story_arc_id=arc.id,
+                    namespace="story_arc",
+                    source=source,
+                    external_id=key,
+                    source_url=url,
+                    verification_state=IdentityVerificationState(state),
+                )
+            )
+            session.add(
+                MetadataSourceConfig(
+                    source=source + "_api",
+                    priority=rank,
+                    domain_priorities={"story_arcs": 3 - rank},
+                    enabled=True,
+                    revision=1,
+                )
+            )
+    page = await authenticated_client.get(f"/story-arcs/{ids['arc']}")
+    assert page.status_code == 200
+    assert "other.example" not in page.text
+    heading = re.search(r'data-testid="story-arc-detail-title".*?</h2>', page.text, re.S)[0]
+    if expected:
+        url = (
+            metron_url
+            if expected == "Metron"
+            else "https://comicvine.gamespot.com/story-arc/4045-31/"
+        )
+        assert f'href="{url}"' in heading
+        assert f'aria-label="Open DC Numbering on {expected}"' in heading
+        assert (
+            url in (await authenticated_client.get(f"/story-arcs/{ids['arc']}/provider-links")).text
+        )
+    else:
+        assert "href=" not in heading
+    if cv_state != "verified":
+        assert "4045-31" not in page.text
+        assert "Metron" in page.text and "639" in page.text
+        assert "Unlinked" not in page.text
+
+
+async def test_arc_labels_use_current_library_names_only_for_resolved_chapters(
+    authenticated_client: AsyncClient, sec_db: async_sessionmaker[AsyncSession]
+) -> None:
+    ids = await _seed_detail_arc(sec_db)
+    async with sec_db.begin() as session:
+        member = await session.get(IssueStoryArc, ids["million_membership"])
+        member.source_series_name = "Old series"
+        member.source_issue_title = "Old title"
+        member.source_issue_number_text = "1000000AU"
+        missing = await session.get(IssueStoryArc, ids["annual_membership"])
+        missing.source_series_name = "Snapshot series"
+        missing.source_issue_title = "Snapshot title"
+    url = f"/story-arcs/{ids['arc']}"
+    page = await authenticated_client.get(url)
+    assert page.status_code == 200
+    assert "DC One Million" in page.text and "The Final Hour" in page.text
+    assert "Snapshot series" in page.text and "Snapshot title" in page.text
+    assert "#1000000AU" in page.text and "#1AU" in page.text
+    async with sec_db.begin() as session:
+        issue = await session.get(Issue, ids["million_issue"])
+        issue.title = None
+        assert (
+            await session.get(IssueStoryArc, ids["million_membership"])
+        ).source_issue_title == "Old title"
+    page = await authenticated_client.get(url)
+    assert "Untitled issue" in page.text and "Old title" not in page.text
+    async with sec_db.begin() as session:
+        member = await session.get(IssueStoryArc, ids["million_membership"])
+        member.resolution_state = StoryArcResolutionState.AMBIGUOUS
+    page = await authenticated_client.get(url)
+    assert "Old series" in page.text and "Old title" in page.text
+
+
+@pytest.mark.parametrize(
+    "scenario", ["consensus", "mixed", "missing", "locked", "different", "alias"]
+)
+async def test_arc_publisher_uses_whole_arc_consensus_and_respects_protection(
+    authenticated_client: AsyncClient, sec_db: async_sessionmaker[AsyncSession], scenario: str
+) -> None:
+    from pullbox.schemas.story_arc_editor import ArcEditorPatch
+    from pullbox.services.story_arc_metadata_editor import arc_metadata_editor
+
+    service = StoryArcService()
+    async with sec_db.begin() as session:
+        arc = await service.create(session, name="Consensus")
+        aid = arc.id
+        for index, name in enumerate(
+            ("Marvel", "DC Comics" if scenario == "mixed" else "Marvel Comics"), 1
+        ):
+            owner = Publisher(name=name)
+            session.add(owner)
+            await session.flush()
+            series = Series(
+                title=f"Test {index}", sort_title=f"test {index}", publisher_id=owner.id
+            )
+            session.add(series)
+            await session.flush()
+            issue = Issue(series_id=series.id, issue_number=index, issue_number_text=str(index))
+            session.add(issue)
+            await session.flush()
+            await service.add_membership(session, aid, issue_id=issue.id, sequence_number=index)
+            if scenario == "alias" and index == 1:
+                arc.publisher_id = owner.id
+        if scenario == "missing":
+            await service.add_membership(
+                session, aid, issue_id=None, sequence_number=3, source_issue_number_text="3"
+            )
+        if scenario == "different":
+            other = Publisher(name="Creator-Owned")
+            session.add(other)
+            await session.flush()
+            arc.publisher_id = other.id
+        if scenario == "locked":
+            await arc_metadata_editor(
+                session,
+                aid,
+                ArcEditorPatch(expected_revision=arc.revision, protection={"publisher": True}),
+            )
+    page = await authenticated_client.get(f"/story-arcs/{aid}?per_page=1")
+    assert page.status_code == 200
+    status = re.search(r'data-testid="story-arc-detail-status-row".*?</div>', page.text, re.S)[0]
+    if scenario in ("consensus", "different"):
+        assert "Series publisher: Marvel Comics" in status
+    if scenario == "different":
+        assert "Arc publisher: Creator-Owned" in status
+    elif scenario in ("consensus", "alias"):
+        assert "Marvel Comics" in status
+        for view in ("list", "grid"):
+            assert (
+                "Marvel Comics"
+                in (await authenticated_client.get(f"/story-arcs?view_mode={view}")).text
+            )
+    else:
+        assert "Marvel" not in status
+    async with sec_db() as session:
+        arc = await session.get(StoryArc, aid)
+        assert (arc.publisher_id is None) == (scenario not in ("different", "alias"))
+
+
 async def _seed_placement_arc(
     factory: async_sessionmaker[AsyncSession],
     tmp_path: Path,
@@ -1297,12 +1466,13 @@ class TestStoryArcManagementUI:
         assert 'data-testid="story-arc-detail-cover-frame"' in response.text
         assert f'src="/api/v1/story-arcs/{arc_id}/cover?v=' in response.text
         assert 'data-testid="story-arc-detail-title-link"' in response.text
-        assert 'href="https://comicvine.example/story-arc/31"' in response.text
+        assert 'href="https://comicvine.gamespot.com/story-arc/4045-31/"' in response.text
+        assert 'href="https://comicvine.example/story-arc/31"' not in response.text
         assert "DC Comics" in response.text
         assert "Monitored" in response.text
         assert 'data-testid="story-arc-detail-meta-grid"' in response.text
         assert "Source" in response.text
-        assert "ComicVine" in response.text
+        assert "Comic Vine" in response.text
         assert "Arc files" in response.text
         assert 'data-testid="story-arc-arc-files-summary"' in response.text
         assert "No separate folder" in response.text
@@ -1349,7 +1519,7 @@ class TestStoryArcManagementUI:
         assert "owned" in response.text
         assert "1/3" in response.text
         assert "review" in response.text
-        assert "cvid" in response.text
+        assert "Comic Vine" in response.text.split('data-testid="story-arc-detail-footer-dock"')[1]
         assert "31" in response.text
         assert 'data-testid="story-arc-edit-form"' not in response.text
         assert 'name="include_upcoming"' not in response.text
