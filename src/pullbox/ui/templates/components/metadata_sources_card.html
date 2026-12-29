@@ -49,7 +49,7 @@
         <button type="button" class="icon-btn icon-btn-sm" aria-haspopup="dialog" aria-controls="arc-provider-review"
                 aria-label="Unlink {{ name }} {{ external_id }}" title="Unlink {{ name }} from this Story Arc"
                 data-arc-unlink hx-get="{{ unlink_url }}" hx-target="#arc-provider-review-content"
-                hx-indicator="#arc-unlink-loading" hx-swap="innerHTML" hx-push-url="false">
+                hx-indicator="#arc-unlink-loading" hx-swap="innerHTML settle:0ms" hx-push-url="false">
           {{ unlink_icon() }}
         </button>
       {% endif %}

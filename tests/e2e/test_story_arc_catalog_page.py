@@ -20,6 +20,7 @@ from pullbox.models import StoryArc
 from tests.e2e.accessibility import assert_no_axe_violations
 from tests.e2e.conftest import _TEST_COVER_PNG, _run_async_blocking
 from tests.e2e.story_arc_file_helpers import configure_arc_file_defaults
+from tests.e2e.story_arc_review_helpers import delay_review_binding, submit_review
 from tests.e2e.story_arc_timeout_helpers import assert_preview_times_out
 from tests.story_arc_catalog_fixtures import CatalogProvider
 
@@ -163,13 +164,14 @@ def test_existing_metron_order_preview_and_apply(authed_page, seeded_server):
         page.keyboard.press("Escape")
         expect(dialog).to_be_hidden()
         expect(preview).to_be_focused()
+        delay_review_binding(page)
         preview.click()
         expect(apply).to_be_visible()
         dialog.locator("input[name=fingerprint]").evaluate("el => el.value = '0'.repeat(64)")
-        apply.click()
+        submit_review(apply, "order")
         expect(body.get_by_role("alert")).to_contain_text("Nothing was applied")
         assert page.url == url
-        apply.click()
+        submit_review(apply, "order", keyboard=True)
         expect(page.get_by_text("Metron publication order applied.", exact=False)).to_be_visible()
         expect(page).to_have_url(url)
         preview.click()
@@ -643,9 +645,10 @@ def test_keyboard_catalog_add_and_refresh_preserve_reviewed_order(
     dialog.get_by_role("button", name="Close", exact=True).click()
     page.get_by_role("button", name="Switch to dark mode").click()
     page.set_viewport_size({"width": 1440, "height": 1000})
+    delay_review_binding(page)
     check.click()
     page.get_by_label("I reviewed these provider changes").check()
-    page.get_by_role("button", name="Save reviewed changes").click()
+    submit_review(save, "chapter", keyboard=True)
     expect(page.get_by_text("Provider changes saved.", exact=False)).to_be_visible()
     expect(page).to_have_url(arc_url)
     expect(page.locator("[data-membership-id]")).to_have_count(3)

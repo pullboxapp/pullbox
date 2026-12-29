@@ -7,7 +7,8 @@
 {% else %}
   {% set dialog_id, title, loading, failure = 'arc-provider-review', 'Review provider link', 'Loading provider chapters', 'Close this dialog and check the link again.' %}
 {% endif %}
-<dialog id="{{ dialog_id }}" x-ref="dialog" aria-labelledby="{{ dialog_id }}-title"
+{# Bind retry and follow-up forms before afterRequest exposes their controls. #}
+<dialog id="{{ dialog_id }}" x-ref="dialog" aria-labelledby="{{ dialog_id }}-title" hx-swap="innerHTML settle:0ms"
         class="m-auto max-w-full bg-transparent p-0 text-pb-text" style="width: min(92vw, 48rem)" @cancel.prevent="close()" @click.self="close()">
   {% call dialog_panel(dialog_id ~ "-title", title, "close()", "phase === 'saving'",
                        title_attrs={"x-ref":"title", "x-text":none if order_review or chapter_review else "unlinking ? 'Unlink metadata provider' : picking ? 'Link metadata provider' : 'Review provider link'"}) %}
@@ -31,6 +32,6 @@
       {% endif %}
     </footer>
     <div id="{{ dialog_id }}-content" class="flex min-h-0 flex-1 flex-col" x-ref="content"
-         x-show="phase === 'ready' || phase === 'saving'" hx-target="this" hx-swap="innerHTML" hx-push-url="false"></div>
+         x-show="phase === 'ready' || phase === 'saving'" hx-target="this" hx-push-url="false"></div>
   {% endcall %}
 </dialog>

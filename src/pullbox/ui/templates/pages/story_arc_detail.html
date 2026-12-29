@@ -60,7 +60,7 @@
       {% call(slot) metadata_sources_card("arc-metadata-heading") %}
         {% if slot == "providers" %}
           {% if story_arc.catalog_source_label or story_arc.catalog_detached %}
-          <div hx-get="/story-arcs/{{ story_arc.id }}/provider-links" hx-trigger="load, arc-provider-linked from:body" hx-swap="innerHTML">
+          <div hx-get="/story-arcs/{{ story_arc.id }}/provider-links" hx-trigger="load, arc-provider-linked from:body" hx-swap="innerHTML settle:0ms">
             <a href="/story-arcs/{{ story_arc.id }}/provider-links" class="btn-ghost btn-sm">View provider links</a>
           </div>
           {% else %}
@@ -70,7 +70,8 @@
           {% include "partials/story_arc_metadata_editor.html" %}
           {% if story_arc.catalog_source_label or story_arc.catalog_detached %}
           <button type="button" class="btn-ghost btn-sm" aria-haspopup="dialog" aria-controls="arc-provider-review"
-                  data-arc-link-picker hx-get="/story-arcs/{{ story_arc.id }}/link-provider" hx-target="#arc-provider-review-content" hx-indicator="#arc-link-picker-loading" hx-push-url="false">Link provider</button>
+                  data-arc-link-picker hx-get="/story-arcs/{{ story_arc.id }}/link-provider" hx-target="#arc-provider-review-content"
+                  hx-swap="innerHTML settle:0ms" hx-indicator="#arc-link-picker-loading" hx-push-url="false">Link provider</button>
           {% endif %}
           {% if story_arc.catalog_source_label %}
           <button type="button" class="btn-primary btn-sm" @click="refreshDetails({{ story_arc.id }})"

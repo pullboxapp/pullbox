@@ -41,6 +41,7 @@ from tests.e2e.pages.provider_link import (
     check_provider_picker,
     click_with_spinner,
 )
+from tests.e2e.story_arc_review_helpers import delay_review_binding, submit_review
 from tests.unit.test_source_arc_catalog_fetch import CatalogAdapter, registry
 
 pytestmark = pytest.mark.e2e
@@ -241,11 +242,12 @@ def test_search_then_review_and_link_without_a_suggestion(
     assert page.url == url
 
     unlink = card.get_by_role("button", name=f"Unlink Comic Vine {key}")
+    delay_review_binding(page)
     unlink.click()
     modal = page.get_by_role("dialog", name="Unlink metadata provider")
     expect(modal.get_by_text(f"Still linked: Metron {key}.")).to_be_visible()
     expect(modal.get_by_text("Automatic chapter updates", exact=False)).to_have_count(0)
-    modal.get_by_role("button", name="Unlink provider").click()
+    submit_review(modal.get_by_role("button", name="Unlink provider"), "provider")
     expect(modal).to_be_hidden()
     expect(card.get_by_role("button", name=f"Unlink Metron {key}")).to_be_visible()
     expect(unlink).to_have_count(0)
@@ -456,8 +458,9 @@ def test_link_review_stays_on_arc_and_only_body_scrolls(
     page.keyboard.press("Escape")
     expect(dialog).to_be_hidden()
     expect(opener).to_be_focused()
+    delay_review_binding(page)
     opener.click()
-    link.click()
+    submit_review(link, "provider", keyboard=width == 360)
     expect(dialog).to_be_hidden()
     expect(page.get_by_text("Provider linked.", exact=True)).to_be_visible()
     expect(opener).to_have_count(0)
