@@ -3,7 +3,8 @@
   data-testid="dashboard-mission-control"
   class="dashboard-mission-control"
   hx-get="/htmx/dashboard/briefing"
-  hx-trigger="every 30s [window.pullboxLiveUpdatesEnabled()], refresh"
+  hx-trigger="refresh"
+  {% if refresh_dashboard|default(false) %}hx-swap-oob="outerHTML"{% endif %}
   hx-swap="outerHTML"
 >
   <div data-testid="dashboard-mission-summary" class="dashboard-mission-control__summary">

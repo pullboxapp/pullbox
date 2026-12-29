@@ -49,7 +49,7 @@ def test_build_download_recent_activity_item_prefers_issue_series_label() -> Non
     assert item.summary == "Drifter #4"
     assert item.detail == "Imported via SABnzbd."
     assert item.time_label == "5m ago"
-    assert item.href == "/downloads?tab=history"
+    assert item.href == "/post-processing?tab=history&history_id=42#pp-history-item-42"
 
 
 def test_build_download_recent_activity_item_uses_title_when_issue_is_missing() -> None:

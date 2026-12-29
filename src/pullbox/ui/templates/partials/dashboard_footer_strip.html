@@ -1,6 +1,6 @@
 {% from "components/page_dock.html" import status_dock %}
 
-<div id="dashboard-footer-dock" data-testid="dashboard-footer-dock"{% if refresh_footer|default(false) %} hx-swap-oob="outerHTML"{% endif %}>
+<div id="dashboard-footer-dock" data-testid="dashboard-footer-dock"{% if refresh_dashboard|default(false) %} hx-swap-oob="outerHTML"{% endif %}>
   {{ status_dock(status_items=[
     {"label": "sys", "value": dashboard_view.footer.monitored_count|string ~ " monitored"},
     {"label": "alerts", "value": dashboard_view.footer.alert_count|string},

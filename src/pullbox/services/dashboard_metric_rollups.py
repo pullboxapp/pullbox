@@ -19,6 +19,8 @@ DASHBOARD_ROLLUP_KEYS = (
     "flow_through_rate",
     "client_reliability_rate",
     "storage_used_percent",
+    "library_bytes",
+    "owned_issues",
     "search_yield_rate",
     "import_failure_count",
     "unmatched_backlog",
@@ -77,6 +79,8 @@ def dashboard_rollup_payload(snapshot: DashboardSnapshot) -> DashboardRollupPayl
             float(snapshot.storage.used_percent),
             {"used_bytes": snapshot.storage.used_bytes},
         ),
+        "library_bytes": (float(snapshot.library.size_bytes), {}),
+        "owned_issues": (float(snapshot.library.owned), {}),
         "search_yield_rate": (
             float(snapshot.search_yield.rate or 0.0),
             {"searches": snapshot.search_yield.searches},

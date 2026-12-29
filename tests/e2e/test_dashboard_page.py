@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
-import pytest
+from datetime import UTC, datetime
 
-from tests.e2e.conftest import run_htmx_ajax_and_wait
+import pytest
+from playwright.sync_api import expect
+from sqlalchemy import delete
+
+from pullbox.database import get_session_factory
+from pullbox.utilities.models import JobState, JobType, UtilityJob
+from tests.e2e.conftest import _run_async_blocking, run_htmx_ajax_and_wait
 from tests.e2e.pages.dashboard import DashboardPage
 
 pytestmark = pytest.mark.e2e
@@ -73,16 +79,77 @@ class TestDashboardPage:
         authed_page.set_viewport_size({"width": 390, "height": 844})
         dashboard = DashboardPage(authed_page, seeded_server)
         dashboard.goto()
-        for _ in range(2):
+
+        async def set_job(present: bool) -> None:
+            async with get_session_factory().begin() as session:
+                if present:
+                    session.add(
+                        UtilityJob(
+                            id="dashboard-test",
+                            job_type=JobType.FILE_METADATA,
+                            display_name="Dashboard test job",
+                            state=JobState.COMPLETED,
+                            completed_at=datetime.now(UTC).isoformat(),
+                            warning_count=1,
+                        )
+                    )
+                else:
+                    await session.execute(
+                        delete(UtilityJob).where(UtilityJob.id == "dashboard-test")
+                    )
+
+        row = authed_page.get_by_test_id("dashboard-activity-utility-dashboard-test")
+        _run_async_blocking(set_job(True))
+        try:
             run_htmx_ajax_and_wait(
                 authed_page, "/htmx/dashboard/priorities", "#dashboard-attention-region"
             )
-            assert authed_page.locator("#dashboard-attention-region").count() == 1
-            assert authed_page.get_by_test_id("dashboard-alerts").count() == 1
-            assert authed_page.get_by_test_id("dashboard-download-exceptions").count() == 1
-            assert authed_page.get_by_test_id("dashboard-footer-dock").count() == 1
-            assert dashboard.gauge("monitored").is_visible()
-            assert authed_page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+            expect(row).to_contain_text("Partial")
+            href = row.get_by_role("link").get_attribute("href")
+            assert href == "/utilities?tab=history#utility-job-dashboard-test"
+            history = authed_page.request.get(seeded_server + href)
+            assert history.ok and 'id="utility-job-dashboard-test"' in history.text()
+        finally:
+            _run_async_blocking(set_job(False))
+        authed_page.locator("#dashboard-attention-region.htmx-settling").wait_for(state="detached")
+        with authed_page.expect_response("**/htmx/dashboard/priorities", timeout=5000):
+            authed_page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        expect(row).to_have_count(0)
+        for region in ("attention", "scoreboard", "mission-control", "recent-activity"):
+            assert authed_page.locator(f"#dashboard-{region}-region").count() == 1
+        assert authed_page.get_by_test_id("dashboard-alerts").count() == 1
+        assert authed_page.get_by_test_id("dashboard-download-exceptions").count() == 1
+        assert authed_page.get_by_test_id("dashboard-footer-dock").count() == 1
+        assert dashboard.gauge("monitored").is_visible()
+        assert authed_page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+    def test_only_visible_dashboard_polls_once_per_interval(
+        self, authed_page, seeded_server: str
+    ) -> None:  # type: ignore[no-untyped-def]
+        page = authed_page
+        page.clock.install()
+        DashboardPage(page, seeded_server).goto()
+        page.evaluate("""() => {
+            window.dashboardPolls = [];
+            document.addEventListener('htmx:beforeRequest', event => {
+                const path = event.detail.requestConfig.path;
+                if (path.startsWith('/htmx/dashboard/')) window.dashboardPolls.push(path);
+            });
+            Object.defineProperty(document, 'hidden', {configurable: true, value: true});
+        }""")
+        page.clock.fast_forward(31000)
+        assert page.evaluate("window.dashboardPolls") == []
+        page.evaluate("""() => {
+            delete document.hidden;
+            localStorage.setItem('pullbox-live-updates', 'paused');
+            document.dispatchEvent(new Event('visibilitychange'));
+        }""")
+        page.clock.fast_forward(31000)
+        assert page.evaluate("window.dashboardPolls") == []
+        page.evaluate("localStorage.removeItem('pullbox-live-updates')")
+        with page.expect_response("**/htmx/dashboard/priorities", timeout=5000):
+            page.clock.fast_forward(31000)
+        assert page.evaluate("window.dashboardPolls") == ["/htmx/dashboard/priorities"]
 
     def test_dashboard_download_exceptions_refresh_keeps_shell_stable_after_sidebar_toggle(
         self,

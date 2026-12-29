@@ -50,6 +50,7 @@
             {% set metadata_job = refresh or job.job_type == 'file_metadata' %}
             {% set checked = (job.completed_items or 0) + (job.failed_items or 0) + (job.skipped_items or 0) %}
             <tbody
+              id="utility-job-{{ job.id }}"
               class="table-body table-row-hover border-b border-pb-border last:border-b-0"
               {% if loop.index0 % 2 == 1 %}style="background-color: var(--pb-table-row-stripe)"{% endif %}
             >

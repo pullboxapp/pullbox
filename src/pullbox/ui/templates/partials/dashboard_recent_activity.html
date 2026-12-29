@@ -3,7 +3,8 @@
   data-testid="dashboard-recent-activity"
   class="dashboard-section"
   hx-get="/htmx/dashboard/recent-activity"
-  hx-trigger="every 15m [window.pullboxLiveUpdatesEnabled()], refresh"
+  hx-trigger="refresh"
+  {% if refresh_dashboard|default(false) %}hx-swap-oob="outerHTML"{% endif %}
   hx-swap="outerHTML"
 >
   <p class="dashboard-section__label">Recent Outcomes</p>
@@ -23,7 +24,7 @@
       {% for item in dashboard_view.recent_activity %}
         {% set outcome_led_class = "dashboard-led--off" %}
         {% set outcome_pill_class = "pill-neutral" %}
-        {% set outcome_type_label = item.kind|capitalize %}
+        {% set outcome_type_label = item.kind|replace("_", " ")|capitalize %}
         {% if item.kind == "acquired" %}
           {% set outcome_led_class = "dashboard-led--green" %}
           {% set outcome_pill_class = "pill-success" %}
@@ -32,6 +33,12 @@
           {% set outcome_led_class = "dashboard-led--blue" %}
           {% set outcome_pill_class = "pill-info" %}
           {% set outcome_type_label = "Import" %}
+        {% elif item.kind == "partial" %}
+          {% set outcome_led_class = "dashboard-led--amber" %}
+          {% set outcome_pill_class = "pill-warning" %}
+        {% elif item.kind == "completed" %}
+          {% set outcome_led_class = "dashboard-led--green" %}
+          {% set outcome_pill_class = "pill-success" %}
         {% elif item.kind == "failed" %}
           {% set outcome_led_class = "dashboard-led--red" %}
           {% set outcome_pill_class = "pill-error" %}
@@ -53,7 +60,7 @@
           </td>
           <td class="dashboard-table__mono">{{ item.time_label }}</td>
           <td class="r">
-            <a href="{{ item.href }}" class="dashboard-table__link">View →</a>
+            <a href="{{ item.href }}" aria-label="View {{ item.summary }}" class="dashboard-table__link">View →</a>
           </td>
         </tr>
       {% endfor %}

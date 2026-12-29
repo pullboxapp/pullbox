@@ -110,7 +110,9 @@ class DashboardPriorityBuilder:
             why_it_matters=(
                 "If disk pressure keeps climbing, downloads and imports will start to trip over it."
             ),
-            evidence=f"{snapshot.storage.used_percent:.1f}% used. {runway_label}.",
+            evidence=(
+                f"{snapshot.storage.used_percent:.1f}% of volume used. Estimate: {runway_label}."
+            ),
             trend_label=storage_growth_label(snapshot.storage),
             time_label=(
                 "This week"

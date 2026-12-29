@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
+from urllib.parse import urlencode
 
-from pullbox.models.download import DownloadClientType
+from pullbox.models.download import DownloadClientType, DownloadState
 from pullbox.models.import_job import ImportJobStatus
+from pullbox.services.post_processing_operation_progress import post_processing_history_url
 from pullbox.ui.dashboard_display import dashboard_relative_time_label
+from pullbox.utilities.job_outcomes import history_status_key
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from datetime import datetime
 
     from pullbox.models.download import DownloadHistory
     from pullbox.models.import_job import ImportJob
+    from pullbox.utilities.models import UtilityJob
 
 
 @dataclass(frozen=True)
@@ -42,9 +46,10 @@ def build_download_recent_activity_item(
         return None
 
     if download.issue is not None and download.issue.series is not None:
-        issue_label = (
-            f"{download.issue.series.title} #{format_issue_number(download.issue.issue_number)}"
+        number = download.issue.issue_number_text or format_issue_number(
+            download.issue.issue_number
         )
+        issue_label = f"{download.issue.series.title} #{number}"
     else:
         issue_label = download.title
 
@@ -54,10 +59,9 @@ def build_download_recent_activity_item(
         else str(download.download_client)
     )
     client_label = download_client_label(client_value)
+    imported = download.imported_at is not None or download.state == DownloadState.IMPORTED
     detail = (
-        f"Imported via {client_label}."
-        if download.imported_at is not None
-        else f"Download completed via {client_label}."
+        f"Imported via {client_label}." if imported else f"Download completed via {client_label}."
     )
 
     return (
@@ -68,7 +72,11 @@ def build_download_recent_activity_item(
             summary=issue_label,
             detail=detail,
             time_label=dashboard_relative_time_label(when, current_time),
-            href="/downloads?tab=history",
+            href=(
+                post_processing_history_url(download.id)
+                if imported
+                else "/downloads?tab=history&" + urlencode({"search": download.title})
+            ),
         ),
     )
 
@@ -107,4 +115,37 @@ def build_import_recent_activity_item(
             time_label=dashboard_relative_time_label(when, current_time),
             href="/import?tab=history",
         ),
+    )
+
+
+def build_utility_recent_activity_item(
+    job: UtilityJob, current_time: datetime
+) -> tuple[datetime, DashboardRecentActivityItemView] | None:
+    """Match Utilities History without surfacing configuration or raw errors."""
+    if not job.completed_at:
+        return None
+    try:
+        when = datetime.fromisoformat(job.completed_at)
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    kind = history_status_key(job)
+    counts = [
+        f"{count:,} {label}"
+        for count, label in (
+            (job.completed_items, "completed"),
+            (job.failed_items, "failed"),
+            (job.skipped_items, "skipped"),
+            (job.warning_count, "warning" if job.warning_count == 1 else "warnings"),
+        )
+        if count
+    ]
+    return when, DashboardRecentActivityItemView(
+        key=f"utility-{job.id}",
+        kind=kind,
+        summary=job.display_name,
+        detail=", ".join(counts) or "View details in Utilities history.",
+        time_label=dashboard_relative_time_label(when, current_time),
+        href=f"/utilities?tab=history#utility-job-{job.id}",
     )

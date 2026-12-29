@@ -109,6 +109,10 @@ class LibrarySummary:
     wanted: int = 0
     active: int = 0
     checks: int = 0
+    size_bytes: int = 0
+    new_files: int = 0
+    previous_bytes: int | None = None
+    previous_owned: int | None = None
 
 
 @dataclass(frozen=True)
@@ -125,6 +129,8 @@ class DashboardIntelligence:
     is_first_run: bool
     library: LibrarySummary
     review_debt: ReviewDebtSummary
+    search_yield: SearchYieldSummary
+    storage: StorageSummary
 
 
 @dataclass(frozen=True)
@@ -207,6 +213,9 @@ class SearchYieldSummary:
     previous_searches: int
     previous_matched_results: int
     previous_rate: float | None
+    results_found: int = 0
+    grabbed: int = 0
+    queued: int = 0
 
 
 @dataclass(frozen=True)

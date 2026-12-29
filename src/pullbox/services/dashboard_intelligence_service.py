@@ -86,19 +86,6 @@ from pullbox.services.dashboard_types import (
     StorageSummary as StorageSummary,
 )
 
-_ROLLUP_KEYS = (
-    "active_downloads",
-    "review_debt_total",
-    "release_risk_count",
-    "flow_through_rate",
-    "client_reliability_rate",
-    "storage_used_percent",
-    "search_yield_rate",
-    "import_failure_count",
-    "unmatched_backlog",
-    "health_problem_count",
-)
-
 logger = structlog.get_logger(__name__)
 
 _CACHE_WRITE_RETRY_ATTEMPTS = 2
@@ -222,6 +209,8 @@ class DashboardIntelligenceService:
         return DashboardIntelligence(
             library=snapshot.library,
             review_debt=snapshot.review_debt,
+            search_yield=snapshot.search_yield,
+            storage=snapshot.storage,
             briefing=briefing,
             priorities=tuple(priorities[:5]),
             scorecards=self._build_scorecards(snapshot),

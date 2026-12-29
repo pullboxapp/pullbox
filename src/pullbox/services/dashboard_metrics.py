@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, NamedTuple, Protocol, cast
 
@@ -142,6 +143,28 @@ class DashboardMetricLoader:
             current_time.astimezone(timezone.get_timezone()).date(),
             reference_metrics.get("release_risk_count"),
         )
+        size, added = (
+            await self._session.execute(
+                select(
+                    func.coalesce(func.sum(LibraryFile.file_size), 0),
+                    func.count().filter(
+                        LibraryFile.created_at >= window_start,
+                        LibraryFile.created_at < current_time,
+                    ),
+                )
+            )
+        ).one()
+        library = replace(
+            library,
+            size_bytes=int(size),
+            new_files=added,
+            previous_bytes=int(reference_metrics["library_bytes"])
+            if "library_bytes" in reference_metrics
+            else None,
+            previous_owned=int(reference_metrics["owned_issues"])
+            if "owned_issues" in reference_metrics
+            else None,
+        )
         downloads = await self.load_download_summary(
             window_start,
             previous_start,
@@ -183,27 +206,40 @@ class DashboardMetricLoader:
 
     async def load_reference_metrics(self, current_time: datetime) -> dict[str, float]:
         """Load previous-period rollups used as trend baselines."""
-        target_time = current_time - timedelta(days=7)
+        target = _hour_bucket_start(current_time - timedelta(days=7))
         values: dict[str, float] = {}
-        try:
-            for metric_key in (
-                "review_debt_total",
-                "release_risk_count",
-                "unmatched_backlog",
-                "health_problem_count",
-            ):
-                result = await self._session.execute(
-                    select(DashboardMetricRollup.value)
-                    .where(
-                        DashboardMetricRollup.metric_key == metric_key,
-                        DashboardMetricRollup.bucket_start <= target_time,
+        rollup = DashboardMetricRollup
+        # Older samples can inform risk trends, but not an exact seven-day net change.
+        latest = (
+            select(rollup.metric_key, func.max(rollup.bucket_start).label("bucket"))
+            .where(
+                rollup.bucket_start <= target,
+                rollup.metric_key.in_(
+                    (
+                        "review_debt_total",
+                        "release_risk_count",
+                        "unmatched_backlog",
+                        "health_problem_count",
+                        "library_bytes",
+                        "owned_issues",
                     )
-                    .order_by(DashboardMetricRollup.bucket_start.desc())
-                    .limit(1)
+                ),
+            )
+            .group_by(rollup.metric_key)
+            .subquery()
+        )
+        try:
+            rows = await self._session.execute(
+                select(rollup.metric_key, rollup.value, rollup.bucket_start).join(
+                    latest,
+                    (rollup.metric_key == latest.c.metric_key)
+                    & (rollup.bucket_start == latest.c.bucket),
                 )
-                value = result.scalar_one_or_none()
-                if value is not None:
-                    values[metric_key] = float(value)
+            )
+            for key, value, bucket in rows:
+                if key in ("library_bytes", "owned_issues") and bucket != target:
+                    continue
+                values[key] = float(value)
         except (OperationalError, DatabaseError) as exc:
             await self._rollback_after_cache_error()
             self._log_cache_error(cache_key="dashboard_metric_rollups", exc=exc)
@@ -447,11 +483,9 @@ class DashboardMetricLoader:
             await self._session.execute(
                 select(
                     func.count(SearchLog.id),
-                    func.coalesce(
-                        func.sum(SearchLog.results_grabbed + SearchLog.results_queued),
-                        0,
-                    ),
+                    func.coalesce(func.sum(SearchLog.results_grabbed), 0),
                     func.coalesce(func.sum(SearchLog.results_found), 0),
+                    func.coalesce(func.sum(SearchLog.results_queued), 0),
                 ).where(SearchLog.created_at >= window_start, SearchLog.created_at < current_time)
             )
         ).one()
@@ -468,13 +502,17 @@ class DashboardMetricLoader:
             )
         ).one()
 
-        current_matched = int(current_row[1] or 0)
+        grabbed, queued = int(current_row[1]), int(current_row[3])
+        current_matched = grabbed + queued
         current_found = int(current_row[2] or 0)
         previous_matched = int(previous_row[1] or 0)
         previous_found = int(previous_row[2] or 0)
 
         return SearchYieldSummary(
             searches=int(current_row[0] or 0),
+            results_found=current_found,
+            grabbed=grabbed,
+            queued=queued,
             matched_results=current_matched,
             rate=safe_percent(current_matched, current_found),
             previous_searches=int(previous_row[0] or 0),
@@ -737,6 +775,10 @@ class DashboardMetricLoader:
             return True
 
         existing = {str(metric_key): float(value) for metric_key, value in existing_rows}
+        if existing.get("library_bytes") != snapshot.library.size_bytes:
+            return True
+        if existing.get("owned_issues") != snapshot.library.owned:
+            return True
         if int(existing.get("review_debt_total", -1)) != snapshot.review_debt.total:
             return True
         if int(existing.get("release_risk_count", -1)) != snapshot.release_risk.next_72h_count:

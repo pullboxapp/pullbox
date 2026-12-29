@@ -1,19 +1,18 @@
 """Dashboard page and HTMX UI routes."""
 
-import shutil
+import hashlib
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from urllib.parse import urlencode
 
-import structlog
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import joinedload, load_only
 from starlette.responses import Response
 
 from pullbox.api.deps import AuthenticatedUser, DbSession
@@ -22,14 +21,12 @@ from pullbox.core.timezone import get_timezone
 from pullbox.models.download import DownloadHistory, DownloadState
 from pullbox.models.import_job import ImportJob, ImportJobStatus
 from pullbox.models.issue import Issue
-from pullbox.models.library import LibraryFile
-from pullbox.models.search_log import SearchLog
 from pullbox.models.series import Series
 from pullbox.services.dashboard_acquisition import acquisition_summary
 from pullbox.services.dashboard_downloads import download_exceptions
-from pullbox.services.dashboard_helpers import count_label, oldest_age_label
+from pullbox.services.dashboard_helpers import count_label, oldest_age_label, storage_runway_label
 from pullbox.services.dashboard_intelligence_service import DashboardIntelligence
-from pullbox.services.dashboard_storage_path import resolve_dashboard_storage_path
+from pullbox.services.dashboard_types import LibrarySummary
 from pullbox.services.download_operation_progress import download_recovery_url
 from pullbox.services.issue_acquisition import acquiring
 from pullbox.services.post_processing_operation_progress import post_processing_history_url
@@ -56,11 +53,11 @@ from pullbox.ui.dashboard_recent_activity import (
 from pullbox.ui.dashboard_recent_activity import (
     build_download_recent_activity_item,
     build_import_recent_activity_item,
+    build_utility_recent_activity_item,
 )
 from pullbox.ui.formatters import format_localtime
 from pullbox.ui.reading_presenters import ReadingIssueCardView, present_reading_issues
-
-logger = structlog.get_logger(__name__)
+from pullbox.utilities.models import JobState, UtilityJob
 
 router = APIRouter()
 
@@ -123,6 +120,11 @@ class DashboardMissionControlView:
     recent_activity: tuple[DashboardRecentActivityItemView, ...]
     footer: DashboardFooterStripView
     all_clear: bool
+
+    @property
+    def revision(self) -> str:
+        """The poll cache compares only the attention region, not its sibling swaps."""
+        return hashlib.sha256(repr(self).encode()).hexdigest()
 
 
 _GetTemplates = Callable[[], Jinja2Templates]
@@ -203,7 +205,7 @@ async def dashboard(
 ) -> Response:
     """Render the dashboard as an executive operations briefing."""
     phase_started = time.monotonic()
-    dashboard_payload = await load_dashboard_intelligence(session, allow_rollup_refresh=True)
+    dashboard_payload = await load_dashboard_intelligence(session, allow_rollup_refresh=False)
     request.state.dashboard_intelligence_ms = round(
         (time.monotonic() - phase_started) * 1000,
         2,
@@ -367,7 +369,6 @@ async def build_dashboard_view(
 ) -> DashboardMissionControlView:
     """Build the mission-control dashboard presenter from live app data."""
     current_time = dashboard.freshness
-    window_start = current_time - timedelta(days=7)
 
     series_counts = (
         await session.execute(
@@ -390,57 +391,12 @@ async def build_dashboard_view(
         round(100 * library.monitored_owned / library.monitored) if library.monitored else 0
     )
 
-    imported_time_expr = func.coalesce(
-        DownloadHistory.imported_at,
-        DownloadHistory.completed_at,
-        DownloadHistory.updated_at,
-    )
-    imported_this_week = int(
-        (
-            await session.execute(
-                select(func.count(DownloadHistory.id)).where(
-                    or_(
-                        DownloadHistory.imported_at.is_not(None),
-                        DownloadHistory.state == DownloadState.IMPORTED,
-                    ),
-                    imported_time_expr >= window_start,
-                    imported_time_expr < current_time,
-                )
-            )
-        ).scalar_one()
-        or 0
-    )
-
-    library_metrics = (
-        await session.execute(
-            select(
-                func.coalesce(func.sum(LibraryFile.file_size), 0),
-                func.coalesce(
-                    func.sum(
-                        case(
-                            (LibraryFile.file_modified_at >= window_start, LibraryFile.file_size),
-                            else_=0,
-                        )
-                    ),
-                    0,
-                ),
-            )
-        )
-    ).one()
-    library_size_bytes = int(library_metrics[0] or 0)
-    weekly_library_growth_bytes = int(library_metrics[1] or 0)
-
     active_download_count = dashboard.live_pulse.active_downloads
     download_exceptions = tuple(await load_dashboard_download_exceptions(session, current_time))
     recent_activity = tuple(await load_dashboard_recent_activity(session, current_time))
     alerts = tuple(build_dashboard_alert_rows(dashboard))
-    search_quality_percent, search_quality_delta = await load_dashboard_search_quality(
-        session,
-        window_start=window_start,
-        current_time=current_time,
-        first_run=dashboard.is_first_run,
-    )
-    storage_free_bytes, storage_delta = await load_dashboard_storage_strip(session, dashboard)
+    search = dashboard.search_yield
+    storage = dashboard.storage
 
     gauges = (
         DashboardGaugeView(
@@ -514,31 +470,38 @@ async def build_dashboard_view(
             key="issues-owned",
             label="Issues Owned",
             value_label=f"{owned_count:,}",
-            delta_label=dashboard_weekly_count_delta(imported_this_week, dashboard.is_first_run),
+            delta_label=(
+                _net_change(library.owned - library.previous_owned)
+                if library.previous_owned is not None
+                else f"of {total_issues:,} issues"
+            ),
         ),
         DashboardScoreboardItemView(
             key="library-size",
             label="Library Size",
-            value_label=_filesize(library_size_bytes),
-            delta_label=(
-                f"+{_filesize(weekly_library_growth_bytes)} this week"
-                if weekly_library_growth_bytes > 0
-                else (
-                    "Collecting baseline" if dashboard.is_first_run else "No file growth this week"
-                )
-            ),
+            value_label=_filesize(library.size_bytes),
+            delta_label=_library_change(library),
         ),
         DashboardScoreboardItemView(
             key="storage-free",
-            label="Storage Free",
-            value_label=_filesize(storage_free_bytes),
-            delta_label=storage_delta,
+            label="Disk Free",
+            value_label=_filesize(storage.free_bytes) if storage.total_bytes else "Unavailable",
+            delta_label=(
+                f"Volume estimate: {storage_runway_label(storage)}"
+                if storage.total_bytes
+                else "Check the library volume"
+            ),
         ),
         DashboardScoreboardItemView(
-            key="search-quality",
-            label="Search Quality",
-            value_label=search_quality_percent,
-            delta_label=search_quality_delta,
+            key="search-yield",
+            label="Search Yield",
+            value_label=f"{search.rate:.0f}%" if search.rate is not None else "N/A",
+            delta_label=(
+                f"{search.grabbed:,} grabbed, {search.queued:,} for review"
+                f" of {search.results_found:,} results in 7 days"
+                if search.results_found
+                else "No results in 7 days"
+            ),
         ),
     )
 
@@ -636,57 +599,19 @@ def build_dashboard_alert_rows(
     return rows
 
 
-async def load_dashboard_search_quality(
-    session: AsyncSession,
-    *,
-    window_start: datetime,
-    current_time: datetime,
-    first_run: bool,
-) -> tuple[str, str]:
-    """Return the search-quality scoreboard value and delta label."""
-    row = (
-        await session.execute(
-            select(
-                func.coalesce(func.sum(SearchLog.results_found), 0),
-                func.coalesce(func.sum(SearchLog.results_grabbed + SearchLog.results_queued), 0),
-                func.coalesce(func.sum(SearchLog.results_rejected), 0),
-            ).where(SearchLog.created_at >= window_start, SearchLog.created_at < current_time)
-        )
-    ).one()
-
-    found_count = int(row[0] or 0)
-    matched_count = int(row[1] or 0)
-    rejected_count = int(row[2] or 0)
-    if found_count <= 0:
-        return ("—", "Collecting baseline" if first_run else "No search results this week")
-
-    quality_rate = round((matched_count / found_count) * 100)
-    rejection_rate = round((rejected_count / found_count) * 100)
-    return (f"{quality_rate}%", f"{rejection_rate}% rejection rate")
+def _net_change(delta: int, *, size: bool = False) -> str:
+    if not delta:
+        return "No net change in 7 days"
+    amount = _filesize(abs(delta)) if size else f"{abs(delta):,}"
+    return f"{'+' if delta > 0 else '-'}{amount} in 7 days"
 
 
-async def load_dashboard_storage_strip(
-    session: AsyncSession,
-    dashboard: DashboardIntelligence,
-) -> tuple[int, str]:
-    """Return storage-free bytes plus the runway label for the scoreboard."""
-    storage_path = await resolve_dashboard_storage_path(session)
-    try:
-        free_bytes = int(shutil.disk_usage(storage_path).free)
-    except OSError as exc:
-        logger.warning(
-            "dashboard.storage_usage.disk_usage_failed",
-            path=str(storage_path),
-            error=str(exc),
-        )
-        free_bytes = 0
-    storage_card = next(
-        (scorecard for scorecard in dashboard.scorecards if scorecard.key == "storage-runway"),
-        None,
-    )
-    if storage_card is None:
-        return (free_bytes, "Runway unavailable")
-    return (free_bytes, storage_card.value_label)
+def _library_change(library: LibrarySummary) -> str:
+    if library.previous_bytes is not None:
+        return _net_change(library.size_bytes - library.previous_bytes, size=True)
+    if not library.new_files:
+        return "No new files in 7 days"
+    return f"{library.new_files:,} new file{'' if library.new_files == 1 else 's'} in 7 days"
 
 
 async def load_dashboard_recent_activity(
@@ -700,7 +625,20 @@ async def load_dashboard_recent_activity(
         (
             await session.execute(
                 select(DownloadHistory)
-                .options(joinedload(DownloadHistory.issue).joinedload(Issue.series))
+                .options(
+                    load_only(
+                        DownloadHistory.title,
+                        DownloadHistory.state,
+                        DownloadHistory.download_client,
+                        DownloadHistory.imported_at,
+                        DownloadHistory.completed_at,
+                        DownloadHistory.updated_at,
+                    ),
+                    joinedload(DownloadHistory.issue)
+                    .load_only(Issue.issue_number, Issue.issue_number_text)
+                    .joinedload(Issue.series)
+                    .load_only(Series.title),
+                )
                 .where(
                     or_(
                         DownloadHistory.imported_at.is_not(None),
@@ -714,9 +652,10 @@ async def load_dashboard_recent_activity(
                         DownloadHistory.imported_at,
                         DownloadHistory.completed_at,
                         DownloadHistory.updated_at,
-                    ).desc()
+                    ).desc(),
+                    DownloadHistory.id.desc(),
                 )
-                .limit(6)
+                .limit(5)
             )
         )
         .scalars()
@@ -737,9 +676,21 @@ async def load_dashboard_recent_activity(
         (
             await session.execute(
                 select(ImportJob)
+                .options(
+                    load_only(
+                        ImportJob.import_completed_at,
+                        ImportJob.updated_at,
+                        ImportJob.status,
+                        ImportJob.total_files_imported,
+                        ImportJob.total_files_failed,
+                    )
+                )
                 .where(ImportJob.status.in_((ImportJobStatus.COMPLETED, ImportJobStatus.FAILED)))
-                .order_by(func.coalesce(ImportJob.import_completed_at, ImportJob.updated_at).desc())
-                .limit(4)
+                .order_by(
+                    func.coalesce(ImportJob.import_completed_at, ImportJob.updated_at).desc(),
+                    ImportJob.id.desc(),
+                )
+                .limit(5)
             )
         )
         .scalars()
@@ -748,6 +699,35 @@ async def load_dashboard_recent_activity(
 
     for job in import_rows:
         activity_item = build_import_recent_activity_item(job, current_time)
+        if activity_item is not None:
+            recent_items.append(activity_item)
+
+    jobs = await session.scalars(
+        select(UtilityJob)
+        .options(
+            load_only(
+                UtilityJob.display_name,
+                UtilityJob.job_type,
+                UtilityJob.state,
+                UtilityJob.completed_at,
+                UtilityJob.completed_items,
+                UtilityJob.failed_items,
+                UtilityJob.skipped_items,
+                UtilityJob.warning_count,
+                UtilityJob.error_message,
+            )
+        )
+        .where(
+            UtilityJob.state.in_(
+                (JobState.COMPLETED, JobState.FAILED, JobState.CANCELLED, JobState.ROLLED_BACK)
+            ),
+            UtilityJob.completed_at.is_not(None),
+        )
+        .order_by(UtilityJob.completed_at.desc(), UtilityJob.id.desc())
+        .limit(5)
+    )
+    for utility in jobs:
+        activity_item = build_utility_recent_activity_item(utility, current_time)
         if activity_item is not None:
             recent_items.append(activity_item)
 
@@ -766,7 +746,7 @@ async def dashboard_briefing_partial(
     session: DbSession,
 ) -> Response:
     """Return the mission-control header fragment for HTMX refreshes."""
-    dashboard_payload = await load_dashboard_intelligence(session, allow_rollup_refresh=True)
+    dashboard_payload = await load_dashboard_intelligence(session, allow_rollup_refresh=False)
     dashboard_view = await build_dashboard_view(session, dashboard_payload)
     return _templates().TemplateResponse(
         request,
@@ -835,7 +815,7 @@ async def dashboard_priorities_partial(
             user,
             dashboard=dashboard_payload,
             dashboard_view=dashboard_view,
-            refresh_footer=True,
+            refresh_dashboard=True,
         ),
     )
 

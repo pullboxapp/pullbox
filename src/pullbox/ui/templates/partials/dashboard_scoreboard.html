@@ -3,7 +3,8 @@
   data-testid="dashboard-scoreboard"
   class="dashboard-scoreboard"
   hx-get="/htmx/dashboard/scoreboard"
-  hx-trigger="every 5m [window.pullboxLiveUpdatesEnabled()], refresh"
+  hx-trigger="refresh"
+  {% if refresh_dashboard|default(false) %}hx-swap-oob="outerHTML"{% endif %}
   hx-swap="outerHTML"
 >
   {% for item in dashboard_view.scoreboard %}

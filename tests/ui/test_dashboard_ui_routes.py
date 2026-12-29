@@ -349,6 +349,9 @@ class TestDashboardRouteContracts:
         initial = await authenticated_client.get("/")
         assert 'data-testid="dashboard-quiet-note"' in initial.text
         assert 'hx-get="/htmx/dashboard/priorities"' in initial.text
+        region = initial.text.split('data-testid="dashboard-page"', 1)[1].split("</main>", 1)[0]
+        assert region.count('hx-trigger="every ') == 1
+        assert "!document.hidden" in region
         async with sec_db() as s:
             series = Series(title="Presents", sort_title="Presents", monitored=False)
             s.add(series)
@@ -365,6 +368,10 @@ class TestDashboardRouteContracts:
             s.add(match)
             await s.commit()
             alerts = await authenticated_client.get("/htmx/dashboard/priorities")
+            assert alerts.text.count('hx-swap-oob="outerHTML"') == 4
+            assert "dashboard-continue-reading" not in alerts.text
+            for region_id in ("mission-control", "scoreboard", "recent-activity"):
+                assert f'id="dashboard-{region_id}-region"' in alerts.text
             assert 'data-testid="dashboard-alert-review-matches"' in alerts.text
             assert f"/intervention?tab=queue&amp;search=series:{series.id}" in alerts.text
             assert "Presents · 1 issue" in alerts.text
@@ -481,19 +488,19 @@ class TestDashboardRouteContracts:
                 measured_paths.append(str(path))
                 return SimpleNamespace(total=10_000, used=2_000, free=8_000)
 
-            monkeypatch.setattr(dashboard_routes.shutil, "disk_usage", _disk_usage)
-            dashboard = SimpleNamespace(
-                scorecards=(SimpleNamespace(key="storage-runway", value_label="8 TB runway"),)
+            monkeypatch.setattr(
+                "pullbox.services.dashboard_intelligence_service.shutil.disk_usage", _disk_usage
             )
-
-            free_bytes, delta = await dashboard_routes.load_dashboard_storage_strip(
-                session,
-                dashboard,
+            dashboard = await dashboard_routes.load_dashboard_intelligence(
+                session, allow_rollup_refresh=False
             )
+            view = await dashboard_routes.build_dashboard_view(session, dashboard)
 
         assert measured_paths == [str(managed_root)]
-        assert free_bytes == 8_000
-        assert delta == "8 TB runway"
+        assert dashboard.storage.free_bytes == 8_000
+        card = next(card for card in view.scoreboard if card.key == "storage-free")
+        assert card.value_label == "7.8 KB"
+        assert "volume" in card.delta_label.lower()
 
     async def test_dashboard_shows_download_exception_all_clear_banner_when_needed(
         self,
