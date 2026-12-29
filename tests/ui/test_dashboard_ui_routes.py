@@ -402,6 +402,37 @@ class TestDashboardRouteContracts:
         assert "Open reading queue" in response.text
         assert 'hx-trigger="every 3s"' not in response.text
 
+    async def test_dashboard_reads_keep_private_progress_out_of_shared_refreshes(
+        self, authenticated_client, unauthenticated_client, sec_db, sec_user, monkeypatch
+    ) -> None:  # type: ignore[no-untyped-def]
+        from sqlalchemy import func, select
+
+        from pullbox.models.user import User
+        from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
+        from tests.ui.test_reading_ui_routes import _seed_reading_items
+
+        monkeypatch.setattr("pullbox.database.get_session_factory", lambda: sec_db)
+        await _seed_reading_items(sec_db, sec_user, count=1, mode="continue")
+        async with sec_db.begin() as session:
+            other = User(username="other-reader", password_hash="unused")
+            session.add(other)
+            await session.flush()
+            token = AuthService.create_session_token(other.id, other.session_version)
+        unauthenticated_client.cookies.set(SESSION_COOKIE_NAME, token)
+        for client, expected in ((authenticated_client, 1), (unauthenticated_client, 0)):
+            for url in ("/", "/htmx/dashboard/continue-reading"):
+                response = await client.get(url)
+                assert response.status_code == 200
+                assert response.text.count('data-testid="reading-card"') == expected
+            for url in ("/htmx/dashboard/briefing", "/htmx/dashboard/priorities"):
+                response = await client.get(url)
+                assert response.status_code == 200
+                assert 'data-testid="reading-card"' not in response.text
+                assert "dashboard-continue-reading" not in response.text
+        async with sec_db() as session:
+            assert await session.scalar(select(func.count(DashboardMetricRollup.id))) == 0
+            assert await session.scalar(select(func.count(DashboardStorageSnapshot.id))) == 0
+
     async def test_dashboard_continue_shelf_shows_progress_for_large_compendium(
         self,
         authenticated_client,

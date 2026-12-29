@@ -298,7 +298,7 @@ async def load_dashboard_download_exceptions(
         issue_label = "Issue context unavailable."
         if download.issue is not None and download.issue.series is not None:
             issue_label = (
-                f"{download.issue.series.title} · #{_issue_number(download.issue.issue_number)}"
+                f"{download.issue.series.title} · #{download.issue.effective_issue_number_text}"
             )
 
         when = download.updated_at

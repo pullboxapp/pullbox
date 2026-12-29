@@ -130,8 +130,15 @@ class TestPullListPage:
             gauge = page.get_by_test_id("pull-list-gauge-series").locator("span")
             expect(gauge).to_be_visible()
             before = int(gauge.text_content())
-            view.select_dropdown_option("pull-list-filter-select", "paused")
             button = page.get_by_test_id(f"pull-list-toggle-monitor-{sid}")
+
+            def select_filter(value: str) -> None:
+                view.select_dropdown_option("pull-list-filter-select", value)
+                view.wait_for_query_param("filter", value)
+                # The replacement row is visible before HTMX attaches its click handlers.
+                expect(page.locator("#pull-list-results-body.htmx-settling")).to_have_count(0)
+
+            select_filter("paused")
             button.click()
             dialog = page.locator("#pb-confirm-dialog")
             expect(dialog).to_contain_text("1 issue will become Wanted.")
@@ -140,11 +147,15 @@ class TestPullListPage:
             expect(button).to_be_focused()
             expect(gauge).to_have_text(str(before))
             button.click()
-            dialog.get_by_role("button", name="Resume monitoring").click()
+            with page.expect_response(f"**/pull-list/{sid}/monitoring") as resume:
+                dialog.get_by_role("button", name="Resume monitoring").click()
+            assert resume.value.ok
             expect(gauge).to_have_text(str(before + 1))
             expect(button).to_have_count(0)
-            view.select_dropdown_option("pull-list-filter-select", "wanted")
-            button.click()
+            select_filter("wanted")
+            with page.expect_response(f"**/pull-list/{sid}/monitoring") as pause:
+                button.click()
+            assert pause.value.ok
             expect(button).to_have_count(0)
             expect(gauge).to_have_text(str(before))
         finally:
