@@ -292,10 +292,13 @@ async def test_expired_and_unapproved_artwork_never_fetch(client, calls, monkeyp
 async def test_issue_cover_does_not_send_the_browser_to_proxied_provider(client):
     from types import SimpleNamespace
 
+    from pullbox.services.detail_acquisition import DetailState
     from pullbox.ui.routes import templates
 
     assert (await client.put(PATH, json=SETTINGS)).status_code == 200
     html = templates.env.get_template("partials/issue_detail_hero.html").render(
+        action=DetailState("wanted", False, False, False, False, False),
+        detail=SimpleNamespace(provider=None, publication=()),
         issue=SimpleNamespace(
             id=1,
             cover_url=METRON_IMAGE,

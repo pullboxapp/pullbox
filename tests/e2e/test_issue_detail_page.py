@@ -249,6 +249,21 @@ def untagged_import_preview(authed_page):
 class TestIssueDetailPage:
     """Behavior-first E2E coverage for /issues/{id}."""
 
+    def test_physical_details_fit_and_distinguish_catalog_from_file(
+        self, authed_page, seeded_server: str
+    ) -> None:
+        IssueDetailPage(authed_page, seeded_server).goto(1)
+        strip = authed_page.get_by_test_id("issue-detail-stat-strip")
+        expect(authed_page.get_by_test_id("issue-catalog-pages")).to_have_text("32")
+        expect(authed_page.get_by_test_id("issue-file-pages")).to_have_text("3")
+        expect(authed_page.get_by_test_id("issue-publication")).to_contain_text("Single Issue")
+        for width in (1280, 375):
+            authed_page.set_viewport_size({"width": width, "height": 768})
+            expect(strip).to_be_visible()
+            assert strip.evaluate("""el => [el,...el.querySelectorAll("p")].every(
+                item => item.scrollWidth <= item.clientWidth + 1
+            )""")
+
     def test_busy_issue_routes_to_review_instead_of_duplicate_acquisition(
         self, authed_page, seeded_server: str
     ) -> None:

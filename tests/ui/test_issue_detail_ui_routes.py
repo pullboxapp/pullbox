@@ -158,6 +158,33 @@ async def seeded_issue_detail_ui_data(sec_db) -> dict[str, int]:  # type: ignore
 class TestIssueDetailRouteContracts:
     """Verify the server-side issue-detail rendering contract."""
 
+    async def test_detail_dates_and_distinct_page_counts(
+        self, authenticated_client, seeded_issue_detail_ui_data
+    ) -> None:
+        from pullbox.ui.formatters import format_localtime
+
+        ids = seeded_issue_detail_ui_data
+        iid = ids["owned_issue_id"]
+        sid = ids["series_id"]
+        for url in (
+            f"/issues/{iid}",
+            f"/htmx/issues/{iid}/metadata",
+            f"/htmx/issues/{iid}/reading",
+        ):
+            html = (await authenticated_client.get(url)).text
+            assert "Cover date" in html and "Store date" in html
+            assert format_localtime(date(2016, 6, 1)) in html
+            assert format_localtime(date(2016, 5, 25)) in html
+            assert "Catalog pages" in html and 'data-testid="issue-file-pages">37<' in html
+            assert "Single Issue" in html and "Release Date" not in html
+        for url in (f"/series/{sid}", f"/htmx/series/{sid}/issues"):
+            html = (await authenticated_client.get(url)).text
+            assert 'datetime="2016-05-25"' in html
+            assert 'datetime="2016-07-01"' in html
+            assert "Cover date" in html
+        html = (await authenticated_client.get(f"/issues/{ids['wanted_issue_id']}")).text
+        assert 'data-testid="issue-file-pages">Unknown<' in html
+
     async def test_pending_actions_and_exact_intervention_scope(
         self, authenticated_client, seeded_issue_detail_ui_data, sec_db
     ) -> None:

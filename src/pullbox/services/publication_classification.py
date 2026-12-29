@@ -507,11 +507,12 @@ async def classifications(
     editor: bool,
     issue_values: dict[int, SavedMetadataBaseline] | None = None,
     include_registered_file: bool = True,
+    priority: FieldPriority | None = None,
 ) -> list[PublicationRead]:
     """Resolve a page in input order, with no per-issue queries or provider requests."""
     if not targets:
         return []
-    priority = FieldPriority(await read_source_policies(session))
+    priority = priority or FieldPriority(await read_source_policies(session))
     series_ids = {t.series_id for t in targets}
     issue_ids = {t.issue_id for t in targets if t.issue_id is not None}
     series_rows = await _observations(session, series_ids, issue=False)

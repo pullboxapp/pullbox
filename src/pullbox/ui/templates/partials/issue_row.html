@@ -46,7 +46,13 @@
     {% endif %}
   </td>
   <td class="series-domain-issue-date hidden sm:table-cell">
-    {{ issue.release_date or "—" }}
+    {% set day = issue.store_date or issue.release_date %}
+    {% if day %}
+      <time datetime="{{ day.isoformat() }}">{{ day|localtime }}</time>
+      {% if not issue.store_date %}<span class="block text-xs text-pb-text-sec">Cover date</span>{% endif %}
+    {% else %}
+      &mdash;
+    {% endif %}
   </td>
   {% if reader_enabled %}
   <td class="series-domain-issue-reading hidden sm:table-cell" data-testid="series-issue-reading">

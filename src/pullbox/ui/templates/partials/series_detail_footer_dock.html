@@ -11,7 +11,7 @@
   {"label": "acquisition", "value": (((owned_count / total_issue_count * 100)|round|int) if total_issue_count > 0 else 0)|string ~ "%"},
   {"label": "owned", "value": _owned_label},
   {"label": "wanted", "value": wanted_count|string},
-  {"label": "cvid", "value": (series.comicvine_id|string) if series.comicvine_id else "Unlinked"},
+  {"label": "needs review", "value": review_count|string},
 ] %}
 
 {{ page_dock(

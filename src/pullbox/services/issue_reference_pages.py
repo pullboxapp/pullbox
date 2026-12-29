@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
     from pullbox.schemas.metadata_snapshot import MetadataSnapshot
     from pullbox.schemas.metadata_sources import ProviderIssueRead, SourcePolicyRead
+    from pullbox.services.locg_editions import Edition
     from pullbox.services.metadata_series_refresh_state import RefreshEntityState
 
 
@@ -60,12 +61,23 @@ async def issue_pages(
     claims: list[IssueExternalIdentity],
     policies: tuple[SourcePolicyRead, ...],
 ) -> dict[int, tuple[ProviderIssueLink, ...]]:
-    verified = [c for c in claims if c.verification_state is IdentityVerificationState.VERIFIED]
-    ranks: dict[IdentityNamespace, int] = {}
-    cached: dict[str, str] = {}
     metron = next(
         (i.external_id for i in parent.identities if i.namespace is IdentityNamespace.METRON), None
     )
+    return await verified_pages(session, claims, policies, metron, parent.edition)
+
+
+async def verified_pages(
+    session: AsyncSession,
+    claims: list[IssueExternalIdentity],
+    policies: tuple[SourcePolicyRead, ...],
+    metron: str | None,
+    edition: Edition | None,
+) -> dict[int, tuple[ProviderIssueLink, ...]]:
+    """Build the same links for display and synchronization without running a refresh."""
+    verified = [c for c in claims if c.verification_state is IdentityVerificationState.VERIFIED]
+    ranks: dict[IdentityNamespace, int] = {}
+    cached: dict[str, str] = {}
     for policy in policies:
         ns = policy.identity_namespace
         if policy.enabled:
@@ -86,12 +98,8 @@ async def issue_pages(
     for claim in verified:
         ns, key = claim.identity_namespace, claim.external_id
         address = claim.resource_url
-        if (
-            ns is IdentityNamespace.LOCG
-            and parent.edition
-            and parent.edition.issue_id == claim.issue_id
-        ):
-            address = parent.edition.url
+        if ns is IdentityNamespace.LOCG and edition and edition.issue_id == claim.issue_id:
+            address = edition.url
         if ns is IdentityNamespace.METRON and not address:
             address = cached.get(key)
         if url := ProviderIssueLink.page(ns, key, address):

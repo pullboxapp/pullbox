@@ -2,13 +2,13 @@
 
 {% set _status_led = "green" if action.status == "owned" else "amber" if action.status in ["wanted", "downloading"] else "off" %}
 {% set _status_value = action.status|replace("_", " ")|title %}
-{% set _file_or_release = issue.library_file.file_size|filesize ~ " · " ~ issue.library_file.file_format.value|upper if issue.library_file else (issue.release_date|string if issue.release_date else "Unknown") %}
-{% set _file_or_release_label = "file" if issue.library_file else "release" %}
+{% set day = issue.store_date or issue.release_date %}
+{% set _file_or_release = issue.library_file.file_size|filesize ~ " · " ~ issue.library_file.file_format.value|upper if issue.library_file else (day|localtime if day else "Unknown") %}
+{% set _file_or_release_label = "file" if issue.library_file else ("cover date" if not issue.store_date and day else "store date") %}
 {% set _status_items = [
   {"led": _status_led, "label": "status", "value": _status_value},
   {"label": "series", "value": issue.series.title},
   {"label": _file_or_release_label, "value": _file_or_release},
-  {"label": "cvid", "value": (issue.comicvine_id|string) if issue.comicvine_id else "Unlinked"},
 ] %}
 
 {{ status_dock(status_items=_status_items) }}

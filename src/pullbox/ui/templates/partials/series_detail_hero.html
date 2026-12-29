@@ -1,6 +1,5 @@
 {% from "components/status_badge.html" import status_badge %}
 
-{% set series_comicvine_link = series.comicvine_url or ("https://comicvine.gamespot.com/volume/4050-" ~ series.comicvine_id ~ "/" if series.comicvine_id else None) %}
 {% set series_year_label = format_series_year_label(series.year_start, series.year_end, series.status) %}
 {% set series_title_parts = series.title.split(" ", 1) %}
 {% set cover_src = series_cover_url(series) %}
@@ -38,14 +37,15 @@
     <div data-testid="series-detail-hero-summary-panel" class="detail-summary-panel">
       <div data-testid="series-detail-header">
         <h2 data-testid="series-detail-title" class="series-domain-hero-title">
-          {% if series_comicvine_link %}
+          {% if detail.provider %}
             <a
-              href="{{ series_comicvine_link }}"
+              href="{{ detail.provider.url }}"
               target="_blank"
               rel="noopener"
               data-testid="series-detail-title-link"
               class="series-domain-hero-title-link"
-              aria-label="Open {{ series.title }} on ComicVine"
+              aria-label="Open {{ series.title }} on {{ detail.provider.label }}"
+              title="View on {{ detail.provider.label }}"
             >
               {{ series_title_parts[0]|upper }}{% if series_title_parts|length > 1 %} <span>{{ series_title_parts[1]|upper }}</span>{% endif %}
             </a>
@@ -102,16 +102,8 @@
       <p class="series-domain-info-value mono">{{ series_year_label }}</p>
     </div>
     <div class="series-domain-info-box">
-      <p class="series-domain-info-label">ComicVine</p>
-      <p class="series-domain-info-value">
-        {% if series.comicvine_url %}
-        <a href="{{ series.comicvine_url }}" target="_blank" rel="noopener" class="mono">{{ series.comicvine_id }}</a>
-        {% elif series.comicvine_id %}
-        <span class="mono">{{ series.comicvine_id }}</span>
-        {% else %}
-        Unlinked
-        {% endif %}
-      </p>
+      <p class="series-domain-info-label">Publication</p>
+      <p class="series-domain-info-value" data-testid="series-publication">{{ detail.publication|join(" / ") or "Unknown" }}</p>
     </div>
     {% if series.path %}
     <div class="series-domain-info-box series-domain-info-box-wide">

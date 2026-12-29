@@ -1,6 +1,5 @@
 {% from "components/status_badge.html" import status_badge %}
 
-{% set issue_comicvine_link = issue.comicvine_url or ("https://comicvine.gamespot.com/issue/4000-" ~ issue.comicvine_id ~ "/" if issue.comicvine_id else None) %}
 {% set issue_title_parts = issue.series.title.split(" ", 1) %}
 
 <section
@@ -45,14 +44,15 @@
     <div data-testid="issue-detail-hero-summary-panel" class="detail-summary-panel">
       <div data-testid="issue-detail-header">
         <h2 data-testid="issue-detail-title" class="series-domain-hero-title series-domain-hero-title-sm">
-          {% if issue_comicvine_link %}
+          {% if detail.provider %}
             <a
-              href="{{ issue_comicvine_link }}"
+              href="{{ detail.provider.url }}"
               target="_blank"
               rel="noopener"
               data-testid="issue-detail-title-link"
               class="series-domain-hero-title-link"
-              aria-label="Open {{ issue.series.title }} #{{ issue.issue_number|issue_num(issue.issue_number_text|default(none)) }} on ComicVine"
+              aria-label="Open {{ issue.series.title }} #{{ issue.issue_number|issue_num(issue.issue_number_text|default(none)) }} on {{ detail.provider.label }}"
+              title="View on {{ detail.provider.label }}"
             >
               {{ issue_title_parts[0]|upper }}{% if issue_title_parts|length > 1 %} <span>{{ issue_title_parts[1]|upper }} #{{ issue.issue_number|issue_num(issue.issue_number_text|default(none)) }}</span>{% else %} <span>#{{ issue.issue_number|issue_num(issue.issue_number_text|default(none)) }}</span>{% endif %}
             </a>
@@ -62,6 +62,9 @@
         </h2>
         {% if issue.title %}
         <p data-testid="issue-detail-subtitle" class="series-domain-hero-subtitle">{{ issue.title }}</p>
+        {% endif %}
+        {% if detail.publication %}
+        <p class="text-sm text-pb-text-sec break-words" data-testid="issue-publication">{{ detail.publication|join(" / ") }}</p>
         {% endif %}
         {% if issue.publication_date %}
         <p data-testid="issue-publication-date" class="text-sm text-pb-text-sec break-words" title="{{ issue.publication_date }}">Publication date: {{ issue.publication_date|publication_date }}</p>
@@ -101,31 +104,23 @@
   <div data-testid="issue-detail-meta-grid">
     <div data-testid="issue-detail-stat-strip" class="issue-domain-stat-strip">
       <div class="issue-domain-stat-box">
-        <p class="issue-domain-stat-label">Release Date</p>
-        <p class="issue-domain-stat-value">{{ issue.release_date or "Unknown" }}</p>
+        <p class="issue-domain-stat-label">Cover date</p>
+        <p class="issue-domain-stat-value">{{ issue.release_date|localtime if issue.release_date else "Unknown" }}</p>
       </div>
       <div class="issue-domain-stat-box">
-        <p class="issue-domain-stat-label">Store Date</p>
-        <p class="issue-domain-stat-value">{{ issue.store_date or "Unknown" }}</p>
+        <p class="issue-domain-stat-label">Store date</p>
+        <p class="issue-domain-stat-value">{{ issue.store_date|localtime if issue.store_date else "Unknown" }}</p>
       </div>
       <div class="issue-domain-stat-box">
-        <p class="issue-domain-stat-label">Pages</p>
+        <p class="issue-domain-stat-label">Catalog pages</p>
         {% set pages = issue.catalog_pages|default(issue.page_count) %}
         <p class="issue-domain-stat-value" data-testid="issue-catalog-pages">
           {% if pages is none %}Unknown{% elif pages is number %}{{ pages }}{% else %}{{ pages.number }}{% if pages.uncertain %} (uncertain){% endif %}{% endif %}
         </p>
       </div>
       <div class="issue-domain-stat-box">
-        <p class="issue-domain-stat-label">ComicVine</p>
-        <p class="issue-domain-stat-value">
-          {% if issue.comicvine_url %}
-          <a href="{{ issue.comicvine_url }}" target="_blank" rel="noopener">{{ issue.comicvine_id }}</a>
-          {% elif issue.comicvine_id %}
-          {{ issue.comicvine_id }}
-          {% else %}
-          Unlinked
-          {% endif %}
-        </p>
+        <p class="issue-domain-stat-label">File pages</p>
+        <p class="issue-domain-stat-value" data-testid="issue-file-pages">{{ issue.library_file.page_count if issue.library_file and issue.library_file.page_count is not none else "Unknown" }}</p>
       </div>
     </div>
   </div>

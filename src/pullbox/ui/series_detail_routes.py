@@ -81,6 +81,7 @@ from pullbox.services.series_service import SeriesService
 from pullbox.services.whats_new_actions import WhatsNewSelectionError
 from pullbox.services.whats_new_grab import validate_issue_selection
 from pullbox.ui.comicvine_series_search import wrap_comicvine_provider_for_ui_cache
+from pullbox.ui.detail_metadata import load_detail_metadata
 from pullbox.ui.reading_presenters import IssueReadingView, present_issue_reading
 
 logger = structlog.get_logger(__name__)
@@ -201,7 +202,7 @@ async def load_series_issues_context(
     sort_column = {
         "issue_number": Issue.issue_number,
         "title": Issue.title,
-        "release_date": Issue.release_date,
+        "release_date": func.coalesce(Issue.store_date, Issue.release_date),
         "status": f.status,
     }.get(sort_field, Issue.issue_number)
 
@@ -226,6 +227,7 @@ async def load_series_issues_context(
                 Issue.issue_number_text,
                 Issue.title,
                 Issue.release_date,
+                Issue.store_date,
                 Issue.status,
             ),
         )
@@ -281,7 +283,7 @@ def _issues_version(
 ) -> str:
     """Fingerprint the panel and its out-of-band footer before rendering either one."""
     rows = [
-        (i.id, i.issue_number, i.issue_number_text, i.title, i.release_date, i.status)
+        (i.id, i.issue_number, i.issue_number_text, i.title, i.store_date, i.release_date, i.status)
         for i in cast("list[Issue]", context["issues"])
     ]
     # The rest of the context includes per-user reading views, totals, sort and page.
@@ -406,6 +408,7 @@ async def series_detail(
             request,
             user,
             series=series,
+            detail=await load_detail_metadata(session, series),
             issues_version=_issues_version(series, user.id, issues_ctx, request),
             metadata_sync=await sync_settings(session, series_id),
             file_count=file_count,
@@ -608,6 +611,7 @@ async def issue_detail(
             user,
             issue=issue,
             action=await detail_state(session, issue.id),
+            detail=await load_detail_metadata(session, issue.series, issue),
             file_cover=asdict(cover_review) if cover_review else None,
             copy_roots=copy_roots,
             digital_copies=extra_copies,
@@ -657,6 +661,7 @@ async def htmx_issue_metadata(
             user,
             issue=issue,
             action=await detail_state(session, issue.id),
+            detail=await load_detail_metadata(session, issue.series, issue),
             creator_cards=await creator_presentation.issue_cards(session, issue.id),
             issue_cast=await character_presentation.issue_cast(session, issue.id),
             character_labels=CHARACTER_LABELS,
@@ -776,6 +781,7 @@ async def htmx_issue_reading_hero(
             user,
             issue=issue,
             action=await detail_state(session, issue.id),
+            detail=await load_detail_metadata(session, issue.series, issue),
             issue_cover_fallback=await _issue_cover_fallback(session, issue),
             reader_enabled=reader_enabled,
             issue_reading=issue_reading,

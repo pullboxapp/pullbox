@@ -28,6 +28,7 @@ from pullbox.schemas.metadata_sources import (
     SeriesPreviewQuery,
     SourceCapability,
     SourceOutcome,
+    SourcePolicyRead,
     SourceStatus,
 )
 from pullbox.schemas.series_metadata_links import (
@@ -106,16 +107,14 @@ async def _current(session: AsyncSession, series_id: int) -> SeriesLinkCurrent:
     )
 
 
-async def read_series_links(
+async def series_link_identities(
     session: AsyncSession,
     series_id: int,
+    policies: list[SourcePolicyRead],
     *,
-    gcd_api_enabled: bool,
-    locg_enabled: bool = False,
-    include_page_urls: bool = False,
-) -> SeriesLinksRead:
-    current = await _current(session, series_id)
-    policies = await read_source_policies(session)
+    include_page_urls: bool,
+) -> tuple[list[SeriesLinkIdentity], locg_editions.Target | None]:
+    """Include confirmed edition parents, never substitute an issue page for a series."""
     identities = [
         SeriesLinkIdentity(
             namespace=item.identity_namespace,
@@ -160,6 +159,23 @@ async def read_series_links(
                     edition_page_url=edition.url if include_page_urls else None,
                 )
             )
+    return identities, target
+
+
+async def read_series_links(
+    session: AsyncSession,
+    series_id: int,
+    *,
+    gcd_api_enabled: bool,
+    locg_enabled: bool = False,
+    include_page_urls: bool = False,
+) -> SeriesLinksRead:
+    current = await _current(session, series_id)
+    policies = await read_source_policies(session)
+    identities, target = await series_link_identities(
+        session, series_id, policies, include_page_urls=include_page_urls
+    )
+    owned = {item.namespace for item in identities}
     sources = describe_source_policies(policies, gcd_api_enabled=gcd_api_enabled)
     return SeriesLinksRead(
         current=current,
