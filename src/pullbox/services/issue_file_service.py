@@ -82,7 +82,7 @@ async def delete_issue_library_file(
     trash_path = removed.get(file_path)
 
     await session.delete(library_file)
-    issue.status = status_after_removal(issue)
+    mark_file_removed(issue)
     await session.flush()
 
     return IssueFileDeleteResult(
@@ -92,6 +92,14 @@ async def delete_issue_library_file(
         trashed=trash_path is not None,
         trash_path=trash_path,
     )
+
+
+def mark_file_removed(issue: Issue, *, status: IssueStatus | None = None) -> None:
+    """Reset only the state of the removed archive, not catalog metadata."""
+    issue.status = status if status is not None else status_after_removal(issue)
+    issue.integrity_status = "unchecked"
+    issue.integrity_checked_at = None
+    issue.integrity_details = "{}"
 
 
 def status_after_removal(issue: Issue) -> IssueStatus:

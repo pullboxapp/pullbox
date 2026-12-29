@@ -30,6 +30,7 @@ from pullbox.models.story_arc_sync import (
     StoryArcSyncWorkState,
 )
 from pullbox.services.archive_metadata_publication import _fingerprint
+from pullbox.services.issue_file_service import mark_file_removed
 from pullbox.services.library_conversion_files import matches
 from pullbox.services.library_mutation_coordination import lock_file_mutation_admission
 from pullbox.services.library_removal import RemovalPlan, stage_removal
@@ -420,7 +421,9 @@ async def stage_member_removal(
                 "The staged file changed. Its registration was kept for recovery."
             )
         await db.delete(book)
-        issue.status = IssueStatus.OWNED if review.remaining else IssueStatus.SKIPPED
+        mark_file_removed(
+            issue, status=IssueStatus.OWNED if review.remaining else IssueStatus.SKIPPED
+        )
         if not review.remaining:
             issue.manual_skip = True
         await db.flush()

@@ -58,13 +58,13 @@ class BlocklistEntry(Base, IdentityMixin, TimestampMixin):
     release_title_normalized: Mapped[str] = mapped_column(String(500), nullable=False)
     download_url: Mapped[str | None] = mapped_column(String(2000), nullable=True)
     series_id: Mapped[int | None] = mapped_column(
-        ForeignKey("series.id", ondelete="CASCADE"), nullable=True
+        ForeignKey("series.id", ondelete="SET NULL"), nullable=True
     )
     issue_id: Mapped[int | None] = mapped_column(
-        ForeignKey("issues.id", ondelete="CASCADE"), nullable=True
+        ForeignKey("issues.id", ondelete="SET NULL"), nullable=True
     )
     indexer_id: Mapped[int | None] = mapped_column(
-        ForeignKey("indexer_configs.id", ondelete="CASCADE"), nullable=True
+        ForeignKey("indexer_configs.id", ondelete="SET NULL"), nullable=True
     )
     reason: Mapped[BlocklistReason] = mapped_column(SQLAlchemyEnum(BlocklistReason), nullable=False)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)

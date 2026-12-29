@@ -24,7 +24,11 @@ from pullbox.models.series import Series
 from pullbox.models.story_arc import IssueStoryArc, StoryArcPlacement
 from pullbox.services.archive_metadata_publication import _fingerprint
 from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
-from pullbox.services.library_disposal import _exclusive_folder, selected_folders
+from pullbox.services.library_disposal import FolderBlockers, _exclusive_folder, selected_folders
+from pullbox.services.library_mutation_coordination import (
+    lock_file_mutation_admission,
+    require_no_archive_publication,
+)
 from pullbox.services.rescan_checksums import digest_evidence
 from pullbox.services.series_service import CANCELLABLE_DOWNLOAD_STATES, SeriesService
 from pullbox.services.story_arc_series_detachment import reserve_series_arc_work
@@ -57,6 +61,9 @@ class DeletePreview(BaseModel):
     outside_files: list[str] = Field(default_factory=list)
     folders: list[str] = Field(default_factory=list)
     protected_folders: list[str] = Field(default_factory=list)
+    staging_files: list[str] = Field(default_factory=list)
+    reserved_staging_files: list[str] = Field(default_factory=list)
+    unregistered_files: list[str] = Field(default_factory=list)
     other_files: list[str] = Field(default_factory=list)
 
 
@@ -112,6 +119,8 @@ def _inspect(
                 file.copy_issue_id,
                 file.library_root_id,
                 file.storage_mode,
+                file.match_confidence,
+                file.naming_snapshot,
                 path,
                 stamp,
                 expected,
@@ -131,13 +140,17 @@ def _inspect(
                 preview.outside_files.append(str(path))
     preview.managed_file_count = len(preview.files)
     preview.referenced_file_count = len(preview.references)
-    selected = selected_folders(eligible, managed, trash)
+    blockers = FolderBlockers()
+    selected = selected_folders(eligible, managed, trash, blockers)
+    preview.staging_files = sorted(map(str, blockers.staging))
+    preview.unregistered_files = sorted(map(str, blockers.unregistered))
     preview.folders = list(map(str, selected))
     preview.protected_folders = sorted(
         str(p) for p in folders if not any(p.is_relative_to(f) for f in selected)
     )
     content = [(p, _contents(p, managed, preview)) for p in selected]
-    return _digest(evidence), _digest((sorted(folders.items()), content))
+    protected = [(p, _fingerprint(p)) for p in sorted(blockers.staging | blockers.unregistered)]
+    return _digest(evidence), _digest((sorted(folders.items()), content, protected))
 
 
 async def _relationship_signature(
@@ -341,6 +354,17 @@ class DeleteScope:
             raise ValidationError(
                 "Unable to review these files. Check the library paths and permissions."
             ) from exc
+        for staged in tuple(view.staging_files):
+            workspace = Path(staged)
+            if workspace.name == "metadata.cbz":
+                workspace = workspace.parent
+            try:
+                await require_no_archive_publication(db, workspace, include_descendants=True)
+            except ValidationError:
+                view.staging_files.remove(staged)
+                view.reserved_staging_files.append(staged)
+        if view.reserved_staging_files:
+            folder_key = _digest((folder_key, view.reserved_staging_files))
         binding = _digest(
             (
                 actor,
@@ -388,6 +412,7 @@ class DeleteScope:
                 "The deletion preview expired or is invalid. Close it and review again."
             ) from exc
         if action == "records":
+            await lock_file_mutation_admission(db)
             await reserve_series_arc_work(db, self.series_ids)
         review = DeleteReview(self, actor, action, expected)
         await review.recheck(db)

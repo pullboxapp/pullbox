@@ -67,6 +67,9 @@ async def test_member_removal_preserves_issue_intent(
         root = LibraryRoot(name="Comics", path=str(tmp_path))
         series = Series(title="Comic", sort_title="comic", library_root=root, monitored=True)
         issue = Issue(series=series, issue_number=1, status=IssueStatus.OWNED)
+        issue.integrity_status = "corrupt"
+        issue.integrity_checked_at = "yesterday"
+        issue.integrity_details = '{"error":"bad archive"}'
         other = Issue(series=series, issue_number=2, status=IssueStatus.OWNED)
         arc, peer = [StoryArc(name=name, monitored=True) for name in ("Reviewed arc", "Shared arc")]
         for owner in (arc, peer):
@@ -239,6 +242,11 @@ async def test_member_removal_preserves_issue_intent(
         skipped = case in {"last", "trash"}
         assert saved.manual_skip is skipped
         assert saved.status == (IssueStatus.SKIPPED if skipped else IssueStatus.OWNED)
+        assert (saved.integrity_status, saved.integrity_checked_at, saved.integrity_details) == (
+            ("unchecked", None, "{}")
+            if case in {"last", "alternate", "trash"}
+            else ("corrupt", "yesterday", '{"error":"bad archive"}')
+        )
         assert not await db.scalar(
             select(Issue.id)
             .join(Series)

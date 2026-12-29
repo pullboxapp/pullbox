@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +12,7 @@ from sqlalchemy import select
 from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile, LibraryFileStorageMode, LibraryRoot
 from pullbox.models.series import Series
+from pullbox.services.deletion_folders import folder_base, folder_ids, verified_folder
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -23,7 +22,6 @@ if TYPE_CHECKING:
 
 _ARCHIVE_PROGRESS_PREFIX = "pullbox-archive-progress-"
 _ARCHIVE_PROGRESS_SUFFIX = ".json"
-_CV_SUFFIX_RE = re.compile(r"\[(?:cv-)?(?P<comicvine_id>\d+)\]$", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,58 +112,44 @@ async def resolve_delete_folder_paths(
     build_series_folder_name: Callable[[AsyncSession, Series], Awaitable[str | None]],
 ) -> tuple[Path, ...]:
     """Resolve likely series folders even when the stored series.path is stale."""
-    candidates: list[Path] = []
-
-    if series.path:
-        candidates.append(Path(series.path).expanduser())
-
-    root = (
-        await session.get(LibraryRoot, series.library_root_id)
-        if series.library_root_id is not None
-        else None
-    )
+    stored = Path(series.path).expanduser() if series.path else None
+    if stored and path_exists_or_symlink(stored):
+        return (stored,)
+    if series.library_root_id is None:
+        return ()
+    root = await session.get(LibraryRoot, series.library_root_id)
     if root is None:
-        return dedupe_existing_paths(candidates)
-
+        return ()
     root_path = Path(root.path).expanduser()
-    if not path_exists_or_symlink(root_path) or not root_path.is_dir():
-        return dedupe_existing_paths(candidates)
-
-    candidate_names: list[str] = []
-    if series.path:
-        candidate_names.append(Path(series.path).name)
+    if not root_path.is_dir():
+        return ()
 
     expected_name = await build_series_folder_name(session, series)
+    locations = [stored] if stored else []
     if expected_name:
-        candidate_names.append(expected_name)
-        if series.comicvine_id is not None and _CV_SUFFIX_RE.search(expected_name) is None:
-            candidate_names.append(f"{expected_name} [cv-{series.comicvine_id}]")
-
-    seen_names: set[str] = set()
-    for name in candidate_names:
-        normalized = str(name or "").strip()
-        if not normalized or normalized in seen_names:
+        locations.append(root_path / expected_name)
+    candidates: set[Path] = set()
+    for location in locations:
+        if not location.is_relative_to(root_path) or not location.parent.is_dir():
             continue
-        seen_names.add(normalized)
-        candidates.append(root_path / normalized)
-
-    if series.comicvine_id is not None:
-        comicvine_id = int(series.comicvine_id)
-        try:
-            root_children = list(root_path.iterdir())
-        except OSError:
-            root_children = []
-        for child in root_children:
-            if child.name.startswith("."):
+        if location.is_dir():
+            candidates.add(location)
+        base = folder_base(location)
+        for child in location.parent.iterdir():
+            if (
+                child.name.startswith(".")
+                or folder_base(child) != base
+                or not folder_ids(child).series
+            ):
                 continue
-            if not (child.is_dir() or child.is_symlink()):
-                continue
-            match = _CV_SUFFIX_RE.search(child.name)
-            if match is None or int(match.group("comicvine_id")) != comicvine_id:
-                continue
-            candidates.append(child)
-
-    return dedupe_existing_paths(candidates)
+            if (
+                not child.is_symlink()
+                and child.is_dir()
+                and await verified_folder(session, child, series.id, inferred=True)
+            ):
+                candidates.add(child)
+    # Multiple plausible folders are not permission to sweep all of them.
+    return tuple(candidates) if len(candidates) == 1 else ()
 
 
 async def infer_delete_folder_paths_from_linked_files(
@@ -176,33 +160,20 @@ async def infer_delete_folder_paths_from_linked_files(
 ) -> tuple[Path, ...]:
     """Infer a removable series folder from the current linked file locations."""
     issue_ids_subq = select(Issue.id).where(Issue.series_id == series_id)
-    result = await session.execute(
-        select(LibraryFile.file_path).where(LibraryFile.issue_id.in_(issue_ids_subq))
+    result = await session.scalars(
+        select(LibraryFile.file_path).where(
+            LibraryFile.issue_id.in_(issue_ids_subq),
+            LibraryFile.storage_mode == LibraryFileStorageMode.MANAGED,
+        )
     )
-    parent_dirs = []
-    for file_path in result.scalars().all():
-        candidate = Path(file_path).expanduser().parent
-        if path_exists_or_symlink(candidate):
-            parent_dirs.append(candidate)
-
-    candidates = list(parent_dirs)
-    if parent_dirs:
-        try:
-            common_parent = Path(
-                os.path.commonpath(
-                    [str(path.expanduser().resolve(strict=False)) for path in parent_dirs]
-                )
-            )
-        except ValueError:
-            common_parent = None
-        if common_parent is not None and common_parent.name:
-            root_path = (
-                Path(root.path).expanduser().resolve(strict=False) if root is not None else None
-            )
-            if root_path is None or common_parent != root_path:
-                candidates.append(common_parent)
-
-    return dedupe_existing_paths(candidates)
+    # A common ancestor may be an entire publisher. Never infer it from sibling paths.
+    parents = {Path(name).expanduser().parent for name in result}
+    if len(parents) != 1:
+        return ()
+    folder = parents.pop()
+    if root is not None and not folder.is_relative_to(Path(root.path).expanduser()):
+        return ()
+    return dedupe_existing_paths([folder])
 
 
 async def count_linked_existing_files_by_storage(

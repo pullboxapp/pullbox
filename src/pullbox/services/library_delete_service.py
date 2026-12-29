@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -14,6 +13,10 @@ from pullbox.core.exceptions import ValidationError
 from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile, LibraryFileStorageMode, LibraryRoot
 from pullbox.models.series import Series
+from pullbox.services.deletion_folders import folder_base, folder_ids, verified_folder
+from pullbox.services.issue_file_service import (
+    mark_file_removed,
+)
 from pullbox.services.issue_file_service import (
     status_after_removal as _status_after_library_file_removed,
 )
@@ -45,46 +48,42 @@ def _normalize_series_path(path_value: str | None) -> str | None:
     return str(Path(path_value).expanduser().resolve(strict=False)).rstrip("/")
 
 
-_CV_SUFFIX_RE = re.compile(r"^(?P<base>.+?) \[(?P<comicvine_id>\d+)\]$")
-
-
 async def _match_series_folder_record(
     session: AsyncSession, target: Path
 ) -> tuple[int, str] | None:
     """Resolve a folder target back to a series record, even if the stored path is stale."""
-    prefix = _path_prefix(target)
-    normalized = _normalize_series_path(prefix)
-    matches = [
-        (int(sid), str(title or target.name))
-        for sid, title, path in await session.execute(
+    normalized = _normalize_series_path(_path_prefix(target))
+    rows = (
+        await session.execute(
             select(Series.id, Series.title, Series.path).where(Series.path.is_not(None))
         )
+    ).all()
+    matches = [
+        (sid, title or target.name)
+        for sid, title, path in rows
         if _normalize_series_path(path) == normalized
     ]
+    if len(matches) == 1 and not await verified_folder(
+        session, target, matches[0][0], inferred=False
+    ):
+        raise ValidationError(
+            "The folder's provider IDs could not be verified. Review the links on Series Details."
+        )
+    if not matches and not target.is_symlink() and folder_ids(target).series:
+        base = folder_base(target)
+        for sid, title, path in rows:
+            if not path:
+                continue
+            stored = Path(path).expanduser()
+            if folder_base(stored) != base or stored.exists() or stored.is_symlink():
+                continue
+            if await verified_folder(session, target, sid, inferred=True):
+                matches.append((sid, title or target.name))
     if len(matches) > 1:
         raise ValidationError(
             "This folder is shared. Choose the edition to remove on Series Details."
         )
-    if matches:
-        return matches[0]
-
-    suffix_match = _CV_SUFFIX_RE.match(target.name)
-    if suffix_match is None:
-        return None
-
-    comicvine_id = int(suffix_match.group("comicvine_id"))
-    base_name = suffix_match.group("base")
-    series_record = (
-        await session.execute(select(Series).where(Series.comicvine_id == comicvine_id))
-    ).scalar_one_or_none()
-    if series_record is None:
-        return None
-
-    stored_name = Path(series_record.path).name if series_record.path else ""
-    if stored_name == base_name:
-        return int(series_record.id), str(series_record.title or target.name)
-
-    return None
+    return matches[0] if matches else None
 
 
 @dataclass(slots=True)
@@ -343,7 +342,7 @@ async def delete_library_entry(
     result_path = removed.get(target)
 
     for issue in linked_issues:
-        issue.status = _status_after_library_file_removed(issue)
+        mark_file_removed(issue)
     for library_file in tracked_files:
         await session.delete(library_file)
 

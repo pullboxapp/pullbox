@@ -1082,6 +1082,9 @@ class SeriesService:
         review: DeleteReview | None = None,
     ) -> SeriesDeletionResult:
         """Stage verified files, remove the records and defer external effects to commit."""
+        effective_delete_files = delete_files or delete_folder
+        if not effective_delete_files:
+            await lock_file_mutation_admission(session)
         series = await session.get(Series, series_id)
         if not series:
             raise NotFoundError("Series", series_id)
@@ -1094,7 +1097,17 @@ class SeriesService:
                 select(LibraryFile).where(LibraryFile.issue_id.in_(issue_ids_subq))
             )
         ).all()
-        effective_delete_files = delete_files or delete_folder
+        if linked_files and not effective_delete_files:
+            try:
+                await require_no_archive_publication(
+                    session,
+                    *(Path(file.file_path) for file in linked_files),
+                    include_descendants=False,
+                )
+            except ValidationError as exc:
+                raise ValidationError(
+                    "A file has pending work. Finish or recover it before removing the series."
+                ) from exc
         if effective_delete_files:
             if staged is None:
                 if trash_dir is None:
@@ -1155,8 +1168,8 @@ class SeriesService:
             await session.delete(lf)
 
         # Delete the series record and retire its download history.
-        from pullbox.services.character_lifecycle import removing_links, series_links
         from pullbox.services.download_operation_reconciliation import retire_download_operations
+        from pullbox.services.series_removal import removing_series_records
 
         download_ids = await session.scalars(
             select(DownloadHistory.id).where(DownloadHistory.issue_id.in_(issue_ids_subq))
@@ -1165,7 +1178,7 @@ class SeriesService:
             await retire_download_operations(session, download_id)
         if not effective_delete_files:
             await detach_series_arc_entries(session, series)
-        async with removing_links(session, series_links([series_id])):
+        async with removing_series_records(session, [series_id]):
             await session.delete(series)
         result = staged[series_id] if staged else SeriesDeletionResult(False, 0, referenced)
         logger.info(

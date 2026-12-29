@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event
 from typing import TYPE_CHECKING
@@ -17,6 +17,7 @@ from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile, LibraryFileStorageMode, LibraryRoot
 from pullbox.models.series import Series
 from pullbox.models.story_arc import StoryArcPlacement
+from pullbox.services.deletion_folders import verified_folder
 from pullbox.services.deletion_recovery import pending_deletion, reserve
 from pullbox.services.file_variants import remember_cover_choices
 from pullbox.services.library_mutation_coordination import (
@@ -126,6 +127,10 @@ async def _exclusive_folder(
     session: AsyncSession, folder: Path, files: set[int], series_id: int | None
 ) -> bool:
     """Never take a sibling edition, a reference, a nested root or an arc copy."""
+    if series_id is not None and not await verified_folder(
+        session, folder, series_id, inferred=False
+    ):
+        return False
     prefix = str(folder)
     if not await session.scalar(
         select(LibraryRoot.id)
@@ -150,7 +155,13 @@ async def _exclusive_folder(
     return True
 
 
-def _check_directory(folder: Path, managed: set[Path]) -> bool:
+@dataclass
+class FolderBlockers:
+    staging: set[Path] = field(default_factory=set)
+    unregistered: set[Path] = field(default_factory=set)
+
+
+def _check_directory(folder: Path, managed: set[Path], blockers: FolderBlockers | None) -> bool:
     if (
         not folder.is_absolute()
         or folder.name in ("", "..")
@@ -165,17 +176,34 @@ def _check_directory(folder: Path, managed: set[Path]) -> bool:
     def fail(error: OSError) -> None:
         raise error
 
+    safe = True
     for base, directories, names in folder.walk(on_error=fail):
+        if base.name.startswith(".pullbox-metadata-stage-"):
+            # Even an empty workspace may belong to an in-flight publication.
+            if blockers is None:
+                return False
+            blockers.staging.add(base / "metadata.cbz" if "metadata.cbz" in names else base)
+            safe = False
+            directories.clear()
+            continue
         if any((base / name).is_mount() for name in directories):
             return False
         for name in names:
             path = base / name
             if path.suffix.lower() in _ARCHIVES and path not in managed:
-                return False
-    return True
+                if blockers is None:
+                    return False
+                blockers.unregistered.add(path)
+                safe = False
+    return safe
 
 
-def selected_folders(folders: list[Path], paths: set[Path], trash: Path | None) -> list[Path]:
+def selected_folders(
+    folders: list[Path],
+    paths: set[Path],
+    trash: Path | None,
+    blockers: FolderBlockers | None = None,
+) -> list[Path]:
     """Use the same protected-folder and nested-target rules for preview and staging."""
     selected: list[Path] = []
     for folder in sorted(folders, key=lambda p: (len(p.parts), p)):
@@ -183,7 +211,7 @@ def selected_folders(folders: list[Path], paths: set[Path], trash: Path | None) 
             continue
         if trash and trash.is_relative_to(folder):
             continue
-        if _check_directory(folder, paths):
+        if _check_directory(folder, paths, blockers):
             selected.append(folder)
     return selected
 

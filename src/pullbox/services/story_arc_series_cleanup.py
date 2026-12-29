@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import delete, func, or_, select
 
 from pullbox.models.direct_acquisition import DirectAcquisitionAttempt, DirectAcquisitionState
 from pullbox.models.download import DownloadHistory, DownloadState
@@ -19,7 +19,7 @@ from pullbox.models.import_job import (
     ImportJobActionStatus,
 )
 from pullbox.models.issue import Issue, IssueStatus
-from pullbox.models.library import LibraryFile, LibraryFileStorageMode, MatchConfidence
+from pullbox.models.library import LibraryFile, LibraryFileStorageMode
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.models.series import Series
 from pullbox.models.story_arc import IssueStoryArc, StoryArc, StoryArcPlacement
@@ -428,12 +428,7 @@ async def finish_series_records(db: AsyncSession, plan: dict[str, Any], job_id: 
         parent = await db.get(Series, sid)
         assert parent is not None
         await detach_series_arc_entries(db, parent)
-    await db.execute(
-        update(LibraryFile)
-        .where(LibraryFile.issue_id.in_(issues))
-        .values(issue_id=None, match_confidence=MatchConfidence.UNMATCHED)
-    )
-    from pullbox.services.character_lifecycle import removing_links, series_links
+    from pullbox.services.series_removal import removing_series_records
 
-    async with removing_links(db, series_links(ids)):
+    async with removing_series_records(db, ids):
         await db.execute(delete(Series).where(Series.id.in_(ids)))
