@@ -13,19 +13,23 @@ from sqlalchemy.orm import contains_eager, joinedload
 from pullbox.config import get_settings
 from pullbox.core.db_utils import escape_like
 from pullbox.core.metadata_identity import MetadataSource
-from pullbox.models.issue import Issue, IssueStatus
+from pullbox.models.issue import Issue
 from pullbox.models.publisher import Publisher
 from pullbox.models.story_arc import (
     IssueStoryArc,
     StoryArc,
     StoryArcLifecycle,
-    StoryArcPlacement,
-    StoryArcPlacementState,
     StoryArcResolutionState,
 )
 from pullbox.models.story_arc_sync import StoryArcSyncWork, StoryArcSyncWorkState
 from pullbox.schemas.metadata_sources import SourceOutcome, SourceStatus
 from pullbox.services.cover_url_service import build_story_arc_cover_url
+from pullbox.services.detail_acquisition import (
+    DetailState,
+    detail_facts,
+    detail_state,
+    pending_lane,
+)
 from pullbox.services.library_root_management import list_library_roots
 from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.reader_eligibility import readable_issue
@@ -34,11 +38,11 @@ from pullbox.services.reading_query_service import (
     load_story_arc_reading_aggregates,
     load_visible_issue_states,
 )
+from pullbox.services.search_targets import missing_issue_filter
+from pullbox.services.story_arc_attention import arc_counts, pending_chapter_review
 from pullbox.services.story_arc_chapter_matches import can_preview
 from pullbox.services.story_arc_editing_policy import can_manually_edit_arc
 from pullbox.services.story_arc_membership_policy import (
-    missing_chapter_filter,
-    order_review_filter,
     provider_issue_identity,
     requires_order_review,
     resolved_chapter_filter,
@@ -52,16 +56,11 @@ from pullbox.services.story_arc_placement_integration import (
     StoryArcPlacementView,
 )
 from pullbox.services.story_arc_search_targets import load_story_arc_search_eligible_counts
-from pullbox.services.story_arc_sync_recovery import (
-    current_story_arc_sync_work_ids,
-    separate_placement_review,
-)
 from pullbox.ui.reading_presenters import IssueReadingView, present_issue_reading
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.sql.elements import ColumnElement
-    from sqlalchemy.sql.selectable import Subquery
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +95,7 @@ class StoryArcListItemView:
     placement_problem_count: int
     sync_failure_count: int
     review_count: int
+    acquisition_review_count: int
     review_tone: str
     review_summary: str
     search_eligible_count: int
@@ -139,6 +139,8 @@ class StoryArcMembershipView:
     resolution_state: str
     resolution_label: str
     issue_status: str | None
+    action: DetailState | None
+    searchable: bool
     reading: IssueReadingView | None
     can_resolve: bool
     order_review_required: bool
@@ -188,6 +190,10 @@ class StoryArcDetailView:
     placement_problem_count: int
     sync_failure_count: int
     review_count: int
+    chapter_review_count: int
+    acquisition_review_count: int
+    file_review_count: int
+    search_eligible_count: int
     review_summary: str
     memberships: tuple[StoryArcMembershipView, ...]
     page: int
@@ -345,97 +351,6 @@ _PLACEMENT_ROOT_OPTION_LIMIT = 100
 _CHAPTER_ORDER = (IssueStoryArc.sequence_number, IssueStoryArc.source_ordinal, IssueStoryArc.id)
 
 
-def _pending_review_filter() -> ColumnElement[bool]:
-    return (IssueStoryArc.resolution_state == StoryArcResolutionState.PENDING) | (
-        resolved_chapter_filter() & order_review_filter()
-    )
-
-
-def _membership_counts_subquery() -> Subquery:
-    """Aggregate membership state once for a bounded registry query."""
-    return (
-        select(
-            IssueStoryArc.story_arc_id.label("story_arc_id"),
-            func.count(IssueStoryArc.id).label("membership_count"),
-            func.count().filter(resolved_chapter_filter()).label("resolved_count"),
-            func.sum(
-                case(
-                    (
-                        resolved_chapter_filter() & (Issue.status == IssueStatus.OWNED),
-                        1,
-                    ),
-                    else_=0,
-                )
-            ).label("owned_count"),
-            func.sum(
-                case(
-                    (
-                        _pending_review_filter(),
-                        1,
-                    ),
-                    else_=0,
-                )
-            ).label("pending_count"),
-            func.count().filter(missing_chapter_filter()).label("missing_count"),
-            func.sum(
-                case(
-                    (IssueStoryArc.resolution_state == StoryArcResolutionState.AMBIGUOUS, 1),
-                    else_=0,
-                )
-            ).label("ambiguous_count"),
-            func.sum(
-                case(
-                    (IssueStoryArc.resolution_state == StoryArcResolutionState.CONFLICT, 1),
-                    else_=0,
-                )
-            ).label("conflict_count"),
-        )
-        .outerjoin(Issue, Issue.id == IssueStoryArc.issue_id)
-        .group_by(IssueStoryArc.story_arc_id)
-        .subquery()
-    )
-
-
-def _placement_problem_counts_subquery() -> Subquery:
-    return (
-        select(
-            IssueStoryArc.story_arc_id.label("story_arc_id"),
-            func.count(StoryArcPlacement.id).label("placement_problem_count"),
-        )
-        .join(StoryArcPlacement, StoryArcPlacement.issue_story_arc_id == IssueStoryArc.id)
-        .where(
-            separate_placement_review(),
-            StoryArcPlacement.state.in_(
-                (
-                    StoryArcPlacementState.MISSING,
-                    StoryArcPlacementState.DRIFTED,
-                    StoryArcPlacementState.FAILED,
-                )
-            ),
-        )
-        .group_by(IssueStoryArc.story_arc_id)
-        .subquery()
-    )
-
-
-def _sync_failure_counts_subquery() -> Subquery:
-    return (
-        select(
-            IssueStoryArc.story_arc_id.label("story_arc_id"),
-            func.count(func.distinct(StoryArcSyncWork.issue_story_arc_id)).label(
-                "sync_failure_count"
-            ),
-        )
-        .join(StoryArcSyncWork, StoryArcSyncWork.issue_story_arc_id == IssueStoryArc.id)
-        .where(
-            StoryArcSyncWork.state == StoryArcSyncWorkState.FAILED,
-            StoryArcSyncWork.id.in_(current_story_arc_sync_work_ids(include_imports=True)),
-        )
-        .group_by(IssueStoryArc.story_arc_id)
-        .subquery()
-    )
-
-
 def _review_summary(
     *,
     pending: int,
@@ -444,12 +359,14 @@ def _review_summary(
     conflicts: int,
     placements: int,
     sync_failures: int,
+    acquisitions: int,
 ) -> str:
     labels: tuple[tuple[int, str, str], ...] = (
         (pending, "pending", "pending"),
         (missing, "missing match", "missing matches"),
         (ambiguous, "ambiguous", "ambiguous"),
         (conflicts, "identity conflict", "identity conflicts"),
+        (acquisitions, "acquisition review", "acquisition reviews"),
         (placements, "placement problem", "placement problems"),
         (sync_failures, "sync failure", "sync failures"),
     )
@@ -486,9 +403,7 @@ async def load_story_arc_list_page(
     if monitored is not None:
         filters.append(StoryArc.monitored.is_(monitored))
 
-    counts = _membership_counts_subquery()
-    placement_counts = _placement_problem_counts_subquery()
-    sync_counts = _sync_failure_counts_subquery()
+    counts = arc_counts()
     registry_counts = (
         await session.execute(
             select(
@@ -512,12 +427,9 @@ async def load_story_arc_list_page(
                 func.coalesce(func.sum(counts.c.missing_count), 0),
                 func.coalesce(func.sum(counts.c.ambiguous_count), 0),
                 func.coalesce(func.sum(counts.c.conflict_count), 0),
-                func.coalesce(func.sum(placement_counts.c.placement_problem_count), 0),
-                func.coalesce(func.sum(sync_counts.c.sync_failure_count), 0),
+                func.coalesce(func.sum(counts.c.review_count), 0),
             )
-            .outerjoin(counts, counts.c.story_arc_id == StoryArc.id)
-            .outerjoin(placement_counts, placement_counts.c.story_arc_id == StoryArc.id)
-            .outerjoin(sync_counts, sync_counts.c.story_arc_id == StoryArc.id)
+            .join(counts, counts.c.story_arc_id == StoryArc.id)
             .where(*filters)
         )
     ).one()
@@ -533,8 +445,7 @@ async def load_story_arc_list_page(
         missing_count,
         ambiguous_count,
         conflict_count,
-        placement_problem_count,
-        sync_failure_count,
+        review_count,
     ) = (int(value or 0) for value in registry_counts)
     total_pages = max(1, (total + per_page - 1) // per_page)
     safe_page = min(page, total_pages)
@@ -559,20 +470,10 @@ async def load_story_arc_list_page(
                 StoryArc,
                 Publisher.name,
                 first_issue_id,
-                func.coalesce(counts.c.membership_count, 0),
-                func.coalesce(counts.c.resolved_count, 0),
-                func.coalesce(counts.c.owned_count, 0),
-                func.coalesce(counts.c.pending_count, 0),
-                func.coalesce(counts.c.missing_count, 0),
-                func.coalesce(counts.c.ambiguous_count, 0),
-                func.coalesce(counts.c.conflict_count, 0),
-                func.coalesce(placement_counts.c.placement_problem_count, 0),
-                func.coalesce(sync_counts.c.sync_failure_count, 0),
+                counts,
             )
-            .outerjoin(counts, counts.c.story_arc_id == StoryArc.id)
+            .join(counts, counts.c.story_arc_id == StoryArc.id)
             .outerjoin(Publisher, Publisher.id == StoryArc.publisher_id)
-            .outerjoin(placement_counts, placement_counts.c.story_arc_id == StoryArc.id)
-            .outerjoin(sync_counts, sync_counts.c.story_arc_id == StoryArc.id)
             .where(*filters)
             .order_by(StoryArc.normalized_name.asc(), StoryArc.id.asc())
             .limit(per_page)
@@ -591,41 +492,21 @@ async def load_story_arc_list_page(
     )
     items: list[StoryArcListItemView] = []
     for index, row in enumerate(rows):
-        (
-            arc,
-            publisher_name,
-            fallback_issue_id,
-            item_membership_count,
-            item_resolved_count,
-            item_owned_count,
-            item_pending_count,
-            item_missing_count,
-            item_ambiguous_count,
-            item_conflict_count,
-            item_placement_problem_count,
-            item_sync_failure_count,
-        ) = row
-        membership_total = int(item_membership_count)
-        resolved_total = int(item_resolved_count)
-        owned_total = int(item_owned_count)
+        arc, publisher_name, fallback_issue_id = row[:3]
+        membership_total = int(row.membership_count)
+        resolved_total = int(row.resolved_count)
+        owned_total = int(row.owned_count)
         completion_pct = round((owned_total / membership_total) * 100) if membership_total else 0
         acquisition_tone = (
             "green" if completion_pct >= 80 else "amber" if completion_pct >= 35 else "red"
         )
-        pending_total = int(item_pending_count)
-        missing_total = int(item_missing_count)
-        ambiguous_total = int(item_ambiguous_count)
-        conflict_total = int(item_conflict_count)
-        placement_total = int(item_placement_problem_count)
-        sync_failure_total = int(item_sync_failure_count)
-        review_total = (
-            pending_total
-            + missing_total
-            + ambiguous_total
-            + conflict_total
-            + placement_total
-            + sync_failure_total
-        )
+        pending_total = int(row.pending_count)
+        missing_total = int(row.missing_count)
+        ambiguous_total = int(row.ambiguous_count)
+        conflict_total = int(row.conflict_count)
+        placement_total = int(row.placement_problem_count)
+        sync_failure_total = int(row.sync_failure_count)
+        review_total = int(row.review_count)
         reading = reading_aggregates.get(arc.id)
         cover_src = build_story_arc_cover_url(arc)
         if cover_src is None and fallback_issue_id is not None:
@@ -666,9 +547,10 @@ async def load_story_arc_list_page(
                 placement_problem_count=placement_total,
                 sync_failure_count=sync_failure_total,
                 review_count=review_total,
+                acquisition_review_count=row.acquisition_review_count,
                 review_tone=(
                     "error"
-                    if conflict_total or placement_total or sync_failure_total
+                    if review_total and (conflict_total or placement_total or sync_failure_total)
                     else "warning"
                     if review_total
                     else "success"
@@ -680,7 +562,10 @@ async def load_story_arc_list_page(
                     conflicts=conflict_total,
                     placements=placement_total,
                     sync_failures=sync_failure_total,
-                ),
+                    acquisitions=row.acquisition_review_count,
+                )
+                if review_total
+                else "No review needed",
                 search_eligible_count=search_eligible_counts.get(arc.id, 0),
                 completion_label=_completion_label(
                     total=membership_total,
@@ -700,14 +585,7 @@ async def load_story_arc_list_page(
         membership_count=membership_count,
         resolved_count=resolved_count,
         owned_count=owned_count,
-        review_count=(
-            pending_count
-            + missing_count
-            + ambiguous_count
-            + conflict_count
-            + placement_problem_count
-            + sync_failure_count
-        ),
+        review_count=review_count,
         pending_count=pending_count,
         missing_count=missing_count,
         ambiguous_count=ambiguous_count,
@@ -726,12 +604,37 @@ def _resolution_label(state: StoryArcResolutionState) -> str:
     }[state]
 
 
+async def _chapter_actions(
+    session: AsyncSession,
+    issue_ids: tuple[int, ...],
+) -> dict[int, tuple[DetailState, bool]]:
+    if not issue_ids:
+        return {}
+    facts = detail_facts(Issue.id.in_(issue_ids))
+    f = facts.c
+    rows = await session.execute(
+        select(
+            f.id,
+            f.status,
+            f.active,
+            f.pending,
+            f.stale,
+            pending_lane("queue"),
+            pending_lane("recovery"),
+            missing_issue_filter(manual=True),
+        ).join_from(Issue, facts, f.id == Issue.id)
+    )
+    return {row[0]: (DetailState(*row[1:7]), row[7]) for row in rows}
+
+
 def _present_membership(
     membership: IssueStoryArc,
     *,
     position: int,
     membership_total: int,
     reading: IssueReadingView | None,
+    action: DetailState | None,
+    searchable: bool = False,
 ) -> StoryArcMembershipView:
     issue = membership.issue
     exact_issue_number = membership.source_issue_number_text
@@ -766,11 +669,11 @@ def _present_membership(
         issue_title=issue_title or "Untitled issue",
         resolution_state=state.value,
         resolution_label=_resolution_label(state),
-        issue_status=(
-            issue.status.value
-            if issue is not None and state is StoryArcResolutionState.RESOLVED
-            else None
-        ),
+        issue_status=action.status
+        if action is not None and state is StoryArcResolutionState.RESOLVED
+        else None,
+        action=action if state is StoryArcResolutionState.RESOLVED else None,
+        searchable=searchable and state is StoryArcResolutionState.RESOLVED,
         reading=reading,
         can_resolve=(
             membership.issue_id is None
@@ -801,7 +704,7 @@ async def _first_chapter_review(
         select(
             IssueStoryArc.id,
             func.row_number().over(order_by=_CHAPTER_ORDER).label("position"),
-            _pending_review_filter().label("pending"),
+            pending_chapter_review().label("pending"),
         )
         .where(IssueStoryArc.story_arc_id == arc_id)
         .subquery()
@@ -819,7 +722,13 @@ async def _first_chapter_review(
     if result is None:
         return None
     return _present_membership(
-        result[0], position=result[1], membership_total=membership_total, reading=None
+        result[0],
+        position=result[1],
+        membership_total=membership_total,
+        reading=None,
+        action=await detail_state(session, result[0].issue_id)
+        if result[0].issue_id is not None
+        else None,
     )
 
 
@@ -843,66 +752,9 @@ async def load_story_arc_detail(
         return None
     arc, publisher_name = arc_row
 
-    count_row = (
-        await session.execute(
-            select(
-                func.count(IssueStoryArc.id),
-                func.count().filter(resolved_chapter_filter()),
-                func.count().filter(missing_chapter_filter()),
-                func.coalesce(
-                    func.sum(
-                        case(
-                            (
-                                IssueStoryArc.resolution_state == StoryArcResolutionState.CONFLICT,
-                                1,
-                            ),
-                            else_=0,
-                        )
-                    ),
-                    0,
-                ),
-                func.coalesce(
-                    func.sum(
-                        case(
-                            (
-                                _pending_review_filter(),
-                                1,
-                            ),
-                            else_=0,
-                        )
-                    ),
-                    0,
-                ),
-                func.coalesce(
-                    func.sum(
-                        case(
-                            (
-                                IssueStoryArc.resolution_state == StoryArcResolutionState.AMBIGUOUS,
-                                1,
-                            ),
-                            else_=0,
-                        )
-                    ),
-                    0,
-                ),
-                func.coalesce(
-                    func.sum(
-                        case(
-                            (
-                                resolved_chapter_filter() & (Issue.status == IssueStatus.OWNED),
-                                1,
-                            ),
-                            else_=0,
-                        )
-                    ),
-                    0,
-                ),
-            )
-            .outerjoin(Issue, Issue.id == IssueStoryArc.issue_id)
-            .where(IssueStoryArc.story_arc_id == story_arc_id)
-        )
-    ).one()
-    membership_total = int(count_row[0])
+    counts = (await session.execute(select(arc_counts(story_arc_id)))).one()
+    membership_total = int(counts.membership_count)
+    search_counts = await load_story_arc_search_eligible_counts(session, [arc.id])
     total_pages = max(1, (membership_total + per_page - 1) // per_page)
     safe_page = min(page, total_pages)
     offset = (safe_page - 1) * per_page
@@ -930,10 +782,15 @@ async def load_story_arc_detail(
                 issue_ids=issue_ids[batch_start : batch_start + 50],
             )
         )
+    actions = await _chapter_actions(session, issue_ids)
     membership_views = tuple(
         _present_membership(
             membership,
             position=offset + index,
+            action=actions[membership.issue_id][0] if membership.issue_id is not None else None,
+            searchable=arc.lifecycle == StoryArcLifecycle.ACTIVE
+            and membership.issue_id is not None
+            and actions[membership.issue_id][1],
             membership_total=membership_total,
             reading=(
                 present_issue_reading(
@@ -953,49 +810,11 @@ async def load_story_arc_detail(
             story_arc_ids=(story_arc_id,),
         )
     ).get(story_arc_id)
-    placement_problem_count = int(
-        await session.scalar(
-            select(func.count(StoryArcPlacement.id))
-            .join(IssueStoryArc, IssueStoryArc.id == StoryArcPlacement.issue_story_arc_id)
-            .where(
-                IssueStoryArc.story_arc_id == story_arc_id,
-                separate_placement_review(story_arc_id),
-                StoryArcPlacement.state.in_(
-                    (
-                        StoryArcPlacementState.MISSING,
-                        StoryArcPlacementState.DRIFTED,
-                        StoryArcPlacementState.FAILED,
-                    )
-                ),
-            )
-        )
-        or 0
-    )
-    sync_failure_count = int(
-        await session.scalar(
-            select(func.count(func.distinct(StoryArcSyncWork.issue_story_arc_id)))
-            .join(IssueStoryArc, IssueStoryArc.id == StoryArcSyncWork.issue_story_arc_id)
-            .where(
-                IssueStoryArc.story_arc_id == story_arc_id,
-                StoryArcSyncWork.state == StoryArcSyncWorkState.FAILED,
-                StoryArcSyncWork.id.in_(
-                    current_story_arc_sync_work_ids(story_arc_id, include_imports=True)
-                ),
-            )
-        )
-        or 0
-    )
-    pending_count = int(count_row[4])
-    ambiguous_count = int(count_row[5])
-    owned_count = int(count_row[6])
-    review_count = (
-        pending_count
-        + int(count_row[2])
-        + ambiguous_count
-        + int(count_row[3])
-        + placement_problem_count
-        + sync_failure_count
-    )
+    pending_count = int(counts.pending_count)
+    ambiguous_count = int(counts.ambiguous_count)
+    owned_count = int(counts.owned_count)
+    placement_problem_count = int(counts.placement_problem_count)
+    sync_failure_count = int(counts.sync_failure_count)
     cover_src = build_story_arc_cover_url(arc)
     if cover_src is None:
         fallback_issue_id = await session.scalar(
@@ -1041,26 +860,33 @@ async def load_story_arc_detail(
         sync_enabled=arc.sync_enabled,
         revision=arc.revision,
         membership_count=membership_total,
-        resolved_count=int(count_row[1]),
+        resolved_count=counts.resolved_count,
         owned_count=owned_count,
         readable_count=reading.readable_count if reading is not None else 0,
         read_count=reading.completed_count if reading is not None else 0,
         acquisition_pct=(round((owned_count / membership_total) * 100) if membership_total else 0),
         pending_count=pending_count,
-        missing_count=int(count_row[2]),
+        missing_count=counts.missing_count,
         ambiguous_count=ambiguous_count,
-        conflict_count=int(count_row[3]),
+        conflict_count=counts.conflict_count,
         placement_problem_count=placement_problem_count,
         sync_failure_count=sync_failure_count,
-        review_count=review_count,
+        review_count=counts.review_count,
+        chapter_review_count=counts.chapter_review_count,
+        acquisition_review_count=counts.acquisition_review_count,
+        file_review_count=counts.file_review_count,
+        search_eligible_count=search_counts.get(arc.id, 0),
         review_summary=_review_summary(
             pending=pending_count,
-            missing=int(count_row[2]),
+            missing=counts.missing_count,
             ambiguous=ambiguous_count,
-            conflicts=int(count_row[3]),
+            conflicts=counts.conflict_count,
             placements=placement_problem_count,
             sync_failures=sync_failure_count,
-        ),
+            acquisitions=counts.acquisition_review_count,
+        )
+        if counts.review_count
+        else "No review needed",
         memberships=membership_views,
         page=safe_page,
         per_page=per_page,
@@ -1078,7 +904,9 @@ async def load_story_arc_detail(
         publisher_name=publisher_name,
         cover_src=cover_src,
         catalog_removed_count=_catalog_diagnostic_count(arc, "removed_issue_provider_ids"),
-        catalog_added_review_count=pending_count if source_label else 0,
+        catalog_added_review_count=pending_count
+        if source_label and arc.lifecycle == StoryArcLifecycle.ACTIVE
+        else 0,
         next_chapter_review=(
             await _first_chapter_review(session, arc.id, membership_total)
             if source_label and pending_count and arc.lifecycle == StoryArcLifecycle.ACTIVE

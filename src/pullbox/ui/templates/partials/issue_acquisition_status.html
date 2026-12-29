@@ -1,15 +1,2 @@
 {{ status_badge(action.status) }}
-{% if action.match %}
-  <a class="pill pill-warning underline" href="/intervention?tab=queue&amp;search=issue:{{ issue.id }}" hx-boost="false">Review match</a>
-{% endif %}
-{% if action.recovery %}
-  <a class="pill pill-warning underline" href="/intervention?tab=recovery&amp;search=issue:{{ issue.id }}" hx-boost="false">Review recovery</a>
-{% endif %}
-{% if action.pending and not action.match and not action.recovery %}
-  <a class="pill pill-warning underline" href="/downloads" hx-boost="false">Check download</a>
-{% elif action.stale %}
-  <span class="pill pill-warning" title="The saved status has no corresponding file or active download.">Check status</span>
-{% endif %}
-{% if action.active %}
-  <a class="pill pill-info underline" href="/downloads" hx-boost="false">{{ 'Replacement in progress' if action.status == 'owned' else 'View download' }}</a>
-{% endif %}
+{% with issue_id=issue.id %}{% include "partials/acquisition_links.html" %}{% endwith %}

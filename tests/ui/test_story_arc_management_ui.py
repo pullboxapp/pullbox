@@ -183,7 +183,9 @@ async def test_arc_file_status_is_a_small_independently_refreshed_surface(
     assert 'id="story-arc-file-sync"' in response.text
     assert "Representative placement preview" not in response.text
     assert "Durable placement state" not in response.text
-    assert f">{detail.review_count} review</span>" in response.text
+    assert detail.review_count == detail.chapter_review_count
+    suffix = "" if detail.review_count == 1 else "s"
+    assert f">{detail.review_count} chapter review{suffix}</span>" in response.text
     assert 'id="story-arc-review-footer" hx-swap-oob="outerHTML"' in response.text
 
 
@@ -259,7 +261,7 @@ async def test_arc_file_retry_is_csrf_protected_idempotent_and_background_only(
     assert "1 files queued" in first.text
     assert 'id="story-arc-review-badge"' in first.text
     assert 'hx-swap-oob="outerHTML"' in first.text
-    assert ">0 review</span>" in first.text
+    assert ">No reviews</span>" in first.text
     assert 'id="story-arc-review-footer"' in first.text
     assert 'role="progressbar"' in first.text
     assert 'hx-trigger="every 3s"' in first.text
@@ -327,9 +329,9 @@ async def test_changed_copy_review_previews_one_work_item_before_confirmation(
     status = f"/story-arcs/{arc}/file-sync"
     listing = await authenticated_client.get(status)
     assert "1 changed copy needs review" in listing.text
-    assert ">1 review</span>" in listing.text
+    assert ">1 file review</span>" in listing.text
     page = await authenticated_client.get(f"/story-arcs/{arc}")
-    assert ">1 review</span>" in page.text
+    assert ">1 file review</span>" in page.text
     assert "DC One Million" in listing.text and url in listing.text
     assert "Recheck and retry" not in listing.text
     assert (
@@ -354,7 +356,7 @@ async def test_changed_copy_review_previews_one_work_item_before_confirmation(
     if keep:
         assert "1 kept by choice" in done.text
         assert "1 of 1 synchronized" not in done.text
-        assert ">0 review</span>" in done.text
+        assert ">No reviews</span>" in done.text
         assert target.read_bytes() == b"canonical story arc issue"
         async with sec_db() as session:
             assert (
@@ -497,7 +499,7 @@ async def test_provider_review_confirms_order_without_offering_unrelated_replace
         assert member.evidence["catalog_review_required"] is False
 
 
-@pytest.mark.parametrize("state", ["owned", "wanted", "identity"])
+@pytest.mark.parametrize("state", ["owned", "wanted", "registered", "identity"])
 async def test_provider_banner_finds_chapter_off_page_and_explains_its_next_step(
     authenticated_client, sec_db, state
 ):
@@ -515,15 +517,21 @@ async def test_provider_banner_finds_chapter_off_page_and_explains_its_next_step
         member.evidence = {"catalog_review_required": True}
         if state == "identity":
             member.resolution_state = StoryArcResolutionState.PENDING
-        elif state == "wanted":
+        elif state in {"wanted", "registered"}:
             (await session.get(Issue, ids["million_issue"])).status = IssueStatus.WANTED
+            if state == "wanted":
+                file = await session.scalar(
+                    select(LibraryFile).where(LibraryFile.issue_id == ids["million_issue"])
+                )
+                assert file is not None
+                await session.delete(file)
     url = f"/story-arcs/{ids['arc']}"
     page = await authenticated_client.get(url, params={"per_page": 1})
     banner = re.search(r'data-testid="story-arc-chapter-review".*?</section>', page.text, re.S)
     assert banner is not None
     text = banner.group()
     assert "Chapter 3: DC One Million #1000000" in text
-    assert ("is matched and owned" in text) == (state == "owned")
+    assert ("is matched and owned" in text) == (state in {"owned", "registered"})
     assert ("Confirm its reading order" in text) == (state != "identity")
     assert ("Review its issue match" in text) == (state == "identity")
     assert "0 no longer listed" not in text
@@ -1318,7 +1326,9 @@ class TestStoryArcManagementUI:
         assert "0 unread and available" in response.text
         assert "2 unavailable" in response.text
         assert "33% owned" in response.text
-        assert "2 review" in response.text
+        assert ">1 chapter review</span>" in response.text
+        assert ">1 file review</span>" in response.text
+        assert re.search(r'id="story-arc-review-footer"[^>]*>\s*2\s*</strong>', response.text)
         assert 'data-testid="story-arc-reading-order-progress"' in response.text
         assert 'data-testid="story-arc-reading-order-table"' in response.text
         assert "Order" in response.text

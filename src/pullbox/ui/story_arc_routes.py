@@ -65,6 +65,7 @@ from pullbox.services.story_arc_placement_integration import (
     StoryArcPlacementSyncService,
     validate_story_arc_placement_policy_input,
 )
+from pullbox.services.story_arc_search_targets import load_story_arc_search_eligible_counts
 from pullbox.services.story_arc_series_review import (
     outside_issues,
     related_series,
@@ -142,6 +143,7 @@ _NOTICE_MESSAGES = {
         "Missing-issue search started. Check each issue for results and download status."
     ),
     "search-running": "A missing-issue search is already running for this arc.",
+    "no-searchable": "No missing issues are available to search. Check the reading order.",
     "catalog-placements-started": (
         "Initial arc-file work queued. Refresh to check progress; canonical files stay unchanged."
     ),
@@ -1053,6 +1055,8 @@ async def story_arc_search(
     arc = await session.get(StoryArc, story_arc_id)
     if arc is None or arc.lifecycle is not StoryArcLifecycle.ACTIVE:
         raise HTTPException(status_code=404, detail="Active story arc not found")
+    if not (await load_story_arc_search_eligible_counts(session, [story_arc_id])).get(story_arc_id):
+        return _redirect(request, _detail_url(story_arc_id, notice="no-searchable"))
     await session.commit()
     started = schedule_story_arc_search(story_arc_id, manual=True)
     return _redirect(

@@ -1,4 +1,5 @@
 {% from "components/status_badge.html" import status_badge %}
+{% from "components/story_arc_reviews.html" import review_badges %}
 {% from "components/order_chevrons.html" import order_chevrons %}
 
 <section data-testid="story-arc-detail-reading-order-section" aria-labelledby="story-arc-order-heading" class="series-domain-issues-wrap">
@@ -16,7 +17,7 @@
               <span class="pill pill-neutral">{{ story_arc.membership_count - story_arc.readable_count }} unavailable</span>
             {% endif %}
           {% endif %}
-          <span id="story-arc-review-badge" class="pill {{ 'pill-warning' if story_arc.review_count else 'pill-success' }}">{{ story_arc.review_count }} review</span>
+          {{ review_badges(story_arc) }}
         </div>
       </div>
       <p class="text-xs text-pb-text-sec">Issue numbers stay exactly as supplied by their source.</p>
@@ -122,9 +123,19 @@
                   class="series-domain-issue-status"
                 >
                   {% if membership.issue_status %}
-                    {{ status_badge(membership.issue_status) }}
+                    {% set action = membership.action %}
+                    <div class="flex flex-col items-start gap-1">
+                      {% if membership.searchable and action.status == 'skipped' %}
+                        <span class="pill pill-info" title="Available to search through this story arc. Series monitoring is unchanged.">Searchable</span>
+                      {% elif not story_arc.active or action.status in ('owned','downloading') or not (action.pending or action.stale) %}
+                        {{ status_badge(action.status) }}
+                      {% endif %}
+                      {% if story_arc.active %}
+                        {% with issue_id=membership.issue_id %}{% include "partials/acquisition_links.html" %}{% endwith %}
+                      {% endif %}
+                    </div>
                   {% else %}
-                    <span class="pill {{ 'pill-warning' if membership.can_resolve else 'pill-neutral' }}">{{ membership.resolution_label }}</span>
+                    <span class="pill {{ 'pill-warning' if story_arc.active and membership.can_resolve else 'pill-neutral' }}">{{ membership.resolution_label }}</span>
                   {% endif %}
                 </td>
                 <td class="series-domain-issue-actions-cell">

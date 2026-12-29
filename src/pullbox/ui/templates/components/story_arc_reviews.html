@@ -1,0 +1,9 @@
+{% macro review_badges(counts, oob=false) %}
+<span id="story-arc-review-badge"{% if oob %} hx-swap-oob="outerHTML"{% endif %} class="inline-flex flex-wrap gap-1">
+  {% for label, count in [('chapter', counts.chapter_review_count), ('acquisition', counts.acquisition_review_count), ('file', counts.file_review_count)] if count %}
+    <span class="pill pill-warning">{{ count }} {{ label }} {{ 'review' if count == 1 else 'reviews' }}</span>
+  {% else %}
+    <span class="pill pill-success">No reviews</span>
+  {% endfor %}
+</span>
+{% endmacro %}

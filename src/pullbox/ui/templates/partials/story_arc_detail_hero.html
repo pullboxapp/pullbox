@@ -111,12 +111,19 @@
           data-testid="story-arc-action-search-form"
           class="series-domain-action-form"
         >
-          <button data-testid="story-arc-action-search" type="submit" class="btn-primary"{% if not story_arc.active %} disabled{% endif %}>
+          <button data-testid="story-arc-action-search" type="submit" class="btn-primary"
+                  aria-describedby="arc-search-availability"{% if not story_arc.search_eligible_count %} disabled{% endif %}>
             <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
               <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" />
             </svg>
             Search missing issues
           </button>
+          <p id="arc-search-availability" class="mt-1 text-center text-xs text-pb-text-sec">
+            {% if not story_arc.active %}Story arc archived
+            {% elif story_arc.search_eligible_count %}{{ story_arc.search_eligible_count }} searchable
+            {% elif story_arc.acquisition_review_count %}No searchable issues. Check the acquisition reviews below.
+            {% else %}No searchable missing issues{% endif %}
+          </p>
         </form>
 
         {% if story_arc.catalog_source_label %}

@@ -787,6 +787,10 @@ async def test_manual_arc_search_is_authenticated_csrf_protected_and_active_only
     sec_db: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ):
+    from pullbox.models import Issue, IssueStatus, Series
+    from pullbox.services.story_arc_service import StoryArcService
+    from tests.integration.metadata_identity.test_dashboard_acquisition import pending
+
     async with sec_db() as session:
         arc = StoryArc(name="Unmonitored manual arc", normalized_name="unmonitored manual arc")
         session.add(arc)
@@ -799,11 +803,56 @@ async def test_manual_arc_search_is_authenticated_csrf_protected_and_active_only
     denied = await unauthenticated_client.get("/story-arcs/catalog?q=event", follow_redirects=False)
     assert denied.status_code in (302, 303, 401)
     schedule.assert_not_called()
+    async with sec_db.begin() as session:
+        series = Series(title="Unmonitored", sort_title="unmonitored", monitored=False)
+        issue = Issue(series=series, issue_number=65, status=IssueStatus.SKIPPED)
+        session.add(issue)
+        await session.flush()
+        await StoryArcService().add_membership(
+            session, arc_id, issue_id=issue.id, sequence_number=1
+        )
+        iid = issue.id
+    url = f"/story-arcs/{arc_id}"
+    page = await authenticated_client.get(url)
+    assert "Searchable" in page.text
+    assert "1 searchable" in page.text
     result = await authenticated_client.post(
         f"/story-arcs/{arc_id}/search", headers=_csrf(authenticated_client), follow_redirects=False
     )
     assert result.status_code == 303
     schedule.assert_called_once_with(arc_id, manual=True)
+    schedule.reset_mock()
+    async with sec_db.begin() as session:
+        issue = await session.get(Issue, iid)
+        session.add_all(
+            [
+                pending(issue, "candidate"),
+                pending(issue, "failure", source_kind="direct", failure_class="metadata"),
+            ]
+        )
+    stale = await authenticated_client.post(
+        url + "/search", headers=_csrf(authenticated_client), follow_redirects=False
+    )
+    assert stale.status_code == 303 and "notice=no-searchable" in stale.headers["location"]
+    schedule.assert_not_called()
+    page = await authenticated_client.get(stale.headers["location"])
+    assert re.search(r'data-testid="story-arc-action-search"[^>]* disabled', page.text)
+    assert "No missing issues are available to search" in page.text
+    assert ">1 acquisition review</span>" in page.text
+    for tab in ("queue", "recovery"):
+        assert f'/intervention?tab={tab}&amp;search=issue:{iid}"' in page.text
+    assert ">1 review</span>" not in page.text
+    poll = await authenticated_client.get(url + "/file-sync")
+    assert ">1 acquisition review</span>" in poll.text
+    assert re.search(r'id="story-arc-review-footer"[^>]*>1</strong>', poll.text)
+    async with sec_db.begin() as session:
+        await StoryArcService().add_membership(
+            session, arc_id, issue_id=None, sequence_number=2, source_issue_number_text="66"
+        )
+    mixed = await authenticated_client.get(url + "/file-sync")
+    assert ">1 acquisition review</span>" in mixed.text
+    assert ">1 chapter review</span>" in mixed.text
+    assert re.search(r'id="story-arc-review-footer"[^>]*>2</strong>', mixed.text)
     missing = await authenticated_client.post(
         "/story-arcs/999999/search", headers=_csrf(authenticated_client), follow_redirects=False
     )

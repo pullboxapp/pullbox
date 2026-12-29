@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import func, select, true, update
+from sqlalchemy import func, select, update
 
 from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.models.issue import Issue
@@ -15,16 +15,9 @@ from pullbox.models.series import Series
 from pullbox.models.story_arc import (
     IssueStoryArc,
     StoryArc,
-    StoryArcPlacement,
-    StoryArcPlacementState,
-    StoryArcResolutionState,
 )
 from pullbox.models.story_arc_sync import StoryArcSyncWork, StoryArcSyncWorkState
-from pullbox.services.story_arc_membership_policy import (
-    missing_chapter_filter,
-    order_review_filter,
-    resolved_chapter_filter,
-)
+from pullbox.services.story_arc_attention import arc_counts, current_story_arc_sync_work_ids
 from pullbox.services.story_arc_placement_integration import (
     StoryArcPlacementPolicyInput,
     StoryArcPlacementSyncService,
@@ -33,37 +26,13 @@ from pullbox.services.story_arc_placement_integration import (
 from pullbox.services.story_arc_sync_queue import (
     _automatic_sync_enabled,
     _desired_generation,
-    current_story_arc_sync_conditions,
 )
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
-    from sqlalchemy.sql import Select
     from sqlalchemy.sql.elements import ColumnElement
 
 RETRY_BATCH_SIZE = 200
-
-
-def current_story_arc_sync_work_ids(
-    story_arc_id: int | None = None, *, include_imports: bool = False
-) -> Select[int]:
-    # Old revisions and source generations are history, not new user decisions.
-    return (
-        select(func.max(StoryArcSyncWork.id))
-        .join(IssueStoryArc, IssueStoryArc.id == StoryArcSyncWork.issue_story_arc_id)
-        .join(StoryArc, StoryArc.id == IssueStoryArc.story_arc_id)
-        .join(LibraryFile, LibraryFile.id == StoryArcSyncWork.library_file_id)
-        .where(
-            StoryArc.id == story_arc_id if story_arc_id is not None else true(),
-            LibraryFile.issue_id == IssueStoryArc.issue_id,
-            true() if include_imports else IssueStoryArc.sync_eligible.is_(True),
-            IssueStoryArc.resolution_state == StoryArcResolutionState.RESOLVED,
-            true() if include_imports else StoryArcSyncWork.origin_import_job_id.is_(None),
-            true() if include_imports else StoryArcSyncWork.claimable.is_(True),
-            current_story_arc_sync_conditions(),
-        )
-        .group_by(StoryArcSyncWork.issue_story_arc_id, StoryArcSyncWork.library_file_id)
-    )
 
 
 @dataclass(frozen=True)
@@ -86,6 +55,9 @@ class StoryArcFileSyncStatus:
     failed: int
     destination_failures: int
     review_count: int
+    chapter_review_count: int
+    acquisition_review_count: int
+    file_review_count: int
     changed_count: int = 0
     changed_copies: tuple[ChangedCopyItem, ...] = ()
     kept_count: int = 0
@@ -153,6 +125,7 @@ async def load_story_arc_file_sync_status(
             ChangedCopyItem(w, n, title, number or f"{numeric:g}")
             for w, n, title, number, numeric in items
         )
+    review = (await session.execute(select(arc_counts(story_arc_id)))).one()
     return StoryArcFileSyncStatus(
         arc_id=arc.id,
         revision=arc.revision,
@@ -170,7 +143,10 @@ async def load_story_arc_file_sync_status(
         ),
         failed=counts.get(StoryArcSyncWorkState.FAILED, 0),
         destination_failures=destination_failures,
-        review_count=await _load_review_count(session, story_arc_id),
+        review_count=review.review_count,
+        chapter_review_count=review.chapter_review_count,
+        acquisition_review_count=review.acquisition_review_count,
+        file_review_count=review.file_review_count,
         changed_count=changed_count,
         changed_copies=changed,
         kept_count=kept_count,
@@ -182,22 +158,6 @@ def _changed_copy_conditions(story_arc_id: int | None) -> tuple[ColumnElement[bo
         StoryArcSyncWork.id.in_(current_story_arc_sync_work_ids(story_arc_id)),
         StoryArcSyncWork.state == StoryArcSyncWorkState.FAILED,
         StoryArcSyncWork.last_error_code == "managed_copy_review_required",
-    )
-
-
-def separate_placement_review(arc_id: int | None = None) -> ColumnElement[bool]:
-    """Count the same chapter and failure once, even when both records report it."""
-    return (
-        ~select(StoryArcSyncWork.id)
-        .where(
-            StoryArcSyncWork.issue_story_arc_id == StoryArcPlacement.issue_story_arc_id,
-            StoryArcSyncWork.id.in_(current_story_arc_sync_work_ids(arc_id, include_imports=True)),
-            StoryArcSyncWork.state == StoryArcSyncWorkState.FAILED,
-            StoryArcSyncWork.last_error_code
-            == StoryArcPlacement.last_result["error_code"].as_string(),
-        )
-        .correlate(StoryArcPlacement)
-        .exists()
     )
 
 
@@ -231,54 +191,6 @@ async def finish_changed_copy_work(
         )
     )
     await session.commit()
-
-
-async def _load_review_count(session: AsyncSession, story_arc_id: int) -> int:
-    membership_reviews = (
-        select(func.count(IssueStoryArc.id))
-        .where(
-            IssueStoryArc.story_arc_id == story_arc_id,
-            IssueStoryArc.resolution_state.in_(
-                (
-                    StoryArcResolutionState.PENDING,
-                    StoryArcResolutionState.CONFLICT,
-                    StoryArcResolutionState.AMBIGUOUS,
-                )
-            )
-            | missing_chapter_filter()
-            | (resolved_chapter_filter() & order_review_filter()),
-        )
-        .scalar_subquery()
-    )
-    placement_reviews = (
-        select(func.count(StoryArcPlacement.id))
-        .join(IssueStoryArc, IssueStoryArc.id == StoryArcPlacement.issue_story_arc_id)
-        .where(
-            IssueStoryArc.story_arc_id == story_arc_id,
-            separate_placement_review(story_arc_id),
-            StoryArcPlacement.state.in_(
-                (
-                    StoryArcPlacementState.MISSING,
-                    StoryArcPlacementState.DRIFTED,
-                    StoryArcPlacementState.FAILED,
-                )
-            ),
-        )
-        .scalar_subquery()
-    )
-    sync_reviews = (
-        select(func.count(func.distinct(StoryArcSyncWork.issue_story_arc_id)))
-        .where(
-            StoryArcSyncWork.id.in_(
-                current_story_arc_sync_work_ids(story_arc_id, include_imports=True)
-            ),
-            StoryArcSyncWork.state == StoryArcSyncWorkState.FAILED,
-        )
-        .scalar_subquery()
-    )
-    return int(
-        await session.scalar(select(membership_reviews + placement_reviews + sync_reviews)) or 0
-    )
 
 
 async def retry_story_arc_files(
