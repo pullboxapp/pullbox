@@ -192,6 +192,7 @@ async def test_uncertain_submission_holds_issue_until_client_checked(
         assert held.state == DownloadState.QUEUED and held.next_retry_at is None
         view = build_download_queue_row_view(held, None, None)
         assert f'href="/downloads?recovery={held.id}"' in page.text
+        assert "Kept until resolved" in page.text
         assert view.primary_phase == "Needs review"
         assert "Clear the hold" in (view.status_detail or "")
     cancelled = await client.delete(f"/api/v1/downloads/{held.id}")
@@ -1146,8 +1147,9 @@ class TestHandlersDirect:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("overrideable", [True, False])
+    @pytest.mark.parametrize("legacy", [True, False])
     async def test_retained_size_recovery_offers_approval_not_another_download(
-        self, _db_factory, overrideable
+        self, _db_factory, overrideable, legacy
     ) -> None:
         from pullbox.ui.routes import intervention_page
 
@@ -1156,7 +1158,7 @@ class TestHandlersDirect:
             pending = await session.get(PendingMatch, pending_id)
             pending.match_details = {
                 "source_kind": "direct",
-                "failure_class": "safety",
+                **({} if legacy else {"failure_class": "safety"}),
                 "failure_code": "artifact_resource_safety_review",
                 "safety_block": {
                     "kind": "archive_decompressed_size",

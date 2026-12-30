@@ -11,6 +11,7 @@ from pullbox.models.download import DownloadHistory, DownloadState
 from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile
 from pullbox.models.pending_match import InterventionDecision, PendingMatch, PendingMatchStatus
+from pullbox.services.direct_artifact_pack import RECOVERABLE_PACK_FAILURES
 
 if TYPE_CHECKING:
     from sqlalchemy.sql.selectable import Exists
@@ -87,12 +88,38 @@ def acquiring(*, search_log_id: int | None = None) -> ColumnElement[bool]:
     return active_issue_download() | active_direct_download(search_log_id=search_log_id)
 
 
+_RECOVERY_SOURCES = ("direct", "dc", "client_file")
+# Older direct rows can have a retained artifact but no failure class.
+_DIRECT_RECOVERY_CODES = RECOVERABLE_PACK_FAILURES | {
+    "direct_metadata_review_required",
+    "direct_file_identity",
+    "artifact_resource_safety_review",
+}
+
+
+def is_intervention_recovery(details: dict[str, object]) -> bool:
+    source = details.get("source_kind")
+    return (source in _RECOVERY_SOURCES and bool(details.get("failure_class"))) or (
+        source == "direct" and str(details.get("failure_code")) in _DIRECT_RECOVERY_CODES
+    )
+
+
 def intervention_lane_clause(lane: str) -> ColumnElement[bool]:
     """Separate failed acquisitions from match decisions on every review surface."""
     source_kind = func.coalesce(PendingMatch.match_details["source_kind"].as_string(), "")
-    failure_class = PendingMatch.match_details["failure_class"].as_string()
-    recovery = and_(source_kind.in_(("direct", "dc", "client_file")), failure_class.is_not(None))
+    failure_class = func.coalesce(PendingMatch.match_details["failure_class"].as_string(), "")
+    failure_code = func.coalesce(PendingMatch.match_details["failure_code"].as_string(), "")
+    recovery = or_(
+        and_(source_kind.in_(_RECOVERY_SOURCES), failure_class != ""),
+        and_(source_kind == "direct", failure_code.in_(_DIRECT_RECOVERY_CODES)),
+    )
     return recovery if lane == "recovery" else ~recovery
+
+
+def no_submission_hold() -> ColumnElement[bool]:
+    """An incomplete hold must not make a submission actionable again."""
+    hold: ColumnElement[str] = PendingMatch.match_details["submission_hold"].as_string()
+    return hold.is_(None)
 
 
 def pending_review(*, search_log_id: int | None = None) -> ColumnElement[bool]:

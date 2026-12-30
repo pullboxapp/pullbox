@@ -35,6 +35,8 @@ class TestBlocklistPage:
         assert blocklist.footer.is_visible()
         assert blocklist.clear_button.is_visible()
         assert blocklist.item("Batman 999 (2016) [Digital] Team-DCP").is_visible()
+        assert "Block expires after" in blocklist.results.inner_text()
+        assert "Until removed" in blocklist.results.inner_text()
 
     def test_blocklist_filter_and_search_keep_shell_stable(
         self,

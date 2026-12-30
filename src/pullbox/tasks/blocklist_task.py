@@ -8,18 +8,15 @@ from typing import TYPE_CHECKING
 import structlog
 from sqlalchemy import delete
 
-from pullbox.core.config_resolver import get_int_setting, load_system_config_values
 from pullbox.core.scheduler import scheduled_task
 from pullbox.database import get_session_factory
 from pullbox.models.blocklist import BlocklistEntry, BlocklistReason
+from pullbox.services.intervention_retention import failure_block_days
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = structlog.get_logger(__name__)
-
-_BLOCKLIST_EXPIRY_CONFIG_KEY = "blocklist.expiry_days"
-_DEFAULT_BLOCKLIST_EXPIRY_DAYS = 90
 
 
 async def cleanup_expired_blocklist(session: AsyncSession) -> int:
@@ -30,12 +27,7 @@ async def cleanup_expired_blocklist(session: AsyncSession) -> int:
 
     Returns the number of entries removed.
     """
-    configs = await load_system_config_values(session, (_BLOCKLIST_EXPIRY_CONFIG_KEY,))
-    expiry_days = get_int_setting(
-        configs,
-        _BLOCKLIST_EXPIRY_CONFIG_KEY,
-        _DEFAULT_BLOCKLIST_EXPIRY_DAYS,
-    )
+    expiry_days = await failure_block_days(session)
 
     if expiry_days <= 0:
         return 0

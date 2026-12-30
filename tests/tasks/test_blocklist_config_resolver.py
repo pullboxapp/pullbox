@@ -12,6 +12,7 @@ async def test_cleanup_expired_blocklist_uses_shared_config_resolver(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Expiry cleanup should resolve config through the shared resolver."""
+    from pullbox.services import intervention_retention
     from pullbox.tasks import blocklist_task
 
     calls: list[tuple[str, ...]] = []
@@ -25,10 +26,9 @@ async def test_cleanup_expired_blocklist_uses_shared_config_resolver(
         return {"blocklist.expiry_days": "0"}
 
     monkeypatch.setattr(
-        blocklist_task,
+        intervention_retention,
         "load_system_config_values",
         fake_load_system_config_values,
-        raising=False,
     )
 
     session = AsyncMock()

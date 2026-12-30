@@ -1,6 +1,7 @@
 """Blocklist UI routes and context loaders."""
 
 from collections.abc import Callable, Mapping
+from datetime import timedelta
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
@@ -11,6 +12,7 @@ from starlette.responses import Response
 from pullbox.api.deps import AuthenticatedUser, DbSession
 from pullbox.models.blocklist import BlocklistReason
 from pullbox.services.blocklist_service import BlocklistService
+from pullbox.services.intervention_retention import failure_block_days
 from pullbox.ui.history_identity import issue_captions
 
 router = APIRouter()
@@ -119,9 +121,15 @@ async def load_blocklist_context(
     failed_count = grouped_counts.get(BlocklistReason.FAILED, 0)
     rejected_count = grouped_counts.get(BlocklistReason.REJECTED, 0)
     manual_count = grouped_counts.get(BlocklistReason.MANUAL, 0)
+    days = await failure_block_days(session) if failed_count else 0
 
     return {
         "entries": entries,
+        "block_deadlines": {
+            row.id: row.created_at + timedelta(days=days)
+            for row in entries
+            if days > 0 and row.reason == BlocklistReason.FAILED
+        },
         "issue_captions": await issue_captions(session, [row.issue for row in entries]),
         "total": total,
         "page": page,

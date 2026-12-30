@@ -381,7 +381,7 @@
             </label>
           {% endcall %}
 
-          {% call settings_row(label="Intervention Queue Expiry", help="Remove stale intervention entries after this many days.") %}
+          {% call settings_row(label="Intervention Queue Expiry", help="Daily cleanup moves ordinary match suggestions to History after this many days in review. Recovery items and unconfirmed downloads stay until resolved.") %}
             <div class="flex items-center gap-2">
               <input type="number" name="search_intervention_expiry_days" value="{{ configs.get('search_intervention_expiry_days', '10') }}" min="1" max="365" class="input-pb w-24">
               <span class="text-sm text-pb-text-sec">days</span>

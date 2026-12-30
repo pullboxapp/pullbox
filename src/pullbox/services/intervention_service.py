@@ -50,6 +50,12 @@ from pullbox.services.intervention_policy import (
     InterventionSubmissionError,
     check_approval,
 )
+from pullbox.services.intervention_retention import DEFAULT_REVIEW_DAYS
+from pullbox.services.issue_acquisition import (
+    intervention_lane_clause,
+    is_intervention_recovery,
+    no_submission_hold,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -81,13 +87,42 @@ async def _pending_for_decision(
         if bulk:
             raise InterventionConflictError("Already resolved. Check Intervention History.")
         raise ValueError(f"Pending match {pending_id} is not pending (status={pm.status})")
-    if bulk and pm.match_details.get("failure_class") is not None:
+    if bulk and (
+        pm.match_details.get("failure_class") is not None
+        or is_intervention_recovery(pm.match_details)
+    ):
         raise InterventionConflictError("Open Recovery to handle this item individually.")
-    if pm.match_details.get("submission_hold"):
+    if pm.match_details.get("submission_hold") is not None:
         raise InterventionConflictError(
             "Check the held transfer in Downloads before deciding this match."
         )
     return pm
+
+
+async def _retire_review_locator(session: AsyncSession, previous: PendingMatch) -> bool:
+    """Free the unique issue/URL pair, retaining the historical decision and evidence."""
+    from pullbox.services.blocklist_service import BlocklistService
+
+    if is_direct_pending_match(previous):
+        return False  # The direct attempt locator is also its recovery identity.
+    if previous.status == PendingMatchStatus.REJECTED:
+        if previous.match_details.get("resolution_reason") != "release_blocklisted":
+            return False
+    elif previous.status != PendingMatchStatus.EXPIRED:
+        return False
+    if await BlocklistService.is_release_blocked(session, previous.release_title):
+        return False
+    retired = await session.scalar(
+        update(PendingMatch)
+        .where(
+            PendingMatch.id == previous.id,
+            PendingMatch.status == previous.status,
+            PendingMatch.download_url == previous.download_url,
+        )
+        .values(download_url=f"pullbox-history://{previous.status}/{previous.id}")
+        .returning(PendingMatch.id)
+    )
+    return retired is not None
 
 
 class DirectRunnerLike(Protocol):
@@ -181,11 +216,12 @@ class InterventionService:
                 PendingMatch.download_url == release.download_url,
             )
         )
-        if existing.scalar_one_or_none() is not None:
+        previous = existing.scalar_one_or_none()
+        if previous is not None and not await _retire_review_locator(session, previous):
             logger.debug(
                 "pending_match_duplicate_skipped",
                 issue_id=issue_id,
-                url=release.download_url,
+                pending_id=previous.id,
             )
             return None
 
@@ -357,6 +393,20 @@ class InterventionService:
         semantic = snapshot.get("semantic_decision")
         semantic_details = semantic if isinstance(semantic, dict) else {}
         details = dict(pending_match.match_details or {}) if pending_match is not None else {}
+        # A retry may fail at a different stage. Retain search evidence, not
+        # the previous resolution, action prompts or artifact-specific checks.
+        for key in (
+            "resolution_reason",
+            "recovery_attempt_id",
+            "rejection_reason",
+            "metadata_failure_code",
+            "safety_block",
+            "artifact_host_kind",
+            "pack_compared_fields",
+            "pack_review_reason",
+            "review_reason",
+        ):
+            details.pop(key, None)
         details.update(_direct_candidate_match_details(snapshot))
         artifact_host_kind = await _direct_artifact_host_kind(session, attempt.id)
         details.update(
@@ -380,8 +430,6 @@ class InterventionService:
         safety_review = (attempt.plan_snapshot or {}).get("safety_review")
         if isinstance(safety_review, dict):
             details["safety_block"] = dict(safety_review)
-        details.pop("pack_compared_fields", None)
-        details.pop("pack_review_reason", None)
         if attempt.failure_code == "direct_pack_member_metadata" and compared_fields:
             details["pack_compared_fields"] = compared_fields
         if attempt.failure_code in RECOVERABLE_PACK_FAILURES:
@@ -863,7 +911,7 @@ class InterventionService:
 
         from pullbox.core.partial_issue import needs_complete_copy
 
-        recovery = bool(pm.match_details.get("failure_class"))
+        recovery = is_intervention_recovery(pm.match_details)
         incomplete = needs_complete_copy(pm.match_details, pm.release_title)
         if blocklist and (recovery or incomplete):
             raise InterventionConflictError("Recovery items cannot be blocklisted here.")
@@ -1045,35 +1093,24 @@ class InterventionService:
     async def expire_stale(
         self,
         session: AsyncSession,
-        max_age_days: int = 30,
+        max_age_days: int = DEFAULT_REVIEW_DAYS,
     ) -> int:
-        """Expire PENDING matches older than max_age_days. Returns count expired."""
-        cutoff = datetime.now(UTC) - timedelta(days=max_age_days)
-
-        # Retained downloads are recovery work, not aging search suggestions.
-        details = PendingMatch.match_details
-        source = func.coalesce(details["source_kind"].as_string(), "")
+        """Close ordinary suggestions without releasing any in-flight transfer."""
+        if max_age_days <= 0:
+            return 0
+        now = datetime.now(UTC)
+        cutoff = now - timedelta(days=max_age_days)
         expired = await session.scalars(
             update(PendingMatch)
             .where(
                 PendingMatch.status == PendingMatchStatus.PENDING,
-                PendingMatch.created_at < cutoff,
-                details["submission_hold"]["download_id"].as_integer().is_(None),
-                ~(
-                    source.in_(("dc", "client_file"))
-                    & details["failure_class"].as_string().is_not(None)
-                ),
-                ~(
-                    (source == "direct")
-                    & (
-                        func.coalesce(details["failure_code"].as_string(), "")
-                        == "direct_metadata_review_required"
-                    )
-                ),
+                PendingMatch.created_at <= cutoff,
+                intervention_lane_clause("review"),
+                no_submission_hold(),
             )
             .values(
                 status=PendingMatchStatus.EXPIRED,
-                resolved_at=datetime.now(UTC),
+                resolved_at=now,
                 resolved_by="expiry",
             )
             .returning(PendingMatch.id)

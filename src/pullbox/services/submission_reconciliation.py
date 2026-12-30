@@ -365,9 +365,10 @@ async def reconnect(session: AsyncSession, hold: Hold, match: ClientMatch, *, ma
     row.submission_hold = None
     record_recovery(row, "manual" if manual else "automatic", verified=match.verified)
     if review is not None:
-        review.match_details = {
-            k: v for k, v in review.match_details.items() if k != "submission_hold"
-        }
+        details = dict(review.match_details)
+        details.pop("submission_hold", None)
+        details["resolution_reason"] = "download_reconnected"
+        review.match_details = details
         review.status = PendingMatchStatus.APPROVED
         review.resolved_at = datetime.now(UTC)
         review.resolved_by = "user" if manual else "system"

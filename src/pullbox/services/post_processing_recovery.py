@@ -12,6 +12,7 @@ from pullbox.core.exceptions import ValidationError
 from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
 from pullbox.models.library import LibraryFileStorageMode
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
+from pullbox.services.issue_acquisition import intervention_lane_clause
 
 if TYPE_CHECKING:
     from sqlalchemy import ColumnElement
@@ -140,7 +141,11 @@ def pending_file_review() -> ColumnElement[bool]:
                 == literal("pullbox-file://download/") + cast(DownloadHistory.id, String),
                 (PendingMatch.download_url == DownloadHistory.download_url)
                 & PendingMatch.download_url.startswith("pullbox-direct://attempt/")
-                & PendingMatch.match_details["failure_class"].as_string().is_not(None),
+                & or_(
+                    # Keep exact failure matches protected even without a source_kind.
+                    PendingMatch.match_details["failure_class"].as_string().is_not(None),
+                    intervention_lane_clause("recovery"),
+                ),
             ),
         )
         .exists()

@@ -55,6 +55,11 @@
                   <span class="block truncate" data-tooltip-measure>{{ entry.release_title }}</span>
                 </span>
                 <div class="downloads-release-meta">{{ "Direct route only" if entry.route_only else "Release title · all issues" }}</div>
+                <div class="downloads-release-meta">
+                  {% if entry.reason.value != "failed" %}Until removed
+                  {% elif block_deadlines and entry.id in block_deadlines %}Block expires after {{ block_deadlines[entry.id]|localtime }}
+                  {% else %}Expiration disabled{% endif %}
+                </div>
                 {% if entry.issue and entry.issue.series %}
                   <div class="sm:hidden">
                     {% with issue=entry.issue %}{% include "partials/review_issue_link.html" %}{% endwith %}

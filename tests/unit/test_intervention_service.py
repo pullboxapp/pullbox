@@ -336,6 +336,53 @@ class TestCreatePendingMatch:
             assert result2 is None
 
     @pytest.mark.asyncio
+    async def test_expired_suggestion_can_be_reviewed_again_without_losing_history(
+        self, db_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        from pullbox.services.intervention_service import InterventionService
+
+        svc = InterventionService()
+        async with db_factory.begin() as session:
+            issue = await _seed_issue(session)
+            release = _make_release()
+            validation = _make_validation(release)
+            first = await svc.create_pending_match(session, issue.id, release, validation)
+            assert first is not None
+            first.created_at = datetime.now(UTC) - timedelta(days=11)
+            await session.flush()
+            assert await svc.expire_stale(session, 0) == 0
+            assert await svc.expire_stale(session) == 1
+            again = await svc.create_pending_match(session, issue.id, release, validation)
+            assert again is not None and again.id != first.id
+            assert await svc.create_pending_match(session, issue.id, release, validation) is None
+            await session.refresh(first)
+            assert first.status == PendingMatchStatus.EXPIRED and first.resolved_by == "expiry"
+            assert first.release_title == again.release_title
+
+    @pytest.mark.asyncio
+    async def test_unblocking_release_allows_rediscovery_but_reject_match_does_not(
+        self, db_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        from pullbox.services.blocklist_service import BlocklistService
+        from pullbox.services.intervention_service import InterventionService
+
+        svc = InterventionService()
+        async with db_factory.begin() as session:
+            issue = await _seed_issue(session)
+            release = _make_release()
+            validation = _make_validation(release)
+            original = await svc.create_pending_match(session, issue.id, release, validation)
+            assert original is not None
+            await svc.reject_match(session, original.id, blocklist=True)
+            assert await svc.create_pending_match(session, issue.id, release, validation) is None
+            assert await BlocklistService.clear_entries(session) == 1
+            again = await svc.create_pending_match(session, issue.id, release, validation)
+            assert again is not None and again.id != original.id
+            assert original.match_details["resolution_reason"] == "release_blocklisted"
+            await svc.reject_match(session, again.id)
+            assert await svc.create_pending_match(session, issue.id, release, validation) is None
+
+    @pytest.mark.asyncio
     async def test_stores_match_details(self, db_factory: async_sessionmaker[AsyncSession]) -> None:
         """match_details JSON populated from ValidationResult."""
         from pullbox.services.intervention_service import InterventionService
@@ -461,7 +508,26 @@ class TestCreatePendingMatch:
                 session, attempt, compared_fields=fields
             )
             assert row.match_details["pack_compared_fields"] == fields
+            row.status = PendingMatchStatus.APPROVED
+            row.match_details = {
+                **row.match_details,
+                "resolution_reason": "recovery_replanned",
+                "recovery_attempt_id": 123,
+                "metadata_failure_code": "partial_issue",
+                "safety_block": {"overrideable": True},
+                "review_reason": "Old failure",
+                "review_notes": ["Original comparison"],
+            }
             row = await svc.create_direct_attempt_intervention(session, attempt)
+            assert row.status == PendingMatchStatus.PENDING
+            assert row.match_details["review_notes"] == ["Original comparison"]
+            assert not {
+                "resolution_reason",
+                "recovery_attempt_id",
+                "metadata_failure_code",
+                "safety_block",
+                "review_reason",
+            }.intersection(row.match_details)
             assert "pack_compared_fields" not in row.match_details
             attempt.failure_code = "direct_metadata_review_required"
             row = await svc.create_direct_attempt_intervention(

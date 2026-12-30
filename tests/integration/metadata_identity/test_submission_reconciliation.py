@@ -177,7 +177,11 @@ async def test_interrupted_approval_survives_restart_without_a_second_add(
         assert event["reason"] == ("torrent_hash" if torrent else "submission_reference")
         assert datetime.fromisoformat(event["at"]).tzinfo == UTC
         assert set(event) == {"at", "action", "reason"}
-        assert review.status == "approved" and review.match_details == {"comparison": "saved"}
+        assert review.status == "approved"
+        assert review.match_details == {
+            "comparison": "saved",
+            "resolution_reason": "download_reconnected",
+        }
     assert client.add_torrent_data.await_count + client.add_reviewed_nzb.await_count == 1
 
 
@@ -287,7 +291,10 @@ async def test_monitor_reconnects_exact_identity_once_on_original_client(
         assert (await session.get_one(Issue, 1)).status == IssueStatus.DOWNLOADING
         review = await session.get_one(PendingMatch, 1)
         assert review.status == "approved" and review.resolved_at and review.resolved_by == "system"
-        assert review.match_details == {"comparison": "saved"}
+        assert review.match_details == {
+            "comparison": "saved",
+            "resolution_reason": "download_reconnected",
+        }
     await download_task.monitor_downloads()
     client.get_download_status.assert_awaited_once_with(identity)
     other.get_queue.assert_not_awaited()

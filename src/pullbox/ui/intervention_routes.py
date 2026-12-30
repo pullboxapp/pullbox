@@ -23,6 +23,7 @@ from pullbox.services.intervention_policy import (
     InterventionConflictError,
     InterventionSubmissionError,
 )
+from pullbox.services.issue_acquisition import no_submission_hold
 from pullbox.ui.intervention_context_loaders import (
     build_intervention_queue_filters,
     load_intervention_context,
@@ -416,12 +417,7 @@ async def intervention_selection_ids(
                 .join(Issue, PendingMatch.issue_id == Issue.id)
                 .join(Series, Issue.series_id == Series.id)
                 .outerjoin(IndexerConfig, PendingMatch.indexer_id == IndexerConfig.id)
-                .where(
-                    *filters,
-                    PendingMatch.match_details["submission_hold"]["download_id"]
-                    .as_integer()
-                    .is_(None),
-                )
+                .where(*filters, no_submission_hold())
                 .order_by(PendingMatch.id)
             )
         )
@@ -722,7 +718,7 @@ async def htmx_intervention_approve(
         or meta["pack_recovery"]
         or await legacy_pack_review_rows(session, [pm])
     )
-    is_recovery = bool((pm.match_details or {}).get("failure_class"))
+    is_recovery = meta["lane"] == "recovery"
     form_getter = getattr(request, "form", None)
     form = await form_getter() if callable(form_getter) else {}
     one_shot = form.get("confirm_one_shot") if "confirm_one_shot" in form else None

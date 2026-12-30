@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -113,9 +114,19 @@ async def test_load_blocklist_context_requeries_when_requested_page_is_too_high(
 ) -> None:
     calls: list[dict[str, object]] = []
 
+    added = datetime.now(UTC)
+
     async def _list_entries(_session: object, **kwargs: object) -> tuple[list[object], int]:
         calls.append(kwargs)
-        return [SimpleNamespace(id=1, error_message="failed", issue=None)], 26
+        return [
+            SimpleNamespace(
+                id=1,
+                error_message="failed",
+                issue=None,
+                reason=BlocklistReason.FAILED,
+                created_at=added,
+            )
+        ], 26
 
     async def _count_entries_by_reason(
         _session: object, **kwargs: object
@@ -148,6 +159,7 @@ async def test_load_blocklist_context_requeries_when_requested_page_is_too_high(
     assert context["search_query"] == "Batman"
     assert context["sort"] == "-created_at"
     assert context["failed_count"] == 3
+    assert context["block_deadlines"] == {1: added + timedelta(days=90)}
     assert context["rejected_count"] == 2
     assert context["manual_count"] == 1
 

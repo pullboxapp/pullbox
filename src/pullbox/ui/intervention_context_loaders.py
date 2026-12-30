@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import timedelta
 from typing import TYPE_CHECKING
 
 from sqlalchemy import ColumnElement, func, or_, select
@@ -15,6 +16,7 @@ from pullbox.models.issue import Issue
 from pullbox.models.pending_match import InterventionDecision, PendingMatch, PendingMatchStatus
 from pullbox.models.series import Series
 from pullbox.services.direct_pack_review import legacy_pack_review_rows
+from pullbox.services.intervention_retention import review_days
 from pullbox.ui.formatters import format_issue_number
 from pullbox.ui.history_identity import history_match, issue_captions
 from pullbox.ui.intervention_filter_helpers import (
@@ -25,6 +27,7 @@ from pullbox.ui.intervention_filter_helpers import (
     intervention_lane_clause,
     intervention_outcome_label,
     intervention_protocol_clause,
+    intervention_resolution_expr,
     intervention_review_reason_clause,
     intervention_source_expr,
     normalize_intervention_confidence_filter,
@@ -213,6 +216,7 @@ async def load_intervention_queue_context(
         pending_match.id: build_intervention_item_meta(pending_match)
         for pending_match in pending_matches
     }
+    days = await review_days(session) if lane == "review" and pending_matches else 0
     if lane == "recovery":
         for row_id in await legacy_pack_review_rows(session, pending_matches):
             item_meta[row_id].update(
@@ -233,6 +237,11 @@ async def load_intervention_queue_context(
         "lane": lane,
         "pending_count": pending_count,
         "pending_matches": pending_matches,
+        "review_deadlines": {
+            pm.id: pm.created_at + timedelta(days=days)
+            for pm in pending_matches
+            if days > 0 and (pm.match_details or {}).get("submission_hold") is None
+        },
         "issue_captions": captions,
         "intervention_item_meta": item_meta,
         "filtered_count": filtered_count,
@@ -284,7 +293,7 @@ async def load_intervention_history_context(
     normalized_protocol = normalize_intervention_protocol_filter(protocol_filter)
     normalized_search = (search_query or "").strip()
     normalized_sort = normalize_intervention_history_sort(sort)
-    resolution = PendingMatch.match_details["resolution_reason"].as_string()
+    resolution = intervention_resolution_expr()
     filters: list[ColumnElement[bool]] = [PendingMatch.status != PendingMatchStatus.PENDING]
     if normalized_outcome in RESOLUTION_OUTCOMES:
         filters.append(resolution == normalized_outcome)

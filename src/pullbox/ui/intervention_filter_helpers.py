@@ -13,6 +13,7 @@ from pullbox.models.issue import Issue
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.services.direct_artifact_pack import RECOVERABLE_PACK_FAILURES
 from pullbox.services.issue_acquisition import intervention_lane_clause as intervention_lane_clause
+from pullbox.services.issue_acquisition import is_intervention_recovery
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -44,6 +45,16 @@ RESOLUTION_OUTCOMES = {
     "recovery_dismissed": "Recovery dismissed",
     "incomplete_copy_dismissed": "Dismissed (incomplete copy)",
     "metadata_superseded": "Resolved by replacement",
+    "file_recovered": "File recovered",
+    "queue_confirmed": "Queue confirmed",
+    "queue_cancelled": "Request cancelled",
+    "download_reconnected": "Download reconnected",
+}
+# These recovery paths record their outcome in resolved_by, including older rows.
+_RECOVERY_RESOLVERS = {
+    "post-processing": "file_recovered",
+    "queue_confirmed": "queue_confirmed",
+    "cancelled": "queue_cancelled",
 }
 INTERVENTION_OUTCOME_FILTERS = {"approved", "rejected", "expired", *RESOLUTION_OUTCOMES}
 INTERVENTION_HISTORY_SORT_OPTIONS = {
@@ -295,6 +306,13 @@ def get_intervention_history_order_by(sort: str) -> list[ColumnElement[object]]:
     ]
 
 
+def intervention_resolution_expr() -> ColumnElement[str]:
+    return func.coalesce(
+        PendingMatch.match_details["resolution_reason"].as_string(),
+        case(_RECOVERY_RESOLVERS, value=PendingMatch.resolved_by),
+    )
+
+
 def build_intervention_item_meta(pending_match: Any) -> dict[str, object]:
     """Build derived display metadata for intervention queue/history items."""
     details = getattr(pending_match, "match_details", None) or {}
@@ -315,12 +333,7 @@ def build_intervention_item_meta(pending_match: Any) -> dict[str, object]:
             else str(details.get("provider_name") or details.get("indexer_name") or "Unknown")
         )
 
-    lane = (
-        "recovery"
-        if details.get("source_kind") in {"direct", "dc", "client_file"}
-        and details.get("failure_class")
-        else "review"
-    )
+    lane = "recovery" if is_intervention_recovery(details) else "review"
     size_recovery = (
         lane == "recovery" and details.get("failure_code") == "artifact_resource_safety_review"
     )
@@ -353,7 +366,8 @@ def build_intervention_item_meta(pending_match: Any) -> dict[str, object]:
         and details.get("failure_code") in RECOVERABLE_PACK_FAILURES,
         "pack_review_reason": str(details.get("pack_review_reason") or ""),
         "size_recovery": size_recovery,
-        "safety_recovery": lane == "recovery" and details.get("failure_class") == "safety",
+        "safety_recovery": size_recovery
+        or (lane == "recovery" and details.get("failure_class") == "safety"),
         "size_review_reason": str(safety_block.get("reason") or "") if size_recovery else "",
         "can_allow_size": size_recovery
         and safety_block.get("kind") == "archive_decompressed_size"
@@ -365,7 +379,10 @@ def build_intervention_item_meta(pending_match: Any) -> dict[str, object]:
             else str(details.get("source_kind") or ""),
         ),
         "outcome_label": RESOLUTION_OUTCOMES.get(
-            str(details.get("resolution_reason")),
+            str(
+                details.get("resolution_reason")
+                or _RECOVERY_RESOLVERS.get(getattr(pending_match, "resolved_by", ""))
+            ),
             intervention_outcome_label(str(pending_match.status)),
         ),
         "review_reason_codes": reason_codes,

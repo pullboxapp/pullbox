@@ -58,12 +58,13 @@
               <th class="w-[96px]">Confidence</th>
               <th class="w-[88px]">Protocol</th>
               <th class="r w-[88px]">Size</th>
-              <th class="r w-[72px]">Age</th>
+              <th class="r w-[72px]">Release age</th>
               <th class="r w-[150px]">Actions</th>
             </tr>
           </thead>
           {% for pm in pending_matches %}
             {% set details = pm.match_details or {} %}
+            {% set held = details.get("submission_hold") is not none %}
             {% set meta = intervention_item_meta.get(pm.id, {}) %}
             {% set confidence_pill = "pill-error" %}
             {% if pm.confidence == "high" %}
@@ -77,7 +78,7 @@
             >
               <tr data-testid="intervention-item-{{ pm.id }}">
                 <td class="c">
-                  {% if not details.submission_hold %}
+                  {% if not held %}
                   <input
                     type="checkbox"
                     value="{{ pm.id }}"
@@ -93,7 +94,12 @@
                   <span class="downloads-release-name tooltip-wrap" data-tooltip-auto data-tip-size="wide">
                     <span class="block truncate" data-tooltip-measure>{{ pm.release_title }}</span>
                   </span>
-                  <div class="downloads-release-meta">{{ 'Unconfirmed download' if details.submission_hold else meta.recovery_summary if meta.lane == 'recovery' else meta.review_reason_summary }}</div>
+                  <div class="downloads-release-meta">{{ 'Unconfirmed download' if held else meta.recovery_summary if meta.lane == 'recovery' else meta.review_reason_summary }}</div>
+                  <div class="downloads-release-meta">
+                    {% if held or meta.lane == 'recovery' %}Kept until resolved
+                    {% elif review_deadlines and pm.id in review_deadlines %}Review expires after {{ review_deadlines[pm.id]|localtime }}
+                    {% else %}Expiration disabled{% endif %}
+                  </div>
                 </td>
                 <td>
                   {% if pm.issue and pm.issue.series %}
@@ -124,8 +130,8 @@
                       </svg>
                     </button>
 
-                    {% if details.submission_hold %}
-                    <a href="/downloads?recovery={{ details.submission_hold.download_id }}" hx-boost="false" class="btn-ghost btn-sm" data-testid="intervention-held-{{ pm.id }}">View in Downloads</a>
+                    {% if held %}
+                    <a href="/downloads{% if details.submission_hold.download_id %}?recovery={{ details.submission_hold.download_id }}{% endif %}" hx-boost="false" class="btn-ghost btn-sm" data-testid="intervention-held-{{ pm.id }}">View in Downloads</a>
                     {% else %}
                     {% if meta.lane == 'recovery' %}
                     {% if details.get('source_kind') == 'client_file' %}

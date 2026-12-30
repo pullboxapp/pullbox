@@ -384,6 +384,9 @@ class TestInterventionPage:
             page.set_viewport_size({"width": 1280, "height": 900})
             InterventionPage(page, seeded_server).goto()
             reject = page.get_by_test_id(f"intervention-reject-{first}")
+            expect(page.get_by_test_id(f"intervention-item-{first}")).to_contain_text(
+                "Review expires after"
+            )
             block = page.get_by_test_id(f"intervention-blocklist-{second}")
             expect(block).to_be_in_viewport(ratio=1, timeout=2500)
             reject.click()
