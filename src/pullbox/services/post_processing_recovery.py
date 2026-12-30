@@ -9,7 +9,8 @@ from uuid import uuid4
 from sqlalchemy import String, cast, literal, or_, select, update
 
 from pullbox.core.exceptions import ValidationError
-from pullbox.models.download import DownloadHistory, DownloadState
+from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
+from pullbox.models.library import LibraryFileStorageMode
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 
 if TYPE_CHECKING:
@@ -72,10 +73,25 @@ def matches_registration(download: DownloadHistory, file: LibraryFile) -> bool:
     )
 
 
+def retry_candidate(download: DownloadHistory) -> bool:
+    """Only an unclaimed, failed client handoff can retry against a retained copy."""
+    return bool(
+        download.state == DownloadState.FAILED
+        and download.download_client != DownloadClientType.DIRECT
+        and download.downloaded_path
+        and download.imported_at is None
+        and download.error_message != "Cancelled by user"
+        and download.post_processing_claim_token is None
+        and download.post_processing_claimed_at is None
+    )
+
+
 def registration_changed(download: DownloadHistory, file: LibraryFile | None) -> bool:
-    """Detect replacement or loss of a receipted copy, including path reuse."""
-    if not file or not download.final_path:
+    """Detect loss or replacement of a managed copy, including legacy path reuse."""
+    if not download.final_path:
         return registration(download) is not None
+    if not file or file.storage_mode != LibraryFileStorageMode.MANAGED:
+        return True
     return file.file_path != download.final_path or not matches_registration(download, file)
 
 

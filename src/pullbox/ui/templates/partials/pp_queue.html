@@ -105,6 +105,9 @@
                   <td>
                     {% if dl.issue and dl.issue.series %}
                       <a href="/issues/{{ dl.issue.id }}" hx-boost="false" class="downloads-issue-link">{{ dl.issue.series.title }} #{{ dl.issue.issue_number|issue_num(dl.issue.issue_number_text|default(none)) }}</a>
+                      {% if queue_captions and queue_captions.get(dl.issue_id) %}
+                        <div class="downloads-release-meta">{{ queue_captions[dl.issue_id] }}</div>
+                      {% endif %}
                     {% else %}
                       <span class="downloads-muted-text">No linked issue</span>
                     {% endif %}
@@ -229,6 +232,9 @@
                   <td>
                     {% if dl.issue and dl.issue.series %}
                       <a href="/issues/{{ dl.issue.id }}" hx-boost="false" class="downloads-issue-link">{{ dl.issue.series.title }} #{{ dl.issue.issue_number|issue_num(dl.issue.issue_number_text|default(none)) }}</a>
+                      {% if queue_captions and queue_captions.get(dl.issue_id) %}
+                        <div class="downloads-release-meta">{{ queue_captions[dl.issue_id] }}</div>
+                      {% endif %}
                     {% else %}
                       <span class="downloads-muted-text">—</span>
                     {% endif %}

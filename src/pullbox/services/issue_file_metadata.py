@@ -499,12 +499,13 @@ class PreparedFileMetadata:
 
 
 async def prepare_acquired_metadata(
-    session: AsyncSession, issue_id: int, *, limit: int
+    session: AsyncSession, issue_id: int, *, limit: int, choices: FileMetadataChoices | None = None
 ) -> PreparedFileMetadata:
-    """First write uses the same evidence as Refresh, under the import writer policy."""
+    """Use the same evidence for the first write and review of the retained download."""
     return await prepare_file_metadata(
         session,
         issue_id,
+        choices=choices,
         check_catalog_count=True,
         automatic_pair=True,
         approved_resource_limit=limit,
@@ -2216,14 +2217,7 @@ async def write_file_metadata(
     from pullbox.services.metadata_sync_exemption import checked_sync_limit, require_exemption
     from pullbox.services.native_file_metadata import write_native_file_metadata
 
-    if acquisition and (
-        choices is not None
-        or editor
-        or propagation_fields
-        or automatic_pair
-        or series_sync
-        or job_id
-    ):
+    if acquisition and (editor or propagation_fields or automatic_pair or series_sync or job_id):
         raise ArchivePublicationError("approval_changed")
     async with factory() as reader:
         native_conversion = await reader.scalar(
@@ -2234,7 +2228,12 @@ async def write_file_metadata(
         file = await reader.scalar(select(LibraryFile).where(LibraryFile.issue_id == issue_id))
         native = file is not None and file.file_path.casefold().endswith((".cbr", ".cb7", ".pdf"))
     if native or native_conversion is not None:
-        if editor is not None or propagation_fields is not None or automatic_pair:
+        if (
+            editor is not None
+            or propagation_fields is not None
+            or automatic_pair
+            or (acquisition and choices is not None)
+        ):
             raise ArchiveMetadataBindingError("editor_conversion_required")
         return await write_native_file_metadata(
             factory,
@@ -2255,7 +2254,9 @@ async def write_file_metadata(
     await check_control()
     async with factory() as session:
         if acquisition:
-            prepared = await prepare_acquired_metadata(session, issue_id, limit=limit)
+            prepared = await prepare_acquired_metadata(
+                session, issue_id, limit=limit, choices=choices
+            )
         else:
             prepared = await prepare_file_metadata(
                 session,

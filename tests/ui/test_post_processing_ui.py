@@ -23,6 +23,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
+    from pathlib import Path
 
 os.environ.setdefault("PULLBOX_SECRET_KEY", "test-secret-key-for-post-processing-ui")
 
@@ -576,21 +577,51 @@ class TestPostProcessingPage:
         assert f'data-testid="pp-history-recover-{download_id}"' not in history.text
 
     async def test_failed_metadata_handoff_offers_review_on_the_saved_copy(
-        self, client: AsyncClient, _db_factory: async_sessionmaker[AsyncSession]
+        self, client: AsyncClient, _db_factory: async_sessionmaker[AsyncSession], tmp_path: Path
     ) -> None:
-        issue_id = await _ensure_issue(_db_factory, series_title="Thor")
+        from tests.integration.metadata_identity.test_archive_metadata_binding import seed
+
+        _, issue_id, _, _, path = await seed(_db_factory, tmp_path)
         download_id = await _seed_download(
             _db_factory,
             issue_id,
             DownloadState.FAILED,
             downloaded_path="/Downloads/Thor.cbz",
-            final_path="/comics/Thor.cbz",
+            final_path=str(path),
             error_message="The download's embedded metadata disagrees with its library metadata.",
         )
         response = await client.get(f"/post-processing?tab=history&history_id={download_id}")
         assert response.status_code == 200
         assert f'data-testid="pp-history-review-metadata-{download_id}"' in response.text
         assert 'aria-label="Review metadata"' in response.text
+
+    async def test_retry_needs_unclaimed_job_and_registered_copy(
+        self, client: AsyncClient, _db_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        from unittest.mock import patch
+
+        issue_id = await _ensure_issue(_db_factory, series_title="Thor")
+        did = await _seed_download(
+            _db_factory,
+            issue_id,
+            DownloadState.FAILED,
+            downloaded_path="/downloads/Thor.cbz",
+            error_message="Metadata error",
+        )
+        with patch("pullbox.core.scheduler.get_scheduler") as scheduler:
+            for claimed in (True, False):
+                async with _db_factory.begin() as session:
+                    row = await session.get_one(DownloadHistory, did)
+                    row.post_processing_claimed_at = datetime.now(UTC) if claimed else None
+                    row.final_path = None if claimed else "/comics/Thor.cbz"
+                page = await client.get(f"/post-processing?tab=history&history_id={did}")
+                label = "Processing in progress" if claimed else "Check library copy"
+                assert label in page.text
+                for action in ("retry", "review-metadata", "block"):
+                    assert f'data-testid="pp-history-{action}-{did}"' not in page.text
+                response = await client.post(f"/api/v1/downloads/{did}/retry-processing")
+                assert response.status_code == 409
+            scheduler.return_value.run_task_now.assert_not_called()
 
     async def test_direct_metadata_failure_links_only_its_pending_recovery(
         self, client: AsyncClient, _db_factory: async_sessionmaker[AsyncSession]
@@ -728,17 +759,19 @@ class TestPostProcessingPage:
                 "Configure a library trash directory before converting this download."
             )
         response = await client.get(f"/post-processing?tab=history&history_id={did}")
-        assert "Conversion needed" in response.text
-        assert 'href="/settings?tab=utilities"' in response.text
+        assert "Metadata review" in response.text
+        assert "Configure a library trash directory" in response.text
+        assert "Trash folder</a>" not in response.text
+        assert f'data-testid="pp-history-review-metadata-{did}"' in response.text
         assert f'data-testid="pp-history-retry-{did}"' in response.text
         assert f'data-testid="pp-history-remove-{did}"' not in response.text
         async with _db_factory.begin() as session:
             dl = await session.get(DownloadHistory, did)
             dl.error_message = "The embedded metadata could not be safely reconciled."
         response = await client.get(f"/post-processing?tab=history&history_id={did}")
-        assert "Check metadata" in response.text
+        assert "Metadata review" in response.text
         assert f'href="/issues/{iid}"' in response.text
-        assert f'data-testid="pp-history-review-metadata-{did}"' not in response.text
+        assert f'data-testid="pp-history-review-metadata-{did}"' in response.text
 
         # An unrelated, newer registration can reuse a legacy download's exact path.
         async with _db_factory.begin() as session:

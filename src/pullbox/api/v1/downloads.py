@@ -55,7 +55,11 @@ from pullbox.services.post_processing_metadata_review import (
     preview_download_metadata,
     queue_download_metadata_review,
 )
-from pullbox.services.post_processing_recovery import pending_file_review, retry_target_changed
+from pullbox.services.post_processing_recovery import (
+    pending_file_review,
+    retry_candidate,
+    retry_target_changed,
+)
 from pullbox.services.post_processing_size_approval import (
     PostProcessingSizeApprovalError,
     queue_approved_post_processing,
@@ -556,14 +560,7 @@ async def retry_post_processing(
     if not download:
         raise NotFoundError("Download", download_id)
 
-    if (
-        download.state != DownloadState.FAILED
-        or not download.downloaded_path
-        or download.imported_at is not None
-        or download.error_message == "Cancelled by user"
-        or download.download_client == DownloadClientType.DIRECT
-        or download.post_processing_claim_token is not None
-    ):
+    if not retry_candidate(download):
         raise HTTPException(
             status_code=409,
             detail="Only failed post-processing items can be retried.",

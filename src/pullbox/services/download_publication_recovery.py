@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from pullbox.models import Issue, LibraryFile
 from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication, PublicationState
-from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
+from pullbox.models.download import DownloadHistory, DownloadState
 from pullbox.models.issue import IssueStatus
 from pullbox.services.archive_metadata_binding import (
     ArchiveMetadataBinding,
@@ -43,21 +43,20 @@ from pullbox.services.metadata_writer_identity import metadata_write_scope
 from pullbox.services.post_processing_operation_progress import (
     project_post_processing_operation_progress,
 )
-from pullbox.services.post_processing_recovery import finish_file_review, matches_registration
+from pullbox.services.post_processing_recovery import (
+    finish_file_review,
+    matches_registration,
+    retry_candidate,
+)
 
 _HELD = (PublicationState.REVIEW, PublicationState.PUBLISHED)
 
 
 def _failed(download: DownloadHistory) -> bool:
     return (
-        download.download_client != DownloadClientType.DIRECT
-        and download.state == DownloadState.FAILED
+        retry_candidate(download)
         and download.completed_at is not None
-        and download.imported_at is None
-        and download.error_message != "Cancelled by user"
-        and bool(download.downloaded_path and download.final_path)
-        and download.post_processing_claim_token is None
-        and download.post_processing_claimed_at is None
+        and bool(download.final_path)
     )
 
 

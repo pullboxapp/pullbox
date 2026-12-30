@@ -66,9 +66,11 @@
         {% set is_failed = dl.state.value == 'failed' %}
         {% set current = current_paths.get(dl.id) if current_paths is defined else none %}
         {% set changed = is_failed and dl.id in changed_copies %}
-        {% set pending = dl.id in open_recoveries %}
-        {% set saved = is_failed and current and not changed %}
-        {% set trash_required = saved and dl.error_message == 'Configure a library trash directory before converting this download.' %}
+        {% set claimed = dl.id in claimed_downloads %}
+        {% set pending = claimed or dl.id in open_recoveries %}
+        {% set saved = is_failed and current and not changed and not claimed %}
+        {% set conversion = dl.id in conversions %}
+        {% set trash_required = conversion and needs_trash %}
         {% set review_metadata = dl.id in metadata_reviews or dl.id in direct_metadata_reviews %}
         {% set row_tone = "downloads-led-green" if not is_failed else "downloads-led-amber" %}
         <tbody
@@ -97,18 +99,24 @@
             <td>
               {% if dl.issue and dl.issue.series %}
                 <a href="/issues/{{ dl.issue.id }}" hx-boost="false" class="downloads-issue-link">{{ dl.issue.series.title }} #{{ dl.issue.issue_number|issue_num(dl.issue.issue_number_text|default(none)) }}</a>
+                {% if history_captions and history_captions.get(dl.issue_id) %}
+                  <div class="downloads-release-meta">{{ history_captions[dl.issue_id] }}</div>
+                {% endif %}
               {% else %}
                 <span class="downloads-muted-text">—</span>
               {% endif %}
             </td>
             <td>
-              <span class="pill{% if saved or changed %} pill-warning{% elif is_failed %} pill-error{% else %} pill-success{% endif %}">
-                {% if changed %}
+              <span class="pill{% if saved or changed or claimed %} pill-warning{% elif is_failed %} pill-error{% else %} pill-success{% endif %}">
+                {% if claimed %}
+                  Processing in progress
+                {% elif changed %}
                   Check library copy
                 {% elif saved %}
                   {% if dl.id in publication_recoveries %}Verify saved copy
                   {% elif review_metadata %}Metadata review
                   {% elif trash_required %}Conversion needed
+                  {% elif conversion %}Retry conversion
                   {% elif current.lower().endswith('.cbz') %}Check metadata
                   {% else %}Check conversion{% endif %}
                 {% elif is_failed %}
@@ -136,7 +144,7 @@
             <td class="is-right">
               <div class="downloads-action-group">
                 {% if is_failed %}
-                  {% if not (saved or changed) %}
+                  {% if not (saved or changed or claimed) %}
                   <button
                     @click="blockFailedDownload({{ dl.id }}, $el)"
                     data-testid="pp-history-block-{{ dl.id }}"
@@ -208,14 +216,14 @@
                     </svg>
                   </button>
                   {% endif %}
-                  {% if not changed and dl.download_client.value != 'direct' and dl.id not in publication_recoveries %}
+                  {% if dl.id in retryable_downloads and not trash_required %}
                   <button
                     @click="retryProcessing({{ dl.id }}, $el)"
                     data-testid="pp-history-retry-{{ dl.id }}"
                     class="downloads-action-btn is-warn"
-                    data-tip="Retry processing"
+                    data-tip="{{ 'Retry conversion' if conversion else 'Retry processing' }}"
                     data-tip-pos="left"
-                    aria-label="Retry processing"
+                    aria-label="{{ 'Retry conversion' if conversion else 'Retry processing' }}"
                     type="button"
                   >
                     <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -268,21 +276,31 @@
                   <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z"/>
                   </svg>
-                  <span>
-                    {% if changed %}
+                  <div>
+                    {% if claimed %}
+                      Wait for the current processing attempt to finish.
+                    {% elif changed %}
                       The registered file changed. Check the current file on the issue. This download cannot update a replacement.
                     {% elif dl.id in publication_recoveries %}
                       The metadata write was not confirmed. Choose Finish recovery to verify the existing library copy without downloading or rewriting it.
                     {% elif dl.id in direct_metadata_reviews %}
                       {{ dl.error_message|replace("Review file metadata on the issue, then retry this direct acquisition.", "Choose Review metadata to finish recovery. No new download is needed.") }}
                     {% elif dl.id in metadata_reviews %}
-                      The download finished. Choose Review metadata to resolve differences on the saved copy. No new download is needed.
+                      Choose Review metadata to check the saved copy against the current library values. No new download is needed.
                     {% elif trash_required %}
-                      The library copy was saved. Check Trash Folder in Settings &gt; Utilities, then retry processing.
+                      Set a Trash folder in Settings &gt; Utilities to preserve the original during conversion.
+                    {% elif conversion %}
+                      A Trash folder is configured. Choose Retry conversion to process the saved copy without downloading it again.
                     {% else %}
                       {{ dl.error_message }}
                     {% endif %}
-                  </span>
+                    {% if claimed or changed or dl.id in metadata_reviews or conversion or dl.id in publication_recoveries %}
+                      <details class="mt-1">
+                        <summary class="cursor-pointer text-pb-text-dim">Original error</summary>
+                        <div class="whitespace-normal break-words">{{ dl.error_message }}</div>
+                      </details>
+                    {% endif %}
+                  </div>
                 </div>
               </td>
             </tr>

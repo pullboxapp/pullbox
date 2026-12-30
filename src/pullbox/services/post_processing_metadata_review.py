@@ -13,10 +13,11 @@ from pullbox.core.file_safety import (
     get_archive_size_limit_bytes,
     inspect_zip_archive_safety,
 )
-from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
+from pullbox.models.download import DownloadHistory, DownloadState
 from pullbox.schemas.issue_file_metadata import DownloadMetadataApproval, DownloadMetadataPreview
-from pullbox.services.issue_file_metadata import prepare_file_metadata
-from pullbox.services.post_processing_recovery import retry_target_changed
+from pullbox.services.download_publication_recovery import pending_download_publications
+from pullbox.services.issue_file_metadata import prepare_acquired_metadata
+from pullbox.services.post_processing_recovery import retry_candidate, retry_target_changed
 from pullbox.services.post_processing_size_approval import (
     PostProcessingSizeApprovalError,
     approved_metadata_budget,
@@ -34,14 +35,14 @@ DOWNLOAD_METADATA_CONFLICT = "The download's embedded metadata disagrees with it
 
 
 def has_download_metadata_review(download: DownloadHistory) -> bool:
+    """Identify a candidate without scanning archives on every History poll.
+
+    Callers must also check the retained registration and pending publication.
+    """
     return bool(
-        download.state == DownloadState.FAILED
-        and download.download_client is not DownloadClientType.DIRECT
-        and download.imported_at is None
-        and download.downloaded_path
+        retry_candidate(download)
         and download.final_path
         and download.final_path.casefold().endswith(".cbz")
-        and (download.error_message or "").startswith(DOWNLOAD_METADATA_CONFLICT)
     )
 
 
@@ -78,8 +79,14 @@ async def preview_download_metadata(
         raise PostProcessingSizeApprovalError(
             "The library copy no longer belongs to this download. No files were changed."
         )
+    if await pending_download_publications(session, [download]):
+        raise PostProcessingSizeApprovalError(
+            "Choose Finish recovery in Post-processing History to verify the saved copy first."
+        )
     limit = await get_archive_size_limit_bytes(session)
-    prepared = await prepare_file_metadata(session, download.issue_id, choices=choices)
+    prepared = await prepare_acquired_metadata(
+        session, download.issue_id, limit=limit, choices=choices
+    )
     if prepared.preview.converts_to_cbz or prepared.target.binding.file_path != path:
         raise PostProcessingSizeApprovalError(
             "The registered download copy changed. No files were changed."
@@ -154,6 +161,7 @@ async def queue_download_metadata_review(
             DownloadHistory.downloaded_path == raw,
             DownloadHistory.error_message == error,
             DownloadHistory.post_processing_claim_token.is_(None),
+            DownloadHistory.post_processing_claimed_at.is_(None),
         )
         .values(
             state=DownloadState.COMPLETED,

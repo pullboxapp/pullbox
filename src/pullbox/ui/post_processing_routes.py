@@ -8,7 +8,7 @@ from typing import cast as typing_cast
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import ColumnElement, String, and_, case, cast, func, or_, select
+from sqlalchemy import ColumnElement, and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 from starlette.responses import Response
@@ -16,7 +16,7 @@ from starlette.responses import Response
 from pullbox.api.deps import AuthenticatedUser, DbSession
 from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
 from pullbox.models.issue import Issue
-from pullbox.models.library import LibraryFile
+from pullbox.models.library import FileFormat, LibraryFile
 from pullbox.models.operation_progress import (
     OperationProgress,
     OperationProgressState,
@@ -31,10 +31,13 @@ from pullbox.services.download_history_classification import (
 from pullbox.services.download_history_classification import (
     post_processing_failure_clause as shared_post_processing_failure_clause,
 )
+from pullbox.services.history_identity import download_publications
 from pullbox.services.post_processing_recovery import (
     pending_file_review,
     registration_changed,
+    retry_candidate,
 )
+from pullbox.ui.history_identity import edition_caption, history_match
 
 router = APIRouter()
 
@@ -230,7 +233,11 @@ def get_post_processing_history_order_by(sort: str) -> list[ColumnElement[object
 
     sort_map: dict[str, list[object]] = {
         "title": [DownloadHistory.title],
-        "issue": [Series.sort_title, Issue.issue_number],
+        "issue": [
+            func.lower(Series.sort_title),
+            Issue.issue_number,
+            func.coalesce(Issue.issue_number_text, ""),
+        ],
         "result": [result_sort, completed_expr],
         "client": [DownloadHistory.download_client, completed_expr],
         "size": [DownloadHistory.file_size],
@@ -277,6 +284,13 @@ def post_processing_imported_clause() -> ColumnElement[bool]:
 def post_processing_failed_clause() -> ColumnElement[bool]:
     """Match failed post-processing runs, excluding user-cancelled downloads."""
     return shared_post_processing_failure_clause()
+
+
+async def _captions(session: AsyncSession, rows: Sequence[DownloadHistory]) -> dict[int, str]:
+    return {
+        iid: edition_caption(facts)
+        for iid, facts in (await download_publications(session, rows)).items()
+    }
 
 
 async def load_post_processing_status_context(session: AsyncSession) -> dict[str, object]:
@@ -329,6 +343,7 @@ async def load_post_processing_status_context(session: AsyncSession) -> dict[str
     return {
         "active_items": active_items,
         "recent_imported_items": recent_imported_items,
+        "queue_captions": await _captions(session, active_items + recent_imported_items),
         "live_status_map": live_status_map,
         "active_count": active_count,
         "recent_imported_count": recent_imported_count,
@@ -414,12 +429,13 @@ async def load_post_processing_history_context(
         history_filters.append(DownloadHistory.download_client == trimmed_client)
 
     if trimmed_search:
-        search_term = f"%{trimmed_search}%"
         history_filters.append(
-            or_(
-                DownloadHistory.title.ilike(search_term),
-                Series.title.ilike(search_term),
-                cast(Issue.issue_number, String).ilike(search_term),
+            history_match(
+                trimmed_search,
+                Series.title,
+                Issue.issue_number,
+                Issue.issue_number_text,
+                DownloadHistory.title,
             )
         )
 
@@ -462,7 +478,13 @@ async def load_post_processing_history_context(
             joinedload(DownloadHistory.issue).joinedload(Issue.series),
             joinedload(DownloadHistory.issue)
             .joinedload(Issue.library_file)
-            .load_only(LibraryFile.file_path, LibraryFile.issue_id, LibraryFile.naming_snapshot),
+            .load_only(
+                LibraryFile.file_path,
+                LibraryFile.issue_id,
+                LibraryFile.naming_snapshot,
+                LibraryFile.storage_mode,
+                LibraryFile.file_format,
+            ),
         )
         .where(*history_filters)
         .order_by(*get_post_processing_history_order_by(normalized_sort))
@@ -471,22 +493,44 @@ async def load_post_processing_history_context(
     )
     history_rows = history_result.unique().all()
     history_items = [item for item, _ in history_rows]
+    from pullbox.services.download_publication_recovery import pending_download_publications
+    from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
+    from pullbox.services.post_processing_metadata_review import has_download_metadata_review
+    from pullbox.services.post_processing_size_approval import size_approval_details
+
+    publications = await pending_download_publications(session, history_items)
     current_paths = {}
     changed_copies = set()
+    claimed = set()
+    retryable = set()
+    conversions = set()
+    metadata_reviews = set()
     for item in history_items:
         file = item.issue.library_file
         if item.final_path and file:
             current_paths[item.id] = file.file_path
-        if item.download_client != DownloadClientType.DIRECT and registration_changed(item, file):
+        if item.state != DownloadState.FAILED or item.download_client == DownloadClientType.DIRECT:
+            continue
+        if (
+            item.post_processing_claim_token is not None
+            or item.post_processing_claimed_at is not None
+        ):
+            claimed.add(item.id)
+        elif registration_changed(item, file):
             changed_copies.add(item.id)
-    from pullbox.services.download_publication_recovery import pending_download_publications
-    from pullbox.services.post_processing_metadata_review import has_download_metadata_review
-    from pullbox.services.post_processing_size_approval import size_approval_details
+        elif item.id not in publications and retry_candidate(item):
+            retryable.add(item.id)
+            if not file or not item.final_path:
+                continue
+            if file.file_format in {FileFormat.CBR, FileFormat.CB7, FileFormat.PDF}:
+                conversions.add(item.id)
+            elif file.file_format == FileFormat.CBZ and has_download_metadata_review(item):
+                metadata_reviews.add(item.id)
 
     size_approvals = {
         item.id: details
         for item in history_items
-        if (details := size_approval_details(item)) is not None
+        if item.id not in claimed and (details := size_approval_details(item)) is not None
     }
     client_options = await load_post_processing_client_options(
         session,
@@ -495,16 +539,20 @@ async def load_post_processing_history_context(
 
     return {
         "history_items": history_items,
+        "history_captions": await _captions(session, history_items),
         "current_paths": current_paths,
         "changed_copies": changed_copies,
+        "claimed_downloads": claimed,
+        "retryable_downloads": retryable,
+        "conversions": conversions,
+        "needs_trash": bool(conversions)
+        and await resolve_configured_utility_trash_dir(session) is None,
         "open_recoveries": {item.id for item, pending in history_rows if pending},
         "history_id": history_id,
         "size_approvals": size_approvals,
-        "publication_recoveries": await pending_download_publications(session, history_items),
+        "publication_recoveries": publications,
         "direct_metadata_reviews": await pending_direct_metadata_reviews(session, history_items),
-        "metadata_reviews": {
-            item.id for item in history_items if has_download_metadata_review(item)
-        },
+        "metadata_reviews": metadata_reviews,
         "history_total": history_total,
         "history_imported_count": int(history_imported_count or 0),
         "history_failed_count": int(history_failed_count or 0),
@@ -623,6 +671,7 @@ async def htmx_pp_queue_detail(
             request,
             user,
             dl=dl,
+            queue_captions=await _captions(session, [dl]),
             live=live_status_map.get(dl.id),
             download_client_label=_client_label,
         ),
