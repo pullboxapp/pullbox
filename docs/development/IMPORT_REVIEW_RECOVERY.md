@@ -191,6 +191,13 @@ the worker separately verifies current ownership and the full managed file
 signature, including a verified import metadata publication when present.
 Rolling back a reference detaches it without modifying the original comic.
 
+For a series created by the import, rollback rechecks the recorded series
+and issue state under lock. Later files, user changes or related activity
+leave the series in place for review. Otherwise the worker removes the
+records and updates the journal in the same savepoint. It does not run
+**Delete Series**, cancel downloads or purge a whole cover cache. Only
+verified import-owned artwork and empty directories are eligible for cleanup.
+
 A partial issue list is not a queued update. For a partial list or a catalog
 that needs manual retry, use **Review follow-up → Issue catalogs to refresh**,
 open the series, and select **Refresh metadata**. Results count each series

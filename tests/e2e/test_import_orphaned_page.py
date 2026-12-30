@@ -117,54 +117,56 @@ class TestImportUnmatchedTab:
         assert action_state["dismissHasSvg"] is True
         assert action_state["statusCentered"] is True
 
-    def test_import_orphaned_recovery_actions_use_icon_buttons_and_modal_hides_root_selector(
+    def test_import_orphaned_recovery_action_and_modal_skip_controls(
         self,
         authed_page,
         seeded_server: str,  # type: ignore[no-untyped-def]
     ) -> None:
-        import_page = ImportPage(authed_page, seeded_server)
-        self._open_batman_follow_up(import_page)
+        from pullbox.database import get_session_factory
+        from pullbox.models.import_job import ImportJobStatus, ImportSeriesStatus
+        from pullbox.models.issue import Issue
+        from pullbox.models.series import Series
+        from tests.e2e.conftest import _run_async_blocking
+        from tests.unit.test_import_service import TestImportReconciliation
 
-        state = authed_page.evaluate(
-            """() => {
-                const row = Array.from(
-                    document.querySelectorAll("[data-testid^='import-orphaned-row-']")
-                ).find((el) => el.querySelector("[data-testid^='import-orphaned-recover-']"));
-                if (!row) return null;
-                const recover = row.querySelector("[data-testid^='import-orphaned-recover-']");
-                return {
-                    recoverTip: recover?.getAttribute('data-tip') || '',
-                    recoverText: (recover?.textContent || '').trim(),
-                    recoverHasSvg: !!recover?.querySelector('svg'),
-                };
-            }"""
-        )
+        async def pending_recovery():
+            async with get_session_factory().begin() as session:
+                job, item, file = await TestImportReconciliation._seed_reconcile_row(session)
+                job.status = ImportJobStatus.COMPLETED
+                series = Series(
+                    title=item.cv_title, sort_title=item.cv_title, comicvine_id=item.cv_id
+                )
+                session.add(series)
+                await session.flush()
+                item.series_id = series.id
+                item.status = ImportSeriesStatus.RECOVERY_PENDING
+                session.add(Issue(series_id=series.id, issue_number=9, comicvine_id=1167175))
+                return job.id, item.id, file.id
 
-        if state is None:
-            pytest.skip("Seeded unmatched data does not include a recovery-pending row.")
-        assert state["recoverTip"] == "Continue recovery"
-        assert state["recoverText"] == ""
-        assert state["recoverHasSvg"] is True
+        job_id, item_id, file_id = _run_async_blocking(pending_recovery())
+        authed_page.goto(f"{seeded_server}/import?tab=follow-up&job_id={job_id}")
+        recover = authed_page.get_by_test_id(f"import-orphaned-recover-{item_id}")
+        expect(recover).to_have_attribute("data-tip", "Continue recovery")
+        expect(recover).to_have_text("Review suggestions")
+        expect(recover.locator("svg")).to_be_visible()
+        recover.click()
 
-        authed_page.locator("[data-testid^='import-orphaned-recover-']").first.click()
-        import_page.wait_for_htmx()
-
-        recovery_modal = authed_page.locator("[data-testid='import-orphaned-recovery-modal']")
-        recovery_modal.wait_for(state="visible", timeout=5000)
+        recovery_modal = authed_page.get_by_test_id("import-orphaned-recovery-modal")
+        expect(recovery_modal).to_be_visible()
         assert authed_page.locator("[data-testid='orphaned-recovery-root']").count() == 0
         assert authed_page.locator("[data-dropdown-select-contract='v1']").count() >= 1
         assert authed_page.locator("[data-recovery-skip-toggle]").count() == 0
 
-        skip_button = authed_page.locator("[data-testid^='orphaned-recovery-skip-']").first
-        assert skip_button.get_attribute("data-tip") == "Skip this file for now"
+        skip_button = recovery_modal.get_by_test_id(f"orphaned-recovery-skip-{file_id}")
+        expect(skip_button).to_have_attribute("data-tip", "Skip this file for now")
         skip_button.click()
-        assert skip_button.get_attribute("aria-pressed") == "true"
-        assert skip_button.get_attribute("data-tip") == "Restore issue decision"
+        expect(skip_button).to_have_attribute("aria-pressed", "true")
+        expect(skip_button).to_have_attribute("data-tip", "Restore issue decision")
 
-        issue_trigger = authed_page.locator(
-            "[data-testid^='orphaned-recovery-issue-trigger-']"
-        ).first
-        assert issue_trigger.is_disabled()
+        issue_trigger = recovery_modal.get_by_test_id(f"orphaned-recovery-issue-trigger-{file_id}")
+        expect(issue_trigger).to_be_disabled()
+        skip_button.click()
+        expect(issue_trigger).to_be_enabled()
 
     def test_import_orphaned_dismiss_uses_app_confirm_modal_not_browser_dialog(
         self,

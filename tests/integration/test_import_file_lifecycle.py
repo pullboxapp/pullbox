@@ -1293,20 +1293,18 @@ class TestImportLeaveInPlace:
 
         imported_issue = await db_session.get(Issue, lf.issue_id)
         assert imported_issue.status == IssueStatus.OWNED
+        series_id, issue_id = imported_issue.series_id, imported_issue.id
         assert await svc.rollback_import(db_session, job.id)
         await db_session.refresh(registered_action)
         assert registered_action.payload["issue_status_restored"] is True
-        await db_session.refresh(imported_issue)
-        assert imported_issue.status == IssueStatus.WANTED
+        mock_series_svc.delete.assert_not_awaited()
         if create_during_import:
-            mock_series_svc.delete.assert_awaited_once_with(
-                db_session,
-                imported_issue.series_id,
-                delete_files=False,
-                delete_folder=False,
-            )
+            assert await db_session.get(Series, series_id) is None
+            assert await db_session.get(Issue, issue_id) is None
         else:
-            mock_series_svc.delete.assert_not_awaited()
+            await db_session.refresh(imported_issue)
+            assert imported_issue.status == IssueStatus.WANTED
+            assert await db_session.get(Series, series_id) is not None
         assert not Path(lf.file_path).exists()
         assert source_files[0].exists()
 

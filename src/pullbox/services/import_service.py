@@ -23,6 +23,7 @@ from pullbox.core.file_ops import (
     register_library_file_with_metadata,
 )
 from pullbox.core.mylar3_reader import Mylar3Reader
+from pullbox.core.operation_logging import committed_event
 from pullbox.models.import_job import (
     ImportedSeries,
     ImportJob,
@@ -149,6 +150,7 @@ if TYPE_CHECKING:
     from pullbox.core.library_policy import LibraryIngestPolicy
     from pullbox.models.issue import Issue
     from pullbox.models.library import LibraryFile, MatchConfidence
+    from pullbox.models.series import Series
     from pullbox.providers.base import SeriesMetadata
     from pullbox.schemas.import_job import (
         ConfirmImportRequest,
@@ -672,20 +674,29 @@ class ImportService(
             delete_series=self._delete_series_for_rollback_action,
         )
 
-    async def _delete_series_for_rollback_action(
-        self,
-        session: AsyncSession,
-        series_id: int,
-        *,
-        delete_files: bool,
-        delete_folder: bool,
-    ) -> None:
-        """Compatibility adapter for extracted rollback action helpers."""
-        await self._series_service.delete(
+    @staticmethod
+    async def _delete_series_for_rollback_action(session: AsyncSession, series: Series) -> None:
+        """Undo verified creation in the action savepoint, not a user deletion."""
+        from pullbox.services.series_removal import removing_series_records
+        from pullbox.services.story_arc_series_detachment import reserve_series_arc_work
+
+        # The journal has already ruled out files, downloads and arc memberships.
+        # It owns individual artifacts, never a recursive cache or folder purge.
+        await reserve_series_arc_work(session, [series.id])
+        async with removing_series_records(session, [series.id]):
+            await session.delete(series)
+        committed_event(
             session,
-            series_id,
-            delete_files=delete_files,
-            delete_folder=delete_folder,
+            logger,
+            "series_deleted",
+            series_id=series.id,
+            title=series.title,
+            files_deleted=False,
+            folder_deleted=False,
+            trashed=False,
+            managed_files_deleted=0,
+            referenced_files_detached=0,
+            source="import_rollback",
         )
 
     async def rollback_import(

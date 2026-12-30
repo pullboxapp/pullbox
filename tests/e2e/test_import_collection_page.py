@@ -1447,8 +1447,9 @@ class TestImportCollectionTab:
             assert state["detailCardIndices"][0] > state["notesIndex"]
         else:
             assert state["detailCardIndices"][0] > state["actionIndex"]
-        assert "Rollback import" in state["leftActions"][0]
-        assert "View import history" in state["leftActions"]
+        # The seeded job has results and logs, but no recorded rollback actions.
+        assert state["leftActions"][0] == "View import history"
+        assert authed_page.get_by_test_id("import-results-rollback-action").count() == 0
         assert state["rightActions"] == ["Archive results", "View series library"]
         assert state["hasImportAnother"] is False
         assert state["hasResultsSubcopy"] is False

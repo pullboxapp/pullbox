@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
@@ -12,7 +11,6 @@ import pytest
 from sqlalchemy.dialects import postgresql
 
 from pullbox.core.acquisition import AcquisitionProtocol
-from pullbox.core.exceptions import NotFoundError
 from pullbox.core.library_file_ownership import (
     build_file_identity_signature,
     build_managed_placement_signature,
@@ -562,12 +560,8 @@ async def test_rollback_action_deletes_empty_created_series_only_without_a_later
         assert action.status is ImportJobActionStatus.ROLLBACK_FAILED
         assert "later files or activity" in (action.error_message or "")
         return
-    service._series_service.delete.assert_awaited_once_with(
-        db_session,
-        series.id,
-        delete_files=False,
-        delete_folder=False,
-    )
+    service._series_service.delete.assert_not_awaited()
+    assert await db_session.get(Series, series.id) is None
     assert not series_folder.exists()
     assert (tmp_path / "library").exists()
     assert action.status == ImportJobActionStatus.ROLLED_BACK
@@ -798,7 +792,6 @@ async def test_rollback_action_tolerates_missing_created_series(
     db_session: AsyncSession,
 ) -> None:
     service = _make_service()
-    service._series_service.delete.side_effect = NotFoundError("Series", 321)
     job = await _create_job_row(db_session)
     action = ImportJobAction(
         import_job_id=job.id,
@@ -999,12 +992,8 @@ async def test_rollback_action_allows_issue_state_owned_by_same_import(
         service._series_service.delete.assert_not_awaited()
         assert action.status == ImportJobActionStatus.ROLLBACK_FAILED
         return
-    service._series_service.delete.assert_awaited_once_with(
-        db_session,
-        series.id,
-        delete_files=False,
-        delete_folder=False,
-    )
+    service._series_service.delete.assert_not_awaited()
+    assert await db_session.get(Series, series.id) is None
     assert action.status == ImportJobActionStatus.ROLLED_BACK
 
 
@@ -1094,12 +1083,8 @@ async def test_rollback_action_allows_later_issue_owned_by_same_import(
 
     await service._rollback_action(db_session, _rollback_plan(action))
 
-    service._series_service.delete.assert_awaited_once_with(
-        db_session,
-        series.id,
-        delete_files=False,
-        delete_folder=False,
-    )
+    service._series_service.delete.assert_not_awaited()
+    assert await db_session.get(Series, series.id) is None
     assert action.status is ImportJobActionStatus.ROLLED_BACK
 
 
@@ -1159,12 +1144,8 @@ async def test_rollback_action_allows_unlinked_partial_import_series_owned_by_ac
 
     await service._rollback_action(db_session, _rollback_plan(action))
 
-    service._series_service.delete.assert_awaited_once_with(
-        db_session,
-        series.id,
-        delete_files=False,
-        delete_folder=False,
-    )
+    service._series_service.delete.assert_not_awaited()
+    assert await db_session.get(Series, series.id) is None
     assert action.status is ImportJobActionStatus.ROLLED_BACK
 
 
@@ -1659,13 +1640,9 @@ async def test_series_created_rollback_removes_only_owned_empty_cover_directorie
     db_session.add(action)
     await db_session.flush()
 
-    async def delete_series(*_args: object, **_kwargs: object) -> None:
-        shutil.rmtree(cover_dir)
-
-    service._series_service.delete.side_effect = delete_series
-
     await service._rollback_action(db_session, _rollback_plan(action))
 
+    service._series_service.delete.assert_not_awaited()
     assert payload["cover_cache_ownership"] == imported_series.diagnostics["cover_cache_ownership"]
     assert not cover_dir.exists()
     assert not (tmp_path / ".covers").exists()
@@ -1718,13 +1695,9 @@ async def test_series_created_rollback_preserves_preexisting_empty_cover_base(
     db_session.add(action)
     await db_session.flush()
 
-    async def delete_series(*_args: object, **_kwargs: object) -> None:
-        shutil.rmtree(cover_dir)
-
-    service._series_service.delete.side_effect = delete_series
-
     await service._rollback_action(db_session, _rollback_plan(action))
 
+    service._series_service.delete.assert_not_awaited()
     assert covers_base.exists()
 
 

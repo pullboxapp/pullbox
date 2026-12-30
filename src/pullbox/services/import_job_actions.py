@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import os
 import shutil
 from dataclasses import dataclass
@@ -63,6 +62,7 @@ from pullbox.services.import_story_arc_identity import (
     require_owned_arc_identity_history,
     rollback_import_arc_identity,
 )
+from pullbox.services.library_mutation_coordination import lock_file_mutation_admission
 from pullbox.utilities.settings import restore_file_from_utility_trash
 
 if TYPE_CHECKING:
@@ -156,16 +156,9 @@ class ImportJobActionSpec:
 
 
 class DeleteSeriesForRollback(Protocol):
-    """Callable used to remove a series created by an import action."""
+    """Remove only the locked series records verified by the journal."""
 
-    async def __call__(
-        self,
-        session: AsyncSession,
-        series_id: int,
-        *,
-        delete_files: bool,
-        delete_folder: bool,
-    ) -> None: ...
+    async def __call__(self, session: AsyncSession, series: Series) -> None: ...
 
 
 async def build_series_created_action_payload(
@@ -1431,6 +1424,7 @@ async def rollback_action(
     elif action_type == "series_created":
         series_id = int(payload.get("series_id") or 0)
         if series_id:
+            await lock_file_mutation_admission(session)
             series = await session.scalar(_series_rollback_lock_statement(series_id))
             folder_error = _series_folder_rollback_block_reason(payload, series=series)
             if folder_error is not None:
@@ -1460,20 +1454,7 @@ async def rollback_action(
                     await session.flush()
                     return
 
-                with contextlib.suppress(NotFoundError):
-                    # SeriesService.delete has broader user-facing behavior: it can
-                    # cancel downloads and recursively delete a folder. The guards
-                    # above prove there are no related files/activity. Folder
-                    # ownership is not durably proven, so even an empty directory is
-                    # preserved rather than being inferred safe to remove.
-                    await delete_series(
-                        session,
-                        series_id,
-                        delete_files=False,
-                        delete_folder=False,
-                    )
-                    # A series-created action can be replayed after a partial rollback.
-                    # Missing here means the rollback objective is already satisfied.
+                await delete_series(session, series)
             # This cleanup is intentionally replayable. A prior rollback may have
             # deleted the Series and its cover leaf before interruption, while the
             # import-owned empty cache ancestors still need removal.
