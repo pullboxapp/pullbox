@@ -216,6 +216,7 @@ class HealthService:
         *,
         is_summary: bool | None = None,
         subject_key: str | None = None,
+        prefer_subchecks: bool = False,
     ) -> list[HealthCheckResultModel]:
         """Retrieve recent health check results, optionally filtered by component."""
         return await get_health_history(
@@ -224,6 +225,7 @@ class HealthService:
             limit=limit,
             is_summary=is_summary,
             subject_key=subject_key,
+            prefer_subchecks=prefer_subchecks,
         )
 
     @staticmethod

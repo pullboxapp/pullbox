@@ -91,11 +91,13 @@ def _health_history_order_by(sort: str) -> tuple[ColumnElement[object], ...]:
         if descending
         else typing_cast("ColumnElement[object]", asc(primary))
     )
+    tie_breaker = typing_cast("ColumnElement[object]", asc(HealthCheckResultModel.id))
     if field == "checked_at":
-        return (ordered_primary,)
+        return ordered_primary, tie_breaker
     return (
         ordered_primary,
         typing_cast("ColumnElement[object]", desc(HealthCheckResultModel.checked_at)),
+        tie_breaker,
     )
 
 
@@ -124,30 +126,6 @@ def _health_history_url(
     if partial:
         path = f"{path}/status"
     return f"{path}?{urlencode(params)}" if params else path
-
-
-async def _health_history_prefers_subchecks(
-    session: AsyncSession,
-    component_key: str,
-    *,
-    subject_key: str | None = None,
-) -> bool:
-    """Return True when a component has dedicated sub-check history rows."""
-    subcheck_count = int(
-        (
-            await session.execute(
-                select(func.count(HealthCheckResultModel.id)).where(
-                    HealthCheckResultModel.component == component_key,
-                    HealthCheckResultModel.is_summary.is_(False),
-                    HealthCheckResultModel.subject_key.is_(None)
-                    if subject_key is None
-                    else HealthCheckResultModel.subject_key == subject_key,
-                )
-            )
-        ).scalar_one()
-        or 0
-    )
-    return subcheck_count > 0
 
 
 def _health_detail_checks(details: object) -> tuple[Mapping[str, object], ...]:

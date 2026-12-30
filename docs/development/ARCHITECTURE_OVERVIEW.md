@@ -1157,6 +1157,12 @@ with saved peer observations, without advancing their timestamps, rewriting
 their history or closing their incidents. A disabled or missing target never
 falls back to a group check.
 
+Health detail pages and the history API show each run's subchecks, or its
+summary if that component and subject have no subchecks for the run. A
+later recovery cannot hide an earlier timeout. This rule applies before
+search, pagination and API limits. Rows without a run ID stay visible.
+The overview and recovery statistics still use summaries.
+
 Sync New Issues, Refresh Metadata and Search Wanted share their committed
 checkpoints with Background Activity and the read-only Utilities queue.
 These are projections, not executable utility jobs. A wait is visible without

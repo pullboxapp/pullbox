@@ -9,9 +9,9 @@ from sqlalchemy import ColumnElement, func, or_, select
 
 from pullbox.models.health import HealthCheckResult as HealthCheckResultModel
 from pullbox.models.health import HealthStatus
+from pullbox.services.health_persistence import health_detail_history_filter
 from pullbox.ui.health_data import (
     _health_history_order_by,
-    _health_history_prefers_subchecks,
     _normalize_health_history_sort,
 )
 
@@ -49,15 +49,10 @@ async def load_health_subject_history(
     normalized_search = search.strip()
     normalized_sort = _normalize_health_history_sort(sort)
     page_size = max(1, per_page)
-    history_uses_subchecks = await _health_history_prefers_subchecks(
-        session,
-        component_key,
-        subject_key=subject_key,
-    )
     history_filters: list[ColumnElement[bool]] = [
         HealthCheckResultModel.component == component_key,
         HealthCheckResultModel.subject_key == subject_key,
-        HealthCheckResultModel.is_summary.is_(not history_uses_subchecks),
+        health_detail_history_filter(),
     ]
     if normalized_search:
         from pullbox.core.db_utils import escape_like

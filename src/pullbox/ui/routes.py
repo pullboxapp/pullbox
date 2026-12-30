@@ -736,7 +736,6 @@ _load_health_data = health_routes._load_health_data
 _normalize_health_history_sort = health_routes._normalize_health_history_sort
 _health_history_order_by = health_routes._health_history_order_by
 _health_history_url = health_routes._health_history_url
-_health_history_prefers_subchecks = health_routes._health_history_prefers_subchecks
 _build_health_view = health_routes._build_health_view
 _build_health_component_view = health_routes._build_health_component_view
 _select_health_component_view = health_routes._select_health_component_view

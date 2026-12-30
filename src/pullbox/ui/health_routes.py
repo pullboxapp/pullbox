@@ -28,9 +28,6 @@ from pullbox.ui.health_data import (
     _health_history_order_by as _health_history_order_by,
 )
 from pullbox.ui.health_data import (
-    _health_history_prefers_subchecks as _health_history_prefers_subchecks,
-)
-from pullbox.ui.health_data import (
     _load_latest_health_subject_summary_rows as _load_latest_health_subject_summary_rows,
 )
 from pullbox.ui.health_data import (
@@ -118,7 +115,6 @@ __all__ = [
     "_build_health_component_footer_items",
     "_build_health_component_view",
     "_health_history_order_by",
-    "_health_history_prefers_subchecks",
     "_health_history_url",
     "_load_health_data",
     "_normalize_health_history_sort",

@@ -284,7 +284,7 @@ async def health_component_history(
         session,
         component=component,
         limit=limit,
-        is_summary=not await _component_history_uses_subchecks(session, component, subject_key),
+        prefer_subchecks=True,
         subject_key=subject_key,
     )
 
@@ -577,28 +577,3 @@ async def _load_latest_component_summary_row(
         .limit(1)
     )
     return result.scalars().first()
-
-
-async def _component_history_uses_subchecks(
-    session: AsyncSession,
-    component: str,
-    subject_key: str | None = None,
-) -> bool:
-    """Return True when a component has dedicated sub-check history rows."""
-    from pullbox.models.health import HealthCheckResult
-
-    count = int(
-        (
-            await session.execute(
-                select(func.count(HealthCheckResult.id)).where(
-                    HealthCheckResult.component == component,
-                    HealthCheckResult.is_summary.is_(False),
-                    HealthCheckResult.subject_key.is_(None)
-                    if subject_key is None
-                    else HealthCheckResult.subject_key == subject_key,
-                )
-            )
-        ).scalar_one()
-        or 0
-    )
-    return count > 0

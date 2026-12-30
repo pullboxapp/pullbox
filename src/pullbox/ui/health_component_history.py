@@ -8,10 +8,10 @@ from typing import TYPE_CHECKING
 from sqlalchemy import ColumnElement, func, or_, select
 
 from pullbox.models.health import HealthCheckResult as HealthCheckResultModel
+from pullbox.services.health_persistence import health_detail_history_filter
 from pullbox.ui.health_data import (
     _HEALTH_HISTORY_SORT_DEFAULT,
     _health_history_order_by,
-    _health_history_prefers_subchecks,
     _normalize_health_history_sort,
 )
 from pullbox.ui.health_history_rows import build_health_history_rows
@@ -57,12 +57,6 @@ async def load_health_component_histories(
     sort_by_component: dict[str, str] = {}
     search_by_component: dict[str, str] = {}
 
-    detail_history_uses_subchecks = False
-    if detail_component_key:
-        detail_history_uses_subchecks = await _health_history_prefers_subchecks(
-            session, detail_component_key
-        )
-
     for component_key in component_keys:
         if component_key == detail_component_key:
             (
@@ -75,7 +69,6 @@ async def load_health_component_histories(
             ) = await _load_detail_component_history(
                 session,
                 component_key=component_key,
-                history_uses_subchecks=detail_history_uses_subchecks,
                 page=detail_history_page,
                 per_page=detail_history_per_page,
                 sort=detail_history_sort,
@@ -117,7 +110,6 @@ async def _load_detail_component_history(
     session: AsyncSession,
     *,
     component_key: str,
-    history_uses_subchecks: bool,
     page: int,
     per_page: int,
     sort: str,
@@ -128,7 +120,7 @@ async def _load_detail_component_history(
     page_size = max(1, per_page)
     filters: list[ColumnElement[bool]] = [
         HealthCheckResultModel.component == component_key,
-        HealthCheckResultModel.is_summary.is_(not history_uses_subchecks),
+        health_detail_history_filter(),
         HealthCheckResultModel.subject_key.is_(None),
     ]
     if normalized_search:

@@ -10,9 +10,10 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import structlog
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.exc import OperationalError, PendingRollbackError
 from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy.orm import aliased
 
 from pullbox.core.sqlite_lock import (
     SQLITE_LOCK_RETRY_ATTEMPTS,
@@ -34,6 +35,7 @@ from pullbox.services.health_signals import (
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
+    from sqlalchemy import ColumnElement
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from pullbox.services.health_types import CheckOutcome
@@ -72,6 +74,25 @@ async def get_overall_health_status(session: AsyncSession) -> HealthStatus:
     return overall_status(current_summary(row) for row in result.scalars())
 
 
+def health_detail_history_filter() -> ColumnElement[bool]:
+    """Show every subcheck, falling back to the summary for each undetailed run."""
+    detail = aliased(HealthCheckResultModel)
+    # A batch shares its run ID across components and subjects. Legacy rows
+    # without a run ID cannot be paired reliably, so keep their summaries.
+    has_details = (
+        select(1)
+        .where(
+            detail.component == HealthCheckResultModel.component,
+            detail.subject_key.is_not_distinct_from(HealthCheckResultModel.subject_key),
+            detail.run_id == HealthCheckResultModel.run_id,
+            detail.is_summary.is_(False),
+        )
+        .correlate(HealthCheckResultModel)
+        .exists()
+    )
+    return or_(HealthCheckResultModel.is_summary.is_(False), ~has_details)
+
+
 async def get_health_history(
     session: AsyncSession,
     component: str | None = None,
@@ -79,13 +100,18 @@ async def get_health_history(
     *,
     is_summary: bool | None = None,
     subject_key: str | None = None,
+    prefer_subchecks: bool = False,
 ) -> list[HealthCheckResultModel]:
     """Retrieve recent health check results, optionally filtered by component."""
-    stmt = select(HealthCheckResultModel).order_by(HealthCheckResultModel.checked_at.desc())
+    stmt = select(HealthCheckResultModel).order_by(
+        HealthCheckResultModel.checked_at.desc(), HealthCheckResultModel.id.asc()
+    )
     if component:
         stmt = stmt.where(HealthCheckResultModel.component == component)
     if is_summary is not None:
         stmt = stmt.where(HealthCheckResultModel.is_summary.is_(is_summary))
+    elif prefer_subchecks:
+        stmt = stmt.where(health_detail_history_filter())
     if subject_key is None:
         stmt = stmt.where(HealthCheckResultModel.subject_key.is_(None))
     else:
