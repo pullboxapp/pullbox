@@ -180,12 +180,19 @@ def intervention_review_reason_summary(reason_codes: Sequence[str]) -> str:
     return f"{labels[0]} · {labels[1]} +{len(labels) - 2}"
 
 
+def _protocol_source() -> ColumnElement[str]:
+    """A retained file uses client_file for its actions, not its transfer protocol."""
+    details = PendingMatch.match_details
+    source = func.coalesce(details["source_kind"].as_string(), "")
+    return case(
+        (and_(source == "client_file", details["provider_name"].as_string() == "airdcpp"), "dc"),
+        else_=source,
+    )
+
+
 def intervention_protocol_clause(protocol: str) -> ColumnElement[bool]:
     """Return the source-method clause without grouping direct rows as Usenet."""
-    source_kind = func.coalesce(
-        PendingMatch.match_details["source_kind"].as_string(),
-        "",
-    )
+    source_kind = _protocol_source()
     if protocol in {"direct", "dc"}:
         return source_kind == protocol
     if protocol == "torrent":
@@ -272,10 +279,7 @@ def get_intervention_history_order_by(sort: str) -> list[ColumnElement[object]]:
         (PendingMatch.status == PendingMatchStatus.EXPIRED, 2),
         else_=3,
     )
-    source_kind = func.coalesce(
-        PendingMatch.match_details["source_kind"].as_string(),
-        "",
-    )
+    source_kind = _protocol_source()
     protocol_sort = case(
         (source_kind == "dc", 3),
         (source_kind == "direct", 2),
