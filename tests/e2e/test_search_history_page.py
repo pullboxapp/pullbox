@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -37,10 +38,8 @@ class TestSearchHistoryPage:
         assert search_history.clear_button.is_visible()
         assert search_history.row("Batman #2").is_visible()
 
-    def test_search_history_review_opens_only_the_recorded_match(
-        self, authed_page, seeded_server, live_server
-    ):
-        from playwright.sync_api import expect
+    @pytest.fixture
+    def partial_referral(self, seeded_server, live_server):
         from sqlalchemy import select
 
         from pullbox.database import get_session_factory
@@ -67,8 +66,22 @@ class TestSearchHistoryPage:
                         "action_status": "queued",
                         "pending_match_id": pending.id,
                         "source_counts": {"indexer": {"found": 1, "matched": 1, "rejected": 0}},
+                        "query_diagnostics": [
+                            {
+                                "query": "Batman 002",
+                                "indexers": [
+                                    {
+                                        "indexer": "Backup",
+                                        "status": "timeout",
+                                        "elapsed_ms": 5000,
+                                        "error": "fixture transport exception",
+                                    }
+                                ],
+                            }
+                        ],
                         "source_warnings": [
-                            {"source": "Office", "kind": "dc", "code": "zero_hubs"}
+                            {"source": "Backup", "kind": "indexer", "code": "timeout"},
+                            {"source": "Office", "kind": "dc", "code": "zero_hubs"},
                         ],
                     },
                 )
@@ -83,19 +96,56 @@ class TestSearchHistoryPage:
 
         log_id, pending_id = live_server.run_on_server(seed())
         try:
-            page = authed_page
-            page.set_viewport_size({"width": 390, "height": 844})
-            SearchHistoryPage(page, seeded_server).goto()
-            row = page.locator(f"#search-history-row-{log_id}")
-            expect(row).to_contain_text("Sent to Intervention")
-            expect(row).to_contain_text("Partial results")
-            row.get_by_role("link", name="Review match").click()
-            expect(
-                page.get_by_test_id(f"intervention-item-details-toggle-{pending_id}")
-            ).to_be_visible()
-            assert _query_param(page.url, "search") == f"match:{pending_id}"
+            yield log_id, pending_id
         finally:
             live_server.run_on_server(cleanup(log_id))
+
+    def test_search_history_review_opens_only_the_recorded_match(
+        self, authed_page, seeded_server, partial_referral
+    ):
+        from playwright.sync_api import expect
+
+        log_id, pending_id = partial_referral
+        page = authed_page
+        page.set_viewport_size({"width": 390, "height": 844})
+        SearchHistoryPage(page, seeded_server).goto()
+        row = page.locator(f"#search-history-row-{log_id}")
+        expect(row).to_contain_text("Sent to Intervention")
+        expect(row).to_contain_text("Partial results")
+        row.get_by_role("link", name="Review match").click()
+        expect(
+            page.get_by_test_id(f"intervention-item-details-toggle-{pending_id}")
+        ).to_be_visible()
+        assert _query_param(page.url, "search") == f"match:{pending_id}"
+
+    def test_partial_search_export_matches_outcome_without_raw_errors(
+        self, authed_page, seeded_server, partial_referral
+    ):
+        from playwright.sync_api import expect
+
+        log_id, pending_id = partial_referral
+        page = authed_page
+        SearchHistoryPage(page, seeded_server).goto()
+        page.get_by_test_id(f"search-history-detail-toggle-{log_id}").click()
+        detail = page.get_by_test_id(f"search-history-detail-content-{log_id}")
+        expect(detail).to_contain_text("Sent to Intervention")
+        expect(detail).to_contain_text("Backup: Request timed out")
+        expect(detail).to_contain_text("Office: No connected hubs")
+        with page.expect_download(timeout=10000) as export:
+            detail.get_by_role("button", name="Download Log").click()
+        download = export.value
+        try:
+            raw = download.path().read_text(encoding="utf-8")
+            assert "fixture transport exception" not in raw
+            data = json.loads(raw)
+            assert data["_meta"]["log_id"] == log_id
+            assert data["_meta"]["outcome"] == "Sent to Intervention"
+            assert data["_meta"]["results_queued"] == 1
+            assert data["pending_match_id"] == pending_id
+            assert data["source_counts"]["indexer"]["matched"] == 1
+            assert data["query_diagnostics"][0]["indexers"][0]["status"] == "timeout"
+        finally:
+            download.delete()
 
     def test_search_history_filter_keeps_shell_stable(
         self,
