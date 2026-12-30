@@ -4,135 +4,28 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import func, select
 
 from pullbox.core.exceptions import NotFoundError
-from pullbox.models.import_job import (
-    ImportedFile,
-    ImportedFileStatus,
-    ImportedSeries,
-    ImportJob,
-    ImportJobStatus,
-    ImportSeriesStatus,
-)
-from pullbox.models.series import Series
-from pullbox.models.story_arc import ImportedStoryArcStatus
-from pullbox.models.story_arc_import import ImportedStoryArc
-from pullbox.services.import_catalog_outcomes import catalog_outcome
-from pullbox.services.import_metadata_follow_up import failed_metadata_write_filter
-from pullbox.ui.import_catalog_follow_up import (
-    MANUAL_CATALOG_OUTCOMES,
-    catalog_review_page,
-)
+from pullbox.models.import_job import ImportedSeries, ImportJob, ImportJobStatus, ImportSeriesStatus
+from pullbox.services.import_history_scope import FOLLOW_UP_JOB_STATUSES, follow_up_job_filter
+from pullbox.ui.import_catalog_follow_up import catalog_review_page
 from pullbox.ui.import_orphaned_routes import load_import_orphaned_context
 from pullbox.ui.import_results_context import load_import_results_context
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.sql import Select
-    from sqlalchemy.sql.elements import ColumnElement
 
 
 _FOLLOW_UP_PAGE_SIZE = 25
-_FOLLOW_UP_JOB_STATUSES = (ImportJobStatus.COMPLETED, ImportJobStatus.FAILED)
-_FOLLOW_UP_SERIES_STATUSES = (
-    ImportSeriesStatus.NO_MATCH,
-    ImportSeriesStatus.RECOVERY_PENDING,
-    ImportSeriesStatus.FAILED,
-)
-_FOLLOW_UP_FILE_STATUSES = (
-    ImportedFileStatus.NO_MATCH,
-    ImportedFileStatus.FAILED,
-    ImportedFileStatus.SAFETY_BLOCKED,
-    ImportedFileStatus.CONFLICT,
-)
-_VERIFIED_CROSS_FOLDER_METHODS = (
-    "verified_cross_folder_issue_identity",
-    "verified_cross_folder_series_issue_filename",
-)
-
-
-def _follow_up_job_filter() -> ColumnElement[bool]:
-    misplaced = ImportedFile.diagnostics["mylar3_cross_folder_reconciliation"]
-    cleanup = ImportedFile.diagnostics["misplaced_source_cleanup"]
-    unresolved_series = (
-        select(ImportedSeries.id)
-        .where(
-            ImportedSeries.import_job_id == ImportJob.id,
-            ImportedSeries.status.in_(_FOLLOW_UP_SERIES_STATUSES),
-        )
-        .exists()
-    )
-    unresolved_files = (
-        select(ImportedFile.id)
-        .where(
-            ImportedFile.import_job_id == ImportJob.id,
-            ImportedFile.status.in_(_FOLLOW_UP_FILE_STATUSES),
-        )
-        .exists()
-    )
-    misplaced_files = (
-        select(ImportedFile.id)
-        .where(
-            ImportedFile.import_job_id == ImportJob.id,
-            misplaced["method"].as_string().in_(_VERIFIED_CROSS_FOLDER_METHODS),
-            or_(
-                and_(
-                    ImportedFile.status == ImportedFileStatus.IMPORTED,
-                    misplaced["role"].as_string() == "canonical",
-                    misplaced["restored_at"].as_string().is_(None),
-                    ImportedFile.library_file_id.is_not(None),
-                ),
-                and_(
-                    ImportedFile.status == ImportedFileStatus.DUPLICATE_FILE,
-                    misplaced["role"].as_string() == "identical_duplicate",
-                    cleanup["action"].as_string().is_(None),
-                    ImportedFile.duplicate_of_file_id.is_not(None),
-                    ImportedFile.content_hash.is_not(None),
-                ),
-            ),
-        )
-        .exists()
-    )
-    unresolved_story_arcs = (
-        select(ImportedStoryArc.id)
-        .where(
-            ImportedStoryArc.import_job_id == ImportJob.id,
-            ImportedStoryArc.materialized_story_arc_id.is_(None),
-            ImportedStoryArc.status != ImportedStoryArcStatus.SKIPPED,
-        )
-        .exists()
-    )
-    manual_catalog = (
-        select(ImportedSeries.id)
-        .join(Series, Series.id == ImportedSeries.series_id)
-        .where(
-            ImportedSeries.import_job_id == ImportJob.id,
-            ImportedSeries.status == ImportSeriesStatus.IMPORTED,
-            catalog_outcome().in_(MANUAL_CATALOG_OUTCOMES),
-        )
-        .exists()
-    )
-    return or_(
-        unresolved_series,
-        unresolved_files,
-        misplaced_files,
-        unresolved_story_arcs,
-        manual_catalog,
-        select(ImportedFile.id)
-        .where(
-            ImportedFile.import_job_id == ImportJob.id,
-            failed_metadata_write_filter(),
-        )
-        .exists(),
-    )
 
 
 def _follow_up_jobs_statement() -> Select[ImportJob]:
     return select(ImportJob).where(
-        ImportJob.status.in_(_FOLLOW_UP_JOB_STATUSES),
+        ImportJob.status.in_(FOLLOW_UP_JOB_STATUSES),
         ImportJob.archived_at.is_(None),
-        _follow_up_job_filter(),
+        follow_up_job_filter(),
     )
 
 
@@ -191,7 +84,7 @@ async def load_import_follow_up_context(
 
     if job_id is not None:
         job = await session.get(ImportJob, job_id)
-        if job is None or job.status not in _FOLLOW_UP_JOB_STATUSES or job.archived_at is not None:
+        if job is None or job.status not in FOLLOW_UP_JOB_STATUSES or job.archived_at is not None:
             raise NotFoundError("ImportJob", job_id)
         orphaned = await load_import_orphaned_context(
             session,

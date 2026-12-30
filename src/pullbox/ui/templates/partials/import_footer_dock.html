@@ -25,6 +25,9 @@
     ) }}
   {% elif tab == "history" %}
     {% set _base_params = ["tab=history"] %}
+    {% if status_filter %}{% set _ = _base_params.append("status=" ~ status_filter) %}{% endif %}
+    {% if handling_filter %}{% set _ = _base_params.append("handling=" ~ handling_filter) %}{% endif %}
+    {% if counts_filter %}{% set _ = _base_params.append("counts=" ~ counts_filter) %}{% endif %}
     {% if search_query %}{% set _ = _base_params.append("search=" ~ (search_query|urlencode)) %}{% endif %}
     {% if sort and sort != "-created_at" %}{% set _ = _base_params.append("sort=" ~ sort) %}{% endif %}
     {% if show_archived %}{% set _ = _base_params.append("show_archived=true") %}{% endif %}

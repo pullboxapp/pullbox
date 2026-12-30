@@ -2,6 +2,7 @@
 {% include "partials/import_header.html" %}
 <input
   id="import-history-page-input"
+  x-ref="historyPage"
   type="hidden"
   name="page"
   value="{{ page }}"
@@ -14,6 +15,7 @@
   value="{{ sort }}"
   hx-swap-oob="outerHTML"
 >
+{% with actions_oob = true %}{% include "partials/import_history_actions.html" %}{% endwith %}
 {% include "partials/import_history_results.html" %}
 <div id="page-footer-dock" data-testid="page-footer-dock" hx-swap-oob="innerHTML">
   {% include "partials/import_footer_dock.html" %}

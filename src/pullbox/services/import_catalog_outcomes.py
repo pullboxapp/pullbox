@@ -5,6 +5,7 @@ from sqlalchemy import ColumnElement, case, or_
 from pullbox.models.series import IssueCatalogState, Series
 
 RETRYABLE_ERROR_PREFIX = "Retryable ComicVine hydration failure: "
+MANUAL_CATALOG_OUTCOMES = ("partial", "failed")
 
 
 def retryable_catalog_error_filter() -> ColumnElement[bool]:

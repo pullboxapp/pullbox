@@ -12,10 +12,16 @@ from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from sqlalchemy.exc import OperationalError
 
-from pullbox.api.deps import AuthenticatedStreamUser, AuthenticatedUser, DbSession  # noqa: TC001
+from pullbox.api.deps import (  # noqa: TC001
+    AuthenticatedStreamUser,
+    AuthenticatedUser,
+    DbSession,
+    InteractiveOperatorUser,
+)
 from pullbox.api.v1.import_job_activity import get_active_import_activity_response
 from pullbox.api.v1.import_job_control_actions import (
     allow_safety_blocked_file_once_and_retry_response,
+    archive_history_response,
     cancel_import_job_response,
     clear_import_history_response,
     confirm_import_response,
@@ -23,12 +29,14 @@ from pullbox.api.v1.import_job_control_actions import (
     get_import_job_response,
     get_import_preview_response,
     pause_import_job_response,
+    preview_history_cleanup,
     request_cancel_import_job_response,
     resume_import_job_response,
     retry_failed_series_response,
     retry_import_job_response,
     retry_story_arc_placements_response,
     rollback_import_job_response,
+    verified_history_selection,
 )
 from pullbox.api.v1.import_job_logs import (
     build_import_job_logs_download_response,
@@ -110,6 +118,11 @@ from pullbox.schemas.import_job import (
     StoryArcPolicyConfirmationResponse,
     StoryArcReviewDecisionRequest,
     StoryArcReviewDecisionResponse,
+)
+from pullbox.schemas.import_job_archive import (  # noqa: TC001
+    ArchiveHistoryRequest,
+    ClearHistoryRequest,
+    HistorySelection,
 )
 from pullbox.schemas.import_layout import LayoutAnalysisResponse, LayoutPreviewRequest
 from pullbox.schemas.import_mylar3_path_preflight import (
@@ -477,13 +490,35 @@ async def reconcile_import_series(
     return ImportedSeriesRead.model_validate(item)
 
 
+@router.post("/history/cleanup-preview")
+async def preview_import_history_cleanup(
+    user: AuthenticatedUser,
+    session: DbSession,
+    body: HistorySelection,
+) -> dict[str, int | str]:
+    """Preview reversible archiving and the smaller permanent cleanup scope."""
+    return await preview_history_cleanup(session, user.id, body)
+
+
+@router.post("/history/archive-finished")
+async def archive_finished_imports(
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    body: ArchiveHistoryRequest,
+) -> dict[str, int]:
+    scope = await verified_history_selection(session, user.id, body)
+    return await archive_history_response(session, scope)
+
+
 @router.delete("/history")
 async def clear_import_history(
-    _user: AuthenticatedUser,
+    user: AuthenticatedUser,
     session: DbSession,
+    body: ClearHistoryRequest,
 ) -> dict[str, int]:
-    """Delete terminal import history records while leaving active jobs intact."""
-    return await clear_import_history_response(session)
+    """Only clear confirmed, unarchived jobs with no open work or recovery evidence."""
+    scope = await verified_history_selection(session, user.id, body)
+    return await clear_import_history_response(session, job_ids=scope.clear_ids)
 
 
 @router.delete(

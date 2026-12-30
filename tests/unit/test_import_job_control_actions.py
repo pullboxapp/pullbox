@@ -244,7 +244,10 @@ async def test_clear_import_history_response_deletes_only_terminal_jobs(
     )
     await db_session.commit()
 
-    response = await clear_import_history_response(db_session)
+    from pullbox.services.import_history_scope import history_cleanup_scope
+
+    scope = await history_cleanup_scope(db_session)
+    response = await clear_import_history_response(db_session, job_ids=scope.clear_ids)
 
     assert response == {"deleted": 2}
     remaining = await db_session.scalars(select(ImportJob.source_path))
@@ -270,7 +273,10 @@ async def test_clear_import_history_response_preserves_archived_jobs(
     db_session.add_all([archived, visible])
     await db_session.commit()
 
-    response = await clear_import_history_response(db_session)
+    from pullbox.services.import_history_scope import history_cleanup_scope
+
+    scope = await history_cleanup_scope(db_session)
+    response = await clear_import_history_response(db_session, job_ids=scope.clear_ids)
 
     assert response == {"deleted": 1}
     remaining = await db_session.scalars(select(ImportJob.source_path))

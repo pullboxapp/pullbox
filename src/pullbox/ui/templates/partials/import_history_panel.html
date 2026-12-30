@@ -1,4 +1,5 @@
 {% from "components/search_field.html" import search_field %}
+{% from "components/dropdown_select.html" import dropdown_select %}
 
 <div
   id="import-history-page"
@@ -7,6 +8,7 @@
   x-data="importHistoryPage({ csrfToken: '{{ csrf_token }}' })"
 >
   {% include "partials/import_history_delete_modal.html" %}
+  {% include "partials/import_history_cleanup_modal.html" %}
   <div id="cv-search-modal" data-testid="import-history-modal-host"></div>
   <div class="downloads-table-wrap" data-testid="import-history-table-shell">
     <form
@@ -22,9 +24,11 @@
       hx-sync="#import-history-results:replace"
       hx-push-url="true"
       hx-trigger="submit"
+      @input.capture="$refs.historyPage.value = 1"
+      @change.capture="$refs.historyPage.value = 1"
     >
       <input type="hidden" name="tab" value="history">
-      <input id="import-history-page-input" type="hidden" name="page" value="{{ page }}">
+      <input id="import-history-page-input" x-ref="historyPage" type="hidden" name="page" value="{{ page }}">
       <input id="import-history-sort-input" type="hidden" name="sort" value="{{ sort }}">
       {% if show_archived %}<input type="hidden" name="show_archived" value="true">{% endif %}
       <div class="series-toolbar-body">
@@ -33,7 +37,7 @@
             {{ search_field(
               name="search",
               value=search_query,
-              placeholder="Search imports...",
+              placeholder="Import #, series or file...",
               input_testid="import-history-search",
               clear_testid="import-history-search-clear",
               panel_testid="import-history-search-history-panel",
@@ -44,34 +48,26 @@
               size="sm",
               class_name="series-registry-search"
             ) }}
-          </div>
-
-          {% if clearable_jobs_total|default(0) > 0 %}
-          <div class="series-toolbar-actions" data-testid="import-history-clear-shell">
-              <button
-                type="button"
-                @click="clearHistory($el)"
-                data-testid="import-history-clear"
-                class="btn-danger control-size-sm"
-              >
-                <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                  <path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0"/>
-                </svg>
-                Clear History
-              </button>
+            {% for field, label, selected, choices in [
+              ("status", "Status", status_filter, status_options),
+              ("handling", "File handling", handling_filter, [("", "All modes"), ("managed_copy", "Managed copy"), ("in_place", "In place")]),
+              ("counts", "Counts", counts_filter, [("", "Series"), ("files", "Files")])
+            ] %}
+            <div class="series-toolbar-field">
+              <label for="import-history-{{ field }}-trigger" class="series-toolbar-label">{{ label }}</label>
+              {{ dropdown_select(
+                name=field, value=selected, options=choices, size="sm",
+                trigger_id="import-history-" ~ field ~ "-trigger",
+                root_testid="import-history-filter-" ~ field,
+                hx_get="/import", hx_target="#import-history-results", hx_swap="outerHTML",
+                hx_sync="#import-history-results:replace", hx_push_url="true",
+                hx_include="#import-history-filter-form",
+                class_name="series-registry-dropdown", fit_width=true
+              ) }}
             </div>
-          {% endif %}
-          <a
-            href="/import?tab=history{% if not show_archived %}&show_archived=true{% endif %}"
-            hx-get="/import?tab=history{% if not show_archived %}&show_archived=true{% endif %}"
-            hx-target="#import-history-page"
-            hx-swap="outerHTML"
-            hx-push-url="true"
-            data-testid="import-history-archive-toggle"
-            class="btn-ghost control-size-sm"
-          >
-            {{ 'Show current' if show_archived else 'Show archived' }}
-          </a>
+            {% endfor %}
+          </div>
+          {% include "partials/import_history_actions.html" %}
         </div>
       </div>
     </form>

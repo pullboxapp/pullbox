@@ -460,10 +460,35 @@ reserved for permanent deletion. Mutations run in bounded database pages,
 recompute import counters, and create import and security audit records.
 Dangerous and genuinely ambiguous outcomes remain manual-review items.
 
-Once cleanup is complete, **Archive results** hides the finished job from the
-current history view without deleting its rows, logs, decisions, or rollback
-evidence. Archived jobs can be restored later. **Clear History** never deletes
-archived jobs.
+## Import History
+
+Search by import number (for example, `#10`), source path, series name, file
+name or job error. Search treats percent signs and underscores literally.
+Status and file handling narrow the results. **Needs follow-up** uses the
+same open-work checks as the Follow-up tab. **Counts** switches the four
+numeric columns between series and files. Sorting uses those same outcomes
+before pagination. Finished jobs use the saved rows, including zero for a
+status with no rows. Only live jobs and older records without detail rows
+use the corresponding job totals. These are import outcomes, not an
+inventory of the files still owned today.
+
+**Archive finished** previews matching current jobs across all pages.
+It excludes active imports, outstanding Follow-up, incomplete rollback and
+pending metadata or Story Arc work. Archiving changes only history visibility;
+**Show archived** lets you restore the records. Individual archive remains
+available for a deliberate decision about one finished job.
+
+Permanent cleanup is a separate choice in the preview. Type `CLEAR` to
+delete eligible history records and logs. Archived jobs, import journals,
+imported series, files and materialized Story Arcs are protected. Neither
+action changes comic files. The ten-minute preview is tied to the operator,
+filters and exact job selection. Repeat the preview if the selection changes.
+
+API clients must preview with `POST /api/v1/import/history/cleanup-preview`
+using `search`, `status` and `handling` as applicable. Send the same filters
+and returned `preview_token` to `POST /api/v1/import/history/archive-finished`
+(interactive operators) or `DELETE /api/v1/import/history` with the additional
+`confirmation` field set to `CLEAR`. Unconfirmed bulk deletes are rejected.
 
 ## Building A Clean Pullbox Library
 

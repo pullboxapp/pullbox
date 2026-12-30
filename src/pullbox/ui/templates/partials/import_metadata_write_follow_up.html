@@ -39,7 +39,7 @@
         {% if not metadata_problems.get(file.id) and (not details.get('requires_paired_writer') or paired_retry_enabled) %}
         <button type="button" class="btn-primary btn-sm"
                 hx-post="/import/{{ job.id }}/files/{{ file.id }}/retry-metadata?page={{ metadata_page }}"
-                hx-target="#import-metadata-write-files" hx-swap="innerHTML" hx-disabled-elt="this"
+                hx-target="#import-metadata-write-files" hx-swap="innerHTML settle:0ms" hx-disabled-elt="this"
                 {% if not metadata_retry_allowed %}disabled{% endif %}>Retry metadata</button>
         {% endif %}
       </div>

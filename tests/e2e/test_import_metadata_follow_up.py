@@ -129,6 +129,15 @@ def test_back_from_issue_preserves_follow_up_and_results_actions(
     page = authed_page
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
+    # A visible Open issue link must use in-app navigation even before a slow settle.
+    page.add_init_script("""document.addEventListener("htmx:beforeSwap", (e) => {
+        if (e.detail.target.id !== "import-metadata-write-files") return;
+        const previous = htmx.config.defaultSettleDelay;
+        htmx.config.defaultSettleDelay = 30000;
+        document.addEventListener("htmx:afterSwap", () => {
+            htmx.config.defaultSettleDelay = previous;
+        }, {once: true});
+    });""")
     results_url = f"{seeded_server}/import?tab=collection&resume_job_id={job_id}&resume_step=5"
     page.goto(results_url)
     page.get_by_role("link", name="Review follow-up", exact=True).click()

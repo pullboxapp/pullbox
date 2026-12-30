@@ -458,6 +458,9 @@ async def import_page(
     sort: str = Query(""),
     page: int = Query(1, ge=1),
     show_archived: bool = Query(False),
+    status: str = Query(""),
+    handling: str = Query(""),
+    counts: str = Query(""),
     job_id: int | None = Query(None),
     resume_job_id: int | None = Query(None),
     resume_step: int | None = Query(None),
@@ -476,6 +479,9 @@ async def import_page(
             sort=sort,
             requested_page=page,
             show_archived=show_archived,
+            status=status,
+            handling=handling,
+            counts=counts,
         )
     elif normalized_tab == "follow-up":
         workspace_ctx = await load_import_follow_up_context(

@@ -562,7 +562,7 @@
       <div class="section-header-actions">
         <button type="button" class="btn-ghost btn-sm"
                 hx-get="/import/{{ job.id }}/metadata-writes"
-                hx-target="#import-metadata-write-files" hx-swap="innerHTML">Review files</button>
+                hx-target="#import-metadata-write-files" hx-swap="innerHTML settle:0ms">Review files</button>
       </div>
     </div>
     <div id="import-metadata-write-files"></div>

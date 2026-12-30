@@ -1567,11 +1567,11 @@ class TestImportResultsPartial:
                 assert len(ctx["failed_series"]) == 3
 
     @pytest.mark.asyncio
-    async def test_results_partial_uses_persisted_file_totals(
+    async def test_results_partial_prefers_recorded_files_to_stale_totals(
         self,
         _db_factory: async_sessionmaker[AsyncSession],
     ) -> None:
-        """Results partial surfaces final file totals for completed imports."""
+        """An imported file must not also appear as matched or unmatched."""
         from unittest.mock import MagicMock
 
         from pullbox.ui.routes import import_results_partial
@@ -1625,8 +1625,9 @@ class TestImportResultsPartial:
 
                 ctx = mock_templates.TemplateResponse.call_args[0][2]
                 assert ctx["files_imported"] == 1
-                assert ctx["files_matched"] == 4
-                assert ctx["files_no_match"] == 2
+                assert ctx["files_total"] == 1
+                assert ctx["files_matched"] == 0
+                assert ctx["files_no_match"] == 0
 
     @pytest.mark.asyncio
     async def test_results_partial_splits_unmatched_queue_file_counts(

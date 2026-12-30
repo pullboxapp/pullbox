@@ -17234,6 +17234,7 @@ function importHistoryPage(config) {
           throw new Error(error.detail || "Failed to restore import history.");
         }
         this.removeJobRow(jobId);
+        this.refreshResults(buildHistoryPath());
         this.dispatchToast("Import restored to current history.", "success");
       } catch (error) {
         this.dispatchToast(error.message || "Failed to restore import history.", "error");
@@ -17263,6 +17264,7 @@ function importHistoryPage(config) {
           throw new Error(error.detail || "Failed to archive import history.");
         }
         this.removeJobRow(jobId);
+        this.refreshResults(buildHistoryPath());
         this.dispatchToast("Import moved to archived history.", "success");
       } catch (error) {
         this.dispatchToast(error.message || "Failed to archive import history.", "error");
@@ -17316,24 +17318,6 @@ function importHistoryPage(config) {
       var group = row.closest("tbody");
       if (group && group.parentNode) {
         group.parentNode.removeChild(group);
-      }
-    },
-
-    syncClearHistoryButtonVisibility: function () {
-      var clearButton = document.querySelector("[data-testid='import-history-clear']");
-      var clearShell = document.querySelector("[data-testid='import-history-clear-shell']");
-      if (!clearButton && !clearShell) {
-        return;
-      }
-
-      var hasClearableRows = Boolean(
-        document.querySelector("[data-import-history-clearable='true']")
-      );
-      if (clearButton) {
-        clearButton.hidden = !hasClearableRows;
-      }
-      if (clearShell) {
-        clearShell.hidden = !hasClearableRows;
       }
     },
 
@@ -17440,7 +17424,6 @@ function importHistoryPage(config) {
           }
           self.dispatchToast("Import job deleted.", "success");
           self.removeJobRow(deletedJobId);
-          self.syncClearHistoryButtonVisibility();
           self.refreshResults(buildHistoryPath());
         })
         .catch(function (error) {
@@ -17449,38 +17432,89 @@ function importHistoryPage(config) {
         });
     },
 
-    clearHistory: function (btn) {
-      var self = this;
-      pbConfirm({
-        title: "Clear Import History",
-        message:
-          "This will permanently delete completed, failed, and cancelled import records. Active imports will not be affected.",
-        confirmText: "Clear History",
-      }).then(function (ok) {
-        if (!ok) return;
-        btn.disabled = true;
-        fetch("/api/v1/import/history", {
-          method: "DELETE",
-          headers: { "X-CSRF-Token": self.csrfToken() },
-        })
-          .then(function (res) {
-            if (!res.ok) {
-              throw new Error("Failed to clear history.");
-            }
-            return res.json();
-          })
-          .then(function (data) {
-            self.dispatchToast(
-              "Cleared " + data.deleted + " history record" + (data.deleted !== 1 ? "s" : "") + ".",
-              "success"
-            );
-            self.refreshPanel(buildHistoryPath());
-          })
-          .catch(function (err) {
-            btn.disabled = false;
-            self.dispatchToast(err.message, "error");
-          });
+    cleanup: null,
+    cleanupBusy: false,
+    cleanupError: "",
+    permanent: false,
+    confirmation: "",
+
+    async cleanupRequest(url, selection, method) {
+      var response = await fetch("/api/v1/import/history" + url, {
+        method: method || "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": this.csrfToken() },
+        body: JSON.stringify(selection),
       });
+      var data = await response.json();
+      if (!response.ok) {
+        throw new Error(typeof data.detail === "string" ? data.detail : "Unable to update import history.");
+      }
+      return data;
+    },
+
+    async previewCleanup() {
+      if (this.cleanupBusy || this.cleanup) return;
+      this.cleanupBusy = true;
+      this.cleanupError = "";
+      try {
+        var form = new FormData(document.getElementById("import-history-filter-form"));
+        var selection = {
+          search: String(form.get("search") || "").trim(),
+          status: form.get("status") || "",
+          handling: form.get("handling") || "",
+        };
+        var result = await this.cleanupRequest("/cleanup-preview", selection);
+        result.scopeLabel = Object.values(selection).filter(Boolean).join(" · ").replaceAll("_", " ");
+        result.selection = selection;
+        this.cleanup = result;
+        this.setPermanent(false);
+      } catch (error) {
+        this.dispatchToast(error.message, "error");
+      } finally {
+        this.cleanupBusy = false;
+      }
+    },
+
+    cleanupSummary() {
+      var count = this.permanent ? this.cleanup.clear_count : this.cleanup.archive_count;
+      return count + " of " + this.cleanup.total + " matching imports across all pages " +
+        (this.permanent ? "will be permanently deleted." : "will be archived.");
+    },
+
+    setPermanent(value) {
+      this.permanent = value;
+      this.confirmation = "";
+      this.$nextTick(() => {
+        document.getElementById(value ? "import-clear-confirmation" : "import-cleanup-cancel")?.focus();
+      });
+    },
+
+    closeCleanup() {
+      if (this.cleanupBusy) return;
+      this.cleanup = null;
+      this.confirmation = "";
+      this.$nextTick(() => document.querySelector("[data-testid='import-history-clear']")?.focus());
+    },
+
+    async applyCleanup() {
+      if (!this.cleanup || this.cleanupBusy || this.cleanupError) return;
+      if (this.permanent ? this.confirmation !== "CLEAR" : !this.cleanup.archive_count) return;
+      var body = { ...this.cleanup.selection, preview_token: this.cleanup.preview_token };
+      if (this.permanent) body.confirmation = this.confirmation;
+      this.cleanupBusy = true;
+      try {
+        var result = this.permanent
+          ? await this.cleanupRequest("", body, "DELETE")
+          : await this.cleanupRequest("/archive-finished", body);
+        this.dispatchToast(this.permanent ? "Import records cleared: " + result.deleted :
+          "Imports archived: " + result.archived, "success");
+        this.cleanup = null;
+        this.confirmation = "";
+        this.refreshResults(buildHistoryPath());
+      } catch (error) {
+        this.cleanupError = error.message;
+      } finally {
+        this.cleanupBusy = false;
+      }
     },
   };
 }
@@ -21846,7 +21880,7 @@ function importHistoryRefreshEnabled() {
     return false;
   }
 
-  if (document.querySelector("[data-import-history-expanded='true']")) {
+  if (document.querySelector("[data-import-history-expanded='true'], [data-testid='import-history-cleanup']")) {
     return false;
   }
 

@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 
 from pullbox.models.import_job import ImportedSeries, ImportSeriesStatus
 from pullbox.models.series import IssueCatalogState, Series
-from pullbox.services.import_catalog_outcomes import catalog_outcome
+from pullbox.services.import_catalog_outcomes import MANUAL_CATALOG_OUTCOMES, catalog_outcome
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,7 +16,6 @@ if TYPE_CHECKING:
 
 
 _PAGE_SIZE = 25
-MANUAL_CATALOG_OUTCOMES = ("partial", "failed")
 
 
 def _imported_catalogs(job_id: int) -> ColumnElement[bool]:

@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 
-_ARCHIVABLE_STATUSES = frozenset(
+ARCHIVABLE_STATUSES = frozenset(
     {
         ImportJobStatus.COMPLETED,
         ImportJobStatus.FAILED,
@@ -33,7 +33,7 @@ async def set_import_job_archived(
     if job is None:
         raise NotFoundError("ImportJob", job_id)
     if (
-        job.status not in _ARCHIVABLE_STATUSES
+        job.status not in ARCHIVABLE_STATUSES
         or job.control_request is not ImportControlRequest.NONE
     ):
         raise ValidationError("Only an idle, finished import can be archived")

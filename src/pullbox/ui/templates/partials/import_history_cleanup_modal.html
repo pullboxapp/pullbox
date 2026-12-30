@@ -1,0 +1,42 @@
+<template x-if="cleanup">
+  <div class="modal-shell" data-testid="import-history-cleanup" @keydown.escape.window="closeCleanup()"
+       @keydown.tab="trapImportReviewDialog($event, $refs.cleanupDialog)">
+    <div class="modal-backdrop" @click="closeCleanup()"></div>
+    <div class="modal-panel max-w-lg max-h-[90dvh]" x-ref="cleanupDialog" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="import-cleanup-title"
+         :aria-busy="cleanupBusy">
+      <div class="modal-header">
+        <h2 id="import-cleanup-title" class="text-base font-semibold text-pb-text"
+            x-text="permanent ? 'Permanently clear import records?' : 'Archive finished imports?'"></h2>
+      </div>
+      <div class="modal-body px-5 py-4 space-y-3 text-sm text-pb-text-sec">
+        <p class="font-semibold text-pb-text" x-text="cleanupSummary()"></p>
+        <p x-show="cleanup.scopeLabel" class="break-words" x-text="cleanup.scopeLabel"></p>
+        <div x-show="!permanent" class="space-y-3">
+          <p>Archived imports keep their results, logs and rollback records. Restore them from Show archived.</p>
+          <p x-show="cleanup.total > cleanup.archive_count">Active imports, pending updates and jobs needing follow-up or recovery stay in current history.</p>
+          <button type="button" class="btn-ghost btn-sm" x-show="cleanup.clear_count"
+                  :disabled="cleanupBusy" @click="setPermanent(true)">Clear records permanently instead</button>
+        </div>
+        <div x-show="permanent" class="space-y-3">
+          <p class="text-pb-warning">This permanently deletes eligible import records and their logs. Imports with saved work or recovery evidence are excluded. Comic files stay untouched.</p>
+          <div class="space-y-1">
+            <label for="import-clear-confirmation" class="field-label">Type CLEAR to confirm</label>
+            <input id="import-clear-confirmation" type="text" autocomplete="off" class="input-pb w-full"
+                   x-model="confirmation" :disabled="cleanupBusy">
+          </div>
+        </div>
+        <p role="alert" class="text-pb-error" x-show="cleanupError" x-text="cleanupError"></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="import-cleanup-cancel" class="btn-ghost btn-sm"
+                @click="closeCleanup()" :disabled="cleanupBusy">Cancel</button>
+        <button type="button" class="btn-ghost btn-sm" x-show="permanent"
+                @click="setPermanent(false)" :disabled="cleanupBusy">Back</button>
+        <button type="button" class="btn-sm" data-testid="import-history-apply"
+                :class="permanent ? 'btn-danger' : 'btn-primary'"
+                :disabled="cleanupBusy || !!cleanupError || (permanent ? confirmation !== 'CLEAR' : !cleanup.archive_count)"
+                @click="applyCleanup()" x-text="cleanupBusy ? 'Working...' : permanent ? 'Clear history' : 'Archive imports'"></button>
+      </div>
+    </div>
+  </div>
+</template>

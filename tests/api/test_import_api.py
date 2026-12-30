@@ -2318,7 +2318,12 @@ class TestCancelImportJob:
         review_id = await _seed_import_job(_db_factory, status=ImportJobStatus.REVIEW)
         scanning_id = await _seed_import_job(_db_factory, status=ImportJobStatus.SCANNING)
 
-        resp = await client.delete("/api/v1/import/history")
+        assert (await client.delete("/api/v1/import/history")).status_code == 422
+        preview = await client.post("/api/v1/import/history/cleanup-preview", json={})
+        assert preview.status_code == 200
+        assert preview.json()["clear_count"] == 3
+        body = {"preview_token": preview.json()["preview_token"], "confirmation": "CLEAR"}
+        resp = await client.request("DELETE", "/api/v1/import/history", json=body)
         assert resp.status_code == 200
         assert resp.json() == {"deleted": 3}
 
@@ -2328,6 +2333,31 @@ class TestCancelImportJob:
             assert await session.get(ImportJob, cancelled_id) is None
             assert await session.get(ImportJob, review_id) is not None
             assert await session.get(ImportJob, scanning_id) is not None
+
+    async def test_clear_history_requires_matching_scope_and_confirmation(
+        self,
+        client: AsyncClient,
+        _db_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        target = await _seed_import_job(
+            _db_factory, status=ImportJobStatus.CANCELLED, source_path="/selected"
+        )
+        other = await _seed_import_job(_db_factory, status=ImportJobStatus.COMPLETED)
+        url = "/api/v1/import/history"
+        preview = await client.post(url + "/cleanup-preview", json={"search": "selected"})
+        assert preview.status_code == 200
+        assert preview.json()["clear_count"] == 1
+        body = {"preview_token": preview.json()["preview_token"], "search": "selected"}
+        assert (await client.request("DELETE", url, json=body)).status_code == 422
+        body["confirmation"] = "CLEAR"
+        assert (await client.request("DELETE", url, json={**body, "search": ""})).status_code == 409
+        await _seed_import_job(
+            _db_factory, status=ImportJobStatus.COMPLETED, source_path="/selected-too"
+        )
+        assert (await client.request("DELETE", url, json=body)).status_code == 409
+        async with _db_factory() as session:
+            assert await session.get(ImportJob, target)
+            assert await session.get(ImportJob, other)
 
 
 # ── Tests: GET /import/{id}/stream ───────────────────────────────────

@@ -229,24 +229,6 @@ async def load_clean_library_summary(
     }
 
 
-async def _count_series_status(
-    session: AsyncSession,
-    job_id: int,
-    status: ImportSeriesStatus,
-) -> int:
-    return int(
-        (
-            await session.execute(
-                select(func.count(ImportedSeries.id)).where(
-                    ImportedSeries.import_job_id == job_id,
-                    ImportedSeries.status == status,
-                )
-            )
-        ).scalar_one()
-        or 0
-    )
-
-
 async def _load_file_outcomes(
     session: AsyncSession, job_id: int
 ) -> tuple[dict[str, int], dict[str, int]]:
@@ -891,10 +873,25 @@ async def load_import_results_context(
 ) -> dict[str, object]:
     """Load import results, optionally including History-only organizer data."""
     job_id = int(job.id)
-    imported_count = await _count_series_status(session, job_id, ImportSeriesStatus.IMPORTED)
-    failed_count = await _count_series_status(session, job_id, ImportSeriesStatus.FAILED)
-    duplicate_count = await _count_series_status(session, job_id, ImportSeriesStatus.DUPLICATE)
-    no_match_count = await _count_series_status(session, job_id, ImportSeriesStatus.NO_MATCH)
+    series_counts = {
+        status: int(count)
+        for status, count in await session.execute(
+            select(ImportedSeries.status, func.count())
+            .where(ImportedSeries.import_job_id == job_id)
+            .group_by(ImportedSeries.status)
+        )
+    }
+    if not series_counts:
+        series_counts = {
+            ImportSeriesStatus.IMPORTED: job.series_imported or 0,
+            ImportSeriesStatus.FAILED: job.series_failed or 0,
+            ImportSeriesStatus.DUPLICATE: job.series_duplicate or 0,
+            ImportSeriesStatus.NO_MATCH: job.series_no_match or 0,
+        }
+    imported_count = series_counts.get(ImportSeriesStatus.IMPORTED, 0)
+    failed_count = series_counts.get(ImportSeriesStatus.FAILED, 0)
+    duplicate_count = series_counts.get(ImportSeriesStatus.DUPLICATE, 0)
+    no_match_count = series_counts.get(ImportSeriesStatus.NO_MATCH, 0)
     unmatched_queue_count = int(
         await session.scalar(
             select(func.count(ImportedSeries.id))
@@ -915,34 +912,29 @@ async def load_import_results_context(
         failed_series = list(result.scalars().all())
 
     file_status_counts, imported_by_provider_id = await _load_file_outcomes(session, job_id)
-    files_imported = max(
-        file_status_counts.get(ImportedFileStatus.IMPORTED.value, 0),
-        job.total_files_imported or 0,
-    )
-    files_matched = max(
-        file_status_counts.get(ImportedFileStatus.MATCHED.value, 0),
-        job.total_files_matched or 0,
-    )
-    files_duplicate = max(
-        file_status_counts.get(ImportedFileStatus.DUPLICATE_FILE.value, 0),
-        job.total_files_duplicate or 0,
-    )
-    files_already_owned = max(
-        file_status_counts.get(ImportedFileStatus.ALREADY_OWNED.value, 0),
-        job.total_files_already_owned or 0,
-    )
-    files_conflict = max(
-        file_status_counts.get(ImportedFileStatus.CONFLICT.value, 0),
-        job.total_files_conflict or 0,
-    )
-    files_no_match = max(
-        file_status_counts.get(ImportedFileStatus.NO_MATCH.value, 0),
-        job.total_files_no_match or 0,
-    )
-    files_failed = max(
-        file_status_counts.get(ImportedFileStatus.FAILED.value, 0),
-        job.total_files_failed or 0,
-    )
+    # A missing status in a populated receipt means zero, not the old scan total.
+    if not file_status_counts:
+        file_status_counts = {
+            ImportedFileStatus.IMPORTED.value: job.total_files_imported or 0,
+            ImportedFileStatus.MATCHED.value: job.total_files_matched or 0,
+            ImportedFileStatus.DUPLICATE_FILE.value: job.total_files_duplicate or 0,
+            ImportedFileStatus.ALREADY_OWNED.value: job.total_files_already_owned or 0,
+            ImportedFileStatus.CONFLICT.value: job.total_files_conflict or 0,
+            ImportedFileStatus.NO_MATCH.value: job.total_files_no_match or 0,
+            ImportedFileStatus.FAILED.value: job.total_files_failed or 0,
+        }
+        files_total = job.total_files_found or 0
+    else:
+        files_total = sum(file_status_counts.values())
+    files_imported = file_status_counts.get(ImportedFileStatus.IMPORTED.value, 0)
+    files_matched = file_status_counts.get(
+        ImportedFileStatus.MATCHED.value, 0
+    ) + file_status_counts.get(ImportedFileStatus.CONFIRMED.value, 0)
+    files_duplicate = file_status_counts.get(ImportedFileStatus.DUPLICATE_FILE.value, 0)
+    files_already_owned = file_status_counts.get(ImportedFileStatus.ALREADY_OWNED.value, 0)
+    files_conflict = file_status_counts.get(ImportedFileStatus.CONFLICT.value, 0)
+    files_no_match = file_status_counts.get(ImportedFileStatus.NO_MATCH.value, 0)
+    files_failed = file_status_counts.get(ImportedFileStatus.FAILED.value, 0)
     files_skipped = file_status_counts.get(ImportedFileStatus.SKIPPED.value, 0)
     failed_files = (
         await _load_files_for_status(session, job_id, ImportedFileStatus.FAILED)
@@ -1041,7 +1033,6 @@ async def load_import_results_context(
         if item.get("bucket") == "needs_review"
     )
     cleanup_needs_review_count = manual_safety_count + remaining_conflict_files + unavailable_count
-    files_total = sum(file_status_counts.values())
     orphaned_file_no_match_count = await _orphaned_file_no_match_count(session, job_id)
     identified_series_file_no_match_count = max(
         files_no_match - orphaned_file_no_match_count,

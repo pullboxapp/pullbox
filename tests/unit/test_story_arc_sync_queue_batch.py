@@ -274,7 +274,7 @@ async def test_clearing_import_history_discards_exact_unpublished_story_arc_work
 ) -> None:
     job_id, work_id = await _seed_failed_job_with_held_import_work(db_session, tmp_path)
 
-    response = await clear_import_history_response(db_session)
+    response = await clear_import_history_response(db_session, job_ids=(job_id,))
     await db_session.commit()
 
     assert response == {"deleted": 1}
@@ -316,7 +316,7 @@ async def test_clearing_history_refuses_claimable_story_arc_work(
     await db_session.commit()
 
     with pytest.raises(HTTPException) as exc_info:
-        await clear_import_history_response(db_session)
+        await clear_import_history_response(db_session, job_ids=(job_id,))
 
     assert exc_info.value.status_code == 409
     assert "Roll back this import" in str(exc_info.value.detail)

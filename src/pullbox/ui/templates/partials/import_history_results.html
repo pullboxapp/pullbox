@@ -2,6 +2,7 @@
 {% set refresh_qs = "tab=history&sort=" ~ sort ~ "&page=" ~ page %}
 {% if search_query %}{% set refresh_qs = refresh_qs ~ "&search=" ~ (search_query|urlencode) %}{% endif %}
 {% if show_archived %}{% set refresh_qs = refresh_qs ~ "&show_archived=true" %}{% endif %}
+{% set refresh_qs = refresh_qs ~ history_filter_qs %}
 {%- macro sort_header(field, label, extra_classes="", width="") -%}
   {%- set current_field = sort.lstrip("-") -%}
   {%- set current_desc = sort.startswith("-") -%}
@@ -13,6 +14,7 @@
   {%- set sort_qs = "tab=history&sort=" ~ next_sort ~ "&page=1" -%}
   {%- if search_query %}{% set sort_qs = sort_qs ~ "&search=" ~ (search_query|urlencode) %}{% endif -%}
   {%- if show_archived %}{% set sort_qs = sort_qs ~ "&show_archived=true" %}{% endif -%}
+  {%- set sort_qs = sort_qs ~ history_filter_qs -%}
   <th class="{{ extra_classes }} {{ width }}">
     <button
       type="button"
@@ -36,6 +38,7 @@
   id="import-history-results"
   data-testid="import-history-results"
   {% if history_has_live_jobs %}
+    hx-sync="#import-history-results:replace"
     hx-get="/import?{{ refresh_qs }}"
     hx-trigger="every 1s [window.importHistoryRefreshEnabled()], refresh"
     hx-target="#import-history-results"
@@ -91,17 +94,22 @@
         {% set metrics = job_history_metrics.get(job.id, {}) %}
         {% set resume_step = job_resume_steps.get(job.id) %}
         {% set progress_phase = (job.progress_snapshot or {}).get('phase', '') %}
-        {% set clears_history = job.status.value in ['completed', 'failed', 'cancelled', 'rolled_back'] %}
         <tbody x-bind:data-import-history-expanded="isLogPanelOpen({{ job.id }}) ? 'true' : 'false'">
           <tr
             id="import-job-row-{{ job.id }}"
             data-testid="import-history-job-{{ job.id }}"
-            data-import-history-clearable="{{ 'true' if clears_history else 'false' }}"
           >
             <td class="is-center"><span class="downloads-led {{ row_tone }}"></span></td>
             <td>
               <span class="downloads-release-name tooltip-wrap" data-tooltip-auto data-tip-size="wide">
                 <span class="block truncate" data-tooltip-measure>{{ job.source_path }}</span>
+                <span class="block text-xs text-pb-text-sec mt-1">
+                  Import #{{ job.id }}{% if job.file_handling_mode %} · {{ 'In place' if job.file_handling_mode == 'in_place' else 'Managed copy' }}{% endif %}
+                  {% if job.id in follow_up_ids|default([]) %}
+                  <a class="text-pb-warning underline whitespace-nowrap" href="/import?tab=follow-up&amp;job_id={{ job.id }}"
+                     aria-label="Review follow-up for import {{ job.id }}">Follow-up</a>
+                  {% endif %}
+                </span>
                 {% if job.removed_library_root_snapshot %}
                 <span class="block text-xs text-pb-warning" title="{{ job.removed_library_root_snapshot.path }}">
                   Original root removed: {{ job.removed_library_root_snapshot.name }}.
@@ -227,8 +235,7 @@
                   </button>
                 {% endif %}
 
-                {% if control_state.get('can_delete') %}
-                  {% if not job.archived_at %}
+                {% if control_state.get('can_archive') %}
                   <button
                     type="button"
                     data-testid="import-history-archive-{{ job.id }}"
@@ -242,7 +249,8 @@
                       <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 7.5h15m-13.5 0v11.25h12V7.5M9.75 11.25h4.5M5.25 3.75h13.5v3.75H5.25z"/>
                     </svg>
                   </button>
-                  {% endif %}
+                {% endif %}
+                {% if control_state.get('can_delete') %}
                   <button
                     type="button"
                     data-testid="import-history-delete-{{ job.id }}"
@@ -293,9 +301,11 @@
       <svg class="downloads-empty-icon" fill="none" stroke="currentColor" stroke-width="1" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
         <path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z"/>
       </svg>
-      {% if search_query %}
+      {% if search_query or status_filter or handling_filter %}
         <p class="downloads-empty-title">No matching import history</p>
-        <p class="downloads-empty-copy">Try widening the search or clearing the active query.</p>
+        <p class="downloads-empty-copy">Try another search or change the filters.</p>
+      {% elif show_archived %}
+        <p class="downloads-empty-title">No archived imports</p>
       {% else %}
         <p class="downloads-empty-title">No import history</p>
         <p class="downloads-empty-copy">Start a collection import and saved jobs will appear here.</p>

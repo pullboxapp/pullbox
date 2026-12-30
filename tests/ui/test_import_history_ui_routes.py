@@ -46,6 +46,23 @@ async def _seed_import_history_job(
 
 @pytest.mark.asyncio
 class TestImportHistoryTabRouteContracts:
+    async def test_history_filters_survive_swaps_and_offer_archive_first(
+        self, authenticated_client, sec_db
+    ) -> None:
+        job_id = await _seed_import_history_job(sec_db, status="completed")
+        response = await authenticated_client.get(
+            "/import?tab=history&status=completed&handling=managed_copy&counts=files"
+        )
+        assert response.status_code == 200
+        assert f"Import #{job_id}" in response.text
+        assert "Archive finished" in response.text
+        assert f"import-history-archive-{job_id}" in response.text
+        assert 'data-testid="import-history-filter-status"' in response.text
+        assert "status=completed&handling=managed_copy&counts=files" in response.text.replace(
+            "&amp;", "&"
+        )
+        assert "Managed copy" in response.text
+
     """Verify history is mounted under the unified Import workspace."""
 
     @pytest.mark.parametrize(
@@ -150,7 +167,7 @@ class TestImportHistoryTabRouteContracts:
 
         assert archived_response.status_code == 200
         assert len(re.findall(r'(?<![-\w])id="import-history-page"', archived_response.text)) == 1
-        assert ">\n            Show current\n          </a>" in archived_response.text
+        assert re.search(r">\s*Show current\s*</a>", archived_response.text)
 
     @pytest.mark.parametrize("source_type", ["filesystem", "mylar3"])
     async def test_step_four_explains_that_import_continues_in_background(

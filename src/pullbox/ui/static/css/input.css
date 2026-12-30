@@ -8422,6 +8422,36 @@ input[type="range"].range-pb::-moz-range-thumb {
 }
 .import-history-page-shell {
   margin-top: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.import-history-page-shell .downloads-table-wrap {
+  min-width: 0;
+  overflow: visible;
+}
+#import-history-results {
+  overflow-x: auto;
+}
+.import-history-page-shell .downloads-table :is(th, td) {
+  padding-inline: 0.5rem;
+}
+.import-history-page-shell .downloads-release-name {
+  min-width: 9rem;
+  max-width: clamp(10rem, 16vw, 20rem);
+}
+.import-history-page-shell .series-toolbar-primary {
+  flex-basis: min(100%, 39rem);
+}
+@media (max-width: 48rem) {
+  #import-header .downloads-header-actions,
+  #import-tabs {
+    width: 100%;
+  }
+  #import-tabs .downloads-tab-btn {
+    flex: 1 1 auto;
+    text-align: center;
+    padding-inline: 0.375rem;
+    overflow-wrap: anywhere;
+  }
 }
 .downloads-section {
   display: grid;

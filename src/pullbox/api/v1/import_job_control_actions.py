@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import contextlib
-from typing import Any
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
 
 import structlog
 from fastapi import HTTPException
 from sqlalchemy import select as sa_select
+from sqlalchemy import update
 
 from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.core.operation_logging import committed_event
@@ -26,10 +28,19 @@ from pullbox.schemas.import_job import (
     RetryImportResponse,
     RetryStoryArcPlacementsResponse,
 )
+from pullbox.services.import_history_scope import (
+    HistoryScope,
+    history_cleanup_scope,
+    history_confirmation,
+)
+from pullbox.services.import_job_archive import ARCHIVABLE_STATUSES
 from pullbox.services.import_managed_copy_preflight import ManagedCopyPreflightError
 from pullbox.services.story_arc_sync_queue import (
     discard_unpublished_import_story_arc_sync_work,
 )
+
+if TYPE_CHECKING:
+    from pullbox.schemas.import_job_archive import ArchiveHistoryRequest, HistorySelection
 
 logger = structlog.get_logger(__name__)
 
@@ -42,12 +53,6 @@ _ROLLBACK_INCOMPLETE_DELETE_MESSAGE = (
     "The import remains in history so its recovery evidence is preserved."
 )
 
-_CLEARABLE_HISTORY_STATUSES = (
-    ImportJobStatus.COMPLETED,
-    ImportJobStatus.FAILED,
-    ImportJobStatus.CANCELLED,
-    ImportJobStatus.ROLLED_BACK,
-)
 _RESUMABLE_IMPORT_STATUSES = {
     ImportJobStatus.SCANNING,
     ImportJobStatus.ANALYZING,
@@ -138,15 +143,64 @@ async def confirm_import_response(
     return ImportJobRead.model_validate(job)
 
 
-async def clear_import_history_response(session: Any) -> dict[str, int]:
-    """Delete terminal import history records while leaving active jobs intact."""
+async def preview_history_cleanup(
+    session: Any, actor_id: int, selection: HistorySelection
+) -> dict[str, int | str]:
+    filters = selection.filters()
+    scope = await history_cleanup_scope(session, lock=False, **filters)
+    return {
+        "total": scope.total,
+        "archive_count": len(scope.archive_ids),
+        "clear_count": len(scope.clear_ids),
+        "preview_token": history_confirmation(scope, actor_id, **filters),
+    }
+
+
+async def verified_history_selection(
+    session: Any, actor_id: int, body: ArchiveHistoryRequest
+) -> HistoryScope:
+    filters = body.filters()
+    scope = await history_cleanup_scope(session, lock=True, **filters)
+    try:
+        history_confirmation(scope, actor_id, token=body.preview_token, **filters)
+    except ValidationError as exc:
+        raise HTTPException(status_code=409, detail=exc.message) from exc
+    return scope
+
+
+async def archive_history_response(session: Any, scope: HistoryScope) -> dict[str, int]:
+    now = datetime.now(UTC)
+    for start in range(0, len(scope.archive_ids), 500):
+        ids = scope.archive_ids[start : start + 500]
+        result = await session.execute(
+            update(ImportJob)
+            .where(
+                ImportJob.id.in_(ids),
+                ImportJob.status.in_(ARCHIVABLE_STATUSES),
+                ImportJob.archived_at.is_(None),
+            )
+            .values(archived_at=now)
+        )
+        if result.rowcount != len(ids):
+            raise HTTPException(status_code=409, detail="Import history changed. Preview again.")
+    committed_event(session, logger, "import_history_archived", count=len(scope.archive_ids))
+    return {"archived": len(scope.archive_ids)}
+
+
+async def clear_import_history_response(
+    session: Any, *, job_ids: tuple[int, ...]
+) -> dict[str, int]:
+    """Delete only confirmed terminal records, preserving the Story Arc work guard."""
     jobs_result = await session.execute(
         sa_select(ImportJob).where(
-            ImportJob.status.in_(_CLEARABLE_HISTORY_STATUSES),
+            ImportJob.id.in_(job_ids),
+            ImportJob.status.in_(ARCHIVABLE_STATUSES),
             ImportJob.archived_at.is_(None),
         )
     )
     jobs = list(jobs_result.scalars().all())
+    if len(jobs) != len(job_ids):
+        raise HTTPException(status_code=409, detail="Import history changed. Preview again.")
 
     try:
         await discard_unpublished_import_story_arc_sync_work(

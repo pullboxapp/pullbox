@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from playwright.sync_api import expect
 
@@ -22,6 +24,30 @@ def latest_matching_job(seeded_server):
 
     factory = get_session_factory()
     job_id = _run_async_blocking(_seed_import_progress_job(factory, status="matching"))
+
+    async def remove_job():
+        async with factory.begin() as session:
+            await session.execute(delete(ImportJob).where(ImportJob.id == job_id))
+
+    try:
+        yield job_id
+    finally:
+        _run_async_blocking(remove_job())
+
+
+@pytest.fixture
+def finished_history_job(seeded_server):
+    from sqlalchemy import delete
+
+    from pullbox.database import get_session_factory
+    from pullbox.models.import_job import ImportJob
+    from tests.e2e.conftest import _run_async_blocking
+    from tests.ui.test_import_history_ui_routes import _seed_import_history_job
+
+    factory = get_session_factory()
+    job_id = _run_async_blocking(
+        _seed_import_history_job(factory, status="cancelled", source_path="/tmp/review-archive")
+    )
 
     async def remove_job():
         async with factory.begin() as session:
@@ -97,6 +123,60 @@ class TestImportHistoryTab:
             }""",
             source_fragment,
         )
+
+    def test_filtered_archive_preview_restore_and_clear_guard(
+        self, authed_page, seeded_server, finished_history_job
+    ):
+        view = ImportPage(authed_page, seeded_server)
+        view.goto(tab="history")
+        view.history_search_input.fill(f"#{finished_history_job}")
+        row = authed_page.get_by_test_id(f"import-history-job-{finished_history_job}")
+        expect(authed_page.locator("[data-testid^='import-history-job-']")).to_have_count(1)
+        expect(row).to_be_visible()
+        authed_page.locator("#import-history-counts-trigger").click()
+        authed_page.get_by_role("option", name="Files", exact=True).click()
+        expect(authed_page.get_by_test_id("import-history-archive-toggle")).to_have_attribute(
+            "href", re.compile("counts=files")
+        )
+        view.history_clear_button.click()
+        dialog = authed_page.get_by_test_id("import-history-cleanup")
+        expect(dialog).to_contain_text("1 of 1")
+        dialog.get_by_role("button", name="Clear records permanently instead").click()
+        apply = dialog.get_by_test_id("import-history-apply")
+        expect(apply).to_be_disabled()
+        dialog.get_by_label("Type CLEAR to confirm").fill("CLEAR")
+        expect(apply).to_be_enabled()
+        dialog.get_by_role("button", name="Back").click()
+        expect(apply).to_have_text("Archive imports")
+        apply.click()
+        expect(row).to_have_count(0)
+        toggle = authed_page.get_by_test_id("import-history-archive-toggle")
+        toggle.click()
+        expect(row).to_be_visible()
+        expect(view.history_search_input).to_have_value(f"#{finished_history_job}")
+        expect(authed_page.locator("#import-history-counts-trigger")).to_contain_text("Files")
+        expect(view.history_clear_button).to_have_count(0)
+        authed_page.get_by_test_id(f"import-history-restore-{finished_history_job}").click()
+        expect(row).to_have_count(0)
+        toggle.click()
+        expect(row).to_be_visible()
+
+    def test_narrow_history_keeps_toolbar_and_preview_in_view(
+        self, authed_page, seeded_server, finished_history_job
+    ):
+        view = ImportPage(authed_page, seeded_server)
+        authed_page.set_viewport_size({"width": 390, "height": 844})
+        view.goto(tab="history")
+        expect(authed_page.get_by_test_id("import-tab-history")).to_be_in_viewport(ratio=1)
+        expect(authed_page.get_by_test_id("import-history-archive-toggle")).to_be_in_viewport()
+        assert view.history_toolbar.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        view.history_clear_button.click()
+        dialog = authed_page.get_by_test_id("import-history-cleanup")
+        expect(dialog.get_by_role("button", name="Cancel")).to_be_focused()
+        expect(dialog.get_by_test_id("import-history-apply")).to_be_in_viewport()
+        authed_page.keyboard.press("Escape")
+        expect(dialog).to_have_count(0)
+        expect(view.history_clear_button).to_be_focused()
 
     def test_import_history_renders_stable_shell(
         self,

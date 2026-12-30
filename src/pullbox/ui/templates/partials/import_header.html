@@ -100,7 +100,7 @@
         </h1>
         <p class="dashboard-mission-control__subtitle" data-testid="import-header-subtitle">
           {% if tab == "history" %}
-            {{ total_jobs|default(0) }} jobs · {{ history_stats['active'] }} active · {{ history_stats['resumable'] }} resumable · {{ history_stats['results_ready'] }} results ready
+            {{ total_jobs|default(0) }} job{{ '' if total_jobs == 1 else 's' }} · {{ history_stats['active'] }} active · {{ history_stats['resumable'] }} resumable · {{ history_stats['results_ready'] }} result{{ '' if history_stats['results_ready'] == 1 else 's' }} ready
           {% elif tab == "follow-up" %}
             {% if selected_follow_up_job %}
               Import #{{ selected_follow_up_job.id }} · {{ follow_up_group_count|default(0) }} actionable group{{ '' if follow_up_group_count|default(0) == 1 else 's' }}

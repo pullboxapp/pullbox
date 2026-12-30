@@ -7,9 +7,11 @@ from typing import TYPE_CHECKING
 from sqlalchemy import ColumnElement, String, case, cast, func, or_, select
 
 from pullbox.models.import_job import (
+    ImportControlRequest,
     ImportedFile,
     ImportedFileStatus,
     ImportedSeries,
+    ImportFileHandlingMode,
     ImportJob,
     ImportJobAction,
     ImportJobActionStatus,
@@ -18,6 +20,12 @@ from pullbox.models.import_job import (
 )
 from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile, LibraryFileStorageMode
+from pullbox.services.import_history_scope import (
+    FOLLOW_UP_JOB_STATUSES,
+    follow_up_job_filter,
+    history_filters,
+)
+from pullbox.services.import_job_archive import ARCHIVABLE_STATUSES
 from pullbox.services.import_workflow_state import (
     import_control_state_for_job,
     snapshot_mode_for_job,
@@ -26,13 +34,6 @@ from pullbox.services.import_workflow_state import (
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-
-_IMPORT_HISTORY_CLEARABLE_STATUSES = (
-    ImportJobStatus.COMPLETED,
-    ImportJobStatus.FAILED,
-    ImportJobStatus.CANCELLED,
-    ImportJobStatus.ROLLED_BACK,
-)
 
 _IMPORT_HISTORY_PER_PAGE = 25
 _IMPORT_HISTORY_LIMIT = _IMPORT_HISTORY_PER_PAGE
@@ -93,7 +94,39 @@ def _normalize_import_history_sort(sort: str | None) -> str:
     return f"-{field}" if sort.startswith("-") else field
 
 
-def _get_import_history_order_by(sort: str) -> list[ColumnElement[object]]:
+def _history_metrics(files: bool) -> dict[str, ColumnElement[int]]:
+    """Correlated, indexed counts keep the visible values and SQL page order identical."""
+    model = ImportedFile if files else ImportedSeries
+    status = ImportedFileStatus if files else ImportSeriesStatus
+    base = (
+        select(func.count())
+        .select_from(model)
+        .where(model.import_job_id == ImportJob.id)
+        .correlate(ImportJob)
+    )
+    has_rows = (
+        select(model.id).where(model.import_job_id == ImportJob.id).correlate(ImportJob).exists()
+    )
+    recorded = (ImportJob.status.in_(ARCHIVABLE_STATUSES)) & has_rows
+    metrics: dict[str, ColumnElement[int]] = {}
+    for name, outcome in [
+        ("found", None),
+        ("imported", status.IMPORTED),
+        ("failed", status.FAILED),
+        ("no_match", status.NO_MATCH),
+    ]:
+        key = "series_" + name
+        fallback = getattr(ImportJob, "total_files_" + name if files else key)
+        query = base if outcome is None else base.where(model.status == outcome)
+        metrics[key] = case((recorded, query.scalar_subquery()), else_=fallback).label(
+            "outcome_" + key
+        )
+    return metrics
+
+
+def _get_import_history_order_by(
+    sort: str, metrics: dict[str, ColumnElement[int]]
+) -> list[ColumnElement[object]]:
     """Build stable order clauses for import history sorting."""
     normalized_sort = _normalize_import_history_sort(sort)
     sort_desc = normalized_sort.startswith("-")
@@ -118,10 +151,7 @@ def _get_import_history_order_by(sort: str) -> list[ColumnElement[object]]:
         "source_path": [ImportJob.source_path],
         "source_type": [cast(ImportJob.source_type, String), ImportJob.created_at],
         "status": [status_sort, ImportJob.created_at],
-        "series_found": [ImportJob.series_found],
-        "series_imported": [ImportJob.series_imported],
-        "series_failed": [ImportJob.series_failed],
-        "series_no_match": [ImportJob.series_no_match],
+        **{key: [value] for key, value in metrics.items()},
         "created_at": [ImportJob.created_at],
     }
     sort_columns = sort_map.get(sort_field, [ImportJob.created_at])
@@ -141,49 +171,19 @@ async def _load_import_history_context(
     sort: str = "",
     requested_page: int = 1,
     show_archived: bool = False,
+    status: str = "",
+    handling: str = "",
+    counts: str = "",
 ) -> dict[str, object]:
     """Load the import history page context."""
-    archive_filter = (
-        ImportJob.archived_at.is_not(None) if show_archived else ImportJob.archived_at.is_(None)
-    )
-    clearable_jobs_total = 0
-    if not show_archived:
-        clearable_jobs_total = int(
-            (
-                await session.execute(
-                    select(func.count(ImportJob.id)).where(
-                        ImportJob.status.in_(_IMPORT_HISTORY_CLEARABLE_STATUSES),
-                        archive_filter,
-                    )
-                )
-            ).scalar_one()
-            or 0
-        )
-
     normalized_search = (search_query or "").strip()
     normalized_sort = _normalize_import_history_sort(sort)
-    history_filters: list[ColumnElement[bool]] = [archive_filter]
-    if normalized_search:
-        search_pattern = f"%{normalized_search}%"
-        history_filters.append(
-            or_(
-                ImportJob.source_path.ilike(search_pattern),
-                cast(ImportJob.status, String).ilike(search_pattern),
-                cast(ImportJob.source_type, String).ilike(search_pattern),
-            )
-        )
-    jobs_stmt = select(ImportJob).where(*history_filters)
-
-    total_jobs = int(
-        (
-            await session.execute(select(func.count(ImportJob.id)).where(*history_filters))
-        ).scalar_one()
-        or 0
+    status = status if status in {"follow_up", *(s.value for s in ImportJobStatus)} else ""
+    handling = handling if handling in {m.value for m in ImportFileHandlingMode} else ""
+    counts = "files" if counts == "files" else ""
+    filters = history_filters(
+        search=normalized_search, status=status, handling=handling, archived=show_archived
     )
-    total_pages = max(1, (total_jobs + _IMPORT_HISTORY_PER_PAGE - 1) // _IMPORT_HISTORY_PER_PAGE)
-    page = min(max(1, requested_page), total_pages)
-    offset = (page - 1) * _IMPORT_HISTORY_PER_PAGE
-
     active_statuses = (
         ImportJobStatus.PENDING,
         ImportJobStatus.SCANNING,
@@ -207,53 +207,32 @@ async def _load_import_history_context(
     )
     stats_result = await session.execute(
         select(
-            func.coalesce(
-                func.sum(case((ImportJob.status.in_(active_statuses), 1), else_=0)),
-                0,
-            ),
-            func.coalesce(func.sum(case((resumable_clause, 1), else_=0)), 0),
-            func.coalesce(
-                func.sum(case((ImportJob.status.in_(results_ready_statuses), 1), else_=0)),
-                0,
-            ),
-        ).where(*history_filters)
+            func.count(ImportJob.id),
+            func.count().filter(ImportJob.status.in_(active_statuses)),
+            func.count().filter(resumable_clause),
+            func.count().filter(ImportJob.status.in_(results_ready_statuses)),
+            func.count().filter(ImportJob.status.in_(ARCHIVABLE_STATUSES)),
+        ).where(*filters)
     )
-    active_count, resumable_count, results_ready_count = stats_result.one()
-
+    total_jobs, active_count, resumable_count, results_ready_count, terminal_count = (
+        stats_result.one()
+    )
+    total_pages = max(1, (total_jobs + _IMPORT_HISTORY_PER_PAGE - 1) // _IMPORT_HISTORY_PER_PAGE)
+    page = min(max(1, requested_page), total_pages)
+    metrics = _history_metrics(counts == "files")
     jobs_result = await session.execute(
-        jobs_stmt.order_by(*_get_import_history_order_by(normalized_sort))
+        select(ImportJob, *metrics.values())
+        .where(*filters)
+        .order_by(*_get_import_history_order_by(normalized_sort, metrics))
         .limit(_IMPORT_HISTORY_PER_PAGE)
-        .offset(offset)
+        .offset((page - 1) * _IMPORT_HISTORY_PER_PAGE)
     )
-    jobs = list(jobs_result.scalars().all())
-    job_history_metrics = {
-        job.id: {
-            "series_found": int(job.series_found or 0),
-            "series_imported": int(job.series_imported or 0),
-            "series_failed": int(job.series_failed or 0),
-            "series_no_match": int(job.series_no_match or 0),
-        }
-        for job in jobs
-    }
+    jobs: list[ImportJob] = []
+    job_history_metrics: dict[int, dict[str, int]] = {}
+    for job, *values in jobs_result:
+        jobs.append(job)
+        job_history_metrics[job.id] = dict(zip(metrics, values, strict=True))
     clean_library_job_ids: set[int] = set()
-    terminal_result_statuses = {
-        ImportJobStatus.COMPLETED,
-        ImportJobStatus.FAILED,
-        ImportJobStatus.CANCELLED,
-        ImportJobStatus.ROLLED_BACK,
-    }
-    live_history_statuses = {
-        ImportJobStatus.PENDING,
-        ImportJobStatus.SCANNING,
-        ImportJobStatus.PAUSING,
-        ImportJobStatus.ANALYZING,
-        ImportJobStatus.MATCHING,
-        ImportJobStatus.FILE_MATCHING,
-        ImportJobStatus.IMPORTING,
-        ImportJobStatus.STALLED,
-        ImportJobStatus.CANCELLING,
-        ImportJobStatus.ROLLING_BACK,
-    }
     if jobs:
         job_ids = [job.id for job in jobs]
         clean_library_job_ids = set(
@@ -276,36 +255,27 @@ async def _load_import_history_context(
                 )
             ).all()
         )
-        series_counts_result = await session.execute(
-            select(
-                ImportedSeries.import_job_id,
-                ImportedSeries.status,
-                func.count(ImportedSeries.id),
-            )
-            .where(ImportedSeries.import_job_id.in_(job_ids))
-            .group_by(ImportedSeries.import_job_id, ImportedSeries.status)
-        )
-        series_counts_by_job: dict[int, dict[ImportSeriesStatus, int]] = {}
-        for import_job_id, series_status, count in series_counts_result.all():
-            series_counts_by_job.setdefault(import_job_id, {})[series_status] = int(count)
-
-        for job in jobs:
-            if job.status not in terminal_result_statuses:
-                continue
-            series_counts = series_counts_by_job.get(job.id)
-            if not series_counts:
-                continue
-            metrics = job_history_metrics[job.id]
-            metrics["series_found"] = sum(series_counts.values())
-            metrics["series_imported"] = int(series_counts.get(ImportSeriesStatus.IMPORTED, 0))
-            metrics["series_failed"] = int(series_counts.get(ImportSeriesStatus.FAILED, 0))
-            metrics["series_no_match"] = int(
-                series_counts.get(
-                    ImportSeriesStatus.NO_MATCH,
-                    metrics["series_no_match"],
+    follow_up_ids = set()
+    if not show_archived and jobs:
+        follow_up_ids = set(
+            await session.scalars(
+                select(ImportJob.id).where(
+                    ImportJob.id.in_(job_ids),
+                    ImportJob.status.in_(FOLLOW_UP_JOB_STATUSES),
+                    follow_up_job_filter(),
                 )
             )
+        )
     job_control_states = {job.id: import_control_state_for_job(job) for job in jobs}
+    for job in jobs:
+        state = job_control_states[job.id]
+        state["can_archive"] = (
+            not job.archived_at
+            and job.status in ARCHIVABLE_STATUSES
+            and job.control_request == ImportControlRequest.NONE
+        )
+        if job.archived_at:
+            state["can_delete"] = state["can_retry"] = False
     candidates = [
         j.id for j in jobs if not j.archived_at and job_control_states[j.id]["can_rollback"]
     ]
@@ -329,7 +299,7 @@ async def _load_import_history_context(
         "job_control_states": job_control_states,
         "job_resume_steps": job_resume_steps,
         "clean_library_job_ids": clean_library_job_ids,
-        "history_has_live_jobs": any(job.status in live_history_statuses for job in jobs),
+        "history_has_live_jobs": any(job.status in active_statuses for job in jobs),
         "history_stats": {
             "active": int(active_count or 0),
             "resumable": int(resumable_count or 0),
@@ -338,7 +308,21 @@ async def _load_import_history_context(
         "total_jobs": total_jobs,
         "page": page,
         "total_pages": total_pages,
-        "clearable_jobs_total": clearable_jobs_total,
+        "clearable_jobs_total": 0 if show_archived else terminal_count,
+        "status_filter": status,
+        "handling_filter": handling,
+        "counts_filter": counts,
+        "history_filter_qs": "".join(
+            f"&{k}={v}"
+            for k, v in (("status", status), ("handling", handling), ("counts", counts))
+            if v
+        ),
+        "follow_up_ids": follow_up_ids,
+        "status_options": [
+            ("", "All statuses"),
+            ("follow_up", "Needs follow-up"),
+            *((s.value, s.value.replace("_", " ").title()) for s in ImportJobStatus),
+        ],
         "search_query": normalized_search,
         "sort": normalized_sort,
         "show_archived": show_archived,

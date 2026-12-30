@@ -1,0 +1,16 @@
+{% set toggle_url = "/import?tab=history" ~ history_filter_qs ~ ("&show_archived=true" if not show_archived else "") %}
+{% if search_query %}{% set toggle_url = toggle_url ~ "&search=" ~ (search_query|urlencode) %}{% endif %}
+{% if sort and sort != "-created_at" %}{% set toggle_url = toggle_url ~ "&sort=" ~ sort %}{% endif %}
+<div id="import-history-actions" class="series-toolbar-actions" {% if actions_oob|default(false) %}hx-swap-oob="outerHTML"{% endif %}>
+  {% if clearable_jobs_total|default(0) > 0 %}
+  <button type="button" @click="previewCleanup()" :disabled="cleanupBusy"
+          data-testid="import-history-clear" class="btn-primary control-size-sm"
+          x-text="cleanupBusy && !cleanup ? 'Checking...' : 'Archive finished'">Archive finished</button>
+  {% endif %}
+  <a href="{{ toggle_url }}" hx-get="{{ toggle_url }}"
+     hx-target="#import-history-page" hx-swap="outerHTML" hx-push-url="true"
+     data-testid="import-history-archive-toggle"
+     class="btn-ghost control-size-sm">
+    {{ 'Show current' if show_archived else 'Show archived' }}
+  </a>
+</div>
