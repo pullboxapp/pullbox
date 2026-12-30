@@ -152,7 +152,7 @@ class TestPostProcessingRouteContracts:
         assert 'data-testid="pp-queue-empty"' in response.text
         assert 'data-testid="pp-queue-imported-empty"' in response.text
         assert (
-            'hx-trigger="every 2s [window.postProcessingQueueRefreshEnabled()], '
+            'hx-trigger="every 15s [window.postProcessingQueueRefreshEnabled()], '
             'post-processing:refresh from:body"'
         ) in response.text
         assert 'data-testid="post-processing-page"' not in response.text

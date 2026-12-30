@@ -114,9 +114,13 @@ def build_post_processing_operation_update(
     rate = _snapshot_value(snapshot, "transfer_speed_bytes")
     eta = _snapshot_value(snapshot, "transfer_eta_seconds")
     message = getattr(download, "error_message", None) if is_failed else _phase_label(snapshot)
-    if is_failed and not superseded:
-        from pullbox.services.post_processing_recovery import last_processing_reason
+    from pullbox.services.post_processing_recovery import last_processing_reason
 
+    dismissed = is_failed and last_processing_reason(download) == "dismissed"
+    if dismissed:
+        message = "Recovery dismissed. Files were left unchanged."
+        superseded = True
+    if is_failed and not superseded:
         reason = last_processing_reason(download)
         if reason in {"file_metadata", "file_conversion"}:
             phase = reason
@@ -136,7 +140,7 @@ def build_post_processing_operation_update(
         state=state,
         phase=(
             "dismissed"
-            if superseded and download.error_message == INCOMPLETE_RECOVERY_DISMISSED
+            if dismissed or (superseded and download.error_message == INCOMPLETE_RECOVERY_DISMISSED)
             else "superseded"
             if superseded
             else phase

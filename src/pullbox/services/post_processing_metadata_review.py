@@ -17,7 +17,11 @@ from pullbox.models.download import DownloadHistory, DownloadState
 from pullbox.schemas.issue_file_metadata import DownloadMetadataApproval, DownloadMetadataPreview
 from pullbox.services.download_publication_recovery import pending_download_publications
 from pullbox.services.issue_file_metadata import prepare_acquired_metadata
-from pullbox.services.post_processing_recovery import retry_candidate, retry_target_changed
+from pullbox.services.post_processing_recovery import (
+    dismissed_recovery,
+    retry_candidate,
+    retry_target_changed,
+)
 from pullbox.services.post_processing_size_approval import (
     PostProcessingSizeApprovalError,
     approved_metadata_budget,
@@ -162,6 +166,7 @@ async def queue_download_metadata_review(
             DownloadHistory.error_message == error,
             DownloadHistory.post_processing_claim_token.is_(None),
             DownloadHistory.post_processing_claimed_at.is_(None),
+            ~dismissed_recovery(session),
         )
         .values(
             state=DownloadState.COMPLETED,

@@ -835,9 +835,12 @@ async def load_download_history_context(
     search_query: str,
     page: int,
     sort: str,
+    history_id: int | None = None,
 ) -> dict[str, object]:
     """Load the paginated downloads history panel context."""
     history_filters = get_download_history_filters(status, client)
+    if history_id is not None:
+        history_filters.append(DownloadHistory.id == history_id)
     normalized_search_query = search_query.strip()
     normalized_sort = normalize_download_history_sort(sort)
     client_result = await session.execute(
@@ -948,6 +951,7 @@ async def load_download_history_context(
 
     return {
         "history_items": history_items,
+        "history_id": history_id,
         "retry_barriers": await retry_barriers(session, history_items),
         "history_captions": {
             iid: edition_caption(facts)
@@ -995,6 +999,7 @@ async def downloads(
     sort: str = Query("-updated_at"),
     page: int = Query(1, ge=1),
     recovery: RecoveryTarget = None,
+    history_id: RecoveryTarget = None,
 ) -> Response:
     """Render the downloads page with queue and history tabs."""
     normalized_tab = tab if tab in {"queue", "history"} else "queue"
@@ -1008,6 +1013,7 @@ async def downloads(
             search_query=search,
             page=page,
             sort=sort,
+            history_id=history_id,
         )
 
     ctx = _ctx(
@@ -1068,10 +1074,17 @@ async def htmx_download_history(
     search: str = Query(""),
     sort: str = Query("-updated_at"),
     page: int = Query(1, ge=1),
+    history_id: RecoveryTarget = None,
 ) -> Response:
     """Return the download history partial for HTMX polling."""
     history_ctx = await load_download_history_context(
-        session, status=status, client=client, search_query=search, page=page, sort=sort
+        session,
+        status=status,
+        client=client,
+        search_query=search,
+        page=page,
+        sort=sort,
+        history_id=history_id,
     )
 
     return _templates().TemplateResponse(

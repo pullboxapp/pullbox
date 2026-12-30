@@ -40,7 +40,7 @@
   data-testid="pp-history-results"
   class="downloads-history-results"
   hx-get="/htmx/post-processing/history{{ _hist_qs }}"
-  hx-trigger="every 3s [window.postProcessingHistoryRefreshEnabled()], post-processing:refresh from:body"
+  hx-trigger="every {{ 5 if processing_busy else 30 }}s [window.postProcessingHistoryRefreshEnabled()], post-processing:refresh from:body"
   hx-target="#pp-history-results"
   hx-swap="outerHTML"
 >
@@ -67,7 +67,7 @@
         {% set current = current_paths.get(dl.id) if current_paths is defined else none %}
         {% set changed = is_failed and dl.id in changed_copies %}
         {% set claimed = dl.id in claimed_downloads %}
-        {% set pending = claimed or dl.id in open_recoveries %}
+        {% set is_dismissed = dl.id in dismissed %}
         {% set saved = is_failed and current and not changed and not claimed %}
         {% set conversion = dl.id in conversions %}
         {% set trash_required = conversion and needs_trash %}
@@ -108,7 +108,9 @@
             </td>
             <td>
               <span class="pill{% if saved or changed or claimed %} pill-warning{% elif is_failed %} pill-error{% else %} pill-success{% endif %}">
-                {% if claimed %}
+                {% if is_dismissed %}
+                  Recovery dismissed
+                {% elif claimed %}
                   Processing in progress
                 {% elif changed %}
                   Check library copy
@@ -144,7 +146,7 @@
             <td class="is-right">
               <div class="downloads-action-group">
                 {% if is_failed %}
-                  {% if not (saved or changed or claimed) %}
+                  {% if not (saved or changed or claimed or is_dismissed) %}
                   <button
                     @click="blockFailedDownload({{ dl.id }}, $el)"
                     data-testid="pp-history-block-{{ dl.id }}"
@@ -181,9 +183,9 @@
                   {% elif review_metadata %}
                   <button
                     {% if dl.id in direct_metadata_reviews %}
-                    @click="$dispatch('review-direct-metadata', { pendingId: {{ direct_metadata_reviews[dl.id] }} })"
+                    @click="$el.focus({preventScroll: true}); $dispatch('review-direct-metadata', { pendingId: {{ direct_metadata_reviews[dl.id] }} })"
                     {% else %}
-                    @click="$dispatch('review-post-processing-metadata', { downloadId: {{ dl.id }} })"
+                    @click="$el.focus({preventScroll: true}); $dispatch('review-post-processing-metadata', { downloadId: {{ dl.id }} })"
                     {% endif %}
                     data-testid="pp-history-review-metadata-{{ dl.id }}"
                     class="downloads-action-btn is-warn"
@@ -246,7 +248,22 @@
                     </button>
                   {% endif %}
                 {% endif %}
-                {% if not pending %}
+                {% if dl.id in dismissible %}
+                <button
+                  @click="dismissRecovery({{ dl.id }}, $el)"
+                  data-release-title="{{ dl.title }}"
+                  data-testid="pp-history-dismiss-{{ dl.id }}"
+                  class="downloads-action-btn"
+                  data-tip="Dismiss recovery"
+                  data-tip-pos="left"
+                  aria-label="Dismiss recovery"
+                  type="button"
+                >
+                  <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M18 6 6 18M6 6l12 12"/>
+                  </svg>
+                </button>
+                {% elif dl.id not in protected_history %}
                 <button
                   @click="removeHistory({{ dl.id }}, $el)"
                   data-testid="pp-history-remove-{{ dl.id }}"

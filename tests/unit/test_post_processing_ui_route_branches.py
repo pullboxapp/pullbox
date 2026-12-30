@@ -449,9 +449,10 @@ async def test_post_processing_routes_select_expected_templates(
     assert full.context["tab"] == "queue"
     assert hx_bundle.template_name == "partials/pp_content_bundle.html"
     assert hx_results.template_name == "partials/pp_history_results_bundle.html"
-    assert captured_history_args[0]["result_value"] == "all"
-    assert captured_history_args[1]["client_value"] == "sabnzbd"
-    assert captured_history_args[2]["page"] == 3
+    assert len(captured_history_args) == 2  # Queue does not load the inactive tab.
+    assert captured_history_args[0]["result_value"] == "failed"
+    assert captured_history_args[0]["client_value"] == "sabnzbd"
+    assert captured_history_args[1]["page"] == 3
 
 
 @pytest.mark.asyncio

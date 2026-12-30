@@ -392,7 +392,7 @@ class DashboardMetricLoader:
                     DownloadHistory.download_client,
                     func.count(DownloadHistory.id),
                     func.coalesce(func.sum(case((success_clause, 1), else_=0)), 0),
-                    func.count().filter(failure_clause & current_failure()),
+                    func.count().filter(failure_clause & current_failure(self._session)),
                 )
                 .where(
                     terminal_clause,
@@ -639,7 +639,7 @@ class DashboardMetricLoader:
                     func.count(DownloadHistory.id),
                 )
                 .where(
-                    current_failure(),
+                    current_failure(self._session),
                     ~post_processing_failure_clause(),
                     time_expr >= window_start,
                     time_expr < current_time,

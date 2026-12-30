@@ -7,6 +7,7 @@
     {%- set next_sort = "-" ~ field -%}
   {%- endif -%}
   {%- set sort_qs = "tab=history&sort=" ~ next_sort -%}
+  {%- if history_id %}{% set sort_qs = sort_qs ~ "&history_id=" ~ history_id %}{% endif -%}
   {%- if status_filter %}{% set sort_qs = sort_qs ~ "&status=" ~ status_filter %}{% endif -%}
   {%- if client_filter %}{% set sort_qs = sort_qs ~ "&client=" ~ client_filter %}{% endif -%}
   {%- if search_query %}{% set sort_qs = sort_qs ~ "&search=" ~ (search_query|urlencode) %}{% endif -%}
@@ -34,6 +35,7 @@
 {% if client_filter %}{% set _hist_qs = _hist_qs ~ "&client=" ~ client_filter %}{% endif %}
 {% if search_query %}{% set _hist_qs = _hist_qs ~ "&search=" ~ (search_query|urlencode) %}{% endif %}
 {% if sort and sort != "-updated_at" %}{% set _hist_qs = _hist_qs ~ "&sort=" ~ sort %}{% endif %}
+{% if history_id %}{% set _hist_qs = _hist_qs ~ "&history_id=" ~ history_id %}{% endif %}
 
 <div
   id="downloads-history-results"
@@ -44,6 +46,9 @@
   hx-target="#downloads-history-results"
   hx-swap="outerHTML"
 >
+  {% if history_id %}
+    <a href="/downloads?tab=history" class="btn-secondary control-size-sm mb-3 inline-flex">Show all history</a>
+  {% endif %}
   {% if history_items %}
     <table data-testid="downloads-history-table" class="downloads-table">
       <thead>

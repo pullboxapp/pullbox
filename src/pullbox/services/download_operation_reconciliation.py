@@ -33,6 +33,16 @@ _ACTIVE = (State.QUEUED, State.RUNNING, State.PAUSED, State.RETRYING)
 
 
 def _terminal_update(download: DownloadHistory, kind: Kind) -> OperationProgressUpdate | None:
+    if (
+        kind is Kind.POST_PROCESSING
+        and not download_was_cancelled(download)
+        and (download.state == DownloadState.FAILED or download.imported_at is not None)
+    ):
+        from pullbox.services.post_processing_operation_progress import (
+            build_post_processing_operation_update,
+        )
+
+        return build_post_processing_operation_update(download)
     if download.state == DownloadState.FAILED:
         return replace(build_download_operation_update(download), operation_type=kind)
     if (

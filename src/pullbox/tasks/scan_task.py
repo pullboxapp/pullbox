@@ -16,7 +16,9 @@ from pullbox.config import get_settings
 from pullbox.core.scheduler import scheduled_task
 from pullbox.database import get_session_factory
 from pullbox.models.download import DownloadHistory, DownloadState
+from pullbox.services.download_history_classification import awaiting_import_clause
 from pullbox.services.metadata_journal import prune_journal
+from pullbox.services.post_processing_recovery import history_cleanup_allowed
 
 logger = structlog.get_logger(__name__)
 
@@ -40,6 +42,8 @@ async def cleanup_history() -> None:
                         ]
                     ),
                     DownloadHistory.completed_at < cutoff,
+                    ~awaiting_import_clause(),
+                    history_cleanup_allowed(session),
                 )
             )
             pruned: int = cursor.rowcount  # type: ignore[attr-defined]

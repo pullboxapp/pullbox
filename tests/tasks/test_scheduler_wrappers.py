@@ -107,6 +107,7 @@ class TestCleanupHistoryWrapper:
                         download_client=DownloadClientType.SABNZBD,
                         state=DownloadState.COMPLETED,
                         completed_at=old_completed_at,
+                        imported_at=old_completed_at,
                     ),
                     DownloadHistory(
                         issue_id=issue_id,

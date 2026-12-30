@@ -863,6 +863,17 @@ class InterventionService:
         incomplete = needs_complete_copy(pm.match_details, pm.release_title)
         if blocklist and (recovery or incomplete):
             raise InterventionConflictError("Recovery items cannot be blocklisted here.")
+        if recovery and pm.match_details.get("source_kind") == "client_file":
+            from pullbox.services.post_processing_recovery import dismiss_recovery
+
+            download_id = pm.match_details.get("download_id")
+            if type(download_id) is not int:
+                raise InterventionConflictError("Check this download in Post-processing History.")
+            try:
+                await dismiss_recovery(session, download_id, pending_id=pending_id)
+            except ValueError as exc:
+                raise InterventionConflictError(str(exc)) from exc
+            return False
         if incomplete:
             from pullbox.services.direct_metadata_recovery import dismiss_incomplete_recovery
 

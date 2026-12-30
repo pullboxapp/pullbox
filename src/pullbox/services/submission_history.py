@@ -30,6 +30,7 @@ _REASONS = {
 }
 
 _PROCESSING = {
+    "dismissed": ("Recovery dismissed", "The original failure and files were left unchanged."),
     "file_metadata": (
         "Metadata needs review",
         "The download finished. Review the library copy in Post-processing.",

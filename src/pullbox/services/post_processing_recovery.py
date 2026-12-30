@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from sqlalchemy import String, cast, literal, or_, select, update
+from sqlalchemy import String, and_, cast, func, literal, or_, select, update
 
 from pullbox.core.exceptions import ValidationError
 from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
@@ -81,6 +81,7 @@ def retry_candidate(download: DownloadHistory) -> bool:
         and download.downloaded_path
         and download.imported_at is None
         and download.error_message != "Cancelled by user"
+        and last_processing_reason(download) != "dismissed"
         and download.post_processing_claim_token is None
         and download.post_processing_claimed_at is None
     )
@@ -144,6 +145,117 @@ def pending_file_review() -> ColumnElement[bool]:
         )
         .exists()
     )
+
+
+def _last_event_field(session: AsyncSession, field: str) -> ColumnElement[str]:
+    # Only the last decision counts. SQLite and PostgreSQL spell the last array index differently.
+    history = DownloadHistory.recovery_history
+    if session.get_bind().dialect.name == "sqlite":
+        return func.coalesce(func.json_extract(history, f"$[#-1].{field}"), "")
+    return func.coalesce(history[-1][field].as_string(), "")
+
+
+def dismissed_recovery(session: AsyncSession) -> ColumnElement[bool]:
+    return and_(
+        _last_event_field(session, "reason") == "dismissed",
+        _last_event_field(session, "action") == "post_processing",
+    )
+
+
+def retained_failure(session: AsyncSession) -> ColumnElement[bool]:
+    """Protect saved copies and size approvals even when no Intervention row exists."""
+    from pullbox.core.partial_issue import QUIET_METADATA_RECOVERY_MESSAGES
+    from pullbox.services.direct_artifact_pack import PACK_FULFILLED_MESSAGE
+
+    d = DownloadHistory
+    return and_(
+        d.state == DownloadState.FAILED,
+        or_(
+            d.final_path.is_not(None),
+            d.post_processing_size_approval.is_not(None),
+            func.coalesce(d.error_message, "").startswith(
+                "File safety: Archive decompressed size ("
+            ),
+            _last_event_field(session, "reason").startswith("file_", autoescape=True),
+        ),
+        ~dismissed_recovery(session),
+        or_(
+            d.download_client != DownloadClientType.DIRECT,
+            d.error_message.is_(None),
+            d.error_message.not_in((PACK_FULFILLED_MESSAGE, *QUIET_METADATA_RECOVERY_MESSAGES)),
+        ),
+    )
+
+
+def history_cleanup_allowed(session: AsyncSession) -> ColumnElement[bool]:
+    """Recheck ownership in the DELETE itself, not just when rendering History."""
+    d = DownloadHistory
+    return and_(
+        d.post_processing_claim_token.is_(None),
+        d.post_processing_claimed_at.is_(None),
+        d.submission_hold.is_(None),
+        ~pending_file_review(),
+        ~retained_failure(session),
+    )
+
+
+async def dismiss_recovery(
+    session: AsyncSession, download_id: int, *, pending_id: int | None = None
+) -> None:
+    """Close this review without changing the file, the failure or release eligibility."""
+    from pullbox.services.download_history_classification import post_processing_failure_clause
+    from pullbox.services.download_publication_recovery import pending_download_publications
+    from pullbox.services.post_processing_operation_progress import (
+        project_post_processing_operation_progress,
+    )
+
+    d = DownloadHistory
+    row = await session.scalar(
+        update(d)
+        .where(
+            d.id == download_id,
+            post_processing_failure_clause(),
+            d.post_processing_claim_token.is_(None),
+            d.post_processing_claimed_at.is_(None),
+            d.imported_at.is_(None),
+            d.submission_hold.is_(None),
+            or_(retained_failure(session), pending_file_review()),
+        )
+        .values(updated_at=d.updated_at)
+        .execution_options(synchronize_session=False, populate_existing=True)
+        .returning(d)
+    )
+    if row is None or last_processing_reason(row) == "dismissed":
+        raise ValueError("Recovery changed. Refresh History before dismissing it.")
+    if await pending_download_publications(session, [row]):
+        raise ValueError("Finish recovery to verify the saved copy before dismissing it.")
+    if row.download_client == DownloadClientType.DIRECT:
+        if await session.scalar(select(d.id).where(d.id == download_id, pending_file_review())):
+            raise ValueError("Dismiss this direct download in Intervention.")
+    else:
+        review = await session.scalar(
+            select(PendingMatch)
+            .where(
+                PendingMatch.issue_id == row.issue_id,
+                PendingMatch.download_url == f"pullbox-file://download/{row.id}",
+                PendingMatch.status == PendingMatchStatus.PENDING,
+            )
+            .with_for_update(of=PendingMatch)
+            .execution_options(populate_existing=True)
+        )
+        if pending_id is not None and (review is None or review.id != pending_id):
+            raise ValueError("This recovery no longer matches the download.")
+        if review:
+            details = review.match_details or {}
+            if details.get("source_kind") != "client_file" or details.get("download_id") != row.id:
+                raise ValueError("This recovery no longer matches the download.")
+            review.status = PendingMatchStatus.REJECTED
+            review.resolved_at = datetime.now(UTC)
+            review.resolved_by = "user"
+            review.match_details = {**details, "resolution_reason": "recovery_dismissed"}
+    record_processing_event(row, "dismissed")
+    await project_post_processing_operation_progress(session, row)
+    await session.flush()
 
 
 async def finish_file_review(session: AsyncSession, download: DownloadHistory) -> None:

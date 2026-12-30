@@ -21,7 +21,7 @@ from pullbox.core.library_file_ownership import (
     build_file_identity_signature,
     build_managed_placement_signature,
 )
-from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
+from pullbox.models.download import DownloadHistory, DownloadState
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,11 +38,11 @@ class PostProcessingSizeApprovalError(ValueError):
 
 def size_approval_details(download: DownloadHistory) -> tuple[int, int] | None:
     """A legacy failure can offer review, but is not itself approval evidence."""
+    from pullbox.services.post_processing_recovery import retry_candidate
+
     raw_path = download.downloaded_path
     if (
-        download.state != DownloadState.FAILED
-        or download.download_client is DownloadClientType.DIRECT
-        or download.imported_at is not None
+        not retry_candidate(download)
         or download.final_path is not None
         or not raw_path
         or PureWindowsPath(raw_path).suffix.lower() not in {".cbz", ".zip"}
@@ -156,6 +156,8 @@ async def queue_approved_post_processing(session: AsyncSession, download: Downlo
         raise PostProcessingSizeApprovalError("The completed download path could not be resolved.")
     await session.rollback()
     approval = await asyncio.to_thread(build_archive_size_approval, Path(resolved), expanded)
+    from pullbox.services.post_processing_recovery import dismissed_recovery
+
     result = await session.execute(
         update(DownloadHistory)
         .where(
@@ -166,6 +168,9 @@ async def queue_approved_post_processing(session: AsyncSession, download: Downlo
             DownloadHistory.download_client_config_id == client_id,
             DownloadHistory.imported_at.is_(None),
             DownloadHistory.final_path.is_(None),
+            DownloadHistory.post_processing_claim_token.is_(None),
+            DownloadHistory.post_processing_claimed_at.is_(None),
+            ~dismissed_recovery(session),
         )
         .values(
             state=DownloadState.COMPLETED,

@@ -19,7 +19,6 @@ from pullbox.models.issue import Issue
 from pullbox.models.library import FileFormat, LibraryFile
 from pullbox.models.operation_progress import (
     OperationProgress,
-    OperationProgressState,
     OperationProgressType,
 )
 from pullbox.models.series import Series
@@ -33,6 +32,8 @@ from pullbox.services.download_history_classification import (
 )
 from pullbox.services.history_identity import download_publications
 from pullbox.services.post_processing_recovery import (
+    history_cleanup_allowed,
+    last_processing_reason,
     pending_file_review,
     registration_changed,
     retry_candidate,
@@ -309,7 +310,7 @@ async def load_post_processing_status_context(session: AsyncSession) -> dict[str
         recent_result = await session.execute(
             select(DownloadHistory)
             .options(joinedload(DownloadHistory.issue).joinedload(Issue.series))
-            .where(DownloadHistory.id.in_(recent_completion_ids))
+            .where(DownloadHistory.id.in_(recent_completion_ids), post_processing_imported_clause())
             .order_by(
                 DownloadHistory.imported_at.desc().nullslast(),
                 DownloadHistory.updated_at.desc(),
@@ -329,14 +330,14 @@ async def load_post_processing_status_context(session: AsyncSession) -> dict[str
     if recent_completion_ids:
         imported_clause = and_(imported_clause, DownloadHistory.id.not_in(recent_completion_ids))
 
-    imported_count: int = (
-        await session.execute(select(func.count(DownloadHistory.id)).where(imported_clause))
-    ).scalar_one()
-    failed_count: int = (
+    imported_count, failed_count = (
         await session.execute(
-            select(func.count(DownloadHistory.id)).where(post_processing_failed_clause())
+            select(
+                func.count().filter(imported_clause),
+                func.count().filter(post_processing_failed_clause()),
+            )
         )
-    ).scalar_one()
+    ).one()
     active_count = len(active_items)
     recent_imported_count = len(recent_imported_items)
 
@@ -373,9 +374,8 @@ async def load_post_processing_live_status_map(
     live_status_map: dict[int, dict[str, object]] = {}
     for operation in operations:
         download_id = item_ids.get(operation.operation_key)
-        if download_id is None:
+        if download_id is None or operation.state.is_terminal:
             continue
-        is_complete = operation.state is OperationProgressState.COMPLETED
         shows_transfer = operation.phase == "transferring_file"
         started_at = operation.started_at or operation.last_event_at
         live_status_map[download_id] = {
@@ -383,10 +383,10 @@ async def load_post_processing_live_status_map(
             "status_label": operation.message,
             "shows_transfer_metrics": shows_transfer,
             "elapsed_seconds": max(0, int((now - started_at).total_seconds())),
-            "state_tone": "success" if is_complete else "active",
-            "phase_progress_pct": 100.0 if is_complete else None,
-            "phase_progress_label": "Complete" if is_complete else "In progress",
-            "progress_indeterminate": operation.overall_indeterminate and not is_complete,
+            "state_tone": "active",
+            "phase_progress_pct": None,
+            "phase_progress_label": "In progress",
+            "progress_indeterminate": operation.overall_indeterminate,
             "transfer_progress_pct": (operation.overall_percent if shows_transfer else None),
             "transfer_done_bytes": operation.overall_current,
             "transfer_total_bytes": operation.overall_total,
@@ -439,21 +439,15 @@ async def load_post_processing_history_context(
             )
         )
 
-    history_total: int = (
-        await session.execute(
-            select(func.count(DownloadHistory.id))
-            .select_from(DownloadHistory)
-            .join(Issue, DownloadHistory.issue_id == Issue.id)
-            .join(Series, Issue.series_id == Series.id)
-            .where(*history_filters)
-        )
-    ).scalar_one()
-
-    history_imported_count, history_failed_count = (
+    history_imported_count, history_failed_count, busy = (
         await session.execute(
             select(
-                func.coalesce(func.sum(case((imported_clause, 1), else_=0)), 0),
-                func.coalesce(func.sum(case((failed_clause, 1), else_=0)), 0),
+                func.count().filter(imported_clause),
+                func.count().filter(failed_clause),
+                select(DownloadHistory.id)
+                .where(post_processing_active_clause())
+                .correlate(None)
+                .exists(),
             )
             .select_from(DownloadHistory)
             .join(Issue, DownloadHistory.issue_id == Issue.id)
@@ -462,6 +456,7 @@ async def load_post_processing_history_context(
         )
     ).one()
 
+    history_total = history_imported_count + history_failed_count
     total_pages = max(
         1,
         (history_total + _POST_PROCESSING_HISTORY_PER_PAGE - 1)
@@ -471,7 +466,7 @@ async def load_post_processing_history_context(
     offset = (page - 1) * _POST_PROCESSING_HISTORY_PER_PAGE
 
     history_result = await session.execute(
-        select(DownloadHistory, pending_file_review())
+        select(DownloadHistory, pending_file_review(), history_cleanup_allowed(session))
         .join(Issue, DownloadHistory.issue_id == Issue.id)
         .join(Series, Issue.series_id == Series.id)
         .options(
@@ -492,7 +487,7 @@ async def load_post_processing_history_context(
         .offset(offset)
     )
     history_rows = history_result.unique().all()
-    history_items = [item for item, _ in history_rows]
+    history_items = [item for item, _, _ in history_rows]
     from pullbox.services.download_publication_recovery import pending_download_publications
     from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
     from pullbox.services.post_processing_metadata_review import has_download_metadata_review
@@ -505,18 +500,36 @@ async def load_post_processing_history_context(
     retryable = set()
     conversions = set()
     metadata_reviews = set()
+    dismissed = set()
+    dismissible = set()
+    protected = {item.id for item, _, removable in history_rows if not removable}
+    pending = {item.id for item, opened, _ in history_rows if opened}
     for item in history_items:
         file = item.issue.library_file
         if item.final_path and file:
             current_paths[item.id] = file.file_path
-        if item.state != DownloadState.FAILED or item.download_client == DownloadClientType.DIRECT:
+        if item.state != DownloadState.FAILED:
+            continue
+        if last_processing_reason(item) == "dismissed":
+            dismissed.add(item.id)
             continue
         if (
             item.post_processing_claim_token is not None
             or item.post_processing_claimed_at is not None
         ):
             claimed.add(item.id)
-        elif registration_changed(item, file):
+            continue
+        if (
+            item.id in protected
+            and item.id not in publications
+            and not item.submission_hold
+            and not item.imported_at
+            and not (item.download_client == DownloadClientType.DIRECT and item.id in pending)
+        ):
+            dismissible.add(item.id)
+        if item.download_client == DownloadClientType.DIRECT:
+            continue
+        if registration_changed(item, file):
             changed_copies.add(item.id)
         elif item.id not in publications and retry_candidate(item):
             retryable.add(item.id)
@@ -547,7 +560,10 @@ async def load_post_processing_history_context(
         "conversions": conversions,
         "needs_trash": bool(conversions)
         and await resolve_configured_utility_trash_dir(session) is None,
-        "open_recoveries": {item.id for item, pending in history_rows if pending},
+        "protected_history": protected,
+        "dismissible": dismissible,
+        "dismissed": dismissed,
+        "processing_busy": busy or bool(recent_completion_ids),
         "history_id": history_id,
         "size_approvals": size_approvals,
         "publication_recoveries": publications,
@@ -583,24 +599,25 @@ async def post_processing(
     """Render the post-processing page showing file processing status."""
     normalized_tab = normalize_post_processing_tab(tab)
     result_filter = resolve_post_processing_result_filter(result, filter)
-    status_ctx = await load_post_processing_status_context(session)
-    history_ctx = await load_post_processing_history_context(
-        session,
-        result_value=result_filter,
-        client_value=client,
-        search_query=search,
-        page=page,
-        sort=sort,
-        history_id=history_id,
-    )
+    if normalized_tab == "queue":
+        panel = await load_post_processing_status_context(session)
+    else:
+        panel = await load_post_processing_history_context(
+            session,
+            result_value=result_filter,
+            client_value=client,
+            search_query=search,
+            page=page,
+            sort=sort,
+            history_id=history_id,
+        )
 
     ctx = _ctx(
         request,
         user,
         tab=normalized_tab,
         download_client_label=_client_label,
-        **status_ctx,
-        **history_ctx,
+        **panel,
     )
 
     if request.headers.get("HX-Request"):
@@ -703,7 +720,6 @@ async def htmx_pp_history(
 ) -> Response:
     """Return the post-processing history partial for HTMX polling."""
     result_filter = resolve_post_processing_result_filter(result, filter)
-    status_ctx = await load_post_processing_status_context(session)
     history_ctx = await load_post_processing_history_context(
         session,
         result_value=result_filter,
@@ -721,7 +737,6 @@ async def htmx_pp_history(
             user,
             tab="history",
             download_client_label=_client_label,
-            **status_ctx,
             **history_ctx,
         ),
     )

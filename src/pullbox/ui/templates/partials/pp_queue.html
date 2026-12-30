@@ -3,7 +3,7 @@
   data-testid="post-processing-content"
   class="downloads-view"
   hx-get="/htmx/post-processing/queue"
-  hx-trigger="every 2s [window.postProcessingQueueRefreshEnabled()], post-processing:refresh from:body"
+  hx-trigger="every {{ 2 if active_count or recent_imported_count else 15 }}s [window.postProcessingQueueRefreshEnabled()], post-processing:refresh from:body"
   hx-target="#post-processing-content"
   hx-swap="outerHTML"
 >

@@ -1,5 +1,6 @@
 """Real download reconciliation, activity API and shell without a download client."""
 
+import re
 from dataclasses import replace
 
 import pytest
@@ -26,8 +27,13 @@ pytestmark = pytest.mark.e2e
 
 @pytest.mark.parametrize("metadata_review", [False, True], ids=["size", "metadata"])
 def test_activity_view_opens_history_and_confirms_recovery(
-    authed_page, seeded_server, metadata_review
+    authed_page, seeded_server, metadata_review, tmp_path
 ):
+    from datetime import UTC, datetime
+
+    from pullbox.models import LibraryFile, LibraryRoot
+    from pullbox.models.library import FileFormat
+
     async def seed():
         async with get_session_factory().begin() as session:
             series = Series(title="Thor Omnibus", sort_title="Thor Omnibus")
@@ -42,7 +48,7 @@ def test_activity_view_opens_history_and_confirms_recovery(
                 download_client=DownloadClientType.AIRDCPP,
                 download_url="adc://test.invalid",
                 downloaded_path="/Downloads/Thor Omnibus #001.cbz",
-                final_path="/comics/Thor Omnibus #001.cbz" if metadata_review else None,
+                final_path=str(tmp_path / "Thor Omnibus #001.cbz") if metadata_review else None,
                 state=DownloadState.FAILED,
                 error_message=(
                     "The download's embedded metadata disagrees with its library metadata."
@@ -52,6 +58,21 @@ def test_activity_view_opens_history_and_confirms_recovery(
                 ),
             )
             session.add(download)
+            if metadata_review:
+                root = LibraryRoot(name="Thor review", path=str(tmp_path))
+                session.add(root)
+                await session.flush()
+                session.add(
+                    LibraryFile(
+                        issue_id=issue.id,
+                        library_root_id=root.id,
+                        file_path=download.final_path,
+                        file_name=download.title,
+                        file_format=FileFormat.CBZ,
+                        file_size=100,
+                        file_modified_at=datetime.now(UTC),
+                    )
+                )
             await session.flush()
             await publish_operation_progress(
                 session,
@@ -164,7 +185,72 @@ def test_activity_view_opens_history_and_confirms_recovery(
                         OperationProgress.operation_key == str(download_id),
                     )
                 )
+                await session.execute(
+                    delete(LibraryFile).where(
+                        LibraryFile.file_path == str(tmp_path / "Thor Omnibus #001.cbz")
+                    )
+                )
                 await session.execute(delete(Series).where(Series.id == series_id))
+                await session.execute(delete(LibraryRoot).where(LibraryRoot.path == str(tmp_path)))
+
+        _run_async_blocking(cleanup())
+
+
+def test_dismissal_keeps_original_until_explicit_removal(authed_page, seeded_server, tmp_path):
+    from pullbox.models import LibraryFile, LibraryRoot
+    from tests.integration.metadata_identity.test_post_processing_retention import retained
+
+    async def seed():
+        factory = get_session_factory()
+        did, fid, path = await retained(factory, tmp_path)
+        async with factory() as session:
+            file = await session.get_one(LibraryFile, fid)
+            issue = await session.get_one(Issue, file.issue_id)
+            return did, fid, path, issue.series_id, file.library_root_id
+
+    did, fid, path, sid, rid = _run_async_blocking(seed())
+    before = path.read_bytes()
+    page = authed_page
+    try:
+        page.goto(f"{seeded_server}/post-processing?tab=history&history_id={did}")
+        action = page.get_by_test_id(f"pp-history-dismiss-{did}")
+        action.click()
+        dialog = page.get_by_role("dialog", name="Dismiss recovery?")
+        dialog.get_by_role("button", name="Cancel").click()
+        expect(action).to_be_visible()
+        action.click()
+        with page.expect_response(lambda r: r.url.endswith("/dismiss-recovery")) as response:
+            dialog.get_by_role("button", name="Dismiss recovery").click()
+        assert response.value.status == 204
+        row = page.locator(f"#pp-history-item-{did}")
+        expect(row).to_contain_text("Recovery dismissed")
+        row.get_by_role("button", name="Toggle error details").click()
+        expect(page.get_by_test_id(f"pp-history-error-detail-{did}")).to_contain_text(
+            "Original failure"
+        )
+        row.get_by_role("button", name="Remove from history").click()
+        with page.expect_response(
+            lambda r: r.url.endswith(f"/history/post-processing/{did}")
+        ) as response:
+            page.get_by_role("dialog", name="Remove History Entry").get_by_role(
+                "button", name="Remove"
+            ).click()
+        assert response.value.status == 204
+        expect(row).to_have_count(0)
+        assert path.read_bytes() == before
+    finally:
+
+        async def cleanup():
+            async with get_session_factory().begin() as session:
+                await session.execute(
+                    delete(OperationProgress).where(
+                        OperationProgress.operation_type == Kind.POST_PROCESSING,
+                        OperationProgress.operation_key == str(did),
+                    )
+                )
+                await session.execute(delete(LibraryFile).where(LibraryFile.id == fid))
+                await session.execute(delete(Series).where(Series.id == sid))
+                await session.execute(delete(LibraryRoot).where(LibraryRoot.id == rid))
 
         _run_async_blocking(cleanup())
 
@@ -379,7 +465,10 @@ def test_reconciled_cancel_and_dismissed_failure_stay_out_after_late_callbacks(
     page.goto(f"{seeded_server}/series")
     button = page.get_by_test_id("header-activity").locator(":scope > button")
     panel = page.get_by_test_id("header-activity-popover")
-    entries = panel.get_by_test_id("header-activity-operation")
+    # A recently completed utility can still be visible alongside these transfers.
+    entries = panel.get_by_test_id("header-activity-operation").filter(
+        has_text=re.compile(r"Sunstone #7|Excalibur #12|Continuing transfer #1")
+    )
     expect(button).to_have_accessible_name("Background activity: 3 background operations active")
     button.click()
     expect(entries).to_have_count(3)
@@ -418,7 +507,9 @@ def test_reconciled_cancel_and_dismissed_failure_stay_out_after_late_callbacks(
     button.click()
     expect(entries.filter(has_text="Continuing transfer #1")).to_be_visible()
     snapshot = page.request.get(f"{seeded_server}/api/v1/activity").json()
-    assert [(row["title"], row["state"]) for row in snapshot["operations"]] == [
-        ("Continuing transfer #1", OperationProgressState.RUNNING.value)
-    ]
+    assert [
+        (row["title"], row["state"])
+        for row in snapshot["operations"]
+        if row["operation_type"] == Kind.DOWNLOAD.value
+    ] == [("Continuing transfer #1", OperationProgressState.RUNNING.value)]
     expect(entries).to_have_count(1)

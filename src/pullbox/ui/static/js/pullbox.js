@@ -16856,6 +16856,29 @@ function postProcessingPage(config) {
       });
     },
 
+    dismissRecovery: function (id, btn) {
+      var self = this;
+      pbConfirm({
+        title: "Dismiss recovery?",
+        message: btn.dataset.releaseTitle + "\nClose this recovery and stop offering retries. Files and issue status stay unchanged. The failed record can then be removed or cleared from History.",
+        confirmText: "Dismiss recovery",
+      }).then(function (ok) {
+        if (!ok) return;
+        btn.disabled = true;
+        fetch("/api/v1/downloads/" + id + "/dismiss-recovery", {
+          method: "POST",
+          headers: { "X-CSRF-Token": self.csrfToken() },
+        }).then(function (res) {
+          if (!res.ok) throw new Error("Recovery could not be dismissed. Refresh History and check this record.");
+          self.dispatchToast("Recovery dismissed. Files unchanged.", "success");
+          self.refreshPanels();
+        }).catch(function (err) {
+          btn.disabled = false;
+          self.dispatchToast(err.message, "error");
+        });
+      });
+    },
+
     removeHistory: function (id, btn) {
       var self = this;
       pbConfirm({
@@ -16865,13 +16888,13 @@ function postProcessingPage(config) {
       }).then(function (ok) {
         if (!ok) return;
         btn.disabled = true;
-        fetch("/api/v1/downloads/" + id, {
+        fetch("/api/v1/downloads/history/post-processing/" + id, {
           method: "DELETE",
           headers: { "X-CSRF-Token": self.csrfToken() },
         })
           .then(function (res) {
             if (!res.ok && res.status !== 204) {
-              throw new Error("Failed to remove entry.");
+              throw new Error("History changed. Refresh and check this record.");
             }
             self.dispatchToast("Removed from history.", "success");
             self.refreshContent();
@@ -16888,7 +16911,7 @@ function postProcessingPage(config) {
       pbConfirm({
         title: "Clear Post-Processing History",
         message:
-          "This will permanently delete all imported and failed post-processing records. Active processing items will not be affected.",
+          "Remove finished records across all filters? Active jobs and unresolved recoveries will stay in History. Comic files will not change.",
         confirmText: "Clear History",
       }).then(function (ok) {
         if (!ok) return;
@@ -21883,7 +21906,7 @@ function postProcessingHistoryResultsActive() {
   }
 
   try {
-    return results.matches(":hover");
+    return results.matches(":hover, :focus-within") || Boolean(results.querySelector("details[open]"));
   } catch (_) {
     return false;
   }
@@ -21913,7 +21936,7 @@ function postProcessingQueueRowsActive() {
   try {
     return Boolean(
       document.querySelector(
-        "[data-testid='pp-queue-active-table'] tbody:hover"
+        "[data-testid='pp-queue-active-table'] tbody:is(:hover, :focus-within)"
       )
     );
   } catch (_) {

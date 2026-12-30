@@ -19,7 +19,7 @@ from pullbox.models.operation_progress import (
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.services.direct_artifact_pack import PACK_FULFILLED_MESSAGE
 from pullbox.services.download_history_classification import post_processing_failure_clause
-from pullbox.services.post_processing_recovery import pending_file_review
+from pullbox.services.post_processing_recovery import dismissed_recovery, pending_file_review
 from pullbox.services.submission_guard import UNCONFIRMED, recovery_status
 
 if TYPE_CHECKING:
@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from pullbox.services.submission_guard import RecoveryStatus
 
 
-def current_failure() -> ColumnElement[bool]:
+def current_failure(session: AsyncSession) -> ColumnElement[bool]:
     """Require positive evidence before hiding a failed transfer or a saved file."""
     d = DownloadHistory
     same_issue = or_(LibraryFile.issue_id == d.issue_id, LibraryFile.copy_issue_id == d.issue_id)
@@ -67,6 +67,7 @@ def current_failure() -> ColumnElement[bool]:
             d.error_message.not_in((PACK_FULFILLED_MESSAGE, *QUIET_METADATA_RECOVERY_MESSAGES)),
         ),
         ~pending_file_review(),
+        ~dismissed_recovery(session),
         ~dc_review,
         ~recovered_transfer,
         ~(processing & saved & acknowledged),
@@ -96,7 +97,10 @@ async def download_exceptions(
             results.append((download, False, status))
     recent = await session.execute(
         statement.where(
-            or_(current_failure(), d.state.in_((DownloadState.RETRY_PENDING, DownloadState.PAUSED)))
+            or_(
+                current_failure(session),
+                d.state.in_((DownloadState.RETRY_PENDING, DownloadState.PAUSED)),
+            )
         ).limit(5)
     )
     results.extend((download, processing, None) for download, processing in recent)

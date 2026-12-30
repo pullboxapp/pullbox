@@ -7,12 +7,14 @@ from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
+from sqlalchemy import select
 
 from pullbox.api.deps import (  # noqa: TC001 - FastAPI resolves route annotations
     AuthenticatedStreamUser,
     AuthenticatedUser,
     DbSession,
 )
+from pullbox.models.download import DownloadHistory
 from pullbox.models.operation_progress import OperationProgressState, OperationProgressType
 from pullbox.schemas.operation_progress import (
     OperationAcknowledgementRead,
@@ -21,6 +23,7 @@ from pullbox.schemas.operation_progress import (
     OperationProgressMeasureRead,
     OperationProgressRead,
 )
+from pullbox.services.download_history_classification import download_history_clause
 from pullbox.services.download_operation_progress import download_recovery_url
 from pullbox.services.operation_activity import acknowledge_operation, list_operation_activity
 from pullbox.services.post_processing_operation_progress import post_processing_history_url
@@ -110,6 +113,26 @@ async def get_activity(
     """Return visible active, recent, and attention-requiring operations."""
     activity = await list_operation_activity(session, limit=limit, offset=offset)
     operations = [operation_progress_read(item) for item in activity.operations]
+    # Some older transfer failures were published as post-processing operations.
+    # Resolve their current owner in one query, without rewriting activity on a GET.
+    failures = {
+        int(item.operation_key): item
+        for item in operations
+        if item.operation_type == OperationProgressType.POST_PROCESSING
+        and item.state == OperationProgressState.FAILED
+        and item.operation_key.isascii()
+        and item.operation_key.isdecimal()
+        and len(item.operation_key) <= 19
+        and 0 < int(item.operation_key) < 2**63
+    }
+    if failures:
+        transfer_ids = await session.scalars(
+            select(DownloadHistory.id).where(
+                DownloadHistory.id.in_(failures), download_history_clause()
+            )
+        )
+        for did in transfer_ids:
+            failures[did].detail_url = f"/downloads?tab=history&history_id={did}#history-item-{did}"
     # Short request-spacing waits are live, not durable job state. Read them
     # without changing the checkpoint revision underneath an in-flight lookup.
     queue = getattr(request.app.state, "series_sync", None)

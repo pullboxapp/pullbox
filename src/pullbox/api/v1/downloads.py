@@ -56,7 +56,9 @@ from pullbox.services.post_processing_metadata_review import (
     queue_download_metadata_review,
 )
 from pullbox.services.post_processing_recovery import (
-    pending_file_review,
+    dismiss_recovery,
+    dismissed_recovery,
+    history_cleanup_allowed,
     retry_candidate,
     retry_target_changed,
 )
@@ -218,12 +220,7 @@ async def download_history(
 # ── Clear History ──────────────────────────────────────────────────
 
 
-_REMOVABLE_HISTORY = (
-    _HISTORY_FILTER
-    & ~awaiting_import_clause()
-    & DownloadHistory.post_processing_claim_token.is_(None)
-    & ~pending_file_review()
-)
+_REMOVABLE_HISTORY = _HISTORY_FILTER & ~awaiting_import_clause()
 
 
 @router.delete("/history")
@@ -232,7 +229,9 @@ async def clear_download_history(
     session: DbSession,
 ) -> dict[str, int]:
     """Clear finished download failures and cancellations, never pending imports."""
-    cursor_result = await session.execute(delete(DownloadHistory).where(_REMOVABLE_HISTORY))
+    cursor_result = await session.execute(
+        delete(DownloadHistory).where(_REMOVABLE_HISTORY, history_cleanup_allowed(session))
+    )
     count: int = cursor_result.rowcount  # type: ignore[attr-defined]
     logger.info("download_history_cleared", count=count)
     return {"deleted": count}
@@ -243,13 +242,50 @@ async def clear_post_processing_history(
     _user: AuthenticatedUser,
     session: DbSession,
 ) -> dict[str, int]:
-    """Delete imported and failed post-processing history entries."""
+    """Clear settled history, leaving retained recovery and active claims untouched."""
     cursor_result = await session.execute(
-        delete(DownloadHistory).where(_POST_PROCESSING_HISTORY_FILTER, ~pending_file_review())
+        delete(DownloadHistory).where(
+            _POST_PROCESSING_HISTORY_FILTER, history_cleanup_allowed(session)
+        )
     )
     count: int = cursor_result.rowcount  # type: ignore[attr-defined]
     logger.info("post_processing_history_cleared", count=count)
     return {"deleted": count}
+
+
+@router.delete("/history/post-processing/{download_id}", status_code=204)
+async def remove_post_processing_history(
+    download_id: int, _user: AuthenticatedUser, session: DbSession
+) -> None:
+    """This history action must never fall through to client cancellation."""
+    from pullbox.services.download_operation_reconciliation import retire_download_operations
+
+    removed = await session.scalar(
+        delete(DownloadHistory)
+        .where(
+            DownloadHistory.id == download_id,
+            _POST_PROCESSING_HISTORY_FILTER,
+            history_cleanup_allowed(session),
+        )
+        .returning(DownloadHistory.id)
+    )
+    if removed is None:
+        raise HTTPException(
+            status_code=409, detail="History changed or recovery is still open. Refresh History."
+        )
+    await retire_download_operations(session, download_id)
+    logger.info("post_processing_history_removed", download_id=download_id)
+
+
+@router.post("/{download_id}/dismiss-recovery", status_code=204)
+async def dismiss_post_processing_recovery(
+    download_id: int, _user: InteractiveOperatorUser, session: DbSession
+) -> None:
+    try:
+        await dismiss_recovery(session, download_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    logger.info("post_processing_recovery_dismissed", download_id=download_id)
 
 
 @router.delete("/history/{download_id}", status_code=204)
@@ -261,7 +297,9 @@ async def remove_download_history(
 
     removed = await session.scalar(
         delete(DownloadHistory)
-        .where(DownloadHistory.id == download_id, _REMOVABLE_HISTORY)
+        .where(
+            DownloadHistory.id == download_id, _REMOVABLE_HISTORY, history_cleanup_allowed(session)
+        )
         .returning(DownloadHistory.id)
     )
     if removed is None:
@@ -576,11 +614,25 @@ async def retry_post_processing(
             status_code=409,
             detail="The registered library copy changed. Check the current file on the issue.",
         )
-    download.state = DownloadState.COMPLETED
-    download.post_processing_size_approval = None
-    download.post_processing_claim_token = None
-    download.post_processing_claimed_at = None
-    await session.flush()
+    queued = await session.scalar(
+        update(DownloadHistory)
+        .where(
+            DownloadHistory.id == download.id,
+            DownloadHistory.issue_id == download.issue_id,
+            DownloadHistory.state == DownloadState.FAILED,
+            DownloadHistory.downloaded_path == download.downloaded_path,
+            DownloadHistory.final_path == download.final_path,
+            DownloadHistory.error_message == download.error_message,
+            DownloadHistory.imported_at.is_(None),
+            DownloadHistory.post_processing_claimed_at.is_(None),
+            DownloadHistory.post_processing_claim_token.is_(None),
+            ~dismissed_recovery(session),
+        )
+        .values(state=DownloadState.COMPLETED, post_processing_size_approval=None)
+        .returning(DownloadHistory.id)
+    )
+    if queued is None:
+        raise HTTPException(status_code=409, detail="Recovery changed. Refresh History.")
 
     # Trigger post-processing immediately
     from pullbox.core.scheduler import get_scheduler
@@ -1183,15 +1235,20 @@ async def cancel_download(
             or download.post_processing_claim_token is not None
         ):
             raise HTTPException(status_code=409, detail="Wait for post-processing to finish.")
-        if await session.scalar(
-            select(DownloadHistory.id).where(
-                DownloadHistory.id == download_id, pending_file_review()
+        if not await session.scalar(
+            delete(DownloadHistory)
+            .where(
+                DownloadHistory.id == download_id,
+                DownloadHistory.state == download.state,
+                _HISTORY_FILTER | _POST_PROCESSING_HISTORY_FILTER,
+                ~awaiting_import_clause(),
+                history_cleanup_allowed(session),
             )
+            .returning(DownloadHistory.id)
         ):
             raise HTTPException(
                 status_code=409,
-                detail="Resolve or dismiss the recovery in Intervention before removing history.",
+                detail="Resolve or dismiss the recovery before removing this record.",
             )
         await retire_download_operations(session, download_id)
-        await session.delete(download)
         logger.info("download_history_removed", download_id=download_id)
