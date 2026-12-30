@@ -912,6 +912,18 @@ class InterventionService:
             }:
                 raise InterventionConflictError("This download is already active. Check Downloads.")
             else:
+                # Older packs used the same code before any library copy existed.
+                marker = (attempt.plan_snapshot or {}).get("paired_metadata_copy")
+                codes = (attempt.failure_code, pm.match_details.get("failure_code"))
+                if marker is not None and "direct_metadata_review_required" in codes:
+                    from pullbox.services.direct_metadata_recovery import (
+                        dismiss_direct_metadata_history,
+                    )
+
+                    try:
+                        await dismiss_direct_metadata_history(session, pm.id, direct_attempt_id)
+                    except ValueError as exc:
+                        raise InterventionConflictError(str(exc)) from exc
                 transition_acquisition(attempt, DirectAcquisitionState.CANCELLED)
                 attempt.failure_class = DirectArtifactFailureClass.USER_ACTION
                 attempt.failure_code = "user_rejected"

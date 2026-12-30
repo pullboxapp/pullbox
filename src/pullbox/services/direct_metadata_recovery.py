@@ -155,6 +155,19 @@ async def _reconcile_metadata_replacements(session: AsyncSession, issue_id: int)
             )
 
 
+async def dismiss_direct_metadata_history(
+    session: AsyncSession, pending_id: int, attempt_id: int
+) -> None:
+    """Close only the retained attempt's History recovery in the caller's transaction."""
+    from pullbox.services.post_processing_recovery import dismiss_recovery
+
+    await lock_file_mutation_admission(session)
+    owner = await _read_owner(session, pending_id, validate_library=False)
+    if owner.attempt_id != attempt_id:
+        raise DirectMetadataRecoveryError("The download changed. Refresh the recovery queue.")
+    await dismiss_recovery(session, owner.history_id, pending_id=pending_id)
+
+
 async def dismiss_incomplete_recovery(session: AsyncSession, pending_id: int) -> None:
     """Dismiss the notification, not the issue or files; do not blocklist a release."""
     await lock_file_mutation_admission(session)

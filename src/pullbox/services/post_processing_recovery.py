@@ -230,7 +230,15 @@ async def dismiss_recovery(
     if await pending_download_publications(session, [row]):
         raise ValueError("Finish recovery to verify the saved copy before dismissing it.")
     if row.download_client == DownloadClientType.DIRECT:
-        if await session.scalar(select(d.id).where(d.id == download_id, pending_file_review())):
+        if pending_id is not None:
+            from pullbox.services.download_history_classification import (
+                pending_direct_metadata_reviews,
+            )
+
+            reviews = await pending_direct_metadata_reviews(session, [row])
+            if reviews.get(download_id) != pending_id:
+                raise ValueError("This recovery no longer matches the download.")
+        elif await session.scalar(select(d.id).where(d.id == download_id, pending_file_review())):
             raise ValueError("Dismiss this direct download in Intervention.")
     else:
         review = await session.scalar(
