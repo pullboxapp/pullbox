@@ -16,6 +16,7 @@ from pullbox.utilities.executors.file_metadata import FileMetadataExecutor
 from pullbox.utilities.executors.series_rescan import SeriesRescanExecutor
 from pullbox.utilities.job_queue import JobQueueManager
 from pullbox.utilities.models import JobState, JobType, UtilityJob
+from tests.fixtures.rescan_queue import poll_during_registration
 from tests.integration.metadata_identity.test_import_edition_qualification import (
     EDITION_CASES,
     _import,
@@ -217,6 +218,24 @@ async def test_rescan_registers_native_formats_once_without_rewriting(
                 mode,
             )
         assert _snapshot(path) == before
+
+
+async def test_cancellation_poll_preserves_registration(identity_probe_db, tmp_path):
+    _, factory, _ = identity_probe_db
+    async with factory() as session:
+        _, series, issue, folder = await _folder(session, tmp_path)
+        path = _comic(folder, "Harbor Lights 003.cbz", mi=ID)
+        await session.commit()
+    before = _snapshot(path)
+
+    with poll_during_registration(factory) as queue_factory:
+        report = await _run(queue_factory, series.id)
+    assert report["counts"] == {"added": 1}, report["items"]
+    async with factory() as session:
+        assert (await session.get(Issue, issue.id)).status == IssueStatus.OWNED
+        record = (await session.scalars(select(LibraryFile))).one()
+        assert (record.issue_id, record.file_path) == (issue.id, str(path))
+    assert _snapshot(path) == before
 
 
 async def test_resumed_registration_hands_off_exactly_one_sync(identity_probe_db, tmp_path):

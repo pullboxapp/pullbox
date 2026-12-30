@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import time
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from zipfile import ZipFile
@@ -15,6 +16,8 @@ from pullbox.services.manual_import_identity import VerifiedIdentities
 from pullbox.services.search_targets import IssueSearchTarget
 from pullbox.services.series_rescan import plan_series_rescan
 from pullbox.services.series_rescan_registration import apply_rescan_match
+from tests.fixtures.rescan_queue import poll_during_registration
+from tests.sqlite_schema import create_test_schema
 
 
 def comic(folder: Path, name: str, *, pages: int = 2, xml: str = "") -> Path:
@@ -369,10 +372,26 @@ def test_unsafe_archive_and_symlink_are_not_registered(context, tmp_path):
     assert {item["outcome"] for item in plan_series_rescan(context)} == {"review"}
 
 
-async def test_background_queue_registers_and_saves_report(db_session, async_engine, context):
+@pytest.fixture
+async def rescan_queue_db(tmp_path):
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    # Registration and cancellation polling need independent SQLite transactions.
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'rescan.db'}")
+    try:
+        async with engine.begin() as connection:
+            await create_test_schema(connection)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with factory() as session:
+            yield engine, factory, session
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.parametrize("polling", [nullcontext, poll_during_registration], ids=["normal", "poll"])
+async def test_background_queue_registers_and_saves_report(rescan_queue_db, context, polling):
     from sqlalchemy import event
     from sqlalchemy.dialects import postgresql
-    from sqlalchemy.ext.asyncio import async_sessionmaker
 
     from pullbox.api.v1.series_rescan import series_rescan_report
     from pullbox.ui.utilities_routes import load_utility_history_context
@@ -380,17 +399,21 @@ async def test_background_queue_registers_and_saves_report(db_session, async_eng
     from pullbox.utilities.job_queue import JobQueueManager
     from pullbox.utilities.models import JobState, JobType, UtilityJob
 
+    async_engine, factory, db_session = rescan_queue_db
     await seed_catalog(db_session, context)
     comic(Path(context["folder"]), "Swamp Thing 001 (1986).cbz")
     comic(Path(context["folder"]), "Batman 001 (1986).cbz")
-    factory = async_sessionmaker(async_engine, expire_on_commit=False)
-    manager = JobQueueManager(factory)
-    manager.register_executor(JobType.SERIES_RESCAN, SeriesRescanExecutor)
-    job = await manager.create_job(db_session, JobType.SERIES_RESCAN, "Rescan", {"series_id": 1})
-    await db_session.commit()
-    await manager.dispatch_next()
+    with polling(factory) as queue_factory:
+        manager = JobQueueManager(queue_factory)
+        manager.register_executor(JobType.SERIES_RESCAN, SeriesRescanExecutor)
+        job = await manager.create_job(
+            db_session, JobType.SERIES_RESCAN, "Rescan", {"series_id": 1}
+        )
+        await db_session.commit()
+        await manager.dispatch_next()
     await db_session.refresh(job)
     assert job.state == JobState.COMPLETED
+    assert job.failed_items == 0
     statements = []
 
     def capture_statement(_conn, clauseelement, _multiparams, _params, _options):
