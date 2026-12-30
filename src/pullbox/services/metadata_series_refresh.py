@@ -294,6 +294,7 @@ async def refresh_series_catalog_from_sources(
     link_metron_ids: bool = False,
     locg: LocgDiscovery | None = None,
     stepwise: bool = False,
+    locg_cache_only: bool = False,
     cache_first: bool = False,
     only_providers: frozenset[str] | None = None,
     catalog_waits: dict[str, ProviderWaitError] | None = None,
@@ -356,9 +357,17 @@ async def refresh_series_catalog_from_sources(
         await session.rollback()
         # Return a catalog checkpoint before contacting other providers. Each
         # continuation re-reads the library and only the final step can write.
+        # Gap-only scheduled reads need a fresh incremental catalog boundary for
+        # other providers, but must reuse LOCG pages and profiles independently.
+        locg_cache_first = cache_first or not replace_managed
         prepared = (
             await locg_catalog_refresh.read_catalog(
-                locg, before, stepwise=True, cache_first=cache_first, waits=catalog_waits
+                locg,
+                before,
+                stepwise=True,
+                cache_first=locg_cache_first,
+                cache_only=locg_cache_only,
+                waits=catalog_waits,
             )
             if stepwise and locg
             else None
@@ -524,7 +533,7 @@ async def refresh_series_catalog_from_sources(
             async with asyncio.timeout_at(budget.when()):
                 if prepared is None:
                     supplemental, notice = await locg_catalog_refresh.read_catalog(
-                        locg, before, cache_first=cache_first
+                        locg, before, cache_first=locg_cache_first, cache_only=locg_cache_only
                     )
                 if standalone and locg and locg_profile.slug:
                     parent_profile, notice = await locg_catalog_refresh.fetch_profile(
@@ -532,7 +541,8 @@ async def refresh_series_catalog_from_sources(
                         standalone.parent_id,
                         before.series.values.title or "",
                         locg_profile,
-                        cache_first=cache_first,
+                        cache_only=locg_cache_only,
+                        cache_first=locg_cache_first,
                         waits=catalog_waits,
                     )
                 elif supplemental and locg and not notice:
@@ -541,8 +551,9 @@ async def refresh_series_catalog_from_sources(
                         supplemental,
                         snapshot,
                         context=locg_profile,
+                        cache_only=locg_cache_only,
                         policies=before.policies if replace_managed else (),
-                        cache_first=cache_first,
+                        cache_first=locg_cache_first,
                         waits=catalog_waits,
                     )
         except TimeoutError:

@@ -206,13 +206,19 @@ class TestExpireBlocklistWrapper:
                     BlocklistEntry(
                         release_title="Old Release",
                         release_title_normalized=normalize_release_title("Old Release"),
+                        reason=BlocklistReason.FAILED,
+                        created_at=old_created_at,
+                    ),
+                    BlocklistEntry(
+                        release_title="Kept Manual",
+                        release_title_normalized=normalize_release_title("Kept Manual"),
                         reason=BlocklistReason.MANUAL,
                         created_at=old_created_at,
                     ),
                     BlocklistEntry(
                         release_title="Recent Release",
                         release_title_normalized=normalize_release_title("Recent Release"),
-                        reason=BlocklistReason.MANUAL,
+                        reason=BlocklistReason.FAILED,
                         created_at=recent_created_at,
                     ),
                 ]
@@ -229,7 +235,7 @@ class TestExpireBlocklistWrapper:
                 (await session.execute(select(BlocklistEntry.release_title))).scalars().all()
             )
 
-        assert remaining_titles == ["Recent Release"]
+        assert sorted(remaining_titles) == ["Kept Manual", "Recent Release"]
 
 
 class TestUpdateCheckWrapper:
@@ -379,7 +385,7 @@ class TestRefreshMetadataWrapper:
             fresh_id = fresh_series.id
 
         async def _refresh_series(
-            session: AsyncSession, series_id: int, *, registry: object
+            session: AsyncSession, series_id: int, *, registry: object, locg: object
         ) -> ScheduledSeriesRefresh:
             series = await session.get(Series, series_id)
             assert series is not None
@@ -541,7 +547,7 @@ class TestHealthCheckWrapper:
         monkeypatch.setattr("pullbox.tasks.health_task.run_health_refresh", refresh)
         monkeypatch.setattr("pullbox.tasks.health_task.logger.info", info)
 
-        await run_system_health_check()
+        assert (await run_system_health_check()).status == "review"
 
         log_fields = info.call_args.kwargs
         assert log_fields["attention_checks"] == ["system.resources:unhealthy"]

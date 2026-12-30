@@ -1,4 +1,4 @@
-"""Optional, interactive LOCG reads. Never register a website reader for scheduled work."""
+"""Interactive LOCG issue details. Scheduled catalog checks do not fetch issue pages."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass

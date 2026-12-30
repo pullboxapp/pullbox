@@ -19,6 +19,7 @@ from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueStatus, IssueType
 from pullbox.models.series import SeriesType
 from pullbox.providers.metadata.locg import (
+    CatalogCacheMissError,
     CatalogPreviewError,
     CatalogSelection,
     LocgDeniedError,
@@ -128,6 +129,7 @@ async def read_catalog(
     state: SeriesRefreshState,
     *,
     stepwise: bool = False,
+    cache_only: bool = False,
     cache_first: bool = False,
     waits: dict[str, ProviderWaitError] | None = None,
 ) -> tuple[Catalog | None, str | None]:
@@ -160,14 +162,29 @@ async def read_catalog(
                 parent,
                 stepwise=stepwise,
                 revalidate=not held and not cache_first,
+                cache_only=cache_only,
                 standalone=standalone,
                 reviewed=reviewed.publication if reviewed else None,
                 linked_volumes={n: k for k, n in linked.items() if n} if not standalone else None,
                 allow_volumes=not standalone and not _collected(state),
             )
+    except CatalogCacheMissError:
+        if all(ref.namespace is _LOCG for ref in state.series.identities):
+            raise
+        return None, None
     except LocgDeniedError as exc:
         return None, f"LOCG: {exc} Check LOCG access in Metadata settings."
     except (CatalogPreviewError, LocgPausedError) as exc:
+        if (
+            waits is None
+            and stepwise
+            and cache_first
+            and not cache_only
+            and isinstance(exc, LocgPausedError)
+            and exc.status not in (401, 403)
+            and all(ref.namespace is _LOCG for ref in state.series.identities)
+        ):
+            raise ProviderWaitError.from_locg(exc) from exc
         if waits is not None and isinstance(exc, LocgPausedError) and exc.status not in (401, 403):
             waits["locg"] = ProviderWaitError.from_locg(exc)
             return None, None
@@ -207,6 +224,7 @@ async def read_profile(
     *,
     policies: Sequence[SourcePolicyRead],
     context: locg_series_editor.ProfileContext | None = None,
+    cache_only: bool = False,
     cache_first: bool = False,
     waits: dict[str, ProviderWaitError] | None = None,
 ) -> tuple[Catalog, str | None]:
@@ -218,7 +236,13 @@ async def read_profile(
         return catalog, None
     parent = catalog.selection.series
     hit, notice = await fetch_profile(
-        reader, str(parent.id), parent.title, context, cache_first=cache_first, waits=waits
+        reader,
+        str(parent.id),
+        parent.title,
+        context,
+        cache_first=cache_first,
+        cache_only=cache_only,
+        waits=waits,
     )
     return (Catalog(catalog.selection, hit) if hit else catalog), notice
 
@@ -230,10 +254,13 @@ async def fetch_profile(
     context: locg_series_editor.ProfileContext,
     *,
     cache_first: bool,
+    cache_only: bool = False,
     waits: dict[str, ProviderWaitError] | None = None,
 ) -> tuple[tuple[datetime, SeriesHit] | None, str | None]:
     if cache_first and context.cached and str(context.cached[1].id) == parent_id:
         return context.cached, None
+    if cache_only:
+        return None, None
     try:
         async with asyncio.timeout(MAX_INTERVAL + 20):
             hit = await reader.editor_series(

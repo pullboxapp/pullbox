@@ -238,6 +238,10 @@ class LocgDetailTooLargeError(LocgResponseLimitError):
         )
 
 
+class CatalogCacheMissError(Exception):
+    """No complete verified catalog is available offline."""
+
+
 class CatalogPendingError(Exception):
     """One live page finished. No partial selection may leave discovery."""
 
@@ -1124,7 +1128,7 @@ class LocgDiscovery:
             return len(current.pages) + 1 if current.more else None
 
     async def _complete_catalog(
-        self, parent: SeriesHit, *, stepwise: bool, refresh: bool = False
+        self, parent: SeriesHit, *, stepwise: bool, refresh: bool = False, cache_only: bool = False
     ) -> _Catalog:
         """Finish the selected parent's raw pages, not a keyword or issue-detail search."""
         async with self._cache_turn():
@@ -1146,7 +1150,7 @@ class LocgDiscovery:
                         current.resume_generation = await self.store.pending_refresh(parent.id)
             page = 1
             while True:
-                await self._catalog_page(parent, page, stepwise=stepwise)
+                await self._catalog_page(parent, page, stepwise=stepwise, cache_only=cache_only)
                 current = self._catalogs[parent.id]
                 if not current.more:
                     break
@@ -1165,6 +1169,7 @@ class LocgDiscovery:
         *,
         stepwise: bool = False,
         revalidate: bool = True,
+        cache_only: bool = False,
         standalone: bool = False,
         reviewed: Publication | None = None,
         linked_volumes: dict[str, str] | None = None,
@@ -1172,7 +1177,12 @@ class LocgDiscovery:
     ) -> CatalogSelection:
         """As with Add Series, ambiguous or unsupported primary issues block additions."""
         return (
-            await self._complete_catalog(parent, stepwise=stepwise, refresh=revalidate)
+            await self._complete_catalog(
+                parent,
+                stepwise=stepwise,
+                refresh=revalidate and not cache_only,
+                cache_only=cache_only,
+            )
         ).selection(
             parent,
             standalone=standalone,
@@ -1434,7 +1444,7 @@ class LocgDiscovery:
             return CheckedIssue((checked, detail), hit.slug)
 
     async def _catalog_page(
-        self, series: SeriesHit, page: int, *, stepwise: bool = False
+        self, series: SeriesHit, page: int, *, stepwise: bool = False, cache_only: bool = False
     ) -> CatalogPreview:
         if self.store and self.store.cleared():
             raise CatalogPreviewError("The LOCG cache was cleared. Reopen the preview.")
@@ -1466,6 +1476,8 @@ class LocgDiscovery:
                     if saved:
                         chunk, current.cache_generation, left = saved
                         current.expires = min(current.expires, self._clock() + left)
+                    elif cache_only:
+                        raise CatalogCacheMissError
                     else:
                         current.resume_generation = None
                         await self._check_access_hold()

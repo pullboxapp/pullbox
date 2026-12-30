@@ -50,11 +50,11 @@ def _make_metadata_svc(_unused):
 
 @contextlib.contextmanager
 def _sync_patches(factory, service, scheduler, *, search=False):
-    async def refresh(session, series_id, *, registry):
+    async def refresh(session, series_id, *, registry, locg):
         await service.refresh_series(session, series_id)
         return ScheduledSeriesRefresh(int(search), search, None, Path("/unused-test-covers"))
 
-    async def daily(session, series_id, *, refresh_days, registry):
+    async def daily(session, series_id, *, refresh_days, registry, locg):
         await service.fetch_series(session, series_id)
         return ScheduledSeriesRefresh(int(search), search, None, Path("/unused-test-covers"))
 
@@ -173,6 +173,34 @@ async def test_bounded_sweep_keeps_initial_upper_bound_and_commits_searches(
 
 
 @pytest.mark.parametrize("task_id", ["sync_new_issues", "refresh_metadata"])
+async def test_unavailable_local_catalog_needs_review_not_a_retry_loop(restore_db_factory, task_id):
+    from pullbox.services.scheduled_task_details import add_task_details
+
+    factory = restore_db_factory
+    sid = await _create_series(factory, comicvine_id=123)
+    svc = _make_metadata_svc([])
+    operation = svc.fetch_series if task_id == "sync_new_issues" else svc.refresh_series
+    operation.side_effect = SeriesRefreshError(
+        "Catalog unavailable",
+        outcomes=(SourceOutcome(source=MetadataSource.GCD_LOCAL, status=SourceStatus.UNAVAILABLE),),
+    )
+    with _sync_patches(factory, svc, _make_scheduler()):
+        result = await getattr(metadata_task, task_id)()
+    assert result.status == "review"
+    async with factory() as db:
+        assert await db.scalar(select(MetadataSeriesRetry)) is None
+        task = {"task_id": task_id}
+        await add_task_details(db, [task])
+        assert task["exceptions"] == [
+            {
+                "title": "Example",
+                "url": f"/series/{sid}",
+                "reason": "Check the GCD Local catalog in Metadata settings.",
+            }
+        ]
+
+
+@pytest.mark.parametrize("task_id", ["sync_new_issues", "refresh_metadata"])
 async def test_provider_retry_retains_cursor_and_survives_restart(restore_db_factory, task_id):
     factory = restore_db_factory
     series_id = await _create_series(factory, comicvine_id=91001)
@@ -219,9 +247,33 @@ async def test_structural_failure_rolls_back_one_series_and_continues(restore_db
     operation.side_effect = fetch
     scheduler = _make_scheduler()
     with _sync_patches(factory, service, scheduler, search=True):
-        assert (await getattr(metadata_task, task_id)()).status == "completed"
+        assert (await getattr(metadata_task, task_id)()).status == "partial"
     async with factory() as session:
         assert (await session.get(Series, ids[0])).description is None
         assert (await session.get(Series, ids[1])).description == "New metadata"
     scheduler._scheduler.add_job.assert_called_once()
     assert scheduler._scheduler.add_job.call_args.kwargs["args"] == [ids[1]]
+
+
+async def test_sweep_preserves_first_batch_failure_and_elapsed_time(
+    restore_db_factory, monkeypatch
+):
+    factory = restore_db_factory
+    first, _ = [await _create_series(factory, comicvine_id=i) for i in (1, 2)]
+    svc = _make_metadata_svc([])
+    svc.refresh_series.side_effect = [RuntimeError("private input"), None]
+    monkeypatch.setattr(metadata_task, "_METADATA_BATCH_SIZE", 1)
+    with _sync_patches(factory, svc, _make_scheduler()):
+        assert (await metadata_task.refresh_metadata()).status == "waiting"
+        async with factory.begin() as db:
+            state = await load_sweep(db, "refresh_metadata")
+            state.started_at -= 75
+            await save_sweep(db, "refresh_metadata", state)
+        result = await metadata_task.refresh_metadata()
+    assert result.status == "partial"
+    assert result.duration_seconds >= 75
+    async with factory() as db:
+        state = await load_sweep(db, "refresh_metadata")
+        assert state.checked == 2 and state.failed == 1 and state.batches == 2
+        assert state.exceptions[0].series_id == first
+        assert "private input" not in repr(state)

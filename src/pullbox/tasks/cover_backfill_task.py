@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import structlog
 from sqlalchemy import case, select
 
-from pullbox.core.scheduler import scheduled_task
+from pullbox.core.scheduler import TaskExecutionResult, scheduled_task
 from pullbox.database import get_session_factory
 from pullbox.models.series import Series
 from pullbox.services.cover_cache_service import cache_series_cover, resolve_series_cover_file
@@ -108,6 +108,14 @@ async def backfill_series_covers(limit: int | None = None) -> CoverBackfillStats
     hour=2,
     minute=0,
 )
-async def scheduled_backfill_series_covers() -> None:
+async def scheduled_backfill_series_covers() -> TaskExecutionResult:
     """Periodically warm local cover cache for older series."""
-    await backfill_series_covers()
+    result = await backfill_series_covers()
+    return TaskExecutionResult(
+        status="failed"
+        if result.failed and result.failed == result.processed
+        else "partial"
+        if result.failed
+        else "completed",
+        summary=f"{result.processed} checked, {result.queued} queued, {result.failed} failed.",
+    )

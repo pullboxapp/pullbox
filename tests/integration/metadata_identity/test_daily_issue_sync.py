@@ -192,7 +192,7 @@ async def test_daily_window_failure_preserves_issue_checkpoint_and_durable_retry
     adapter.recent_failure = failure
     result = await metadata_task.sync_new_issues()
     auth = failure is SourceStatus.AUTHENTICATION_FAILED
-    assert result.status == ("completed" if auth else "waiting")
+    assert result.status == ("review" if auth else "waiting")
     async with factory() as session:
         assert await load_catalog_checkpoint(session, series_id, Source.METRON_API) == old
         assert (await session.get(Series, series_id)).issue_count == 1
@@ -403,6 +403,10 @@ async def test_daily_preserves_cadence_and_unmonitored_issue_status(
     series_id, data = await add_series(factory, fresh=True, monitored=monitored)
     await checkpoint(factory, series_id, data, days=days)
     async with factory.begin() as session:
+        from pullbox.models.config import SystemConfig
+
+        session.add(SystemConfig(key="metadata_sync_unmonitored", value="true", value_type="bool"))
+        session.add(SystemConfig(key="metadata_refresh_days", value="30", value_type="int"))
         (await session.get(Series, series_id)).status = status
     offer(adapter, data)
     await metadata_task.sync_new_issues()

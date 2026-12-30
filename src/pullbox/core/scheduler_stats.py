@@ -14,12 +14,16 @@ import structlog
 
 logger = structlog.get_logger(__name__)
 
+type TaskStatus = Literal["completed", "waiting", "review", "partial", "failed", "deferred"]
+
 
 @dataclass(frozen=True, slots=True)
 class TaskExecutionResult:
     """Optional logical status returned by a completed scheduler invocation."""
 
-    status: Literal["completed", "waiting"] = "completed"
+    status: TaskStatus = "completed"
+    summary: str = ""
+    duration_seconds: float | None = None
 
 
 @dataclass
@@ -36,6 +40,7 @@ class TaskStats:
     last_exclusive_block_at: str | None = None
     exclusive_block_count: int = 0
     running_since: str | None = None
+    summary: str = ""
 
 
 def parse_stat_timestamp(value: str | None) -> datetime | None:

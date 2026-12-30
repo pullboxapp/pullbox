@@ -708,11 +708,13 @@ async def list_tasks(
     await scheduler.load_persisted_stats(session)
     manual_run_disabled_reason = await _task_manual_run_disabled_reason()
     scheduled_tasks = scheduler.get_scheduled_tasks()
+    from pullbox.services.scheduled_task_details import add_task_details
     from pullbox.services.wanted_search_sweep import (
         load_wanted_search_sweep,
         wanted_search_sweep_view,
     )
 
+    await add_task_details(session, scheduled_tasks)
     wanted_sweep = await load_wanted_search_sweep(session)
     for task in scheduled_tasks:
         task["manual_run_disabled_reason"] = manual_run_disabled_reason

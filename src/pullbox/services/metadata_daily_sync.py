@@ -1,7 +1,7 @@
 """Bounded source-aware daily catalog checks with caller-owned progress."""
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.config import get_settings
 from pullbox.core.exceptions import ValidationError
-from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
+from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
 from pullbox.models import Issue, Series
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.models.series import IssueCatalogState, SeriesStatus
@@ -31,11 +31,14 @@ from pullbox.services.metadata_catalog_checkpoints import (
 )
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_issue_catalog import SourceIssueBatch, apply_issue_batch
-from pullbox.services.metadata_scheduled_refresh import ScheduledSeriesRefresh
+from pullbox.services.metadata_scheduled_refresh import (
+    ScheduledLocg,
+    ScheduledSeriesRefresh,
+    refresh_scheduled_series,
+)
 from pullbox.services.metadata_series_refresh import (
     SeriesRefreshError,
     _with_derived,
-    refresh_series_catalog_from_sources,
 )
 from pullbox.services.metadata_series_refresh_state import (
     SERIES_FIELDS,
@@ -86,9 +89,6 @@ def _window_requires_full(
         and window.source_updated_at != checkpoint.source_updated_at
     ):
         return True
-    if window.scope == "modified_since":
-        return window.truncated
-    # Publication slices cannot hide a gap larger than the returned window.
     known = {
         ref.external_id
         for item in state.issues
@@ -96,6 +96,15 @@ def _window_requires_full(
         if ref.namespace is checkpoint.source.identity_namespace
     }
     additions = {item.external_id for item in window.results} - known
+    numbers = {item.values.issue_number_text for item in state.issues}
+    if any(
+        row.external_id in additions and row.issue_number_key in numbers for row in window.results
+    ):
+        # A partial window cannot corroborate an existing issue by number alone.
+        return True
+    if window.scope == "modified_since":
+        return window.truncated
+    # Publication slices cannot hide a gap larger than the returned window.
     return window.matched_total != len(known) + len(additions)
 
 
@@ -105,13 +114,16 @@ async def sync_scheduled_issue_catalog(
     *,
     refresh_days: int,
     registry: MetadataSourceRegistry | None = None,
+    locg: ScheduledLocg | None = None,
 ) -> ScheduledSeriesRefresh:
     """Read outside transactions, then save issues and progress for the task to commit."""
     if session.new or session.dirty or session.deleted:
         raise SeriesRefreshError("Finish pending library changes before synchronizing issues.")
     try:
         async with asyncio.timeout(120):
-            return await _sync(session, series_id, refresh_days=refresh_days, registry=registry)
+            return await _sync(
+                session, series_id, refresh_days=refresh_days, registry=registry, locg=locg
+            )
     except SeriesRefreshError:
         raise
     except (ValueError, IntegrityError, ValidationError) as exc:
@@ -130,6 +142,7 @@ async def _sync(
     *,
     refresh_days: int,
     registry: MetadataSourceRegistry | None = None,
+    locg: ScheduledLocg | None = None,
 ) -> ScheduledSeriesRefresh:
     before = await read_series_refresh_state(session, series_id)
     series = await session.get(Series, series_id)
@@ -163,6 +176,8 @@ async def _sync(
         source: await load_catalog_checkpoint(session, series_id, source) for source in sources
     }
     await session.rollback()
+    if not sources and locg and (IdentityNamespace.LOCG in known or before.series.edition):
+        return await refresh_scheduled_series(session, series_id, registry=registry, locg=locg)
     now = datetime.now(UTC)
     interval = timedelta(
         days=(14 if cadence.monitored else 30)
@@ -210,8 +225,8 @@ async def _sync(
                 )
         if full:
             try:
-                result = await refresh_series_catalog_from_sources(
-                    session, series_id, registry=registry, replace_managed=False
+                result = await refresh_scheduled_series(
+                    session, series_id, registry=registry, locg=locg
                 )
             except SeriesRefreshError as exc:
                 if not failures:
@@ -222,13 +237,7 @@ async def _sync(
                     outcomes=(*failures, *exc.outcomes),
                     retry_after_seconds=exc.retry_after_seconds,
                 ) from exc
-            return ScheduledSeriesRefresh(
-                len(result.created_issue_ids),
-                result.series.monitored and bool(result.created_issue_ids),
-                result.series.cover_url,
-                covers,
-                (*failures, *result.outcomes),
-            )
+            return replace(result, outcomes=(*failures, *result.outcomes))
     raise SeriesRefreshError(
         "No configured source could supply the issue catalog. Check source status and retry.",
         outcomes=tuple(failures),

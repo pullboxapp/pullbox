@@ -14,6 +14,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from pullbox.core.scheduler_history import run_history
 from pullbox.core.scheduler_stats import TaskStats
 from pullbox.core.scheduler_stats_persistence import (
     load_persisted_task_stat_rows,
@@ -39,6 +40,22 @@ async def test_postgresql_task_stats_compile_as_an_atomic_upsert() -> None:
 
 
 @pytest.mark.asyncio
+async def test_history_excludes_continuations_and_deduplicates_stats(async_engine) -> None:
+    factory = async_sessionmaker(async_engine, expire_on_commit=False)
+    for minute in range(10):
+        async with factory.begin() as db:
+            stats = TaskStats(
+                last_status="waiting" if minute == 9 else "partial",
+                last_execution=datetime(2026, 1, 1, 0, minute, tzinfo=UTC).isoformat(),
+                summary=f"run {minute}",
+            )
+            await upsert_task_stat_row(db, "sync_new_issues", stats)
+            await upsert_task_stat_row(db, "sync_new_issues", stats)
+    async with factory() as db:
+        recent = (await run_history(db, ["sync_new_issues"]))["sync_new_issues"]
+        assert [r.summary for r in recent] == [f"run {i}" for i in range(8, 0, -1)]
+
+
 async def test_upsert_task_stat_row_round_trips_all_event_fields(async_engine) -> None:
     """The extracted upsert helper preserves execution and scheduler incident fields."""
     factory = async_sessionmaker(async_engine, expire_on_commit=False)

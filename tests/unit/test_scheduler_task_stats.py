@@ -184,9 +184,11 @@ def test_scheduler_continuation_is_internal_and_restartable() -> None:
     assert scheduler.schedule_task_continuation("test_sweep", run_at=run_at) is True
     assert scheduler._scheduler.get_job("test_sweep__continuation") is not None
     assert [task["task_id"] for task in scheduler.get_scheduled_tasks()] == ["test_sweep"]
+    assert scheduler.get_scheduled_tasks()[0]["resume_at"] == run_at.isoformat()
 
     scheduler.clear_task_continuation("test_sweep")
     assert scheduler._scheduler.get_job("test_sweep__continuation") is None
+    assert "resume_at" not in scheduler.get_scheduled_tasks()[0]
 
 
 @pytest.mark.asyncio

@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import structlog
 
-from pullbox.core.scheduler import get_scheduler, scheduled_task
+from pullbox.core.scheduler import TaskExecutionResult, get_scheduler, scheduled_task
 from pullbox.services.import_activity import has_active_import_scheduler_protection
 from pullbox.services.story_arc_sync_queue import (
     STORY_ARC_SYNC_TASK_ID,
@@ -22,7 +22,7 @@ logger = structlog.get_logger(__name__)
     display_name="Synchronize Story Arc Placements",
     seconds=300,
 )
-async def scheduled_sync_story_arc_placements() -> None:
+async def scheduled_sync_story_arc_placements() -> TaskExecutionResult:
     """Process one bounded batch and schedule the next durable continuation."""
     import_only = await has_active_import_scheduler_protection()
     result = await process_story_arc_sync_work(import_only=import_only)
@@ -68,4 +68,12 @@ async def scheduled_sync_story_arc_placements() -> None:
         import_jobs_completed=len(result.import_jobs_completed),
         import_jobs_stalled=len(result.import_jobs_stalled),
         import_jobs_rollback_ready=len(result.import_jobs_rollback_ready),
+    )
+    return TaskExecutionResult(
+        status="partial"
+        if result.failed
+        else "waiting"
+        if result.retrying or result.has_more
+        else "completed",
+        summary=f"{result.completed} done, {result.failed} failed, {result.retrying} retrying.",
     )

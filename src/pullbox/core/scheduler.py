@@ -332,7 +332,7 @@ class PullboxScheduler:
 
     def get_scheduled_tasks(self) -> list[dict[str, Any]]:
         """Return detailed info for all scheduled tasks for the UI."""
-        return build_scheduled_task_views(
+        tasks = build_scheduled_task_views(
             self._visible_jobs(),
             task_stats=self._task_stats,
             display_names=self._display_names,
@@ -340,6 +340,16 @@ class PullboxScheduler:
             queued_task_ids=self._manual_queue_set,
             manual_queue_position=self._manual_queue_position,
         )
+        continuations = {
+            job.id: job.next_run_time
+            for job in self._scheduler.get_jobs()
+            if job.id.endswith("__continuation")
+            and isinstance(getattr(job, "next_run_time", None), datetime)
+        }
+        for task in tasks:
+            if resume := continuations.get(self._continuation_job_id(task["task_id"])):
+                task["resume_at"] = resume.isoformat()
+        return tasks
 
     def schedule_task_continuation(
         self,
@@ -448,6 +458,9 @@ class PullboxScheduler:
                 stats.running_since = started
                 result = await func()
                 elapsed = time.monotonic() - start
+                if isinstance(result, TaskExecutionResult) and result.duration_seconds is not None:
+                    elapsed = result.duration_seconds
+                stats.summary = result.summary if isinstance(result, TaskExecutionResult) else ""
                 ended_dt = datetime.now(UTC)
                 ended = ended_dt.isoformat()
 
@@ -476,6 +489,7 @@ class PullboxScheduler:
                 stats.last_execution = datetime.now(UTC).isoformat()
                 stats.last_duration_seconds = round(time.monotonic() - start, 2)
                 stats.last_status = "deferred"
+                stats.summary = ""
                 stats.running_since = None
                 log.info("task_deferred_database_busy", retry_at=retry_at.isoformat())
                 await scheduler._persist_task_stat(
@@ -490,6 +504,7 @@ class PullboxScheduler:
                 stats.last_execution = ended
                 stats.last_duration_seconds = round(elapsed, 2)
                 stats.last_status = "cancelled"
+                stats.summary = ""
                 stats.running_since = None
                 await scheduler._persist_task_stat(
                     task_id,
@@ -512,6 +527,7 @@ class PullboxScheduler:
                 stats.last_execution = ended
                 stats.last_duration_seconds = round(elapsed, 2)
                 stats.last_status = "failed"
+                stats.summary = "Check System logs for this task and run time."
                 stats.running_since = None
                 await scheduler._persist_task_stat(
                     task_id,

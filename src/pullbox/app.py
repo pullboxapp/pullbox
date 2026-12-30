@@ -712,6 +712,9 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
             )
         },
     }
+    from pullbox.tasks.metadata_task import bind_scheduled_locg
+
+    bind_scheduled_locg(getattr(_app.state, "locg_discovery", None))
     scheduler.register_tasks(overrides=overrides)
     await scheduler.load_persisted_stats()
     scheduler.start()
@@ -964,6 +967,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         await asyncio.gather(*remaining_startup_tasks, return_exceptions=True)
 
     scheduler.shutdown()
+    bind_scheduled_locg(None)
     if airdcpp_registry is not None:
         try:
             from pullbox.composition.airdcpp import stop_airdcpp_supervisor_registry

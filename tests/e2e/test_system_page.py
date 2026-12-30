@@ -14,6 +14,49 @@ pytestmark = pytest.mark.e2e
 class TestSystemPage:
     """Behavior-first E2E checks for the system shell."""
 
+    def test_system_tasks_review_and_run_history(self, authed_page, seeded_server):
+        from playwright.sync_api import expect
+
+        page = authed_page
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        row = {
+            "task_id": "refresh_metadata",
+            "name": "Refresh Metadata",
+            "last_execution": "2026-12-29T11:16:58Z",
+            "last_status": "review",
+            "last_duration_seconds": 830,
+            "summary": "2 of 2 series checked, 2 need review.",
+            "exceptions": [
+                {
+                    "title": "V for Vendetta #5",
+                    "reason": "Compare the Comic Vine match.",
+                    "url": "/issues/71",
+                }
+            ],
+            "recent_runs": [
+                {
+                    "ended": "2026-12-29T11:16:58Z",
+                    "duration": 830,
+                    "status": "review",
+                    "summary": "2 need review.",
+                }
+            ],
+        }
+        page.route("**/api/v1/system/tasks", lambda route: route.fulfill(json={"scheduled": [row]}))
+        SystemPage(page, seeded_server).goto("tasks")
+        page.get_by_role("button", name="Refresh", exact=True).click()
+        table = page.get_by_test_id("system-tasks-table")
+        expect(table.get_by_text("Needs review", exact=True)).to_be_visible()
+        expect(table.get_by_text("13 min 50 sec", exact=True)).to_be_visible()
+        table.get_by_text("Review items (1)").click()
+        expect(table.get_by_role("link", name="V for Vendetta #5")).to_have_attribute(
+            "href", "/issues/71"
+        )
+        table.locator("summary", has_text="Recent runs").click()
+        expect(table.get_by_text("2 need review.", exact=True)).to_be_visible()
+        assert not errors
+
     def test_system_renders_stable_shell(
         self,
         authed_page,

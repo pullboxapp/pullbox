@@ -7,7 +7,7 @@
       <div class="section-header-copy">
         <p class="section-eyebrow">Scheduler</p>
         <h2 class="section-title-plain">Scheduled tasks</h2>
-        <p class="section-description">Review cadence, last run, and next run from one tighter registry.</p>
+        <p class="section-description">Check progress, review recent runs and see what needs attention.</p>
       </div>
       <div class="section-header-actions">
         <div class="flex items-end">
@@ -68,6 +68,34 @@
                     <div class="min-w-0">
                       <p class="font-medium text-pb-text" x-text="task.name"></p>
                       <p class="downloads-mono-dim-cell mt-1" x-text="task.task_id"></p>
+                      <div class="mt-1 space-y-1 text-xs text-pb-text-sec whitespace-normal">
+                        <p x-show="task.scope" x-text="task.scope"></p>
+                        <p x-show="task.summary" x-text="task.summary"></p>
+                        <p x-show="task.wait_reason" x-text="task.wait_reason"></p>
+                        <details x-show="task.exceptions?.length" class="mt-1">
+                          <summary class="cursor-pointer font-medium text-pb-warning" x-text="'Review items (' + (task.exceptions?.length || 0) + ')'"></summary>
+                          <ul class="mt-2 space-y-2">
+                            <template x-for="(item, i) in task.exceptions || []" :key="i">
+                              <li>
+                                <a class="text-pb-accent underline" :href="item.url" x-text="item.title"></a>
+                                <p x-text="item.reason"></p>
+                              </li>
+                            </template>
+                          </ul>
+                          <p x-show="task.omitted" x-text="task.omitted + ' more items. Check System logs.'"></p>
+                        </details>
+                        <details x-show="task.recent_runs?.length">
+                          <summary class="cursor-pointer font-medium text-pb-text">Recent runs</summary>
+                          <ul class="mt-2 space-y-2">
+                            <template x-for="run in task.recent_runs || []" :key="run.ended">
+                              <li>
+                                <p class="font-medium text-pb-text" x-text="new Date(run.ended).toLocaleString() + ' · ' + run.status + ' · ' + formatDuration(run.duration)"></p>
+                                <p x-show="run.summary" x-text="run.summary"></p>
+                              </li>
+                            </template>
+                          </ul>
+                        </details>
+                      </div>
                       <template x-if="task.sweep_progress">
                         <div
                           class="mt-2 space-y-0.5 text-xs text-pb-text-sec"
@@ -243,6 +271,7 @@ function taskManager(initialTasks) {
 
     nextDueTask() {
       return this.scheduled
+        .map(task => ({ ...task, next_run_time: task.resume_at || task.sweep_progress?.next_batch_at || task.next_run_time }))
         .filter(task => !!task.next_run_time)
         .sort((a, b) => {
           const aTime = _pb.parseDate(a.next_run_time);
@@ -279,6 +308,8 @@ function taskManager(initialTasks) {
       if (task.last_status === 'waiting' || task.sweep_progress?.state === 'waiting') return 'waiting';
       if (task.last_status === 'cancelled') return 'interrupted';
       if (task.last_status === 'failed') return 'failed';
+      if (task.last_status === 'review' || task.last_status === 'partial') return task.last_status;
+      if (task.scope && !task.summary) return 'legacy';
       return 'healthy';
     },
 
@@ -308,13 +339,14 @@ function taskManager(initialTasks) {
     },
 
     taskDurationLabel(task) {
+      if (task.elapsed != null) return this.formatDuration(task.elapsed);
       if (this.isTaskRunning(task)) return 'In progress';
       if (this.isTaskQueued(task)) return 'Pending queue';
       return task.last_duration_seconds != null ? this.formatDuration(task.last_duration_seconds) : '—';
     },
 
     taskNextExecutionLabel(task) {
-      const continuation = task.sweep_progress?.next_batch_at;
+      const continuation = task.resume_at || task.sweep_progress?.next_batch_at;
       const nextRun = continuation || task.next_run_time;
       return nextRun ? this.timeAgo(nextRun) : '—';
     },
@@ -324,7 +356,10 @@ function taskManager(initialTasks) {
       if (state === 'running') return 'Running';
       if (state === 'queued') return 'Queued';
       if (state === 'deferred') return 'Deferred';
-      if (state === 'waiting') return 'Paused between batches';
+      if (state === 'waiting') return task.wait_reason ? 'Waiting' : 'Paused between batches';
+      if (state === 'partial') return 'Partial';
+      if (state === 'review') return 'Needs review';
+      if (state === 'legacy') return 'Completed';
       if (state === 'interrupted') return 'Interrupted';
       if (state === 'failed') return 'Failed';
       if (state === 'idle') return 'Never run';
@@ -337,6 +372,8 @@ function taskManager(initialTasks) {
       if (state === 'queued') return 'pill-neutral';
       if (state === 'deferred') return 'pill-warning';
       if (state === 'waiting') return 'pill-warning';
+      if (state === 'partial' || state === 'review') return 'pill-warning';
+      if (state === 'legacy') return 'pill-neutral';
       if (state === 'interrupted') return 'pill-warning';
       if (state === 'failed') return 'pill-error';
       if (state === 'idle') return 'pill-neutral';
@@ -348,7 +385,7 @@ function taskManager(initialTasks) {
         return task.manual_run_disabled_reason;
       }
       if (this.taskState(task) === 'running') {
-        return 'A manual run from this page is already in progress. Wait for it to finish, then refresh if you need the newest schedule state.';
+        return 'This task is already running.';
       }
       if (this.taskState(task) === 'queued') {
         const position = Number.isInteger(task.manual_queue_position) ? task.manual_queue_position : null;
@@ -366,8 +403,10 @@ function taskManager(initialTasks) {
         return 'The most recent execution failed. Review the dependency it relies on before you trigger it again.';
       }
       if (task.last_status === 'waiting') {
-        return 'This sweep is paused between bounded batches and will continue automatically at the displayed time. Run now advances the next batch early.';
+        return 'This task will resume automatically. Run now does not bypass provider limits.';
       }
+      if (task.last_status === 'review' || task.last_status === 'partial') return task.summary || 'Review the last run.';
+      if (task.scope && !task.summary) return 'No detailed outcome was recorded for this run.';
       return 'The most recent execution completed normally. Use Run now when you need fresh state before the next scheduled window.';
     },
 

@@ -13,7 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from pullbox.config import get_settings
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataSource
 from pullbox.core.metadata_identity_state import IdentityVerificationState
-from pullbox.core.scheduler import scheduled_task
+from pullbox.core.scheduler import TaskExecutionResult, scheduled_task
 from pullbox.database import get_session_factory
 from pullbox.models.library import LibraryRoot
 from pullbox.models.story_arc import StoryArc, StoryArcExternalIdentity, StoryArcLifecycle
@@ -243,15 +243,15 @@ async def _refresh_arc(factory: async_sessionmaker[AsyncSession], arc_id: int) -
         raise
 
 
-async def sync_story_arc_metadata() -> None:
+async def sync_story_arc_metadata() -> TaskExecutionResult:
     """Refresh each eligible arc once, isolating source failures per arc."""
     factory = get_session_factory()
     if await has_active_import_scheduler_protection(factory):
-        return
+        return TaskExecutionResult("deferred", "Import in progress.")
     async with factory() as session:
         ceiling = await session.scalar(select(func.max(StoryArc.id)).where(*_active_monitored()))
     if ceiling is None:
-        return
+        return TaskExecutionResult(summary="No monitored story arcs due.")
     cursor = refreshed = added = failed = skipped = 0
     while cursor < ceiling:
         async with factory() as session:
@@ -267,7 +267,7 @@ async def sync_story_arc_metadata() -> None:
             break
         for arc_id in ids:
             if await has_active_import_scheduler_protection(factory):
-                return
+                return TaskExecutionResult("deferred", "Import in progress.")
             cursor = arc_id
             try:
                 result = await _refresh_arc(factory, arc_id)
@@ -296,6 +296,10 @@ async def sync_story_arc_metadata() -> None:
         failed=failed,
         skipped=skipped,
     )
+    return TaskExecutionResult(
+        status="partial" if failed and refreshed else "failed" if failed else "completed",
+        summary=f"{refreshed} refreshed, {added} added, {failed} failed, {skipped} skipped.",
+    )
 
 
 @scheduled_task(
@@ -305,5 +309,5 @@ async def sync_story_arc_metadata() -> None:
     hour=1,
     minute=30,
 )
-async def scheduled_sync_story_arc_metadata() -> None:
-    await sync_story_arc_metadata()
+async def scheduled_sync_story_arc_metadata() -> TaskExecutionResult:
+    return await sync_story_arc_metadata()

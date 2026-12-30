@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
+from pydantic import TypeAdapter
 from sqlalchemy import func, select
 
-from pullbox.core.scheduler import get_scheduler
+from pullbox.core.scheduler import TaskExecutionResult, get_scheduler
 from pullbox.models.config import SystemConfig
 from pullbox.models.series import Series
 
@@ -18,7 +19,16 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.sql.elements import ColumnElement
 
+    from pullbox.core.scheduler_stats import TaskStatus
+
 TASK_IDS = ("sync_new_issues", "refresh_metadata")
+
+
+@dataclass
+class SweepException:
+    series_id: int
+    reason: str
+    issue_id: int | None = None
 
 
 @dataclass
@@ -27,13 +37,62 @@ class MetadataSweep:
     upper_bound: int = 0
     retry_at: float = 0.0
     active: bool = False
+    started_at: float = 0
+    ended_at: float = 0
+    batches: int = 0
+    total: int = 0
+    checked: int = 0
+    skipped: int = 0
+    added: int = 0
+    failed: int = 0
+    reviews: int = 0
+    exceptions: list[SweepException] = field(default_factory=list)
+    omitted: int = 0
+    wait_reason: str = ""
+
+    def record(self, entries: list[SweepException], *, failed: bool = False) -> None:
+        self.failed += int(failed)
+        self.reviews += int(not failed and bool(entries))
+        room = max(0, 100 - len(self.exceptions))
+        self.exceptions.extend(entries[:room])
+        self.omitted += max(0, len(entries) - room)
+
+    def result(self) -> TaskExecutionResult:
+        elapsed = max(0.0, (self.ended_at or datetime.now(UTC).timestamp()) - self.started_at)
+        parts = [
+            f"{self.checked} of {max(self.checked, self.total)} series checked",
+            f"{self.added} new issues",
+        ]
+        for count, label in (
+            (self.skipped, "skipped"),
+            (self.reviews, "need review"),
+            (self.failed, "failed"),
+        ):
+            if count:
+                parts.append(f"{count} {label}")
+        status: TaskStatus
+        if self.active:
+            status = "waiting"
+        elif self.failed and self.failed >= self.checked - self.skipped:
+            status = "failed"
+        elif self.failed or (self.reviews and self.reviews < self.checked - self.skipped):
+            status = "partial"
+        elif self.reviews:
+            status = "review"
+        else:
+            status = "completed"
+        return TaskExecutionResult(
+            status, ", ".join(parts) + ".", elapsed if self.started_at else None
+        )
+
+
+_SWEEP = TypeAdapter(MetadataSweep)
 
 
 async def load_sweep(session: AsyncSession, task_id: str) -> MetadataSweep:
     row = await session.get(SystemConfig, f"metadata_sweep_{task_id}")
     try:
-        data = json.loads(row.value) if row else {}
-        state = MetadataSweep(**data)
+        state = _SWEEP.validate_json(row.value, strict=True) if row else MetadataSweep()
         if (
             type(state.cursor) is int
             and type(state.upper_bound) is int
@@ -55,9 +114,20 @@ async def start_sweep(
     state = await load_sweep(session, task_id)
     if not state.active:
         predicate = eligible if eligible is not None else Series.comicvine_id.isnot(None)
-        upper = await session.scalar(select(func.max(Series.id)).where(predicate))
-        state = MetadataSweep(upper_bound=upper or 0, active=True)
+        upper, total = (
+            await session.execute(
+                select(func.max(Series.id), func.count(Series.id)).where(predicate)
+            )
+        ).one()
+        state = MetadataSweep(
+            upper_bound=upper or 0,
+            total=total,
+            active=True,
+            started_at=datetime.now(UTC).timestamp(),
+        )
         await save_sweep(session, task_id, state)
+    elif not state.started_at:
+        state.started_at = datetime.now(UTC).timestamp()
     await session.commit()
     return state
 

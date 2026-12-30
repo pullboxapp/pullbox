@@ -14,6 +14,7 @@ from pullbox.core.metadata_identity import IdentityNamespace as Namespace
 from pullbox.core.metadata_identity import MetadataEntityKind as Kind
 from pullbox.core.metadata_identity import MetadataSource as Source
 from pullbox.models import Issue, MetadataSeriesRetry, Series
+from pullbox.models.config import SystemConfig
 from pullbox.models.issue import IssueStatus
 from pullbox.models.metadata_identity import SeriesExternalIdentity
 from pullbox.models.metadata_source import MetadataSourceConfig
@@ -214,7 +215,7 @@ async def test_scheduled_failure_is_atomic_and_keeps_source_retry(scheduled, ope
     started = datetime.now(UTC).timestamp()
     result = await metadata_task.refresh_metadata()
     auth = status is SourceStatus.AUTHENTICATION_FAILED
-    assert result.status == ("completed" if auth else "waiting")
+    assert result.status == ("review" if auth else "waiting")
     async with factory() as session:
         state = await load_sweep(session, "refresh_metadata")
         assert state.cursor == state.upper_bound == series_id
@@ -266,12 +267,43 @@ async def test_structural_catalog_failure_does_not_search_or_change_owned_issues
     adapter.data.issues[0].issue_number_text = "99"
     result = await metadata_task.refresh_metadata()
     assert adapter.calls, "A native series must be evaluated rather than silently skipped"
-    assert result.status == "completed"
+    assert result.status == "review"
     scheduler._scheduler.add_job.assert_not_called()
     async with factory() as session:
         assert (await load_metadata_baseline(session, Kind.SERIES, series_id)).revision == 1
         assert (await session.scalar(select(Issue))).issue_number_text == "1"
         assert (await load_sweep(session, "refresh_metadata")).cursor == series_id
+
+
+async def test_saved_refresh_interval_controls_eligibility(scheduled):
+    factory, adapter, _ = scheduled
+    sid, data = await add_series(factory)
+    offer(adapter, data)
+    async with factory.begin() as db:
+        db.add(SystemConfig(key="metadata_refresh_days", value="7", value_type="int"))
+        (await db.get(Series, sid)).metadata_last_refreshed = datetime.now(UTC) - timedelta(days=9)
+    await metadata_task.refresh_metadata()
+    assert adapter.calls
+
+
+async def test_unmonitored_catalog_is_opt_in_and_never_searches(scheduled):
+    factory, adapter, scheduler = scheduled
+    _, data = await add_series(factory, monitored=False)
+    offer(adapter, data)
+    await metadata_task.sync_new_issues()
+    assert not adapter.calls
+    async with factory.begin() as db:
+        db.add(SystemConfig(key="metadata_sync_unmonitored", value="true", value_type="bool"))
+    await metadata_task.refresh_metadata()
+    assert not adapter.calls
+    await metadata_task.sync_new_issues()
+    assert adapter.calls
+    scheduler._scheduler.add_job.assert_not_called()
+    async with factory() as db:
+        assert [i.status for i in await db.scalars(select(Issue).order_by(Issue.id))] == [
+            IssueStatus.OWNED,
+            IssueStatus.SKIPPED,
+        ]
 
 
 async def test_disabling_last_source_clears_a_durable_cooldown(scheduled):

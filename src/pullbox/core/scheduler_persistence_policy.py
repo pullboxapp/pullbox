@@ -66,11 +66,18 @@ def should_persist_task_stat(
     if reason == "completed":
         if task_id not in last_persisted_at or not last_status:
             return True
-        if last_status in {"failed", "cancelled"}:
+        if last_status in {"failed", "cancelled", "review", "partial", "waiting", "deferred"}:
             return True
         return coarse_persist_due(
             task_id,
             last_persisted_at,
+            now=now,
+            hot_task_persist_window_seconds=hot_task_persist_window_seconds,
+        )
+    if reason in {"review", "partial"} and last_status == reason:
+        return coarse_persist_due(
+            task_id,
+            last_persisted_at=last_persisted_at,
             now=now,
             hot_task_persist_window_seconds=hot_task_persist_window_seconds,
         )

@@ -29,6 +29,8 @@ DEFAULT_SYSTEM_CONFIG: dict[str, tuple[str, str]] = {
     "stall_timeout_hours": ("1", "int"),
     # Metadata
     "metadata_refresh_days": ("7", "int"),
+    "metadata_sync_unmonitored": ("false", "bool"),
+    "metadata_scheduled_locg_live": ("false", "bool"),
     "metadata_journal_retention_days": ("30", "int"),
     "series_sidecars_on_refresh": ("false", "bool"),
     "metadata_sync_comics": ("false", "bool"),

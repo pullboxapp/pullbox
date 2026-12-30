@@ -123,7 +123,7 @@ async def test_auth_failure_does_not_schedule_automatic_retry(isolated, monkeypa
 
     adapter.series = rejected
     result = await getattr(metadata_task, task_id)()
-    assert result.status == "completed", "Bad credentials require configuration, not timed retry"
+    assert result.status == "review", "Bad credentials require configuration, not timed retry"
     calls = list(adapter.calls)
     await getattr(metadata_task, task_id)()
     assert adapter.calls == calls, "Starting another sweep must not repeat known-bad credentials"

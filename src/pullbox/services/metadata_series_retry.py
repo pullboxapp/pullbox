@@ -18,10 +18,20 @@ from pullbox.models.series import IssueCatalogState
 from pullbox.schemas.metadata_sources import SourceOutcome, SourceStatus
 from pullbox.services.metadata_account_admission import account_key
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
+from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_sources import SourceRuntime, load_source_runtime
 from pullbox.services.metadata_writer_identity import metadata_write_scope
 
 TRANSIENT = {SourceStatus.RATE_LIMITED, SourceStatus.TIMEOUT, SourceStatus.UNAVAILABLE}
+
+
+def timed_retry(outcome: SourceOutcome) -> bool:
+    # An invalid or missing local dump needs operator attention, not a 5-minute loop.
+    return outcome.status in TRANSIENT and not (
+        outcome.source in {MetadataSource.COMICVINE_LOCAL, MetadataSource.GCD_LOCAL}
+        and outcome.status is SourceStatus.UNAVAILABLE
+        and not outcome.retry_after_seconds
+    )
 
 
 def config_key(runtime: SourceRuntime) -> str:
@@ -178,7 +188,11 @@ async def admit_retry(
     ]
     return RetryAdmission(
         MetadataSourceRegistry(
-            selected, gcd_api_enabled=gcd_api_enabled, revalidate_reads=True, total_timeout=60
+            selected,
+            gcd_api_enabled=gcd_api_enabled,
+            revalidate_reads=True,
+            total_timeout=60,
+            read_cache=source_read_cache(session),
         ),
         keys,
         tuple(RetryToken(row.id, row.source, row.revision) for row in rows),
@@ -199,7 +213,7 @@ async def settle_retry(
     failures = {
         item.source.value: item
         for item in outcomes
-        if item.status in TRANSIENT | {SourceStatus.AUTHENTICATION_FAILED}
+        if timed_retry(item) or item.status is SourceStatus.AUTHENTICATION_FAILED
     }
     now = datetime.now(UTC)
     pending: dict[str, tuple[str, datetime | None, str]] = {}

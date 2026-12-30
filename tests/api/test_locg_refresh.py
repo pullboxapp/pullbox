@@ -764,6 +764,69 @@ async def test_disabled_reader_never_uses_locg(book, authenticated_client, sec_a
     assert not reader.mock_calls
 
 
+async def test_scheduled_locg_requires_opt_in_and_reuses_verified_pages(
+    book, sec_db, sec_app, monkeypatch
+):
+    from unittest.mock import MagicMock
+
+    from pullbox.models.config import SystemConfig
+    from pullbox.tasks import metadata_task
+
+    reader, sid, _ = book
+    monkeypatch.setattr(metadata_task, "get_session_factory", lambda: sec_db)
+    from pullbox.core.metadata_scheduling import in_background_sync
+
+    async def catalog(*args, **kwargs):
+        assert in_background_sync()
+        return reader.catalog.return_value
+
+    reader.catalog.side_effect = catalog
+    monkeypatch.setattr(metadata_task, "_locg", sec_app.state.locg_discovery)
+    monkeypatch.setattr("pullbox.tasks.metadata_sweep_state.get_scheduler", MagicMock())
+    async with sec_db.begin() as db:
+        (await db.get(Series, sid)).monitored = True
+    result = await metadata_task.sync_new_issues()
+    assert result.status == "completed" and "skipped" in result.summary
+    assert not reader.mock_calls
+    async with sec_db.begin() as db:
+        db.add(SystemConfig(key="metadata_scheduled_locg_live", value="true", value_type="bool"))
+    result = await metadata_task.sync_new_issues()
+    assert result.status == "completed"
+    reader.catalog.assert_awaited_once()
+    reader.issue_details.assert_not_awaited()
+    reader.reset_mock()
+    async with sec_db.begin() as db:
+        (await db.get(SystemConfig, "metadata_scheduled_locg_live")).value = "false"
+    result = await metadata_task.sync_new_issues()
+    assert result.status == "completed" and "skipped" not in result.summary
+    assert not reader.mock_calls
+
+
+async def test_scheduled_locg_timed_pause_keeps_deadline(book, sec_db, sec_app, monkeypatch):
+    from unittest.mock import MagicMock
+
+    from pullbox.models.config import SystemConfig
+    from pullbox.providers.metadata.locg import LocgPausedError
+    from pullbox.tasks import metadata_task
+    from pullbox.tasks.metadata_sweep_state import load_sweep
+
+    reader, sid, _ = book
+    reader.catalog.side_effect = LocgPausedError(600, hourly=True)
+    monkeypatch.setattr(metadata_task, "get_session_factory", lambda: sec_db)
+    monkeypatch.setattr(metadata_task, "_locg", sec_app.state.locg_discovery)
+    monkeypatch.setattr("pullbox.tasks.metadata_sweep_state.get_scheduler", MagicMock())
+    async with sec_db.begin() as db:
+        (await db.get(Series, sid)).monitored = True
+        db.add(SystemConfig(key="metadata_scheduled_locg_live", value="true", value_type="bool"))
+    assert (await metadata_task.sync_new_issues()).status == "waiting"
+    async with sec_db() as db:
+        state = await load_sweep(db, "sync_new_issues")
+        assert state.retry_at >= state.started_at + 600
+        assert not state.exceptions
+    assert (await metadata_task.sync_new_issues()).status == "waiting"
+    reader.catalog.assert_awaited_once()
+
+
 async def test_noninteractive_calls_never_request_locg(
     book, sec_db, unauthenticated_client, sec_api_key
 ):

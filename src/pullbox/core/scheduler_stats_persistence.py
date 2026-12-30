@@ -19,6 +19,7 @@ from pullbox.core.scheduler_error_helpers import (
     is_missing_task_stats_table_error,
     is_unusable_persist_error,
 )
+from pullbox.core.scheduler_history import save_run
 from pullbox.core.scheduler_stats import (
     TaskStats,
     load_legacy_task_stats_sidecar,
@@ -180,6 +181,7 @@ async def upsert_task_stat_row(session: Any, task_id: str, stats: TaskStats) -> 
         },
     )
     await session.execute(stmt)
+    await save_run(session, task_id, stats)
 
 
 def resolve_runtime_db_url(default_db_url: str, session_factory: Any) -> str:

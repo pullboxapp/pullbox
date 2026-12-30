@@ -38,13 +38,27 @@
   ) %}
     <form x-data="dirtyForm()" @input="checkDirty()" @change="checkDirty()" @submit.prevent="saveConfig($el).then(() => markClean())">
       <div class="settings-rows settings-rows-align-end">
-        {% call settings_row(label="Refresh Interval") %}
+        {% call settings_row(label="Refresh Interval", help="Check monitored series for missing metadata after this many days. Sync New Issues also checks their catalogs daily.") %}
           <div class="flex items-center gap-2">
             <input type="number" name="metadata_refresh_days" aria-label="Refresh Interval" value="{{ configs.get('metadata_refresh_days', '7') }}" min="1" max="90" class="input-pb w-24">
             <span class="text-sm text-pb-text-sec">days</span>
           </div>
         {% endcall %}
 
+        {% call settings_row(label="Check unmonitored catalogs", help="Include unmonitored series in Sync New Issues. New issues stay skipped. This does not enable searches or scheduled metadata refresh for those series.") %}
+          <input type="hidden" name="metadata_sync_unmonitored" value="false">
+          <label class="relative inline-flex items-center">
+            <input type="checkbox" role="switch" class="peer toggle-input" name="metadata_sync_unmonitored" value="true" aria-label="Check unmonitored catalogs" {% if configs.get('metadata_sync_unmonitored', 'false')|lower in ['true', '1'] %}checked{% endif %}>
+            <span class="toggle-switch"></span>
+          </label>
+        {% endcall %}
+        {% call settings_row(label="Allow scheduled LOCG lookups", help="When LOCG is enabled, both scheduled tasks use cached catalogs first. Turn this on to allow live catalog and series lookups when needed. Interactive requests keep priority.") %}
+          <input type="hidden" name="metadata_scheduled_locg_live" value="false">
+          <label class="relative inline-flex items-center">
+            <input type="checkbox" role="switch" class="peer toggle-input" name="metadata_scheduled_locg_live" value="true" aria-label="Allow scheduled LOCG lookups" {% if configs.get('metadata_scheduled_locg_live', 'false')|lower in ['true', '1'] %}checked{% endif %}>
+            <span class="toggle-switch"></span>
+          </label>
+        {% endcall %}
         {% call settings_row(label="Synchronize series.json", help="Update series.json in managed folders when you save or refresh series metadata. Folders kept in place are never changed.") %}
           <input type="hidden" name="series_sidecars_on_refresh" value="false">
           <label class="relative inline-flex items-center">

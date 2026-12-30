@@ -48,6 +48,7 @@ def build_scheduled_task_views(
                 "last_execution": stats.last_execution,
                 "last_duration_seconds": stats.last_duration_seconds,
                 "last_status": stats.last_status,
+                **({"summary": stats.summary} if stats.summary else {}),
                 "last_missed_at": stats.last_missed_at,
                 "missed_count": stats.missed_count,
                 "last_overlap_at": stats.last_overlap_at,

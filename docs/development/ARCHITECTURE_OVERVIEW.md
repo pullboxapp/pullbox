@@ -1080,6 +1080,21 @@ only, preserving existing descriptive values and user overrides. Its metadata
 write and sweep checkpoint commit together before search scheduling or optional
 cover-cache work. Structured source failures preserve durable retry deadlines;
 disabling the last eligible source clears the continuation.
+Refresh Metadata uses the configured refresh interval (default seven days)
+and monitored series only. Sync New Issues also defaults to monitored series;
+checking unmonitored catalogs is opt-in and never schedules searches for them.
+When LOCG is enabled, scheduled checks use verified cached catalog pages by
+default. Live lookups require a separate opt-in and use the existing background
+request budget. No scheduled issue-detail scrape is part of these sweeps.
+Unavailable local catalogs without retry deadlines need review, not a timed
+retry loop. Timed provider holds and incomplete catalogs retain continuations.
+
+System > Tasks shows the logical sweep across batches, including elapsed time,
+the next continuation and up to 100 actionable exceptions. The scheduler keeps
+the last eight persisted run summaries per task, subject to the existing write
+throttle for frequent tasks. Waiting batches are not separate completed runs.
+Prior task records without summaries are not retroactively rated.
+
 The daily issue sweep uses the same configured-source eligibility, with partial
 windows where a valid source checkpoint permits them. Native and local sources
 do not require a ComicVine API key. Failed sources retain their checkpoints,

@@ -11,6 +11,26 @@ from tests.e2e.pages.settings import SettingsPage
 pytestmark = pytest.mark.e2e
 
 
+def test_scheduled_catalog_settings_are_independent(authed_page, seeded_server):
+    page = authed_page
+    SettingsPage(page, seeded_server).goto("metadata")
+    catalog = page.get_by_role("switch", name="Check unmonitored catalogs")
+    live = page.get_by_role("switch", name="Allow scheduled LOCG lookups")
+    save = page.get_by_role("button", name="Save refresh settings")
+    expect(catalog).not_to_be_checked()
+    expect(live).not_to_be_checked()
+    for setting in [catalog, live]:
+        setting.press("Space")
+        save.click()
+        expect(save).to_be_disabled()
+        page.reload()
+        expect(setting).to_be_checked()
+        expect(live if setting is catalog else catalog).not_to_be_checked()
+        setting.press("Space")
+        save.click()
+        expect(save).to_be_disabled()
+
+
 @pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 320)])
 def test_publisher_alias_settings(authed_page, seeded_server, theme, width):
     page = authed_page
