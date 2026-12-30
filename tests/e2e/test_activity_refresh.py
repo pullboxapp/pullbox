@@ -193,6 +193,34 @@ def test_activity_accessible_name_includes_visible_count(activity_page):
     expect(button).to_have_accessible_name("Background activity: 2 background operations active")
 
 
+def test_utility_partial_and_pause_in_progress_are_not_success_or_resumable(activity_page):
+    page = activity_page
+    data = payload(ids=[1, 2])
+    data["operations"][0].update(
+        operation_type="utility",
+        operation_key="a" * 32,
+        title="File synchronization",
+        state="completed",
+        tone="warning",
+        detail_snapshot={"job_type": "file_metadata", "outcome": "partial", "controls": []},
+    )
+    data["operations"][1].update(
+        operation_type="utility",
+        operation_key="b" * 32,
+        title="Mass rename",
+        detail_snapshot={"job_type": "mass_rename", "outcome": "pausing", "controls": ["cancel"]},
+    )
+    resolve(page, 0, data)
+    page.get_by_test_id("header-activity").locator(":scope > button").click()
+    resolve(page, 1, data)
+    page.clock.run_for(200)
+    panel = page.get_by_test_id("header-activity-popover")
+    expect(panel.get_by_text("Partial", exact=True)).to_be_visible()
+    expect(panel.get_by_text("Pausing", exact=True)).to_be_visible()
+    expect(panel.get_by_role("button", name="Cancel", exact=True)).to_be_visible()
+    expect(panel.get_by_role("button", name="Resume", exact=True)).to_have_count(0)
+
+
 def test_metadata_wait_uses_configured_clock_and_rejects_duplicate_controls(
     activity_page, tmp_path
 ):

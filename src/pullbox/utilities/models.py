@@ -184,6 +184,10 @@ class UtilityJob(Base):
         return fields
 
     @property
+    def processed_items(self) -> int:
+        return (self.completed_items or 0) + (self.failed_items or 0) + (self.skipped_items or 0)
+
+    @property
     def progress_pct(self) -> float:
         """Percentage of items processed (completed + failed + skipped).
 
@@ -192,10 +196,7 @@ class UtilityJob(Base):
         total = self.total_items or 0
         if total == 0:
             return 0.0
-        completed = self.completed_items or 0
-        failed = self.failed_items or 0
-        skipped = self.skipped_items or 0
-        return min((completed + failed + skipped) / total * 100, 100.0)
+        return min(self.processed_items / total * 100, 100.0)
 
     @property
     def is_terminal(self) -> bool:

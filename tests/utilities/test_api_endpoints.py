@@ -604,22 +604,25 @@ class TestControlEdgeCases:
             await mgr.pause_job(db_session, "ghost-id")
 
     @pytest.mark.asyncio
-    async def test_resume_route_dispatches_resumed_job(self) -> None:
+    async def test_resume_route_dispatches_resumed_job(self, db_session: AsyncSession) -> None:
         from pullbox.utilities import router as utilities_router
 
         mgr = MagicMock()
         mgr.resume_job = AsyncMock()
         mgr.dispatch_next = AsyncMock()
         set_queue_manager(mgr)
+        db_session.add(_make_job(job_id="ctrl-e4", state=JobState.PAUSED))
+        await db_session.flush()
 
         response = await utilities_router.resume_job(
             job_id="ctrl-e4",
+            request=MagicMock(),
             _user=MagicMock(),
-            session=MagicMock(),
+            session=db_session,
         )
 
         assert response == {"status": "queued", "job_id": "ctrl-e4"}
-        mgr.resume_job.assert_awaited_once()
+        mgr.resume_job.assert_awaited_once_with(db_session, "ctrl-e4")
 
         await asyncio.sleep(0.15)
 

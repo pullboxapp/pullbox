@@ -120,6 +120,19 @@ async def seeded_jobs(
 
 
 @pytest.mark.asyncio
+async def test_queue_returns_only_active_jobs_and_shared_counts(
+    authenticated_client, seeded_jobs: None
+) -> None:  # type: ignore[no-untyped-def]
+    response = await authenticated_client.get("/api/v1/utilities/queue/jobs")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["stats"] == {"running": 1, "queued": 0, "paused": 0, "total_completed": 3}
+    assert [job["id"] for job in data["jobs"]] == ["running-1"]
+    assert data["jobs"][0]["controls"] == ["pause", "cancel"]
+    assert "config" not in data["jobs"][0]
+
+
+@pytest.mark.asyncio
 async def test_clear_history_deletes_only_terminal_jobs(
     authenticated_client,
     sec_db: async_sessionmaker,

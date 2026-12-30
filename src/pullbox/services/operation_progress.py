@@ -225,7 +225,12 @@ async def publish_operation_progress(
             indeterminate=False,
         )
 
-    if update.state is OperationProgressState.COMPLETED:
+    # A utility may finish with unprocessed items. Keep its actual counters.
+    if update.state is OperationProgressState.COMPLETED and not (
+        update.operation_type is OperationProgressType.UTILITY
+        and overall.total is not None
+        and update.detail_snapshot.get("job_type")
+    ):
         overall = _NormalizedMeasure(
             current=overall.total if overall.total is not None else overall.current,
             total=overall.total,

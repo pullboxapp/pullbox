@@ -18,6 +18,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from pullbox.services.utility_operation_progress import project_utility_operation_progress
 from pullbox.utilities import file_convert_receipts, integrity_receipts, permission_recovery
 from pullbox.utilities.base_executor import (
     ApplyResult,
@@ -397,6 +398,7 @@ class RollbackExecutor(JobExecutor):
             parent_job.state = JobState.ROLLING_BACK
             parent_job.state = JobState.ROLLED_BACK
             parent_job.completed_at = datetime.now(UTC).isoformat()
+            await project_utility_operation_progress(session, parent_job)
             persist_runtime_utility_log(
                 session,
                 configured_level=configured_level,

@@ -23,20 +23,20 @@
     <div data-testid="utilities-gauges" class="utilities-gauges">
       <div class="utilities-gauge">
         <div class="utilities-gauge-ring utilities-gauge-ring-success">
-          <span class="utilities-gauge-value">{{ initial_stats.running|default(0) }}</span>
+          <span class="utilities-gauge-value" data-utility-stat="running">{{ initial_stats.running|default(0) }}</span>
         </div>
         <span class="utilities-gauge-label">Running</span>
       </div>
       <div class="utilities-gauge">
         <div class="utilities-gauge-ring utilities-gauge-ring-info">
-          <span class="utilities-gauge-value">{{ initial_stats.queued|default(0) }}</span>
+          <span class="utilities-gauge-value" data-utility-stat="queued">{{ initial_stats.queued|default(0) }}</span>
         </div>
         <span class="utilities-gauge-label">Queued</span>
       </div>
       {% if tab in ["queue", "history"] %}
       <div class="utilities-gauge">
         <div class="utilities-gauge-ring utilities-gauge-ring-ink">
-          <span class="utilities-gauge-value">{{ initial_stats.total_completed|default(0) }}</span>
+          <span class="utilities-gauge-value" data-utility-stat="total_completed">{{ initial_stats.total_completed|default(0) }}</span>
         </div>
         <span class="utilities-gauge-label">Done</span>
       </div>

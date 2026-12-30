@@ -4,7 +4,7 @@
   data-testid="utilities-queue-panel"
   x-data="utilitiesQueue({ csrfToken: '{{ csrf_token }}' })"
   @visibilitychange.document="pollQueue()"
-  @series-sync-controlled.window="pollQueue()"
+  @utility-queue-changed.window="loadQueue()"
   class="space-y-6"
 >
   <section data-testid="utilities-queue-active-section" class="space-y-3">
@@ -24,7 +24,9 @@
               </tr>
             </thead>
             <template x-for="job in runningJobs" :key="job.id">
-              <tbody data-testid="utilities-queue-active-job" x-data="{ showExceptions: false }">
+              <tbody data-testid="utilities-queue-active-job" x-data="{ showExceptions: false }"
+                     :id="'utility-job-' + job.id" tabindex="-1"
+                     {% if focus_job_id %}x-init="if (job.id === {{ focus_job_id|tojson|forceescape }}) $nextTick(() => $el.focus())"{% endif %}>
                 <tr class="utilities-queue-row">
                   <td class="c align-top">
                     <span
@@ -75,7 +77,8 @@
                   <td class="r align-top">
                     <div class="utilities-queue-actions">
                       <button
-                        x-show="job.state === 'RUNNING'"
+                        x-show="canControl(job, 'pause')"
+                        :disabled="!!controlBusy[job.id]"
                         x-cloak
                         type="button"
                         data-testid="utilities-queue-active-job-pause"
@@ -91,7 +94,8 @@
                         </svg>
                       </button>
                       <button
-                        x-show="job.state === 'PAUSED'"
+                        x-show="canControl(job, 'resume')"
+                        :disabled="!!controlBusy[job.id]"
                         x-cloak
                         type="button"
                         data-testid="utilities-queue-active-job-resume"
@@ -106,11 +110,11 @@
                         </svg>
                       </button>
                       <button
-                        x-show="['RUNNING','PAUSED','PAUSING','CANCELLING'].includes(job.state)"
+                        x-show="canControl(job, 'cancel')"
                         x-cloak
                         type="button"
                         data-testid="utilities-queue-active-job-cancel"
-                        :disabled="job.state === 'CANCELLING'"
+                        :disabled="!!controlBusy[job.id]"
                         @click="controlJob(job.id, 'cancel')"
                         class="utilities-queue-act-btn utilities-queue-act-btn-danger"
                         data-tip="Cancel job"
@@ -162,7 +166,8 @@
               </tr>
             </thead>
             <template x-for="job in queuedJobs" :key="job.id">
-              <tbody data-testid="utilities-queue-active-job">
+              <tbody data-testid="utilities-queue-active-job" :id="'utility-job-' + job.id" tabindex="-1"
+                     {% if focus_job_id %}x-init="if (job.id === {{ focus_job_id|tojson|forceescape }}) $nextTick(() => $el.focus())"{% endif %}>
                 <tr class="utilities-queue-row">
                   <td class="c align-top">
                     <span class="utilities-queue-led utilities-queue-led-blue"></span>
@@ -175,17 +180,17 @@
                       <span x-show="!job.series_id" x-text="job.display_name"></span>
                     </div>
                     <div class="utilities-queue-job-type" x-text="job.status_message || job.job_type"></div>
-                    <div class="utilities-queue-job-meta" x-text="job.queue_position != null ? '#' + (job.queue_position + 1) + ' in queue' : 'Waiting in queue'"></div>
+                    <div class="utilities-queue-job-meta" x-text="job.resume_at ? stateLabel(job) : job.queue_position != null ? '#' + (job.queue_position + 1) + ' in queue' : 'Waiting in queue'"></div>
                   </td>
                   <td class="c align-top">
-                    <span class="utilities-queue-items" x-text="'0/' + (job.total_items || 0)"></span>
+                    <span class="utilities-queue-items" x-text="processedItems(job) + '/' + (job.total_items || 0)"></span>
                   </td>
                   <td class="align-top utilities-queue-progress-cell">
                     <div class="series-mission-control-bar">
                       <div class="series-mission-control-bar-track">
-                        <div class="series-mission-control-bar-fill series-mission-control-bar-fill-blue" style="width: 0%"></div>
+                        <div class="series-mission-control-bar-fill series-mission-control-bar-fill-blue" :style="'width: ' + (job.progress_pct || 0) + '%'"></div>
                       </div>
-                      <span class="series-mission-control-bar-pct text-pb-text-dim">—</span>
+                      <span class="series-mission-control-bar-pct text-pb-text-dim" x-text="job.progress_pct ? Math.round(job.progress_pct) + '%' : '—'"></span>
                     </div>
                   </td>
                   <td class="align-top">
@@ -193,15 +198,20 @@
                   </td>
                   <td class="r align-top">
                     <div class="utilities-queue-actions">
-                      <button x-show="job.sync_scope === 'artwork'" x-cloak type="button"
+                      <template x-if="canControl(job, 'pause')">
+                        <button type="button"
+                              :disabled="!!controlBusy[job.id]"
                               @click="controlJob(job.id, 'pause')" class="utilities-queue-act-btn"
                               data-tip="Pause job" data-tip-pos="left" aria-label="Pause job">
                         <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                           <path stroke-linecap="round" d="M9 6v12M15 6v12"/>
                         </svg>
-                      </button>
+                        </button>
+                      </template>
                       <button
                         type="button"
+                        x-show="canControl(job, 'cancel')"
+                        :disabled="!!controlBusy[job.id]"
                         @click="controlJob(job.id, 'cancel')"
                         class="utilities-queue-act-btn utilities-queue-act-btn-danger"
                         data-tip="Cancel job"

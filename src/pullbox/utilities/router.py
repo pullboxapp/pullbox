@@ -31,9 +31,10 @@ from pullbox.utilities.job_log_api import (
 )
 from pullbox.utilities.job_queue import JobQueueManager  # noqa: TC001
 from pullbox.utilities.job_responses import (
+    active_queue,
     job_detail_to_response,
     job_to_response,
-    queue_status_to_response,
+    queue_stats,
 )
 from pullbox.utilities.models import (
     JobState,
@@ -48,6 +49,7 @@ from pullbox.utilities.preview_builders import (
     build_mass_rename_preview,
 )
 from pullbox.utilities.schemas import (
+    ActiveQueueResponse,
     ConvertPreviewRequest,
     ConvertPreviewResponse,
     DBCheckPreviewFinding,
@@ -612,12 +614,25 @@ async def get_queue_status(
     session: DbSession,
 ) -> QueueStatusResponse:
     """Get current queue status counts."""
-    result = await session.execute(
-        select(UtilityJob.state, sa_func.count()).group_by(UtilityJob.state)
-    )
-    counts: dict[str, int] = {row[0]: row[1] for row in result.all()}
+    return await queue_stats(session)
 
-    return queue_status_to_response(counts)
+
+@router.get("/queue/jobs", response_model=ActiveQueueResponse)
+async def get_active_queue(
+    request: Request, _user: InteractiveOperatorUser, session: DbSession
+) -> ActiveQueueResponse:
+    snapshot = await active_queue(session)
+    worker = getattr(request.app.state, "series_sync", None)
+    if worker is not None:
+        for job in snapshot.jobs:
+            if (
+                job.job_type == JobType.SERIES_METADATA_SYNC
+                and job.state == JobState.RUNNING
+                and (until := worker.spacing_until(job.id))
+            ):
+                job.status_message = "Waiting for LOCG request spacing"
+                job.resume_at = until.isoformat()
+    return snapshot
 
 
 # ── Converter Preview ──────────────────────────────────────────

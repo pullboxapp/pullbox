@@ -9655,6 +9655,19 @@ function conflictResolutionData(configOrJobId, totalGroups) {
   };
 }
 
+// Older snapshots lack controls. Never infer a resume during a transition.
+function utilityControls(job) {
+  if (Array.isArray(job.controls)) return job.controls;
+  switch (job.state) {
+    case "RUNNING": return ["pause", "cancel"];
+    case "PAUSED": return ["resume", "cancel"];
+    case "QUEUED": return job.job_type === "series_metadata_sync" && job.sync_scope !== "overviews"
+      ? ["pause", "cancel"] : ["cancel"];
+    case "PAUSING": return ["cancel"];
+    default: return [];
+  }
+}
+
 function utilitiesQueue(config) {
   var cfg = config || {};
 
@@ -9674,6 +9687,8 @@ function utilitiesQueue(config) {
     expandedJob: null,
     _pollInterval: null,
     _queueLoading: false,
+    _queueRevision: 0,
+    controlBusy: {},
     _pendingRollbacks: {},
 
     // Log viewer state (shared scope — no separate x-data)
@@ -9750,7 +9765,7 @@ function utilitiesQueue(config) {
     },
 
     _formatEta: function (job) {
-      var done = (job.completed_items || 0) + (job.failed_items || 0) + (job.skipped_items || 0);
+      var done = this.processedItems(job);
       var remaining = (job.total_items || 0) - done;
       if (done === 0 || remaining <= 0 || !job.started_at) return "";
       var started = new Date(job.started_at).getTime();
@@ -9775,15 +9790,19 @@ function utilitiesQueue(config) {
     },
 
     processedItems: function (job) {
-      return (job.completed_items || 0) + (job.failed_items || 0) + (job.skipped_items || 0);
+      return job.processed_items ?? ((job.completed_items || 0) + (job.failed_items || 0) + (job.skipped_items || 0));
+    },
+
+    canControl: function (job, action) {
+      return utilityControls(job).includes(action);
     },
 
     hasMetadataExceptions: function (job) {
       if (job.job_type === "mass_convert_pipeline") {
         return !!(job.skipped_items || job.failed_items);
       }
-      return !job.sync_scope && ["series_metadata_sync", "file_metadata"].includes(job.job_type)
-        && !!(job.warning_count || job.failed_items);
+      return !!job.failed_items || (["series_metadata_sync", "file_metadata", "series_rescan"].includes(job.job_type)
+        && !!job.warning_count);
     },
 
     loadExceptions: async function (id, target) {
@@ -9815,29 +9834,29 @@ function utilitiesQueue(config) {
     },
 
     stateLabel: function (job) {
+      if (job.state === "PAUSING") return "Pausing after current batch...";
+      if (job.state === "CANCELLING") return "Cancelling...";
+      if (job.state === "ROLLING_BACK") return "Rolling back...";
+      const resume = job.state !== "PAUSED" && job.resume_at && Date.parse(job.resume_at) > Date.now()
+        ? " · Resumes " + window._pb.formatFull(job.resume_at) : "";
+      const prefix = job.state === "PAUSED" ? "Paused · " : resume ? "Waiting · " : "";
       if (job.series_id && !job.sync_scope) {
-        const resume = job.resume_at && Date.parse(job.resume_at) > Date.now()
-          ? " · Resumes " + window._pb.formatFull(job.resume_at) : "";
-        return (job.state === "PAUSED" ? "Paused · " : "") + this.processedItems(job)
+        return prefix + this.processedItems(job)
           + " of " + (job.total_items || 0) + " issues checked" + resume;
       }
       if (job.sync_scope === "artwork" || job.sync_scope === "overviews") {
         const saved = job.completed_items || 0;
         const skipped = job.skipped_items || 0;
-        const resume = job.resume_at && Date.parse(job.resume_at) > Date.now()
-          ? " · Resumes " + window._pb.formatFull(job.resume_at) : "";
-        return saved + " saved · " + skipped + " skipped" + resume;
+        return prefix + saved + " saved · " + skipped + " skipped" + resume;
       }
       if (job.state === "RUNNING" && job.total_items > 0) {
         var eta = this._formatEta(job);
-        return (job.completed_items || 0) + " / " + job.total_items + " items" + eta;
+        return this.processedItems(job) + " / " + job.total_items + " processed" + eta;
       }
       if (job.state === "PAUSED") {
-        return "Paused at " + (job.completed_items || 0) + " / " + (job.total_items || 0) + " items";
+        return "Paused at " + this.processedItems(job) + " / " + (job.total_items || 0) + " processed";
       }
       if (job.state === "QUEUED") return "Waiting in queue";
-      if (job.state === "PAUSING") return "Pausing after current batch...";
-      if (job.state === "CANCELLING") return "Cancelling...";
       if (job.state === "COMPLETED" && this.needsAttention(job)) {
         return "Needs attention — " + (job.error_message || "").replace("NEEDS_ATTENTION:", "");
       }
@@ -10196,6 +10215,7 @@ function utilitiesQueue(config) {
     },
 
     destroy: function () {
+      this._queueRevision++;
       clearInterval(this._pollInterval);
       clearTimeout(this._logDebounceTimer);
     },
@@ -10212,18 +10232,25 @@ function utilitiesQueue(config) {
 
     loadQueue: async function () {
       var self = this;
+      const revision = ++self._queueRevision;
       self._queueLoading = true;
       try {
-        var responses = await Promise.all([
-          fetch("/api/v1/utilities/queue", { headers: { "X-CSRF-Token": self.csrfToken() } }),
-          fetch("/api/v1/utilities/jobs?limit=50", { headers: { "X-CSRF-Token": self.csrfToken() } }),
-        ]);
-
-        if (responses[0].ok) {
-          self.stats = await responses[0].json();
-        }
-        if (responses[1].ok) {
-          var data = await responses[1].json();
+        const response = await fetch("/api/v1/utilities/queue/jobs", {
+          headers: { "X-CSRF-Token": self.csrfToken() },
+        });
+        if (response.ok) {
+          const data = await response.json();
+          if (revision !== self._queueRevision) return;
+          if (data.stats) {
+            self.stats = data.stats;
+            for (const key of ["running", "queued", "paused", "total_completed"]) {
+              const value = String(data.stats[key] || 0);
+              const gauge = document.querySelector('[data-utility-stat="' + key + '"]');
+              const dock = document.getElementById("utility-count-" + key);
+              if (gauge) gauge.textContent = value;
+              if (dock) dock.textContent = value;
+            }
+          }
           self.jobs = data.jobs || [];
           Object.keys(self._pendingRollbacks).forEach(function (parentId) {
             var rollbackJob = self.jobs.find(function (candidate) {
@@ -10237,11 +10264,14 @@ function utilitiesQueue(config) {
       } catch (error) {
         console.error("Failed to load utilities queue:", error);
       } finally {
-        self._queueLoading = false;
+        if (revision === self._queueRevision) self._queueLoading = false;
       }
     },
 
     controlJob: async function (jobId, action) {
+      const job = this.jobs.find(item => item.id === jobId);
+      if (!job || !this.canControl(job, action) || this.controlBusy[jobId]) return;
+      this.controlBusy[jobId] = true;
       try {
         var response = await fetch("/api/v1/utilities/jobs/" + jobId + "/" + action, {
           method: "POST",
@@ -10256,9 +10286,12 @@ function utilitiesQueue(config) {
           return;
         }
         showToast({ message: "Job " + action + " requested.", level: "success" });
-        await this.loadQueue();
       } catch (_) {
         showToast({ message: "Failed to " + action + " job.", level: "error" });
+      } finally {
+        window.dispatchEvent(new CustomEvent("utility-activity-changed"));
+        await this.loadQueue();
+        delete this.controlBusy[jobId];
       }
     },
 
@@ -13959,16 +13992,18 @@ function appShell() {
         operation.detail_snapshot?.job_type === "series_metadata_sync";
     },
 
-    canControlActivitySync: function (operation) {
-      return this.isMetadataSync(operation) &&
-        /^[0-9a-f]{32}$/.test(operation.operation_key) &&
-        ["queued", "running", "paused"].includes(operation.state);
+    activityJobControls: function (operation) {
+      if (operation.operation_type !== "utility" || !operation.detail_snapshot?.job_type ||
+          !/^[0-9a-f]{32}$/.test(operation.operation_key) ||
+          !["queued", "running", "paused"].includes(operation.state)) return [];
+      return utilityControls({ ...operation.detail_snapshot, sync_scope: operation.phase,
+        state: operation.state.toUpperCase() });
     },
 
     controlActivitySync: async function (operation, action) {
       const id = operation.operation_key;
       const toggle = operation.state === "paused" ? "resume" : "pause";
-      if (!this.canControlActivitySync(operation) || this.activitySyncBusy[id] ||
+      if (!this.activityJobControls(operation).includes(action) || this.activitySyncBusy[id] ||
           (action !== toggle && action !== "cancel")) return;
       this.activitySyncBusy[id] = true;
       try {
@@ -13982,14 +14017,18 @@ function appShell() {
         if (!response.ok) throw new Error("Synchronization control failed");
       } catch (_) {
         showToast({
-          message: "Could not " + action + (operation.phase === "artwork" ? " artwork" : " metadata") +
-            " synchronization. Check the current job status.",
+          message: "Could not " + action + (this.isMetadataSync(operation)
+            ? (operation.phase === "artwork" ? " artwork" : " metadata") + " synchronization."
+            : " this job.") + " Check the current job status.",
           level: "error",
         });
       } finally {
         delete this.activitySyncBusy[id];
         this.refreshActivity();
-        window.dispatchEvent(new CustomEvent("series-sync-controlled", { detail: id }));
+        window.dispatchEvent(new CustomEvent("utility-queue-changed", { detail: id }));
+        if (this.isMetadataSync(operation)) {
+          window.dispatchEvent(new CustomEvent("series-sync-controlled", { detail: id }));
+        }
       }
     },
 
@@ -14054,7 +14093,8 @@ function appShell() {
 
     activityHasRecentSuccess: function () {
       return this.activityOperations.some(function (operation) {
-        return operation && operation.state === "completed";
+        return operation && operation.state === "completed" && !operation.attention_required &&
+          (!operation.tone || operation.tone === "success");
       });
     },
 
@@ -14106,6 +14146,13 @@ function appShell() {
 
     activityStateLabel: function (operation) {
       if (operation?.detail_snapshot?.recovery_label) return operation.detail_snapshot.recovery_label;
+      if (operation?.operation_type === "utility") {
+        const label = { partial: "Partial", rolled_back: "Rolled back", rolling_back: "Rolling back",
+          pausing: "Pausing", cancelling: "Cancelling" }[operation.detail_snapshot?.outcome];
+        if (label) return label;
+        if (operation.state === "paused") return "Paused";
+        if (operation.state === "completed" && operation.tone === "warning") return "With warnings";
+      }
       if (this.activitySyncDeadline(operation) ||
           (operation?.phase === "artwork" && operation.detail_snapshot?.wait_reason)) return "Waiting";
       if (operation && operation.group_key === "import_metadata") {

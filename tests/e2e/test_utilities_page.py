@@ -111,6 +111,39 @@ async def _seed_utility_jobs(
 class TestUtilitiesPage:
     """Behavior-first E2E checks for the utilities shell."""
 
+    def test_exact_activity_link_finds_and_opens_history_across_pages(
+        self, authed_page, seeded_server: str, tmp_path
+    ) -> None:
+        jobs = [
+            dict(
+                id=f"{i:032x}",
+                job_type="metadata_enrichment",
+                display_name=f"Preview {i}",
+                state="COMPLETED",
+                total_items=3993,
+                skipped_items=3993,
+                created_at="2026-12-01T00:00:00Z",
+                config="{}",
+            )
+            for i in range(1, 55)
+        ]
+        _run_async_blocking(_seed_utility_jobs(jobs))
+        page = authed_page
+        key = jobs[0]["id"]
+        page.goto(f"{seeded_server}/utilities?tab=queue&job_id={key}")
+        expect(page).to_have_url(
+            f"{seeded_server}/utilities?tab=history&job_id={key}#utility-job-{key}"
+        )
+        row = page.locator(f"#utility-job-{key}")
+        expect(row).to_contain_text("3993 / 3993")
+        expect(row.get_by_role("button", name="Toggle job details")).to_have_attribute(
+            "aria-expanded", "true"
+        )
+        expect(row.locator('[data-log-viewer-contract="v1"]')).to_be_visible()
+        page.screenshot(path=tmp_path / "utility-history-focused.png")
+        row.get_by_role("button", name="Toggle job details").click()
+        expect(row.locator('[data-log-viewer-contract="v1"]')).to_be_hidden()
+
     def test_utilities_renders_stable_shell(
         self,
         authed_page,
@@ -293,18 +326,18 @@ class TestUtilitiesPage:
         )
         requests = []
         queue = "/api/v1/utilities/queue"
-        jobs = "/api/v1/utilities/jobs?limit=50"
+        jobs = "/api/v1/utilities/queue/jobs"
         page.on("request", lambda r: requests.append(r.url))
         utilities = UtilitiesPage(page, seeded_server)
         utilities.goto("queue")
         page.wait_for_timeout(5200)
         assert not any(url.endswith((queue, jobs)) for url in requests)
-        with page.expect_response("**" + queue), page.expect_response("**" + jobs):
+        with page.expect_response("**" + jobs):
             page.evaluate("""() => {
                 delete document.hidden;
                 document.dispatchEvent(new Event('visibilitychange'));
             }""")
-        assert sum(url.endswith(queue) for url in requests) == 1
+        assert not any(url.endswith(queue) for url in requests)
         assert sum(url.endswith(jobs) for url in requests) == 1
 
     @pytest.mark.parametrize("initial_state", ["empty", "completed"])
@@ -336,7 +369,7 @@ class TestUtilitiesPage:
                 const originalFetch = window.fetch;
                 window.fetch = async function (...args) {
                     const response = await originalFetch.apply(this, args);
-                    if (String(args[0]).includes('/api/v1/utilities/jobs?limit=50')) {
+                    if (String(args[0]).includes('/api/v1/utilities/queue/jobs')) {
                         await new Promise(resolve => setTimeout(resolve, 500));
                     }
                     return response;
@@ -344,27 +377,18 @@ class TestUtilitiesPage:
             })();"""
         )
         authed_page.route(
-            "**/api/v1/utilities/queue",
+            "**/api/v1/utilities/queue/jobs",
             lambda route: route.fulfill(
                 status=200,
                 content_type="application/json",
                 body=json.dumps(
                     {
-                        "running": 1,
-                        "queued": 1,
-                        "paused": 0,
-                        "total_completed": 0,
-                    }
-                ),
-            ),
-        )
-        authed_page.route(
-            "**/api/v1/utilities/jobs?limit=50",
-            lambda route: route.fulfill(
-                status=200,
-                content_type="application/json",
-                body=json.dumps(
-                    {
+                        "stats": {
+                            "running": 1,
+                            "queued": 1,
+                            "paused": 0,
+                            "total_completed": 0,
+                        },
                         "jobs": [
                             {
                                 "id": "job-log-1",
@@ -495,27 +519,18 @@ class TestUtilitiesPage:
             )
         )
         authed_page.route(
-            "**/api/v1/utilities/queue",
+            "**/api/v1/utilities/queue/jobs",
             lambda route: route.fulfill(
                 status=200,
                 content_type="application/json",
                 body=json.dumps(
                     {
-                        "running": 0,
-                        "queued": 0,
-                        "paused": 0,
-                        "total_completed": 1,
-                    }
-                ),
-            ),
-        )
-        authed_page.route(
-            "**/api/v1/utilities/jobs?limit=50",
-            lambda route: route.fulfill(
-                status=200,
-                content_type="application/json",
-                body=json.dumps(
-                    {
+                        "stats": {
+                            "running": 0,
+                            "queued": 0,
+                            "paused": 0,
+                            "total_completed": 1,
+                        },
                         "jobs": [
                             {
                                 "id": "job-log-2",
@@ -1028,27 +1043,18 @@ class TestUtilitiesPage:
             )
         )
         authed_page.route(
-            "**/api/v1/utilities/queue",
+            "**/api/v1/utilities/queue/jobs",
             lambda route: route.fulfill(
                 status=200,
                 content_type="application/json",
                 body=json.dumps(
                     {
-                        "running": 0,
-                        "queued": 0,
-                        "paused": 0,
-                        "total_completed": 1,
-                    }
-                ),
-            ),
-        )
-        authed_page.route(
-            "**/api/v1/utilities/jobs?limit=50",
-            lambda route: route.fulfill(
-                status=200,
-                content_type="application/json",
-                body=json.dumps(
-                    {
+                        "stats": {
+                            "running": 0,
+                            "queued": 0,
+                            "paused": 0,
+                            "total_completed": 1,
+                        },
                         "jobs": [
                             {
                                 "id": "job-log-download",
@@ -1274,7 +1280,7 @@ class TestUtilitiesPage:
             )
 
         authed_page.route("**/api/v1/utilities/queue", fulfill_queue)
-        authed_page.route("**/api/v1/utilities/jobs?limit=50", fulfill_jobs)
+        authed_page.route("**/api/v1/utilities/queue/jobs", fulfill_jobs)
         authed_page.route("**/api/v1/utilities/jobs/job-log-1/logs**", fulfill_logs)
 
         utilities = UtilitiesPage(authed_page, seeded_server)
@@ -1356,27 +1362,18 @@ class TestUtilitiesPage:
     ) -> None:
         _run_async_blocking(_seed_utility_jobs([]))
         authed_page.route(
-            "**/api/v1/utilities/queue",
+            "**/api/v1/utilities/queue/jobs",
             lambda route: route.fulfill(
                 status=200,
                 content_type="application/json",
                 body=json.dumps(
                     {
-                        "running": 0,
-                        "queued": 0,
-                        "paused": 1,
-                        "total_completed": 0,
-                    }
-                ),
-            ),
-        )
-        authed_page.route(
-            "**/api/v1/utilities/jobs?limit=50",
-            lambda route: route.fulfill(
-                status=200,
-                content_type="application/json",
-                body=json.dumps(
-                    {
+                        "stats": {
+                            "running": 0,
+                            "queued": 0,
+                            "paused": 1,
+                            "total_completed": 0,
+                        },
                         "jobs": [
                             {
                                 "id": "job-paused-1",
@@ -1423,27 +1420,18 @@ class TestUtilitiesPage:
     ) -> None:
         _run_async_blocking(_seed_utility_jobs([]))
         authed_page.route(
-            "**/api/v1/utilities/queue",
+            "**/api/v1/utilities/queue/jobs",
             lambda route: route.fulfill(
                 status=200,
                 content_type="application/json",
                 body=json.dumps(
                     {
-                        "running": 1,
-                        "queued": 1,
-                        "paused": 0,
-                        "total_completed": 2,
-                    }
-                ),
-            ),
-        )
-        authed_page.route(
-            "**/api/v1/utilities/jobs?limit=50",
-            lambda route: route.fulfill(
-                status=200,
-                content_type="application/json",
-                body=json.dumps(
-                    {
+                        "stats": {
+                            "running": 1,
+                            "queued": 1,
+                            "paused": 0,
+                            "total_completed": 2,
+                        },
                         "jobs": [
                             {
                                 "id": "job-running-1",
@@ -1640,26 +1628,11 @@ class TestUtilitiesPage:
         _run_async_blocking(_seed_utility_jobs(history_jobs))
 
         authed_page.route(
-            "**/api/v1/utilities/queue",
+            "**/api/v1/utilities/queue/jobs",
             lambda route: route.fulfill(
                 status=200,
                 content_type="application/json",
-                body=json.dumps(
-                    {
-                        "running": 0,
-                        "queued": 0,
-                        "paused": 0,
-                        "total_completed": 3,
-                    }
-                ),
-            ),
-        )
-        authed_page.route(
-            "**/api/v1/utilities/jobs?limit=50",
-            lambda route: route.fulfill(
-                status=200,
-                content_type="application/json",
-                body=json.dumps({"jobs": history_jobs, "total": len(history_jobs)}),
+                body=json.dumps({"jobs": [], "stats": {"total_completed": len(history_jobs)}}),
             ),
         )
 

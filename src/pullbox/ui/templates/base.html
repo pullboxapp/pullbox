@@ -298,6 +298,7 @@
       {#- Persistent global background activity -#}
       <div
         data-testid="header-activity"
+        @utility-activity-changed.window="refreshActivity()"
         @click.outside="activityOpen = false"
       >
         <button
@@ -485,16 +486,18 @@
 
                 <div class="mt-3 flex items-center justify-between gap-3">
                   <span class="min-w-0 truncate text-[10px] text-pb-text-dim" x-text="activityRateEtaLabel(operation)"></span>
-                  <div class="flex items-center gap-2" :class="isMetadataSync(operation) ? 'flex-wrap justify-end' : 'shrink-0'">
-                    <template x-if="canControlActivitySync(operation)">
+                  <div class="flex flex-wrap items-center justify-end gap-2">
+                    <template x-if="activityJobControls(operation).length">
                       <div class="flex items-center gap-2">
                         <button
+                          x-show="activityJobControls(operation).includes(operation.state === 'paused' ? 'resume' : 'pause')"
                           type="button" class="btn-ghost btn-sm"
                           :disabled="!!activitySyncBusy[operation.operation_key]"
                           @click="controlActivitySync(operation, operation.state === 'paused' ? 'resume' : 'pause')"
                           x-text="operation.state === 'paused' ? 'Resume' : 'Pause'"
                         ></button>
                         <button
+                          x-show="activityJobControls(operation).includes('cancel')"
                           type="button" class="btn-ghost btn-sm text-pb-error"
                           :disabled="!!activitySyncBusy[operation.operation_key]"
                           @click="controlActivitySync(operation, 'cancel')"

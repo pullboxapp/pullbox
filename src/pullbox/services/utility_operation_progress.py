@@ -17,6 +17,13 @@ from pullbox.services.operation_progress import (
     OperationProgressUpdate,
     publish_operation_progress,
 )
+from pullbox.utilities.job_outcomes import (
+    history_status_key,
+    job_controls,
+    job_url,
+    requires_attention,
+    result_url,
+)
 from pullbox.utilities.models import JobState, JobType
 
 if TYPE_CHECKING:
@@ -28,17 +35,19 @@ if TYPE_CHECKING:
 def _shared_state(
     state: JobState,
 ) -> tuple[OperationProgressState, OperationProgressTone, bool]:
-    if state in {JobState.COMPLETED, JobState.ROLLED_BACK}:
+    if state is JobState.ROLLED_BACK:
+        return OperationProgressState.COMPLETED, OperationProgressTone.INFO, False
+    if state is JobState.COMPLETED:
         return OperationProgressState.COMPLETED, OperationProgressTone.SUCCESS, False
     if state is JobState.FAILED:
         return OperationProgressState.FAILED, OperationProgressTone.DANGER, True
     if state is JobState.CANCELLED:
         return OperationProgressState.CANCELLED, OperationProgressTone.WARNING, False
-    if state in {JobState.PAUSED, JobState.PAUSING}:
+    if state is JobState.PAUSED:
         return OperationProgressState.PAUSED, OperationProgressTone.WARNING, False
     if state is JobState.QUEUED:
         return OperationProgressState.QUEUED, OperationProgressTone.INFO, False
-    if state is JobState.CANCELLING:
+    if state in {JobState.CANCELLING, JobState.PAUSING}:
         return OperationProgressState.RUNNING, OperationProgressTone.WARNING, False
     return OperationProgressState.RUNNING, OperationProgressTone.INFO, False
 
@@ -71,19 +80,20 @@ def build_utility_operation_update(
     job_state = JobState(job.state)
     state, tone, attention = _shared_state(job_state)
     total = job.total_items
-    processed = (job.completed_items or 0) + (job.failed_items or 0) + (job.skipped_items or 0)
-    if state is OperationProgressState.COMPLETED and total is not None:
-        processed = total
+    processed = job.processed_items
+    outcome = history_status_key(job)
 
     visibility = OperationProgressVisibility.PROMINENT
     if job.job_type == JobType.DB_CHECK_CLEANUP and job.created_by is None:
         visibility = OperationProgressVisibility.QUIET
 
-    message = job.error_message or job_state.value.replace("_", " ").title()
+    message = (job.error_message or "").removeprefix(
+        "NEEDS_ATTENTION:"
+    ).strip() or job_state.value.replace("_", " ").title()
     title = job.display_name
     source_label = "Utilities"
-    details: dict[str, object] = {}
-    detail_url = "/utilities?tab=queue"
+    details: dict[str, object] = {"outcome": outcome, "controls": job_controls(job)}
+    detail_url = result_url(job) or job_url(job)
     phase = job_state.value.lower()
     unit = "items"
     if job.job_type == JobType.SERIES_METADATA_SYNC:
@@ -112,17 +122,29 @@ def build_utility_operation_update(
                     tone = OperationProgressTone.WARNING
         else:
             detail_url = f"/series/{int(config['series_id'])}"
-        if job.warning_count and state is OperationProgressState.COMPLETED:
-            tone = OperationProgressTone.WARNING
-    if job.job_type == JobType.METADATA_ENRICHMENT:
-        detail_url = f"/utilities/enrich-metadata/jobs/{job.id}"
     if job.job_type == JobType.SERIES_RESCAN:
-        config = json.loads(job.config)
-        detail_url = f"/series/{int(config['series_id'])}?rescan={job.id}"
         if job_state == JobState.RUNNING and total is None:
             message = "Inspecting local files and checking for duplicates"
         elif job_state == JobState.COMPLETED:
-            message = f"Rescan complete. {job.warning_count or 0} files need review."
+            message = f"Files needing review: {job.warning_count or 0}."
+    if job.is_terminal:
+        detail_url = job_url(job)
+    if job_state == JobState.COMPLETED:
+        attention = requires_attention(job)
+        if outcome == "partial" or job.warning_count:
+            tone = OperationProgressTone.WARNING
+        if not job.error_message and job.job_type not in (
+            JobType.SERIES_METADATA_SYNC,
+            JobType.SERIES_RESCAN,
+        ):
+            parts = [f"{processed} of {total} processed" if total else f"{processed} processed"]
+            if job.failed_items:
+                parts.append(f"{job.failed_items} failed")
+            if job.skipped_items:
+                parts.append(f"{job.skipped_items} skipped")
+            if job.warning_count:
+                parts.append(f"Warnings: {job.warning_count}")
+            message = " · ".join(parts)
     return OperationProgressUpdate(
         operation_type=OperationProgressType.UTILITY,
         operation_key=job.id,
@@ -140,7 +162,7 @@ def build_utility_operation_update(
         overall=OperationProgressMeasure(
             current=processed,
             total=total,
-            percent=100.0 if state is OperationProgressState.COMPLETED else None,
+            percent=job.progress_pct if total else None,
             unit=unit,
         ),
         item=_current_item(current_item),

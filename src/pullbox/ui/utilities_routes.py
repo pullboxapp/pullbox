@@ -49,7 +49,9 @@ from pullbox.services.metadata_enrichment import (
 from pullbox.ui.metadata_job_details import metadata_exceptions
 from pullbox.utilities import export_catalog
 from pullbox.utilities.job_outcomes import history_partial_clause as _utility_history_partial_clause
-from pullbox.utilities.job_outcomes import history_status_key as _utility_history_status_key
+from pullbox.utilities.job_outcomes import job_url, result_url
+from pullbox.utilities.job_queue_state import TERMINAL_STATES as _UTILITY_HISTORY_TERMINAL_STATES
+from pullbox.utilities.job_responses import active_queue, job_to_response, queue_stats
 from pullbox.utilities.models import JobState, JobType, UtilityJob
 
 page_router = APIRouter()
@@ -57,12 +59,6 @@ htmx_router = APIRouter()
 
 _UTILITY_TOOL_COUNT = 11
 _UTILITY_HISTORY_PER_PAGE = 25
-_UTILITY_HISTORY_TERMINAL_STATES = (
-    JobState.COMPLETED,
-    JobState.FAILED,
-    JobState.CANCELLED,
-    JobState.ROLLED_BACK,
-)
 _UTILITY_HISTORY_SORT_OPTIONS = {"job", "status", "items", "completed_at"}
 _UTILITY_HISTORY_STATUS_OPTIONS = {"completed", "partial", "failed", "cancelled", "rolled_back"}
 
@@ -264,27 +260,12 @@ def _utility_history_timestamp_label(value: str | None) -> str:
 
 
 def _utility_job_payload(job: UtilityJob, *, can_rollback: bool = False) -> dict[str, object]:
-    status_key = _utility_history_status_key(job)
+    summary = job_to_response(job)
+    status_key = summary.outcome
     return {
-        **job.sync_fields,
-        "id": job.id,
-        "job_type": job.job_type,
-        "display_name": job.display_name,
-        "state": job.state,
-        "total_items": job.total_items,
-        "completed_items": job.completed_items,
-        "failed_items": job.failed_items,
-        "skipped_items": job.skipped_items,
-        "warning_count": job.warning_count,
-        "queue_position": job.queue_position,
-        "created_at": job.created_at,
-        "started_at": job.started_at,
-        "completed_at": job.completed_at,
+        **summary.model_dump(),
+        "result_url": result_url(job),
         "completed_at_label": _utility_history_timestamp_label(job.completed_at),
-        "created_by": job.created_by,
-        "error_message": job.error_message,
-        "parent_job_id": job.parent_job_id,
-        "progress_pct": job.progress_pct,
         "history_status_key": status_key,
         "history_status_label": _utility_history_status_label(status_key, job.state),
         "history_status_pill_class": _utility_history_status_pill_class(status_key),
@@ -298,9 +279,10 @@ async def load_utility_history_context(
     status: str = "",
     sort: str = "-completed_at",
     requested_page: int = 1,
+    job_id: str = "",
 ) -> dict[str, object]:
     """Return server-sorted, paginated utility history context."""
-    normalized_status = _normalize_utility_history_status(status)
+    normalized_status = "" if job_id else _normalize_utility_history_status(status)
     normalized_sort = _normalize_utility_history_sort(sort)
     filters = _utility_history_filters(normalized_status)
     total_history_jobs = int(
@@ -310,13 +292,23 @@ async def load_utility_history_context(
         1,
         (total_history_jobs + _UTILITY_HISTORY_PER_PAGE - 1) // _UTILITY_HISTORY_PER_PAGE,
     )
+    ordering = _get_utility_history_order_by(normalized_sort)
+    if job_id:
+        ranked = (
+            select(UtilityJob.id, func.row_number().over(order_by=ordering).label("position"))
+            .where(*filters)
+            .subquery()
+        )
+        position = await session.scalar(select(ranked.c.position).where(ranked.c.id == job_id))
+        if position:
+            requested_page = 1 + (position - 1) // _UTILITY_HISTORY_PER_PAGE
     page = max(1, min(requested_page, total_pages))
     offset = (page - 1) * _UTILITY_HISTORY_PER_PAGE
 
     jobs_result = await session.execute(
         select(UtilityJob)
         .where(*filters)
-        .order_by(*_get_utility_history_order_by(normalized_sort))
+        .order_by(*ordering)
         .limit(_UTILITY_HISTORY_PER_PAGE)
         .offset(offset)
     )
@@ -389,6 +381,8 @@ async def load_utility_history_context(
     ]
     return {
         "history_jobs": history_jobs,
+        "focus_job_id": job_id if job_id in job_ids else "",
+        "job_missing": bool(job_id and job_id not in job_ids),
         "utility_history_status": normalized_status,
         "history_sort": normalized_sort,
         "page": page,
@@ -401,31 +395,14 @@ async def load_utility_history_context(
 async def load_utility_queue_snapshot(
     session: DbSession,
 ) -> tuple[list[dict[str, object]], dict[str, int]]:
-    """Return recent utility jobs together with summary counts."""
-    jobs_result = await session.execute(
-        select(UtilityJob).order_by(UtilityJob.created_at.desc()).limit(50)
-    )
-    all_jobs = jobs_result.scalars().all()
-
-    jobs: list[dict[str, object]] = [_utility_job_payload(job) for job in all_jobs]
-    stats = await load_utility_queue_stats(session)
-    return jobs, stats
+    """Return the same active work as the polling endpoint."""
+    snapshot = await active_queue(session)
+    return [job.model_dump() for job in snapshot.jobs], snapshot.stats.model_dump()
 
 
 async def load_utility_queue_stats(session: DbSession) -> dict[str, int]:
     """Return utility queue summary counts without hydrating job payloads."""
-    stats_result = await session.execute(
-        select(UtilityJob.state, func.count(UtilityJob.id)).group_by(UtilityJob.state)
-    )
-    counts_by_state = {state: int(count) for state, count in stats_result.all()}
-    return {
-        "running": counts_by_state.get(JobState.RUNNING.value, 0),
-        "queued": counts_by_state.get(JobState.QUEUED.value, 0),
-        "paused": counts_by_state.get(JobState.PAUSED.value, 0),
-        "total_completed": sum(
-            counts_by_state.get(state.value, 0) for state in _UTILITY_HISTORY_TERMINAL_STATES
-        ),
-    }
+    return (await queue_stats(session)).model_dump()
 
 
 async def _load_utilities_context(
@@ -437,6 +414,7 @@ async def _load_utilities_context(
     utility_history_status: str = "",
     history_sort: str = "-completed_at",
     history_page: int = 1,
+    job_id: str = "",
 ) -> dict[str, object]:
     valid_tabs = ("utilities", "queue", "history")
     if tab not in valid_tabs:
@@ -451,6 +429,7 @@ async def _load_utilities_context(
     ctx["utilities_tool_count"] = _UTILITY_TOOL_COUNT
     if tab == "queue":
         ctx["initial_jobs"] = initial_jobs
+        ctx["focus_job_id"] = job_id
     if tab == "history":
         ctx.update(
             await load_utility_history_context(
@@ -458,6 +437,7 @@ async def _load_utilities_context(
                 status=utility_history_status,
                 sort=history_sort,
                 requested_page=history_page,
+                job_id=job_id,
             )
         )
     return ctx
@@ -472,8 +452,16 @@ async def utilities_page(
     utility_history_status: str = Query(""),
     sort: str = Query("-completed_at"),
     page: int = Query(1, ge=1),
+    job_id: str = "",
 ) -> Response:
     """Render the utilities page with overview and job queue tabs."""
+    if tab == "queue" and job_id:
+        # The worker may have finished while the notification was open.
+        job = await session.get(UtilityJob, job_id)
+        if job and job.is_terminal:
+            return RedirectResponse(job_url(job), status_code=303)
+        if not job:
+            tab = "history"
     ctx = await _load_utilities_context(
         request,
         user,
@@ -482,6 +470,7 @@ async def utilities_page(
         utility_history_status=utility_history_status,
         history_sort=sort,
         history_page=page,
+        job_id=job_id,
     )
 
     if request.headers.get("HX-Request"):

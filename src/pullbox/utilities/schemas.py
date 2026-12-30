@@ -30,6 +30,9 @@ class JobResponse(BaseModel):
     id: str
     job_type: str
     display_name: str
+    controls: list[str] = Field(default_factory=list)
+    processed_items: int = 0
+    outcome: str = ""
     series_id: int | None = None
     status_message: str | None = None
     sync_scope: str | None = None
@@ -108,7 +111,12 @@ class QueueStatusResponse(BaseModel):
     queued: int = Field(description="Number of jobs waiting")
     running: int = Field(description="Number of jobs currently executing")
     paused: int = Field(description="Number of paused jobs")
-    total_completed: int = Field(description="Total completed jobs")
+    total_completed: int = Field(description="Total terminal jobs in History")
+
+
+class ActiveQueueResponse(BaseModel):
+    jobs: list[JobResponse]
+    stats: QueueStatusResponse
 
 
 # ── Converter Preview ──────────────────────────────────────────

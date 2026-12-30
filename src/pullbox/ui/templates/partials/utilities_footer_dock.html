@@ -6,10 +6,10 @@
 {% set _done = initial_stats.total_completed|default(0) %}
 {% if tab == "queue" %}
   {% set _items = [
-    {"label": "running", "value": _running|string},
-    {"label": "queued", "value": _queued|string},
-    {"label": "done", "value": _done|string},
-    {"label": "paused", "value": _paused|string},
+    {"label": "running", "value": _running|string, "value_id": "utility-count-running"},
+    {"label": "queued", "value": _queued|string, "value_id": "utility-count-queued"},
+    {"label": "done", "value": _done|string, "value_id": "utility-count-total_completed"},
+    {"label": "paused", "value": _paused|string, "value_id": "utility-count-paused"},
   ] %}
 {% elif tab == "history" %}
   {% set _items = [

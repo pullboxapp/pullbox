@@ -429,7 +429,7 @@ def test_rescan_job_filter_compiles_for_postgresql():
     assert " AS INTEGER)" in sql
 
 
-def test_rescan_activity_links_to_series_and_finishes():
+def test_rescan_activity_links_to_series_then_exact_history_with_review_count():
     from pullbox.services.utility_operation_progress import build_utility_operation_update
     from pullbox.utilities.models import JobState, JobType, UtilityJob
 
@@ -437,16 +437,19 @@ def test_rescan_activity_links_to_series_and_finishes():
         id="scan1",
         job_type=JobType.SERIES_RESCAN,
         display_name="Rescan",
-        state=JobState.COMPLETED,
+        state=JobState.RUNNING,
         config='{"series_id":1}',
         total_items=2,
         completed_items=2,
         warning_count=1,
     )
+    assert build_utility_operation_update(job).detail_url == "/series/1?rescan=scan1"
+    job.state = JobState.COMPLETED
     update = build_utility_operation_update(job)
-    assert update.detail_url == "/series/1?rescan=scan1"
+    assert update.detail_url == "/utilities?tab=history&job_id=scan1#utility-job-scan1"
     assert update.overall.percent == 100
-    assert "1 files need review" in update.message
+    assert update.attention_required
+    assert "Files needing review: 1." in update.message
 
 
 async def test_repeated_start_reuses_active_job(db_session, async_engine, context, monkeypatch):

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, select
 
 from pullbox.services import series_provider_sync
 from pullbox.services.series_sync_diagnostics import clean
@@ -21,40 +21,64 @@ if TYPE_CHECKING:
 _PAGE_SIZE = 20
 
 
-async def _conversion_exceptions(
+async def _item_exceptions(
     session: AsyncSession, job: UtilityJob, page: int
 ) -> dict[str, Any] | None:
-    # Item results survive log filtering and include receipt recovery after restart.
+    # Legacy file sync runs predate structured logs. Resolve only the target
+    # recorded by this job, never the current series order or a newer run.
+    exceptions: ColumnElement[bool] = UtilityJobItem.state.in_(
+        (ItemState.FAILED, ItemState.ROLLBACK_FAILED)
+    )
+    if job.job_type in (JobType.MASS_CONVERT_PIPELINE, JobType.FILE_CONVERT):
+        exceptions |= UtilityJobItem.state == ItemState.SKIPPED
+    else:
+        exceptions |= UtilityJobItem.warning_message.is_not(None)
     items = (
         await session.scalars(
             select(UtilityJobItem)
-            .where(
-                UtilityJobItem.job_id == job.id,
-                UtilityJobItem.state.in_((ItemState.FAILED, ItemState.SKIPPED)),
-            )
+            .where(UtilityJobItem.job_id == job.id, exceptions)
             .order_by(UtilityJobItem.item_index, UtilityJobItem.id)
             .offset((page - 1) * _PAGE_SIZE)
             .limit(_PAGE_SIZE + 1)
         )
     ).all()
-    if not items and not job.error_message:
+    if not items and (page != 1 or not job.error_message):
         return None
+    config = parse_job_log_extra(job.config) if job.job_type == JobType.FILE_METADATA else {}
+    plan = config.get("series_propagation")
+    targets = plan.get("targets") if isinstance(plan, dict) else None
     rows: list[dict[str, Any]] = []
     for item in items[:_PAGE_SIZE]:
         details = parse_job_log_extra(item.after_state)
-        issue_id = details.get("issue_id") or parse_job_log_extra(item.before_state).get("issue_id")
+        prior = parse_job_log_extra(item.before_state)
+        issue_id = details.get("issue_id") or prior.get("issue_id") or config.get("issue_id")
         reason = item.error_message or item.warning_message or details.get("reason")
-        label = Path(item.file_path).name if item.file_path else "Comic file"
+        label = Path(item.file_path).name if item.file_path else f"Item {item.item_index + 1}"
+        index = prior.get("target_index")
+        if (
+            item.operation == "series_propagation"
+            and isinstance(targets, list)
+            and (
+                type(index) is int
+                and 0 <= index < len(targets)
+                and isinstance(targets[index], dict)
+            )
+        ):
+            target = targets[index]
+            issue_id = target.get("issue_id")
+            label = target.get("label") or label
         rows.append(
             {
-                "level": "ERROR" if item.state == ItemState.FAILED else "WARNING",
-                "message": f"{label}: {reason or 'Review the file before retrying.'}",
+                "level": "ERROR"
+                if item.state in (ItemState.FAILED, ItemState.ROLLBACK_FAILED)
+                else "WARNING",
+                "message": clean(f"{label}: {reason or 'Review the file before retrying.'}"),
                 "fields": details.get("fields") or [],
                 "issue_id": issue_id if type(issue_id) is int and issue_id > 0 else None,
             }
         )
     if not rows:
-        rows.append({"message": job.error_message, "level": "ERROR"})
+        rows.append({"message": clean(job.error_message or ""), "level": "ERROR"})
     return {
         "rows": rows,
         "run_id": job.id,
@@ -69,26 +93,36 @@ async def metadata_exceptions(
     session: AsyncSession, job: UtilityJob, page: int = 1
 ) -> dict[str, Any] | None:
     if job.job_type in (JobType.MASS_CONVERT_PIPELINE, JobType.FILE_CONVERT):
-        return await _conversion_exceptions(session, job, page)
+        return await _item_exceptions(session, job, page)
     if job.job_type not in (JobType.SERIES_METADATA_SYNC, JobType.FILE_METADATA):
+        if (
+            job.failed_items
+            or job.state == JobState.FAILED
+            or (job.job_type == JobType.SERIES_RESCAN and job.warning_count)
+        ):
+            return await _item_exceptions(session, job, page)
         return None
-    if job.sync_fields.get("sync_scope") or not (
-        job.warning_count or job.failed_items or job.state == JobState.FAILED
-    ):
+    if not (job.warning_count or job.failed_items or job.state == JobState.FAILED):
         return None
+    exception_logs = select(UtilityJobLog).where(
+        UtilityJobLog.job_id == job.id,
+        UtilityJobLog.level.in_(("ERROR", "WARNING")),
+        UtilityJobLog.extra.contains('"error_code"'),
+    )
     logs = (
         await session.scalars(
-            select(UtilityJobLog)
-            .where(
-                UtilityJobLog.job_id == job.id,
-                UtilityJobLog.level.in_(("ERROR", "WARNING")),
-                UtilityJobLog.extra.contains('"error_code"'),
-            )
-            .order_by(UtilityJobLog.id)
+            exception_logs.order_by(UtilityJobLog.id)
             .offset((page - 1) * _PAGE_SIZE)
             .limit(_PAGE_SIZE + 1)
         )
     ).all()
+    # Do not switch sources when navigating past the end of a log.
+    if (
+        not logs
+        and job.job_type == JobType.FILE_METADATA
+        and (page == 1 or not await session.scalar(select(exception_logs.exists())))
+    ):
+        return await _item_exceptions(session, job, page)
     rows: list[dict[str, Any]] = []
     for log in logs[:_PAGE_SIZE]:
         info = parse_job_log_extra(log.extra)
@@ -112,7 +146,7 @@ async def metadata_exceptions(
     sid = job.sync_fields.get("series_id")
     matches = retry = False
     more = len(logs) > _PAGE_SIZE
-    if isinstance(sid, int) and job.is_terminal:
+    if isinstance(sid, int) and job.is_terminal and not job.sync_fields.get("sync_scope"):
         # A new refresh replaces the checkpoint. Never borrow its actions or
         # explanation for an older run, even if the series ID is the same.
         snapshot = await series_provider_sync.history_status(session, sid, job.id)
@@ -139,6 +173,16 @@ async def metadata_exceptions(
                 )
                 rows = legacy[(page - 1) * _PAGE_SIZE : page * _PAGE_SIZE]
                 more = len(legacy) > page * _PAGE_SIZE
+    if not rows and page == 1 and job.job_type == JobType.SERIES_METADATA_SYNC:
+        summary = job.error_message or job.sync_fields.get("status_message")
+        if summary:
+            rows.append(
+                {
+                    "message": clean(str(summary)),
+                    "level": "ERROR" if job.state == JobState.FAILED else "WARNING",
+                    "series_id": sid,
+                }
+            )
     return {
         "rows": rows,
         "series_id": sid,

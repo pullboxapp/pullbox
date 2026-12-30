@@ -114,6 +114,7 @@ async def project_sync(
         "wait_provider": wait_provider if scheduled else None,
         "match_count": len(progress.matches),
         "failure_count": len(progress.failures),
+        "requires_review": bool(progress.review or progress.sidecar_outcome == "review"),
         "notice_count": len(progress.notices),
         "locg_access": progress.locg_access,
         "catalog": summary.catalog,

@@ -30,6 +30,9 @@
   </th>
 {%- endmacro -%}
 
+{% if job_missing %}
+  <p class="text-sm text-pb-warning" role="status">This job is no longer in History.</p>
+{% endif %}
 <div class="table-shell overflow-visible">
   {% if history_jobs %}
     <div class="overflow-hidden rounded-b-xl">
@@ -48,7 +51,8 @@
             {% set job_id_expr = job.id|tojson|forceescape %}
             {% set refresh = job.job_type == 'series_metadata_sync' and not job.sync_scope %}
             {% set metadata_job = refresh or job.job_type == 'file_metadata' %}
-            {% set checked = (job.completed_items or 0) + (job.failed_items or 0) + (job.skipped_items or 0) %}
+            {% set checked = job.processed_items %}
+            {% set focused = focus_job_id and job.id == focus_job_id %}
             <tbody
               id="utility-job-{{ job.id }}"
               class="table-body table-row-hover border-b border-pb-border last:border-b-0"
@@ -63,6 +67,9 @@
                     {% elif job.series_id|default(none) %}
                       <a href="{{ '/utilities/rebuild-cover-cache?series_id=' if job.sync_scope|default('') == 'artwork' else '/series/' }}{{ job.series_id }}" class="block truncate text-pb-interactive hover:underline">{{ job.display_name }}</a>
                       <span class="mt-0.5 block text-xs text-pb-text-dim">{{ job.status_message }}</span>
+                    {% elif job.result_url %}
+                      <a href="{{ job.result_url }}" class="block truncate text-pb-interactive hover:underline">{{ job.display_name }}</a>
+                      <span class="mt-0.5 block text-xs text-pb-text-dim">{{ job.job_type }}</span>
                     {% else %}
                       <span class="block truncate text-pb-text">{{ job.display_name }}</span>
                       <span class="mt-0.5 block text-xs text-pb-text-dim">{{ job.job_type }}</span>
@@ -94,7 +101,7 @@
                   </span>
                 </td>
                 <td class="table-cell table-cell-tight table-cell-right table-cell-muted table-cell-nowrap hidden sm:table-cell">
-                  <span>{{ checked if metadata_job else (job.completed_items or 0) }} / {{ job.total_items|default(0, true) }}</span>
+                  <span>{{ checked }} / {{ job.total_items|default(0, true) }}</span>
                 </td>
                 <td class="table-cell table-cell-tight table-cell-right table-cell-muted hidden w-44 xl:w-48 lg:table-cell">
                   <span class="block truncate text-right">{{ job.completed_at_label or "" }}</span>
@@ -104,10 +111,15 @@
                     <button
                       type="button"
                       @click="toggleJob({{ job_id_expr }}, {{ metadata_job|tojson }})"
+                      :aria-expanded="expandedJob === {{ job_id_expr }}"
+                      aria-controls="utilities-history-job-detail-{{ job.id }}"
+                      {% if focused %}
+                        x-init="$nextTick(() => { toggleJob({{ job_id_expr }}, {{ metadata_job|tojson }}); $el.focus(); $el.scrollIntoView({block: 'center'}) })"
+                      {% endif %}
                       hx-get="/htmx/utilities/jobs/{{ job.id }}/detail"
                       hx-target="#utilities-history-job-detail-{{ job.id }}"
                       hx-swap="innerHTML"
-                      hx-trigger="click once"
+                      hx-trigger="{{ 'load' if focused else 'click once' }}"
                       class="utilities-queue-act-btn"
                       data-tip="Job details"
                       data-tip-pos="left"
