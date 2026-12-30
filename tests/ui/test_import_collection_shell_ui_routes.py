@@ -1156,7 +1156,7 @@ class TestImportShellRouteContracts:
         assert "layoutFallbackToAuto: true" in source_controller
         assert "fallback_to_auto: this.layoutFallbackToAuto" in source_controller
         assert "source_layout: this.sourceLayoutPayload()" in source_controller
-        assert 'fileHandlingMode: "managed_copy"' in source_controller
+        assert 'fileHandlingMode: reviewFolder ? "in_place" : "managed_copy"' in source_controller
         assert "file_handling_mode: this.fileHandlingMode" in source_controller
         assert "root.is_default_managed_destination" in source_controller
         assert "root.allow_managed_writes" in source_controller
@@ -1443,6 +1443,19 @@ class TestImportShellRouteContracts:
         paused_job_id = await _seed_import_execute_job(sec_db, status="paused")
         cancelled_job_id = await _seed_import_cancelled_job(sec_db)
         rollback_job_id = await _seed_import_execute_job(sec_db, status="completed")
+        empty_job_id = await _seed_import_execute_job(sec_db, status="completed")
+        from pullbox.models.import_job import ImportJobAction
+
+        async with sec_db.begin() as session:
+            session.add(
+                ImportJobAction(
+                    import_job_id=rollback_job_id,
+                    sequence_no=1,
+                    phase="import",
+                    action_type="series_created",
+                    payload={"series_id": 1},
+                )
+            )
         rolled_back_job_id = await _seed_import_rolled_back_job(sec_db)
 
         response = await authenticated_client.get("/import?tab=history")
@@ -1452,6 +1465,7 @@ class TestImportShellRouteContracts:
         assert f'data-testid="import-history-resume-{review_job_id}"' in response.text
         assert f'data-testid="import-history-resume-{paused_job_id}"' in response.text
         assert f'data-testid="import-history-rollback-{rollback_job_id}"' in response.text
+        assert f'data-testid="import-history-rollback-{empty_job_id}"' not in response.text
         assert f'data-testid="import-history-retry-{cancelled_job_id}"' in response.text
         assert f'data-testid="import-history-delete-{cancelled_job_id}"' in response.text
         assert f'data-testid="import-history-retry-{rolled_back_job_id}"' in response.text

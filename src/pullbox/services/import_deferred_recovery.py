@@ -229,6 +229,9 @@ async def load_deferred_rows(
     session: AsyncSession, job_id: int
 ) -> list[tuple[ImportedFile, ImportedSeries]]:
     rows: list[tuple[ImportedFile, ImportedSeries]] = []
+    job = await session.get(ImportJob, job_id)
+    state = (job.progress_snapshot or {}).get("deferred_recovery") if job else None
+    selected = state.get("selected_sources") if isinstance(state, dict) else None
     cursor = 0
     while True:
         batch = (
@@ -246,7 +249,11 @@ async def load_deferred_rows(
         ).all()
         if not batch:
             return rows
-        rows.extend((file, item) for file, item in batch)
+        rows.extend(
+            (file, item)
+            for file, item in batch
+            if selected is None or selected.get(str(file.id)) == file.updated_at.isoformat()
+        )
         cursor = batch[-1][0].id
 
 

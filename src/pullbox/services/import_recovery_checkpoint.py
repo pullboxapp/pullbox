@@ -31,6 +31,7 @@ _PREPARATION_CACHE_KEYS = frozenset(
         "reference_candidates",
         "mixed_resolutions",
         "pending_files",
+        "selected_sources",
     }
 )
 

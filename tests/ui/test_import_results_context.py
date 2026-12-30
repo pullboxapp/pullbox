@@ -117,11 +117,13 @@ async def test_results_context_counts_optional_mylar_source_cleanup(db_session) 
 
 
 @pytest.mark.asyncio
-async def test_load_import_results_context_splits_unmatched_queue_counts(db_session) -> None:  # type: ignore[no-untyped-def]
+async def test_load_import_results_context_splits_unmatched_queue_counts(
+    db_session, tmp_path
+) -> None:  # type: ignore[no-untyped-def]
     from pullbox.ui.import_results_context import load_import_results_context
 
     job = ImportJob(
-        source_path="/tmp/comics",
+        source_path=str(tmp_path),
         source_type=ImportSourceType.FILESYSTEM,
         status=ImportJobStatus.COMPLETED,
         total_files_no_match=2,
@@ -148,13 +150,15 @@ async def test_load_import_results_context_splits_unmatched_queue_counts(db_sess
     )
     db_session.add_all([imported_series, unmatched_series])
     await db_session.flush()
+    for name in ("imported-no-match.cbz", "unmatched-series-file.cbz"):
+        (tmp_path / name).write_bytes(b"x" * 1024)
 
     db_session.add_all(
         [
             ImportedFile(
                 import_job_id=job.id,
                 import_series_id=imported_series.id,
-                file_path="/tmp/comics/imported-no-match.cbz",
+                file_path=str(tmp_path / "imported-no-match.cbz"),
                 file_name="imported-no-match.cbz",
                 file_size=1024,
                 file_format="cbz",
@@ -163,7 +167,7 @@ async def test_load_import_results_context_splits_unmatched_queue_counts(db_sess
             ImportedFile(
                 import_job_id=job.id,
                 import_series_id=unmatched_series.id,
-                file_path="/tmp/comics/unmatched-series-file.cbz",
+                file_path=str(tmp_path / "unmatched-series-file.cbz"),
                 file_name="unmatched-series-file.cbz",
                 file_size=1024,
                 file_format="cbz",

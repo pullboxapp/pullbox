@@ -173,6 +173,24 @@ do not appear.
 Step 5 remains a concise completion receipt. When follow-up exists, it shows an
 above-fold count and a direct link to that import's Follow-up workspace.
 
+**Recheck deferred files** checks availability under the approved import roots.
+Unavailable files stay in review. Reopen Follow-up after restoring the mount.
+The signed preview covers the available files and their filesystem identities;
+the worker cannot expand that selection to include a subsequently restored file.
+
+**Retry metadata** belongs to the original issue and file registration. A
+detached write stays in review without a retry button. If a later completed
+import owns the same verified Comic Vine issue in the same series, the old
+write drops out of active Follow-up. This is a read-time decision, not a
+change to the old result or permission to write to the replacement.
+
+**Rollback import** in Results and History first previews the action journal.
+An empty journal has no rollback control. Missing, changed or reassigned
+registrations block manual rollback. Confirmation rechecks the plan, and
+the worker separately verifies current ownership and the full managed file
+signature, including a verified import metadata publication when present.
+Rolling back a reference detaches it without modifying the original comic.
+
 A partial issue list is not a queued update. For a partial list or a catalog
 that needs manual retry, use **Review follow-up → Issue catalogs to refresh**,
 open the series, and select **Refresh metadata**. Results count each series

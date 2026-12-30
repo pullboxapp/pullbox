@@ -57,6 +57,17 @@ async def seed(session, *, source_type=ImportSourceType.MYLAR3):
     return job, item, series, issue, root
 
 
+def stage_recheck_source(job, tmp_path):
+    """Mount an actual source for tests that preview or confirm recovery."""
+    path = tmp_path / "Batman 104 (2021).cbz"
+    path.write_bytes(b"x" * 1024)
+    if job.source_type == ImportSourceType.MYLAR3:
+        job.mylar3_path_map = {"/comics": str(tmp_path)}
+    else:
+        job.source_path = str(tmp_path)
+    return str(path)
+
+
 async def add_file(session, job, item, **overrides):
     values = dict(
         import_job_id=job.id,

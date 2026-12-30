@@ -290,7 +290,11 @@ async def test_known_series_action_is_visible_in_existing_follow_up_and_file_pre
     from pullbox.ui.import_results_context import _load_cleanup_action_summaries
 
     job, _series, file = await seed_recovery(db_session)
-    summaries = await _load_cleanup_action_summaries(db_session, job.id)
+    summaries, unavailable_count, unavailable_sources = await _load_cleanup_action_summaries(
+        db_session, job.id
+    )
+    assert unavailable_count == 0
+    assert not unavailable_sources
     recovery = next(item for item in summaries if item["action"] == "recover_known_series")
     assert recovery["button_label"] == "Recover and retry"
     assert recovery["affected_file_count"] == 1

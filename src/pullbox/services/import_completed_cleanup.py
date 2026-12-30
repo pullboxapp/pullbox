@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import enum
 import re
 from collections.abc import Mapping
@@ -9,6 +10,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 from itertools import batched
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 from uuid import uuid4
 
@@ -18,6 +20,7 @@ from sqlalchemy.orm import aliased
 
 from pullbox.core.config_resolver import get_application_secret
 from pullbox.core.exceptions import NotFoundError, ValidationError
+from pullbox.core.filesystem_policy import resolve_preview_source
 from pullbox.core.issue_numbers import parse_issue_number_text
 from pullbox.core.name_matcher import NameMatcher
 from pullbox.core.release_parser import parse_release_title
@@ -43,7 +46,10 @@ from pullbox.services.import_deferred_recovery import (
 )
 from pullbox.services.import_known_series_recovery import load_known_series_recovery
 from pullbox.services.import_review_actions import apply_safety_allow_once_to_file
-from pullbox.services.import_review_recheck import retryable_failed_source_filters
+from pullbox.services.import_review_recheck import (
+    _retry_source_roots,
+    retryable_failed_source_filters,
+)
 from pullbox.services.import_safety_diagnostics import ImportSafetyCategory
 from pullbox.services.import_story_arc_resolution import (
     refresh_story_arc_entries_for_import_files,
@@ -133,6 +139,8 @@ class CompletedImportCleanupSummary:
     affected_count: int
     affected_file_count: int
     examples: tuple[str, ...]
+    unavailable_count: int = 0
+    unavailable_examples: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -765,6 +773,99 @@ def _safe_example_name(value: str) -> str:
     return (safe_leaf or "File")[:200]
 
 
+@dataclass(frozen=True, slots=True)
+class _DeferredScope:
+    snapshot: CompletedImportCleanupSnapshot
+    representatives: dict[int, str]
+    unavailable_count: int
+    unavailable_examples: tuple[str, ...]
+    selected: dict[str, str]
+
+
+def _source_stamp(path: str, roots: list[Path]) -> str | None:
+    """Probe only files under the import's original approved roots, without opening comics."""
+    source = Path(path)
+    if not source.is_absolute() or not any(source.is_relative_to(root) for root in roots):
+        return None
+    try:
+        resolved = resolve_preview_source(source)
+        if (
+            source.is_symlink()
+            or not resolved.is_file()
+            or not any(resolved.is_relative_to(root) for root in roots)
+        ):
+            return None
+        stat = resolved.stat()
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return f"{stat.st_dev}:{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}"
+
+
+def _source_stamps(paths: set[str], roots: list[Path]) -> dict[str, str | None]:
+    return {path: _source_stamp(path, roots) for path in paths}
+
+
+async def _deferred_scope(session: AsyncSession, job_id: int) -> _DeferredScope:
+    """Use the same physical file scope for counts, browsing, preview and confirmation."""
+    job = await session.get(ImportJob, job_id)
+    if job is None:
+        raise NotFoundError("ImportJob", job_id)
+    filters = _file_filters(job_id, CompletedImportCleanupAction.RECHECK_DEFERRED_FILES)
+    grouped: dict[str, tuple[int, str]] = {}
+    unavailable: dict[str, str] = {}
+    selected: dict[str, str] = {}
+    digest = sha256()
+    cursor = 0
+    while True:
+        rows = (
+            await session.execute(
+                select(
+                    ImportedFile.id,
+                    ImportedFile.file_path,
+                    ImportedFile.file_name,
+                    ImportedFile.updated_at,
+                    ImportedFile.status,
+                )
+                .where(*filters, ImportedFile.id > cursor)
+                .order_by(ImportedFile.id)
+                .limit(_PAGE_SIZE)
+            )
+        ).all()
+        if not rows:
+            break
+        cursor = rows[-1].id
+        roots = await _retry_source_roots(session, job, file_ids=[row.id for row in rows])
+        paths = {row.file_path for row in rows}
+        stamps = await asyncio.to_thread(_source_stamps, paths, roots)
+        for row in rows:
+            stamp = stamps[row.file_path]
+            if not stamp:
+                unavailable[row.file_path] = _safe_example_name(row.file_name)
+                continue
+            grouped.setdefault(row.file_path, (row.id, _safe_example_name(row.file_name)))
+            selected[str(row.id)] = row.updated_at.isoformat()
+            digest.update(f"{row.id}|{row.status}|{row.updated_at}|{stamp}\n".encode())
+    stale = await load_empty_stale_series(session, job_id)
+    for series in stale:
+        digest.update(f"series|{series.id}|{series.updated_at}\n".encode())
+    ids = [int(key) for key in selected]
+    snapshot = CompletedImportCleanupSnapshot(
+        len(grouped) + len(stale),
+        len(ids),
+        min(ids, default=None),
+        max(ids, default=None),
+        max(selected.values(), default=None),
+        digest.hexdigest(),
+    )
+    return _DeferredScope(
+        snapshot,
+        dict(grouped.values()),
+        len(unavailable),
+        tuple(list(unavailable.values())[:_EXAMPLE_LIMIT]),
+        selected,
+    )
+
+
 async def _load_snapshot(
     session: AsyncSession,
     job_id: int,
@@ -809,11 +910,6 @@ async def _load_snapshot(
             scope_digest=digest.hexdigest(),
         )
     filters = _file_filters(job_id, action)
-    stale_series = (
-        await load_empty_stale_series(session, job_id)
-        if action is CompletedImportCleanupAction.RECHECK_DEFERRED_FILES
-        else []
-    )
     aggregate = (
         await session.execute(
             select(
@@ -825,7 +921,7 @@ async def _load_snapshot(
         )
     ).one()
     file_count = int(aggregate[0] or 0)
-    if file_count == 0 and not stale_series:
+    if file_count == 0:
         return CompletedImportCleanupSnapshot(0, 0, None, None, None, sha256().hexdigest())
 
     digest = sha256()
@@ -853,23 +949,12 @@ async def _load_snapshot(
                         group_ids.add(int(conflict_group_id))
         finally:
             await result.close()
-    for item in stale_series:
-        digest.update(f"series|{int(item.id)}|{item.updated_at.isoformat()}\n".encode())
     affected_count = (
         len(group_ids)
         if action is CompletedImportCleanupAction.ACCEPT_RECOMMENDED_CONFLICTS
         else file_count
     )
-    if action is CompletedImportCleanupAction.RECHECK_DEFERRED_FILES:
-        affected_count = len(stale_series) + int(
-            await session.scalar(
-                select(func.count(func.distinct(ImportedFile.file_path))).where(*filters)
-            )
-            or 0
-        )
-    updated_at_values = [
-        item.updated_at.isoformat(timespec="microseconds") for item in stale_series
-    ]
+    updated_at_values: list[str] = []
     if aggregate[3] is not None:
         updated_at_values.append(aggregate[3].isoformat(timespec="microseconds"))
     return CompletedImportCleanupSnapshot(
@@ -894,18 +979,13 @@ async def count_completed_import_cleanup_scope(
     if action is CompletedImportCleanupAction.RESOLVE_MIXED_FOLDER_FILES:
         count = len(await _load_mixed_folder_resolutions(session, job_id))
         return count, count
+    if action is CompletedImportCleanupAction.RECHECK_DEFERRED_FILES:
+        snapshot = (await _deferred_scope(session, job_id)).snapshot
+        return snapshot.affected_count, snapshot.affected_file_count
     filters = _file_filters(job_id, action)
     file_count = int(
         (await session.scalar(select(func.count(ImportedFile.id)).where(*filters))) or 0
     )
-    if action is CompletedImportCleanupAction.RECHECK_DEFERRED_FILES:
-        paths = int(
-            await session.scalar(
-                select(func.count(func.distinct(ImportedFile.file_path))).where(*filters)
-            )
-            or 0
-        )
-        return paths + len(await load_empty_stale_series(session, job_id)), file_count
     if action is not CompletedImportCleanupAction.ACCEPT_RECOMMENDED_CONFLICTS:
         return file_count, file_count
     group_count = int(
@@ -932,10 +1012,15 @@ async def list_completed_import_cleanup_files(
     normalized_page = max(1, int(page))
     normalized_page_size = min(max(1, int(page_size)), 100)
     if action in {
+        CompletedImportCleanupAction.RECHECK_DEFERRED_FILES,
         CompletedImportCleanupAction.RESOLVE_MIXED_FOLDER_FILES,
         CompletedImportCleanupAction.RECOVER_KNOWN_SERIES,
     }:
-        eligible_file_ids = await _identity_recovery_file_ids(session, job_id, action)
+        eligible_file_ids = (
+            list((await _deferred_scope(session, job_id)).representatives)
+            if action is CompletedImportCleanupAction.RECHECK_DEFERRED_FILES
+            else await _identity_recovery_file_ids(session, job_id, action)
+        )
         total = len(eligible_file_ids)
         total_pages = max(1, (total + normalized_page_size - 1) // normalized_page_size)
         normalized_page = min(normalized_page, total_pages)
@@ -959,12 +1044,6 @@ async def list_completed_import_cleanup_files(
             total_pages=total_pages,
         )
     filters = _file_filters(job_id, action)
-    if action is CompletedImportCleanupAction.RECHECK_DEFERRED_FILES:
-        filters = (
-            ImportedFile.id.in_(
-                select(func.min(ImportedFile.id)).where(*filters).group_by(ImportedFile.file_path)
-            ),
-        )
     total = int((await session.scalar(select(func.count(ImportedFile.id)).where(*filters))) or 0)
     total_pages = max(1, (total + normalized_page_size - 1) // normalized_page_size)
     normalized_page = min(normalized_page, total_pages)
@@ -1014,11 +1093,8 @@ async def list_completed_import_cleanup_examples(
         return tuple(_safe_example_name(names_by_id[file_id]) for file_id in file_ids)
     filters = _file_filters(job_id, action)
     if action is CompletedImportCleanupAction.RECHECK_DEFERRED_FILES:
-        filters = (
-            ImportedFile.id.in_(
-                select(func.min(ImportedFile.id)).where(*filters).group_by(ImportedFile.file_path)
-            ),
-        )
+        scope = await _deferred_scope(session, job_id)
+        return tuple(list(scope.representatives.values())[: min(max(1, int(limit)), 10)])
     names = (
         await session.scalars(
             select(ImportedFile.file_name)
@@ -1039,6 +1115,15 @@ async def summarize_completed_import_cleanup_scope(
 ) -> CompletedImportCleanupSummary:
     """Load a recovery-card summary without resolving mixed folders twice."""
     normalized_limit = min(max(1, int(example_limit)), 10)
+    if action is CompletedImportCleanupAction.RECHECK_DEFERRED_FILES:
+        scope = await _deferred_scope(session, job_id)
+        return CompletedImportCleanupSummary(
+            scope.snapshot.affected_count,
+            scope.snapshot.affected_file_count,
+            tuple(list(scope.representatives.values())[:normalized_limit]),
+            scope.unavailable_count,
+            scope.unavailable_examples,
+        )
     if action not in {
         CompletedImportCleanupAction.RESOLVE_MIXED_FOLDER_FILES,
         CompletedImportCleanupAction.RECOVER_KNOWN_SERIES,
@@ -1148,13 +1233,22 @@ async def preview_completed_import_cleanup(
 ) -> CompletedImportCleanupPreview:
     """Return a bounded preview and actor-bound confirmation token."""
     job = await _load_completed_job(session, job_id)
-    snapshot = await _load_snapshot(session, job_id, action)
+    deferred = (
+        await _deferred_scope(session, job_id)
+        if action is CompletedImportCleanupAction.RECHECK_DEFERRED_FILES
+        else None
+    )
+    snapshot = deferred.snapshot if deferred else await _load_snapshot(session, job_id, action)
     if snapshot.affected_count == 0:
         raise ValidationError("No files are eligible for this cleanup action.")
-    examples = await list_completed_import_cleanup_examples(
-        session,
-        job_id,
-        action,
+    examples = (
+        tuple(list(deferred.representatives.values())[:_EXAMPLE_LIMIT])
+        if deferred
+        else await list_completed_import_cleanup_examples(
+            session,
+            job_id,
+            action,
+        )
     )
     token = str(
         _serializer().dumps(
@@ -1750,7 +1844,14 @@ async def apply_completed_import_cleanup(
         action=action,
         actor_id=actor_id,
     )
-    current_snapshot = await _load_snapshot(session, job_id, action)
+    deferred = (
+        await _deferred_scope(session, job_id)
+        if action is CompletedImportCleanupAction.RECHECK_DEFERRED_FILES
+        else None
+    )
+    current_snapshot = (
+        deferred.snapshot if deferred else await _load_snapshot(session, job_id, action)
+    )
     if current_snapshot != preview_snapshot:
         raise ValidationError("The cleanup scope changed. Preview the action again.")
 
@@ -1760,6 +1861,7 @@ async def apply_completed_import_cleanup(
         from pullbox.services.import_retry_helpers import require_retained_import_destination
 
         require_retained_import_destination(job)
+        assert deferred is not None
         stale_series_ids = [int(item.id) for item in await load_empty_stale_series(session, job_id)]
         job.progress_snapshot = {
             **dict(job.progress_snapshot or {}),
@@ -1768,8 +1870,17 @@ async def apply_completed_import_cleanup(
                 "run_id": uuid4().hex,
                 "series_ids": [],
                 "stale_series_ids": stale_series_ids,
-                "reference_candidates": await reference_candidates(session, job_id),
-                "pending_files": await pending_scope(session, job_id),
+                "selected_sources": deferred.selected,
+                "reference_candidates": {
+                    k: v
+                    for k, v in (await reference_candidates(session, job_id)).items()
+                    if str(k) in deferred.selected
+                },
+                "pending_files": {
+                    k: v
+                    for k, v in (await pending_scope(session, job_id)).items()
+                    if str(k) in deferred.selected
+                },
                 "actor_id": actor_id,
             },
             "mode": "import",

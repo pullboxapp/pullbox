@@ -293,37 +293,54 @@ async def import_rollback_signature(
             .with_for_update()
             .execution_options(populate_existing=True)
         )
-        try:
-            operation_id = UUID(action.payload[_SUCCESSOR])
-        except (ValueError, TypeError, AttributeError):
-            raise ArchivePublicationError("import_owner_successor_invalid") from None
-        row = await session.scalar(
-            select(ArchiveMetadataPublication)
-            .where(ArchiveMetadataPublication.operation_id == str(operation_id))
-            .with_for_update()
-        )
-        if row is None or row.state not in {PublicationState.FINALIZED, PublicationState.SETTLED}:
-            raise ArchivePublicationError("import_owner_successor_invalid")
-        receipt = _receipt(row)
-        owner = receipt.plan.import_owner
-        binding = receipt.plan.target.binding
-        original = {key: value for key, value in action.payload.items() if key != _SUCCESSOR}
-        if (
-            owner is None
-            or file is None
-            or file.storage_mode is not LibraryFileStorageMode.MANAGED
-            or file.issue_id != binding.metadata.issues[0].local_id
-            or file.library_root_id != binding.library_root_id
-            or file.file_path != str(receipt.plan.target.path)
-            or file.file_name != receipt.plan.target.path.name
-            or _digest(file.source_signature) != _digest(_signature(receipt.plan))
-            or owner.action_id != action.id
-            or owner.job_id != action.import_job_id
-            or owner.imported_file_id != action.payload.get("imported_file_id")
-            or owner.action_digest != _digest(original)
-            or receipt.plan.target.binding.library_file_id != file_id
-            or str(receipt.plan.target.path) != path
-            or action.payload.get("destination_signature") != _signature(receipt.plan)
-        ):
-            raise ArchivePublicationError("import_owner_successor_invalid")
-        return _signature(receipt.plan, successor=True)
+        return await _successor_signature(session, action, file, lock=True)
+
+
+async def preview_successor_signature(
+    session: AsyncSession, action: ImportJobAction, file: LibraryFile | None
+) -> dict[str, int | str] | None:
+    """Check the retained receipt without taking ownership or publishing anything."""
+    try:
+        return await _successor_signature(session, action, file, lock=False)
+    except ArchivePublicationError:
+        return None
+
+
+async def _successor_signature(
+    session: AsyncSession, action: ImportJobAction, file: LibraryFile | None, *, lock: bool
+) -> dict[str, int | str]:
+    file_id = action.payload.get("library_file_id")
+    path = action.payload.get("destination_path")
+    try:
+        operation_id = UUID(action.payload[_SUCCESSOR])
+    except (ValueError, TypeError, AttributeError):
+        raise ArchivePublicationError("import_owner_successor_invalid") from None
+    query = select(ArchiveMetadataPublication).where(
+        ArchiveMetadataPublication.operation_id == str(operation_id)
+    )
+    row = await session.scalar(query.with_for_update() if lock else query)
+    if row is None or row.state not in {PublicationState.FINALIZED, PublicationState.SETTLED}:
+        raise ArchivePublicationError("import_owner_successor_invalid")
+    receipt = _receipt(row)
+    owner = receipt.plan.import_owner
+    binding = receipt.plan.target.binding
+    original = {key: value for key, value in action.payload.items() if key != _SUCCESSOR}
+    if (
+        owner is None
+        or file is None
+        or file.storage_mode is not LibraryFileStorageMode.MANAGED
+        or file.issue_id != binding.metadata.issues[0].local_id
+        or file.library_root_id != binding.library_root_id
+        or file.file_path != str(receipt.plan.target.path)
+        or file.file_name != receipt.plan.target.path.name
+        or _digest(file.source_signature) != _digest(_signature(receipt.plan))
+        or owner.action_id != action.id
+        or owner.job_id != action.import_job_id
+        or owner.imported_file_id != action.payload.get("imported_file_id")
+        or owner.action_digest != _digest(original)
+        or receipt.plan.target.binding.library_file_id != file_id
+        or str(receipt.plan.target.path) != path
+        or action.payload.get("destination_signature") != _signature(receipt.plan)
+    ):
+        raise ArchivePublicationError("import_owner_successor_invalid")
+    return _signature(receipt.plan, successor=True)

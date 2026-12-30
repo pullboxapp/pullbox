@@ -6,14 +6,16 @@
   {% elif metadata_message %}
     <p class="text-sm text-pb-text" role="status">{{ metadata_message }}</p>
   {% endif %}
-  <p class="text-sm text-pb-text-dim">{{ metadata_total }} failed metadata {{ 'write' if metadata_total == 1 else 'writes' }} remaining. A retry updates metadata only; it does not move files or approve a different issue match.</p>
+  <p class="text-sm text-pb-text-dim">{{ metadata_total }} failed metadata {{ 'write' if metadata_total == 1 else 'writes' }} remaining. Only the original linked files can be retried.</p>
   {% for file in metadata_files %}
     {% set details = file.diagnostics.get('comicinfo_enrichment', {}) %}
     {% set code = details.get('error', '') %}
     <article class="rounded-xl border border-pb-border p-4 space-y-2" data-testid="metadata-write-{{ file.id }}">
       <h4 class="text-sm font-medium text-pb-text break-all">{{ file.file_name }}</h4>
       <p class="text-sm text-pb-text-dim">
-        {% if code in ['reference_only', 'root_not_managed', 'readonly_source', 'source_unavailable'] %}
+        {% if metadata_problems.get(file.id) %}
+          {{ metadata_problems[file.id] }}
+        {% elif code in ['reference_only', 'root_not_managed', 'readonly_source', 'source_unavailable'] %}
           Check library-root access and write permissions. Files kept in place remain protected; don't enable managed writes on a shared library unless you intend Pullbox to modify it.
         {% elif code == 'paired_xml_review_required' %}
           The comic was imported without changing its embedded metadata. Pullbox couldn't safely update ComicInfo.xml on its own and keep it consistent with MetronInfo.xml.
@@ -33,8 +35,8 @@
         {% endif %}
       </p>
       <div class="flex flex-wrap justify-end gap-2">
-        {% if file.matched_issue_id %}<a class="btn-ghost btn-sm" href="/issues/{{ file.matched_issue_id }}">Open issue</a>{% endif %}
-        {% if not details.get('requires_paired_writer') or paired_retry_enabled %}
+        {% if file.matched_issue_id and not metadata_problems.get(file.id) %}<a class="btn-ghost btn-sm" href="/issues/{{ file.matched_issue_id }}">Open issue</a>{% endif %}
+        {% if not metadata_problems.get(file.id) and (not details.get('requires_paired_writer') or paired_retry_enabled) %}
         <button type="button" class="btn-primary btn-sm"
                 hx-post="/import/{{ job.id }}/files/{{ file.id }}/retry-metadata?page={{ metadata_page }}"
                 hx-target="#import-metadata-write-files" hx-swap="innerHTML" hx-disabled-elt="this"
@@ -47,4 +49,4 @@
     {{ pagination(metadata_page, metadata_pages, '/import/' ~ job.id ~ '/metadata-writes', hx_target='#import-metadata-write-files', hx_swap='innerHTML', hx_select='', hx_push_url='false', id_prefix='metadata-writes-') }}
   {% endif %}
 </div>
-<h3 id="import-metadata-write-heading" class="section-title-plain" hx-swap-oob="true">{% if metadata_total %}{{ metadata_total }} {{ 'file needs' if metadata_total == 1 else 'files need' }} a metadata retry{% else %}No failed metadata writes remaining{% endif %}</h3>
+<h3 id="import-metadata-write-heading" class="section-title-plain" hx-swap-oob="true">{% if metadata_total %}{{ metadata_total }} {{ 'file needs' if metadata_total == 1 else 'files need' }} metadata review{% else %}No failed metadata writes remaining{% endif %}</h3>

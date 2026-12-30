@@ -23,7 +23,11 @@ from tests.unit.test_import_review_recheck import _fixture
 
 
 @pytest.mark.parametrize("source_type", list(ImportSourceType))
-async def test_recheck_resumes_selected_files_stranded_in_completed_series(db_session, source_type):
+async def test_recheck_resumes_selected_files_stranded_in_completed_series(
+    db_session, source_type, tmp_path
+):
+    from tests.unit.test_import_deferred_recovery import stage_recheck_source
+
     job, item, _, issue, _ = await seed(db_session, source_type=source_type)
     db_session.add(User(id=42, username="recovery-operator", password_hash="unused"))
     item.diagnostics = {"kind": "known_series_recovery"}
@@ -31,6 +35,7 @@ async def test_recheck_resumes_selected_files_stranded_in_completed_series(db_se
         db_session,
         job,
         item,
+        file_path=stage_recheck_source(job, tmp_path),
         status=ImportedFileStatus.CONFIRMED,
         include_in_import=True,
         matched_issue_cv_id=issue.comicvine_id,

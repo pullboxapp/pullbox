@@ -126,6 +126,7 @@ from pullbox.services.import_mylar3_path_preflight import (
     Mylar3PathPreflightAnalyzer,
     add_report_unavailable_attention,
 )
+from pullbox.services.import_rollback_preview import RollbackPreview, preview_import_rollback
 from pullbox.services.import_story_arc_preflight import StoryArcPreflightAnalyzer
 from pullbox.tasks.import_task import (
     purge_import_runtime_state,
@@ -557,6 +558,14 @@ async def request_cancel_import_job(
     )
 
 
+@router.get("/{job_id}/rollback/preview")
+async def rollback_preview(
+    job_id: int, _user: AuthenticatedUser, session: DbSession
+) -> RollbackPreview:
+    """Review rollback ownership without scheduling work or modifying files."""
+    return await preview_import_rollback(session, job_id)
+
+
 @router.post("/{job_id}/rollback", response_model=ImportJobRead)
 async def rollback_import_job(
     job_id: int,
@@ -564,6 +573,11 @@ async def rollback_import_job(
     session: DbSession,
 ) -> ImportJobRead:
     """Start rollback for a previously executed import job."""
+    from fastapi import HTTPException
+
+    preview = await preview_import_rollback(session, job_id)
+    if not preview.can_rollback:
+        raise HTTPException(status_code=409, detail=preview.message)
     service = _make_import_service()
     return await rollback_import_job_response(
         service,

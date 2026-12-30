@@ -461,6 +461,7 @@ async def test_rollback_action_detaches_referenced_file_without_touching_source(
         file_path=str(source_path),
         file_name=source_path.name,
         file_size=source_path.stat().st_size,
+        storage_mode=LibraryFileStorageMode.REFERENCED,
         file_format=FileFormat.CBZ,
         file_modified_at=datetime.now(tz=UTC),
         match_confidence=MatchConfidence.HIGH,

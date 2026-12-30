@@ -1476,14 +1476,17 @@ class TestImportResultsPartial:
                 await import_results_partial(job_id, request, MagicMock(), session)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("has_action", [True, False])
     async def test_results_partial_marks_rollback_eligible_started_import(
         self,
         _db_factory: async_sessionmaker[AsyncSession],
+        has_action: bool,
     ) -> None:
-        """Completed imports surface rollback eligibility from backend control state."""
+        """Starting an import alone is not evidence of a reversible action."""
         from datetime import UTC, datetime
         from unittest.mock import MagicMock
 
+        from pullbox.models.import_job import ImportJobAction
         from pullbox.ui.routes import import_results_partial
 
         async with _db_factory() as session:
@@ -1494,6 +1497,15 @@ class TestImportResultsPartial:
                 import_started_at=datetime.now(UTC),
             )
             session.add(job)
+            if has_action:
+                job.actions.append(
+                    ImportJobAction(
+                        sequence_no=1,
+                        phase="import",
+                        action_type="series_created",
+                        payload={"series_id": 1},
+                    )
+                )
             await session.commit()
             job_id = job.id
 
@@ -1506,7 +1518,7 @@ class TestImportResultsPartial:
                 await import_results_partial(job_id, request, MagicMock(), session)
 
                 ctx = mock_templates.TemplateResponse.call_args[0][2]
-                assert ctx["can_rollback"] is True
+                assert ctx["can_rollback"] is has_action
 
     @pytest.mark.asyncio
     async def test_results_partial_with_failed_series(

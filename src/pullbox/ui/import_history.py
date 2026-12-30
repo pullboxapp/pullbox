@@ -11,6 +11,8 @@ from pullbox.models.import_job import (
     ImportedFileStatus,
     ImportedSeries,
     ImportJob,
+    ImportJobAction,
+    ImportJobActionStatus,
     ImportJobStatus,
     ImportSeriesStatus,
 )
@@ -304,6 +306,22 @@ async def _load_import_history_context(
                 )
             )
     job_control_states = {job.id: import_control_state_for_job(job) for job in jobs}
+    candidates = [
+        j.id for j in jobs if not j.archived_at and job_control_states[j.id]["can_rollback"]
+    ]
+    if any(state["can_rollback"] for state in job_control_states.values()):
+        actionable = set(
+            await session.scalars(
+                select(ImportJobAction.import_job_id)
+                .where(
+                    ImportJobAction.import_job_id.in_(candidates),
+                    ImportJobAction.status == ImportJobActionStatus.COMPLETED,
+                )
+                .distinct()
+            )
+        )
+        for job in jobs:
+            job_control_states[job.id]["can_rollback"] = job.id in actionable
     job_resume_steps = {job.id: _history_resume_step_for_job(job) for job in jobs}
     return {
         "jobs": jobs,

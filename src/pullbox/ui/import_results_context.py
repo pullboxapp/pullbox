@@ -427,14 +427,19 @@ _CLEANUP_ACTION_PRESENTATION = {
 async def _load_cleanup_action_summaries(
     session: AsyncSession,
     job_id: int,
-) -> list[dict[str, object]]:
+) -> tuple[list[dict[str, object]], int, tuple[str, ...]]:
     summaries: list[dict[str, object]] = []
+    unavailable_count = 0
+    unavailable_examples: tuple[str, ...] = ()
     for action, presentation in _CLEANUP_ACTION_PRESENTATION.items():
         summary = await summarize_completed_import_cleanup_scope(
             session,
             job_id,
             action,
         )
+        if action is CompletedImportCleanupAction.RECHECK_DEFERRED_FILES:
+            unavailable_count = summary.unavailable_count
+            unavailable_examples = summary.unavailable_examples
         if summary.affected_count == 0:
             continue
         summaries.append(
@@ -453,7 +458,7 @@ async def _load_cleanup_action_summaries(
                 **presentation,
             }
         )
-    return summaries
+    return summaries, unavailable_count, unavailable_examples
 
 
 async def _load_safety_category_summaries(
@@ -968,8 +973,10 @@ async def load_import_results_context(
         await _load_safety_category_summaries(session, job_id) if files_safety_blocked > 0 else []
     )
     recovery_actions_available = allows_terminal_import_recovery(job)
-    cleanup_action_summaries = (
-        await _load_cleanup_action_summaries(session, job_id) if recovery_actions_available else []
+    cleanup_action_summaries, unavailable_count, unavailable_sources = (
+        await _load_cleanup_action_summaries(session, job_id)
+        if recovery_actions_available
+        else ([], 0, ())
     )
     misplaced_source_restore_count = 0
     misplaced_source_duplicate_count = 0
@@ -1033,7 +1040,7 @@ async def load_import_results_context(
         for item in safety_category_summaries
         if item.get("bucket") == "needs_review"
     )
-    cleanup_needs_review_count = manual_safety_count + remaining_conflict_files
+    cleanup_needs_review_count = manual_safety_count + remaining_conflict_files + unavailable_count
     files_total = sum(file_status_counts.values())
     orphaned_file_no_match_count = await _orphaned_file_no_match_count(session, job_id)
     identified_series_file_no_match_count = max(
@@ -1077,7 +1084,10 @@ async def load_import_results_context(
         rollback_journal_summary["rollback_manual_recovery_count"]
     )
     can_rollback = (
-        bool(import_control_state_for_job(job).get("can_rollback")) and not rollback_blocked
+        bool(import_control_state_for_job(job).get("can_rollback"))
+        and not rollback_blocked
+        and rollback_journal_summary["rollback_actions_pending"] > 0
+        and not job.archived_at
     )
 
     return {
@@ -1091,6 +1101,9 @@ async def load_import_results_context(
         "no_match_count": no_match_count,
         "unmatched_queue_count": unmatched_queue_count,
         "follow_up_group_count": follow_up_group_count,
+        "unavailable_sources": unavailable_sources,
+        "unavailable_source_count": unavailable_count,
+        "superseded_writes": write_counts.get("superseded", 0),
         "failed_series": failed_series,
         "files_total": files_total,
         "files_imported": files_imported,

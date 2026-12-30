@@ -8716,12 +8716,26 @@ function importReviewData(configOrDefaultRootId, maybeJobId) {
   };
 }
 
-function confirmImportRollback(keepInPlace) {
+async function confirmImportRollback(jobId, keepInPlace) {
+  var response = await fetch("/api/v1/import/" + jobId + "/rollback/preview", {
+    cache: "no-store",
+  });
+  if (!response.ok) throw new Error("Could not check this import. Reload and try again.");
+  var preview = await response.json();
+  if (!preview.can_rollback) {
+    await pbConfirm({
+      title: "Rollback unavailable",
+      message: preview.message,
+      confirmText: "Close",
+      destructive: false,
+    });
+    return false;
+  }
   return pbConfirm({
     title: "Rollback import",
-    message: keepInPlace
-      ? "Undo this import in Pullbox? Your original files stay in place. Pullbox removes the file registrations made by this import."
-      : "Undo this import in Pullbox? Rollback can remove managed copies created by this import.",
+    message: preview.message + (keepInPlace
+      ? " Your original files stay in place."
+      : " Only managed copies created by this import can be removed."),
     confirmText: "Start rollback",
     destructive: true,
   });
@@ -9283,13 +9297,9 @@ function importResultsData(config) {
         return;
       }
 
-      var confirmed = await confirmImportRollback(keepInPlace);
-      if (!confirmed) {
-        return;
-      }
-
       this.rollingBack = true;
       try {
+        if (!(await confirmImportRollback(this.jobId, keepInPlace))) return;
         var response = await fetch("/api/v1/import/" + this.jobId + "/rollback", {
           method: "POST",
           headers: { "X-CSRF-Token": readCsrfTokenFromBody() },
@@ -17260,12 +17270,8 @@ function importHistoryPage(config) {
     },
 
     rollbackJob: async function (jobId, keepInPlace) {
-      var confirmed = await confirmImportRollback(keepInPlace);
-      if (!confirmed) {
-        return;
-      }
-
       try {
+        if (!(await confirmImportRollback(jobId, keepInPlace))) return;
         var response = await fetch("/api/v1/import/" + jobId + "/rollback", {
           method: "POST",
           headers: { "X-CSRF-Token": this.csrfToken() },

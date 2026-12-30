@@ -6,12 +6,14 @@ import pytest
 from playwright.sync_api import expect
 from sqlalchemy import delete, select
 
+from pullbox.core.library_file_ownership import build_managed_placement_signature
 from pullbox.models import Issue, LibraryFile, LibraryRoot
 from pullbox.models.import_job import (
     ImportedFile,
     ImportedFileStatus,
     ImportedSeries,
     ImportJob,
+    ImportJobAction,
     ImportJobStatus,
     ImportSeriesStatus,
     ImportSourceType,
@@ -56,6 +58,8 @@ def metadata_follow_up_job(seeded_server, tmp_path, monkeypatch):
             )
             session.add(series)
             await session.flush()
+            path = tmp_path / "test.cbz"
+            path.write_bytes(b"x")
             library = LibraryFile(
                 file_path=str(tmp_path / "test.cbz"),
                 file_name="test.cbz",
@@ -67,6 +71,20 @@ def metadata_follow_up_job(seeded_server, tmp_path, monkeypatch):
             )
             session.add(library)
             await session.flush()
+            session.add(
+                ImportJobAction(
+                    import_job_id=job.id,
+                    sequence_no=1,
+                    phase="import",
+                    action_type="library_file_registered",
+                    payload={
+                        "library_file_id": library.id,
+                        "destination_path": str(path),
+                        "destination_signature": build_managed_placement_signature(path),
+                        "transfer_method": "copy",
+                    },
+                )
+            )
             for number in range(26):
                 session.add(
                     ImportedFile(
@@ -200,7 +218,7 @@ def test_results_check_pending_metadata_without_reimporting(
         expect(follow_up).to_be_visible()
         follow_up.click()
         expect(page.get_by_test_id("import-follow-up-archive-metadata")).to_contain_text(
-            "26 files need a metadata retry"
+            "26 files need metadata review"
         )
     else:
         expect(results).to_contain_text("The import finished cleanly.")
@@ -237,7 +255,7 @@ def test_metadata_follow_up_paginates_and_retries_without_navigation(
     expect(panel.get_by_role("status")).to_contain_text("Metadata retry queued")
     expect(panel.locator("article")).to_have_count(25)
     expect(card.locator("#import-metadata-write-heading")).to_have_text(
-        "25 files need a metadata retry"
+        "25 files need metadata review"
     )
     assert calls == [job_id]
     assert page.evaluate("window.metadataFollowUpMarker") == "same document"

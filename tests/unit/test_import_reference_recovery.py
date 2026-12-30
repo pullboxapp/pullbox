@@ -32,6 +32,10 @@ async def reference_case(session, tmp_path, source_type=ImportSourceType.MYLAR3)
     series.title = item.raw_series_name = "Fritzi Ritz"
     issue.status = IssueStatus.OWNED
     root.path = str(tmp_path)
+    if job.source_type == ImportSourceType.MYLAR3:
+        job.mylar3_path_map = {"/comics": str(tmp_path)}
+    else:
+        job.source_path = str(tmp_path)
     path = tmp_path / "Thunderbolts 104 (2021).cbz"
     path.write_bytes(b"unchanged comic content")
     file = await add_file(

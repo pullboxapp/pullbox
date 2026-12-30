@@ -1,31 +1,104 @@
 """Bounded follow-up and explicit retries for imported archive metadata writes."""
 
+import asyncio
 from datetime import UTC, datetime
+from pathlib import Path
 
-from sqlalchemy import ColumnElement, and_, func, select
+from sqlalchemy import ColumnElement, String, and_, case, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from pullbox.config import get_settings
 from pullbox.core.exceptions import NotFoundError, ValidationError
-from pullbox.models import LibraryFile
+from pullbox.models import Issue, LibraryFile, Series
 from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication
 from pullbox.models.import_job import (
     ImportControlRequest,
     ImportedFile,
     ImportedFileStatus,
+    ImportedSeries,
     ImportJob,
     ImportJobLog,
     ImportJobStatus,
 )
+from pullbox.models.issue import IssueStatus
+from pullbox.models.library import LibraryFileStorageMode
+from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.services.library_mutation_coordination import lock_file_mutation_admission
 
 PAGE_SIZE = 25
+
+
+def _superseded_write() -> ColumnElement[bool]:
+    """Only a later verified import can retire a detached write, never redirect it."""
+    newer = aliased(ImportedFile)
+    original = aliased(ImportedSeries)
+    replacement = aliased(ImportedSeries)
+    job = aliased(ImportJob)
+    return and_(
+        ImportedFile.library_file_id.is_(None),
+        ImportedFile.matched_issue_cv_id.is_not(None),
+        or_(
+            ImportedFile.comicvine_issue_id.is_(None),
+            ImportedFile.comicvine_issue_id == ImportedFile.matched_issue_cv_id,
+        ),
+        select(newer.id)
+        .select_from(newer)
+        .join(job, job.id == newer.import_job_id)
+        .join(replacement, replacement.id == newer.import_series_id)
+        .join(LibraryFile, LibraryFile.id == newer.library_file_id)
+        .join(Issue, Issue.id == LibraryFile.issue_id)
+        .join(IssueExternalIdentity, IssueExternalIdentity.issue_id == Issue.id)
+        .join(Series, Series.id == Issue.series_id)
+        .join(original, original.cv_id == Series.comicvine_id)
+        .where(
+            original.id == ImportedFile.import_series_id,
+            original.import_job_id == ImportedFile.import_job_id,
+            job.id != ImportedFile.import_job_id,
+            job.status == ImportJobStatus.COMPLETED,
+            replacement.import_job_id == job.id,
+            replacement.series_id == Issue.series_id,
+            newer.created_at > ImportedFile.created_at,
+            newer.status == ImportedFileStatus.IMPORTED,
+            newer.matched_issue_id == Issue.id,
+            newer.matched_issue_cv_id == Issue.comicvine_id,
+            Issue.status == IssueStatus.OWNED,
+            Issue.comicvine_id == ImportedFile.matched_issue_cv_id,
+            IssueExternalIdentity.identity_namespace == "comicvine",
+            IssueExternalIdentity.external_id == cast(Issue.comicvine_id, String),
+            IssueExternalIdentity.verification_state == "verified",
+        )
+        .correlate(ImportedFile)
+        .exists(),
+    )
+
+
+def _retry_problem(file: ImportedFile, library: LibraryFile | None) -> str | None:
+    details = file.diagnostics.get("comicinfo_enrichment") or {}
+    if library is None:
+        return (
+            "The original file is no longer linked. Check the current library before reimporting."
+        )
+    if (
+        library.issue_id is None
+        or library.issue_id != file.matched_issue_id
+        or library.storage_mode != LibraryFileStorageMode.MANAGED
+        or details.get("library_file_id", library.id) != library.id
+        or details.get("issue_id", library.issue_id) != library.issue_id
+        or details.get("artifact_path", library.file_path) != library.file_path
+    ):
+        return "The original file or issue link has changed. Review the current library match."
+    path = Path(library.file_path)
+    if not path.is_absolute() or path.is_symlink() or not path.is_file():
+        return "The original file is unavailable. Check the library mount and rescan the series."
+    return None
 
 
 def failed_metadata_write_filter() -> ColumnElement[bool]:
     return and_(
         ImportedFile.status == ImportedFileStatus.IMPORTED,
         ImportedFile.diagnostics["comicinfo_enrichment"]["status"].as_string() == "failed",
+        ~_superseded_write(),
     )
 
 
@@ -46,14 +119,15 @@ async def count_failed_metadata_writes(session: AsyncSession, job_id: int) -> in
 async def outstanding_metadata_write_counts(session: AsyncSession, job_id: int) -> dict[str, int]:
     """Count unfinished archive updates without loading individual file diagnostics."""
     status = ImportedFile.diagnostics["comicinfo_enrichment"]["status"].as_string()
+    outcome = case((and_(status == "failed", _superseded_write()), "superseded"), else_=status)
     rows = await session.execute(
-        select(status, func.count())
+        select(outcome.label("outcome"), func.count())
         .where(
             ImportedFile.import_job_id == job_id,
             ImportedFile.status == ImportedFileStatus.IMPORTED,
             status.in_(("pending", "failed")),
         )
-        .group_by(status)
+        .group_by("outcome")
     )
     return {state: count for state, count in rows}
 
@@ -82,8 +156,25 @@ async def load_metadata_write_follow_up(
             .limit(PAGE_SIZE)
         )
     )
+    libraries = {
+        row.id: row
+        for row in await session.scalars(
+            select(LibraryFile).where(
+                LibraryFile.id.in_(
+                    [file.library_file_id for file in files if file.library_file_id is not None]
+                )
+            )
+        )
+    }
+    problems = await asyncio.to_thread(
+        lambda: {
+            file.id: _retry_problem(file, libraries.get(file.library_file_id or 0))
+            for file in files
+        }
+    )
     return {
         "job": job,
+        "metadata_problems": problems,
         "metadata_files": files,
         "metadata_total": total,
         "metadata_page": page,
@@ -147,8 +238,15 @@ async def retry_import_metadata_write(
             "Open the issue to review and write both metadata documents. "
             "A ComicInfo-only retry cannot resolve this conflict."
         )
-    if file.library_file_id is None or await session.get(LibraryFile, file.library_file_id) is None:
-        raise ValidationError("The library file is no longer registered. Rescan its series first.")
+    library = (
+        await session.get(
+            LibraryFile, file.library_file_id, with_for_update=True, populate_existing=True
+        )
+        if file.library_file_id is not None
+        else None
+    )
+    if problem := await asyncio.to_thread(_retry_problem, file, library):
+        raise ValidationError(problem)
     active = await session.scalar(
         select(ArchiveMetadataPublication.id)
         .where(

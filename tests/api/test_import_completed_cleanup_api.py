@@ -38,6 +38,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 pytest_plugins = ["conftest_security"]
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from httpx import AsyncClient
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -55,16 +57,18 @@ async def test_deferred_file_recheck_api_queues_only_after_signed_confirmation(
     authenticated_client: AsyncClient,
     sec_db: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     from pullbox.models.import_job import ImportFileHandlingMode
-    from tests.unit.test_import_deferred_recovery import add_file, seed
+    from tests.unit.test_import_deferred_recovery import add_file, seed, stage_recheck_source
 
     async with sec_db() as session:
         job, item, _, _, _ = await seed(session)
         job.file_handling_mode = ImportFileHandlingMode.IN_PLACE
         job.move_to_library = False
-        await add_file(session, job, item)
-        await add_file(session, job, item)
+        path = stage_recheck_source(job, tmp_path)
+        await add_file(session, job, item, file_path=path)
+        await add_file(session, job, item, file_path=path)
         await session.commit()
         job_id = job.id
     calls = []

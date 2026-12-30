@@ -80,7 +80,7 @@
     <div class="section-header">
       <div class="section-header-copy">
         <p class="section-eyebrow">Follow-up ready</p>
-        <h3 class="section-title-plain">{{ follow_up_group_count }} follow-up group{{ '' if follow_up_group_count == 1 else 's' }} need attention</h3>
+        <h3 class="section-title-plain">{{ follow_up_group_count }} follow-up {{ 'group needs' if follow_up_group_count == 1 else 'groups need' }} attention</h3>
         <p class="section-copy">The import is complete. Matching, recovery, and cleanup decisions are saved in one workspace so you can handle them when convenient.</p>
       </div>
       <div class="section-header-actions">
@@ -324,6 +324,12 @@
   </div>
   {% endif %}
 
+  {% if superseded_writes|default(0) %}
+  <p class="text-sm text-pb-text-dim" data-testid="import-superseded-writes">
+    A later import verified {{ superseded_writes }} {{ 'issue' if superseded_writes == 1 else 'issues' }}.
+    Previous metadata retries no longer apply to those files.
+  </p>
+  {% endif %}
   {% if follow_up_workspace|default(false) %}
   {% set cleanup_action_summaries = cleanup_action_summaries|default([]) %}
   {% set safety_category_summaries = safety_category_summaries|default([]) %}
@@ -358,6 +364,15 @@
         {% endif %}
       </div>
 
+      {% if unavailable_sources %}
+      <div class="inline-alert inline-alert-warning" data-testid="import-unavailable-sources">
+        <p>Unavailable source files: {{ unavailable_source_count }}. Check the original folder or mount, then reopen Follow-up. Pullbox won't retry these files until they're available.</p>
+        <ul class="mt-2 break-all">
+          {% for name in unavailable_sources %}<li>{{ name }}</li>{% endfor %}
+          {% if unavailable_source_count > unavailable_sources|length %}<li>And {{ unavailable_source_count - unavailable_sources|length }} more.</li>{% endif %}
+        </ul>
+      </div>
+      {% endif %}
       {% if cleanup_action_summaries %}
       <div class="grid gap-3 xl:grid-cols-2">
         {% for action in cleanup_action_summaries %}
@@ -541,8 +556,8 @@
     <div class="section-header">
       <div class="section-header-copy">
         <p class="section-eyebrow">Archive metadata</p>
-        <h3 id="import-metadata-write-heading" class="section-title-plain">{{ archive_metadata_failed_count }} {{ 'file needs' if archive_metadata_failed_count == 1 else 'files need' }} a metadata retry</h3>
-        <p class="section-copy">These comics were imported, but their embedded metadata could not be updated. Review the problem before retrying; you don't need to import them again.</p>
+        <h3 id="import-metadata-write-heading" class="section-title-plain">{{ archive_metadata_failed_count }} {{ 'file needs' if archive_metadata_failed_count == 1 else 'files need' }} metadata review</h3>
+        <p class="section-copy">Pullbox couldn't update the embedded metadata. Review the original registrations to see which files can be retried.</p>
       </div>
       <div class="section-header-actions">
         <button type="button" class="btn-ghost btn-sm"

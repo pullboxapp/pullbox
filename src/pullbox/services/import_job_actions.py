@@ -939,7 +939,31 @@ async def rollback_action(
         original_trash_path = str(payload.get("original_trash_path") or "")
         permission_restores = list(payload.get("permission_restores") or [])
 
-        library_file = await session.get(LibraryFile, library_file_id)
+        from pullbox.services.import_rollback_preview import registration_problem
+
+        imported_id = payload.get("imported_file_id")
+        imported = (
+            await session.get(
+                ImportedFile, imported_id, with_for_update=True, populate_existing=True
+            )
+            if type(imported_id) is int
+            else None
+        )
+        library_file = await session.get(
+            LibraryFile, library_file_id, with_for_update=True, populate_existing=True
+        )
+        problem = registration_problem(
+            action, library_file, imported, referenced=referenced_file, signature=rollback_signature
+        )
+        if problem:
+            action.status = ImportJobActionStatus.ROLLBACK_FAILED
+            action.error_message = (
+                "The import no longer owns this registration or its checksum changed. "
+                "Pullbox preserved the current file and registration for review."
+            )
+            action.rolled_back_at = None
+            await session.flush()
+            return
         adopted_reference, adoption_block_reason = await _prepare_adopted_reference_rollback(
             session,
             payload=payload,
@@ -973,10 +997,9 @@ async def rollback_action(
             action.rolled_back_at = None
             await session.flush()
             return
-        if (
-            not referenced_file
-            and os.path.lexists(destination_path)
-            and not _managed_destination_matches_rollback_action(
+        if not referenced_file and (
+            destination_path.is_symlink()
+            or not _managed_destination_matches_rollback_action(
                 destination_path,
                 library_file=library_file,
                 expected_signature=rollback_signature,
@@ -1071,6 +1094,19 @@ async def rollback_action(
             and os.path.lexists(partial_destination_path)
             and not destination_is_original_source
         ):
+            # An earlier registration refusal must also fence its placement journal.
+            current_owner = await session.scalar(
+                sa_select(LibraryFile.id)
+                .where(LibraryFile.file_path == str(partial_destination_path))
+                .limit(1)
+            )
+            if current_owner is not None:
+                action.status = ImportJobActionStatus.ROLLBACK_FAILED
+                action.error_message = (
+                    "The destination is still registered. Pullbox preserved the file for review."
+                )
+                await session.flush()
+                return
             # Only the later registration action can prove the reference is
             # safe to restore. Never undo its refusal via the transfer journal.
             adoption = payload.get("clean_library_adoption")
@@ -1980,8 +2016,9 @@ async def _created_series_issue_state_changed(
             )
         ).all()
     )
-    restored_issue_states: dict[int, object] = dict(
-        (
+    restored_issue_states: dict[int, object] = {
+        issue_id: state
+        for issue_id, state in (
             await session.execute(
                 sa_select(
                     ImportedFile.matched_issue_id,
@@ -2001,7 +2038,8 @@ async def _created_series_issue_state_changed(
                 )
             )
         ).all()
-    )
+        if issue_id is not None
+    }
     current_rows = (
         await session.execute(
             sa_select(Issue.id, Issue.status, Issue.manual_skip)

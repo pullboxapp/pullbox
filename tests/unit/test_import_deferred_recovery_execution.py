@@ -866,7 +866,9 @@ async def test_copy_capacity_is_scoped_to_recovery_files(db_session):
     assert await selected_managed_copy_source_bytes(db_session, job.id) == 1024
 
 
-async def test_cleanup_preview_counts_physical_paths_and_queues_without_inline_work(db_session):
+async def test_cleanup_preview_counts_physical_paths_and_queues_without_inline_work(
+    db_session, tmp_path
+):
     from pullbox.models.import_job import ImportFileHandlingMode
     from pullbox.models.user import User
     from pullbox.services.import_completed_cleanup import (
@@ -875,12 +877,14 @@ async def test_cleanup_preview_counts_physical_paths_and_queues_without_inline_w
         preview_completed_import_cleanup,
         summarize_completed_import_cleanup_scope,
     )
+    from tests.unit.test_import_deferred_recovery import stage_recheck_source
 
     db_session.add(User(id=42, username="recovery-test", password_hash="unused"))
     job, item, _, _, _ = await seed(db_session)
     job.file_handling_mode = ImportFileHandlingMode.IN_PLACE
     job.move_to_library = False
-    files = [await add_file(db_session, job, item), await add_file(db_session, job, item)]
+    path = stage_recheck_source(job, tmp_path)
+    files = [await add_file(db_session, job, item, file_path=path) for _ in range(2)]
     await db_session.commit()
     action = CompletedImportCleanupAction.RECHECK_DEFERRED_FILES
     preview = await preview_completed_import_cleanup(db_session, job.id, action, actor_id=42)
@@ -897,7 +901,7 @@ async def test_cleanup_preview_counts_physical_paths_and_queues_without_inline_w
     assert all(file.status is ImportedFileStatus.NO_MATCH for file in files)
 
 
-async def test_cleanup_preview_signs_and_bounds_empty_stale_series(db_session):
+async def test_cleanup_preview_signs_and_bounds_empty_stale_series(db_session, tmp_path):
     from pullbox.models.import_job import ImportFileHandlingMode
     from pullbox.models.user import User
     from pullbox.services.import_completed_cleanup import (
@@ -905,12 +909,13 @@ async def test_cleanup_preview_signs_and_bounds_empty_stale_series(db_session):
         apply_completed_import_cleanup,
         preview_completed_import_cleanup,
     )
+    from tests.unit.test_import_deferred_recovery import stage_recheck_source
 
     db_session.add(User(id=42, username="recovery-test", password_hash="unused"))
     job, item, _, _, _ = await seed(db_session)
     job.file_handling_mode = ImportFileHandlingMode.IN_PLACE
     job.move_to_library = False
-    await add_file(db_session, job, item)
+    await add_file(db_session, job, item, file_path=stage_recheck_source(job, tmp_path))
     stale = ImportedSeries(
         import_job_id=job.id,
         raw_series_name="Missing before preview",
