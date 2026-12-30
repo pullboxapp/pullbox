@@ -52,6 +52,7 @@ from pullbox.services import series_completion
 from pullbox.services.cover_url_service import build_series_cover_url
 from pullbox.services.deletion_preview import DeletePreview, DeleteScope
 from pullbox.services.detail_acquisition import detail_facts
+from pullbox.services.history_identity import search_identity
 from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
 from pullbox.services.metadata_catalog_review import approve_catalog_review
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
@@ -775,6 +776,7 @@ async def search_series(
                 results_queued=0,
                 results_rejected=0,
                 details={
+                    **search_identity(target),
                     "run_state": "running",
                     "search_scope": "series",
                     "task_id": task_id,

@@ -65,6 +65,7 @@ from pullbox.ui import (
     utilities_routes,
     whats_new_routes,
 )
+from pullbox.ui.download_queue_names import QueueNames
 from pullbox.ui.download_queue_names import build_queue_names as _build_queue_names
 from pullbox.ui.formatters import (
     dashboard_state_pill_tone as _dashboard_state_pill_tone,
@@ -445,7 +446,7 @@ async def _download_progress_map_bridge(
 async def _download_queue_names_bridge(
     session: AsyncSession,
     downloads: Sequence[DownloadHistory],
-) -> dict[int, str]:
+) -> QueueNames:
     """Route queue-name calls through the facade for compatibility tests."""
     return await _build_queue_names(session, downloads)
 

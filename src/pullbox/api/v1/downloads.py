@@ -38,9 +38,12 @@ from pullbox.services.direct_acquisition_switch import (
     direct_source_host_label,
     list_source_switch_options,
 )
+from pullbox.services.download_history_classification import DOWNLOAD_QUEUE_STATES as _QUEUE_STATES
 from pullbox.services.download_history_classification import (
+    awaiting_import_clause,
     download_history_clause,
     post_processing_history_clause,
+    retry_barriers,
 )
 from pullbox.services.download_publication_recovery import (
     finish_download_publication,
@@ -105,6 +108,7 @@ def _enrich_download(download: DownloadHistory) -> dict[str, object]:
             download.issue.series.title if download.issue and download.issue.series else None
         ),
         "issue_number": download.issue.issue_number if download.issue else None,
+        "issue_number_text": download.issue.effective_issue_number_text if download.issue else None,
     }
 
 
@@ -144,15 +148,6 @@ def _registered_client_for_download(
 # ── Queue ────────────────────────────────────────────────────────────
 
 
-_QUEUE_STATES = [
-    DownloadState.QUEUED,
-    DownloadState.SENT,
-    DownloadState.DOWNLOADING,
-    DownloadState.FINALIZING,
-    DownloadState.PAUSED,
-]
-
-
 @router.get("/queue", response_model=list[DownloadQueueItem])
 async def download_queue(
     _user: AuthenticatedUser,
@@ -163,7 +158,7 @@ async def download_queue(
         select(DownloadHistory)
         .options(joinedload(DownloadHistory.issue).joinedload(Issue.series))
         .where(DownloadHistory.state.in_(_QUEUE_STATES))
-        .order_by(DownloadHistory.created_at.desc())
+        .order_by(DownloadHistory.created_at.desc(), DownloadHistory.id.desc())
     )
     downloads = result.unique().scalars().all()
     return [DownloadQueueItem.model_validate(_enrich_download(d)) for d in downloads]
@@ -200,7 +195,7 @@ async def download_history(
         select(DownloadHistory)
         .options(joinedload(DownloadHistory.issue).joinedload(Issue.series))
         .where(_HISTORY_FILTER)
-        .order_by(DownloadHistory.updated_at.desc())
+        .order_by(DownloadHistory.updated_at.desc(), DownloadHistory.id.desc())
         .limit(limit)
         .offset(offset)
     )
@@ -219,18 +214,21 @@ async def download_history(
 # ── Clear History ──────────────────────────────────────────────────
 
 
+_REMOVABLE_HISTORY = (
+    _HISTORY_FILTER
+    & ~awaiting_import_clause()
+    & DownloadHistory.post_processing_claim_token.is_(None)
+    & ~pending_file_review()
+)
+
+
 @router.delete("/history")
 async def clear_download_history(
     _user: AuthenticatedUser,
     session: DbSession,
 ) -> dict[str, int]:
-    """Delete download history entries visible on the downloads page.
-
-    Removes only rows that belong to the downloads history page.
-    Does NOT remove active downloads, imported records, or failed
-    post-processing rows.
-    """
-    cursor_result = await session.execute(delete(DownloadHistory).where(_HISTORY_FILTER))
+    """Clear finished download failures and cancellations, never pending imports."""
+    cursor_result = await session.execute(delete(DownloadHistory).where(_REMOVABLE_HISTORY))
     count: int = cursor_result.rowcount  # type: ignore[attr-defined]
     logger.info("download_history_cleared", count=count)
     return {"deleted": count}
@@ -248,6 +246,24 @@ async def clear_post_processing_history(
     count: int = cursor_result.rowcount  # type: ignore[attr-defined]
     logger.info("post_processing_history_cleared", count=count)
     return {"deleted": count}
+
+
+@router.delete("/history/{download_id}", status_code=204)
+async def remove_download_history(
+    download_id: int, _user: AuthenticatedUser, session: DbSession
+) -> None:
+    """A stale history button must never act as a request to cancel a live transfer."""
+    from pullbox.services.download_operation_reconciliation import retire_download_operations
+
+    removed = await session.scalar(
+        delete(DownloadHistory)
+        .where(DownloadHistory.id == download_id, _REMOVABLE_HISTORY)
+        .returning(DownloadHistory.id)
+    )
+    if removed is None:
+        raise HTTPException(status_code=409, detail="History changed. Refresh before removing.")
+    await retire_download_operations(session, download_id)
+    logger.info("download_history_removed", download_id=download_id)
 
 
 # ── Cancel / Remove ─────────────────────────────────────────────────
@@ -769,6 +785,13 @@ async def retry_download(
             detail="Use retry-processing for post-processing failures.",
         )
 
+    barrier = (await retry_barriers(session, [download])).get(download.issue_id)
+    if barrier:
+        raise HTTPException(
+            status_code=409,
+            detail=f"{barrier}. Open the issue to review its current copy or download.",
+        )
+
     if download.download_client is DownloadClientType.DIRECT:
         attempt_id = _direct_attempt_id(download.external_id)
         if attempt_id is None:
@@ -1093,8 +1116,8 @@ async def cancel_download(
     - Reverts the related issue status from DOWNLOADING → WANTED
     - Marks the download as FAILED with "Cancelled by user"
 
-    For POST_PROCESSING: rejects deletion (must finish processing).
-    For terminal-state records (COMPLETED, FAILED, IMPORTED): deletes from history.
+    Transfers awaiting import or being processed must finish before removal.
+    For terminal records: deletes from history.
     """
     download = await session.get(DownloadHistory, download_id)
     if not download:
@@ -1157,6 +1180,12 @@ async def cancel_download(
     else:
         from pullbox.services.download_operation_reconciliation import retire_download_operations
 
+        if (
+            download.state == DownloadState.POST_PROCESSING
+            or (download.state == DownloadState.COMPLETED and download.imported_at is None)
+            or download.post_processing_claim_token is not None
+        ):
+            raise HTTPException(status_code=409, detail="Wait for post-processing to finish.")
         if await session.scalar(
             select(DownloadHistory.id).where(
                 DownloadHistory.id == download_id, pending_file_review()

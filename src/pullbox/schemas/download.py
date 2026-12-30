@@ -61,6 +61,7 @@ class DownloadQueueItem(BaseModel):
     sent_at: datetime | None = None
     series_title: str | None = Field(None, description="Parent series title")
     issue_number: float | None = Field(None, description="Issue number")
+    issue_number_text: str | None = Field(None, description="Exact issue designation")
 
 
 class DownloadHistoryItem(BaseModel):
@@ -81,6 +82,7 @@ class DownloadHistoryItem(BaseModel):
     imported_at: datetime | None = None
     series_title: str | None = Field(None, description="Parent series title")
     issue_number: float | None = Field(None, description="Issue number")
+    issue_number_text: str | None = Field(None, description="Exact issue designation")
     created_at: datetime
 
 

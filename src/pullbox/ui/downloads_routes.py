@@ -11,7 +11,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import ColumnElement, String, and_, case, cast, func, or_, select
+from sqlalchemy import ColumnElement, and_, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 from starlette.responses import Response
@@ -24,12 +24,19 @@ from pullbox.models.issue import Issue
 from pullbox.models.operation_progress import OperationProgress, OperationProgressType
 from pullbox.models.series import Series
 from pullbox.services.download_history_classification import (
+    DOWNLOAD_QUEUE_STATES as _DOWNLOAD_QUEUE_STATES,
+)
+from pullbox.services.download_history_classification import (
     download_history_clause,
     post_processing_failure_clause,
     post_processing_history_clause,
+    retry_barriers,
 )
+from pullbox.services.history_identity import download_publications
 from pullbox.services.submission_guard import awaiting_client, recovery_status
+from pullbox.ui.download_queue_names import QueueNames
 from pullbox.ui.formatters import format_filesize
+from pullbox.ui.history_identity import edition_caption, history_match
 
 logger = structlog.get_logger(__name__)
 
@@ -51,14 +58,6 @@ _DOWNLOAD_QUEUE_FINALIZATION_TOKENS = frozenset(
         "unpacking",
     }
 )
-_DOWNLOAD_QUEUE_STATES = [
-    DownloadState.QUEUED,
-    DownloadState.SENT,
-    DownloadState.DOWNLOADING,
-    DownloadState.FINALIZING,
-    DownloadState.PAUSED,
-    DownloadState.RETRY_PENDING,
-]
 _DOWNLOAD_HISTORY_PER_PAGE = 25
 _DOWNLOAD_HISTORY_SORT_OPTIONS = {"title", "issue", "status", "client", "size", "updated_at"}
 
@@ -99,7 +98,7 @@ class _LoadDownloadProgressMap(Protocol):
 _GetTemplates = Callable[[], Jinja2Templates]
 _BuildContext = Callable[..., dict[str, object]]
 _FormatEta = Callable[[int | None], str]
-_BuildQueueNames = Callable[[AsyncSession, Sequence[DownloadHistory]], Awaitable[dict[int, str]]]
+_BuildQueueNames = Callable[[AsyncSession, Sequence[DownloadHistory]], Awaitable[QueueNames]]
 
 _get_templates: _GetTemplates | None = None
 _build_context: _BuildContext | None = None
@@ -158,7 +157,7 @@ def _eta(value: int | None) -> str:
 async def _queue_names(
     session: AsyncSession,
     downloads: Sequence[DownloadHistory],
-) -> dict[int, str]:
+) -> QueueNames:
     if _build_queue_names is None:
         msg = "downloads routes have not been configured with a queue-name builder"
         raise RuntimeError(msg)
@@ -234,7 +233,11 @@ def get_download_history_order_by(sort: str) -> list[ColumnElement[object]]:
     # intermediate sort map and cast to the return type.
     sort_map: dict[str, list[object]] = {
         "title": [DownloadHistory.title],
-        "issue": [Series.sort_title, Issue.issue_number],
+        "issue": [
+            func.lower(Series.sort_title),
+            Issue.issue_number,
+            func.coalesce(Issue.issue_number_text, ""),
+        ],
         "status": [status_sort, DownloadHistory.updated_at],
         "client": [DownloadHistory.download_client, DownloadHistory.updated_at],
         "size": [DownloadHistory.file_size],
@@ -262,7 +265,9 @@ def get_download_history_filters(
     elif status:
         history_filters.append(DownloadHistory.state == status)
         if status == "failed":
-            history_filters.append(DownloadHistory.error_message != "Cancelled by user")
+            history_filters.append(
+                DownloadHistory.error_message.is_distinct_from("Cancelled by user")
+            )
             history_filters.append(~post_processing_failure_clause())
     if client:
         history_filters.append(DownloadHistory.download_client == client)
@@ -536,7 +541,7 @@ async def load_download_queue_context(session: AsyncSession) -> dict[str, object
             joinedload(DownloadHistory.issue).joinedload(Issue.series).joinedload(Series.publisher)
         )
         .where(DownloadHistory.state.in_(_DOWNLOAD_QUEUE_STATES))
-        .order_by(DownloadHistory.created_at.desc())
+        .order_by(DownloadHistory.created_at.desc(), DownloadHistory.id.desc())
     )
     queue_items = list(queue_result.unique().scalars().all())
     from pullbox.tasks.download_task import get_all_progress
@@ -547,21 +552,20 @@ async def load_download_queue_context(session: AsyncSession) -> dict[str, object
         queue_items,
         fallback_progress=fallback_progress,
     )
-    renamed_names = await _queue_names(session, queue_items)
+    names = await _queue_names(session, queue_items)
     queue_rows, active_rows, waiting_rows = build_download_queue_rows(
         queue_items,
         progress_map,
-        renamed_names,
+        names.by_download,
     )
     active_count = len(active_rows)
-    queued_count = sum(
-        1 for row in waiting_rows if row.primary_phase in {"Queued", "Retry pending"}
-    )
-    paused_count = sum(1 for row in waiting_rows if row.primary_phase == "Paused")
+    paused_count = sum(row.download.state == DownloadState.PAUSED for row in waiting_rows)
+    queued_count = len(waiting_rows) - paused_count
     combined_speed = sum(row.speed_bytes or 0 for row in active_rows)
 
     return {
         "queue_items": queue_items,
+        "queue_captions": names.issue_captions,
         "queue_rows": queue_rows,
         "active_rows": active_rows,
         "waiting_rows": waiting_rows,
@@ -572,7 +576,7 @@ async def load_download_queue_context(session: AsyncSession) -> dict[str, object
         "waiting_count": len(waiting_rows),
         "combined_speed_bytes": combined_speed,
         "progress_map": progress_map,
-        "renamed_names": renamed_names,
+        "renamed_names": names.by_download,
     }
 
 
@@ -833,8 +837,6 @@ async def load_download_history_context(
     sort: str,
 ) -> dict[str, object]:
     """Load the paginated downloads history panel context."""
-    from pullbox.core.db_utils import escape_like
-
     history_filters = get_download_history_filters(status, client)
     normalized_search_query = search_query.strip()
     normalized_sort = normalize_download_history_sort(sort)
@@ -860,12 +862,13 @@ async def load_download_history_context(
         client_options.append((client, download_client_type_label(client)))
 
     if normalized_search_query:
-        search_term = f"%{escape_like(normalized_search_query)}%"
         history_filters.append(
-            or_(
-                DownloadHistory.title.ilike(search_term),
-                Series.title.ilike(search_term),
-                cast(Issue.issue_number, String).ilike(search_term),
+            history_match(
+                normalized_search_query,
+                Series.title,
+                Issue.issue_number,
+                Issue.issue_number_text,
+                DownloadHistory.title,
             )
         )
 
@@ -898,7 +901,9 @@ async def load_download_history_context(
                             (
                                 and_(
                                     DownloadHistory.state == DownloadState.FAILED,
-                                    DownloadHistory.error_message != "Cancelled by user",
+                                    DownloadHistory.error_message.is_distinct_from(
+                                        "Cancelled by user"
+                                    ),
                                     ~post_processing_failure_clause(),
                                 ),
                                 1,
@@ -943,6 +948,11 @@ async def load_download_history_context(
 
     return {
         "history_items": history_items,
+        "retry_barriers": await retry_barriers(session, history_items),
+        "history_captions": {
+            iid: edition_caption(facts)
+            for iid, facts in (await download_publications(session, history_items)).items()
+        },
         "history_client_labels": history_client_labels,
         "history_total": history_total,
         "history_completed_count": int(history_completed_count or 0),

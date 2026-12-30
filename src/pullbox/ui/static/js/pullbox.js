@@ -15062,11 +15062,15 @@ function downloadsPage(config) {
       }).then(function (ok) {
         if (!ok) return;
         btn.disabled = true;
-        fetch("/api/v1/downloads/" + id, {
+        fetch("/api/v1/downloads/history/" + id, {
           method: "DELETE",
           headers: { "X-CSRF-Token": self.csrfToken() },
         })
           .then(function (res) {
+            if (res.status === 409) {
+              self.refreshContent();
+              throw new Error("History changed. Nothing was removed.");
+            }
             if (!res.ok && res.status !== 204) {
               throw new Error("Failed to remove entry.");
             }
@@ -15084,7 +15088,7 @@ function downloadsPage(config) {
       var self = this;
       pbConfirm({
         title: "Clear Download History",
-        message: "This will permanently delete all completed and failed download records. Active downloads will not be affected.",
+        message: "This clears failed and cancelled downloads across all filters. Transfers awaiting import and active recoveries are kept.",
         confirmText: "Clear All History",
       }).then(function (ok) {
         if (!ok) return;
@@ -16990,7 +16994,7 @@ function searchHistoryPage(config) {
       var self = this;
       pbConfirm({
         title: "Clear Search History",
-        message: "This will permanently delete all search history records.",
+        message: "This clears finished searches across all filters. Running searches are kept.",
         confirmText: "Clear History",
       }).then(function (ok) {
         if (!ok) return;

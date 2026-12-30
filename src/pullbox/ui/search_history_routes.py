@@ -6,13 +6,13 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import ColumnElement, String, cast, func, or_, select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import Response
 
 from pullbox.api.deps import AuthenticatedUser, DbSession
-from pullbox.core.db_utils import escape_like
 from pullbox.models.search_log import SearchLog
+from pullbox.ui.history_identity import history_match, search_captions
 
 router = APIRouter()
 
@@ -85,18 +85,17 @@ async def load_search_history_context(
         aggregate_q = aggregate_q.where(confidence_clause)
         rows_q = rows_q.where(confidence_clause)
 
+    exact = SearchLog.details["issue_number_text"].as_string()
     if normalized_search_query:
-        search_term = f"%{escape_like(normalized_search_query)}%"
-        search_clause = or_(
-            SearchLog.series_title.ilike(search_term),
-            cast(SearchLog.issue_number, String).ilike(search_term),
+        search_clause = history_match(
+            normalized_search_query, SearchLog.series_title, SearchLog.issue_number, exact
         )
         aggregate_q = aggregate_q.where(search_clause)
         rows_q = rows_q.where(search_clause)
 
     sort_map = {
         "created_at": SearchLog.created_at,
-        "series_title": SearchLog.series_title,
+        "series_title": func.lower(SearchLog.series_title),
         "search_type": SearchLog.search_type,
         "results_found": SearchLog.results_found,
         "results_grabbed": SearchLog.results_grabbed,
@@ -104,10 +103,17 @@ async def load_search_history_context(
         "results_rejected": SearchLog.results_rejected,
         "best_confidence": SearchLog.best_confidence,
     }
+    if sort.removeprefix("-") not in sort_map:
+        sort = "-created_at"
     descending = sort.startswith("-")
-    sort_field = sort.lstrip("-")
-    col = sort_map.get(sort_field, SearchLog.created_at)
-    rows_q = rows_q.order_by(col.desc() if descending else col.asc())
+    sort_field = sort.removeprefix("-")
+    columns = [sort_map[sort_field]]
+    if sort_field == "series_title":
+        columns.extend([SearchLog.issue_number, func.coalesce(exact, "")])
+    rows_q = rows_q.order_by(
+        *((col.desc() if descending else col.asc()).nullslast() for col in columns),
+        SearchLog.id.desc(),
+    )
 
     total, grabbed_total, queued_total, rejected_total = (await session.execute(aggregate_q)).one()
     total = int(total)
@@ -136,6 +142,7 @@ async def load_search_history_context(
 
     return {
         "search_logs": search_logs,
+        "search_captions": search_captions(search_logs),
         "search_log_total": total,
         "search_log_pages": total_pages,
         "search_log_grabbed_total": int(grabbed_total or 0),

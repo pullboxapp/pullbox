@@ -211,7 +211,11 @@ class TestDownloadsPage:
         assert downloads.history_clear_button.is_visible()
         assert downloads.history_search_input.is_visible()
         assert downloads.tab("history").get_attribute("aria-current") == "page"
-        assert downloads.history_item("Batman 001").is_visible()
+        expect(downloads.history_item("Batman 002 (2016) [Download Only]")).to_be_visible()
+        expect(downloads.history_item("Batman 001")).to_have_count(0)
+        awaiting = downloads.history_table.locator("tr").filter(has_text="Awaiting import")
+        expect(awaiting).to_have_count(1)
+        expect(awaiting.get_by_role("button", name="Remove from history")).to_have_count(0)
 
     def test_downloads_tabs_share_the_header_action_rail_pattern(
         self,
@@ -370,7 +374,8 @@ class TestDownloadsPage:
 
         assert "search=Batman" in authed_page.url
         assert downloads.history_panel.is_visible()
-        assert downloads.history_item("Batman 001").is_visible()
+        expect(downloads.history_item("Batman 002 (2016) [Download Only]")).to_be_visible()
+        expect(downloads.history_item("Batman 001")).to_have_count(0)
 
     def test_downloads_history_search_stays_focused_like_series_toolbar(
         self,
@@ -798,6 +803,29 @@ class TestDownloadsPage:
         expect(confirm_dialog.locator("[x-show='visible']").first).to_be_visible()
         confirm_dialog.get_by_role("button", name="Cancel", exact=True).click()
         expect(confirm_dialog.locator("[x-show='visible']").first).to_be_hidden()
+
+    def test_stale_history_removal_never_calls_queue_cancellation(
+        self,
+        authed_page,
+        seeded_server: str,  # type: ignore[no-untyped-def]
+    ) -> None:
+        downloads = DownloadsPage(authed_page, seeded_server)
+        downloads.goto(tab="history")
+        remove = downloads.history_table.locator("[data-testid^='downloads-history-remove-']").first
+        record_id = remove.get_attribute("data-testid").rsplit("-", 1)[1]
+        authed_page.route(
+            "**/api/v1/downloads/**",
+            lambda route: route.fulfill(status=409, json={"detail": "Download active"}),
+            times=1,
+        )
+        remove.click()
+        dialog = authed_page.locator("#pb-confirm-dialog")
+        with authed_page.expect_response(lambda res: res.request.method == "DELETE") as response:
+            dialog.get_by_role("button", name="Remove", exact=True).click()
+        assert response.value.url.endswith(f"/api/v1/downloads/history/{record_id}")
+        expect(
+            authed_page.get_by_text("History changed. Nothing was removed.", exact=True).first
+        ).to_be_visible()
 
     def test_downloads_history_filters_and_queue_poll_keep_shell_stable(
         self,

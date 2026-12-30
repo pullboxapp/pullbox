@@ -12,13 +12,49 @@ from pullbox.models.direct_acquisition import (
     DirectArtifactFailureClass,
 )
 from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
+from pullbox.models.issue import Issue
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
+from pullbox.services.issue_acquisition import acquiring, registered_file
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.sql.elements import ColumnElement
+
+
+DOWNLOAD_QUEUE_STATES = (
+    DownloadState.QUEUED,
+    DownloadState.SENT,
+    DownloadState.DOWNLOADING,
+    DownloadState.FINALIZING,
+    DownloadState.PAUSED,
+    DownloadState.RETRY_PENDING,
+)
+
+
+async def retry_barriers(
+    session: AsyncSession, history: Sequence[DownloadHistory]
+) -> dict[int, str]:
+    """Ordinary history retries are not permission to replace another acquisition."""
+    ids = {row.issue_id for row in history if row.state == DownloadState.FAILED}
+    if not ids:
+        return {}
+    rows = await session.execute(
+        select(Issue.id, registered_file(), acquiring()).where(Issue.id.in_(ids))
+    )
+    return {
+        iid: "Already owned" if owned else "In progress"
+        for iid, owned, busy in rows
+        if owned or busy
+    }
+
+
+def awaiting_import_clause() -> ColumnElement[bool]:
+    return and_(
+        DownloadHistory.state == DownloadState.COMPLETED,
+        DownloadHistory.imported_at.is_(None),
+    )
 
 
 def cancelled_download_clause() -> ColumnElement[bool]:
@@ -61,10 +97,7 @@ def post_processing_failure_clause() -> ColumnElement[bool]:
 def download_history_clause() -> ColumnElement[bool]:
     """Match rows that belong in download history, not post-processing history."""
     return or_(
-        and_(
-            DownloadHistory.state == DownloadState.COMPLETED,
-            DownloadHistory.imported_at.is_(None),
-        ),
+        awaiting_import_clause(),
         and_(
             DownloadHistory.state == DownloadState.FAILED,
             not_(post_processing_failure_clause()),

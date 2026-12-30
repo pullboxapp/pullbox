@@ -56,4 +56,4 @@ async def test_build_queue_names_returns_template_stem_for_linked_issue(sec_db) 
         downloads = list(result.scalars().all())
         names = await build_queue_names(session, downloads)
 
-    assert names == {downloads[0].id: "Batman (2026) #002"}
+    assert names.by_download == {downloads[0].id: "Batman (2026) #002"}

@@ -13,6 +13,7 @@ from pullbox.models.download import DownloadClientType, DownloadHistory, Downloa
 from pullbox.models.issue import Issue
 from pullbox.models.series import Series
 from pullbox.ui import downloads_routes
+from pullbox.ui.download_queue_names import QueueNames
 
 
 class RecordingTemplates:
@@ -45,8 +46,10 @@ def configured_downloads_routes(monkeypatch: pytest.MonkeyPatch) -> RecordingTem
     async def _queue_names(
         _session: object,
         downloads: list[DownloadHistory],
-    ) -> dict[int, str]:
-        return {item.id: f"Renamed {item.title}" for item in downloads if item.id is not None}
+    ) -> QueueNames:
+        return QueueNames(
+            {item.id: f"Renamed {item.title}" for item in downloads if item.id is not None}, {}
+        )
 
     async def _progress_map(
         _session: object,
@@ -140,8 +143,8 @@ def test_configure_downloads_routes_sets_runtime_dependencies() -> None:
         "_sidebar_badge_no_store_headers": downloads_routes._sidebar_badge_no_store_headers,
     }
 
-    async def _queue_names(_session: object, _downloads: list[DownloadHistory]) -> dict[int, str]:
-        return {}
+    async def _queue_names(_session: object, _downloads: list[DownloadHistory]) -> QueueNames:
+        return QueueNames({}, {})
 
     async def _progress_map(
         _session: object,

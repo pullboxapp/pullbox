@@ -60,6 +60,7 @@
       </thead>
       {% for dl in history_items %}
         {% set is_cancelled = dl.error_message == 'Cancelled by user' %}
+        {% set barrier = retry_barriers.get(dl.issue_id) if retry_barriers and not is_cancelled else none %}
         {% set row_tone = "downloads-led-off" %}
         {% if dl.state.value == "completed" %}
           {% set row_tone = "downloads-led-green" %}
@@ -82,6 +83,12 @@
             <td>
               {% if dl.issue and dl.issue.series %}
                 <a href="/issues/{{ dl.issue.id }}" hx-boost="false" class="downloads-issue-link">{{ dl.issue.series.title }} #{{ dl.issue.issue_number|issue_num(dl.issue.issue_number_text|default(none)) }}</a>
+                {% if history_captions and history_captions.get(dl.issue_id) %}
+                  <div class="downloads-release-meta">{{ history_captions[dl.issue_id] }}</div>
+                {% endif %}
+                {% if barrier and dl.state.value == 'failed' %}
+                  <div class="downloads-release-meta">{{ barrier }}</div>
+                {% endif %}
               {% else %}
                 <span class="downloads-muted-text">—</span>
               {% endif %}
@@ -92,7 +99,7 @@
                   <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/>
                   </svg>
-                  Completed
+                  Awaiting import
                 {% elif is_cancelled %}
                   {{ "Hold cleared" if dl.recovery_history and dl.recovery_history[-1].action == "cleared" else "Cancelled" }}
                 {% else %}
@@ -128,6 +135,7 @@
                       <path stroke-linecap="round" stroke-linejoin="round" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/>
                     </svg>
                   </button>
+                  {% if not barrier %}
                   <button
                     @click="retryDownload({{ dl.id }}, $el)"
                     data-testid="downloads-history-retry-{{ dl.id }}"
@@ -141,6 +149,7 @@
                       <path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182"/>
                     </svg>
                   </button>
+                  {% endif %}
                   {% if dl.error_message %}
                     <button
                       @click="expanded = window.pbToggleLazyTableDetail($el, detailRowId, 'pullbox-download-history-detail-{{ dl.id }}')"
@@ -166,6 +175,7 @@
                     </button>
                   {% endif %}
                 {% endif %}
+                {% if dl.state.value != "completed" and not dl.post_processing_claim_token %}
                 <button
                   @click="removeHistory({{ dl.id }}, $el)"
                   data-testid="downloads-history-remove-{{ dl.id }}"
@@ -179,6 +189,7 @@
                     <path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0"/>
                   </svg>
                 </button>
+                {% endif %}
               </div>
             </td>
           </tr>

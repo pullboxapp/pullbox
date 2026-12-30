@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
     from pullbox.models import Issue, Series
     from pullbox.schemas.metadata_sources import SourcePolicyRead
-    from pullbox.schemas.publication import PublicationRead
+    from pullbox.schemas.publication import PublicationFacts
     from pullbox.services.metadata_assembly import FieldRank
 
 
@@ -47,7 +47,7 @@ class DetailMetadata:
     publication: tuple[str, ...]
 
 
-def publication_labels(facts: PublicationRead) -> tuple[str, ...]:
+def publication_labels(facts: PublicationFacts) -> tuple[str, ...]:
     """Use the editor's resolved values, not the separate legacy tracking classifications."""
     values = (
         facts.publication_type,

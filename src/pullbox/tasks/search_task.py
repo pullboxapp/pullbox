@@ -52,6 +52,7 @@ from pullbox.services.blocklist_service import BlocklistService
 from pullbox.services.direct_acquisition_planner_service import plan_direct_acquisition
 from pullbox.services.direct_discovery_retention import prune_unstarted_direct_discoveries
 from pullbox.services.download_service import DownloadService
+from pullbox.services.history_identity import search_identity
 from pullbox.services.intervention_service import InterventionService
 from pullbox.services.release_validator import (
     ReleaseValidator,
@@ -176,6 +177,7 @@ async def _persist_bulk_search_log(
             series_title=target.series_title,
             issue_number=target.issue_number,
             search_type=SearchType.BULK,
+            details=search_identity(target),
         )
         session.add(search_log)
 
@@ -213,6 +215,7 @@ async def _create_pending_wanted_search_logs(
             results_queued=0,
             results_rejected=0,
             details={
+                **search_identity(target),
                 "run_state": "running",
                 "action_status": "searching",
                 "task_id": "search_wanted",
@@ -256,6 +259,7 @@ async def _ensure_pending_series_search_logs(
             results_queued=0,
             results_rejected=0,
             details={
+                **search_identity(target),
                 "run_state": "running",
                 "action_status": "searching",
                 "task_id": (
@@ -314,6 +318,7 @@ async def _persist_wanted_search_outcome(
                 series_title=target.series_title,
                 issue_number=target.issue_number,
                 search_type=SearchType.AUTOMATED,
+                details=search_identity(target),
             )
             session.add(search_log)
             await session.flush()
@@ -396,7 +401,7 @@ async def _persist_wanted_search_outcome(
                     results_queued=0,
                     results_rejected=outcome.results_rejected_count,
                     details=_merge_search_log_details(
-                        existing_details=None,
+                        existing_details=search_identity(target),
                         next_details=outcome.search_details,
                         run_state="failed",
                         action_status="error",
@@ -494,6 +499,7 @@ async def _persist_series_search_outcome(
                 series_title=target.series_title,
                 issue_number=target.issue_number,
                 search_type=SearchType.BULK,
+                details=search_identity(target),
             )
             session.add(search_log)
             await session.flush()

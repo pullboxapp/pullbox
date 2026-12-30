@@ -23,6 +23,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from pullbox.core.issue_numbers import format_issue_number
 from pullbox.models.base import Base, IdentityMixin, TimestampMixin
 
 if TYPE_CHECKING:
@@ -69,3 +70,9 @@ class SearchLog(Base, IdentityMixin, TimestampMixin):
 
     # Relationships
     issue: Mapped[Issue] = relationship()
+
+    @property
+    def issue_number_text(self) -> str:
+        # Older logs have no suffix evidence. Never borrow it from today's issue.
+        exact = (self.details or {}).get("issue_number_text")
+        return exact if isinstance(exact, str) and exact else format_issue_number(self.issue_number)

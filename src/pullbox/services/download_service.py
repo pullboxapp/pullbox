@@ -19,7 +19,11 @@ from pullbox.models.client import DownloadClientConfig
 from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.providers.base import DownloadClientError, ReviewedNZBClient
-from pullbox.services.download_history_classification import download_history_clause
+from pullbox.services.download_history_classification import (
+    DOWNLOAD_QUEUE_STATES,
+    download_history_clause,
+    retry_barriers,
+)
 from pullbox.services.download_operation_progress import project_download_operation_progress
 from pullbox.services.submission_guard import UNCONFIRMED as HOLD_MESSAGE
 from pullbox.services.submission_guard import (
@@ -405,21 +409,11 @@ class DownloadService:
 
     @staticmethod
     async def get_queue(session: AsyncSession) -> list[DownloadHistory]:
-        """Get all active downloads (queued, sent, downloading)."""
+        """Get all active transfers, including pending retries."""
         result = await session.execute(
             select(DownloadHistory)
-            .where(
-                DownloadHistory.state.in_(
-                    [
-                        DownloadState.QUEUED,
-                        DownloadState.SENT,
-                        DownloadState.DOWNLOADING,
-                        DownloadState.FINALIZING,
-                        DownloadState.PAUSED,
-                    ]
-                )
-            )
-            .order_by(DownloadHistory.created_at.desc())
+            .where(DownloadHistory.state.in_(DOWNLOAD_QUEUE_STATES))
+            .order_by(DownloadHistory.created_at.desc(), DownloadHistory.id.desc())
         )
         return list(result.scalars().all())
 
@@ -433,7 +427,7 @@ class DownloadService:
         result = await session.execute(
             select(DownloadHistory)
             .where(download_history_clause())
-            .order_by(DownloadHistory.updated_at.desc())
+            .order_by(DownloadHistory.updated_at.desc(), DownloadHistory.id.desc())
             .limit(limit)
             .offset(offset)
         )
@@ -479,6 +473,10 @@ class DownloadService:
             raise ValidationError("This download is not scheduled for automatic retry.")
         if download.state not in (DownloadState.FAILED, DownloadState.RETRY_PENDING):
             raise ValidationError(f"Cannot retry download in state '{download.state}'")
+        if not automatic:
+            barrier = (await retry_barriers(session, [download])).get(download.issue_id)
+            if barrier:
+                raise ValidationError(f"{barrier}. Check the issue before retrying.")
         client = self.get_client_for_download(download)
         if not client or client.client_type != download.download_client.value:
             download.state = DownloadState.FAILED

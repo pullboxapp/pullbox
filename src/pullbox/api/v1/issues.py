@@ -70,6 +70,7 @@ from pullbox.services.direct_search_coordinator import (
     DirectSearchDiscovery,
     persist_direct_search_discoveries,
 )
+from pullbox.services.history_identity import search_identity
 from pullbox.services.issue_file_service import (
     delete_issue_library_file,
 )
@@ -647,6 +648,7 @@ def _build_issue_search_log(
             )
         )
 
+    details.update(search_identity(bundle.target))
     details["run_state"] = run_state
     details["search_time_ms"] = bundle.search_time_ms
     if action_status:

@@ -1,7 +1,7 @@
 """Tests for the clear download history endpoint (C-2.4).
 
 Covers:
-- Bulk deletion of download-page records (download-only COMPLETED, download-only FAILED)
+- Bulk deletion of finished failures, preserving the completed-to-import handoff
 - Preservation of active downloads (QUEUED, SENT, DOWNLOADING, PAUSED, etc.)
 - Preservation of imported/post-processing-complete records
 - Preservation of failed post-processing records
@@ -255,18 +255,18 @@ class TestClearDownloadHistory:
         assert body["items"][0]["issue_number"] == 1.0
 
     @pytest.mark.asyncio
-    async def test_clears_completed_records(
+    async def test_preserves_completed_records_waiting_for_import(
         self,
         client: AsyncClient,
         db_factory: async_sessionmaker[AsyncSession],
     ) -> None:
-        """Completed downloads are cleared (terminal state on downloads page)."""
+        """Transfer completion does not mean the library import has finished."""
         issue_id = await _ensure_issue(db_factory)
         await _seed_downloads(db_factory, ["completed", "completed"], issue_id)
         resp = await client.delete(CLEAR_URL)
         assert resp.status_code == 200
-        assert resp.json()["deleted"] == 2
-        assert await _count_downloads(db_factory) == 0
+        assert resp.json()["deleted"] == 0
+        assert await _count_downloads(db_factory) == 2
 
     @pytest.mark.asyncio
     async def test_clears_failed_records(
@@ -330,7 +330,7 @@ class TestClearDownloadHistory:
         client: AsyncClient,
         db_factory: async_sessionmaker[AsyncSession],
     ) -> None:
-        """Only completed/failed history is removed; active/imported survive."""
+        """Only the failed download clears; pending imports are still active."""
         issue_id = await _ensure_issue(db_factory)
         # completed + failed = download history records
         # imported = post-processing page record
@@ -347,8 +347,8 @@ class TestClearDownloadHistory:
         await _seed_downloads(db_factory, states, issue_id)
         resp = await client.delete(CLEAR_URL)
         assert resp.status_code == 200
-        assert resp.json()["deleted"] == 2  # completed + failed
-        assert await _count_downloads(db_factory) == 5
+        assert resp.json()["deleted"] == 1
+        assert await _count_downloads(db_factory) == 6
 
     @pytest.mark.asyncio
     async def test_empty_history_returns_zero(
@@ -384,7 +384,7 @@ class TestClearDownloadHistory:
         issue_id = await _ensure_issue(db_factory)
         await _seed_downloads(db_factory, ["completed", "failed"], issue_id)
         resp1 = await client.delete(CLEAR_URL)
-        assert resp1.json()["deleted"] == 2
+        assert resp1.json()["deleted"] == 1
 
         resp2 = await client.delete(CLEAR_URL)
         assert resp2.json()["deleted"] == 0
@@ -418,13 +418,13 @@ class TestClearDownloadHistory:
         client: AsyncClient,
         db_factory: async_sessionmaker[AsyncSession],
     ) -> None:
-        """COMPLETED + FAILED are cleared; IMPORTED is preserved."""
+        """Only FAILED clears. Both pending and completed imports are preserved."""
         issue_id = await _ensure_issue(db_factory)
         await _seed_downloads(db_factory, ["completed", "failed", "imported"], issue_id)
         resp = await client.delete(CLEAR_URL)
         assert resp.status_code == 200
-        assert resp.json()["deleted"] == 2  # completed + failed
-        assert await _count_downloads(db_factory) == 1  # imported survives
+        assert resp.json()["deleted"] == 1
+        assert await _count_downloads(db_factory) == 2
 
     @pytest.mark.asyncio
     async def test_large_batch_deletion(
@@ -434,7 +434,7 @@ class TestClearDownloadHistory:
     ) -> None:
         """Handles bulk deletion of many records."""
         issue_id = await _ensure_issue(db_factory)
-        await _seed_downloads(db_factory, ["completed"] * 50, issue_id)
+        await _seed_downloads(db_factory, ["failed"] * 50, issue_id)
         resp = await client.delete(CLEAR_URL)
         assert resp.status_code == 200
         assert resp.json()["deleted"] == 50
@@ -477,8 +477,8 @@ class TestClearDownloadHistory:
         resp = await client.delete(CLEAR_URL)
 
         assert resp.status_code == 200
-        assert resp.json()["deleted"] == 2
-        assert await _count_downloads(db_factory) == 2
+        assert resp.json()["deleted"] == 1
+        assert await _count_downloads(db_factory) == 3
 
     @pytest.mark.asyncio
     async def test_cancelled_by_user_cleared(
@@ -519,7 +519,7 @@ class TestClearDownloadHistory:
                 for i in range(batch_start, batch_start + batch_size):
                     dl = DownloadHistory(
                         title=f"release-{i}",
-                        state=DownloadState.COMPLETED,
+                        state=DownloadState.FAILED,
                         download_client=DownloadClientType.SABNZBD,
                         download_url=f"https://example.com/r-{i}.nzb",
                         external_id=f"ext-{i}",
@@ -540,7 +540,7 @@ class TestClearDownloadHistory:
     ) -> None:
         """Two rapid clear calls don't error — second returns 0 deleted."""
         issue_id = await _ensure_issue(db_factory)
-        await _seed_downloads(db_factory, ["completed"] * 10, issue_id)
+        await _seed_downloads(db_factory, ["failed"] * 10, issue_id)
         resp1 = await client.delete(CLEAR_URL)
         resp2 = await client.delete(CLEAR_URL)
         assert resp1.status_code == 200
@@ -591,31 +591,43 @@ class TestClearVsCancelRouteOrdering:
 class TestDeleteProcessingProtection:
     """Downloads in POST_PROCESSING state cannot be deleted."""
 
+    async def test_stale_history_action_does_not_cancel_a_retried_transfer(
+        self, client: AsyncClient, db_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        issue_id = await _ensure_issue(db_factory)
+        failed, retried = await _seed_downloads(db_factory, ["failed", "retry_pending"], issue_id)
+        assert (await client.delete(f"{CLEAR_URL}/{retried}")).status_code == 409
+        assert (await client.delete(f"{CLEAR_URL}/{failed}")).status_code == 204
+        async with db_factory() as session:
+            row = await session.get_one(DownloadHistory, retried)
+            assert row.state == DownloadState.RETRY_PENDING
+            assert await session.get(DownloadHistory, failed) is None
+
     @pytest.mark.asyncio
-    async def test_completed_download_can_be_deleted(
+    async def test_completed_download_cannot_be_deleted_before_import(
         self,
         client: AsyncClient,
         db_factory: async_sessionmaker[AsyncSession],
     ) -> None:
-        """COMPLETED downloads can be deleted (terminal state on downloads page)."""
+        """An unimported download is still needed by the worker."""
         issue_id = await _ensure_issue(db_factory)
         ids = await _seed_downloads(db_factory, ["completed"], issue_id)
         resp = await client.delete(f"/api/v1/downloads/{ids[0]}")
-        assert resp.status_code == 204
-        assert await _count_downloads(db_factory) == 0
+        assert resp.status_code == 409
+        assert await _count_downloads(db_factory) == 1
 
     @pytest.mark.asyncio
-    async def test_post_processing_download_can_be_deleted(
+    async def test_post_processing_download_cannot_be_deleted(
         self,
         client: AsyncClient,
         db_factory: async_sessionmaker[AsyncSession],
     ) -> None:
-        """POST_PROCESSING downloads can be deleted (terminal state)."""
+        """Do not remove an active post-processing record."""
         issue_id = await _ensure_issue(db_factory)
         ids = await _seed_downloads(db_factory, ["post_processing"], issue_id)
         resp = await client.delete(f"/api/v1/downloads/{ids[0]}")
-        assert resp.status_code == 204
-        assert await _count_downloads(db_factory) == 0
+        assert resp.status_code == 409
+        assert await _count_downloads(db_factory) == 1
 
     @pytest.mark.asyncio
     async def test_imported_download_can_be_deleted(

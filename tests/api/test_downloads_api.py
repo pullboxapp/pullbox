@@ -822,7 +822,7 @@ class TestDownloadRouteFunctions:
         assert queue[0].series_title == "Batman"
         assert history.total == 1
         assert history.items[0].series_title == "Batman"
-        assert deleted_downloads == {"deleted": 1}
+        assert deleted_downloads == {"deleted": 0}
         assert deleted_post_processing == {"deleted": 1}
 
     @pytest.mark.asyncio
@@ -1099,7 +1099,7 @@ class TestDownloadRouteFunctions:
             db_factory,
             issue_id,
             title="Old history row",
-            state=DownloadState.COMPLETED,
+            state=DownloadState.IMPORTED,
             error_message=None,
         )
         mock_client = AsyncMock()
@@ -1817,7 +1817,7 @@ class TestDownloadRouteFunctions:
         )
         completed_id = await _seed_download(
             db_factory,
-            issue_id,
+            await _seed_issue(db_factory),
             title="Completed row",
             state=DownloadState.COMPLETED,
             error_message=None,

@@ -1,8 +1,8 @@
 """Search API routes — ComicVine series search, indexer release search, library search."""
 
 import structlog
-from fastapi import APIRouter, Query, Response, status
-from sqlalchemy import delete, func, select
+from fastapi import APIRouter, HTTPException, Query, Response, status
+from sqlalchemy import delete, select
 
 from pullbox.api.deps import AuthenticatedUser, DbSession
 from pullbox.core.exceptions import NotFoundError
@@ -150,6 +150,8 @@ async def delete_search_history_entry(
     log = await session.get(SearchLog, log_id)
     if log is None:
         raise NotFoundError("SearchLog", log_id)
+    if (log.details or {}).get("run_state") == "running":
+        raise HTTPException(status_code=409, detail="Wait for the search to finish.")
 
     await prune_unstarted_direct_discoveries(session, [log_id])
     await session.delete(log)
@@ -162,13 +164,10 @@ async def clear_search_history(
     _user: AuthenticatedUser,
     session: DbSession,
 ) -> SearchHistoryBulkDeleteResponse:
-    """Delete all search history records."""
-    result = await session.execute(select(func.count(SearchLog.id)))
-    deleted = result.scalar_one()
-
-    if deleted:
-        await prune_unstarted_direct_discoveries(session, select(SearchLog.id))
-        await session.execute(delete(SearchLog))
-        await session.flush()
+    """Only clear finished searches; workers still need their running rows."""
+    finished = SearchLog.details["run_state"].as_string().is_distinct_from("running")
+    await prune_unstarted_direct_discoveries(session, select(SearchLog.id).where(finished))
+    result = await session.execute(delete(SearchLog).where(finished))
+    deleted = getattr(result, "rowcount", 0)
 
     return SearchHistoryBulkDeleteResponse(deleted=deleted)

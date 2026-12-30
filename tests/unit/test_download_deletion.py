@@ -544,12 +544,12 @@ class TestStateSpecificBehavior:
         assert dl.state == DownloadState.FAILED
 
     @pytest.mark.asyncio
-    async def test_delete_completed_removes_from_db(
+    async def test_delete_completed_protects_unimported_transfer(
         self,
         client: AsyncClient,
         db_factory: async_sessionmaker[AsyncSession],
     ) -> None:
-        """COMPLETED record is deleted from DB, no client call."""
+        """Even an owned issue can have a pending import."""
         issue_id = await _seed_issue(db_factory, IssueStatus.OWNED)
         dl_id = await _seed_download(db_factory, issue_id, state="completed")
 
@@ -558,11 +558,11 @@ class TestStateSpecificBehavior:
             new_callable=AsyncMock,
         ) as mock_register:
             resp = await client.delete(f"{DELETE_URL}/{dl_id}")
-            assert resp.status_code == 204
+            assert resp.status_code == 409
             mock_register.assert_not_called()
 
         dl = await _get_download(db_factory, dl_id)
-        assert dl is None
+        assert dl is not None and dl.state == DownloadState.COMPLETED
 
     @pytest.mark.asyncio
     async def test_delete_failed_removes_from_db(
@@ -597,7 +597,6 @@ class TestStateSpecificBehavior:
         assert dl is None
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(reason="POST_PROCESSING state deprecated — deletion now allowed")
     async def test_delete_post_processing_rejects(
         self,
         client: AsyncClient,

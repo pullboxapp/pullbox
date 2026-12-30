@@ -37,6 +37,7 @@ from pullbox.services.operation_progress import (
     OperationProgressUpdate,
     publish_operation_progress,
 )
+from pullbox.ui.download_queue_names import QueueNames
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -1257,8 +1258,9 @@ class TestDownloadsRouteContracts:
         async def _fake_progress_map(session, queue_items, *, fallback_progress):  # type: ignore[no-untyped-def]
             del session
             del fallback_progress
+            active = next(item for item in queue_items if item.state == DownloadState.DOWNLOADING)
             return {
-                queue_items[0].id: SimpleNamespace(
+                active.id: SimpleNamespace(
                     progress=0.53,
                     speed_bytes=1_200_000,
                     eta_seconds=65,
@@ -1270,7 +1272,8 @@ class TestDownloadsRouteContracts:
 
         async def _fake_queue_names(session, queue_items):  # type: ignore[no-untyped-def]
             del session
-            return {queue_items[0].id: "Batman 002 Renamed.cbz"}
+            active = next(item for item in queue_items if item.state == DownloadState.DOWNLOADING)
+            return QueueNames({active.id: "Batman 002 Renamed.cbz"}, {})
 
         monkeypatch.setattr(ui_routes, "_load_download_progress_map", _fake_progress_map)
         monkeypatch.setattr(ui_routes, "_build_queue_names", _fake_queue_names)

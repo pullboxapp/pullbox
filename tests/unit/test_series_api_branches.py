@@ -503,10 +503,15 @@ async def test_search_series_no_wanted_and_started_branches(
     with pytest.raises(NotFoundError):
         await series_api.search_series(99999, hx_request, Response(), _user(), db_session)
 
-    target = SimpleNamespace(
+    from pullbox.services.search_targets import IssueSearchTarget
+
+    target = IssueSearchTarget(
         issue_id=88,
+        series_id=series.id,
         series_title=series.title,
         issue_number=1.0,
+        issue_number_text="1A",
+        issue_type=IssueType.ISSUE,
     )
     db_session.add(Issue(id=88, series_id=series.id, issue_number=1, status=IssueStatus.WANTED))
     await db_session.flush()
@@ -543,3 +548,4 @@ async def test_search_series_no_wanted_and_started_branches(
     logs = list((await db_session.execute(select(SearchLog))).scalars().all())
     assert len(logs) == 1
     assert logs[0].issue_id == 88
+    assert logs[0].issue_number_text == "1A"

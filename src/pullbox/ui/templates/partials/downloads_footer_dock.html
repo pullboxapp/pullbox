@@ -35,7 +35,7 @@
     {% set _queue_speed = combined_speed_bytes if combined_speed_bytes is defined else 0 %}
     {{ status_dock(status_items=[
       {"led": "green" if active_count > 0 else "off", "label": "active", "value": active_count|string},
-      {"led": "amber" if waiting_count > 0 else "off", "label": "queued", "value": waiting_count|string},
+      {"led": "amber" if queued_count > 0 else "off", "label": "queued", "value": queued_count|string},
       {"label": "speed", "value": (_queue_speed|dlspeed) if _queue_speed > 0 else "idle"},
       {"label": "paused", "value": paused_count|string if paused_count > 0 else "none"},
     ]) }}

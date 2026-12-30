@@ -1,7 +1,7 @@
 {#- Downloads queue view — stable app-owned queue lifecycle. -#}
 {% set queue_subtitle = namespace(text="All quiet - no active downloads") %}
 {% if queue_count > 0 %}
-  {% set queue_subtitle.text = active_count ~ " active · " ~ waiting_count ~ " queued" %}
+  {% set queue_subtitle.text = active_count ~ " active · " ~ queued_count ~ " queued" %}
   {% if paused_count > 0 %}
     {% set queue_subtitle.text = queue_subtitle.text ~ " · " ~ paused_count ~ " paused" %}
   {% endif %}
@@ -16,9 +16,9 @@
 {% elif active_count == 1 %}
   {% set gauge.active_offset = "56.6" %}
 {% endif %}
-{% if waiting_count >= 2 %}
+{% if queued_count >= 2 %}
   {% set gauge.queued_offset = "0" %}
-{% elif waiting_count == 1 %}
+{% elif queued_count == 1 %}
   {% set gauge.queued_offset = "75.4" %}
 {% endif %}
 
@@ -71,7 +71,7 @@
                   stroke-dashoffset="{{ gauge.queued_offset }}"
                 ></circle>
               </svg>
-              <span class="downloads-gauge-value downloads-gauge-value-info">{{ waiting_count }}</span>
+              <span class="downloads-gauge-value downloads-gauge-value-info">{{ queued_count }}</span>
             </div>
             <div class="downloads-gauge-label">Queued</div>
           </div>
@@ -129,6 +129,9 @@
                   <td>
                     {% if dl.issue and dl.issue.series %}
                       <a href="/issues/{{ dl.issue.id }}" hx-boost="false" class="downloads-issue-link">{{ dl.issue.series.title }} #{{ dl.issue.issue_number|issue_num(dl.issue.issue_number_text|default(none)) }}</a>
+                      {% if queue_captions and queue_captions.get(dl.issue_id) %}
+                        <div class="downloads-release-meta">{{ queue_captions[dl.issue_id] }}</div>
+                      {% endif %}
                     {% else %}
                       <span class="downloads-muted-text">No linked issue</span>
                     {% endif %}
@@ -236,7 +239,7 @@
     </section>
 
     <section data-testid="downloads-queue-waiting-section" class="downloads-section">
-      <p class="downloads-section-label">Queued</p>
+      <p class="downloads-section-label">{{ "Queued and paused" if paused_count else "Queued" }}</p>
       <div class="downloads-table-wrap is-clipped">
         {% if waiting_rows %}
           <table data-testid="downloads-queue-waiting-table" class="downloads-table">
@@ -274,6 +277,9 @@
                   <td>
                     {% if dl.issue and dl.issue.series %}
                       <a href="/issues/{{ dl.issue.id }}" hx-boost="false" class="downloads-issue-link">{{ dl.issue.series.title }} #{{ dl.issue.issue_number|issue_num(dl.issue.issue_number_text|default(none)) }}</a>
+                      {% if queue_captions and queue_captions.get(dl.issue_id) %}
+                        <div class="downloads-release-meta">{{ queue_captions[dl.issue_id] }}</div>
+                      {% endif %}
                     {% else %}
                       <span class="downloads-muted-text">No linked issue</span>
                     {% endif %}
