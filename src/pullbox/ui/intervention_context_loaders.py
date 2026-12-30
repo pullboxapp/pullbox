@@ -126,6 +126,8 @@ def build_intervention_queue_filters(
         filters.append(Series.id == int(scope[1]))
     elif scope := re.fullmatch(r"issue:([1-9][0-9]{0,17})", normalized_search):
         filters.append(Issue.id == int(scope[1]))
+    elif scope := re.fullmatch(r"match:([1-9][0-9]{0,17})", normalized_search):
+        filters.append(PendingMatch.id == int(scope[1]))
     elif normalized_search:
         search_term = f"%{escape_like(normalized_search)}%"
         filters.append(

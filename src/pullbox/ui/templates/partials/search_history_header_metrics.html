@@ -6,7 +6,7 @@
 <div class="downloads-header-copy">
   <h1 class="downloads-title">SEARCH <span>HISTORY</span></h1>
   <p class="downloads-subtitle">
-    {{ search_log_total }} searches · {{ search_log_grabbed_total }} grabbed · {{ search_log_queued_total }} queued · {{ search_log_rejected_total }} rejected
+    {{ search_log_total }} searches · {{ search_log_grabbed_total }} grabbed · {{ search_log_queued_total }} sent to Intervention · {{ search_log_rejected_total }} rejected
   </p>
 </div>
 
@@ -44,7 +44,7 @@
       </svg>
       <span class="downloads-gauge-value downloads-gauge-value-warning">{{ search_log_queued_total }}</span>
     </div>
-    <div class="downloads-gauge-label">Queued</div>
+    <div class="downloads-gauge-label">Intervention</div>
   </div>
 
   <div class="downloads-gauge">

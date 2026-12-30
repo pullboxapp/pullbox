@@ -37,6 +37,66 @@ class TestSearchHistoryPage:
         assert search_history.clear_button.is_visible()
         assert search_history.row("Batman #2").is_visible()
 
+    def test_search_history_review_opens_only_the_recorded_match(
+        self, authed_page, seeded_server, live_server
+    ):
+        from playwright.sync_api import expect
+        from sqlalchemy import select
+
+        from pullbox.database import get_session_factory
+        from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
+        from pullbox.models.search_log import SearchLog, SearchType
+
+        async def seed():
+            async with get_session_factory()() as session:
+                pending = (
+                    await session.scalars(
+                        select(PendingMatch).where(
+                            PendingMatch.status == PendingMatchStatus.PENDING
+                        )
+                    )
+                ).first()
+                log = SearchLog(
+                    issue_id=pending.issue_id,
+                    series_title="Batman",
+                    issue_number=2,
+                    search_type=SearchType.AUTOMATED,
+                    results_found=1,
+                    results_queued=1,
+                    details={
+                        "action_status": "queued",
+                        "pending_match_id": pending.id,
+                        "source_counts": {"indexer": {"found": 1, "matched": 1, "rejected": 0}},
+                        "source_warnings": [
+                            {"source": "Office", "kind": "dc", "code": "zero_hubs"}
+                        ],
+                    },
+                )
+                session.add(log)
+                await session.commit()
+                return log.id, pending.id
+
+        async def cleanup(log_id):
+            async with get_session_factory()() as session:
+                await session.delete(await session.get_one(SearchLog, log_id))
+                await session.commit()
+
+        log_id, pending_id = live_server.run_on_server(seed())
+        try:
+            page = authed_page
+            page.set_viewport_size({"width": 390, "height": 844})
+            SearchHistoryPage(page, seeded_server).goto()
+            row = page.locator(f"#search-history-row-{log_id}")
+            expect(row).to_contain_text("Sent to Intervention")
+            expect(row).to_contain_text("Partial results")
+            row.get_by_role("link", name="Review match").click()
+            expect(
+                page.get_by_test_id(f"intervention-item-details-toggle-{pending_id}")
+            ).to_be_visible()
+            assert _query_param(page.url, "search") == f"match:{pending_id}"
+        finally:
+            live_server.run_on_server(cleanup(log_id))
+
     def test_search_history_filter_keeps_shell_stable(
         self,
         authed_page,

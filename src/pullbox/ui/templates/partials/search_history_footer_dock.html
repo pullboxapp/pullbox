@@ -14,7 +14,7 @@
   status_items=[
     {"label": "total", "value": search_log_total|string ~ " searches"},
     {"label": "grabbed", "value": search_log_grabbed_total|string},
-    {"label": "queued", "value": search_log_queued_total|string},
+    {"label": "sent to Intervention", "value": search_log_queued_total|string},
     {"label": "rejected", "value": search_log_rejected_total|string},
   ],
   hx_target="#search-history-results-body",

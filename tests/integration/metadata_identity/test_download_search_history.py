@@ -12,6 +12,7 @@ from pullbox.api.v1 import downloads, search
 from pullbox.models import DownloadHistory, DownloadState, Issue, IssueStatus
 from pullbox.models.download import DownloadClientType
 from pullbox.models.issue import IssueType
+from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.models.search_log import SearchLog, SearchType
 from pullbox.schemas.publication import PublicationRead
 from pullbox.services.search_targets import IssueSearchTarget
@@ -42,6 +43,139 @@ async def logs(s, q="", sort="series_title", page=1):
         sort=sort,
         requested_page=page,
     )
+
+
+async def test_historical_review_only_links_the_exact_pending_match(identity_probe_db, tmp_path):
+    from pullbox.ui.intervention_context_loaders import load_intervention_queue_context
+
+    _, factory, _ = identity_probe_db
+    async with factory() as s:
+        _, series, issue = await prepare(s, tmp_path)
+        user = SimpleNamespace(id=1, username="test", is_admin=True)
+        common = dict(issue_id=issue.id, series_title=series.title, issue_number=1)
+        best = {"title": "Book 001", "indexer": "Example", "size_bytes": 100}
+        details = {"action_status": "queued", "acquisition_method": "indexer", "best_match": best}
+        log = SearchLog(
+            **common,
+            search_type=SearchType.AUTOMATED,
+            results_found=4,
+            results_queued=1,
+            best_confidence="low",
+            details=details,
+        )
+
+        def pending(key):
+            return PendingMatch(
+                issue_id=issue.id,
+                release_title=best["title"],
+                file_size=100,
+                confidence="low",
+                download_url=f"test:{key}",
+                match_details={"indexer_name": "Example"},
+            )
+
+        first, second = pending(1), pending(2)
+        s.add_all([first, log])
+        await s.flush()
+
+        async def page():
+            return (
+                await sh.search_history_page(
+                    request("/search-history"), user, s, None, None, None, "series_title", 1
+                )
+            ).body.decode()
+
+        assert "Sent to Intervention" in await page()
+        assert f"/intervention?search=match:{first.id}" in await page()
+        s.add(second)
+        await s.flush()
+        assert "Review match" not in await page()
+        log.details = {**details, "pending_match_id": second.id}
+        await s.flush()
+        assert f"/intervention?search=match:{second.id}" in await page()
+        queue = await load_intervention_queue_context(s, search_query=f"match:{second.id}")
+        assert [item.id for item in queue["pending_matches"]] == [second.id]
+        second.status = PendingMatchStatus.REJECTED
+        await s.flush()
+        refreshed = await page()
+        assert "Sent to Intervention" in refreshed and "Review match" not in refreshed
+        assert log.results_queued == 1 and log.details["pending_match_id"] == second.id
+        log.details = details
+        first.file_size = 101
+        await s.flush()
+        assert "Review match" not in await page()
+
+
+async def test_legacy_partial_sources_do_not_invent_a_winner(identity_probe_db, tmp_path):
+    _, factory, _ = identity_probe_db
+    async with factory() as s:
+        _, series, issue = await prepare(s, tmp_path)
+        user = SimpleNamespace(id=1, username="test", is_admin=True)
+        details = {
+            "action_status": "no_match",
+            "results_count": 29,
+            "query_diagnostics": [
+                {
+                    "indexers": [
+                        {
+                            "indexer": "Example",
+                            "status": "failed",
+                            "elapsed_ms": 12,
+                            "error": "raw transport exception",
+                        }
+                    ]
+                }
+            ],
+            "direct_search": {
+                "failures": [{"provider_name": "Example direct", "code": "source_contract_changed"}]
+            },
+        }
+        log = SearchLog(
+            issue_id=issue.id,
+            series_title=series.title,
+            issue_number=22,
+            search_type=SearchType.AUTOMATED,
+            results_found=39,
+            results_rejected=39,
+            details=details,
+        )
+        s.add(log)
+        await s.flush()
+        body = (await sh.search_history_log_detail(request("/"), log.id, user, s)).body.decode()
+        assert "No match" in body and "Partial results" in body
+        assert "raw transport exception" not in body
+        assert "Example: Search failed" in body
+        assert "Example direct" in body and "response format" in body
+        assert "Indexers: 29 found" in body and "Other sources: 10 found" in body
+        assert "Direct: 10 found" not in body and "Review match" not in body
+        assert not s.dirty and log.details == details
+
+
+async def test_delayed_results_do_not_overwrite_another_search(identity_probe_db, tmp_path):
+    from pullbox.services.airdcpp_search_types import DcSearchOutcome
+    from pullbox.services.search_history import record_dc_stream
+
+    _, factory, _ = identity_probe_db
+    async with factory() as s:
+        _, series, issue = await prepare(s, tmp_path)
+        log = SearchLog(
+            issue_id=issue.id,
+            series_title=series.title,
+            issue_number=1,
+            search_type=SearchType.MANUAL,
+            results_found=1,
+            results_rejected=0,
+            details={"source_counts": {}, "validated_count": 1},
+        )
+        s.add(log)
+        await s.flush()
+        empty = DcSearchOutcome((), (), (), 0, 0, 0, 100, True)
+        assert await record_dc_stream(s, issue.id + 1, log.id, empty) is None
+        assert await record_dc_stream(s, issue.id, log.id, empty) == log.id
+        assert await record_dc_stream(s, issue.id, log.id, empty) is None
+        await s.refresh(log)
+        assert log.details["dc_partial"] and log.details["source_counts"]["dc"]["found"] == 0
+        assert log.results_found == 1 and log.details["validated_count"] == 1
 
 
 async def test_exact_issue_queries_and_search_time_snapshot(identity_probe_db, tmp_path):

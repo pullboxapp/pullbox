@@ -1,4 +1,4 @@
-{% set details = log.details or {} %}
+{% set details = history_details %}
 {% set run_state = details.get("run_state") or "completed" %}
 {% set bm = details.get("best_match") %}
 {% set type_distribution = details.get("type_distribution") %}
@@ -17,6 +17,7 @@
     'results_found': log.results_found,
     'results_grabbed': log.results_grabbed,
     'results_queued': log.results_queued,
+    'outcome': history_status,
     'results_rejected': log.results_rejected,
     'best_confidence': log.best_confidence,
     'created_at': log.created_at.isoformat()
@@ -41,7 +42,8 @@
           <div class="min-w-0">
             <p class="break-all text-[13px] leading-5 text-pb-text">{{ bm.get('title', '—') }}</p>
             <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-pb-text-sec">
-              <span>{{ bm.get('indexer', 'Unknown indexer') }}</span>
+              {% if bm.get('source_kind') %}<span>{{ {"indexer": "Indexer", "direct": "Direct", "dc": "AirDC++"}.get(bm.source_kind, "") }}</span>{% endif %}
+              <span>{{ bm.get('indexer', 'Unknown source') }}</span>
               {% if bm.get('series_similarity') is not none %}
                 <span>{{ "%.1f" | format(bm.series_similarity * 100) }}% similarity</span>
               {% endif %}
@@ -64,18 +66,36 @@
     <div class="search-history-detail-card">
       <p class="search-history-detail-label">Search Outcome</p>
       <dl class="mt-1.5 grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs">
-        <div><dt class="text-pb-text-dim">Status</dt><dd class="text-pb-text">{% if run_state == "running" %}Searching…{% elif run_state == "failed" %}Failed{% else %}Complete{% endif %}</dd></div>
+        <div><dt class="text-pb-text-dim">Status</dt><dd class="text-pb-text">{{ history_status }}</dd></div>
         <div><dt class="text-pb-text-dim">Type</dt><dd class="text-pb-text">{% if log.search_type.value == "automated" %}Auto{% else %}{{ log.search_type.value|title }}{% endif %}</dd></div>
         <div><dt class="text-pb-text-dim">Confidence</dt><dd class="text-pb-text">{% if run_state == "running" %}Searching…{% elif log.best_confidence %}{{ log.best_confidence|title }}{% else %}—{% endif %}</dd></div>
         <div><dt class="text-pb-text-dim">Found</dt><dd class="text-pb-text tabular-nums">{{ log.results_found }}</dd></div>
         <div><dt class="text-pb-text-dim">Grabbed</dt><dd class="text-pb-text tabular-nums">{{ log.results_grabbed }}</dd></div>
-        <div><dt class="text-pb-text-dim">Queued</dt><dd class="text-pb-text tabular-nums">{{ log.results_queued }}</dd></div>
+        <div><dt class="text-pb-text-dim">Intervention</dt><dd class="text-pb-text tabular-nums">{{ log.results_queued }}</dd></div>
         <div><dt class="text-pb-text-dim">Rejected</dt><dd class="text-pb-text tabular-nums">{{ log.results_rejected }}</dd></div>
         <div><dt class="text-pb-text-dim">Search passes</dt><dd class="text-pb-text tabular-nums">{{ details.get('search_passes', '—') }}</dd></div>
         <div><dt class="text-pb-text-dim">Search time</dt><dd class="text-pb-text tabular-nums">{{ search_time_ms|duration_ms if search_time_ms is not none else "—" }}</dd></div>
       </dl>
     </div>
   </div>
+
+  {% if source_breakdown or source_warnings or details.get("notices") %}
+    <div class="search-history-detail-card space-y-1.5">
+      <p class="search-history-detail-label">Search sources</p>
+      {% for summary in source_breakdown %}
+        <p class="text-xs text-pb-text-sec">{{ summary }}</p>
+      {% endfor %}
+      {% if source_warnings %}
+        <p class="text-xs font-medium text-pb-warning">Partial results</p>
+        {% for warning in source_warnings %}
+          <p class="break-words text-xs text-pb-text-sec">{{ warning }}</p>
+        {% endfor %}
+      {% endif %}
+      {% for notice in details.get("notices") or [] %}
+        <p class="break-words text-xs text-pb-warning">{{ notice }}</p>
+      {% endfor %}
+    </div>
+  {% endif %}
 
   {% if type_distribution or confidence_breakdown or top_rejected or query_diagnostics %}
     <div class="search-history-diagnostics-shell" x-data="{ diagnosticsExpanded: false }">
@@ -103,7 +123,7 @@
           <div class="grid gap-3 lg:grid-cols-2">
             {% if type_distribution %}
               <div class="search-history-detail-card">
-                <p class="search-history-detail-label">Type Distribution</p>
+                <p class="search-history-detail-label">Indexer type distribution</p>
                 <div class="mt-1 text-[11px] text-pb-text-dim">Result type / Count</div>
                 <div class="mt-1.5 space-y-1">
                   {% for type_name, count in type_distribution.items() %}
@@ -118,7 +138,7 @@
 
             {% if confidence_breakdown %}
               <div class="search-history-detail-card">
-                <p class="search-history-detail-label">Confidence Breakdown</p>
+                <p class="search-history-detail-label">Indexer confidence breakdown</p>
                 <div class="mt-1 text-[11px] text-pb-text-dim">Confidence / Matches</div>
                 <div class="mt-1.5 space-y-1">
                   {% for level, count in confidence_breakdown.items() %}
@@ -172,7 +192,7 @@
 
         {% if top_rejected %}
           <div class="{% if type_distribution or confidence_breakdown or query_diagnostics %}mt-3 border-t border-pb-warning/20 pt-3{% endif %}">
-            <p class="search-history-detail-label">Top Rejected</p>
+            <p class="search-history-detail-label">Top rejected indexer results</p>
             <div class="mt-1.5 space-y-1.5">
               {% for rej in top_rejected[:2] %}
                 <div class="search-history-detail-card">

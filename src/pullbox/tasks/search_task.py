@@ -59,6 +59,7 @@ from pullbox.services.release_validator import (
     ValidationResult,
 )
 from pullbox.services.search_acquisition_router import route_search_acquisition
+from pullbox.services.search_history import history_snapshot
 from pullbox.services.search_scoring import series_scoring_options
 from pullbox.services.search_service import (
     _TYPE_QUERY_KEYWORDS,
@@ -351,9 +352,8 @@ async def _persist_wanted_search_outcome(
             if total_results == 0 and routed.action_status == "no_match"
             else routed.action_status
         )
-        next_details = dict(outcome.search_details)
+        next_details = history_snapshot(outcome, routed=routed)
         if routed.notices:
-            next_details["notices"] = list(routed.notices)
             logger.info(
                 "search_source_fallback",
                 issue_id=target.issue_id,
@@ -370,8 +370,6 @@ async def _persist_wanted_search_outcome(
             run_state="completed",
             action_status=action_status,
         )
-        if routed.source_kind is not None:
-            search_log.details["acquisition_method"] = routed.source_kind
         search_log.best_confidence = best_confidence
         await _save_search_wanted_cursor(session, target)
         await session.commit()
@@ -581,43 +579,17 @@ async def _persist_series_search_outcome(
                     search_pass=selected_pass,
                 )
 
-        details = dict(selected_outcome.search_details)
+        other_pass = primary_outcome if selected_pass == 2 else fallback_outcome
+        details = history_snapshot(selected_outcome, routed=routed, other_pass=other_pass)
         if routed.notices:
-            details["notices"] = list(routed.notices)
             issue_log.info("search_source_fallback", notices=list(routed.notices))
         if fallback_outcome is not None:
-            total_found = len(primary_outcome.raw_results) + len(fallback_outcome.raw_results)
-            details["results_count"] = total_found
             details["search_passes"] = 2
             details["pass1_results_count"] = len(primary_outcome.raw_results)
             details["pass2_results_count"] = len(fallback_outcome.raw_results)
-        else:
-            results_count_value = details.get("results_count")
-            total_found = (
-                int(results_count_value)
-                if isinstance(results_count_value, int | float | str)
-                else len(selected_outcome.raw_results)
-            )
-            details.setdefault(
-                "search_passes",
-                selected_outcome.search_details.get("search_passes", 1),
-            )
-        direct_outcome = selected_outcome.direct_outcome
-        direct_results = (
-            len(direct_outcome.matched) + len(direct_outcome.rejected) if direct_outcome else 0
-        )
-        dc_outcome = selected_outcome.dc_outcome
-        dc_results = len(dc_outcome.matched) + len(dc_outcome.rejected) if dc_outcome else 0
-        total_found += direct_results + dc_results
-        details["direct_results_count"] = direct_results
-        details["dc_results_count"] = dc_results
-        if routed.source_kind is not None:
-            details["acquisition_method"] = routed.source_kind
-
-        rejected_count = selected_outcome.results_rejected_count
-        if fallback_outcome is not None:
-            other_pass = primary_outcome if selected_pass == 2 else fallback_outcome
-            rejected_count += len(other_pass.rejected)
+        details.setdefault("search_passes", 1)
+        total_found = details["results_count"]
+        rejected_count = details["rejected_count"]
         await _persist_bulk_search_log(
             session,
             target=target,

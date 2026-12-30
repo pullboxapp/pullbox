@@ -92,6 +92,7 @@ from pullbox.services.release_validator import (
     ValidationResult,
 )
 from pullbox.services.search_acquisition_router import route_search_acquisition
+from pullbox.services.search_history import history_snapshot, set_best
 from pullbox.services.search_scoring import (
     DIRECT_PROVIDER_NEUTRAL_PRIORITY,
     match_confidence_rank,
@@ -613,30 +614,12 @@ def _build_issue_search_log(
 
     outcome = bundle.outcome
     if outcome is None:
-        details: dict[str, object] = {"results_count": 0, "validated_count": 0}
+        details: dict[str, object] = {"results_count": 0, "validated_count": 0, "source_counts": {}}
         results_found = 0
         best_confidence = None
     else:
-        details = dict(outcome.search_details)
+        details = history_snapshot(outcome)
         direct_outcome = outcome.direct_outcome
-        direct_matched = len(direct_outcome.matched) if direct_outcome else 0
-        direct_rejected = len(direct_outcome.rejected) if direct_outcome else 0
-        dc_outcome = outcome.dc_outcome
-        dc_matched = len(dc_outcome.matched) if dc_outcome else 0
-        details["validated_count"] = len(outcome.matched) + direct_matched + dc_matched
-        details["direct_results_count"] = direct_matched + direct_rejected
-        details["direct_providers_searched"] = (
-            direct_outcome.providers_searched if direct_outcome else 0
-        )
-        if direct_outcome and direct_outcome.failures:
-            details["direct_provider_failures"] = [
-                {
-                    "provider": failure.provider_identity,
-                    "code": failure.code,
-                    "retryable": failure.retryable,
-                }
-                for failure in direct_outcome.failures
-            ]
         results_found = outcome.results_found_count
         best_confidence = (
             outcome.best_validation.confidence.value
@@ -743,7 +726,20 @@ async def _record_manual_search(session: DbSession, bundle: _IssueSearchBundle) 
     await session.flush()
     await _persist_direct_bundle_results(session, bundle, search_log_id=search_log.id)
     if bundle.matched_items:
-        search_log.best_confidence = bundle.matched_items[0].confidence
+        first = bundle.matched_items[0]
+        search_log.best_confidence = first.confidence
+        details = dict(search_log.details)
+        set_best(
+            details,
+            {
+                "source_kind": first.source_kind,
+                "indexer": first.indexer_name,
+                "title": first.title,
+                "confidence": first.confidence,
+                "size_bytes": first.size_bytes,
+            },
+        )
+        search_log.details = details
     await session.commit()
     return search_log
 
@@ -1286,9 +1282,9 @@ async def download_issue(
     search_log.results_rejected = bundle.outcome.results_rejected_count
     search_log.best_confidence = routed.best_confidence
     details = dict(search_log.details or {})
+    details.update(history_snapshot(bundle.outcome, routed=routed))
+    details["search_time_ms"] = bundle.search_time_ms
     details["action_status"] = routed.action_status
-    if routed.notices:
-        details["notices"] = list(routed.notices)
     search_log.details = details
     await session.commit()
 

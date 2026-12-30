@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from pullbox.core.acquisition import AcquisitionProtocol
 from pullbox.core.exceptions import ProviderError
 from pullbox.models.blocklist import BlocklistEntry
 from pullbox.models.direct_acquisition import (
@@ -237,7 +238,7 @@ def _outcome_with_indexer_queue_fallback(target: IssueSearchTarget) -> IssueSear
         download_url="https://indexer.example/download/torrent",
         seeders=20,
         grabs=None,
-        is_torrent=True,
+        protocol=AcquisitionProtocol.TORRENT,
     )
     validations = ReleaseValidator().validate_all_results(
         [torrent, usenet],
@@ -386,6 +387,82 @@ async def test_repeated_direct_search_reuses_only_identical_open_semantic_review
         assert not (await session.scalars(select(BlocklistEntry))).all()
         assert not (await session.scalars(select(DirectArtifactAttempt))).all()
         runner.dispatch.assert_not_awaited()
+
+
+@pytest.mark.parametrize("scope", ["wanted", "series"])
+async def test_search_history_records_the_actual_source_and_review(db_factory, monkeypatch, scope):
+    from pullbox.services.airdcpp_search_types import (
+        DcClientSearchStatus,
+        DcClientSearchSummary,
+        DcSearchOutcome,
+    )
+    from pullbox.tasks import search_task
+
+    target, provider, log_id = await _seed(db_factory)
+    outcome = _outcome_with_indexer_fallback(target, provider)
+    outcome = replace(
+        outcome,
+        dc_outcome=DcSearchOutcome(
+            (),
+            (),
+            (
+                DcClientSearchSummary(
+                    7, "internal-identity", "Office", DcClientSearchStatus.ZERO_HUBS, 0, 0, 0, 4
+                ),
+            ),
+            0,
+            0,
+            0,
+            4,
+            True,
+        ),
+    )
+    outcome.search_details["query_diagnostics"] = [
+        {
+            "indexers": [
+                {"indexer": "Indexer B", "status": "failed", "error": "opaque-transport-message"}
+            ]
+        }
+    ]
+    monkeypatch.setattr(search_task, "wanted_target_still_eligible", AsyncMock(return_value=True))
+    runtime = search_task.SearchRuntime(
+        AsyncMock(), {}, ["direct", "torrent", "usenet"], {}, {}, {"issue": "never"}, 3
+    )
+    async with db_factory() as session:
+        kwargs = dict(
+            session=session,
+            pending_log_id=log_id,
+            runtime=runtime,
+            download_svc=AsyncMock(),
+            intervention_svc=InterventionService(download_service=AsyncMock()),
+        )
+        if scope == "wanted":
+            result = await search_task._persist_wanted_search_outcome(outcome=outcome, **kwargs)
+        else:
+            import structlog
+
+            result = await search_task._persist_series_search_outcome(
+                primary_outcome=outcome, fallback_outcome=None, log=structlog.get_logger(), **kwargs
+            )
+        assert result == (0, 1, 0)
+        record = await session.get(SearchLog, log_id)
+        pending = (await session.scalars(select(PendingMatch))).one()
+        details = record.details
+        assert details["pending_match_id"] == pending.id
+        assert details["best_match"]["indexer"] == "GetComics"
+        assert details["best_match"]["source_kind"] == "direct"
+        assert details["results_count"] == record.results_found == 2
+        assert details["validated_count"] == 2
+        assert {key: v["found"] for key, v in details["source_counts"].items()} == {
+            "indexer": 1,
+            "direct": 1,
+            "dc": 0,
+        }
+        assert "zero_hubs" in str(details["source_warnings"])
+        assert "Indexer B" in str(details["source_warnings"])
+        assert "internal-identity" not in str(details)
+        assert "opaque-transport-message" not in str(details)
+        assert "opaque" not in str(details)
 
 
 async def test_direct_result_below_threshold_becomes_durable_intervention(
@@ -573,6 +650,7 @@ async def test_non_intervention_direct_failure_falls_back_to_ranked_indexer(
     assert routed.action_status == "downloading"
     assert routed.source_kind == "indexer"
     assert routed.notices == ("GetComics quota exhausted; continuing with other sources.",)
+    assert routed.best_match and routed.best_match["indexer"] == "Fallback Indexer"
     download_service.send_to_client.assert_awaited_once()
     intervention_service.create_direct_pending_match.assert_not_awaited()
 
@@ -663,6 +741,28 @@ async def test_failed_indexer_queue_falls_back_to_next_source(
     assert routed.source_kind == "indexer"
     assert download_service.send_to_client.await_count == 2
     assert routed.notices == ("Usenet Indexer could not be queued; continuing with other sources.",)
+    assert routed.best_match and routed.best_match["indexer"] == "Torrent Indexer"
+    assert [call.args[1].protocol for call in download_service.send_to_client.await_args_list] == [
+        AcquisitionProtocol.USENET,
+        AcquisitionProtocol.TORRENT,
+    ]
+
+
+async def test_indexer_fallback_keeps_other_sources_once(db_factory):
+    from pullbox.services.airdcpp_search_types import DcSearchOutcome
+    from pullbox.services.search_history import history_snapshot
+    from tests.unit.test_airdcpp_route_tokens import _candidate
+
+    target, provider, _ = await _seed(db_factory)
+    direct = _outcome(target, provider)
+    primary = replace(
+        direct, dc_outcome=DcSearchOutcome((), (_candidate(),), (), 1, 1, 0, 4, False)
+    )
+    fallback = _outcome_with_indexer_fallback(target, provider)
+    snapshot = history_snapshot(fallback, other_pass=primary)
+    assert snapshot["results_count"] == 3
+    assert snapshot["direct_results_count"] == snapshot["dc_results_count"] == 1
+    assert snapshot["rejected_count"] == 1
 
 
 @pytest.mark.asyncio

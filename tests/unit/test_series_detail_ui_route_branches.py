@@ -337,7 +337,14 @@ async def test_issue_search_results_render_no_runtime_and_runtime_branches(
         matched_items=[],
         rejected_items=[],
     )
-    matched = SimpleNamespace(model_dump=lambda: {"title": "Batman 001"})
+    matched = SimpleNamespace(
+        title="Batman 001",
+        source_kind="direct",
+        indexer_name="Example",
+        size_bytes=123,
+        confidence="medium",
+        model_dump=lambda: {"title": "Batman 001"},
+    )
     rejected = SimpleNamespace(model_dump=lambda: {"title": "Wrong Batman"})
     runtime_bundle = SimpleNamespace(
         issue=issue_ctx,
@@ -388,6 +395,9 @@ async def test_issue_search_results_render_no_runtime_and_runtime_branches(
     assert runtime.context["matched"] == [{"title": "Batman 001"}]
     assert runtime.context["rejected"] == [{"title": "Wrong Batman"}]
     assert runtime.context["search_log_id"] > 0
+    saved = await db_session.get_one(SearchLog, runtime.context["search_log_id"])
+    assert saved.best_confidence == "medium"
+    assert saved.details["best_match"]["source_kind"] == "direct"
     assert configured_detail_routes.calls[-1][0] == "partials/issue_search_results.html"
 
 

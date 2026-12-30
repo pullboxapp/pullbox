@@ -24,6 +24,7 @@ from pullbox.services import search_scoring as _search_scoring
 from pullbox.services import search_targets as _search_targets
 from pullbox.services import search_types as _search_types
 from pullbox.services.direct_search_coordinator import (
+    DirectSearchFailure,
     DirectSearchOutcome,
     DirectSearchProvider,
     search_direct_issue_target,
@@ -610,7 +611,10 @@ class SearchService:
                 issue_id=target.issue_id,
                 failure_code="direct_search_coordinator_failed",
             )
-            return DirectSearchOutcome((), (), (), len(self._direct_providers), 0)
+            failure = DirectSearchFailure(
+                "direct", "Direct", "direct_search_coordinator_failed", True
+            )
+            return DirectSearchOutcome((), (), (failure,), len(self._direct_providers), 0)
 
     async def search_issue_target_quick_first(
         self,

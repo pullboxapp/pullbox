@@ -6,6 +6,7 @@
 
 <div
   id="issue-search-modal-stats"
+  {% if search_log_id %}data-search-log-id="{{ search_log_id }}"{% endif %}
   data-testid="issue-search-results-summary"
   class="issue-search-modal-stats"
   x-show="!searching"

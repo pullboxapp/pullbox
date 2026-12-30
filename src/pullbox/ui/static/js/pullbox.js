@@ -21564,6 +21564,8 @@ function issueSearchModal() {
       this.dcAbortController = new AbortController();
       var signal = this.dcAbortController.signal;
       var base = "/htmx/issues/" + this.searchIssueId;
+      var stats = document.getElementById("issue-search-modal-stats");
+      var searchLogId = stats && stats.dataset.searchLogId;
       try {
         var statusResponse = await fetch(base + "/dc-search-status" + this.selectionQuery(), {
           credentials: "same-origin",
@@ -21582,7 +21584,9 @@ function issueSearchModal() {
         } else {
           this.applyDcProgress({ state: "starting" });
         }
-        var response = await fetch(base + "/dc-search-results" + this.selectionQuery(), {
+        var params = new URLSearchParams(this.selectionQuery());
+        if (searchLogId) params.set("search_log_id", searchLogId);
+        var response = await fetch(base + "/dc-search-results" + (params.size ? "?" + params : ""), {
           credentials: "same-origin",
           headers: { Accept: "text/event-stream" },
           signal: signal,
@@ -21605,6 +21609,7 @@ function issueSearchModal() {
       var stats = document.getElementById("issue-search-modal-stats");
       if (stats) {
         stats.innerHTML = "";
+        delete stats.dataset.searchLogId;
       }
       var footerMeta = document.getElementById("issue-search-modal-footer-meta");
       if (footerMeta) {

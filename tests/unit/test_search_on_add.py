@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from pullbox.models.issue import Issue, IssueStatus
+from pullbox.models.search_log import SearchLog
 from pullbox.models.series import IssueCatalogState, Series, SeriesStatus
 from tests.sqlite_schema import create_test_schema
 
@@ -285,7 +286,7 @@ async def test_search_series_issues_finds_and_sends(
     series_id = await _seed_series(db_factory, monitored=True, with_wanted_issues=True)
 
     mock_registry = MagicMock()
-    mock_release = MagicMock()
+    mock_release = MagicMock(size_bytes=123456)
     mock_release.title = "Test Series #1"
     mock_release.indexer_name = "TestIndexer"
 
@@ -333,6 +334,10 @@ async def test_search_series_issues_finds_and_sends(
     assert result["sent"] == 3
     assert mock_search_svc.search_for_issue.call_count == 3
     assert mock_download_svc.send_to_client.call_count == 3
+    async with db_factory() as session:
+        logs = (await session.scalars(select(SearchLog))).all()
+        assert len(logs) == 3
+        assert all(log.details["best_match"]["size_bytes"] == 123456 for log in logs)
 
 
 @pytest.mark.asyncio
@@ -432,7 +437,7 @@ async def test_search_series_issues_send_failure(
     series_id = await _seed_series(db_factory, monitored=True, with_wanted_issues=True)
 
     mock_registry = MagicMock()
-    mock_release = MagicMock()
+    mock_release = MagicMock(size_bytes=None)
     mock_release.title = "Test Series #1"
     mock_release.indexer_name = "TestIndexer"
 

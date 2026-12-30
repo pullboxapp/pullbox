@@ -574,6 +574,83 @@ async def test_dc_stream_offers_override_only_for_semantic_rejections(client, _d
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("dc_only", [False, True])
+async def test_manual_dc_stream_extends_only_its_own_history_once(client, _db_factory, dc_only):
+    from pullbox.models.search_log import SearchLog, SearchType
+
+    issue_id = await _create_issue(_db_factory)
+    async with _db_factory() as s:
+        record = SearchLog(
+            issue_id=issue_id,
+            series_title="Batman",
+            issue_number=1,
+            search_type=SearchType.MANUAL,
+            results_found=1,
+            results_rejected=1,
+            details={
+                "results_count": 1,
+                "validated_count": 0,
+                "source_counts": {"indexer": {"found": 1, "matched": 0, "rejected": 1}},
+            },
+        )
+        s.add(record)
+        await s.commit()
+        log_id = record.id
+    coordinator = AsyncMock()
+    coordinator.search.return_value = DcSearchOutcome(
+        (_dc_candidate(7, "Batman 001 (2016).cbz"),),
+        (_dc_candidate(7, "Superman 001 (2016).cbz"),),
+        (),
+        2,
+        2,
+        0,
+        5,
+        False,
+    )
+    with (
+        patch(
+            "pullbox.ui.series_detail_routes.get_airdcpp_supervisor_registry", return_value=object()
+        ),
+        patch(
+            "pullbox.ui.series_detail_routes.get_airdcpp_search_coordinator",
+            return_value=coordinator,
+        ),
+        patch(
+            "pullbox.ui.series_detail_routes.load_airdcpp_search_clients",
+            new_callable=AsyncMock,
+            return_value=(SimpleNamespace(config_id=7),),
+        ),
+        patch(
+            "pullbox.ui.series_detail_routes.get_settings",
+            return_value=SimpleNamespace(airdcpp_enabled=True),
+        ),
+    ):
+        original_id = log_id
+        if dc_only:
+            with patch("pullbox.api.v1.issues.build_search_runtime", return_value=None):
+                page = await client.get(f"/htmx/issues/{issue_id}/search-results")
+            row = re.search(r'data-search-log-id="(\d+)"', page.text)
+            assert row
+            log_id = int(row[1])
+            assert log_id != original_id
+        for _ in range(2):
+            resp = await client.get(
+                f"/htmx/issues/{issue_id}/dc-search-results?search_log_id={log_id}"
+            )
+            assert resp.status_code == 200
+    async with _db_factory() as s:
+        saved = await s.get(SearchLog, log_id)
+        assert saved.results_found == saved.details["results_count"] == (2 if dc_only else 3)
+        assert saved.results_rejected == (1 if dc_only else 2)
+        if dc_only:
+            assert (await s.get_one(SearchLog, original_id)).results_found == 1
+        assert saved.details["best_match"]["source_kind"] == "dc"
+        assert saved.details["validated_count"] == 1
+        assert "airdcpp://" not in str(saved.details)
+        assert "dc_route_token" not in str(saved.details)
+
+
+@pytest.mark.asyncio
 async def test_htmx_search_results_returns_partial(
     client: AsyncClient,
     _db_factory: async_sessionmaker[AsyncSession],
@@ -775,6 +852,14 @@ async def test_direct_result_uses_unified_table_and_server_issued_grab_identity(
     assert "CBZ" in html
     assert "Digital" in html
     assert re.search(r'data-direct-attempt="\d+"', html)
+    log_id = int(re.search(r'data-search-log-id="(\d+)"', html)[1])
+    from pullbox.models.search_log import SearchLog
+
+    async with _db_factory() as session:
+        record = await session.get_one(SearchLog, log_id)
+        assert record.details["best_match"]["source_kind"] == "direct"
+        assert record.details["best_match"]["indexer"] == "GetComics"
+        assert record.details["best_match"]["confidence"] == record.best_confidence
     assert "direct://candidate/" not in html
 
     script = Path("src/pullbox/ui/static/js/pullbox.js").read_text(encoding="utf-8")

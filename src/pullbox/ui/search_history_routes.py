@@ -12,7 +12,14 @@ from starlette.responses import Response
 
 from pullbox.api.deps import AuthenticatedUser, DbSession
 from pullbox.models.search_log import SearchLog
+from pullbox.services.search_history import safe_queries
 from pullbox.ui.history_identity import history_match, search_captions
+from pullbox.ui.search_history_presentation import (
+    history_status,
+    pending_reviews,
+    source_breakdown,
+    warning_labels,
+)
 
 router = APIRouter()
 
@@ -143,6 +150,9 @@ async def load_search_history_context(
     return {
         "search_logs": search_logs,
         "search_captions": search_captions(search_logs),
+        "history_statuses": {log.id: history_status(log) for log in search_logs},
+        "partial_results": {log.id for log in search_logs if warning_labels(log.details or {})},
+        "review_ids": await pending_reviews(session, search_logs),
         "search_log_total": total,
         "search_log_pages": total_pages,
         "search_log_grabbed_total": int(grabbed_total or 0),
@@ -211,5 +221,16 @@ async def search_history_log_detail(
     return _templates().TemplateResponse(
         request,
         "partials/search_history_log_detail.html",
-        _ctx(request, user, log=log),
+        _ctx(
+            request,
+            user,
+            log=log,
+            history_details={
+                **(log.details or {}),
+                "query_diagnostics": safe_queries(log.details or {}),
+            },
+            history_status=history_status(log),
+            source_breakdown=source_breakdown(log),
+            source_warnings=warning_labels(log.details or {}),
+        ),
     )

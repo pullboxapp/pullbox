@@ -132,6 +132,8 @@ class SearchAcquisitionRoutingResult:
     download_id: int | None = None
     acquisition_id: int | None = None
     release_title: str | None = None
+    pending_match_id: int | None = None
+    best_match: dict[str, object] | None = None
 
 
 async def route_search_acquisition(
@@ -184,6 +186,14 @@ async def route_search_acquisition(
         if stopped := await _stop_if_ineligible(session, eligibility_check, discoveries):
             return stopped
         confidence = selected.validation.confidence.value
+        # Snapshot the candidate actually handed off, not the first indexer hit.
+        snapshot: dict[str, object] = {
+            "source_kind": selected.source_kind,
+            "title": selected.release.title,
+            "indexer": selected.release.indexer_name,
+            "confidence": confidence,
+            "size_bytes": selected.release.size_bytes,
+        }
         # A generic indexer query says nothing about independent direct or DC matches.
         generic_indexer = outcome.used_fallback and selected.source_kind == "indexer"
         auto_grab = not generic_indexer and should_auto_grab(
@@ -202,7 +212,7 @@ async def route_search_acquisition(
                     )
                 except SubmissionHeldError:
                     return SearchAcquisitionRoutingResult(
-                        0, 0, "unconfirmed", confidence, "indexer"
+                        0, 0, "unconfirmed", confidence, "indexer", best_match=snapshot
                     )
                 except ProviderError:
                     notices.append(_indexer_failure_notice(selected.release.indexer_name))
@@ -220,6 +230,7 @@ async def route_search_acquisition(
                         tuple(notices),
                         download_id=getattr(download, "id", None),
                         release_title=selected.release.title,
+                        best_match=snapshot,
                     )
                 return SearchAcquisitionRoutingResult(
                     1,
@@ -230,11 +241,12 @@ async def route_search_acquisition(
                     tuple(notices),
                     download_id=getattr(download, "id", None),
                     release_title=selected.release.title,
+                    best_match=snapshot,
                 )
             if not await intervention_service.has_pending_for_issue(session, target.issue_id):
                 if stopped := await _stop_if_ineligible(session, eligibility_check, discoveries):
                     return stopped
-                await intervention_service.create_pending_match(
+                pending = await intervention_service.create_pending_match(
                     session,
                     target.issue_id,
                     selected.release,
@@ -246,12 +258,14 @@ async def route_search_acquisition(
                 )
                 return SearchAcquisitionRoutingResult(
                     0,
-                    1,
-                    "queued",
+                    int(pending is not None),
+                    "queued" if pending is not None else "pending_exists",
                     confidence,
                     "indexer",
                     tuple(notices),
                     release_title=selected.release.title,
+                    best_match=snapshot,
+                    pending_match_id=getattr(pending, "id", None),
                 )
             return SearchAcquisitionRoutingResult(
                 0,
@@ -261,6 +275,7 @@ async def route_search_acquisition(
                 "indexer",
                 tuple(notices),
                 release_title=selected.release.title,
+                best_match=snapshot,
             )
 
         if selected.source_kind == "dc":
@@ -295,6 +310,8 @@ async def route_search_acquisition(
                         "dc",
                         tuple(notices),
                         release_title=selected.release.title,
+                        best_match=snapshot,
+                        pending_match_id=getattr(pending, "id", None),
                     )
                 route = selected.dc_result.route
                 download, created = await acquire_dc_candidate(
@@ -328,6 +345,7 @@ async def route_search_acquisition(
                 tuple(notices),
                 download_id=download.id,
                 release_title=selected.release.title,
+                best_match=snapshot,
             )
 
         direct_result = selected.direct_result
@@ -335,7 +353,7 @@ async def route_search_acquisition(
             raise RuntimeError("Selected direct result is unavailable.")
         discovery = next(item for item in discoveries if item.result is direct_result)
         if not auto_grab:
-            created = await _queue_direct_semantic_review(
+            pending = await _queue_direct_semantic_review(
                 session,
                 target.issue_id,
                 discovery.attempt_id,
@@ -346,12 +364,14 @@ async def route_search_acquisition(
             )
             return SearchAcquisitionRoutingResult(
                 0,
-                int(created),
-                "intervention" if created else "pending_exists",
+                int(pending is not None),
+                "intervention" if pending is not None else "pending_exists",
                 confidence,
                 "direct",
                 tuple(notices),
                 release_title=selected.release.title,
+                best_match=snapshot,
+                pending_match_id=getattr(pending, "id", None),
             )
 
         provider = await session.get(
@@ -381,7 +401,7 @@ async def route_search_acquisition(
             if stopped := await _stop_if_ineligible(session, eligibility_check, discoveries):
                 return stopped
             if exc.intervention:
-                await intervention_service.create_direct_pending_match(
+                pending = await intervention_service.create_direct_pending_match(
                     session,
                     target.issue_id,
                     discovery.attempt_id,
@@ -394,12 +414,14 @@ async def route_search_acquisition(
                 await session.commit()
                 return SearchAcquisitionRoutingResult(
                     0,
-                    1,
-                    "intervention",
+                    int(pending is not None),
+                    "intervention" if pending is not None else "pending_exists",
                     confidence,
                     "direct",
                     tuple(notices),
                     release_title=selected.release.title,
+                    best_match=snapshot,
+                    pending_match_id=getattr(pending, "id", None),
                 )
             notices.append(_provider_failure_notice(direct_result.provider.display_name, exc))
             await session.commit()
@@ -423,6 +445,7 @@ async def route_search_acquisition(
             tuple(notices),
             acquisition_id=planned.attempt.id,
             release_title=selected.release.title,
+            best_match=snapshot,
         )
 
     return SearchAcquisitionRoutingResult(
@@ -544,7 +567,7 @@ async def _queue_direct_semantic_review(
     *,
     notes: tuple[str, ...],
     comparison: Comparison,
-) -> bool:
+) -> object | None:
     attempt = await session.get(DirectAcquisitionAttempt, attempt_id)
     if attempt is None or result is None:
         raise RuntimeError("Selected direct result is unavailable.")
@@ -561,7 +584,7 @@ async def _queue_direct_semantic_review(
                 "superseded_by_pending_id": pending_id,
             },
         )
-        return False
+        return None
     transition_acquisition(attempt, DirectAcquisitionState.INTERVENTION)
     attempt.failure_class = DirectArtifactFailureClass.USER_ACTION
     attempt.failure_code = "semantic_review_required"
@@ -575,10 +598,9 @@ async def _queue_direct_semantic_review(
             "failure_code": "semantic_review_required",
         },
     )
-    await intervention_service.create_direct_pending_match(
+    return await intervention_service.create_direct_pending_match(
         session, issue_id, attempt_id, result, review_notes=notes, comparison=comparison
     )
-    return True
 
 
 async def _fail_direct_attempt(

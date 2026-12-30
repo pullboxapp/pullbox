@@ -47,7 +47,7 @@
           {{ sort_header("search_type", "Type", width="w-[88px]") }}
           {{ sort_header("results_found", "Found", extra_classes="hidden sm:table-cell is-right", width="w-[64px]") }}
           {{ sort_header("results_grabbed", "Grabbed", extra_classes="hidden sm:table-cell is-right", width="w-[76px]") }}
-          {{ sort_header("results_queued", "Queued", extra_classes="hidden md:table-cell is-right", width="w-[76px]") }}
+          {{ sort_header("results_queued", "Intervention", extra_classes="hidden md:table-cell is-right", width="w-[120px]") }}
           {{ sort_header("results_rejected", "Rejected", extra_classes="hidden md:table-cell is-right", width="w-[82px]") }}
           {{ sort_header("best_confidence", "Confidence", extra_classes="hidden lg:table-cell", width="w-[100px]") }}
           {{ sort_header("created_at", "Time", extra_classes="hidden sm:table-cell is-right", width="w-[120px]") }}
@@ -77,6 +77,18 @@
               </a>
               {% if search_captions and search_captions.get(log.id) %}
                 <div class="downloads-release-meta">{{ search_captions[log.id] }}</div>
+              {% endif %}
+              {% if run_state not in ("running", "failed") %}
+                <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-pb-text-sec">
+                  <span>{{ history_statuses[log.id] }}</span>
+                  {% if log.id in partial_results %}
+                    <span class="text-pb-warning">Partial results</span>
+                  {% endif %}
+                  {% if review_ids.get(log.id) %}
+                    <a href="/intervention?search=match:{{ review_ids[log.id] }}" hx-boost="false"
+                       class="text-pb-warning hover:underline" data-testid="search-review-{{ log.id }}">Review match</a>
+                  {% endif %}
+                </div>
               {% endif %}
             </td>
             <td>

@@ -879,6 +879,7 @@ async def htmx_issue_dc_search_results(
     user: AuthenticatedUser,
     session: DbSession,
     release_selection: Annotated[str | None, Query(max_length=512)] = None,
+    search_log_id: Annotated[int | None, Query(gt=0)] = None,
 ) -> Response:
     """Stream DC-only progress after existing source results have rendered."""
     discovery = await _release_issue_context(session, issue_id, release_selection)
@@ -944,8 +945,11 @@ async def htmx_issue_dc_search_results(
                         await progress_task
 
             from pullbox.services.airdcpp_automatic_search import filter_dc_results
+            from pullbox.services.search_history import record_dc_stream
 
             outcome = await filter_dc_results(session, issue_id, await search_task)
+            recorded = await record_dc_stream(session, issue_id, search_log_id, outcome)
+            await session.commit()
             route_store = get_airdcpp_route_token_store()
             dc_rows = [
                 {
@@ -954,7 +958,7 @@ async def htmx_issue_dc_search_results(
                         candidate,
                         issue_id=target.issue_id,
                         user_id=user.id,
-                        search_log_id=None,
+                        search_log_id=recorded,
                     ),
                 }
                 for candidate in outcome.matched
@@ -966,7 +970,7 @@ async def htmx_issue_dc_search_results(
                         candidate,
                         issue_id=target.issue_id,
                         user_id=user.id,
-                        search_log_id=None,
+                        search_log_id=recorded,
                     )
                     if can_override_dc_rejection(candidate)
                     else None,
@@ -1080,8 +1084,7 @@ async def htmx_issue_search_results(
 ) -> Response:
     """Return interactive search results as an HTML partial (HTMX)."""
     from pullbox.api.v1.issues import (
-        _build_issue_search_log,
-        _persist_direct_bundle_results,
+        _record_manual_search,
         _run_issue_search,
     )
 
@@ -1106,26 +1109,13 @@ async def htmx_issue_search_results(
         is not None,
     }
 
-    if bundle.runtime is None:
-        return _templates().TemplateResponse(
-            request,
-            "partials/issue_search_results.html",
-            _ctx(
-                request,
-                user,
-                issue=issue_ctx,
-                matched=[],
-                rejected=[],
-                search_time_ms=bundle.search_time_ms,
-                release_selection=discovery,
-            ),
-        )
-
-    search_log = _build_issue_search_log(bundle)
-    session.add(search_log)
-    await session.flush()
-    await _persist_direct_bundle_results(session, bundle, search_log_id=search_log.id)
-    await session.commit()
+    # The AirDC++ stream needs its own originating row even without indexers.
+    record = bundle.runtime is not None
+    if not record and get_settings().airdcpp_enabled:
+        registry = get_airdcpp_supervisor_registry()
+        if registry is not None and get_airdcpp_search_coordinator() is not None:
+            record = bool(await load_airdcpp_search_clients(session, registry))
+    search_log = await _record_manual_search(session, bundle) if record else None
 
     logger.info(
         "htmx_issue_search_results",
@@ -1145,7 +1135,7 @@ async def htmx_issue_search_results(
             matched=[m.model_dump() for m in bundle.matched_items],
             rejected=[r.model_dump() for r in bundle.rejected_items],
             search_time_ms=bundle.search_time_ms,
-            search_log_id=search_log.id,
+            search_log_id=search_log.id if search_log else None,
             release_selection=discovery,
         ),
     )
