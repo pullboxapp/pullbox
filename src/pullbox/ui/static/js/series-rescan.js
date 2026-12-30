@@ -20,13 +20,19 @@ function seriesRescan(seriesId) {
       return data;
     },
     showReport: function (trigger) {
-      this.trigger = trigger || document.activeElement;
+      this.trigger = trigger;
       this.open = true;
-      this.$nextTick(() => this.$refs.dialog.focus({ preventScroll: true }));
+      this.$nextTick(() => requestAnimationFrame(() => {
+        if (!this.open || this.disposed) return;
+        const dialog = this.$refs.dialog;
+        if (!dialog.contains(document.activeElement)) dialog.focus({ preventScroll: true });
+      }));
     },
     closeReport: function () {
       this.open = false;
-      if (this.trigger && this.trigger.isConnected) this.trigger.focus({ preventScroll: true });
+      const fallback = this.report.job ? this.$refs.results : this.$refs.rescanFolder;
+      const target = this.trigger?.isConnected && !this.trigger.disabled ? this.trigger : fallback;
+      target?.focus({ preventScroll: true });
     },
     syncStatus() {
       const sync = this.report.sync;
@@ -55,9 +61,8 @@ function seriesRescan(seriesId) {
         event.preventDefault(); first.focus();
       }
     },
-    start: async function () {
+    start: async function (trigger) {
       if (this.busy || (this.report.job && this.report.job.active)) return;
-      var trigger = document.activeElement;
       this.busy = true;
       this.sizeStatus = "";
       this.error = "";

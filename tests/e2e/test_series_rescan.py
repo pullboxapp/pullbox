@@ -77,6 +77,7 @@ def test_rescan_progress_completes_without_replacing_the_page(authed_page, seede
     page.get_by_test_id("series-action-rescan").click()
     dialog = page.get_by_role("dialog", name="Rescan folder")
     expect(dialog).to_be_visible()
+    expect(dialog).to_be_focused()
     expect(dialog.get_by_role("progressbar")).to_have_attribute("aria-valuenow", "25")
     expect(page.get_by_test_id("series-action-rescan")).to_be_disabled()
     state["complete"] = True
@@ -95,10 +96,13 @@ def test_rescan_progress_completes_without_replacing_the_page(authed_page, seede
     dialog.get_by_role("button", name="Close", exact=True).click()
     expect(dialog).not_to_be_visible()
     expect(page.get_by_test_id("series-action-rescan")).to_be_focused()
-    page.get_by_role("button", name="Rescan results", exact=True).click()
+    results = page.get_by_role("button", name="Rescan results", exact=True)
+    results.click()
     expect(dialog).to_be_visible()
+    expect(dialog).to_be_focused()
     page.keyboard.press("Escape")
     expect(dialog).not_to_be_visible()
+    expect(results).to_be_focused()
     requests = []
 
     def start_import(route):
@@ -112,7 +116,7 @@ def test_rescan_progress_completes_without_replacing_the_page(authed_page, seede
     )
     page.set_viewport_size({"width": 390, "height": 844})
     _assert_action_widths_match(page, with_results=True)
-    page.get_by_role("button", name="Rescan results", exact=True).click()
+    results.click()
     bounds = dialog.bounding_box()
     assert bounds is not None and bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= 390
     expect(dialog.get_by_role("button", name="Close", exact=True)).to_be_in_viewport()
@@ -127,6 +131,36 @@ def test_rescan_progress_completes_without_replacing_the_page(authed_page, seede
             "file_handling_mode": "in_place",
         }
     ]
+
+
+def test_closing_running_rescan_focuses_results(authed_page, seeded_server):
+    page = authed_page
+    job = {"id": "rescan-test", "state": "RUNNING", "active": True, "percent": 25}
+    started = False
+
+    def report(route):
+        nonlocal started
+        if route.request.method == "POST":
+            started = True
+            route.fulfill(status=202, json={"job_id": job["id"], "state": "QUEUED"})
+            return
+        route.fulfill(json={"job": job if started else None, "counts": {}, "items": []})
+
+    page.route("**/api/v1/series/1/rescan**", report)
+    page.goto(f"{seeded_server}/series/1")
+    start = page.get_by_test_id("series-action-rescan")
+    start.click()
+    dialog = page.get_by_role("dialog", name="Rescan folder")
+    expect(dialog.get_by_role("progressbar")).to_have_attribute("aria-valuenow", "25")
+    expect(start).to_be_disabled()
+    page.keyboard.press("Escape")
+    expect(dialog).not_to_be_visible()
+    results = page.get_by_role("button", name="Rescan results", exact=True)
+    expect(results).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(dialog).to_be_focused()
+    dialog.get_by_role("button", name="Close", exact=True).click()
+    expect(results).to_be_focused()
 
 
 def test_rescan_sync_review_opens_matching_file_report(authed_page, seeded_server):

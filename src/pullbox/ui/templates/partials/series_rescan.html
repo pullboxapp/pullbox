@@ -1,9 +1,9 @@
 <div x-data="seriesRescan({{ series.id }})" class="series-domain-action-form flex flex-col gap-2"
      @series-file-report.window="fileReport = $event.detail">
-  <button type="button" class="btn-ghost" data-testid="series-action-rescan"
-          @click="start()" :disabled="{{ 'false' if series.path else 'true' }} || busy || (report.job && report.job.active)"
+  <button type="button" class="btn-ghost" data-testid="series-action-rescan" x-ref="rescanFolder"
+          @click="start($el)" :disabled="{{ 'false' if series.path else 'true' }} || busy || (report.job && report.job.active)"
           {% if not series.path %}disabled title="This series has no configured folder"{% endif %}>Rescan folder</button>
-  <button type="button" class="btn-ghost" x-show="report.job" x-cloak @click="showReport()">Rescan results</button>
+  <button type="button" class="btn-ghost" x-ref="results" x-show="report.job" x-cloak @click="showReport($el)">Rescan results</button>
   <template x-teleport="body">
     <div class="modal-shell" x-show="open" x-cloak @keydown.escape.window="if (open) closeReport()" @keydown.tab.window="trapFocus($event)">
       <div class="modal-backdrop" @click="closeReport()"></div>
