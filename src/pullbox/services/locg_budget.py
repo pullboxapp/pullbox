@@ -18,6 +18,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
 
 from pullbox.core import metadata_cache_metrics as metrics
+from pullbox.core import provider_timing
 from pullbox.core.metadata_scheduling import in_background_sync, interactive_pending, queue_wait
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
 from pullbox.providers.metadata.locg import (
@@ -433,7 +434,8 @@ class ArtworkLedger(_Ledger[ArtworkUsage]):
             data.last_request = None
             # Survive a killed worker without letting the next reader overlap its timeout.
             data.active_until = now + timedelta(seconds=15)
-            return now
+        provider_timing.sent("locg_artwork")
+        return now
 
     async def finish(
         self,
@@ -444,10 +446,13 @@ class ArtworkLedger(_Ledger[ArtworkUsage]):
         valid: bool,
         request: ArtworkRequest | None = None,
     ) -> ArtworkUsage:
+        timer = provider_timing.received("locg_artwork")
         async with self._locked() as data:
             now = self.now()
             if data.last_attempt == started:
                 data.active_until = None
+                if timer and valid:
+                    timer.observed_at = now
             data.record(now, status, pause, valid, request)
             return data
 
@@ -497,8 +502,12 @@ class LocgLedger(_Ledger[Budget]):
                     if trace := _detail.get():
                         trace[1].operation = operation
                         trace[1].status = None
-                    return now
-                delay = (ready - now).total_seconds()
+                    delay = 0.0
+                else:
+                    delay = (ready - now).total_seconds()
+            if not delay:
+                provider_timing.sent("locg")
+                return now
             trace = _detail.get()
             if trace is None:
                 await wait_for_spacing(delay)
@@ -525,6 +534,7 @@ class LocgLedger(_Ledger[Budget]):
         hold: bool = False,
         challenge_confirmed: bool | None = None,
     ) -> int:
+        timer = provider_timing.received("locg")
         if trace := _detail.get():
             trace[1].status = status
         async with self._locked() as data:
@@ -540,6 +550,8 @@ class LocgLedger(_Ledger[Budget]):
             data.next_search = now + timedelta(seconds=search_interval())
             if status == 200:
                 data.last_success = now
+                if timer and current:
+                    timer.observed_at = now
             if pause:
                 data.paused_until = max(data.paused_until or now, now + timedelta(seconds=pause))
             if hold:

@@ -154,6 +154,7 @@ async def test_three_waits_restore_once_without_replaying_or_spinning(registry):
 async def test_health_restart_keeps_external_slots_and_staggers_local_checks(registry):
     factory, tasks, new_scheduler = registry
     local = {
+        "run_metadata_health_check",
         "run_scheduler_health_check",
         "run_database_health_check",
         "run_filesystem_health_check",
@@ -161,6 +162,10 @@ async def test_health_restart_keeps_external_slots_and_staggers_local_checks(reg
     }
     external = {
         "run_comicvine_health_check",
+        "run_metron_health_check",
+        "run_gcd_api_health_check",
+        "run_locg_health_check",
+        "run_locg_artwork_health_check",
         "run_indexer_health_checks",
         "run_download_client_health_checks",
     }
@@ -183,7 +188,13 @@ async def test_health_restart_keeps_external_slots_and_staggers_local_checks(reg
             if r["next_run_time"]
         }
         assert due.keys() == local | external
-        assert {due[tid] for tid in external} == {now + timedelta(hours=5)}
+        from pullbox.core.health_schedule import LIVE_TASKS
+
+        slot = now + timedelta(hours=5)
+        assert {due[tid] for tid in external - LIVE_TASKS.keys()} == {slot}
+        assert [due[tid] for tid in LIVE_TASKS] == [
+            slot + timedelta(minutes=i) for i in range(len(LIVE_TASKS))
+        ]
         local_slots = {due[tid] for tid in local}
         assert len(local_slots) == len(local)
         assert all(start < slot <= start + timedelta(minutes=2) for slot in local_slots)

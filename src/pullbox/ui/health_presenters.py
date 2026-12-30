@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from pullbox.core.duration_format import format_duration_ms_label
+from pullbox.services.health_helpers import health_duration
 
 
 def _object_to_int(value: object) -> int:
@@ -187,6 +188,8 @@ def _health_card_tone(status: str) -> str:
 
 def _health_response_label(response_ms: object) -> str:
     """Format health response timing."""
+    if isinstance(response_ms, int | float):
+        return health_duration(response_ms)
     return format_duration_ms_label(response_ms)
 
 

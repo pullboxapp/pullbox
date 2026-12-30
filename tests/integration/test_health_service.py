@@ -146,6 +146,7 @@ class TestRunAllChecksPersistence:
         }
         assert summary_count == len(outcomes)
         assert by_component == {
+            "metadata": 6,
             "database": 2,
             "filesystem": 1,
             "scheduler": 7,

@@ -10,8 +10,13 @@ from sqlalchemy import func, select
 
 from pullbox.models.client import DownloadClientConfig
 from pullbox.models.config import SystemConfig
-from pullbox.models.direct_acquisition import DirectHostConfig, DirectProviderConfig
+from pullbox.models.direct_acquisition import (
+    DirectArtifactHostKind,
+    DirectHostConfig,
+    DirectProviderConfig,
+)
 from pullbox.models.indexer import IndexerConfig
+from pullbox.services.health_signals import direct_signal, signal_label
 from pullbox.ui.health_data import (
     _load_latest_health_subject_summary_rows,
     _parse_health_details_json,
@@ -145,7 +150,10 @@ async def build_download_client_registry_rows(
         (
             await session.execute(
                 select(DirectHostConfig)
-                .where(DirectHostConfig.enabled.is_(True))
+                .where(
+                    DirectHostConfig.enabled.is_(True),
+                    DirectHostConfig.host_kind != DirectArtifactHostKind.GENERIC_HTTPS,
+                )
                 .order_by(DirectHostConfig.preference, DirectHostConfig.host_kind)
             )
         )
@@ -186,9 +194,9 @@ async def build_download_client_registry_rows(
 
     for provider in direct_providers:
         subject_key = f"direct-provider:{provider.id}"
-        latest_row = latest_rows.get(subject_key)
         protocol, host, port = download_client_endpoint_summary(provider.endpoint)
-        status = latest_row.status.value if latest_row is not None else "unknown"
+        signal, observed = direct_signal(provider, current_time)
+        status = signal.severity.value
         rows.append(
             HealthSubjectSummaryView(
                 key=subject_key,
@@ -197,11 +205,9 @@ async def build_download_client_registry_rows(
                 detail_label=f"{protocol} · {host}:{port}",
                 response_label="—",
                 last_check_label=(
-                    relative_time_label(latest_row.checked_at, current_time)
-                    if latest_row is not None
-                    else "—"
+                    relative_time_label(observed, current_time) if observed is not None else "—"
                 ),
-                status_label=status.capitalize(),
+                status_label=signal_label(signal.details(), status),
                 pill_tone=_health_pill_tone(status),
                 led_tone=_health_led_tone(status),
                 href="/settings?tab=direct",
@@ -210,8 +216,8 @@ async def build_download_client_registry_rows(
 
     for artifact_host in artifact_hosts:
         subject_key = f"artifact-host:{artifact_host.host_kind.value}"
-        latest_row = latest_rows.get(subject_key)
-        status = latest_row.status.value if latest_row is not None else "unknown"
+        signal, observed = direct_signal(artifact_host, current_time)
+        status = signal.severity.value
         rows.append(
             HealthSubjectSummaryView(
                 key=subject_key,
@@ -220,11 +226,9 @@ async def build_download_client_registry_rows(
                 detail_label=f"Preference {artifact_host.preference}",
                 response_label="—",
                 last_check_label=(
-                    relative_time_label(latest_row.checked_at, current_time)
-                    if latest_row is not None
-                    else "—"
+                    relative_time_label(observed, current_time) if observed is not None else "—"
                 ),
-                status_label=status.capitalize(),
+                status_label=signal_label(signal.details(), status),
                 pill_tone=_health_pill_tone(status),
                 led_tone=_health_led_tone(status),
                 href="/settings?tab=direct",

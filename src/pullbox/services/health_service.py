@@ -1,6 +1,6 @@
 """Health check engine — runs component checks and persists results.
 
-Provides 7 component health checks (database, filesystem, ComicVine,
+Provides 8 component health checks (database, filesystem, ComicVine, metadata,
 download clients, indexers, scheduler, system resources), each isolated
 with a 10-second timeout.  Results include actionable guidance so users
 know *how* to fix problems, not just that something is wrong.
@@ -18,6 +18,8 @@ from typing import TYPE_CHECKING, Any
 import psutil
 import structlog
 
+from pullbox.core.config_resolver import load_system_config_values
+from pullbox.core.health_schedule import SCHEDULE_KEYS, hours_by_task
 from pullbox.core.sqlite_lock import SQLITE_LOCK_RETRY_ATTEMPTS, sqlite_lock_retry_delay
 from pullbox.database import get_session_factory
 from pullbox.models.health import HealthStatus
@@ -48,6 +50,7 @@ from pullbox.services.health_indexer_checks import (
     load_jackett_subject_config,
     load_prowlarr_subject_config,
 )
+from pullbox.services.health_metadata import check_metadata, comicvine_gate
 from pullbox.services.health_persistence import (
     cleanup_health_history,
     get_health_history,
@@ -63,7 +66,6 @@ from pullbox.services.health_system_checks import (
     check_system_disk,
     check_system_memory,
     check_system_resources,
-    check_system_swap,
 )
 from pullbox.services.health_types import CheckOutcome, SubCheckOutcome
 
@@ -77,6 +79,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from pullbox.config import PullboxSettings
+    from pullbox.core.provider_timing import LatencySample
     from pullbox.core.scheduler import PullboxScheduler
     from pullbox.models.client import DownloadClientConfig
     from pullbox.models.health import HealthCheckResult as HealthCheckResultModel
@@ -88,7 +91,6 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 _CHECK_TIMEOUT_SECONDS = 10
-_COMICVINE_CHECK_INTERVAL_MINUTES = 30
 
 # ---------------------------------------------------------------------------
 # Health service
@@ -125,8 +127,8 @@ class HealthService:
     ) -> list[CheckOutcome]:
         """Execute every health check, persist results, and return outcomes.
 
-        ComicVine is throttled to once per ``_COMICVINE_CHECK_INTERVAL_MINUTES``
-        to avoid unnecessary API calls.  Other checks run every cycle.
+        General refresh respects the configured Comic Vine interval. Other
+        metadata providers only review existing observations here.
         """
         outcomes: list[CheckOutcome] = []
 
@@ -138,11 +140,12 @@ class HealthService:
         checks: list[tuple[Any, str, str]] = [
             (lambda: self._check_database(session), "database", "connectivity"),
             (lambda: self._check_filesystem(session), "filesystem", "accessibility"),
-            (lambda: self._check_comicvine(), "comicvine", "api_connectivity"),
+            (lambda: self._check_comicvine(session), "comicvine", "api_connectivity"),
+            (lambda: check_metadata(session, self._settings), "metadata", "sources"),
             (lambda: self._check_download_clients(session), "download_clients", "connectivity"),
             (lambda: self._check_indexers(session), "indexers", "connectivity"),
             (lambda: self._check_scheduler(), "scheduler", "status"),
-            (lambda: self._check_system_resources(), "system", "resources"),
+            (lambda: self._check_system_resources(session), "system", "resources"),
         ]
 
         for factory, component, check_name in checks:
@@ -163,17 +166,20 @@ class HealthService:
         self,
         session: AsyncSession,
         component: str,
+        *,
+        sample: LatencySample | None = None,
     ) -> list[CheckOutcome]:
         """Run checks for a single component and persist results."""
         # Use lambdas for lazy coroutine creation to avoid unawaited warnings
         dispatch: dict[str, tuple[Any, str]] = {
             "database": (lambda: self._check_database(session), "connectivity"),
             "filesystem": (lambda: self._check_filesystem(session), "accessibility"),
-            "comicvine": (lambda: self._check_comicvine(), "api_connectivity"),
+            "comicvine": (lambda: self._check_comicvine(session), "api_connectivity"),
+            "metadata": (lambda: check_metadata(session, self._settings, sample=sample), "sources"),
             "download_clients": (lambda: self._check_download_clients(session), "connectivity"),
             "indexers": (lambda: self._check_indexers(session), "connectivity"),
             "scheduler": (lambda: self._check_scheduler(), "status"),
-            "system": (lambda: self._check_system_resources(), "resources"),
+            "system": (lambda: self._check_system_resources(session), "resources"),
         }
 
         if component not in dispatch:
@@ -249,9 +255,13 @@ class HealthService:
     @staticmethod
     async def _should_skip_comicvine(session: AsyncSession) -> bool:
         """Return True if the last ComicVine check is recent enough to reuse."""
+        from pullbox.config import get_settings
+
+        values = await load_system_config_values(session, SCHEDULE_KEYS)
+        hours = hours_by_task(values, comicvine=get_settings().health_comicvine_interval_hours)
         return await should_skip_comicvine_check(
             session,
-            interval_minutes=_COMICVINE_CHECK_INTERVAL_MINUTES,
+            interval_minutes=hours["run_comicvine_health_check"] * 60,
         )
 
     async def _check_database(
@@ -317,9 +327,19 @@ class HealthService:
             unlink=os.unlink,
         )
 
-    async def _check_comicvine(self) -> CheckOutcome:
+    async def _check_comicvine(self, session: AsyncSession) -> CheckOutcome:
         """Verify ComicVine auth, connectivity, latency, and rate-limit state."""
-        return await check_comicvine(self._registry)
+        hold, revision = await comicvine_gate(session)
+        if hold:
+            return hold
+        outcome = await check_comicvine(self._registry)
+        if revision is not None and outcome.details.get("state") in {
+            "healthy",
+            "degraded",
+            "unhealthy",
+        }:
+            outcome.details["source_revision"] = revision
+        return outcome
 
     async def _check_download_clients(self, session: AsyncSession) -> list[CheckOutcome]:
         """Test download clients as a grouped multi-entity health component."""
@@ -419,13 +439,14 @@ class HealthService:
         """Verify the scheduler is running and tasks are executing cleanly."""
         return await check_scheduler(self._scheduler)
 
-    async def _check_system_resources(self) -> CheckOutcome:
-        """Check host-level CPU, memory, swap, and disk pressure."""
+    async def _check_system_resources(self, session: AsyncSession) -> CheckOutcome:
+        """Measure resources available to this deployment."""
         return await check_system_resources(
+            session,
             self._settings,
             check_cpu=self._check_system_cpu,
             check_memory=self._check_system_memory,
-            check_swap=self._check_system_swap,
+            swap_memory=psutil.swap_memory,
             check_disk=self._check_system_disk,
         )
 
@@ -441,10 +462,6 @@ class HealthService:
     async def _check_system_memory(self) -> tuple[SubCheckOutcome, str]:
         """Measure memory pressure using percent used and available RAM."""
         return await check_system_memory(virtual_memory=psutil.virtual_memory)
-
-    async def _check_system_swap(self) -> tuple[SubCheckOutcome, str]:
-        """Measure swap activity as a supporting memory-pressure signal."""
-        return await check_system_swap(swap_memory=psutil.swap_memory)
 
     async def _check_system_disk(
         self,
@@ -482,7 +499,11 @@ class HealthService:
 
             # Fill in response_time_ms if not already set
             for outcome in outcomes:
-                if outcome.response_time_ms == 0.0 and outcome.subject_key is None:
+                if (
+                    outcome.response_time_ms == 0.0
+                    and outcome.subject_key is None
+                    and component not in {"comicvine", "metadata"}
+                ):
                     outcome.response_time_ms = elapsed_ms
 
             return outcomes

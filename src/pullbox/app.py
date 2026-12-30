@@ -46,6 +46,7 @@ from pullbox.core.events import (
     get_event_bus,
 )
 from pullbox.core.exceptions import AuthenticationError, PullboxError
+from pullbox.core.health_schedule import SCHEDULE_KEYS, hours_by_task
 from pullbox.core.scheduler import get_scheduler
 from pullbox.core.subscribers import (
     on_download_completed,
@@ -607,7 +608,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         "health_system_interval_minutes",
         "health_download_clients_interval_hours",
         "health_indexers_interval_hours",
-        "health_comicvine_interval_hours",
+        *SCHEDULE_KEYS,
     ]
     _db_intervals: dict[str, str] = {}
     try:
@@ -701,15 +702,11 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
                 ),
             )
         },
-        "run_comicvine_health_check": {
-            "hours": max(
-                1,
-                get_int_setting(
-                    _db_intervals,
-                    "health_comicvine_interval_hours",
-                    settings.health_comicvine_interval_hours,
-                ),
-            )
+        **{
+            task: {"hours": hours}
+            for task, hours in hours_by_task(
+                _db_intervals, comicvine=settings.health_comicvine_interval_hours
+            ).items()
         },
     }
     from pullbox.tasks.metadata_task import bind_scheduled_locg

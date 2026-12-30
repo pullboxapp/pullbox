@@ -76,13 +76,28 @@ class CatalogReader:
 
         return await disk_work(token)
 
-    def _generation(self) -> tuple[Path, datetime]:
+    def _active_file(self) -> tuple[Path, str, datetime]:
         reference = load_json(self.root / "active.json")
         version = valid_version(reference.get("version"))
         relative = reference.get("path")
         if relative not in {f"bases/{version}.db", f"versions/{version}.db"}:
             raise CatalogError("Catalog active file is invalid. Retry the catalog update.")
         path = safe_path(self.root / str(relative))
+        return path, version, datetime.fromisoformat(str(reference["source_cutoff_at"]))
+
+    async def mounted_version(self) -> str | None:
+        """Check the active reference and file without revalidating all catalog data."""
+
+        def mounted() -> str | None:
+            if not self.available:
+                return None
+            path, version, _ = self._active_file()
+            return version if path.is_file() and path.stat().st_size else None
+
+        return await disk_work(mounted)
+
+    def _generation(self) -> tuple[Path, datetime]:
+        path, version, cutoff = self._active_file()
         stat = path.stat()
         identity = (str(path), stat.st_ino, stat.st_mtime_ns, stat.st_size)
         with self._validation_lock:
@@ -91,7 +106,7 @@ class CatalogReader:
                 if len(self._validated) >= 8:
                     self._validated.clear()
                 self._validated.add(identity)
-        return path, datetime.fromisoformat(str(reference["source_cutoff_at"]))
+        return path, cutoff
 
     def _query(self, sql: str, params: tuple[object, ...]) -> tuple[list[Any], datetime]:
         try:

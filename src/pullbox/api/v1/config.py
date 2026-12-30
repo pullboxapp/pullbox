@@ -14,6 +14,7 @@ from pullbox.core.config_resolver import (
     load_all_system_config_values,
     normalize_base_url,
 )
+from pullbox.core.health_schedule import INTERVAL_KEYS, SCHEDULE_KEYS, hours_by_task
 from pullbox.core.https_runtime import (
     HTTPS_CONFIG_KEYS,
     https_runtime_config_values,
@@ -425,7 +426,9 @@ async def update_config(
             session.add(config)
 
         # Type validation
-        if config.value_type == "int":
+        if key in INTERVAL_KEYS.values() and not value:
+            pass  # An empty override inherits the shared interval, including legacy integer rows.
+        elif config.value_type == "int" or key in INTERVAL_KEYS.values():
             try:
                 int(value)
             except ValueError:
@@ -522,11 +525,15 @@ async def update_config(
                 raise ValidationError(
                     f"Health check interval must be between 1 and 1440 minutes, got: {minutes}"
                 )
-        if key in {
-            "health_download_clients_interval_hours",
-            "health_indexers_interval_hours",
-            "health_comicvine_interval_hours",
-        }:
+        if (
+            key
+            in {
+                "health_download_clients_interval_hours",
+                "health_indexers_interval_hours",
+                *SCHEDULE_KEYS,
+            }
+            and value
+        ):
             hours = int(value)
             if hours < 1 or hours > 168:
                 raise ValidationError(
@@ -690,7 +697,7 @@ async def update_config(
         "health_system_interval_minutes",
         "health_download_clients_interval_hours",
         "health_indexers_interval_hours",
-        "health_comicvine_interval_hours",
+        *SCHEDULE_KEYS,
     }
     import_policy_keys = {
         "post_processing_method",
@@ -885,7 +892,19 @@ async def update_config(
         response["restart_required"] = True
         response["restart_required_keys"] = restart_required_keys
     # A settings reload can arrive as soon as the browser receives success.
+    cadence = (
+        hours_by_task(
+            {key: row.value for key, row in configs.items() if key in SCHEDULE_KEYS},
+            comicvine=get_runtime_settings().health_comicvine_interval_hours,
+        )
+        if actually_changed.intersection(SCHEDULE_KEYS)
+        else None
+    )
     await session.commit()
+    if cadence:
+        from pullbox.core.scheduler import get_scheduler
+
+        get_scheduler().apply_health_intervals(cadence)
     return response
 
 

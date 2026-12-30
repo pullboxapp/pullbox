@@ -97,6 +97,54 @@ async def test_search_failure_is_shared_with_exact_reads_but_local_source_still_
     assert remote.calls == [0], "Search and catalog reads must share the same account guard"
 
 
+@pytest.mark.parametrize("status", [200, 401, 429])
+async def test_provider_health_uses_saved_admission_and_current_evidence(
+    accounts, monkeypatch, status
+):
+    import httpx
+
+    from pullbox.config import get_settings
+    from pullbox.core import provider_timing
+    from pullbox.core.provider_cooldown import ProviderCooldown
+    from pullbox.providers.metadata import sources
+    from pullbox.services.health_live import probe
+    from tests.unit.test_metron_source import envelope
+
+    _, factory = accounts
+    calls = []
+    clock = [0.0]
+    monkeypatch.setattr(provider_timing, "perf_counter", lambda: clock[0])
+
+    def respond(request):
+        clock[0] += 1.75
+        calls.append(request.url.path)
+        return httpx.Response(
+            status, json=envelope([]), headers={"Retry-After": "300"} if status == 429 else {}
+        )
+
+    client = sources.MetronSource
+    monkeypatch.setattr(
+        sources,
+        "MetronSource",
+        lambda token: client(
+            token, transport=httpx.MockTransport(respond), cooldown=ProviderCooldown()
+        ),
+    )
+    args = ("metron_api", factory, get_settings(), None)
+    first = await probe(*args)
+    assert first.attempted
+    assert (first.state == "healthy") == (status == 200)
+    if status == 200:
+        assert first.sample.response_time_ms == 1750
+    else:
+        assert first.sample is None
+    assert not (await probe(*args)).attempted
+    assert len(calls) == 1
+    if status != 200:
+        assert not (await probe(*args, manual=True)).attempted
+        assert len(calls) == 1
+
+
 async def test_metron_quota_survives_client_restart_and_hides_replaced_account(
     accounts, monkeypatch
 ):

@@ -107,13 +107,18 @@ async def _collect_config(session: AsyncSession) -> list[dict[str, str]]:
 
 
 async def _collect_health_status(session: AsyncSession) -> list[dict[str, object]]:
-    """Return the current health status per component."""
+    """Include the last observed metadata timings even outside the history excerpt."""
     from sqlalchemy import select
 
     from pullbox.models.health import HealthCurrentStatus
+    from pullbox.services.health_signals import parse_health_details
 
     stmt = select(HealthCurrentStatus).where(
-        HealthCurrentStatus.is_summary.is_(True),
+        HealthCurrentStatus.is_summary.is_(True)
+        | (
+            (HealthCurrentStatus.component == "metadata")
+            & HealthCurrentStatus.response_time_ms.is_not(None)
+        ),
         HealthCurrentStatus.subject_key_norm == "",
     )
     result = await session.execute(stmt)
@@ -125,6 +130,7 @@ async def _collect_health_status(session: AsyncSession) -> list[dict[str, object
             "status": c.status,
             "message": c.message,
             "response_time_ms": c.response_time_ms,
+            "observed_at": (parse_health_details(c.details_json) or {}).get("observed_at"),
             "checked_at": str(c.checked_at) if c.checked_at else None,
         }
         for c in checks

@@ -631,6 +631,38 @@ class TestHealthIncidents:
 class TestHealthRefresh:
     """Tests for POST /api/v1/health/refresh."""
 
+    async def test_only_named_live_checks_are_allowed(
+        self, authenticated_client: AsyncClient
+    ) -> None:
+        from pullbox.services.health_live import ProbeResult
+        from pullbox.services.health_signals import Signal
+
+        with patch(
+            "pullbox.services.health_live.run_live_check",
+            new_callable=AsyncMock,
+            return_value=ProbeResult(False, Signal.WAITING, "Deferred"),
+        ) as check:
+            for name in ("all", "gcd_local", "comicvine_api", "locg_artwork"):
+                response = await authenticated_client.post(
+                    f"{HEALTH_URL}/metadata/{name}/check",
+                    headers=_csrf_header_for(authenticated_client),
+                )
+                if name != "locg_artwork":
+                    assert response.status_code == 404
+                    continue
+                assert response.json() == {
+                    "state": "waiting",
+                    "message": "Deferred",
+                    "attempted": False,
+                }
+            check.assert_awaited_once_with("locg_artwork", manual=True)
+
+    async def test_individual_live_check_requires_auth(
+        self, unauthenticated_client: AsyncClient
+    ) -> None:
+        response = await unauthenticated_client.post(f"{HEALTH_URL}/metadata/locg/check")
+        assert response.status_code == 401
+
     async def test_requires_auth(self, unauthenticated_client: AsyncClient) -> None:
         resp = await unauthenticated_client.post(f"{HEALTH_URL}/refresh")
         assert resp.status_code == 401

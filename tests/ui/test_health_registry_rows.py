@@ -90,6 +90,7 @@ async def test_download_client_registry_includes_direct_provider_and_artifact_ho
         endpoint="https://getcomics.example:8780",
         enabled=True,
         state=DirectProviderState.HEALTHY,
+        last_health_at=now - timedelta(days=6),
     )
     host = DirectHostConfig(
         host_kind=DirectArtifactHostKind.PIXELDRAIN,
@@ -97,7 +98,15 @@ async def test_download_client_registry_includes_direct_provider_and_artifact_ho
         preference=10,
         reachability_state=DirectHostReachabilityState.REACHABLE,
     )
-    db_session.add_all([provider, host])
+    db_session.add_all(
+        [
+            provider,
+            host,
+            DirectHostConfig(
+                host_kind=DirectArtifactHostKind.GENERIC_HTTPS, enabled=True, preference=1
+            ),
+        ]
+    )
     await db_session.flush()
     db_session.add_all(
         [
@@ -144,6 +153,9 @@ async def test_download_client_registry_includes_direct_provider_and_artifact_ho
     assert rows[1].detail_label == "Preference 10"
     assert rows[0].href == "/settings?tab=direct"
     assert rows[1].href == "/settings?tab=direct"
+    assert rows[0].last_check_label == "8640m ago"
+    assert rows[0].status_label == "Not checked"
+    assert rows[1].status_label == "Not checked"
 
 
 @pytest.mark.asyncio

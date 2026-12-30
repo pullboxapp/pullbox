@@ -1589,6 +1589,7 @@ function healthPage(config) {
   var cfg = config || {};
   return {
     refreshing: false,
+    checkingSource: "",
 
     csrfToken: function () {
       return cfg.csrfToken || readCsrfTokenFromBody();
@@ -1651,17 +1652,27 @@ function healthPage(config) {
       }
     },
 
-    refreshNow: async function () {
+    refreshNow: async function (source) {
+      if (this.refreshing) return;
+      this.checkingSource = typeof source === "string" ? source : "";
       this.refreshing = true;
       try {
-        var resp = await fetch(this.refreshEndpoint(), {
+        var endpoint = this.checkingSource
+          ? "/api/v1/health/metadata/" + encodeURIComponent(this.checkingSource) + "/check"
+          : this.refreshEndpoint();
+        var resp = await fetch(endpoint, {
           method: "POST",
           headers: { "X-CSRF-Token": this.csrfToken() },
         });
         if (!resp.ok) {
           throw new Error("Health refresh failed.");
         }
-        this.dispatchToast("Health checks completed.", "success");
+        if (this.checkingSource) {
+          var result = await resp.json();
+          this.dispatchToast(result.message, result.state === "healthy" ? "success" : "warning");
+        } else {
+          this.dispatchToast("Health checks completed.", "success");
+        }
         var regionIds = [
           "health-status-region",
           "health-component-status-region",
@@ -1681,6 +1692,7 @@ function healthPage(config) {
         );
       } finally {
         this.refreshing = false;
+        this.checkingSource = "";
       }
     },
 

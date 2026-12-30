@@ -965,6 +965,12 @@ class LocgDiscovery:
         key = (selection.publication or selection.series).cover_id
         return self._reader.cached_thumbnail(key) if key else None
 
+    async def check_metadata(self) -> None:
+        """Require a parsed provider response, not a particular catalog listing."""
+        async with self._cache_turn():
+            await self._check_access_hold()
+            await self._reader.series("Absolute Superman")
+
     async def library_cover(self, cover_id: int) -> bytes | None:
         """Internal only; the cache worker has checked the library's verified issue link."""
         return await self._reader.library_cover(cover_id)

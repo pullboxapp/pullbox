@@ -1095,10 +1095,54 @@ the last eight persisted run summaries per task, subject to the existing write
 throttle for frequent tasks. Waiting batches are not separate completed runs.
 Prior task records without summaries are not retroactively rated.
 
-Restart scheduling preserves the last execution anchor for the seven interval
+Restart scheduling preserves the last execution anchor for the interval
 health checks. Overdue local checks are staggered; external checks take the next
 regular slot instead of probing clients and providers on startup. Neither cron
 maintenance nor missed acquisition runs are replayed as catch-up work.
+
+System Resources runs every 15 minutes by default. Native installations use
+host measurements. Containers use their CPU allowance and memory working set
+(excluding inactive file cache) against the configured limit. Without a memory
+limit, remaining RAM is graded in the shared Linux environment. Container CPU
+and limited memory warn at 80% and become unhealthy at 95%. Each enabled
+library and application data filesystem is evaluated once; the worst wins.
+
+Swap occupancy is informational. The current health record holds the last
+local counter sample. Rechecks within a minute reuse the interval; a restart,
+counter reset or gap over an hour starts a new baseline. Paging at 64 KiB/s
+requires at least 1% memory stalls (some tasks) for a warning. At 1 MiB/s,
+at least 5% stalls across all tasks is unhealthy. Both the one- and five-minute
+averages must qualify. Without stall metrics, the memory grade corroborates
+paging. Where only container swap occupancy is available, net growth is a
+lower bound on writes. Shared VM paging is never charged to a container.
+
+The five-minute Metadata sources health review reads local catalog references,
+account holds, quotas, current-configuration response timestamps and separate
+LOCG metadata and artwork diagnostics. It does not test credentials, download
+data, or change request budgets. Separate live checks for Comic Vine API,
+Metron, GCD API, LOCG metadata and LOCG artwork share an eight-hour default.
+Settings > Metadata accepts intervals of 1 to 168 hours. Clearing a provider
+override restores inheritance. Changes reschedule the affected tasks without
+triggering a request. A successful upstream response during the interval can
+replace a scheduled check; cache access alone cannot. The checks are staggered
+and respect account holds, cooldowns and request budgets. A manual live check
+targets one provider and bypasses only the recent-success check.
+
+LOCG metadata checks use a fixed public search. Artwork checks validate one
+reference cover without installing it in the library. Both use normal background
+admission, independently of scheduled catalog lookups. No local catalog check
+makes a network request. Comic Vine retains its separate history and latency
+diagnostics. General Health refresh honors the same Comic Vine interval.
+Successful responses across all five live checks are healthy up to and
+including two seconds, degraded above two seconds and unhealthy above five.
+Time starts after admission, not while queued or waiting for request spacing.
+A slow response is distinct from an unreachable provider. Local reviews can
+reuse a timing only for its original observation; they do not add another
+measurement to history. Current timings and recent samples are included in
+diagnostic packages. The review time is distinct from the source observation:
+saved online and direct-download successes older than 24 hours do not establish
+current availability. Waiting, disabled and not-checked states are neutral, not
+incidents. An unexplained unknown status remains visible.
 
 Sync New Issues, Refresh Metadata and Search Wanted share their committed
 checkpoints with Background Activity and the read-only Utilities queue.

@@ -10,6 +10,8 @@ from typing import cast as typing_cast
 from fastapi import HTTPException
 
 from pullbox.core.duration_format import replace_duration_ms_tokens
+from pullbox.services.health_signals import HEALTH_COMPONENT_ORDER as HEALTH_COMPONENT_ORDER
+from pullbox.services.health_signals import signal_label
 from pullbox.ui.health_check_items import build_health_checks_from_details
 from pullbox.ui.health_component_history import load_health_component_histories
 from pullbox.ui.health_component_stats import (
@@ -35,21 +37,11 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 
-HEALTH_COMPONENT_ORDER = (
-    "database",
-    "filesystem",
-    "comicvine",
-    "download_clients",
-    "indexers",
-    "scheduler",
-    "system",
-)
-
-
 HEALTH_COMPONENT_LABELS = {
     "database": "Database",
     "filesystem": "Filesystem",
     "comicvine": "ComicVine API",
+    "metadata": "Metadata sources",
     "download_clients": "Download Clients",
     "indexers": "Indexers",
     "scheduler": "Scheduler",
@@ -269,7 +261,10 @@ def build_health_component_view(
         display_name=display_name,
         detail_title=f"{display_name.upper()} DETAIL",
         status=status,
-        status_label=status.capitalize(),
+        status_label=signal_label(
+            component.get("details"),
+            "Not checked" if status == "unknown" and not last_checked_dt else status,
+        ),
         pill_tone=_health_pill_tone(status),
         led_tone=_health_led_tone(status),
         card_tone=_health_card_tone(status),

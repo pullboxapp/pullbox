@@ -5,6 +5,8 @@ from datetime import datetime
 from sqlalchemy import String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
+from pullbox.core.health_schedule import DEFAULT_KEY as HEALTH_INTERVAL
+from pullbox.core.health_schedule import INTERVAL_KEYS
 from pullbox.core.search_preferences import DEFAULT_IGNORED_PHRASES
 from pullbox.models.base import Base, UTCDateTime
 
@@ -55,7 +57,8 @@ DEFAULT_SYSTEM_CONFIG: dict[str, tuple[str, str]] = {
     "health_system_interval_minutes": ("15", "int"),
     "health_download_clients_interval_hours": ("4", "int"),
     "health_indexers_interval_hours": ("8", "int"),
-    "health_comicvine_interval_hours": ("8", "int"),
+    HEALTH_INTERVAL: ("8", "int"),
+    **{key: ("", "string") for key in INTERVAL_KEYS.values()},
     # Indexer Health
     "indexer_failure_threshold": ("3", "int"),
     # Quality Preferences (search scoring)

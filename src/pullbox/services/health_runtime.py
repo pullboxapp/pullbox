@@ -24,6 +24,8 @@ from pullbox.services.health_service import CheckOutcome, HealthService
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from pullbox.core.provider_timing import LatencySample
+
 logger = structlog.get_logger(__name__)
 
 _health_refresh_lock = asyncio.Lock()
@@ -150,7 +152,9 @@ async def build_health_service(
     )
 
 
-async def run_health_refresh(component: str | None = None) -> list[CheckOutcome]:
+async def run_health_refresh(
+    component: str | None = None, *, sample: LatencySample | None = None
+) -> list[CheckOutcome]:
     """Run a health refresh with serialized execution and committed results."""
     async with _health_refresh_lock:
         factory = get_session_factory()
@@ -158,6 +162,8 @@ async def run_health_refresh(component: str | None = None) -> list[CheckOutcome]
             service = await build_health_service(session, component=component)
             if component is None:
                 outcomes = await service.run_all_checks(session)
+            elif sample is not None:
+                outcomes = await service.run_check(session, component, sample=sample)
             else:
                 outcomes = await service.run_check(session, component)
             await session.commit()

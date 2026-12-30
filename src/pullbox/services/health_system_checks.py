@@ -3,19 +3,27 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from pullbox.models.health import HealthStatus
+from sqlalchemy import select
+
+from pullbox.models.health import HealthCurrentStatus, HealthStatus
+from pullbox.models.library import LibraryRoot
 from pullbox.services.health_helpers import (
     _STATUS_PRECEDENCE,
     _coerce_pathlike,
     _serialize_sub_check,
 )
+from pullbox.services.health_resources import ResourceScope, read_scope, sample_rates
+from pullbox.services.health_signals import parse_health_details
 from pullbox.services.health_types import CheckOutcome, SubCheckOutcome
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+
+    from sqlalchemy.ext.asyncio import AsyncSession
 
     from pullbox.config import PullboxSettings
 
@@ -27,28 +35,47 @@ _SYSTEM_CPU_LOAD_DEGRADED = 0.9
 _SYSTEM_CPU_LOAD_UNHEALTHY = 1.25
 _SYSTEM_MEMORY_AVAILABLE_DEGRADED_GB = 2.0
 _SYSTEM_MEMORY_AVAILABLE_UNHEALTHY_GB = 1.0
-_SYSTEM_SWAP_DEGRADED_PCT = 25.0
-_SYSTEM_SWAP_UNHEALTHY_PCT = 50.0
-_SYSTEM_SWAP_DEGRADED_GB = 1.0
-_SYSTEM_SWAP_UNHEALTHY_GB = 4.0
+_SWAP_WARNING_BPS = 64 * 1024
+_SWAP_CRITICAL_BPS = 1024**2
+_Result = tuple[SubCheckOutcome, str]
 
 
 async def check_system_resources(
+    session: AsyncSession,
     settings: PullboxSettings | None,
     *,
     check_cpu: Callable[[], Awaitable[tuple[SubCheckOutcome, str]]],
     check_memory: Callable[[], Awaitable[tuple[SubCheckOutcome, str]]],
-    check_swap: Callable[[], Awaitable[tuple[SubCheckOutcome, str]]],
+    swap_memory: Callable[[], Any],
     check_disk: Callable[[Path, str], Awaitable[tuple[SubCheckOutcome, str]]],
 ) -> CheckOutcome:
-    """Check host-level CPU, memory, swap, and disk pressure."""
-    disk_path, disk_path_source = _resolve_system_disk_path(settings)
-
+    """Read the previous counters without replaying older checks or polling."""
+    scope = await asyncio.to_thread(read_scope)
+    try:
+        swap = await asyncio.to_thread(swap_memory)
+    except OSError:
+        swap = None
+    io_bytes = scope.swap_io
+    if not scope.container and swap is not None:
+        sin, sout = getattr(swap, "sin", None), getattr(swap, "sout", None)
+        if isinstance(sin, int) and isinstance(sout, int):
+            io_bytes = sin + sout
+    saved = await session.scalar(
+        select(HealthCurrentStatus.details_json).where(
+            HealthCurrentStatus.component == "system",
+            HealthCurrentStatus.is_summary.is_(True),
+            HealthCurrentStatus.subject_key_norm == "",
+        )
+    )
+    previous = (parse_health_details(saved) or {}).get("sample")
+    sample = sample_rates(scope, previous if isinstance(previous, dict) else {}, io_bytes)
+    cpu = await _cpu(scope, sample, check_cpu)
+    memory = await _memory(scope, check_memory)
     resource_checks = [
-        await check_cpu(),
-        await check_memory(),
-        await check_swap(),
-        await check_disk(disk_path, disk_path_source),
+        cpu,
+        memory,
+        check_system_swap(scope, swap, sample, memory[0].status),
+        await _disks(session, settings, check_disk),
     ]
     sub_checks = [check for check, _guidance in resource_checks]
     guidance_parts = [guidance for _check, guidance in resource_checks if guidance]
@@ -71,6 +98,8 @@ async def check_system_resources(
         msg = "Swap pressure elevated"
     elif warning_checks:
         msg = "Resources running hot"
+    elif worst_status == HealthStatus.UNKNOWN:
+        msg = "Some resource measurements unavailable"
     else:
         msg = "Resources normal"
 
@@ -79,27 +108,150 @@ async def check_system_resources(
         check_name="resources",
         status=worst_status,
         message=msg,
-        details={"checks": [_serialize_sub_check(check) for check in sub_checks]},
+        details={
+            "checks": [_serialize_sub_check(check) for check in sub_checks],
+            "environment": scope.shared,
+            "container": scope.container,
+            "sample": sample,
+        },
         actionable_guidance=" ".join(dict.fromkeys(guidance_parts)),
         sub_checks=tuple(sub_checks),
     )
 
 
-def _resolve_system_disk_path(settings: PullboxSettings | None) -> tuple[Path, str]:
-    """Return the user-storage path that system disk pressure should monitor."""
-    configured_library_root = _coerce_pathlike(
-        getattr(settings, "library_root", None) if settings else None
-    )
-    if configured_library_root is not None:
-        return configured_library_root, "library_root"
+def _device(path: Path) -> int | None:
+    try:
+        return path.stat().st_dev
+    except OSError:
+        return None
 
-    configured_data_dir = _coerce_pathlike(
-        getattr(settings, "data_dir", None) if settings else None
-    )
-    if configured_data_dir is not None:
-        return configured_data_dir, "data_dir"
 
-    return Path.cwd(), "working_directory"
+async def _disks(
+    session: AsyncSession,
+    settings: PullboxSettings | None,
+    check: Callable[[Path, str], Awaitable[_Result]],
+) -> _Result:
+    roots = await session.scalars(
+        select(LibraryRoot.path).where(LibraryRoot.enabled.is_(True)).order_by(LibraryRoot.id)
+    )
+    targets = [(Path(root), "library_root") for root in roots]
+    library = _coerce_pathlike(getattr(settings, "library_root", None))
+    data = _coerce_pathlike(getattr(settings, "data_dir", None))
+    if not targets and library:
+        targets.append((library, "library_root"))
+    if data:
+        targets.append((data, "data_dir"))
+    if not targets:
+        targets.append((Path.cwd(), "working_directory"))
+
+    volumes: dict[int | Path, _Result] = {}
+    shared: set[int | Path] = set()
+    for path, source in targets:
+        device = await asyncio.to_thread(_device, path)
+        key = device if device is not None else path
+        if key in volumes:
+            if source == "data_dir":
+                shared.add(key)
+            continue
+        volumes[key] = await check(path, source)
+    worst, guidance = max(volumes.values(), key=lambda pair: _STATUS_PRECEDENCE[pair[0].status])
+    labels = {
+        "library_root": "Library",
+        "data_dir": "Data",
+        "working_directory": "Working directory",
+    }
+    messages = []
+    for key, (row, _) in volumes.items():
+        label = "Library and data" if key in shared else labels[row.details["path_source"]]
+        messages.append(f"{label}: {row.message}")
+    return replace(
+        worst,
+        message="; ".join(messages),
+        details={**worst.details, "volumes": [c.details for c, _ in volumes.values()]},
+    ), guidance
+
+
+def _scoped(result: _Result, scope: str) -> _Result:
+    check, guidance = result
+    return replace(
+        check, message=f"{scope}: {check.message}", details={**check.details, "scope": scope}
+    ), guidance
+
+
+def _usage_status(percent: float) -> HealthStatus:
+    if percent >= 95:
+        return HealthStatus.UNHEALTHY
+    return HealthStatus.DEGRADED if percent >= 80 else HealthStatus.HEALTHY
+
+
+async def _cpu(
+    scope: ResourceScope, sample: dict[str, Any], fallback: Callable[[], Awaitable[_Result]]
+) -> _Result:
+    if scope.cpu_usec is None or not scope.cpu_capacity:
+        return _scoped(await fallback(), scope.shared)
+    pct = sample.get("cpu_percent")
+    if pct is None:
+        # A short first reading avoids treating the host load as container usage.
+        await asyncio.sleep(0.2)
+        end = await asyncio.to_thread(read_scope)
+        if (
+            end.epoch != scope.epoch
+            or end.cpu_usec is None
+            or end.cpu_usec < scope.cpu_usec
+            or end.at <= scope.at
+            or end.cpu_capacity != scope.cpu_capacity
+        ):
+            return _scoped(await fallback(), scope.shared)
+        pct = round(
+            (end.cpu_usec - scope.cpu_usec) / (end.at - scope.at) / 10000 / scope.cpu_capacity, 1
+        )
+    status = _usage_status(pct)
+    return (
+        SubCheckOutcome(
+            "cpu_load",
+            "CPU load",
+            status,
+            f"Container: {pct:.1f}% of {scope.cpu_capacity:g} CPUs",
+            details={"scope": "Container", "cpu_percent": pct, "cpu_capacity": scope.cpu_capacity},
+        ),
+        "Review CPU-heavy jobs and the container CPU limit."
+        if status != HealthStatus.HEALTHY
+        else "",
+    )
+
+
+async def _memory(scope: ResourceScope, fallback: Callable[[], Awaitable[_Result]]) -> _Result:
+    used, limit = scope.working_set, scope.memory_limit
+    if used is None or not limit:
+        check, guidance = _scoped(await fallback(), scope.shared)
+        if used is not None:
+            check = replace(
+                check,
+                message=f"{check.message}. Container: {_size(used)}",
+                details={**check.details, "container_bytes": used},
+            )
+        return check, guidance
+    # Fixed host GiB floors would permanently penalize smaller containers.
+    pct = used * 100 / limit
+    status = _usage_status(pct)
+    return (
+        SubCheckOutcome(
+            "memory_pressure",
+            "Memory pressure",
+            status,
+            f"Container: {pct:.0f}% used ({_size(used)} of {_size(limit)})",
+            details={
+                "scope": "Container",
+                "used_pct": round(pct, 1),
+                "container_bytes": used,
+                "available_gb": round(max(0, limit - used) / 1024**3, 2),
+                "total_gb": round(limit / 1024**3, 2),
+            },
+        ),
+        "Review memory-heavy jobs and the container memory limit."
+        if status != HealthStatus.HEALTHY
+        else "",
+    )
 
 
 async def check_system_cpu(
@@ -260,78 +412,70 @@ async def check_system_memory(
     )
 
 
-async def check_system_swap(
-    *,
-    swap_memory: Callable[[], Any],
-) -> tuple[SubCheckOutcome, str]:
-    """Measure swap activity as a supporting memory-pressure signal."""
-    try:
-        swap = await asyncio.to_thread(swap_memory)
-    except OSError as exc:
-        return (
-            SubCheckOutcome(
-                check_name="swap_pressure",
-                name="Swap pressure",
-                status=HealthStatus.UNHEALTHY,
-                message=f"Cannot read swap ({exc})",
-            ),
-            "Host swap telemetry is unavailable. Check host permissions and psutil support.",
-        )
+def _size(value: int) -> str:
+    if value >= 1024**3:
+        return f"{value / 1024**3:.1f} GiB"
+    return f"{value / 1024**2:.1f}".removesuffix(".0") + " MiB"
 
-    used_gb = swap.used / (1024**3)
-    total_gb = swap.total / (1024**3)
-    swap_pct = float(swap.percent)
-    details = {
-        "used_gb": round(used_gb, 1),
-        "total_gb": round(total_gb, 1),
-        "used_pct": round(swap_pct, 1),
-    }
-    if swap.total <= 0:
-        return (
-            SubCheckOutcome(
-                check_name="swap_pressure",
-                name="Swap pressure",
-                status=HealthStatus.HEALTHY,
-                message="Swap not configured",
-                details=details,
-            ),
-            "",
-        )
-    if swap_pct >= _SYSTEM_SWAP_UNHEALTHY_PCT or used_gb >= _SYSTEM_SWAP_UNHEALTHY_GB:
-        return (
-            SubCheckOutcome(
-                check_name="swap_pressure",
-                name="Swap pressure",
-                status=HealthStatus.UNHEALTHY,
-                message=f"{swap_pct:.0f}% used ({used_gb:.1f} GB in use)",
-                details=details,
-            ),
-            (
-                "Swap usage is critically high, which usually means memory "
-                "pressure is spilling to disk."
-            ),
-        )
-    if swap_pct >= _SYSTEM_SWAP_DEGRADED_PCT or used_gb >= _SYSTEM_SWAP_DEGRADED_GB:
-        return (
-            SubCheckOutcome(
-                check_name="swap_pressure",
-                name="Swap pressure",
-                status=HealthStatus.DEGRADED,
-                message=f"{swap_pct:.0f}% used ({used_gb:.1f} GB in use)",
-                details=details,
-            ),
-            "Swap usage is elevated. Monitor memory-heavy workloads and host pressure.",
-        )
-    return (
-        SubCheckOutcome(
-            check_name="swap_pressure",
-            name="Swap pressure",
-            status=HealthStatus.HEALTHY,
-            message=f"{swap_pct:.0f}% used ({used_gb:.1f} GB in use)",
+
+def check_system_swap(
+    scope: ResourceScope, swap: Any, sample: dict[str, Any], memory: HealthStatus
+) -> _Result:
+    """Occupancy is informational. Require paging and corroborating pressure."""
+    local = scope.swap_used is not None
+    label = "Container" if local else scope.shared
+    details: dict[str, Any] = {"scope": label, "stalls_pct": scope.stalls}
+    if swap is None and not local:
+        return SubCheckOutcome(
+            "swap_pressure",
+            "Swap pressure",
+            HealthStatus.UNKNOWN,
+            "Swap measurements unavailable",
             details=details,
-        ),
-        "",
-    )
+        ), ""
+    used = scope.swap_used if scope.swap_used is not None else swap.used
+    details["used_gb"] = round(used / 1024**3, 3)
+    message = f"{label}: {_size(used)} in use"
+    if swap is not None:
+        prefix = "shared_" if local else ""
+        details[prefix + "used_pct"] = round(swap.percent, 1)
+        details[prefix + "total_gb"] = round(swap.total / 1024**3, 1)
+        if swap.total <= 0 and not used:
+            return SubCheckOutcome(
+                "swap_pressure",
+                "Swap pressure",
+                HealthStatus.HEALTHY,
+                f"{label}: Swap not configured",
+                details=details,
+            ), ""
+        if local:
+            message += f". {scope.shared}: {_size(swap.used)} in use"
+    rate = sample.get("io_bytes_per_second")
+    details["io_bytes_per_second"] = rate
+    activity = "Paging"
+    if rate is None and "growth_bytes_per_second" in sample:
+        rate = sample["growth_bytes_per_second"]
+        details["growth_bytes_per_second"] = rate
+        activity = "Swap growth"
+    status = HealthStatus.HEALTHY
+    guidance = ""
+    if rate is not None:
+        message += f". {activity}: {rate / 1024:.1f} KiB/s"
+        if "some" in scope.stalls:
+            elevated = scope.stalls["some"] >= 1
+            critical = scope.stalls.get("full", 0) >= 5
+        else:
+            critical = memory == HealthStatus.UNHEALTHY
+            elevated = critical or memory == HealthStatus.DEGRADED
+        if rate >= _SWAP_CRITICAL_BPS and critical:
+            status = HealthStatus.UNHEALTHY
+        elif rate >= _SWAP_WARNING_BPS and elevated:
+            status = HealthStatus.DEGRADED
+        if status != HealthStatus.HEALTHY:
+            guidance = "Active paging and memory pressure detected. Review memory-heavy jobs."
+    return SubCheckOutcome(
+        "swap_pressure", "Swap pressure", status, message, details=details
+    ), guidance
 
 
 async def check_system_disk(

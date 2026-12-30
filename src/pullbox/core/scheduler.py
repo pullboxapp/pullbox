@@ -23,6 +23,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler  # type: ignore[impo
 from sqlalchemy.exc import OperationalError
 
 from pullbox.config import get_settings
+from pullbox.core.health_schedule import LIVE_TASKS
 from pullbox.core.log_deduper import log_deduped_warning
 from pullbox.core.log_sanitizer import sanitize_log_string
 from pullbox.core.scheduler_context import (
@@ -111,11 +112,12 @@ _LOCAL_HEALTH = (
     "run_database_health_check",
     "run_filesystem_health_check",
     "run_system_health_check",
+    "run_metadata_health_check",
 )
 _EXTERNAL_HEALTH = (
     "run_download_client_health_checks",
     "run_indexer_health_checks",
-    "run_comicvine_health_check",
+    *LIVE_TASKS,
 )
 
 
@@ -199,12 +201,61 @@ class PullboxScheduler:
 
     # ── Lifecycle ──────────────────────────────────────────────
 
+    def apply_health_intervals(self, intervals: dict[str, int]) -> None:
+        """Change only affected probes. A settings save must not dispatch requests."""
+        now = datetime.now(UTC)
+        changed = {
+            tid: hours
+            for tid, hours in intervals.items()
+            if tid in LIVE_TASKS
+            and tid in self._task_interval_seconds
+            and self._task_interval_seconds[tid] != hours * 3600
+        }
+        reserved = [
+            job.next_run_time
+            for job in self._scheduler.get_jobs()
+            if job.id in LIVE_TASKS
+            and job.id not in changed
+            and getattr(job, "next_run_time", None)
+        ]
+        for tid, hours in changed.items():
+            seconds = hours * 3600
+            self._scheduler.reschedule_job(tid, trigger="interval", hours=hours)
+            self._task_interval_seconds[tid] = seconds
+            self._restore_probe(tid, now, seconds, reserved)
+
+    def _restore_probe(
+        self, tid: str, now: datetime, seconds: int, reserved: list[datetime]
+    ) -> None:
+        interval = timedelta(seconds=seconds)
+        last = parse_stat_timestamp(self._task_stats.get(tid, TaskStats()).last_execution)
+        if last and last.tzinfo and last < now:
+            due = last + ((now - last) // interval + 1) * interval
+        else:
+            due = now + interval + timedelta(minutes=tuple(LIVE_TASKS).index(tid))
+        # All provider intervals are whole hours. Keep their minute slots apart
+        # even when different cadences line up later in the day.
+        minute = timedelta(minutes=1)
+        hour = timedelta(hours=1)
+        while any(min((due - other) % hour, (other - due) % hour) < minute for other in reserved):
+            due += minute
+        reserved.append(due)
+        self._scheduler.modify_job(tid, next_run_time=due)
+
     def restore_health_schedule(self, *, now: datetime | None = None) -> None:
         """Anchor intervals to the last check, never replay missed external requests."""
         now = now or datetime.now(UTC)
+        reserved: list[datetime] = []
         for index, tid in enumerate((*_LOCAL_HEALTH, *_EXTERNAL_HEALTH)):
             seconds = self._task_interval_seconds.get(tid)
+            if tid in LIVE_TASKS and seconds:
+                self._restore_probe(tid, now, seconds, reserved)
+                continue
             last = parse_stat_timestamp(self._task_stats.get(tid, TaskStats()).last_execution)
+            if tid == "run_metadata_health_check" and seconds and not last:
+                # Populate the new local monitor without starting an external probe.
+                self._scheduler.modify_job(tid, next_run_time=now + timedelta(seconds=15))
+                continue
             if not seconds or not last or not last.tzinfo or last >= now:
                 continue
             interval = timedelta(seconds=seconds)

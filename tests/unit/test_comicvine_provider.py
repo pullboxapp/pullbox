@@ -807,6 +807,34 @@ async def test_get_cover_image_returns_cdn_bytes_without_api_params() -> None:
 
 
 @pytest.mark.asyncio
+async def test_health_timing_excludes_comicvine_rate_wait(monkeypatch):
+    from pullbox.core import provider_timing
+
+    clock = [0.0]
+    monkeypatch.setattr(provider_timing, "perf_counter", lambda: clock[0])
+    provider = ComicVineProvider(api_key="timing-test-key", rate_limit=999_999)
+
+    async def wait(*args, **kwargs):
+        clock[0] += 25
+
+    async def send(*args, **kwargs):
+        clock[0] += 1.75
+        return httpx.Response(
+            200,
+            request=httpx.Request("GET", "https://example.test"),
+            json={"status_code": 1, "results": []},
+        )
+
+    provider._rate_coordinator = MagicMock(acquire=wait)
+    monkeypatch.setattr(provider._client, "get", send)
+    try:
+        result = await provider.test_connection()
+        assert result.healthy and result.response_time_ms == 1750
+    finally:
+        await provider.close()
+
+
+@pytest.mark.asyncio
 async def test_test_connection_reports_success_and_api_errors() -> None:
     provider = ComicVineProvider(api_key="health-test-key", rate_limit=999_999)
     provider._request = AsyncMock(return_value={"results": []})  # type: ignore[method-assign]

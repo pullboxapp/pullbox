@@ -70,11 +70,11 @@
           data-testid="health-detail-refresh-button"
           type="button"
         >
-          <svg class="h-4 w-4" :class="refreshing && 'animate-spin'" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24" aria-hidden="true">
+          <svg class="h-4 w-4" :class="refreshing && !checkingSource && 'animate-spin'" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round"
                   d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182"/>
           </svg>
-          <span x-text="refreshing ? 'Checking...' : 'Recheck'"></span>
+          <span x-text="refreshing && !checkingSource ? 'Checking...' : '{{ 'Review status' if health_component.key == 'metadata' else 'Recheck' }}'"></span>
         </button>
       </div>
     </div>
@@ -90,6 +90,11 @@
       {% endfor %}
     </div>
 
+    {% if health_component.key == 'metadata' %}
+      <p class="text-sm text-pb-text-sec">Review status uses saved activity. Check live tests one provider within its limits. Responses over 2 seconds are degraded and over 5 seconds are unhealthy. <a class="underline" href="/settings?tab=metadata#provider-health">Check intervals</a></p>
+    {% elif health_component.key == 'system' %}
+      <p class="text-sm text-pb-text-sec">Swap usage alone does not indicate a problem. Pullbox checks for active paging under memory pressure.</p>
+    {% endif %}
     <p class="health-section__label">Individual Checks ({{ health_component.checks | length }})</p>
     {% if health_component.detail_variant == 'table' %}
       <div class="health-table-wrap">
@@ -118,11 +123,17 @@
         </table>
       </div>
     {% else %}
-      <div class="health-check-list{% if health_component.key == 'database' %} health-check-list--database-metrics{% endif %}">
+      <div class="health-check-list{% if health_component.key == 'database' %} health-check-list--database-metrics{% elif health_component.key == 'system' %} health-check-list--resources{% endif %}">
         {% for check in health_component.checks %}
           <div class="health-check-row{% if health_component.key == 'database' %} health-check-row--database-metric{% endif %}">
             <span class="{{ health_led_class(check.led_tone) }}"></span>
-            <span class="health-check-row__name">{{ check.name }}</span>
+            <div class="health-check-row__name">
+              <span>{{ check.name }}</span>
+              {% if health_component.key == 'metadata' and check.key in ('metron_api', 'gcd_api_v2', 'locg', 'locg_artwork') and check.status_label != 'Disabled' %}
+                <button class="btn-ghost" type="button" @click="refreshNow('{{ check.key }}')" :disabled="refreshing"
+                        aria-label="Check {{ check.name }} live" x-text="checkingSource === '{{ check.key }}' ? 'Checking...' : 'Check live'"></button>
+              {% endif %}
+            </div>
             <span class="health-check-row__message">{{ check.message }}</span>
             <span class="pill {{ check.pill_tone }}">{{ check.status_label }}</span>
           </div>

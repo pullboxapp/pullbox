@@ -31,12 +31,12 @@ from pullbox.tasks.download_scheduler_task import (
 )
 from pullbox.tasks.health_task import (
     cleanup_health_history,
-    run_comicvine_health_check,
     run_database_health_check,
     run_download_client_health_checks,
     run_filesystem_health_check,
     run_health_checks,
     run_indexer_health_checks,
+    run_metadata_health_check,
     run_scheduler_health_check,
     run_system_health_check,
 )
@@ -506,6 +506,7 @@ class TestHealthCheckWrapper:
         assert registered["run_download_client_health_checks"].trigger_kwargs == {"hours": 4}
         assert registered["run_indexer_health_checks"].trigger_kwargs == {"hours": 8}
         assert registered["run_comicvine_health_check"].trigger_kwargs == {"hours": 8}
+        assert registered["run_metadata_health_check"].trigger_kwargs == {"minutes": 5}
         assert registered["cleanup_health_history"].trigger_kwargs == {"hour": 4}
 
     @pytest.mark.asyncio
@@ -566,7 +567,7 @@ class TestHealthCheckWrapper:
             (run_system_health_check, "system"),
             (run_download_client_health_checks, "download_clients"),
             (run_indexer_health_checks, "indexers"),
-            (run_comicvine_health_check, "comicvine"),
+            (run_metadata_health_check, "metadata"),
         ],
     )
     async def test_component_health_wrappers_refresh_only_one_component(
@@ -581,6 +582,18 @@ class TestHealthCheckWrapper:
         await wrapper()
 
         refresh.assert_awaited_once_with(component=component)
+
+    @pytest.mark.asyncio
+    async def test_scheduled_live_health_routes_only_one_provider(self, monkeypatch):
+        from pullbox.core.health_schedule import LIVE_TASKS
+        from pullbox.tasks import health_task
+
+        check = AsyncMock(return_value=SimpleNamespace(state="healthy", message="Available"))
+        monkeypatch.setattr(health_task, "run_live_check", check)
+        for name, key in LIVE_TASKS.items():
+            assert (await getattr(health_task, name)()).status == "completed"
+            check.assert_awaited_once_with(key)
+            check.reset_mock()
 
     @pytest.mark.asyncio
     async def test_cleanup_health_history_prunes_using_system_config(

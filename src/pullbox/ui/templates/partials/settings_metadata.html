@@ -30,6 +30,33 @@
     {% endcall %}
   {% endif %}
 
+  {% call section_card(title="Provider health checks", eyebrow="Live connectivity", title_style="plain", body_class="p-0") %}
+    <form id="provider-health" x-data="dirtyForm()" @input="checkDirty()" @change="checkDirty()" @submit.prevent="saveConfig($el).then(() => markClean())">
+      <div class="settings-rows settings-rows-align-end">
+        {% call settings_row(label="Shared interval", help="Check enabled providers every 1 to 168 hours. Recent successful requests count as checks. Pauses and rate limits still apply.") %}
+          <div class="flex items-center gap-2">
+            <input type="number" name="health_metadata_interval_hours" aria-label="Shared interval in hours" value="{{ configs.get('health_metadata_interval_hours', '8') }}" min="1" max="168" required class="input-pb w-24">
+            <span class="text-sm text-pb-text-sec">hours</span>
+          </div>
+        {% endcall %}
+        {% for field, label in health_intervals %}
+          {% call settings_row(label=label, help="Clear an override to use the shared interval." if loop.first else "") %}
+            <div class="flex items-center gap-2">
+              <input type="number" name="{{ field }}" aria-label="{{ label }} interval in hours" value="{{ configs.get(field, '') }}" min="1" max="168" placeholder="Shared" class="input-pb w-24">
+              <span class="text-sm text-pb-text-sec">hours</span>
+            </div>
+          {% endcall %}
+        {% endfor %}
+      </div>
+      {% call settings_footer(align="end") %}
+        <div class="settings-footer-actions ml-auto justify-end">
+          <button type="button" x-show="isDirty" x-cloak @click="resetForm()" class="btn-ghost">Reset</button>
+          <button type="submit" :disabled="!isDirty" :class="!isDirty && 'opacity-50 cursor-not-allowed'" class="btn-primary">Save health settings</button>
+        </div>
+      {% endcall %}
+    </form>
+  {% endcall %}
+
   {% call section_card(
     title="Refresh policy",
     eyebrow="Sync cadence",
@@ -52,7 +79,7 @@
             <span class="toggle-switch"></span>
           </label>
         {% endcall %}
-        {% call settings_row(label="Allow scheduled LOCG lookups", help="When LOCG is enabled, both scheduled tasks use cached catalogs first. Turn this on to allow live catalog and series lookups when needed. Interactive requests keep priority.") %}
+        {% call settings_row(label="Allow scheduled LOCG lookups", help="Allow Sync New Issues and Refresh Metadata to use live LOCG lookups after checking the cache. Provider health checks run separately.") %}
           <input type="hidden" name="metadata_scheduled_locg_live" value="false">
           <label class="relative inline-flex items-center">
             <input type="checkbox" role="switch" class="peer toggle-input" name="metadata_scheduled_locg_live" value="true" aria-label="Allow scheduled LOCG lookups" {% if configs.get('metadata_scheduled_locg_live', 'false')|lower in ['true', '1'] %}checked{% endif %}>

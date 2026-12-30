@@ -293,7 +293,16 @@ async def load_settings_tab(request: Request, session: DbSession, tab: str) -> d
 
         ctx["arc_file_defaults"] = await load_story_arc_file_defaults(session)
     elif tab == "metadata":
+        from pullbox.core.health_schedule import INTERVAL_KEYS, PROVIDERS
         from pullbox.services import metadata_proxy
+
+        ctx["health_intervals"] = [
+            (INTERVAL_KEYS[key], label)
+            for key, (_, label) in PROVIDERS.items()
+            if not key.startswith("locg")
+            or discovery
+            or get_settings().metadata_locg_experimental_enabled
+        ]
 
         result = await session.execute(select(SystemConfig).order_by(SystemConfig.key))
         rows = {row.key: row for row in result.scalars()}

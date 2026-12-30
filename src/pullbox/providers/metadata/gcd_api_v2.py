@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from pullbox import __version__
 from pullbox.core import metadata_cache_metrics as metrics
+from pullbox.core import provider_timing
 from pullbox.core.metadata_proxy import MetadataTransport
 from pullbox.core.provider_cooldown import ProviderCooldown, provider_cooldown, retry_after_seconds
 from pullbox.providers.metadata import gcd_api_normalization as normalize
@@ -321,6 +322,7 @@ class GcdApiV2Source:
                     )
                 self.cooldown.last_request_time = time.monotonic()
                 metrics.requests["gcd_api_v2"] += 1
+                provider_timing.sent("gcd_api_v2")
                 async with self.client.stream("GET", path, params=params or {}) as response:
                     status = response.status_code
                     if status in {401, 403}:
@@ -354,6 +356,7 @@ class GcdApiV2Source:
                         if len(body) + len(chunk) > _MAX_BYTES:
                             raise MetadataSourceError(SourceStatus.INCOMPATIBLE_RESPONSE)
                         body.extend(chunk)
+                    provider_timing.received("gcd_api_v2")
                     try:
                         return SourceStatus.OK, json.loads(
                             body, object_pairs_hook=_json_object, parse_constant=_json_constant

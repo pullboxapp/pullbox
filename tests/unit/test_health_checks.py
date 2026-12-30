@@ -664,7 +664,7 @@ class TestComicVineCheck:
         assert checks["Rate limit"]["status"] == "healthy"
 
     @pytest.mark.asyncio
-    async def test_degraded_rate_limited(
+    async def test_waiting_rate_limited(
         self, db_session: AsyncSession, settings: MagicMock
     ) -> None:
         reg = ProviderRegistry()
@@ -682,12 +682,10 @@ class TestComicVineCheck:
         service = _make_service(settings, registry=reg)
         outcomes = await service.run_check(db_session, "comicvine")
 
-        assert outcomes[0].status == HealthStatus.DEGRADED
+        assert outcomes[0].status == HealthStatus.UNKNOWN
         assert outcomes[0].message == "Rate limit reached"
-        checks = {check["name"]: check for check in outcomes[0].details["checks"]}
-        assert checks["API key"]["status"] == "healthy"
-        assert checks["API connectivity"]["status"] == "healthy"
-        assert checks["Rate limit"]["status"] == "degraded"
+        assert outcomes[0].details["state"] == "waiting"
+        assert outcomes[0].details["checks"][0]["details"]["state"] == "waiting"
 
     @pytest.mark.asyncio
     async def test_degraded_high_latency(
@@ -713,18 +711,47 @@ class TestComicVineCheck:
         assert checks["API latency"]["status"] == "degraded"
         assert checks["API latency"]["message"] == "2.2s"
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("elapsed_ms", "expected"),
+        [
+            (2000, HealthStatus.HEALTHY),
+            (2001, HealthStatus.DEGRADED),
+            (5000, HealthStatus.DEGRADED),
+            (5001, HealthStatus.UNHEALTHY),
+        ],
+    )
+    async def test_api_latency_boundaries(
+        self, db_session: AsyncSession, settings: MagicMock, elapsed_ms: int, expected: HealthStatus
+    ) -> None:
+        registry = ProviderRegistry()
+        provider = MagicMock()
+        provider.test_connection = AsyncMock(
+            return_value=ProviderHealthResult(
+                healthy=True, message="OK", response_time_ms=elapsed_ms
+            )
+        )
+        registry.register_metadata_provider("comicvine", provider)
+
+        service = _make_service(settings, registry=registry)
+        [result] = await service.run_check(db_session, "comicvine")
+        assert result.status == expected
+        latency = next(check for check in result.sub_checks if check.check_name == "api_latency")
+        assert latency.status == expected
+        assert latency.message == f"{elapsed_ms / 1000}s"
+
 
 class TestComicVineCheckThrottling:
-    """ComicVine health check runs at most every 30 minutes in run_all_checks."""
+    """General refresh respects the shared live cadence."""
 
     @pytest.mark.asyncio
     async def test_skipped_when_recent_result_exists(
         self, db_session: AsyncSession, settings: MagicMock, mock_scheduler: MagicMock
     ) -> None:
-        """run_all_checks skips ComicVine if last check is within 30 minutes."""
+        """A recent check must not be repeated by general Health refresh."""
         from pullbox.models.health import HealthCurrentStatus as HealthCurrentStatusModel
 
-        # Seed a recent ComicVine result (5 minutes ago)
+        # Beyond the former 30-minute gate but within the eight-hour interval.
         db_session.add(
             HealthCurrentStatusModel(
                 component="comicvine",
@@ -734,7 +761,7 @@ class TestComicVineCheckThrottling:
                 subject_key_norm="",
                 status=HealthStatus.HEALTHY,
                 message="API connected",
-                checked_at=datetime.now(UTC) - timedelta(minutes=5),
+                checked_at=datetime.now(UTC) - timedelta(hours=7),
                 is_summary=True,
             )
         )
@@ -760,10 +787,9 @@ class TestComicVineCheckThrottling:
     async def test_runs_when_no_recent_result(
         self, db_session: AsyncSession, settings: MagicMock, mock_scheduler: MagicMock
     ) -> None:
-        """run_all_checks runs ComicVine if last check is older than 30 minutes."""
+        """run_all_checks can check Comic Vine after the interval expires."""
         from pullbox.models.health import HealthCurrentStatus as HealthCurrentStatusModel
 
-        # Seed an old ComicVine result (45 minutes ago)
         db_session.add(
             HealthCurrentStatusModel(
                 component="comicvine",
@@ -773,7 +799,7 @@ class TestComicVineCheckThrottling:
                 subject_key_norm="",
                 status=HealthStatus.HEALTHY,
                 message="API connected",
-                checked_at=datetime.now(UTC) - timedelta(minutes=45),
+                checked_at=datetime.now(UTC) - timedelta(hours=9),
                 is_summary=True,
             )
         )
@@ -1060,11 +1086,13 @@ class TestDownloadClientsCheck:
                     endpoint="http://getcomics:8780",
                     enabled=True,
                     state=DirectProviderState.HEALTHY,
+                    last_tested_at=datetime.now(UTC),
                 ),
                 DirectHostConfig(
                     host_kind=DirectArtifactHostKind.PIXELDRAIN,
                     enabled=True,
                     reachability_state=DirectHostReachabilityState.REACHABLE,
+                    last_tested_at=datetime.now(UTC),
                 ),
             ]
         )
@@ -1105,6 +1133,7 @@ class TestDownloadClientsCheck:
                     endpoint="http://getcomics:8780",
                     enabled=True,
                     state=DirectProviderState.HEALTHY,
+                    last_tested_at=datetime.now(UTC),
                 ),
                 generic_host,
             ]
@@ -1119,7 +1148,7 @@ class TestDownloadClientsCheck:
         assert outcomes[0].status is HealthStatus.HEALTHY
         assert outcomes[0].message == "All acquisition routes available"
         assert {outcome.subject_key for outcome in outcomes[1:]} == {"direct-provider:1"}
-        assert generic_host.reachability_state is DirectHostReachabilityState.NOT_CHECKED
+        assert generic_host.reachability_state is DirectHostReachabilityState.UNAVAILABLE
 
     @pytest.mark.asyncio
     async def test_unreachable_artifact_host_degrades_direct_acquisition_health(
@@ -1135,11 +1164,13 @@ class TestDownloadClientsCheck:
                     endpoint="http://getcomics:8780",
                     enabled=True,
                     state=DirectProviderState.HEALTHY,
+                    last_tested_at=datetime.now(UTC),
                 ),
                 DirectHostConfig(
                     host_kind=DirectArtifactHostKind.MEDIAFIRE,
                     enabled=True,
                     reachability_state=DirectHostReachabilityState.NOT_REACHABLE,
+                    last_tested_at=datetime.now(UTC),
                 ),
             ]
         )
@@ -1159,7 +1190,7 @@ class TestDownloadClientsCheck:
         assert host_outcome.details["host_kind"] == "mediafire"
 
     @pytest.mark.asyncio
-    async def test_untested_artifact_host_degrades_direct_acquisition_health(
+    async def test_untested_artifact_host_is_neutral(
         self,
         db_session: AsyncSession,
         settings: MagicMock,
@@ -1173,6 +1204,7 @@ class TestDownloadClientsCheck:
                     endpoint="http://getcomics:8780",
                     enabled=True,
                     state=DirectProviderState.HEALTHY,
+                    last_tested_at=datetime.now(UTC),
                 ),
                 DirectHostConfig(
                     host_kind=DirectArtifactHostKind.MEDIAFIRE,
@@ -1188,11 +1220,10 @@ class TestDownloadClientsCheck:
             "download_clients",
         )
 
-        assert outcomes[0].status is HealthStatus.DEGRADED
-        assert outcomes[0].message == "1 of 2 acquisition route(s) need attention"
-        assert outcomes[0].actionable_guidance == (
-            "Review Mediafire in Settings > Direct Downloads."
-        )
+        assert outcomes[0].status is HealthStatus.UNKNOWN
+        assert outcomes[0].details["state"] == "not_checked"
+        assert outcomes[0].message == "1 of 2 acquisition routes verified. 1 not checked."
+        assert not outcomes[0].actionable_guidance
 
     @pytest.mark.asyncio
     async def test_bootstrap_errors_report_unhealthy(
@@ -2205,6 +2236,10 @@ class TestSchedulerCheck:
 
 
 class TestSystemResourcesCheck:
+    @pytest.fixture(autouse=True)
+    def native_environment(self, monkeypatch):
+        monkeypatch.setattr("pullbox.services.health_resources.is_container_runtime", lambda: False)
+
     @pytest.mark.asyncio
     async def test_disk_pressure_uses_library_root(
         self, db_session: AsyncSession, settings: MagicMock, tmp_path
@@ -2474,7 +2509,7 @@ class TestSystemResourcesCheck:
         assert checks["CPU load"] == "degraded"
 
     @pytest.mark.asyncio
-    async def test_degraded_swap_pressure(
+    async def test_idle_swap_with_available_memory_is_healthy(
         self, db_session: AsyncSession, settings: MagicMock
     ) -> None:
         mock_usage = MagicMock()
@@ -2505,9 +2540,9 @@ class TestSystemResourcesCheck:
             service = _make_service(settings)
             outcomes = await service.run_check(db_session, "system")
 
-        assert outcomes[0].status == HealthStatus.DEGRADED
+        assert outcomes[0].status == HealthStatus.HEALTHY
         checks = {c["name"]: c["status"] for c in outcomes[0].details["checks"]}
-        assert checks["Swap pressure"] == "degraded"
+        assert checks["Swap pressure"] == "healthy"
 
 
 # ---------------------------------------------------------------------------

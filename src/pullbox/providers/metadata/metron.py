@@ -18,6 +18,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from pullbox import __version__
 from pullbox.core import metadata_cache_metrics as metrics
+from pullbox.core import provider_timing
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.core.metadata_proxy import MetadataTransport
 from pullbox.core.provider_cooldown import ProviderCooldown, provider_cooldown, retry_after_seconds
@@ -292,6 +293,7 @@ class MetronSource:
     ) -> _Response:
         headers = {"If-Modified-Since": validator} if validator else {}
         metrics.requests["metron_api"] += 1
+        provider_timing.sent("metron_api")
         async with self.client.stream("GET", path, params=params, headers=headers) as response:
             self._http_status = response.status_code
             self._rate_headers(response.headers)
@@ -330,6 +332,7 @@ class MetronSource:
                 if len(body) + len(chunk) > _MAX_BYTES:
                     raise MetadataSourceError(SourceStatus.INCOMPATIBLE_RESPONSE)
                 body.extend(chunk)
+            provider_timing.received("metron_api")
             try:
                 payload = json.loads(
                     body, object_pairs_hook=_json_object, parse_constant=_json_constant

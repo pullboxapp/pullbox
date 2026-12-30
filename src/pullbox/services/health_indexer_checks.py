@@ -18,6 +18,7 @@ from pullbox.services.health_helpers import (
     _serialize_sub_check,
     _status_for_latency,
 )
+from pullbox.services.health_signals import Signal
 from pullbox.services.health_types import CheckOutcome, SubCheckOutcome
 
 if TYPE_CHECKING:
@@ -74,6 +75,7 @@ async def check_indexers(
                 check_name="connectivity",
                 status=HealthStatus.UNKNOWN,
                 message="Not configured",
+                details=Signal.DISABLED.details(),
                 actionable_guidance=(
                     "Configure a search manager or at least one indexer in Settings > Indexers."
                 ),

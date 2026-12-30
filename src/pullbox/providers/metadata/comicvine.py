@@ -24,6 +24,7 @@ import httpx
 import structlog
 
 from pullbox.core import metadata_cache_metrics as metrics
+from pullbox.core import provider_timing
 from pullbox.core.featured_names import list_choices, resource_names
 from pullbox.core.issue_numbers import (
     normalize_issue_number_queries,
@@ -592,7 +593,9 @@ class ComicVineProvider:
 
         try:
             metrics.requests["comicvine_api"] += 1
+            provider_timing.sent("comicvine_api")
             response = await self._client.get(endpoint, params=request_params)
+            provider_timing.received("comicvine_api")
             response.raise_for_status()
         except httpx.TimeoutException:
             log.error("comicvine_timeout")
@@ -1270,33 +1273,30 @@ class ComicVineProvider:
 
     async def test_connection(self) -> ProviderHealthResult:
         """Validate the API key with a lightweight search request."""
-        start = time.monotonic()
         try:
-            await self._request(
-                "/search/",
-                {"resources": "volume", "query": "test", "limit": 1},
-            )
-            elapsed_ms = (time.monotonic() - start) * 1000
+            with provider_timing.measure("comicvine_api") as timer:
+                await self._request(
+                    "/search/",
+                    {"resources": "volume", "query": "test", "limit": 1},
+                )
             return ProviderHealthResult(
                 healthy=True,
                 message="ComicVine API key is valid",
-                response_time_ms=elapsed_ms,
+                response_time_ms=timer.elapsed_ms or 0.0,
             )
         except ComicVineError as exc:
-            elapsed_ms = (time.monotonic() - start) * 1000
             return ProviderHealthResult(
                 healthy=False,
                 message=f"ComicVine API error: {exc}",
-                response_time_ms=elapsed_ms,
+                response_time_ms=timer.elapsed_ms or 0.0,
                 details={"status_code": str(exc.status_code)},
             )
         except Exception as exc:
-            elapsed_ms = (time.monotonic() - start) * 1000
             logger.exception("comicvine_test_connection_failed")
             return ProviderHealthResult(
                 healthy=False,
                 message=f"Connection failed: {exc}",
-                response_time_ms=elapsed_ms,
+                response_time_ms=timer.elapsed_ms or 0.0,
             )
 
     async def close(self) -> None:

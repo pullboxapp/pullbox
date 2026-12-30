@@ -4,20 +4,18 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from pullbox.core.duration_format import format_duration_ms
 from pullbox.models.health import HealthStatus
 from pullbox.services.health_helpers import (
     _STATUS_PRECEDENCE,
     _serialize_sub_check,
-    _status_for_latency,
+    health_duration,
+    provider_latency,
 )
+from pullbox.services.health_signals import Signal
 from pullbox.services.health_types import CheckOutcome, SubCheckOutcome
 
 if TYPE_CHECKING:
     from pullbox.providers.base import ProviderRegistry
-
-_COMICVINE_LATENCY_DEGRADED_MS = 1500.0
-_COMICVINE_LATENCY_UNHEALTHY_MS = 5000.0
 
 
 async def check_comicvine(registry: ProviderRegistry | None) -> CheckOutcome:
@@ -28,6 +26,7 @@ async def check_comicvine(registry: ProviderRegistry | None) -> CheckOutcome:
             check_name="api_connectivity",
             status=HealthStatus.UNKNOWN,
             message="Not configured",
+            details=Signal.DISABLED.details(),
             actionable_guidance=(
                 "Configure the API key in Settings > Metadata, or set "
                 "the PULLBOX_COMICVINE_API_KEY environment variable."
@@ -38,9 +37,28 @@ async def check_comicvine(registry: ProviderRegistry | None) -> CheckOutcome:
     health = await provider.test_connection()
     provider_details = dict(health.details or {})
     status_code = str(provider_details.get("status_code") or "").strip()
-    invalid_key = status_code == "100"
-    rate_limited = status_code == "107"
-    network_failure = not health.healthy and not invalid_key and not rate_limited
+    invalid_key = status_code in {"100", "401", "403"}
+    if status_code in {"107", "420", "429"}:
+        check = SubCheckOutcome(
+            "rate_limit",
+            "Rate limit",
+            HealthStatus.UNKNOWN,
+            "Waiting for the Comic Vine request limit to reset.",
+            details=Signal.WAITING.details(),
+        )
+        return CheckOutcome(
+            "comicvine",
+            "api_connectivity",
+            HealthStatus.UNKNOWN,
+            "Rate limit reached",
+            details={
+                **Signal.WAITING.details(),
+                "status_code": status_code,
+                "checks": [_serialize_sub_check(check)],
+            },
+            sub_checks=(check,),
+        )
+    network_failure = not health.healthy and not invalid_key
 
     sub_checks: list[SubCheckOutcome] = [
         SubCheckOutcome(
@@ -63,36 +81,20 @@ async def check_comicvine(registry: ProviderRegistry | None) -> CheckOutcome:
             status=(
                 HealthStatus.UNKNOWN
                 if network_failure
-                else _status_for_latency(
-                    health.response_time_ms,
-                    degraded_ms=_COMICVINE_LATENCY_DEGRADED_MS,
-                    unhealthy_ms=_COMICVINE_LATENCY_UNHEALTHY_MS,
-                )
+                else provider_latency(health.response_time_ms)
             ),
             message=(
                 "Not measured"
                 if network_failure
-                else format_duration_ms(float(health.response_time_ms or 0.0))
+                else health_duration(float(health.response_time_ms or 0.0))
             ),
             response_time_ms=health.response_time_ms if not network_failure else None,
         ),
         SubCheckOutcome(
             check_name="rate_limit",
             name="Rate limit",
-            status=(
-                HealthStatus.DEGRADED
-                if rate_limited
-                else HealthStatus.UNKNOWN
-                if network_failure
-                else HealthStatus.HEALTHY
-            ),
-            message=(
-                "Rate limited by ComicVine"
-                if rate_limited
-                else "Not evaluated"
-                if network_failure
-                else "No rate limit detected"
-            ),
+            status=(HealthStatus.UNKNOWN if network_failure else HealthStatus.HEALTHY),
+            message=("Not evaluated" if network_failure else "No rate limit detected"),
             details={"status_code": status_code} if status_code else {},
         ),
     ]
@@ -106,12 +108,6 @@ async def check_comicvine(registry: ProviderRegistry | None) -> CheckOutcome:
     if invalid_key:
         message = "API key invalid"
         guidance = "ComicVine rejected the configured API key. Update it in Settings > Metadata."
-    elif rate_limited:
-        message = "Rate limit reached"
-        guidance = (
-            "ComicVine is rate limiting Pullbox right now. Wait for the limit window "
-            "to reset before retrying metadata operations."
-        )
     elif network_failure:
         message = "API unreachable"
         guidance = (
@@ -138,6 +134,13 @@ async def check_comicvine(registry: ProviderRegistry | None) -> CheckOutcome:
         details={
             "checks": [_serialize_sub_check(check) for check in sub_checks],
             **provider_details,
+            **(
+                Signal.ATTENTION
+                if invalid_key
+                else Signal.UNAVAILABLE
+                if network_failure
+                else Signal(worst.value)
+            ).details(),
         },
         response_time_ms=health.response_time_ms,
         actionable_guidance=guidance,

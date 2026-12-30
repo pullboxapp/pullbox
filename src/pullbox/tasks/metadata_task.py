@@ -57,6 +57,10 @@ _METADATA_SERIES_SECONDS = 900.0
 _locg: LocgDiscovery | None = None
 
 
+def scheduled_locg() -> LocgDiscovery | None:
+    return _locg
+
+
 def bind_scheduled_locg(reader: LocgDiscovery | None) -> None:
     """Share the app's reader, cache, admission lane and limits; never build a second client."""
     global _locg

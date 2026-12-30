@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
@@ -15,6 +16,7 @@ from pullbox.services.health_helpers import (
     _serialize_download_client_summary,
     _serialize_sub_check,
 )
+from pullbox.services.health_signals import Signal, direct_signal, neutral
 from pullbox.services.health_types import CheckOutcome, SubCheckOutcome
 
 if TYPE_CHECKING:
@@ -53,6 +55,7 @@ async def check_download_clients(
                 check_name="connectivity",
                 status=HealthStatus.UNKNOWN,
                 message="Not configured",
+                details=Signal.DISABLED.details(),
                 actionable_guidance=(
                     "Configure a download client in Settings > Download Clients or a direct "
                     "provider in Settings > Direct Downloads."
@@ -105,12 +108,13 @@ async def check_download_clients(
         total_ms += outcome.response_time_ms
         if outcome.status == HealthStatus.HEALTHY:
             healthy_count += 1
-        else:
+        elif not neutral(outcome.details):
             flagged_names.append(outcome.subject_label or "Direct acquisition")
 
     total = len(subject_outcomes)
 
-    if flagged_names and healthy_count == 0:
+    details: dict[str, Any] = {"checks": summary_checks}
+    if flagged_names and len(flagged_names) == total:
         component_status = HealthStatus.UNHEALTHY
         message = (
             "All acquisition routes need attention"
@@ -130,12 +134,16 @@ async def check_download_clients(
             if direct_outcomes
             else f"Review {', '.join(flagged_names)} in Settings > Download Clients."
         )
-    elif healthy_count == 0:
+    elif healthy_count < total:
         component_status = HealthStatus.UNKNOWN
-        message = "No acquisition route has completed a health check"
-        guidance = (
-            "Test direct download providers and artifact hosts in Settings > Direct Downloads."
-        )
+        waiting = sum(o.details.get("state") == Signal.WAITING for o in direct_outcomes)
+        details.update((Signal.WAITING if waiting else Signal.UNCHECKED).details())
+        message = f"{healthy_count} of {total} acquisition routes verified."
+        if waiting:
+            message += f" {waiting} waiting."
+        if total - healthy_count - waiting:
+            message += f" {total - healthy_count - waiting} not checked."
+        guidance = ""
     else:
         component_status = HealthStatus.HEALTHY
         message = "All acquisition routes available" if direct_outcomes else "All clients reachable"
@@ -147,7 +155,7 @@ async def check_download_clients(
             check_name="connectivity",
             status=component_status,
             message=message,
-            details={"checks": summary_checks},
+            details=details,
             response_time_ms=total_ms,
             actionable_guidance=guidance,
         ),
@@ -329,7 +337,6 @@ async def _check_direct_download_subjects(session: AsyncSession) -> list[CheckOu
     from pullbox.models.direct_acquisition import (
         DirectArtifactHostKind,
         DirectHostConfig,
-        DirectHostReachabilityState,
         DirectProviderConfig,
     )
 
@@ -348,47 +355,38 @@ async def _check_direct_download_subjects(session: AsyncSession) -> list[CheckOu
         (
             await session.execute(
                 select(DirectHostConfig)
-                .where(DirectHostConfig.enabled.is_(True))
+                .where(
+                    DirectHostConfig.enabled.is_(True),
+                    DirectHostConfig.host_kind != DirectArtifactHostKind.GENERIC_HTTPS,
+                )
                 .order_by(DirectHostConfig.preference, DirectHostConfig.host_kind)
             )
         )
         .scalars()
         .all()
     )
-    hosts = []
-    for host in configured_hosts:
-        if host.host_kind is DirectArtifactHostKind.GENERIC_HTTPS:
-            host.reachability_state = DirectHostReachabilityState.NOT_CHECKED
-            continue
-        hosts.append(host)
-
     return [
         *(_direct_provider_outcome(provider) for provider in providers),
-        *(_direct_artifact_host_outcome(host) for host in hosts),
+        *(_direct_artifact_host_outcome(host) for host in configured_hosts),
     ]
 
 
 def _direct_provider_outcome(config: Any) -> CheckOutcome:
     """Build a health subject from a provider's last authenticated protocol test."""
-    from pullbox.models.direct_acquisition import DirectProviderState
-
-    status = {
-        DirectProviderState.HEALTHY: HealthStatus.HEALTHY,
-        DirectProviderState.DEGRADED: HealthStatus.DEGRADED,
-        DirectProviderState.RATE_LIMITED: HealthStatus.DEGRADED,
-        DirectProviderState.AUTHENTICATION_REQUIRED: HealthStatus.UNHEALTHY,
-        DirectProviderState.INCOMPATIBLE: HealthStatus.UNHEALTHY,
-        DirectProviderState.UNAVAILABLE: HealthStatus.UNHEALTHY,
-        DirectProviderState.DISABLED: HealthStatus.UNKNOWN,
-    }.get(config.state, HealthStatus.UNKNOWN)
     endpoint = _download_client_endpoint_details(config.endpoint)
+    signal, observed = direct_signal(config, datetime.now(UTC))
+    evidence = signal.details(observed)
+    status = signal.severity
     message = {
-        HealthStatus.HEALTHY: "Provider protocol is available",
-        HealthStatus.DEGRADED: "Provider is available with limits",
-        HealthStatus.UNHEALTHY: "Provider needs attention",
-        HealthStatus.UNKNOWN: "Provider has not completed a health check",
-    }[status]
+        Signal.HEALTHY: "Provider protocol is available",
+        Signal.ATTENTION: "Provider needs attention",
+        Signal.UNAVAILABLE: "Provider unavailable",
+        Signal.WAITING: "Provider rate limited",
+        Signal.UNCHECKED: "No current provider test in the last 24 hours",
+        Signal.DISABLED: "Provider disabled",
+    }[signal]
     sub_check = SubCheckOutcome(
+        details=evidence,
         check_name="provider_protocol",
         name="Provider protocol",
         status=status,
@@ -405,6 +403,7 @@ def _direct_provider_outcome(config: Any) -> CheckOutcome:
         subject_label=config.display_name,
         details={
             "checks": [_serialize_sub_check(sub_check)],
+            **evidence,
             "client_type": "direct_provider",
             "provider_id": config.provider_id,
             "url": config.endpoint,
@@ -416,7 +415,7 @@ def _direct_provider_outcome(config: Any) -> CheckOutcome:
         },
         actionable_guidance=(
             "Test or reconfigure this provider in Settings > Direct Downloads."
-            if status != HealthStatus.HEALTHY
+            if signal in (Signal.UNAVAILABLE, Signal.ATTENTION)
             else ""
         ),
         sub_checks=(sub_check,),
@@ -425,25 +424,21 @@ def _direct_provider_outcome(config: Any) -> CheckOutcome:
 
 def _direct_artifact_host_outcome(config: Any) -> CheckOutcome:
     """Build a health subject from an artifact host's persisted reachability."""
-    from pullbox.models.direct_acquisition import DirectHostReachabilityState
-
-    status = {
-        DirectHostReachabilityState.REACHABLE: HealthStatus.HEALTHY,
-        DirectHostReachabilityState.AUTHENTICATION_REQUIRED: HealthStatus.DEGRADED,
-        DirectHostReachabilityState.QUOTA_LIMITED: HealthStatus.DEGRADED,
-        DirectHostReachabilityState.NOT_REACHABLE: HealthStatus.UNHEALTHY,
-        DirectHostReachabilityState.UNAVAILABLE: HealthStatus.UNHEALTHY,
-        DirectHostReachabilityState.NOT_CHECKED: HealthStatus.UNKNOWN,
-    }.get(config.reachability_state, HealthStatus.UNKNOWN)
+    signal, observed = direct_signal(config, datetime.now(UTC))
+    evidence = signal.details(observed, config.quota_reset_at if signal == Signal.WAITING else None)
+    status = signal.severity
     host_name = config.host_kind.value.replace("_", " ").title()
     message = {
-        HealthStatus.HEALTHY: "Artifact host reachable",
-        HealthStatus.DEGRADED: "Artifact host needs account attention",
-        HealthStatus.UNHEALTHY: "Artifact host unavailable",
-        HealthStatus.UNKNOWN: "Artifact host has not been checked",
-    }[status]
+        Signal.HEALTHY: "Artifact host reachable",
+        Signal.ATTENTION: "Artifact host needs account attention",
+        Signal.UNAVAILABLE: "Artifact host unavailable",
+        Signal.WAITING: "Waiting for host quota reset",
+        Signal.UNCHECKED: "No current host check in the last 24 hours",
+        Signal.DISABLED: "Host disabled",
+    }[signal]
     subject_key = f"artifact-host:{config.host_kind.value}"
     sub_check = SubCheckOutcome(
+        details=evidence,
         check_name="artifact_host_reachability",
         name="Artifact host reachability",
         status=status,
@@ -460,6 +455,7 @@ def _direct_artifact_host_outcome(config: Any) -> CheckOutcome:
         subject_label=host_name,
         details={
             "checks": [_serialize_sub_check(sub_check)],
+            **evidence,
             "client_type": "artifact_host",
             "host_kind": config.host_kind.value,
             "preference": config.preference,
@@ -469,7 +465,7 @@ def _direct_artifact_host_outcome(config: Any) -> CheckOutcome:
         },
         actionable_guidance=(
             "Test or reconfigure this artifact host in Settings > Direct Downloads."
-            if status != HealthStatus.HEALTHY
+            if signal in (Signal.UNAVAILABLE, Signal.ATTENTION)
             else ""
         ),
         sub_checks=(sub_check,),

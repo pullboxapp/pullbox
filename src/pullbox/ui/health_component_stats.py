@@ -31,6 +31,8 @@ def health_component_card_stats(
     relative_time_label: Callable[[datetime, datetime], str],
 ) -> tuple[HealthComponentStatView, ...]:
     """Return the compact stats shown on component cards."""
+    if component_key == "metadata":
+        return _metadata_stats(checks, last_checked, current_time, relative_time_label)
     if component_key == "download_clients":
         return (
             HealthComponentStatView(label="Clients", value_label=str(len(checks))),
@@ -145,6 +147,8 @@ def health_component_detail_stats(
     relative_time_label: Callable[[datetime, datetime], str],
 ) -> tuple[HealthComponentStatView, ...]:
     """Return the larger stat strip shown in component detail."""
+    if component_key == "metadata":
+        return _metadata_stats(checks, last_checked, current_time, relative_time_label)
     attention_count = sum(1 for check in checks if check.status in {"degraded", "unhealthy"})
     if component_key == "indexers":
         raw_checks = _health_detail_checks(details)
@@ -205,6 +209,23 @@ def health_component_detail_stats(
     )
 
 
+def _metadata_stats(
+    checks: tuple[HealthCheckItemView, ...],
+    last_checked: datetime | None,
+    current_time: datetime,
+    relative_time_label: Callable[[datetime, datetime], str],
+) -> tuple[HealthComponentStatView, ...]:
+    return (
+        HealthComponentStatView(label="Source checks", value_label=str(len(checks))),
+        HealthComponentStatView(
+            label="Last review",
+            value_label=relative_time_label(last_checked, current_time)
+            if last_checked
+            else "Not yet",
+        ),
+    )
+
+
 def health_attention_label(
     checks: tuple[HealthCheckItemView, ...],
     *,
@@ -217,6 +238,10 @@ def health_attention_label(
         return f"{unhealthy} {down_noun}"
     if degraded:
         return f"{degraded} need review"
+    if any(check.status_label == "Waiting" for check in checks):
+        return "Waiting"
+    if any(check.status == "unknown" for check in checks):
+        return "Not checked"
     return "All clear"
 
 
@@ -226,6 +251,8 @@ def health_component_sublabel(
     details: object,
 ) -> str:
     """Return the compact monospace sublabel for a health component card."""
+    if component_key == "metadata":
+        return "Local catalogs and saved diagnostics"
     if component_key == "download_clients":
         return f"{len(checks)} clients"
     if component_key == "indexers":

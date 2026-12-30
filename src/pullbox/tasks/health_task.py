@@ -15,8 +15,10 @@ from pullbox.core.config_resolver import get_int_setting, load_system_config_val
 from pullbox.core.scheduler import TaskExecutionResult, scheduled_task
 from pullbox.database import get_session_factory
 from pullbox.models.health import HealthStatus
+from pullbox.services.health_live import run_live_check
 from pullbox.services.health_persistence import cleanup_health_history as cleanup_health_rows
 from pullbox.services.health_runtime import run_health_refresh
+from pullbox.services.health_signals import Signal, neutral
 
 logger = structlog.get_logger(__name__)
 
@@ -105,16 +107,77 @@ async def run_indexer_health_checks() -> TaskExecutionResult:
 
 
 @scheduled_task(
+    task_id="run_metadata_health_check",
+    trigger="interval",
+    display_name="Review Metadata Health",
+    minutes=5,
+)
+async def run_metadata_health_check() -> TaskExecutionResult:
+    """Review saved metadata diagnostics without contacting providers."""
+    return await _run_health_refresh(
+        component="metadata", event_name="metadata_health_check_complete"
+    )
+
+
+@scheduled_task(
     task_id="run_comicvine_health_check",
     trigger="interval",
     display_name="Check ComicVine Health",
     hours=8,
 )
 async def run_comicvine_health_check() -> TaskExecutionResult:
-    """Refresh ComicVine health."""
-    return await _run_health_refresh(
-        component="comicvine", event_name="comicvine_health_check_complete"
-    )
+    return await _live_health("comicvine_api")
+
+
+@scheduled_task(
+    task_id="run_metron_health_check",
+    trigger="interval",
+    display_name="Check Metron Health",
+    hours=8,
+)
+async def run_metron_health_check() -> TaskExecutionResult:
+    return await _live_health("metron_api")
+
+
+@scheduled_task(
+    task_id="run_gcd_api_health_check",
+    trigger="interval",
+    display_name="Check GCD API Health",
+    hours=8,
+)
+async def run_gcd_api_health_check() -> TaskExecutionResult:
+    return await _live_health("gcd_api_v2")
+
+
+@scheduled_task(
+    task_id="run_locg_health_check",
+    trigger="interval",
+    display_name="Check LOCG Metadata Health",
+    hours=8,
+)
+async def run_locg_health_check() -> TaskExecutionResult:
+    return await _live_health("locg")
+
+
+@scheduled_task(
+    task_id="run_locg_artwork_health_check",
+    trigger="interval",
+    display_name="Check LOCG Artwork Health",
+    hours=8,
+)
+async def run_locg_artwork_health_check() -> TaskExecutionResult:
+    return await _live_health("locg_artwork")
+
+
+async def _live_health(key: str) -> TaskExecutionResult:
+    result = await run_live_check(key)
+    review = result.state in {
+        Signal.ATTENTION,
+        Signal.UNAVAILABLE,
+        Signal.DEGRADED,
+        Signal.UNHEALTHY,
+    }
+    return TaskExecutionResult("review" if review else "completed", result.message)
 
 
 @scheduled_task(
@@ -178,10 +241,12 @@ async def _run_health_refresh(component: str | None, event_name: str) -> TaskExe
     for outcome in outcomes:
         outcome_component = str(getattr(outcome, "component", component or "health"))
         check_name = str(getattr(outcome, "check_name", "check"))
-        if outcome.status in attention_statuses:
+        if outcome.status in attention_statuses and not neutral(getattr(outcome, "details", None)):
             attention_checks.append(f"{outcome_component}.{check_name}:{outcome.status.value}")
         for sub_check in getattr(outcome, "sub_checks", ()):
-            if sub_check.status not in attention_statuses:
+            if sub_check.status not in attention_statuses or neutral(
+                getattr(sub_check, "details", None)
+            ):
                 continue
             attention_subchecks.append(
                 f"{outcome_component}.{check_name}.{sub_check.check_name}:{sub_check.status.value}"

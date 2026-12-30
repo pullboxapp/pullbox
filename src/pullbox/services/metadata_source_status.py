@@ -58,11 +58,23 @@ async def source_status(session: AsyncSession, *, gcd_api_enabled: bool) -> list
     result = describe_source_policies(
         [item.policy for item in runtime], gcd_api_enabled=gcd_api_enabled
     )
-    for item in result:
+    for item, source in zip(result, runtime, strict=True):
+        item._response_revision = source.policy.cache_revision
+        item.availability = item.availability or source.unavailable
         item.account = accounts.get(item.source.value)
-        if item.source is MetadataSource.METRON_API and item.account is not None:
-            metron = next(r for r in runtime if r.policy.source is item.source)
-            quota = (await read_budget(session, account_key(metron))).current(datetime.now(UTC))
+        if item.source is MetadataSource.METRON_API and item.availability is None:
+            now = datetime.now(UTC)
+            budget = await read_budget(session, account_key(source))
+            quota = budget.current(now)
+            if budget.blocked_until and budget.blocked_until > now:
+                if item.account is None:
+                    item.account = SourceAccountRead(
+                        status=SourceStatus.RATE_LIMITED,
+                        retry_at=budget.blocked_until,
+                        probe_until=None,
+                    )
+                elif not item.account.retry_at or item.account.retry_at < budget.blocked_until:
+                    item.account.retry_at = budget.blocked_until
             if quota.burst or quota.daily:
                 item.quota = quota
         item.deferred_series, item.deferred_work = counts.get(item.source.value, (0, 0))

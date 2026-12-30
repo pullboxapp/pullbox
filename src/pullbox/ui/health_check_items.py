@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from pullbox.core.duration_format import replace_duration_ms_tokens
+from pullbox.core.health_schedule import PROVIDERS
+from pullbox.services.health_signals import signal_label
 from pullbox.ui.health_data import _health_detail_checks
 from pullbox.ui.health_presenters import (
     HealthCheckItemView,
@@ -21,12 +23,15 @@ def build_health_checks_from_details(details: object) -> tuple[HealthCheckItemVi
         raw_message = str(raw_check.get("message") or "")
         message = replace_duration_ms_tokens(raw_message)
         response_ms = raw_check.get("response_time_ms")
+        source = str(raw_check.get("check_name"))
+        if source in PROVIDERS and isinstance(response_ms, int | float):
+            message = f"Response: {_health_response_label(response_ms)}. {message}"
         rendered.append(
             HealthCheckItemView(
-                key=f"check-{index}",
+                key=source if source in PROVIDERS else f"check-{index}",
                 name=str(raw_check.get("name") or "Check"),
                 status=status,
-                status_label=status.capitalize(),
+                status_label=signal_label(raw_check.get("details", raw_check), status),
                 pill_tone=_health_pill_tone(status),
                 led_tone=_health_led_tone(status),
                 message=message,

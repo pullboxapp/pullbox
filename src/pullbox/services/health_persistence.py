@@ -24,6 +24,12 @@ from pullbox.models.health import HealthCheckResult as HealthCheckResultModel
 from pullbox.models.health import HealthCurrentStatus as HealthCurrentStatusModel
 from pullbox.models.health import HealthIncident as HealthIncidentModel
 from pullbox.models.health import HealthStatus
+from pullbox.services.health_signals import (
+    current_summary,
+    neutral,
+    overall_status,
+    parse_health_details,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -58,24 +64,12 @@ class _CurrentHealthPayload:
 async def get_overall_health_status(session: AsyncSession) -> HealthStatus:
     """Return the worst status across current top-level component summaries."""
     result = await session.execute(
-        select(HealthCurrentStatusModel.status).where(
+        select(HealthCurrentStatusModel).where(
             HealthCurrentStatusModel.is_summary.is_(True),
             HealthCurrentStatusModel.subject_key_norm == "",
         )
     )
-    statuses = list(result.scalars().all())
-
-    if not statuses:
-        return HealthStatus.UNKNOWN
-
-    precedence = {
-        HealthStatus.UNHEALTHY: 3,
-        HealthStatus.DEGRADED: 2,
-        HealthStatus.UNKNOWN: 1,
-        HealthStatus.HEALTHY: 0,
-    }
-    worst: HealthStatus = max(statuses, key=lambda status: precedence.get(status, 0))
-    return worst
+    return overall_status(current_summary(row) for row in result.scalars())
 
 
 async def get_health_history(
@@ -140,18 +134,25 @@ async def cleanup_health_history(
 async def should_skip_comicvine_check(
     session: AsyncSession,
     *,
-    interval_minutes: int,
+    interval_minutes: float,
+    revision: int | None = None,
 ) -> bool:
     """Return True if the last ComicVine summary check is recent enough to reuse."""
     cutoff = datetime.now(UTC) - timedelta(minutes=interval_minutes)
-    stmt = select(HealthCurrentStatusModel.checked_at).where(
+    stmt = select(HealthCurrentStatusModel.checked_at, HealthCurrentStatusModel.details_json).where(
         HealthCurrentStatusModel.component == "comicvine",
         HealthCurrentStatusModel.is_summary.is_(True),
         HealthCurrentStatusModel.subject_key_norm == "",
     )
     result = await session.execute(stmt)
-    last_checked: datetime | None = result.scalar_one_or_none()
-    if last_checked is None:
+    row = result.one_or_none()
+    if row is None:
+        return False
+    last_checked, details = row
+    if (
+        revision is not None
+        and (parse_health_details(details) or {}).get("source_revision") != revision
+    ):
         return False
     cutoff_naive = cutoff.replace(tzinfo=None)
     checked_naive = last_checked.replace(tzinfo=None)
@@ -262,7 +263,10 @@ def stage_health_outcome_rows(
                     status=sub_check.status,
                     message=sub_check.message,
                     details_json=_details_to_json(sub_check.details),
-                    response_time_ms=sub_check.response_time_ms,
+                    # A local review is not another upstream measurement.
+                    response_time_ms=None
+                    if sub_check.details.get("timing_reused")
+                    else sub_check.response_time_ms,
                     run_id=run_id,
                     is_summary=False,
                     checked_at=checked_at,
@@ -388,7 +392,13 @@ async def update_health_incidents(
                 incident.last_details_json = payload.details_json
                 incident.last_response_time_ms = payload.response_time_ms
                 incident.last_run_id = payload.run_id
-        elif payload.status == HealthStatus.HEALTHY and incident is not None:
+        elif incident is not None and (
+            payload.status == HealthStatus.HEALTHY
+            or (
+                payload.status == HealthStatus.UNKNOWN
+                and neutral(parse_health_details(payload.details_json))
+            )
+        ):
             incident.resolved_at = checked_at
 
 

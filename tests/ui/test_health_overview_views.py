@@ -60,12 +60,13 @@ async def test_build_health_view_orders_components_and_computes_overview_counts(
     )
 
     assert health_view.overall_status == "unhealthy"
-    assert health_view.total_monitors == 7
-    assert health_view.total_checks == 7
+    assert health_view.total_monitors == 8
+    assert health_view.total_checks == 8
     assert [component.key for component in health_view.components] == [
         "database",
         "filesystem",
         "comicvine",
+        "metadata",
         "download_clients",
         "indexers",
         "scheduler",
@@ -77,9 +78,9 @@ async def test_build_health_view_orders_components_and_computes_overview_counts(
     assert [
         (gauge.key, gauge.value_label, gauge.stroke_offset) for gauge in health_view.gauges
     ] == [
-        ("healthy", "1", 0.14),
+        ("healthy", "1", 0.12),
         ("degraded", "0", 0),
-        ("unhealthy", "1", 0.14),
+        ("unhealthy", "1", 0.12),
     ]
     assert [(item.key, item.value_label, item.delta_label) for item in health_view.scoreboard] == [
         ("searches", "4", "Recorded"),

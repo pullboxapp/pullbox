@@ -12,7 +12,7 @@ import platform
 import sys
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import structlog
 from fastapi import APIRouter, Query
@@ -47,6 +47,10 @@ from pullbox.services.database_optimization_service import (
 from pullbox.services.health_helpers import _sqlite_database_path
 from pullbox.services.health_runtime import run_health_refresh
 from pullbox.services.health_service import HealthService
+from pullbox.services.health_signals import HEALTH_COMPONENT_ORDER as _COMPONENT_ORDER
+from pullbox.services.health_signals import current_summary as _summary_row_to_component_detail
+from pullbox.services.health_signals import overall_status
+from pullbox.services.health_signals import parse_health_details as _parse_health_details_json
 from pullbox.utilities.models import JobState, UtilityJob
 
 logger = structlog.get_logger(__name__)
@@ -56,18 +60,7 @@ router = APIRouter(tags=["health"], include_in_schema=False)
 _started_at: datetime = datetime.now(UTC)
 
 # Components that the health engine knows about
-_KNOWN_COMPONENTS = frozenset(
-    {"database", "filesystem", "comicvine", "download_clients", "indexers", "scheduler", "system"}
-)
-_COMPONENT_ORDER = (
-    "database",
-    "filesystem",
-    "comicvine",
-    "download_clients",
-    "indexers",
-    "scheduler",
-    "system",
-)
+_KNOWN_COMPONENTS = frozenset(_COMPONENT_ORDER)
 
 _DATABASE_OPTIMIZE_BLOCKING_IMPORT_STATUSES = frozenset(
     {
@@ -165,17 +158,17 @@ async def health_overview(
 
     # Summary counts
     summary = HealthSummary(
-        healthy=sum(1 for row in rows if row.status == HealthStatus.HEALTHY),
-        degraded=sum(1 for row in rows if row.status == HealthStatus.DEGRADED),
-        unhealthy=sum(1 for row in rows if row.status == HealthStatus.UNHEALTHY),
-        unknown=sum(1 for row in rows if row.status == HealthStatus.UNKNOWN),
+        healthy=sum(1 for row in components if row.status == HealthStatus.HEALTHY),
+        degraded=sum(1 for row in components if row.status == HealthStatus.DEGRADED),
+        unhealthy=sum(1 for row in components if row.status == HealthStatus.UNHEALTHY),
+        unknown=sum(1 for row in components if row.status == HealthStatus.UNKNOWN),
         total_check_time_ms=round(
             sum(float(row.response_time_ms or 0.0) for row in rows),
             1,
         ),
     )
 
-    overall = await HealthService.get_overall_status(session)
+    overall = overall_status(components)
     timestamp = max((row.checked_at for row in rows), default=datetime.now(UTC))
 
     response = HealthCheckResponse(
@@ -266,7 +259,7 @@ async def health_component(
 
     response = HealthComponentResponse(
         component=component,
-        status=row.status,
+        status=_summary_row_to_component_detail(row).status,
         checks=checks,
     )
     return JSONResponse(content=response.model_dump(mode="json"), status_code=200)
@@ -380,10 +373,25 @@ async def health_refresh(
         "healthy": sum(1 for o in top_level_outcomes if o.status == HealthStatus.HEALTHY),
         "degraded": sum(1 for o in top_level_outcomes if o.status == HealthStatus.DEGRADED),
         "unhealthy": sum(1 for o in top_level_outcomes if o.status == HealthStatus.UNHEALTHY),
+        "unknown": sum(1 for o in top_level_outcomes if o.status == HealthStatus.UNKNOWN),
         "total_checks": len(top_level_outcomes),
     }
     logger.info("health_refresh_triggered", **summary)
     return JSONResponse(content={"message": "Health checks completed", **summary}, status_code=200)
+
+
+@router.post("/health/metadata/{source}/check")
+async def provider_health_check(source: str, _user: InteractiveOperatorUser) -> JSONResponse:
+    """Check only the requested remote source, never an entire provider group."""
+    from pullbox.core.health_schedule import PROVIDERS
+    from pullbox.services.health_live import run_live_check
+
+    if source not in PROVIDERS or source == "comicvine_api":
+        return JSONResponse(content={"detail": "Unknown metadata check."}, status_code=404)
+    result = await run_live_check(source, manual=True)
+    return JSONResponse(
+        content={"state": result.state, "message": result.message, "attempted": result.attempted}
+    )
 
 
 @router.post("/health/{component}/refresh")
@@ -403,6 +411,7 @@ async def health_component_refresh(
         "healthy": sum(1 for o in outcomes if o.status == HealthStatus.HEALTHY),
         "degraded": sum(1 for o in outcomes if o.status == HealthStatus.DEGRADED),
         "unhealthy": sum(1 for o in outcomes if o.status == HealthStatus.UNHEALTHY),
+        "unknown": sum(1 for o in outcomes if o.status == HealthStatus.UNKNOWN),
         "total_checks": len(outcomes),
     }
     logger.info("health_component_refresh_triggered", component=component, **summary)
@@ -468,17 +477,6 @@ async def system_status(
 # ── Helpers ──────────────────────────────────────────────────────────
 
 
-def _parse_health_details_json(details_json: str | None) -> dict[str, Any] | None:
-    """Safely deserialize persisted health details."""
-    if not details_json:
-        return None
-    try:
-        parsed = json.loads(details_json)
-    except (json.JSONDecodeError, TypeError):
-        return None
-    return parsed if isinstance(parsed, dict) else None
-
-
 def _coerce_health_status(value: object) -> HealthStatus:
     """Normalize persisted status strings into the enum."""
     if isinstance(value, HealthStatus):
@@ -489,24 +487,11 @@ def _coerce_health_status(value: object) -> HealthStatus:
         return HealthStatus.UNKNOWN
 
 
-def _summary_row_to_component_detail(row: HealthCurrentStatusModel) -> HealthComponentDetail:
-    """Convert a persisted component summary row into the overview schema."""
-    return HealthComponentDetail(
-        component=row.component,
-        status=row.status,
-        message=row.message,
-        details=_parse_health_details_json(row.details_json),
-        response_time_ms=round(float(row.response_time_ms or 0.0), 1),
-        last_checked=row.checked_at,
-        actionable_guidance=None,
-    )
-
-
 def _component_checks_from_summary_row(
     row: HealthCurrentStatusModel,
 ) -> list[HealthComponentDetail]:
     """Return component check details from a persisted summary row."""
-    details = _parse_health_details_json(row.details_json)
+    details = _summary_row_to_component_detail(row).details
     raw_checks = details.get("checks") if isinstance(details, Mapping) else None
     if isinstance(raw_checks, Sequence):
         checks: list[HealthComponentDetail] = []

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from math import ceil
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
@@ -99,6 +100,9 @@ def _serialize_download_client_summary(outcome: CheckOutcome) -> dict[str, Any]:
     if outcome.response_time_ms:
         payload["response_time_ms"] = round(outcome.response_time_ms, 1)
     if outcome.details:
+        for key in ("state", "observed_at", "resume_at"):
+            if key in outcome.details:
+                payload[key] = outcome.details[key]
         payload.update(
             {
                 "client_type": outcome.details.get("client_type"),
@@ -281,6 +285,18 @@ def _status_for_latency(
     if elapsed_ms > degraded_ms:
         return HealthStatus.DEGRADED
     return HealthStatus.HEALTHY
+
+
+def provider_latency(elapsed_ms: float) -> HealthStatus:
+    """Grade an actual metadata exchange, not the work queued around it."""
+    return _status_for_latency(elapsed_ms, degraded_ms=2000.0, unhealthy_ms=5000.0)
+
+
+def health_duration(elapsed_ms: float) -> str:
+    """Keep rounding to tenths from hiding a crossed response threshold."""
+    if provider_latency(elapsed_ms) != provider_latency(round(elapsed_ms, -2)):
+        return f"{ceil(elapsed_ms) / 1000:.3f}s"
+    return format_duration_ms(elapsed_ms)
 
 
 def _sqlite_database_path(session: AsyncSession) -> Path | None:

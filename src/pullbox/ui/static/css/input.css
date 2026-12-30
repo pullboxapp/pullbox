@@ -3077,6 +3077,16 @@
   .health-check-row__message {
     @apply min-w-0 flex-1 text-xs leading-5 text-pb-text-dim;
   }
+  @media (width < 40rem) {
+    .health-check-list--resources .health-check-row {
+      grid-template-columns: 8px minmax(0, 1fr) auto;
+      @apply gap-y-1;
+    }
+    .health-check-list--resources .health-check-row__message {
+      grid-column: 2 / -1;
+      grid-row: 2;
+    }
+  }
   .health-check-list--database-metrics .health-check-row__name {
     @apply justify-self-start text-left;
   }

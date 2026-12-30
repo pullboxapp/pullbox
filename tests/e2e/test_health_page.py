@@ -12,6 +12,22 @@ pytestmark = pytest.mark.e2e
 class TestHealthPage:
     """Behavior-first E2E checks for the health shell."""
 
+    def test_resource_check_shows_scope_and_swap_activity(self, authed_page, seeded_server):
+        page = authed_page
+        page.goto(f"{seeded_server}/health/system")
+        with page.expect_response("**/api/v1/health/system/refresh") as refreshed:
+            page.get_by_test_id("health-detail-refresh-button").click()
+        assert refreshed.value.status == 200
+        card = page.get_by_test_id("health-component-detail-system")
+        card.get_by_text("Swap usage alone", exact=False).wait_for()
+        swap = card.locator(".health-check-row").filter(has_text="Swap pressure")
+        message = swap.locator(".health-check-row__message").inner_text()
+        assert message.startswith(("Host:", "Container:", "Docker VM:", "Shared Linux:"))
+        page.set_viewport_size({"width": 390, "height": 844})
+        reading = swap.locator(".health-check-row__message").bounding_box()
+        row = swap.bounding_box()
+        assert row and reading and reading["width"] > row["width"] * 0.75
+
     def test_health_renders_stable_shell(
         self,
         authed_page,
@@ -28,6 +44,35 @@ class TestHealthPage:
         assert health.footer_dock.is_visible()
         assert health.status_region.is_visible()
         assert health.get_component_count() >= 1
+
+    def test_metadata_diagnostics_recheck_only_the_saved_sources(
+        self,
+        authed_page,
+        seeded_server: str,
+    ) -> None:
+        health = HealthPage(authed_page, seeded_server)
+        health.goto()
+        authed_page.locator('[data-testid="health-component-card-metadata"]').click()
+        authed_page.wait_for_url("**/health/metadata")
+        with authed_page.expect_response(
+            lambda r: (
+                r.url.endswith("/api/v1/health/metadata/refresh") and r.request.method == "POST"
+            )
+        ) as response:
+            authed_page.locator('[data-testid="health-detail-refresh-button"]').click()
+        assert response.value.status == 200
+        card = authed_page.locator('[data-testid="health-component-detail-metadata"]')
+        checks = card.locator(".health-check-row__name")
+        checks.get_by_text("LOCG artwork", exact=True).wait_for()
+        for name in (
+            "Comic Vine Local",
+            "Metron",
+            "GCD Local",
+            "GCD API",
+            "LOCG metadata",
+        ):
+            assert checks.get_by_text(name, exact=True).is_visible()
+        assert card.get_by_text("Last review", exact=True).is_visible()
 
     def test_health_manual_refresh_keeps_shell_stable(
         self,

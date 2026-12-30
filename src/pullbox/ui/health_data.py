@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 from typing import cast as typing_cast
@@ -12,12 +11,13 @@ from sqlalchemy import ColumnElement, String, asc, cast, desc, func, select
 
 from pullbox.models.health import HealthCheckResult as HealthCheckResultModel
 from pullbox.models.health import HealthCurrentStatus as HealthCurrentStatusModel
-from pullbox.models.health import HealthStatus
+from pullbox.services.health_signals import current_summary, overall_status, parse_health_details
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 _HEALTH_HISTORY_SORT_DEFAULT = "-checked_at"
+_parse_health_details_json = parse_health_details
 _HEALTH_HISTORY_SORT_FIELDS = frozenset({"checked_at", "check_name", "status", "response_time_ms"})
 
 
@@ -30,34 +30,23 @@ async def _load_health_data(
         HealthCurrentStatusModel.subject_key_norm == "",
     )
     result = await session.execute(stmt)
-    rows = list(result.scalars().all())
+    rows = [current_summary(row) for row in result.scalars()]
 
     components: list[object] = []
-    precedence = {
-        HealthStatus.UNHEALTHY: 3,
-        HealthStatus.DEGRADED: 2,
-        HealthStatus.UNKNOWN: 1,
-        HealthStatus.HEALTHY: 0,
-    }
-    worst_status = HealthStatus.HEALTHY
 
     for row in rows:
-        details = _parse_health_details_json(row.details_json)
         components.append(
             {
                 "component": row.component,
                 "status": row.status.value,
                 "message": row.message,
                 "response_time_ms": row.response_time_ms,
-                "last_checked": row.checked_at,
+                "last_checked": row.last_checked,
                 "actionable_guidance": None,
-                "details": details,
+                "details": row.details,
             }
         )
-        if precedence.get(row.status, 0) > precedence.get(worst_status, 0):
-            worst_status = row.status
-
-    overall = worst_status.value if rows else "unknown"
+    overall = overall_status(rows).value
     return components, overall
 
 
@@ -159,17 +148,6 @@ async def _health_history_prefers_subchecks(
         or 0
     )
     return subcheck_count > 0
-
-
-def _parse_health_details_json(details_json: str | None) -> dict[str, object] | None:
-    """Safely deserialize persisted health details JSON."""
-    if not details_json:
-        return None
-    try:
-        parsed = json.loads(details_json)
-    except (json.JSONDecodeError, TypeError):
-        return None
-    return parsed if isinstance(parsed, dict) else None
 
 
 def _health_detail_checks(details: object) -> tuple[Mapping[str, object], ...]:
