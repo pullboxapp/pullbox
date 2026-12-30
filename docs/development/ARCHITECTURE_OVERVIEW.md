@@ -1144,6 +1144,19 @@ saved online and direct-download successes older than 24 hours do not establish
 current availability. Waiting, disabled and not-checked states are neutral, not
 incidents. An unexplained unknown status remains visible.
 
+Settings links to the saved Health results for metadata sources, indexers,
+search managers, clients and direct download routes. Opening Settings does
+not run connection tests. Explicit test feedback is separate from Health;
+browser cookies cannot override a saved result. Direct providers and hosts
+use the same freshness rules on both pages, without a new probe.
+
+On the detail page for a client, manager or indexer, Recheck targets only
+that configured service. A known manager outage blocks its dependent check
+until the manager recovers. The component summary combines the new result
+with saved peer observations, without advancing their timestamps, rewriting
+their history or closing their incidents. A disabled or missing target never
+falls back to a group check.
+
 Sync New Issues, Refresh Metadata and Search Wanted share their committed
 checkpoints with Background Activity and the read-only Utilities queue.
 These are projections, not executable utility jobs. A wait is visible without

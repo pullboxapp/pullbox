@@ -1614,7 +1614,7 @@ function healthPage(config) {
     },
 
     currentSubjectKey: function () {
-      if (cfg.subjectKey) {
+      if (typeof cfg.subjectKey === "string") {
         return cfg.subjectKey;
       }
       var match = window.location.pathname.match(/^\/health\/[^/?#]+\/([^/?#]+)/);
@@ -1623,6 +1623,10 @@ function healthPage(config) {
 
     refreshEndpoint: function () {
       var componentKey = this.currentComponentKey();
+      var subject = this.currentSubjectKey();
+      if (subject && (componentKey === "indexers" || componentKey === "download_clients")) {
+        return "/api/v1/health/" + componentKey + "/" + encodeURIComponent(subject) + "/refresh";
+      }
       if (componentKey) {
         return "/api/v1/health/" + encodeURIComponent(componentKey) + "/refresh";
       }
@@ -1664,12 +1668,18 @@ function healthPage(config) {
           method: "POST",
           headers: { "X-CSRF-Token": this.csrfToken() },
         });
+        if (resp.status === 404 && this.currentSubjectKey()) {
+          throw new Error("This service is no longer available. Check its configuration in Settings.");
+        }
         if (!resp.ok) {
           throw new Error("Health refresh failed.");
         }
-        if (this.checkingSource) {
+        if (this.checkingSource || this.currentSubjectKey()) {
           var result = await resp.json();
-          this.dispatchToast(result.message, result.state === "healthy" ? "success" : "warning");
+          var neutral = ["waiting", "disabled", "not_checked", "unknown"].includes(result.state);
+          var level = result.state === "healthy" ? "success" : neutral ? "info" : "warning";
+          var message = level === "warning" ? "Check complete. Review the service details." : "Check complete.";
+          this.dispatchToast(result.message || message, level);
         } else {
           this.dispatchToast("Health checks completed.", "success");
         }

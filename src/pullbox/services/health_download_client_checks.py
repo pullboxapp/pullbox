@@ -36,16 +36,18 @@ async def check_download_clients(
     check_subject: Callable[[DownloadClientConfig, DownloadClient], Awaitable[CheckOutcome]],
     bootstrap_outcome: Callable[[DownloadClientConfig, Mapping[str, str]], CheckOutcome],
     unknown_outcome: Callable[[DownloadClientConfig], CheckOutcome],
+    config_id: int | None = None,
 ) -> list[CheckOutcome]:
     """Test download clients as a grouped multi-entity health component."""
     from pullbox.models.client import DownloadClientConfig
     from pullbox.models.download import DownloadClientType
 
-    result = await session.execute(
-        select(DownloadClientConfig).where(DownloadClientConfig.enabled.is_(True))
-    )
+    query = select(DownloadClientConfig).where(DownloadClientConfig.enabled.is_(True))
+    if config_id is not None:
+        query = query.where(DownloadClientConfig.id == config_id)
+    result = await session.execute(query)
     client_configs = list(result.scalars().all())
-    direct_outcomes = await _check_direct_download_subjects(session)
+    direct_outcomes = await _check_direct_download_subjects(session) if config_id is None else []
     bootstrap_checks = list(bootstrap_errors.get("download_clients", []))
 
     if not client_configs and not direct_outcomes:

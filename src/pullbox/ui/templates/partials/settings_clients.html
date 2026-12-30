@@ -22,6 +22,8 @@
 } -%}
 
 <div class="space-y-6 pt-6" x-data="clientsSettings()">
+{% from "components/settings_health.html" import badge %}
+{% set health = subject_health|default({}) %}
   <section class="section-card" data-testid="settings-clients-registry-card">
     {% call section_header(
       title="Client registry",
@@ -59,12 +61,12 @@
           {% for c in clients %}
           {%- set ct = c.client_type.value -%}
           {%- set client_status = client_status_seed.get(c.id) if client_status_seed is defined else none -%}
-          {%- set client_status_healthy = client_status.get('healthy') if client_status else none -%}
           {%- set client_status_message = client_status.get('message') if client_status else '' -%}
           <article
             @click="openEdit({{ c.id }})"
             role="button"
             data-testid="settings-clients-registry-entry"
+            id="health-clients-{{ c.id }}"
             class="settings-connection-card {% if not c.enabled %}settings-connection-card-muted{% endif %}"
           >
             <div class="flex items-start gap-4">
@@ -100,25 +102,18 @@
                     <span class="pill pill-purple">Priority {{ c.priority }}</span>
                     {% if c.enabled %}
                       <span class="pill pill-success">Enabled</span>
+                      {{ badge(health.get(c.id|string), 'settings-clients-health-' ~ c.id, c.name, '/health/download_clients/' ~ c.id) }}
                     {% else %}
-                      <span class="pill pill-warning">Disabled</span>
+                      <span class="pill pill-neutral">Disabled</span>
                     {% endif %}
-                    <span
-                      data-testid="settings-clients-health-{{ c.id }}"
-                      class="pill {% if client_status_healthy is sameas true %}pill-success{% elif client_status_healthy is sameas false %}pill-error{% else %}pill-info{% endif %}"
-                      :class="testResults[{{ c.id }}]
-                        ? (testResults[{{ c.id }}].healthy ? 'pill-success' : 'pill-error')
-                        : 'pill-info'"
-                      x-text="testResults[{{ c.id }}]
-                        ? (testResults[{{ c.id }}].healthy ? 'Healthy' : 'Issue')
-                        : 'Pending'"
-                      >{% if client_status_healthy is sameas true %}Healthy{% elif client_status_healthy is sameas false %}Issue{% else %}Pending{% endif %}</span>
+                    <span x-cloak x-show="testedNow[{{ c.id }}]" class="text-xs text-pb-text-sec" role="status"
+                          x-text="testResults[{{ c.id }}]?.healthy ? 'Test passed' : 'Test failed'"></span>
                   </div>
                   <p
                     data-testid="settings-clients-version-{{ c.id }}"
-                    class="shrink-0 text-right font-mono text-[11px] leading-5 text-pb-text-dim"
+                    class="min-w-0 break-words text-right font-mono text-[11px] leading-5 text-pb-text-dim"
                     x-text="clientVersionLabel({{ c.id }})"
-                  >{{ client_status_message or 'Version pending' }}</p>
+                  >{% if client_status_message %}Last test: {{ client_status_message }}{% endif %}</p>
                 </div>
               </div>
             </div>
@@ -1091,7 +1086,7 @@ function clientsSettings() {
     existingTypes: [{% for c in clients %}'{{ c.client_type.value }}'{% if not loop.last %}, {% endif %}{% endfor %}],
     testResults: {{ client_status_seed|default({}, true)|tojson }},
     testingAll: false,
-    statusCacheCookieName: 'pb_client_status_cache',
+    testedNow: {},
 
     healthyClientCount() {
       return Object.values(this.testResults).filter(result => result && result.healthy).length;
@@ -1099,37 +1094,12 @@ function clientsSettings() {
 
     clientVersionLabel(clientId) {
       const result = this.testResults?.[clientId];
-      if (!result) return 'Version pending';
-      if (!result.message) return 'Version unavailable';
-      return result.message;
-    },
-
-    persistClientStatusCache() {
-      try {
-        const payload = {};
-        Object.entries(this.testResults || {}).forEach(([clientId, result]) => {
-          if (
-            result
-            && typeof result === 'object'
-            && typeof result.healthy === 'boolean'
-            && typeof result.message === 'string'
-            && result.message.trim()
-          ) {
-            payload[clientId] = {
-              healthy: result.healthy,
-              message: result.message.trim(),
-            };
-          }
-        });
-        document.cookie = `${this.statusCacheCookieName}=${encodeURIComponent(JSON.stringify(payload))}; Max-Age=2592000; Path=/; SameSite=Lax`;
-      } catch (_error) {
-        // Ignore cache persistence problems; the live status UI still works.
-      }
+      return result?.message ? 'Last test: ' + result.message : '';
     },
 
     setClientResult(clientId, result) {
       this.testResults[clientId] = result;
-      this.persistClientStatusCache();
+      this.testedNow[clientId] = true;
     },
 
     failingClientCount() {
@@ -1138,11 +1108,6 @@ function clientsSettings() {
 
     testedClientCount() {
       return Object.keys(this.testResults).length;
-    },
-
-    init() {
-      this.persistClientStatusCache();
-      {% if clients %}this._silentTestAll();{% endif %}
     },
 
     showModal: false,
@@ -1538,13 +1503,6 @@ function clientsSettings() {
         .finally(() => { this.testingAll = false; });
     },
 
-    _silentTestAll() {
-      fetch('/api/v1/clients', {
-        headers: { 'X-CSRF-Token': '{{ csrf_token }}' },
-      })
-        .then(r => r.json())
-        .then(clients => this.runClientChecksSequentially(clients));
-    },
 
     saveConfig(formEl) {
       const values = {};

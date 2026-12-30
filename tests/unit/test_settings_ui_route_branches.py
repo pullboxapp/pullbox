@@ -90,7 +90,7 @@ async def test_settings_runtime_seams_require_configuration(
     assert settings_routes._normalize_settings_tab("resolvers") == "resolvers"
 
 
-def test_status_seed_helpers_prefer_live_state_then_cookie_cache() -> None:
+def test_status_seed_helpers_ignore_browser_health_cookies() -> None:
     now = datetime.now(UTC)
     request = _request(
         cookies={
@@ -152,11 +152,10 @@ def test_status_seed_helpers_prefer_live_state_then_cookie_cache() -> None:
     assert client_seed == {
         1: {"healthy": True, "message": "OK"},
         2: {"healthy": False, "message": "Broken"},
-        3: {"healthy": True, "message": "Cached"},
     }
 
     indexer_seed = settings_routes.load_indexer_status_seed(request, indexers)
-    assert indexer_seed == {10: True, 11: False, 12: False}
+    assert indexer_seed == {10: True, 12: False}
 
     invalid_cookie_request = _request(
         cookies={
@@ -166,6 +165,11 @@ def test_status_seed_helpers_prefer_live_state_then_cookie_cache() -> None:
     )
     assert settings_routes.load_client_status_seed(invalid_cookie_request, [clients[2]]) == {}
     assert settings_routes.load_indexer_status_seed(invalid_cookie_request, [indexers[1]]) == {}
+
+    clients[0].last_success_at = indexers[0].last_success_at = now - timedelta(days=2)
+    clients[1].enabled = indexers[2].enabled = False
+    assert settings_routes.load_client_status_seed(request, clients) == {}
+    assert settings_routes.load_indexer_status_seed(request, indexers) == {}
 
 
 @pytest.mark.asyncio

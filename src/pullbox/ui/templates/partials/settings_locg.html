@@ -114,7 +114,7 @@
         <p class="p-5 text-sm text-pb-success" x-cloak x-show="resumed" role="status">Live lookups resumed. Existing request limits still apply.</p>
       {% endif %}
       {% call settings_row(label="Artwork requests", title_tag="span", help="Thumbnails and full-size covers download one at a time, at least " ~ locg_artwork_interval ~ " seconds apart. Cached images do not count.") %}
-        <div class="w-full max-w-xl space-y-1 text-sm text-pb-text-sec" data-testid="locg-artwork">
+        <div class="w-full max-w-xl space-y-1 text-sm text-pb-text-sec" id="locg-artwork" data-testid="locg-artwork">
           {% if locg_artwork %}
             <p class="font-medium text-pb-text">{{ locg_artwork.total }} request{{ '' if locg_artwork.total == 1 else 's' }}: {{ locg_artwork.thumbnails }} thumbnail{{ '' if locg_artwork.thumbnails == 1 else 's' }}, {{ locg_artwork.total - locg_artwork.thumbnails }} full-size</p>
             <p>{{ locg_artwork.cache_hits }} thumbnail cache hit{{ '' if locg_artwork.cache_hits == 1 else 's' }} since tracking began.</p>

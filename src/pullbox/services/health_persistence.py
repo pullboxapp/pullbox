@@ -167,6 +167,7 @@ async def persist_health_outcomes(
     retry_delay: Callable[[int], float] = sqlite_lock_retry_delay,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     lock_retry_attempts: int = SQLITE_LOCK_RETRY_ATTEMPTS,
+    only_subject: str | None = None,
 ) -> None:
     """Write check outcomes to history and current-state tables."""
     now = datetime.now(UTC)
@@ -193,12 +194,14 @@ async def persist_health_outcomes(
             await upsert_health_current_status_rows(
                 active_session,
                 outcomes,
+                only_subject=only_subject,
                 run_id=run_id,
                 checked_at=now,
             )
             await update_health_incidents(
                 active_session,
                 outcomes,
+                only_subject=only_subject,
                 run_id=run_id,
                 checked_at=now,
             )
@@ -278,6 +281,7 @@ async def upsert_health_current_status_rows(
     session: AsyncSession,
     outcomes: list[CheckOutcome],
     *,
+    only_subject: str | None = None,
     run_id: str,
     checked_at: datetime,
 ) -> None:
@@ -296,6 +300,8 @@ async def upsert_health_current_status_rows(
     }
 
     for identity, stale_row in existing.items():
+        if only_subject is not None and stale_row.subject_key != only_subject:
+            continue
         if identity not in current_identities:
             await session.delete(stale_row)
 
@@ -328,6 +334,7 @@ async def update_health_incidents(
     session: AsyncSession,
     outcomes: list[CheckOutcome],
     *,
+    only_subject: str | None = None,
     run_id: str,
     checked_at: datetime,
 ) -> None:
@@ -353,6 +360,8 @@ async def update_health_incidents(
     }
 
     for identity, retired_incident in active.items():
+        if only_subject is not None and retired_incident.subject_key != only_subject:
+            continue
         if identity not in current_identities:
             retired_incident.resolved_at = checked_at
 
@@ -421,7 +430,11 @@ def _current_health_payloads(
                 subject_label=outcome.subject_label,
                 status=outcome.status,
                 message=outcome.message,
-                details_json=_details_to_json(outcome.details),
+                details_json=_details_to_json(
+                    {**outcome.details, "actionable_guidance": outcome.actionable_guidance}
+                    if outcome.subject_key and outcome.actionable_guidance
+                    else outcome.details
+                ),
                 response_time_ms=outcome.response_time_ms,
                 run_id=run_id,
                 is_summary=True,

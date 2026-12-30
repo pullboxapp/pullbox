@@ -22,14 +22,19 @@
   'newznab': 'hover:border-pb-info/40 hover:bg-pb-info-dim',
   'torznab': 'hover:border-pb-success/40 hover:bg-pb-success-dim'
 } -%}
+{% from "components/settings_health.html" import badge %}
+{% set health = subject_health|default({}) %}
 <div class="space-y-6 pt-6" x-data="indexersSettings()">
-  <section class="section-card" data-testid="settings-indexers-prowlarr-card">
+  <section id="health-indexers-prowlarr" class="section-card" data-testid="settings-indexers-prowlarr-card">
     {% call section_header(
       title="Prowlarr connection",
       eyebrow="Sync",
       title_style="plain",
       attrs='data-testid="settings-indexers-prowlarr-header"'
     ) %}
+      {% if configs.get('prowlarr_url') and configs.get('has_prowlarr_api_key') %}
+        {{ badge(health.get('prowlarr'), 'settings-manager-health-prowlarr', 'Prowlarr', '/health/indexers/prowlarr') }}
+      {% endif %}
       <button
         @click="syncProwlarr()"
         :disabled="prowlarr.syncing || !prowlarrReady()"
@@ -113,13 +118,16 @@
     </form>
   </section>
 
-  <section class="section-card" data-testid="settings-indexers-jackett-card">
+  <section id="health-indexers-jackett" class="section-card" data-testid="settings-indexers-jackett-card">
     {% call section_header(
       title="Jackett connection",
       eyebrow="Sync",
       title_style="plain",
       attrs='data-testid="settings-indexers-jackett-header"'
     ) %}
+      {% if configs.get('jackett_url') and configs.get('has_jackett_api_key') %}
+        {{ badge(health.get('jackett'), 'settings-manager-health-jackett', 'Jackett', '/health/indexers/jackett') }}
+      {% endif %}
       <button
         @click="syncJackett()"
         :disabled="jackett.syncing || !jackettReady()"
@@ -247,11 +255,11 @@
         {% if indexers %}
           {% for idx in indexers %}
           {%- set indexer_type = idx.indexer_type.value -%}
-          {%- set indexer_status = indexer_status_seed.get(idx.id) if indexer_status_seed is defined else none -%}
           <article
             @click="openEdit({{ idx.id }})"
             role="button"
             data-testid="settings-indexers-registry-entry"
+            id="health-indexers-{{ idx.id }}"
             class="settings-connection-card {% if not idx.enabled %}settings-connection-card-muted{% endif %}"
           >
             <div class="flex items-start gap-4">
@@ -295,19 +303,14 @@
                   {% endif %}
                   {% if idx.enabled %}
                     <span class="pill pill-success">Enabled</span>
+                    {% if idx.manager_available %}
+                      {{ badge(health.get(idx.id|string), 'settings-indexers-health-' ~ idx.id, idx.name, '/health/indexers/' ~ idx.id) }}
+                    {% endif %}
                   {% else %}
-                    <span class="pill pill-warning">Disabled</span>
+                    <span class="pill pill-neutral">Disabled</span>
                   {% endif %}
-                  <span
-                    data-testid="settings-indexers-health-{{ idx.id }}"
-                    class="pill {% if indexer_status is sameas true %}pill-success{% elif indexer_status is sameas false %}pill-error{% else %}pill-info{% endif %}"
-                    :class="testResults[{{ idx.id }}] === true
-                      ? 'pill-success'
-                      : (testResults[{{ idx.id }}] === false ? 'pill-error' : 'pill-info')"
-                    x-text="testResults[{{ idx.id }}] === true
-                      ? 'Healthy'
-                      : (testResults[{{ idx.id }}] === false ? 'Issue' : 'Pending')"
-                  >{% if indexer_status is sameas true %}Healthy{% elif indexer_status is sameas false %}Issue{% else %}Pending{% endif %}</span>
+                  <span x-cloak x-show="testedNow[{{ idx.id }}]" class="text-xs text-pb-text-sec" role="status"
+                        x-text="testResults[{{ idx.id }}] ? 'Test passed' : 'Test failed'"></span>
                   {% if idx.priority != 50 %}
                     <span class="pill pill-purple">Priority {{ idx.priority }}</span>
                   {% endif %}
@@ -964,7 +967,7 @@ function indexersSettings() {
   return {
     testResults: {{ indexer_status_seed|default({}, true)|tojson }},
     testingAll: false,
-    statusCacheCookieName: 'pb_indexer_status_cache',
+    testedNow: {},
 
     showModal: false,
     modalMode: 'add',
@@ -1115,25 +1118,9 @@ function indexersSettings() {
       return '•'.repeat(Math.max(0, key.length - visible)) + key.slice(-visible);
     },
 
-    persistIndexerStatusCache() {
-      try {
-        const payload = {};
-        Object.entries(this.testResults || {}).forEach(([indexerId, result]) => {
-          if (typeof result === 'boolean') payload[indexerId] = result;
-        });
-        document.cookie = `${this.statusCacheCookieName}=${encodeURIComponent(JSON.stringify(payload))}; Max-Age=2592000; Path=/; SameSite=Lax`;
-      } catch (_error) {
-        // Ignore cache persistence problems; the live status UI still works.
-      }
-    },
-
     setIndexerResult(indexerId, healthy) {
       this.testResults[indexerId] = healthy;
-      this.persistIndexerStatusCache();
-    },
-
-    init() {
-      this.persistIndexerStatusCache();
+      this.testedNow[indexerId] = true;
     },
 
     // ── Modal lifecycle ──────────────────────────────────────────

@@ -60,7 +60,7 @@
         <tbody>
           {% if health_client_rows %}
             {% for row in health_client_rows %}
-              <tr data-testid="health-download-client-row-{{ row.key }}">
+              <tr id="health-{{ row.key }}" data-testid="health-download-client-row-{{ row.key }}">
                 <td class="is-center"><span class="health-led health-led--{{ row.led_tone }}"></span></td>
                 <td>
                   <div class="health-table__name">{{ row.display_name }}</div>

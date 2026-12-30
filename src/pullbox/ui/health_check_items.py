@@ -28,7 +28,9 @@ def build_health_checks_from_details(details: object) -> tuple[HealthCheckItemVi
             message = f"Response: {_health_response_label(response_ms)}. {message}"
         rendered.append(
             HealthCheckItemView(
-                key=source if source in PROVIDERS else f"check-{index}",
+                key=source
+                if source in PROVIDERS or source in {"comicvine_local", "gcd_local"}
+                else f"check-{index}",
                 name=str(raw_check.get("name") or "Check"),
                 status=status,
                 status_label=signal_label(raw_check.get("details", raw_check), status),

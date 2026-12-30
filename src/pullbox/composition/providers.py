@@ -176,14 +176,17 @@ async def _load_prowlarr_credentials(
 async def register_download_clients(
     session: AsyncSession,
     registry: ProviderRegistry,
+    *,
+    config_id: int | None = None,
 ) -> list[dict[str, str]]:
     """Query enabled download client configs and register them on *registry*.
 
     Secrets are decrypted before being passed to provider constructors.
     """
-    result = await session.execute(
-        select(DownloadClientConfig).where(DownloadClientConfig.enabled.is_(True))
-    )
+    query = select(DownloadClientConfig).where(DownloadClientConfig.enabled.is_(True))
+    if config_id is not None:
+        query = query.where(DownloadClientConfig.id == config_id)
+    result = await session.execute(query)
     client_configs = list(result.scalars().all())
     failures: list[dict[str, str]] = []
 

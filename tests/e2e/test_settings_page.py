@@ -821,22 +821,30 @@ class TestSettingsPage:
         authed_page,
         seeded_server: str,  # type: ignore[no-untyped-def]
     ) -> None:
+        from pullbox.database import get_session_factory
+        from pullbox.models.indexer import IndexerConfig, IndexerType
+
+        async def seed_unchecked():
+            async with get_session_factory().begin() as db:
+                indexer = IndexerConfig(
+                    name="Offline indexer",
+                    indexer_type=IndexerType.NEWZNAB,
+                    url="https://unchecked.invalid",
+                    api_key="",
+                    enabled=True,
+                )
+                db.add(indexer)
+                await db.flush()
+                return indexer.id
+
+        key = seeded_server.run_on_server(seed_unchecked())
         settings = SettingsPage(authed_page, seeded_server)
         settings.goto("indexers")
-
-        health_pills = authed_page.locator("[data-testid^='settings-indexers-health-']")
-        if health_pills.count() == 0:
-            pytest.skip("No indexer entries are seeded for this browser run.")
-
-        authed_page.wait_for_function(
-            """
-            () => {
-              const pills = Array.from(document.querySelectorAll("[data-testid^='settings-indexers-health-']"));
-              return pills.length > 0 && pills.every((pill) => pill.textContent.trim() !== 'Pending');
-            }
-            """,
-            timeout=5000,
-        )
+        badge = authed_page.get_by_test_id(f"settings-indexers-health-{key}")
+        expect(badge).to_have_text("Not checked")
+        expect(badge).to_have_attribute("href", f"/health/indexers/{key}")
+        pills = authed_page.locator("[data-testid^='settings-indexers-health-']")
+        expect(pills.filter(has_text="Pending")).to_have_count(0)
 
     def test_settings_clients_policy_cards_stack_vertically(
         self,

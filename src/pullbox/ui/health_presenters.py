@@ -124,6 +124,7 @@ class HealthComponentView:
     history_sort: str = "-checked_at"
     history_search_query: str = ""
     subject_key: str | None = None
+    guidance: str = ""
     history_base_path: str = ""
     back_href: str = "/health"
     back_label: str = "Back to health"

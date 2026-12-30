@@ -151,8 +151,8 @@ async def test_download_client_registry_includes_direct_provider_and_artifact_ho
     ]
     assert rows[0].detail_label == "HTTPS · getcomics.example:8780"
     assert rows[1].detail_label == "Preference 10"
-    assert rows[0].href == "/settings?tab=direct"
-    assert rows[1].href == "/settings?tab=direct"
+    assert rows[0].href == f"/settings?tab=direct#health-{rows[0].key}"
+    assert rows[1].href == f"/settings?tab=direct#health-{rows[1].key}"
     assert rows[0].last_check_label == "8640m ago"
     assert rows[0].status_label == "Not checked"
     assert rows[1].status_label == "Not checked"

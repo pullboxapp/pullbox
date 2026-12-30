@@ -394,6 +394,22 @@ async def provider_health_check(source: str, _user: InteractiveOperatorUser) -> 
     )
 
 
+@router.post("/health/{component}/{subject_key}/refresh")
+async def health_subject_refresh(
+    component: str, subject_key: str, _user: InteractiveOperatorUser
+) -> JSONResponse:
+    """Recheck exactly one configured service, never widen a stale selection."""
+    from pullbox.services.health_runtime import run_subject_refresh
+
+    result = await run_subject_refresh(component, subject_key)
+    if result is None:
+        return JSONResponse(
+            {"detail": "Service not available. Check its settings."}, status_code=404
+        )
+    state = result.details.get("state", result.status.value)
+    return JSONResponse({"state": state, "component": component, "subject_key": subject_key})
+
+
 @router.post("/health/{component}/refresh")
 async def health_component_refresh(
     component: str,

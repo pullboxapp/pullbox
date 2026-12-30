@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from pullbox.core.duration_format import replace_duration_ms_tokens
 from pullbox.models.client import DownloadClientConfig
 from pullbox.models.indexer import IndexerConfig
+from pullbox.services.health_signals import signal_label
 from pullbox.ui.health_check_items import build_health_checks_from_details
 from pullbox.ui.health_data import (
     _load_latest_health_subject_summary_rows,
@@ -135,7 +136,10 @@ async def build_download_client_detail_view(
         display_name=config.name,
         detail_title=f"{config.name.upper()} DETAILS",
         status=status,
-        status_label=status.capitalize(),
+        status_label=signal_label(details, "Not checked" if status == "unknown" else status),
+        guidance=str(details.get("actionable_guidance") or "")
+        if isinstance(details, Mapping)
+        else "",
         pill_tone=_health_pill_tone(status),
         led_tone=_health_led_tone(status),
         card_tone=_health_card_tone(status),
@@ -218,7 +222,7 @@ async def build_indexer_detail_view(
         raise HTTPException(status_code=404, detail="Indexer not found") from exc
 
     config = await session.get(IndexerConfig, config_id)
-    if config is None or not config.enabled:
+    if config is None or not config.enabled or not config.manager_available:
         raise HTTPException(status_code=404, detail="Indexer not found")
 
     _, host, port = indexer_endpoint_summary(config.url)
@@ -261,7 +265,10 @@ async def build_indexer_detail_view(
         display_name=config.name,
         detail_title=f"{config.name.upper()} DETAILS",
         status=status,
-        status_label=status.capitalize(),
+        status_label=signal_label(details, "Not checked" if status == "unknown" else status),
+        guidance=str(details.get("actionable_guidance") or "")
+        if isinstance(details, Mapping)
+        else "",
         pill_tone=_health_pill_tone(status),
         led_tone=_health_led_tone(status),
         card_tone=_health_card_tone(status),
@@ -350,7 +357,10 @@ async def _build_search_proxy_detail_view(
         display_name=proxy_name,
         detail_title=f"{proxy_name.upper()} DETAILS",
         status=status,
-        status_label=status.capitalize(),
+        status_label=signal_label(details, "Not checked" if status == "unknown" else status),
+        guidance=str(details.get("actionable_guidance") or "")
+        if isinstance(details, Mapping)
+        else "",
         pill_tone=_health_pill_tone(status),
         led_tone=_health_led_tone(status),
         card_tone=_health_card_tone(status),

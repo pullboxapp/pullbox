@@ -152,6 +152,17 @@ async def build_health_service(
     )
 
 
+async def run_subject_refresh(component: str, subject_key: str) -> CheckOutcome | None:
+    """Serialize single-target and full refreshes through the same gate."""
+    from pullbox.services.health_subjects import refresh_subject
+
+    async with _health_refresh_lock, get_session_factory()() as session:
+        result = await refresh_subject(session, component, subject_key)
+        if result is not None:
+            await session.commit()
+        return result
+
+
 async def run_health_refresh(
     component: str | None = None, *, sample: LatencySample | None = None
 ) -> list[CheckOutcome]:

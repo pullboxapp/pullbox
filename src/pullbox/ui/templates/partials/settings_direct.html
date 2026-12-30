@@ -1,19 +1,6 @@
 {#- Settings: Direct Downloads tab -#}
 {% from "components/settings_shell.html" import alert_banner, section_header %}
-{%- set state_pills = {
-  'disabled': 'pill-muted',
-  'not_checked': 'pill-muted',
-  'reachable': 'pill-success',
-  'not_reachable': 'pill-error',
-  'unknown': 'pill-warning',
-  'healthy': 'pill-success',
-  'degraded': 'pill-warning',
-  'rate_limited': 'pill-warning',
-  'authentication_required': 'pill-error',
-  'quota_limited': 'pill-warning',
-  'incompatible': 'pill-error',
-  'unavailable': 'pill-error'
-} -%}
+{% from "components/settings_health.html" import badge %}
 {%- set host_names = {
   'generic_https': 'Generic HTTPS',
   'pixeldrain': 'PixelDrain',
@@ -79,7 +66,6 @@
       <div class="settings-connection-list" data-testid="settings-direct-provider-list">
         {% if direct_providers %}
           {% for provider in direct_providers %}
-          {%- set state = provider.state.value -%}
           <article
             @click="openConfigure({{ provider.id }})"
             @keydown.enter.prevent="openConfigure({{ provider.id }})"
@@ -88,6 +74,7 @@
             tabindex="0"
             class="settings-connection-card {% if not provider.enabled %}settings-connection-card-muted{% endif %}"
             data-testid="settings-direct-provider-{{ provider.id }}"
+            id="health-direct-provider:{{ provider.id }}"
           >
             <div class="flex items-start gap-4">
               <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-pb-info-dim text-pb-info">
@@ -104,7 +91,9 @@
 
                 <div class="flex flex-wrap items-center gap-1.5">
                   <span class="pill {{ 'pill-success' if provider.enabled else 'pill-muted' }}">{{ 'Enabled' if provider.enabled else 'Disabled' }}</span>
-                  <span class="pill {{ state_pills.get(state, 'pill-muted') }}">{{ state|replace('_', ' ')|title }}</span>
+                  {% if provider.enabled %}
+                    {{ badge(direct_link(provider), 'settings-direct-health-' ~ provider.id, provider.display_name) }}
+                  {% endif %}
                   <span class="pill {{ 'pill-info' if provider.trust_level.value == 'verified_pullbox' else 'pill-warning' }}">
                     {{ 'Pullbox identity' if provider.trust_level.value == 'verified_pullbox' else 'Custom provider' }}
                   </span>
@@ -193,7 +182,6 @@
       <div class="settings-connection-list" data-testid="settings-direct-host-list">
         {% for host in direct_hosts %}
         {%- set host_kind = host.host_kind.value -%}
-        {%- set reachability_state = host.reachability_state.value -%}
         <article
           @click="openHostConfigure('{{ host_kind }}')"
           @keydown.enter.prevent="openHostConfigure('{{ host_kind }}')"
@@ -202,6 +190,7 @@
           tabindex="0"
           class="settings-connection-card {% if not host.enabled %}settings-connection-card-muted{% endif %}"
           data-testid="settings-direct-host-{{ host_kind }}"
+          id="health-artifact-host:{{ host_kind }}"
         >
           <div class="min-w-0">
             <div class="flex flex-wrap items-center gap-2">
@@ -213,11 +202,8 @@
                 data-testid="settings-direct-host-validation-generic_https"
                 title="Each final-file URL is validated when Pullbox uses it"
               >Validated per download</span>
-              {% else %}
-              <span
-                class="pill {{ state_pills.get(reachability_state, 'pill-muted') }}"
-                title="{{ 'Last checked ' ~ (host.last_checked_at|localtime) if host.last_checked_at else 'Not checked yet' }}"
-              >{{ reachability_state|replace('_', ' ')|title }}</span>
+              {% elif host.enabled %}
+                {{ badge(direct_link(host), 'settings-direct-health-' ~ host_kind, host_names[host_kind]) }}
               {% endif %}
               <span class="pill pill-muted">Preference {{ host.preference }}</span>
             </div>

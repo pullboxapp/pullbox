@@ -90,7 +90,18 @@
       {% endfor %}
     </div>
 
-    {% if health_component.key == 'metadata' %}
+    {% if health_component.subject_key %}
+      {% set tab = 'indexers' if health_component.component_key == 'indexers' else 'clients' %}
+      <div class="flex flex-wrap items-center gap-2 text-sm text-pb-text-sec">
+        {% if health_component.guidance or health_component.status in ('degraded', 'unhealthy') %}
+          <span>{{ health_component.guidance or 'Check the saved address and credentials, then recheck this service.' }}</span>
+        {% endif %}
+        <a class="underline" data-testid="health-subject-settings"
+           href="/settings?tab={{ tab }}#health-{{ tab }}-{{ health_component.subject_key }}">Open {{ health_component.display_name }} settings</a>
+      </div>
+    {% elif health_component.key == 'comicvine' %}
+      <a class="text-sm underline" href="/settings?tab=metadata#comicvine-access">Comic Vine settings</a>
+    {% elif health_component.key == 'metadata' %}
       <p class="text-sm text-pb-text-sec">Review status uses saved activity. Check live tests one provider within its limits. Responses over 2 seconds are degraded and over 5 seconds are unhealthy. <a class="underline" href="/settings?tab=metadata#provider-health">Check intervals</a></p>
     {% elif health_component.key == 'system' %}
       <p class="text-sm text-pb-text-sec">Swap usage alone does not indicate a problem. Pullbox checks for active paging under memory pressure.</p>
@@ -125,10 +136,17 @@
     {% else %}
       <div class="health-check-list{% if health_component.key == 'database' %} health-check-list--database-metrics{% elif health_component.key == 'system' %} health-check-list--resources{% endif %}">
         {% for check in health_component.checks %}
-          <div class="health-check-row{% if health_component.key == 'database' %} health-check-row--database-metric{% endif %}">
+          <div {% if health_component.key == 'metadata' %}id="health-{{ check.key }}"{% endif %} class="health-check-row{% if health_component.key == 'database' %} health-check-row--database-metric{% endif %}">
             <span class="{{ health_led_class(check.led_tone) }}"></span>
             <div class="health-check-row__name">
-              <span>{{ check.name }}</span>
+              {% set destination = {'metron_api': 'metron-access', 'comicvine_local': 'comicvine-catalog',
+                 'gcd_api_v2': 'gcd-api-access', 'gcd_local': 'gcd-local-access',
+                 'locg': 'locg-diagnostics', 'locg_artwork': 'locg-artwork'}.get(check.key) %}
+              {% if health_component.key == 'metadata' and destination %}
+                <a class="underline" href="/settings?tab=metadata#{{ destination }}" aria-label="Open {{ check.name }} settings">{{ check.name }}</a>
+              {% else %}
+                <span>{{ check.name }}</span>
+              {% endif %}
               {% if health_component.key == 'metadata' and check.key in ('metron_api', 'gcd_api_v2', 'locg', 'locg_artwork') and check.status_label != 'Disabled' %}
                 <button class="btn-ghost" type="button" @click="refreshNow('{{ check.key }}')" :disabled="refreshing"
                         aria-label="Check {{ check.name }} live" x-text="checkingSource === '{{ check.key }}' ? 'Checking...' : 'Check live'"></button>

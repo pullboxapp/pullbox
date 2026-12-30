@@ -185,7 +185,10 @@ async def build_download_client_registry_rows(
                     if latest_row is not None
                     else "—"
                 ),
-                status_label=status.capitalize(),
+                status_label=signal_label(
+                    _parse_health_details_json(getattr(latest_row, "details_json", None)),
+                    "Not checked" if status == "unknown" else status,
+                ),
                 pill_tone=_health_pill_tone(status),
                 led_tone=_health_led_tone(status),
                 href=f"/health/download_clients/{subject_key}",
@@ -210,7 +213,7 @@ async def build_download_client_registry_rows(
                 status_label=signal_label(signal.details(), status),
                 pill_tone=_health_pill_tone(status),
                 led_tone=_health_led_tone(status),
-                href="/settings?tab=direct",
+                href=f"/settings?tab=direct#health-{subject_key}",
             )
         )
 
@@ -231,7 +234,7 @@ async def build_download_client_registry_rows(
                 status_label=signal_label(signal.details(), status),
                 pill_tone=_health_pill_tone(status),
                 led_tone=_health_led_tone(status),
-                href="/settings?tab=direct",
+                href=f"/settings?tab=direct#health-{subject_key}",
             )
         )
     return tuple(rows)
@@ -276,7 +279,10 @@ async def build_indexer_registry_rows(
                     if latest_row is not None
                     else "—"
                 ),
-                status_label=status.capitalize(),
+                status_label=signal_label(
+                    _parse_health_details_json(getattr(latest_row, "details_json", None)),
+                    "Not checked" if status == "unknown" else status,
+                ),
                 pill_tone=_health_pill_tone(status),
                 led_tone=_health_led_tone(status),
                 href="/health/indexers/prowlarr",
@@ -310,7 +316,10 @@ async def build_indexer_registry_rows(
                     if latest_row is not None
                     else "—"
                 ),
-                status_label=status.capitalize(),
+                status_label=signal_label(
+                    _parse_health_details_json(getattr(latest_row, "details_json", None)),
+                    "Not checked" if status == "unknown" else status,
+                ),
                 pill_tone=_health_pill_tone(status),
                 led_tone=_health_led_tone(status),
                 href="/health/indexers/jackett",
@@ -353,7 +362,10 @@ async def build_indexer_registry_rows(
                     if latest_row is not None
                     else "—"
                 ),
-                status_label=status.capitalize(),
+                status_label=signal_label(
+                    _parse_health_details_json(getattr(latest_row, "details_json", None)),
+                    "Not checked" if status == "unknown" else status,
+                ),
                 pill_tone=_health_pill_tone(status),
                 led_tone=_health_led_tone(status),
                 href=f"/health/indexers/{subject_key}",

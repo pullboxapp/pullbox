@@ -631,6 +631,33 @@ class TestHealthIncidents:
 class TestHealthRefresh:
     """Tests for POST /api/v1/health/refresh."""
 
+    async def test_recheck_one_target(self, authenticated_client: AsyncClient) -> None:
+        from pullbox.models.health import HealthStatus
+        from pullbox.services.health_types import CheckOutcome
+
+        headers = _csrf_header_for(authenticated_client)
+        with patch(
+            "pullbox.services.health_runtime.run_subject_refresh", new_callable=AsyncMock
+        ) as check:
+            check.return_value = CheckOutcome(
+                "indexers", "summary", HealthStatus.HEALTHY, "OK", subject_key="123"
+            )
+            response = await authenticated_client.post(
+                f"{HEALTH_URL}/indexers/123/refresh", headers=headers
+            )
+            assert response.status_code == 200
+            check.assert_awaited_once_with("indexers", "123")
+            assert response.json()["state"] == "healthy"
+            check.return_value = None
+            assert (
+                await authenticated_client.post(f"{HEALTH_URL}/indexers/0/refresh", headers=headers)
+            ).status_code == 404
+
+    async def test_subject_recheck_requires_auth(self, unauthenticated_client: AsyncClient) -> None:
+        assert (
+            await unauthenticated_client.post(f"{HEALTH_URL}/download_clients/1/refresh")
+        ).status_code == 401
+
     async def test_only_named_live_checks_are_allowed(
         self, authenticated_client: AsyncClient
     ) -> None:

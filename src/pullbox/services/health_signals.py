@@ -1,10 +1,11 @@
 """Operator-facing health states, independent of the four stored severities."""
 
+from __future__ import annotations
+
 import json
-from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pullbox.models.direct_acquisition import (
     DirectHostConfig,
@@ -13,6 +14,12 @@ from pullbox.models.direct_acquisition import (
 )
 from pullbox.models.health import HealthCurrentStatus, HealthStatus
 from pullbox.schemas.health import HealthComponentDetail
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from pullbox.services.direct_host_settings import DirectHostSettingRead
+    from pullbox.services.direct_provider_registration import DirectProviderRecord
 
 HEALTH_COMPONENT_ORDER = (
     "database",
@@ -133,18 +140,23 @@ def recent(observed: datetime | None, now: datetime) -> bool:
 
 
 def direct_signal(
-    config: DirectProviderConfig | DirectHostConfig, now: datetime
+    config: DirectProviderConfig | DirectHostConfig | DirectProviderRecord | DirectHostSettingRead,
+    now: datetime,
 ) -> tuple[Signal, datetime | None]:
     """Only successful operations or explicit checks can attest to reachability."""
+    from pullbox.services.direct_provider_registration import DirectProviderRecord
+
     resume = None
     times: tuple[datetime | None, ...]
-    if isinstance(config, DirectProviderConfig):
+    if isinstance(config, (DirectProviderConfig, DirectProviderRecord)):
         state = config.state.value
         times = (config.last_tested_at, config.last_health_at)
     else:
         state = config.reachability_state.value
         times = (
-            config.last_tested_at,
+            config.last_tested_at
+            if isinstance(config, DirectHostConfig)
+            else config.last_checked_at,
             config.last_reachable_at,
             config.last_operational_at
             if config.last_operational_result == DirectHostOperationalResult.SUCCESSFUL

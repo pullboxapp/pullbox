@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     from pullbox.core.provider_timing import LatencySample
     from pullbox.schemas.metadata_sources import SourceDescriptor
 
-_NAMES = {
+SOURCE_LABELS = {
     "comicvine_local": "Comic Vine Local",
     "comicvine_api": "Comic Vine API",
     "metron_api": "Metron",
@@ -61,7 +61,7 @@ def _check(
     if resume:
         message += f" Retry after {resume.astimezone(UTC):%b %d, %Y %H:%M:%S UTC}."
     return SubCheckOutcome(
-        key, _NAMES[key], state.severity, message, details=state.details(observed, resume)
+        key, SOURCE_LABELS[key], state.severity, message, details=state.details(observed, resume)
     )
 
 

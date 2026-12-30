@@ -1,0 +1,8 @@
+{% macro badge(link, test_id, name, fallback='', show_name=false) -%}
+  <a href="{{ link.href if link else fallback }}" class="pill {{ link.tone if link else 'pill-neutral' }} underline"
+     data-testid="{{ test_id }}" @click.stop @keydown.stop
+     title="View Health{% if link and link.checked_at %} · Checked {{ link.checked_at|localtime }}{% endif %}"
+     aria-label="{{ name }} health: {{ link.label if link else 'Not checked' }}">
+    {% if show_name %}{{ name }}: {% endif %}{{ link.label if link else 'Not checked' }}
+  </a>
+{%- endmacro %}

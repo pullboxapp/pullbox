@@ -80,3 +80,80 @@ def test_interval_settings_and_individual_check(authed_page, seeded_server):
     button.click()
     expect(page.get_by_text("Live check succeeded.", exact=True)).to_be_visible()
     assert calls == [f"{seeded_server}/api/v1/health/metadata/metron_api/check"]
+    page.goto(f"{seeded_server}/settings?tab=metadata")
+    link = page.get_by_test_id("settings-metadata-health-metron_api")
+    expect(link).to_contain_text("Degraded")
+    link.click()
+    expect(page).to_have_url(f"{seeded_server}/health/metadata#health-metron_api")
+    expect(page.locator("#health-metron_api")).to_be_in_viewport()
+    expect(page.locator("#health-metron_api a")).to_have_attribute(
+        "href", "/settings?tab=metadata#metron-access"
+    )
+
+
+@pytest.mark.parametrize(
+    "tab,component", [("indexers", "indexers"), ("clients", "download_clients")]
+)
+def test_saved_health_and_scoped_recheck(authed_page, seeded_server, tab, component):
+    from pullbox.models.client import DownloadClientConfig
+    from pullbox.models.download import DownloadClientType
+    from pullbox.models.health import HealthStatus
+    from pullbox.models.indexer import IndexerConfig, IndexerType
+    from pullbox.services.health_persistence import persist_health_outcomes
+    from pullbox.services.health_types import CheckOutcome
+
+    async def seed():
+        async with get_session_factory().begin() as db:
+            common = dict(
+                name="Offline example",
+                url="https://offline.invalid",
+                enabled=True,
+                last_success_at=datetime.now(UTC),
+            )
+            config = (
+                IndexerConfig(**common, indexer_type=IndexerType.NEWZNAB, api_key="")
+                if tab == "indexers"
+                else DownloadClientConfig(**common, client_type=DownloadClientType.SABNZBD)
+            )
+            db.add(config)
+            await db.flush()
+            await persist_health_outcomes(
+                db,
+                [
+                    CheckOutcome(
+                        component,
+                        "summary",
+                        HealthStatus.UNHEALTHY,
+                        "Service unavailable",
+                        subject_key=str(config.id),
+                        subject_label=config.name,
+                        actionable_guidance="Verify the service address.",
+                    )
+                ],
+            )
+            return config.id
+
+    key = seeded_server.run_on_server(seed())
+    page = authed_page
+    calls = []
+
+    def intercept(route):
+        calls.append(route.request.url)
+        route.fulfill(json={"state": "healthy", "message": "Check finished."})
+
+    page.route("**/api/v1/health/**/refresh", intercept)
+    page.route("**/api/v1/clients/*/test*", intercept)
+    page.route("**/api/v1/indexers/*/test*", intercept)
+    page.goto(f"{seeded_server}/settings?tab={tab}")
+    saved = page.get_by_test_id(f"settings-{tab}-health-{key}")
+    expect(saved).to_contain_text("Unhealthy")
+    saved.click()
+    expect(page).to_have_url(f"{seeded_server}/health/{component}/{key}")
+    expect(page.get_by_text("Verify the service address.", exact=True)).to_be_visible()
+    assert calls == []
+    with page.expect_response("**/api/v1/health/**/refresh"):
+        page.get_by_test_id("health-detail-refresh-button").click()
+    assert calls == [f"{seeded_server}/api/v1/health/{component}/{key}/refresh"]
+    page.get_by_test_id("health-subject-settings").click()
+    expect(page).to_have_url(f"{seeded_server}/settings?tab={tab}#health-{tab}-{key}")
+    expect(saved).to_be_in_viewport()

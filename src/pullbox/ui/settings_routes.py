@@ -1,9 +1,9 @@
 """Settings UI routes and tab loading."""
 
-import json
 import os
 import re
 from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Form, Query, Request
 from fastapi.responses import HTMLResponse
@@ -24,12 +24,13 @@ from pullbox.models.client import DownloadClientConfig
 from pullbox.models.config import SystemConfig
 from pullbox.models.indexer import IndexerConfig
 from pullbox.services import publisher_registry
+from pullbox.services.health_metadata import SOURCE_LABELS
+from pullbox.services.health_signals import recent
+from pullbox.ui.health_settings import direct_link, metadata_links, subject_links
 
 page_router = APIRouter()
 htmx_router = APIRouter()
 
-_CLIENT_STATUS_CACHE_COOKIE = "pb_client_status_cache"
-_INDEXER_STATUS_CACHE_COOKIE = "pb_indexer_status_cache"
 
 SETTINGS_TABS: tuple[dict[str, str], ...] = (
     {
@@ -145,19 +146,14 @@ def load_client_status_seed(
     request: Request,
     clients: Sequence[DownloadClientConfig],
 ) -> dict[int, dict[str, object]]:
-    """Build a stable initial client-status mapping for settings clients cards."""
-    cached_seed: dict[str, object] = {}
-    cached_cookie = request.cookies.get(_CLIENT_STATUS_CACHE_COOKIE)
-    if cached_cookie:
-        try:
-            parsed = json.loads(cached_cookie)
-            if isinstance(parsed, dict):
-                cached_seed = parsed
-        except json.JSONDecodeError:
-            cached_seed = {}
-
+    """Seed recent test feedback, never the Health badge, from saved tests."""
+    now = datetime.now(UTC)
     seed: dict[int, dict[str, object]] = {}
     for client in clients:
+        if client.enabled is False or not any(
+            recent(stamp, now) for stamp in (client.last_success_at, client.last_failure_at)
+        ):
+            continue
         if client.last_success_at and (
             not client.last_failure_at or client.last_success_at >= client.last_failure_at
         ):
@@ -174,14 +170,6 @@ def load_client_status_seed(
                     or "Latest connection test failed."
                 ).strip(),
             }
-        else:
-            cached_entry = cached_seed.get(str(client.id))
-            if isinstance(cached_entry, dict):
-                healthy = cached_entry.get("healthy")
-                message = cached_entry.get("message")
-                if isinstance(healthy, bool) and isinstance(message, str) and message.strip():
-                    seed[client.id] = {"healthy": healthy, "message": message.strip()}
-
     return seed
 
 
@@ -189,24 +177,14 @@ def load_indexer_status_seed(
     request: Request,
     indexers: Sequence[IndexerConfig],
 ) -> dict[int, bool]:
-    """Build a stable initial indexer-status mapping for settings indexer cards."""
-    cached_seed: dict[str, object] = {}
-    cached_cookie = request.cookies.get(_INDEXER_STATUS_CACHE_COOKIE)
-    if cached_cookie:
-        try:
-            parsed = json.loads(cached_cookie)
-            if isinstance(parsed, dict):
-                cached_seed = parsed
-        except json.JSONDecodeError:
-            cached_seed = {}
-
+    """Ignore obsolete browser results and stale connection tests."""
+    now = datetime.now(UTC)
     seed: dict[int, bool] = {}
     for indexer in indexers:
-        cached_entry = cached_seed.get(str(indexer.id))
-        if isinstance(cached_entry, bool):
-            seed[indexer.id] = cached_entry
+        if indexer.enabled is False or not any(
+            recent(stamp, now) for stamp in (indexer.last_success_at, indexer.last_failure_at)
+        ):
             continue
-
         if indexer.last_success_at and (
             not indexer.last_failure_at or indexer.last_success_at >= indexer.last_failure_at
         ):
@@ -296,6 +274,8 @@ async def load_settings_tab(request: Request, session: DbSession, tab: str) -> d
         from pullbox.core.health_schedule import INTERVAL_KEYS, PROVIDERS
         from pullbox.services import metadata_proxy
 
+        ctx["metadata_health"] = await metadata_links(session)
+        ctx["health_sources"] = SOURCE_LABELS
         ctx["health_intervals"] = [
             (INTERVAL_KEYS[key], label)
             for key, (_, label) in PROVIDERS.items()
@@ -396,6 +376,7 @@ async def load_settings_tab(request: Request, session: DbSession, tab: str) -> d
         ctx["clients"] = clients
         ctx["airdcpp_enabled"] = get_settings().airdcpp_enabled
         ctx["client_status_seed"] = load_client_status_seed(request, clients)
+        ctx["subject_health"] = await subject_links(session, "download_clients")
         cfg_result = await session.execute(
             select(SystemConfig).where(
                 SystemConfig.key.in_(
@@ -440,6 +421,7 @@ async def load_settings_tab(request: Request, session: DbSession, tab: str) -> d
             if {"prowlarr", "jackett"}.issubset(sources)
         )
         ctx["indexer_status_seed"] = load_indexer_status_seed(request, indexers)
+        ctx["subject_health"] = await subject_links(session, "indexers")
         cfg_result = await session.execute(
             select(SystemConfig).where(
                 SystemConfig.key.in_(
@@ -522,6 +504,7 @@ async def load_settings_tab(request: Request, session: DbSession, tab: str) -> d
             for provider in providers
         ]
         ctx["direct_hosts"] = hosts
+        ctx["direct_link"] = direct_link
         ctx["direct_host_seed"] = [
             DirectHostResponse.model_validate(host).model_dump(mode="json") for host in hosts
         ]

@@ -341,10 +341,13 @@ class HealthService:
             outcome.details["source_revision"] = revision
         return outcome
 
-    async def _check_download_clients(self, session: AsyncSession) -> list[CheckOutcome]:
+    async def _check_download_clients(
+        self, session: AsyncSession, *, config_id: int | None = None
+    ) -> list[CheckOutcome]:
         """Test download clients as a grouped multi-entity health component."""
         return await check_download_clients(
             session,
+            config_id=config_id,
             registry=self._registry,
             bootstrap_errors=self._bootstrap_errors,
             check_subject=self._check_download_client_subject,

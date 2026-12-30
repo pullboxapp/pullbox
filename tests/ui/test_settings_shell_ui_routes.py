@@ -96,6 +96,8 @@ class TestSettingsRouteContracts:
 
         assert response.status_code == 200
         assert "SABnzbd 4.5.1" in response.text
+        assert "_silentTestAll" not in response.text
+        assert "pb_client_status_cache" not in response.text
         assert "Connection healthy." not in response.text
         assert "localhost</code> and <code" in response.text
         assert "pbFormatDurationMs(data.response_time_ms)" in response.text
@@ -702,6 +704,8 @@ class TestSettingsRouteContracts:
         host_card_position = response.text.index('data-testid="settings-direct-hosts-card"')
         assert provider_card_position < host_card_position
         assert "Example Direct Provider" in response.text
+        assert 'href="/health/download_clients#health-direct-provider:1"' in response.text
+        assert 'aria-label="Example Direct Provider health: Not checked"' in response.text
         assert "http://direct-provider:8780" in response.text
         assert "Result limit" in response.text
         assert "Account token" in response.text
@@ -1051,7 +1055,8 @@ class TestSettingsRouteContracts:
         assert 'data-testid="settings-direct-host-modal-test"' in response.text
         assert "Last reachable" in response.text
         assert "Last operational use" in response.text
-        assert "Not Checked" in response.text
+        assert 'href="/health/download_clients#health-artifact-host:pixeldrain"' in response.text
+        assert 'aria-label="PixelDrain health: Not checked"' in response.text
         assert "Last account check" not in response.text
         assert "testHost()" in response.text
         assert "const shouldRefreshHostStatus = Boolean(this.hostTestState);" in response.text
