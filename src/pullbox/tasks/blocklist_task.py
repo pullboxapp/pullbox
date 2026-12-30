@@ -11,7 +11,7 @@ from sqlalchemy import delete
 from pullbox.core.config_resolver import get_int_setting, load_system_config_values
 from pullbox.core.scheduler import scheduled_task
 from pullbox.database import get_session_factory
-from pullbox.models.blocklist import BlocklistEntry
+from pullbox.models.blocklist import BlocklistEntry, BlocklistReason
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,7 +23,7 @@ _DEFAULT_BLOCKLIST_EXPIRY_DAYS = 90
 
 
 async def cleanup_expired_blocklist(session: AsyncSession) -> int:
-    """Remove blocklist entries older than the configured expiry period.
+    """Remove automatic failure blocks older than the configured expiry period.
 
     Reads blocklist.expiry_days from SystemConfig (default 90).
     When set to 0, expiry is disabled and no entries are removed.
@@ -43,7 +43,9 @@ async def cleanup_expired_blocklist(session: AsyncSession) -> int:
     cutoff = datetime.now(UTC) - timedelta(days=expiry_days)
 
     result = await session.execute(
-        delete(BlocklistEntry).where(BlocklistEntry.created_at <= cutoff)
+        delete(BlocklistEntry).where(
+            BlocklistEntry.reason == BlocklistReason.FAILED, BlocklistEntry.created_at <= cutoff
+        )
     )
     removed: int = result.rowcount  # type: ignore[attr-defined]
 

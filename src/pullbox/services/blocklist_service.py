@@ -5,11 +5,14 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import structlog
-from sqlalchemy import Select, delete, func, or_, select
-from sqlalchemy.orm import contains_eager, joinedload
+from sqlalchemy import ColumnElement, Select, delete, func, or_, select
+from sqlalchemy.orm import joinedload
 
 from pullbox.models.blocklist import BlocklistEntry, BlocklistReason, normalize_release_title
-from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
+from pullbox.models.issue import Issue
+from pullbox.models.pending_match import InterventionDecision
+from pullbox.models.series import Series
+from pullbox.services.history_identity import history_match
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -36,11 +39,43 @@ def _normalize_group(name: str) -> str:
 
 def rejected_titles(issue_id: int) -> Select[str]:
     """Only explicit, issue-scoped decisions count. Legacy rejections and dismissals do not."""
-    return select(PendingMatch.release_title).where(
-        PendingMatch.issue_id == issue_id,
-        PendingMatch.status == PendingMatchStatus.REJECTED,
-        PendingMatch.match_details["resolution_reason"].as_string() == "match_rejected",
+    return select(func.coalesce(InterventionDecision.release_title, "")).where(
+        InterventionDecision.issue_id == issue_id,
+        InterventionDecision.title_key.is_not(None),
     )
+
+
+def _conditions(
+    reason: BlocklistReason | None, series_id: int | None, search: str | None
+) -> list[ColumnElement[bool]]:
+    conditions: list[ColumnElement[bool]] = []
+    if reason is not None:
+        conditions.append(BlocklistEntry.reason == reason)
+    if series_id is not None:
+        conditions.append(func.coalesce(Issue.series_id, BlocklistEntry.series_id) == series_id)
+    if query := (search or "").strip():
+        match = history_match(
+            query,
+            Series.title,
+            Issue.issue_number,
+            Issue.issue_number_text,
+            BlocklistEntry.release_title,
+        )
+        if "#" not in query:
+            match = or_(
+                match,
+                BlocklistEntry.release_group.icontains(query, autoescape=True),
+                (~BlocklistEntry.release_title_normalized.startswith(_DIRECT_ARTIFACT_KEY_PREFIX))
+                & BlocklistEntry.release_title_normalized.contains(
+                    normalize_release_title(query), autoescape=True
+                ),
+            )
+        conditions.append(match)
+    return conditions
+
+
+def _entry_scope() -> ColumnElement[bool]:
+    return Series.id == func.coalesce(Issue.series_id, BlocklistEntry.series_id)
 
 
 class BlocklistService:
@@ -60,14 +95,24 @@ class BlocklistService:
         release_group: str | None = None,
         download_history_id: int | None = None,
     ) -> BlocklistEntry | None:
-        """Add a release to the blocklist. Returns None if duplicate."""
+        """Add a release or promote a temporary failure block. Ignore other duplicates."""
         normalized = normalize_release_title(release_title)
 
         # Check for duplicate by normalized title
         existing = await session.execute(
-            select(BlocklistEntry.id).where(BlocklistEntry.release_title_normalized == normalized)
+            select(BlocklistEntry).where(BlocklistEntry.release_title_normalized == normalized)
         )
-        if existing.scalar_one_or_none() is not None:
+        if prior := existing.scalar_one_or_none():
+            if reason != BlocklistReason.FAILED and prior.reason == BlocklistReason.FAILED:
+                prior.reason = reason
+                await session.flush()
+                await session.refresh(
+                    prior, attribute_names=["series", "issue", "indexer", "updated_at"]
+                )
+                logger.info(
+                    "blocklist_entry_made_permanent", entry_id=prior.id, reason=reason.value
+                )
+                return prior
             logger.debug(
                 "blocklist_duplicate_skipped",
                 title=release_title,
@@ -247,27 +292,14 @@ class BlocklistService:
         Sort format: field name, prefixed with "-" for descending.
         Valid fields: title, reason, release_group, created_at.
         """
-        from pullbox.models.series import Series
-
-        # Build base filter conditions
-        conditions = []
-        if reason is not None:
-            conditions.append(BlocklistEntry.reason == reason)
-        if series_id is not None:
-            conditions.append(BlocklistEntry.series_id == series_id)
-        if search and search.strip():
-            normalized_search = search.strip().lower()
-            conditions.append(
-                or_(
-                    BlocklistEntry.release_title_normalized.ilike(f"%{normalized_search}%"),
-                    BlocklistEntry.release_title.ilike(f"%{normalized_search}%"),
-                )
-            )
-
-        # Count query
-        count_query = select(func.count(BlocklistEntry.id))
-        for cond in conditions:
-            count_query = count_query.where(cond)
+        conditions = _conditions(reason, series_id, search)
+        count_query = (
+            select(func.count(BlocklistEntry.id))
+            .select_from(BlocklistEntry)
+            .outerjoin(BlocklistEntry.issue)
+            .outerjoin(Series, _entry_scope())
+            .where(*conditions)
+        )
         total = (await session.execute(count_query)).scalar_one()
 
         # Sort mapping
@@ -283,20 +315,20 @@ class BlocklistService:
         col = sort_columns.get(field, BlocklistEntry.created_at)
         order = col.desc() if desc else col.asc()
 
-        # Data query
-        data_query = select(BlocklistEntry).options(
-            joinedload(BlocklistEntry.issue),
-            joinedload(BlocklistEntry.indexer),
+        data_query = (
+            select(BlocklistEntry)
+            .outerjoin(BlocklistEntry.issue)
+            .outerjoin(Series, _entry_scope())
+            .options(
+                joinedload(BlocklistEntry.issue).joinedload(Issue.series),
+                joinedload(BlocklistEntry.indexer),
+                joinedload(BlocklistEntry.series),
+            )
+            .where(*conditions)
+            .order_by(order, BlocklistEntry.id.desc())
+            .limit(limit)
+            .offset(offset)
         )
-        if field == "series":
-            data_query = data_query.outerjoin(
-                Series, BlocklistEntry.series_id == Series.id
-            ).options(contains_eager(BlocklistEntry.series))
-        else:
-            data_query = data_query.options(joinedload(BlocklistEntry.series))
-        for cond in conditions:
-            data_query = data_query.where(cond)
-        data_query = data_query.order_by(order).limit(limit).offset(offset)
 
         result = await session.execute(data_query)
         entries = list(result.scalars().all())
@@ -318,25 +350,14 @@ class BlocklistService:
         search: str | None = None,
     ) -> dict[BlocklistReason, int]:
         """Return grouped counts for the current filtered blocklist scope."""
-        conditions = []
-        if reason is not None:
-            conditions.append(BlocklistEntry.reason == reason)
-        if series_id is not None:
-            conditions.append(BlocklistEntry.series_id == series_id)
-        if search and search.strip():
-            normalized_search = search.strip().lower()
-            conditions.append(
-                or_(
-                    BlocklistEntry.release_title_normalized.ilike(f"%{normalized_search}%"),
-                    BlocklistEntry.release_title.ilike(f"%{normalized_search}%"),
-                )
-            )
-
-        query = select(BlocklistEntry.reason, func.count(BlocklistEntry.id)).group_by(
-            BlocklistEntry.reason
+        query = (
+            select(BlocklistEntry.reason, func.count(BlocklistEntry.id))
+            .select_from(BlocklistEntry)
+            .outerjoin(BlocklistEntry.issue)
+            .outerjoin(Series, _entry_scope())
+            .where(*_conditions(reason, series_id, search))
+            .group_by(BlocklistEntry.reason)
         )
-        for cond in conditions:
-            query = query.where(cond)
 
         result = await session.execute(query)
         grouped = {key: 0 for key in BlocklistReason}

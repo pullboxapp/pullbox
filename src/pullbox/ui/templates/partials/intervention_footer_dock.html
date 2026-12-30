@@ -1,7 +1,12 @@
 {% from "components/page_dock.html" import page_dock %}
 
 <div data-testid="intervention-footer-dock">
-  {% if tab == "history" %}
+  {% if tab == "rejections" %}
+    {% set base = "/intervention?tab=rejections&search=" ~ (search_query|urlencode) %}
+    {{ page_dock(page=page, total_pages=total_pages, base_url=base,
+      status_items=[{"label": "rejected matches", "value": rejection_count|string}],
+      hx_target="#intervention-page", hx_swap="outerHTML", hx_select="", hx_base_url=base) }}
+  {% elif tab == "history" %}
     {% set _base_params = ["tab=history"] %}
     {% if outcome_filter %}{% set _ = _base_params.append("outcome=" ~ outcome_filter) %}{% endif %}
     {% if confidence_filter %}{% set _ = _base_params.append("confidence=" ~ confidence_filter) %}{% endif %}
@@ -15,9 +20,6 @@
       base_url=_full_base,
       status_items=[
         {"label": "total", "value": history_total|string ~ " records"},
-        {"label": "approved", "value": history_approved_count|string},
-        {"label": "rejected", "value": history_rejected_count|string},
-        {"label": "expired", "value": history_expired_count|string},
       ],
       hx_target="#intervention-history-results",
       hx_swap="morph:outerHTML",
@@ -25,7 +27,7 @@
       hx_base_url=_full_base
     ) }}
   {% else %}
-    {% set _base_params = ["tab=queue"] %}
+    {% set _base_params = ["tab=" ~ tab] %}
     {% if reason_filter %}{% set _ = _base_params.append("reason=" ~ reason_filter) %}{% endif %}
     {% if confidence_filter %}{% set _ = _base_params.append("confidence=" ~ confidence_filter) %}{% endif %}
     {% if protocol_filter %}{% set _ = _base_params.append("protocol=" ~ protocol_filter) %}{% endif %}

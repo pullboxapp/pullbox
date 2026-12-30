@@ -1,11 +1,15 @@
-{% if tab == "history" %}
+{% if tab in ("history", "rejections") %}
   <div
     id="intervention-page"
     data-testid="intervention-page"
     class="downloads-page-shell"
     x-data="interventionPage({ csrfToken: '{{ csrf_token }}' })"
   >
-    {% include "partials/intervention_history.html" %}
+    {% if tab == "rejections" %}
+      {% include "partials/intervention_rejections.html" %}
+    {% else %}
+      {% include "partials/intervention_history.html" %}
+    {% endif %}
   </div>
 {% else %}
   <div

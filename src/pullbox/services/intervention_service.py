@@ -829,6 +829,10 @@ class InterventionService:
         pending_match.status = PendingMatchStatus.APPROVED
         pending_match.resolved_at = datetime.now(UTC)
         pending_match.resolved_by = "user"
+        from pullbox.services.intervention_decisions import preserve_closed_attempts
+
+        await session.flush()
+        await preserve_closed_attempts(session, pending_id)
         await session.commit()
         logger.info(
             "direct_acquisition_recovery_replanned",
@@ -954,6 +958,10 @@ class InterventionService:
             details["rejection_reason"] = reason
         pm.match_details = details
 
+        if details["resolution_reason"] == "match_rejected":
+            from pullbox.services.intervention_decisions import reject_title
+
+            await reject_title(session, pm)
         if blocklist:
             from pullbox.core.release_parser import parse_release_title
             from pullbox.models.blocklist import BlocklistReason

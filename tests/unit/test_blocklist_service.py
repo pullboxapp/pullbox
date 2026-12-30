@@ -134,12 +134,14 @@ class TestAddEntry:
         assert isinstance(result.id, int)
         assert result.id > 0
 
-    async def test_duplicate_exact_title_returns_none(
+    async def test_manual_block_retains_existing_failure_and_never_reverts(
         self, db_session: AsyncSession, svc: BlocklistService
     ) -> None:
         await svc.add_entry(db_session, "Batman.018.2026", BlocklistReason.FAILED)
         result = await svc.add_entry(db_session, "Batman.018.2026", BlocklistReason.MANUAL)
-        assert result is None
+        assert result and result.reason == BlocklistReason.MANUAL
+        assert await svc.add_entry(db_session, "Batman.018.2026", BlocklistReason.FAILED) is None
+        assert result.reason == BlocklistReason.MANUAL
 
     async def test_duplicate_different_case_returns_none(
         self, db_session: AsyncSession, svc: BlocklistService

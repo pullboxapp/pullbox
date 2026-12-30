@@ -36,7 +36,7 @@
       <thead>
         <tr>
           {{ sort_header("title", "Release") }}
-          {{ sort_header("series", "Series", extra_classes="hidden sm:table-cell") }}
+          {{ sort_header("series", "Issue / Series", extra_classes="hidden sm:table-cell") }}
           {{ sort_header("release_group", "Group / Host", extra_classes="hidden lg:table-cell", width="w-[100px]") }}
           {{ sort_header("reason", "Reason", width="w-[104px]") }}
           {{ sort_header("created_at", "Added", extra_classes="is-right hidden sm:table-cell", width="w-[128px]") }}
@@ -54,7 +54,12 @@
                 <span class="downloads-release-name tooltip-wrap" data-tooltip-auto data-tip-size="wide">
                   <span class="block truncate" data-tooltip-measure>{{ entry.release_title }}</span>
                 </span>
-                {% if entry.series %}
+                <div class="downloads-release-meta">{{ "Direct route only" if entry.route_only else "Release title · all issues" }}</div>
+                {% if entry.issue and entry.issue.series %}
+                  <div class="sm:hidden">
+                    {% with issue=entry.issue %}{% include "partials/review_issue_link.html" %}{% endwith %}
+                  </div>
+                {% elif entry.series %}
                   <a
                     href="/series/{{ entry.series.id }}"
                     hx-boost="false"
@@ -66,7 +71,9 @@
               </div>
             </td>
             <td class="hidden sm:table-cell">
-              {% if entry.series %}
+              {% if entry.issue and entry.issue.series %}
+                {% with issue=entry.issue %}{% include "partials/review_issue_link.html" %}{% endwith %}
+              {% elif entry.series %}
                 <a
                   href="/series/{{ entry.series.id }}"
                   hx-boost="false"
@@ -85,7 +92,7 @@
               {% if entry.reason.value == "failed" %}
                 <span class="pill pill-error">Failed</span>
               {% elif entry.reason.value == "rejected" %}
-                <span class="pill pill-warning">Rejected</span>
+                <span class="pill pill-warning">Intervention</span>
               {% else %}
                 <span class="pill pill-info">Manual</span>
               {% endif %}
@@ -119,6 +126,7 @@
                 {% endif %}
                 <button
                   @click="removeEntry({{ entry.id }}, $el)"
+                  data-route-only="{{ 'true' if entry.route_only else 'false' }}"
                   data-testid="blocklist-remove-{{ entry.id }}"
                   class="downloads-action-btn is-danger"
                   data-tip="Remove"
@@ -146,7 +154,7 @@
         <p class="downloads-empty-copy">Try widening the search or clearing one of the active filters.</p>
       {% else %}
         <p class="downloads-empty-title">Blocklist is clear</p>
-        <p class="downloads-empty-copy">Failed, rejected, and manually blocked releases will appear here.</p>
+        <p class="downloads-empty-copy">Release title and direct route blocks will appear here. For issue-only decisions, open <a href="/intervention?tab=rejections" class="downloads-issue-link">Rejected matches</a>.</p>
       {% endif %}
     </div>
   {% endif %}

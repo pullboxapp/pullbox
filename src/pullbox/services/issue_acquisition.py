@@ -10,7 +10,7 @@ from pullbox.models.direct_acquisition import DirectAcquisitionAttempt, DirectAc
 from pullbox.models.download import DownloadHistory, DownloadState
 from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile
-from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
+from pullbox.models.pending_match import InterventionDecision, PendingMatch, PendingMatchStatus
 
 if TYPE_CHECKING:
     from sqlalchemy.sql.selectable import Exists
@@ -115,12 +115,21 @@ def pending_review(*, search_log_id: int | None = None) -> ColumnElement[bool]:
         )
         .correlate(attempt)
     )
+    closed = (
+        exists()
+        .where(
+            InterventionDecision.direct_attempt_id == attempt.id,
+            InterventionDecision.issue_id == attempt.issue_id,
+        )
+        .correlate(attempt)
+    )
     unresolved = (
         exists()
         .where(
             attempt.issue_id == Issue.id,
             attempt.state == DirectAcquisitionState.INTERVENTION,
             ~resolved,
+            ~closed,
         )
         .correlate(Issue)
     )

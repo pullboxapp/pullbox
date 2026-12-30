@@ -131,7 +131,7 @@ from pullbox.models.operation_progress import (
     OperationProgressType,
     OperationProgressVisibility,
 )
-from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
+from pullbox.models.pending_match import InterventionDecision, PendingMatch, PendingMatchStatus
 from pullbox.models.provider_cache import MetadataProviderCacheEntry
 from pullbox.models.publication import PublicationClassification
 from pullbox.models.publisher import Imprint, Publisher
@@ -247,6 +247,7 @@ __all__ = [
     "IndexerConfig",
     "IndexerSource",
     "IndexerType",
+    "InterventionDecision",
     "Issue",
     "IssueAppearance",
     "IssueArcReference",

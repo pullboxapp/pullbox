@@ -176,12 +176,12 @@ class TestExpiryEdgeCases:
         assert count1 == 1
         assert count2 == 0
 
-    async def test_all_reasons_subject_to_expiry(self, db_session: AsyncSession) -> None:
-        """Entries from all three reasons expire equally."""
+    async def test_explicit_blocks_do_not_expire(self, db_session: AsyncSession) -> None:
+        """Only automatic failure blocks expire."""
         await _set_config(db_session, "blocklist.expiry_days", "30")
         await _seed_entry(db_session, "Failed Old", reason=BlocklistReason.FAILED, age_days=60)
         await _seed_entry(db_session, "Rejected Old", reason=BlocklistReason.REJECTED, age_days=60)
         await _seed_entry(db_session, "Manual Old", reason=BlocklistReason.MANUAL, age_days=60)
         count = await cleanup_expired_blocklist(db_session)
 
-        assert count == 3
+        assert count == 1

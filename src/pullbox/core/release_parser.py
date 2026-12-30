@@ -499,8 +499,15 @@ def parse_release_title(
         or _is_minimal_separator_issue_format(working)
     )
     if is_dot_separated:
-        # Strip publisher prefix first
-        working = _PUBLISHER_PREFIX_RE.sub("", working).strip()
+        # A publisher can be part of the requested title (Marvel Comics Presents).
+        if _PUBLISHER_PREFIX_RE.match(working):
+            tokens = re.findall(r"[^\W_]+", working.casefold())
+            if not any(
+                tokens[: len(name)] == name
+                for expected in expected_series
+                if (name := re.findall(r"[^\W_]+", expected.casefold()))
+            ):
+                working = _PUBLISHER_PREFIX_RE.sub("", working).strip()
         working = _normalize_dot_separated(working)
 
     # Step d: Extract bracketed/parenthesized metadata tags

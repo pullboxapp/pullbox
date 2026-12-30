@@ -1,0 +1,4 @@
+<a href="/issues/{{ issue.id }}" hx-boost="false" class="downloads-issue-link">{{ issue.series.title }} #{{ issue.issue_number|issue_num(issue.issue_number_text|default(none)) }}</a>
+{% if issue_captions and issue_captions.get(issue.id) %}
+  <div class="downloads-release-meta">{{ issue_captions[issue.id] }}</div>
+{% endif %}

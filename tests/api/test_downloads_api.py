@@ -875,7 +875,7 @@ class TestDownloadRouteFunctions:
             await session.commit()
 
         assert response.release_title == "Batman 004 (2025) (Digital) (Empire)"
-        assert response.reason.value == "failed"
+        assert response.reason.value == "manual"
         assert response.release_group == "Empire"
         assert response.download_history_id == download_id
         assert response.series_title == "Batman"

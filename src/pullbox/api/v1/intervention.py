@@ -27,6 +27,7 @@ from pullbox.schemas.intervention import (
 )
 from pullbox.services.direct_artifact_quarantine import DirectArtifactValidationError
 from pullbox.services.intervention_bulk import run_bulk_intervention
+from pullbox.services.intervention_decisions import preserve_closed_attempts, undo_rejection
 from pullbox.services.intervention_policy import (
     InterventionConflictError,
     InterventionSubmissionError,
@@ -115,12 +116,26 @@ async def pending_match_count(
     return PendingMatchCountResponse(count=count)
 
 
+@router.delete("/rejections/{decision_id}", status_code=204)
+async def undo_match_rejection(
+    decision_id: int,
+    _user: AuthenticatedUser,
+    session: DbSession,
+) -> None:
+    """Remove an issue-only rejection without submitting a download or changing global blocks."""
+    issue_id = await undo_rejection(session, decision_id)
+    if issue_id is None:
+        raise NotFoundError("InterventionDecision", decision_id)
+    logger.info("intervention_rejection_undone", decision_id=decision_id, issue_id=issue_id)
+
+
 @router.delete("/history")
 async def clear_intervention_history(
     _user: AuthenticatedUser,
     session: DbSession,
 ) -> dict[str, int]:
     """Delete resolved intervention history entries, preserving pending work."""
+    await preserve_closed_attempts(session)
     cursor_result = await session.execute(
         delete(PendingMatch).where(PendingMatch.status != PendingMatchStatus.PENDING)
     )
@@ -145,6 +160,7 @@ async def remove_intervention_history_entry(
             detail="Pending matches must be resolved from the queue.",
         )
 
+    await preserve_closed_attempts(session, pending_id)
     await session.delete(pending_match)
     logger.info("intervention_history_removed", pending_id=pending_id)
 

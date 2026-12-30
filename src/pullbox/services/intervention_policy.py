@@ -124,7 +124,8 @@ async def check_download_target(
     rejected = await session.scalars(rejected_titles(issue_id))
     if any(normalize_release_title(title) in normalized for title in rejected):
         raise InterventionConflictError(
-            "This match was rejected for this issue. Review Intervention History."
+            "This match was rejected for this issue. Open Rejected matches in Intervention "
+            "to undo it."
         )
     groups = await BlocklistService.get_blocked_groups(session)
     if not groups:

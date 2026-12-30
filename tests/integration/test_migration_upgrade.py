@@ -54,6 +54,30 @@ def inspect(path):
     return inspect_migration_backup(path, configured_url="sqlite:///:memory:")
 
 
+def test_rejection_upgrade_keeps_retired_ids_and_verifies_new_counter(legacy, tmp_path):
+    from pullbox.services import migration_upgrade
+    from pullbox.services.migration_backup_input import BackupInputError
+
+    _migrate(f"sqlite+aiosqlite:///{legacy}", "upgrade", "a60534bc5678")
+    with closing(sqlite3.connect(legacy)) as db, db:
+        for key in ("one", "two"):
+            db.execute(
+                "INSERT INTO pending_matches(issue_id,release_title,download_url,is_torrent,"
+                "confidence,match_details,status) VALUES(83,'Book 1',?,0,'low',?,'rejected')",
+                (key, json.dumps({"resolution_reason": "match_rejected"})),
+            )
+    plan = migration_upgrade.plan_upgrade(legacy, "a60534bc5678", SOURCE_REVISION)
+    copy = shutil.copyfile(legacy, tmp_path / "upgraded.db")
+    migration_upgrade._upgrade(copy, SOURCE_REVISION)
+    with closing(sqlite3.connect(legacy)) as src, closing(sqlite3.connect(copy)) as dst:
+        old = {"pending_matches": 2}
+        new = {**old, "intervention_decisions": 1}
+        migration_upgrade.verify_upgrade(src, dst, old, new, plan)
+        dst.execute("UPDATE sqlite_sequence SET seq=99 WHERE name='intervention_decisions'")
+        with pytest.raises(BackupInputError):
+            migration_upgrade.verify_upgrade(src, dst, old, new, plan)
+
+
 def test_preflight_only_plans_verified_upgrade(legacy, monkeypatch, capsys):
     before = legacy.read_bytes(), legacy.stat().st_mtime_ns
     code, report = preflight.run_cli(monkeypatch, capsys, legacy)

@@ -777,7 +777,7 @@ async def blocklist_failed_download(
     entry = await BlocklistService.add_entry(
         session,
         download.title,
-        BlocklistReason.FAILED,
+        BlocklistReason.MANUAL,
         download_url=download.download_url,
         series_id=series_id,
         issue_id=download.issue_id,

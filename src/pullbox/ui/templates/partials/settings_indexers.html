@@ -529,7 +529,7 @@
           </label>
         {% endcall %}
 
-        {% call settings_row(label="Expiry period", help="Remove blocklist entries after this many days. Use 0 to keep them.") %}
+        {% call settings_row(label="Expiry period", help="Remove automatic failure blocks after this many days. Use 0 to keep them. Blocks you add stay until you remove them.") %}
           <div class="flex items-center gap-2">
             <input type="number" x-model="expiryDays" min="0" max="9999" step="1" class="input-pb w-20 text-center">
             <span class="text-sm text-pb-text-sec">days</span>

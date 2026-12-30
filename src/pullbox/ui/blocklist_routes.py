@@ -11,6 +11,7 @@ from starlette.responses import Response
 from pullbox.api.deps import AuthenticatedUser, DbSession
 from pullbox.models.blocklist import BlocklistReason
 from pullbox.services.blocklist_service import BlocklistService
+from pullbox.ui.history_identity import issue_captions
 
 router = APIRouter()
 
@@ -121,6 +122,7 @@ async def load_blocklist_context(
 
     return {
         "entries": entries,
+        "issue_captions": await issue_captions(session, [row.issue for row in entries]),
         "total": total,
         "page": page,
         "total_pages": total_pages,

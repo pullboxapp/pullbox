@@ -16664,7 +16664,9 @@ function blocklistPage(config) {
       var self = this;
       pbConfirm({
         title: "Remove from Blocklist",
-        message: "Remove this release from the blocklist? It will become eligible for download again.",
+        message: btn.dataset.routeOnly === "true"
+          ? "Remove this direct route block? Release title blocks and issue rejections will stay in place."
+          : "Remove this release title block for all issues? Direct route blocks and issue rejections will stay in place.",
         confirmText: "Remove",
       }).then(function (ok) {
         if (!ok) return;
@@ -16700,7 +16702,7 @@ function blocklistPage(config) {
       pbConfirm({
         title: "Clear Blocklist",
         message:
-          "This will permanently remove every release from the blocklist. Blocked releases will become eligible again.",
+          "Remove all release title and direct route blocks? Rejected matches in Intervention will stay in place.",
         confirmText: "Clear Blocklist",
       }).then(function (ok) {
         if (!ok) return;
@@ -17868,11 +17870,32 @@ function interventionPage() {
       this.syncSelectionUi();
     },
 
+    undoRejection: async function (id, btn) {
+      if (btn.disabled || !await pbConfirm({
+        title: "Undo rejection?",
+        message: "Allow this release to match this issue in future searches. No download will start and other blocks will stay in place.",
+        confirmText: "Undo rejection",
+      })) return;
+      btn.disabled = true;
+      try {
+        var res = await fetch("/api/v1/intervention/rejections/" + id, {
+          method: "DELETE",
+          headers: { "X-CSRF-Token": this.csrfToken() },
+        });
+        if (!res.ok && res.status !== 404) throw new Error();
+        this.dispatchToast(res.ok ? "Rejection undone." : "This rejection was already removed.", "success");
+        if (btn.isConnected) this.refreshContent(this.currentPath(), true);
+      } catch {
+        btn.disabled = false;
+        this.dispatchToast("Could not undo the rejection. Refresh Rejected matches and try again.", "error");
+      }
+    },
+
     removeHistory: function (id, btn) {
       var self = this;
       pbConfirm({
         title: "Remove Intervention History Entry",
-        message: "Remove this entry from History? If you rejected the match for this issue, it can appear again. Global blocklist entries will not change.",
+        message: "Remove this entry from History? Rejected matches, resolved recoveries and blocklist entries will not change.",
         confirmText: "Remove",
       }).then(function (ok) {
         if (!ok) return;
@@ -17899,7 +17922,7 @@ function interventionPage() {
       var self = this;
       pbConfirm({
         title: "Clear Intervention History",
-        message: "This deletes approved, rejected and expired records. Matches rejected for individual issues can appear again. Pending matches and global blocklist entries will not change.",
+        message: "Remove all resolved records from History? Pending work, rejected matches, resolved recoveries and blocklist entries will not change.",
         confirmText: "Clear History",
       }).then(function (ok) {
         if (!ok) return;

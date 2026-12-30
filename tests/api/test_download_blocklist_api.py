@@ -147,7 +147,7 @@ class TestDownloadHistoryBlocklistApi:
         assert response.status_code == 201
         data = response.json()
         assert data["release_title"] == "Batman.018.2026.Digital.Zone-Empire"
-        assert data["reason"] == BlocklistReason.FAILED.value
+        assert data["reason"] == BlocklistReason.MANUAL.value
         assert data["issue_id"] == issue_id
         assert data["series_id"] == series_id
         assert data["download_history_id"] == download_id
@@ -173,7 +173,7 @@ class TestDownloadHistoryBlocklistApi:
         data = response.json()
         assert data["issue_id"] == issue_id
         assert data["download_history_id"] == download_id
-        assert data["reason"] == BlocklistReason.FAILED.value
+        assert data["reason"] == BlocklistReason.MANUAL.value
         assert data["error_message"] == "Move failed: disk full"
 
     async def test_cancelled_download_cannot_be_blocklisted(
@@ -237,5 +237,8 @@ class TestDownloadHistoryBlocklistApi:
 
         response = await client.post(f"/api/v1/downloads/{download_id}/blocklist")
 
-        assert response.status_code == 409
-        assert response.json()["detail"]["error"]["message"] == "Release already in blocklist"
+        assert response.status_code == 201
+        assert response.json()["reason"] == "manual"
+        duplicate = await client.post(f"/api/v1/downloads/{download_id}/blocklist")
+        assert duplicate.status_code == 409
+        assert duplicate.json()["detail"]["error"]["message"] == "Release already in blocklist"

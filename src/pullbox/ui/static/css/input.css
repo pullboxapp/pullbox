@@ -9081,6 +9081,45 @@ input[type="range"].range-pb::-moz-range-thumb {
 .intervention-scroll {
   container: intervention / inline-size;
 }
+#intervention-page :is(.series-registry-actions, .downloads-header-actions) {
+  max-width: 100%;
+}
+#intervention-tabs {
+  max-width: 100%;
+}
+@media (max-width: 48rem) {
+  #intervention-page :is(.series-registry-actions, .downloads-header-actions),
+  #intervention-tabs {
+    width: 100%;
+  }
+  #intervention-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #intervention-tabs .downloads-tab-btn {
+    display: grid;
+    place-items: center;
+    text-align: center;
+    padding: 0.5rem;
+    overflow-wrap: anywhere;
+  }
+  #intervention-tabs .downloads-tab-btn:nth-child(odd) {
+    border-left: none;
+  }
+  #intervention-tabs .downloads-tab-btn:nth-child(n + 3) {
+    border-top: 1px solid var(--pb-border);
+  }
+}
+.intervention-rejections .downloads-table {
+  min-width: 0;
+  table-layout: fixed;
+}
+.intervention-rejections th:last-child {
+  width: 9.5rem;
+}
+.intervention-rejections .downloads-issue-link {
+  overflow-wrap: anywhere;
+}
 .intervention-review {
   position: sticky;
   left: 0;

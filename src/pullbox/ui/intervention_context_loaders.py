@@ -5,22 +5,25 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
-from sqlalchemy import ColumnElement, String, cast, func, or_, select
+from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.orm import joinedload
 
+from pullbox.core.db_utils import escape_like
 from pullbox.core.search_preferences import PUBLICATION_LABELS
 from pullbox.models.indexer import IndexerConfig
 from pullbox.models.issue import Issue
-from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
+from pullbox.models.pending_match import InterventionDecision, PendingMatch, PendingMatchStatus
 from pullbox.models.series import Series
 from pullbox.services.direct_pack_review import legacy_pack_review_rows
 from pullbox.ui.formatters import format_issue_number
+from pullbox.ui.history_identity import history_match, issue_captions
 from pullbox.ui.intervention_filter_helpers import (
     INTERVENTION_REASON_LABELS,
-    REJECTION_OUTCOMES,
+    RESOLUTION_OUTCOMES,
     build_intervention_item_meta,
     get_intervention_history_order_by,
     intervention_lane_clause,
+    intervention_outcome_label,
     intervention_protocol_clause,
     intervention_review_reason_clause,
     intervention_source_expr,
@@ -38,7 +41,19 @@ if TYPE_CHECKING:
 INTERVENTION_PAGE_SIZE = 25
 
 
-def _legacy_comparison(pm: PendingMatch) -> dict[str, dict[str, str]]:
+def _review_search(query: str) -> ColumnElement[bool]:
+    if scope := re.fullmatch(r"(series|issue|match):([1-9][0-9]{0,17})", query):
+        field = {"series": Series.id, "issue": Issue.id, "match": PendingMatch.id}[scope[1]]
+        return field == int(scope[2])
+    match = history_match(
+        query, Series.title, Issue.issue_number, Issue.issue_number_text, PendingMatch.release_title
+    )
+    if "#" not in query:
+        return or_(match, intervention_source_expr().ilike(f"%{escape_like(query)}%", escape="\\"))
+    return match
+
+
+def _legacy_comparison(pm: PendingMatch, edition: str = "") -> dict[str, dict[str, str]]:
     """Older rows lack a search target. Use only already-loaded, clearly labeled values."""
     issue = pm.issue
     details = pm.match_details or {}
@@ -56,7 +71,7 @@ def _legacy_comparison(pm: PendingMatch) -> dict[str, dict[str, str]]:
             "detected": str(details.get("parsed_year") or ""),
         },
         "type": {
-            "expected": PUBLICATION_LABELS.get(issue.issue_type, ""),
+            "expected": edition or PUBLICATION_LABELS.get(issue.issue_type, ""),
             "detected": PUBLICATION_LABELS.get(str(details.get("parsed_type")), ""),
         },
     }
@@ -103,14 +118,10 @@ def build_intervention_queue_filters(
     lane: str = "review",
 ) -> tuple[list[ColumnElement[bool]], str, str, str, str]:
     """Build normalized queue filters for intervention queue queries."""
-    from pullbox.core.db_utils import escape_like
-
     normalized_reason = normalize_intervention_reason_filter(reason_filter)
     normalized_confidence = normalize_intervention_confidence_filter(confidence_filter)
     normalized_protocol = normalize_intervention_protocol_filter(protocol_filter)
     normalized_search = (search_query or "").strip()
-    source_expr = intervention_source_expr()
-
     filters: list[ColumnElement[bool]] = [
         PendingMatch.status == PendingMatchStatus.PENDING,
         intervention_lane_clause(lane),
@@ -121,23 +132,8 @@ def build_intervention_queue_filters(
         filters.append(PendingMatch.confidence == normalized_confidence)
     if normalized_protocol:
         filters.append(intervention_protocol_clause(normalized_protocol))
-    # Pull List deep links must not mix series runs that share the same title.
-    if scope := re.fullmatch(r"series:([1-9][0-9]{0,17})", normalized_search):
-        filters.append(Series.id == int(scope[1]))
-    elif scope := re.fullmatch(r"issue:([1-9][0-9]{0,17})", normalized_search):
-        filters.append(Issue.id == int(scope[1]))
-    elif scope := re.fullmatch(r"match:([1-9][0-9]{0,17})", normalized_search):
-        filters.append(PendingMatch.id == int(scope[1]))
-    elif normalized_search:
-        search_term = f"%{escape_like(normalized_search)}%"
-        filters.append(
-            or_(
-                PendingMatch.release_title.ilike(search_term),
-                Series.title.ilike(search_term),
-                cast(Issue.issue_number, String).ilike(search_term),
-                source_expr.ilike(search_term),
-            )
-        )
+    if normalized_search:
+        filters.append(_review_search(normalized_search))
 
     return (
         filters,
@@ -212,6 +208,7 @@ async def load_intervention_queue_context(
         .limit(INTERVENTION_PAGE_SIZE)
     )
     pending_matches = list(pending_result.unique().scalars().all())
+    captions = await issue_captions(session, [pm.issue for pm in pending_matches])
     item_meta = {
         pending_match.id: build_intervention_item_meta(pending_match)
         for pending_match in pending_matches
@@ -226,7 +223,9 @@ async def load_intervention_queue_context(
     else:
         for pm in pending_matches:
             saved = (pm.match_details or {}).get("comparison")
-            item_meta[pm.id]["comparison"] = saved or _legacy_comparison(pm)
+            item_meta[pm.id]["comparison"] = saved or _legacy_comparison(
+                pm, captions.get(pm.issue_id, "")
+            )
             item_meta[pm.id]["legacy_comparison"] = not saved
 
     return {
@@ -234,6 +233,7 @@ async def load_intervention_queue_context(
         "lane": lane,
         "pending_count": pending_count,
         "pending_matches": pending_matches,
+        "issue_captions": captions,
         "intervention_item_meta": item_meta,
         "filtered_count": filtered_count,
         "visible_count": len(pending_matches),
@@ -279,71 +279,42 @@ async def load_intervention_history_context(
     requested_page: int = 1,
 ) -> dict[str, object]:
     """Load history-only intervention context for resolved review items."""
-    from pullbox.core.db_utils import escape_like
-
     normalized_outcome = normalize_intervention_outcome_filter(outcome_filter)
     normalized_confidence = normalize_intervention_confidence_filter(confidence_filter)
     normalized_protocol = normalize_intervention_protocol_filter(protocol_filter)
     normalized_search = (search_query or "").strip()
     normalized_sort = normalize_intervention_history_sort(sort)
-    source_expr = intervention_source_expr()
-    summary_filters: list[ColumnElement[bool]] = [PendingMatch.status != PendingMatchStatus.PENDING]
-
-    filters: list[ColumnElement[bool]] = summary_filters.copy()
-    if normalized_outcome in REJECTION_OUTCOMES:
-        scope = PendingMatch.match_details["resolution_reason"].as_string()
-        outcome_clause = (PendingMatch.status == PendingMatchStatus.REJECTED) & (
-            scope == normalized_outcome
-        )
-        filters.append(outcome_clause)
-        summary_filters.append(outcome_clause)
+    resolution = PendingMatch.match_details["resolution_reason"].as_string()
+    filters: list[ColumnElement[bool]] = [PendingMatch.status != PendingMatchStatus.PENDING]
+    if normalized_outcome in RESOLUTION_OUTCOMES:
+        filters.append(resolution == normalized_outcome)
     elif normalized_outcome:
-        outcome_clause = PendingMatch.status == PendingMatchStatus(normalized_outcome)
-        filters.append(outcome_clause)
-        summary_filters.append(outcome_clause)
+        filters.append(PendingMatch.status == PendingMatchStatus(normalized_outcome))
+        filters.append(func.coalesce(resolution, "").not_in(list(RESOLUTION_OUTCOMES)))
     if normalized_confidence:
         filters.append(PendingMatch.confidence == normalized_confidence)
     if normalized_protocol:
         filters.append(intervention_protocol_clause(normalized_protocol))
     if normalized_search:
-        search_term = f"%{escape_like(normalized_search)}%"
-        search_clause = or_(
-            PendingMatch.release_title.ilike(search_term),
-            Series.title.ilike(search_term),
-            cast(Issue.issue_number, String).ilike(search_term),
-            source_expr.ilike(search_term),
-        )
-        filters.append(search_clause)
-        summary_filters.append(search_clause)
-
-    if normalized_confidence:
-        summary_filters.append(PendingMatch.confidence == normalized_confidence)
-    if normalized_protocol:
-        summary_filters.append(intervention_protocol_clause(normalized_protocol))
+        filters.append(_review_search(normalized_search))
 
     summary_result = await session.execute(
-        select(PendingMatch.status, func.count(PendingMatch.id))
+        select(PendingMatch.status, resolution.label("resolution"), func.count(PendingMatch.id))
         .select_from(PendingMatch)
         .join(Issue, PendingMatch.issue_id == Issue.id)
         .join(Series, Issue.series_id == Series.id)
         .outerjoin(IndexerConfig, PendingMatch.indexer_id == IndexerConfig.id)
-        .where(*summary_filters)
-        .group_by(PendingMatch.status)
+        .where(*filters)
+        .group_by(PendingMatch.status, "resolution")
     )
-    status_counts = {
-        (status_value or "").lower(): count for status_value, count in summary_result.all()
-    }
-
-    filtered_count: int = (
-        await session.execute(
-            select(func.count(PendingMatch.id))
-            .select_from(PendingMatch)
-            .join(Issue, PendingMatch.issue_id == Issue.id)
-            .join(Series, Issue.series_id == Series.id)
-            .outerjoin(IndexerConfig, PendingMatch.indexer_id == IndexerConfig.id)
-            .where(*filters)
-        )
-    ).scalar_one()
+    outcomes: dict[str, int] = {}
+    status_counts: dict[str, int] = {}
+    for status, reason, count in summary_result:
+        label = RESOLUTION_OUTCOMES.get(str(reason), intervention_outcome_label(status))
+        outcomes[label] = outcomes.get(label, 0) + count
+        if reason not in RESOLUTION_OUTCOMES:
+            status_counts[status] = status_counts.get(status, 0) + count
+    filtered_count = sum(outcomes.values())
 
     total_pages = max(1, (filtered_count + INTERVENTION_PAGE_SIZE - 1) // INTERVENTION_PAGE_SIZE)
     page = min(max(1, requested_page), total_pages)
@@ -372,6 +343,8 @@ async def load_intervention_history_context(
         "tab": "history",
         "history_total": filtered_count,
         "history_items": history_items,
+        "history_outcomes": sorted(outcomes.items()),
+        "issue_captions": await issue_captions(session, [pm.issue for pm in history_items]),
         "intervention_item_meta": item_meta,
         "page": page,
         "page_size": INTERVENTION_PAGE_SIZE,
@@ -391,7 +364,7 @@ async def load_intervention_history_context(
             ("", "All Outcomes"),
             ("approved", "Approved"),
             ("rejected", "Rejected"),
-            *REJECTION_OUTCOMES.items(),
+            *RESOLUTION_OUTCOMES.items(),
             ("expired", "Expired"),
         ],
         "protocol_options": [
@@ -401,6 +374,40 @@ async def load_intervention_history_context(
             ("direct", "Direct"),
             ("dc", "Direct Connect"),
         ],
+    }
+
+
+async def _rejections(session: AsyncSession, search: str, page: int) -> dict[str, object]:
+    row = InterventionDecision
+    query = select(row).join(row.issue).join(Issue.series).where(row.title_key.is_not(None))
+    if search:
+        query = query.where(
+            history_match(
+                search,
+                Series.title,
+                Issue.issue_number,
+                Issue.issue_number_text,
+                func.coalesce(row.release_title, ""),
+            )
+        )
+    total = await session.scalar(select(func.count()).select_from(query.subquery())) or 0
+    pages = max(1, (total + INTERVENTION_PAGE_SIZE - 1) // INTERVENTION_PAGE_SIZE)
+    page = min(max(page, 1), pages)
+    decisions = list(
+        await session.scalars(
+            query.options(joinedload(row.issue).joinedload(Issue.series))
+            .order_by(row.created_at.desc(), row.id.desc())
+            .limit(INTERVENTION_PAGE_SIZE)
+            .offset((page - 1) * INTERVENTION_PAGE_SIZE)
+        )
+    )
+    return {
+        "rejections": decisions,
+        "rejection_count": total,
+        "total_pages": pages,
+        "page": page,
+        "search_query": search,
+        "issue_captions": await issue_captions(session, [item.issue for item in decisions]),
     }
 
 
@@ -457,7 +464,9 @@ async def load_intervention_context(
         )
     ).scalar_one()
 
-    if normalized_tab == "history":
+    if normalized_tab == "rejections":
+        active_context = await _rejections(session, (search_query or "").strip(), requested_page)
+    elif normalized_tab == "history":
         active_context = await load_intervention_history_context(
             session,
             outcome_filter=outcome_filter,

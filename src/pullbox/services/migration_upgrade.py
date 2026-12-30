@@ -188,6 +188,19 @@ def verify_upgrade(
             and ("library_characters", 0) in actual
         ):
             actual.remove(("library_characters", 0))
+        if (
+            "b71645cd6789" in plan.revisions
+            and "intervention_decisions" not in original_counts
+            and "pending_matches" in original_counts
+        ):
+            # SQLite advances AUTOINCREMENT even when a duplicate title is ignored.
+            attempted = source.execute(
+                "SELECT count(*) FROM pending_matches WHERE status='rejected' "
+                "AND json_extract(match_details,'$.resolution_reason')='match_rejected'"
+            ).fetchone()[0]
+            if attempted:
+                expected.append(("intervention_decisions", attempted))
+                expected.sort()
         if expected != actual:
             raise BackupInputError("upgrade_data_mismatch")
     return changes

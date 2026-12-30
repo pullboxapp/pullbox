@@ -1065,7 +1065,7 @@ class TestApproveMatch:
 
 
 @pytest.mark.asyncio
-async def test_reject_is_remembered_only_for_this_issue_until_history_removal(
+async def test_reject_is_remembered_only_for_this_issue_after_history_removal(
     db_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     from pullbox.services.intervention_service import InterventionService
@@ -1090,9 +1090,7 @@ async def test_reject_is_remembered_only_for_this_issue_until_history_removal(
         ]
         await session.delete(pm)
         await session.commit()
-        assert await BlocklistService.filter_results(session, [mirror], issue_id=issue.id) == [
-            mirror
-        ]
+        assert await BlocklistService.filter_results(session, [mirror], issue_id=issue.id) == []
 
 
 @pytest.mark.asyncio

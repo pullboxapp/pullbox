@@ -81,6 +81,8 @@
     {% endif %}
     {% if meta.legacy_comparison %}
       <p class="border-t border-pb-border px-3 py-2 text-xs text-pb-text-sec">Current library values shown. This older review did not save the original search.</p>
+    {% elif comparison %}
+      <p class="border-t border-pb-border px-3 py-2 text-xs text-pb-text-sec">Comparison saved at search time.</p>
     {% endif %}
   </div>
 </div>

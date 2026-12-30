@@ -364,8 +364,14 @@ class TestInterventionPage:
             from sqlalchemy import delete
 
             from pullbox.models.blocklist import BlocklistEntry
+            from pullbox.models.pending_match import InterventionDecision
 
             async with get_session_factory()() as session:
+                await session.execute(
+                    delete(InterventionDecision).where(
+                        InterventionDecision.release_title == "Test volume 1"
+                    )
+                )
                 await session.execute(delete(PendingMatch).where(PendingMatch.id.in_(ids)))
                 await session.execute(
                     delete(BlocklistEntry).where(BlocklistEntry.release_title == "Test volume 2")
@@ -394,6 +400,26 @@ class TestInterventionPage:
             page.goto(f"{seeded_server}/intervention?tab=history")
             expect(page.get_by_text("Rejected for this issue", exact=True).first).to_be_visible()
             expect(page.get_by_text("Release blocklisted", exact=True).first).to_be_visible()
+            page.get_by_test_id("intervention-tab-rejections").click()
+            view = page.get_by_test_id("intervention-rejections-view")
+            expect(view).to_contain_text("Test volume 1")
+            expect(view).not_to_contain_text("Test volume 2")
+            page.set_viewport_size({"width": 390, "height": 844})
+            # WebKit rounds the tab rail's clipping edge to a device pixel.
+            expect(page.get_by_test_id("intervention-tab-rejections")).to_be_in_viewport(ratio=0.99)
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+            row = view.locator("tr").filter(has_text="Test volume 1")
+            expect(row.locator('a[href="/issues/1"]')).to_be_visible()
+            undo = row.get_by_role("button", name="Undo rejection")
+            expect(undo).to_be_in_viewport(ratio=0.99)
+            undo.click()
+            dialog.get_by_role("button", name="Cancel").click()
+            expect(undo).to_be_visible()
+            undo.click()
+            dialog.get_by_role("button", name="Undo rejection").click()
+            expect(view).to_be_visible()
+            expect(row).to_have_count(0)
+            live_server.run_on_server(check())
         finally:
             live_server.run_on_server(cleanup((first, second)))
 
@@ -565,7 +591,14 @@ class TestInterventionPage:
                 return incoming.id
 
         async def cleanup(ids):
+            from pullbox.models.pending_match import InterventionDecision
+
             async with get_session_factory().begin() as session:
+                await session.execute(
+                    delete(InterventionDecision).where(
+                        InterventionDecision.release_title == "Midnight City Vol. 1 (2025) TPB"
+                    )
+                )
                 await session.execute(delete(PendingMatch).where(PendingMatch.id.in_(ids)))
 
         first, second = live_server.run_on_server(seed())

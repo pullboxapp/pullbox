@@ -76,3 +76,7 @@ class BlocklistEntry(Base, IdentityMixin, TimestampMixin):
     series: Mapped[Series | None] = relationship()
     issue: Mapped[Issue | None] = relationship()
     indexer: Mapped[IndexerConfig | None] = relationship()
+
+    @property
+    def route_only(self) -> bool:
+        return self.release_title_normalized.startswith("direct-artifact:")

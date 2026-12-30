@@ -1,0 +1,58 @@
+{% from "components/search_field.html" import search_field %}
+<section class="downloads-view intervention-rejections" data-testid="intervention-rejections-view">
+  <div class="downloads-header">
+    <div class="downloads-header-main">
+      <div class="downloads-header-copy">
+        <h1 class="downloads-title">REJECTED <span>MATCHES</span></h1>
+        <p class="downloads-subtitle">Each rejection applies only to the listed issue. Clearing History keeps these decisions.</p>
+      </div>
+      <div class="downloads-header-actions">{% include "partials/intervention_tabs.html" %}</div>
+    </div>
+  </div>
+  <div class="downloads-panel-stack">
+    <div class="downloads-table-wrap">
+      <form id="intervention-rejections-search" class="series-toolbar-frame downloads-history-toolbar"
+            autocomplete="off" action="/intervention" method="get"
+            hx-get="/intervention" hx-target="#intervention-page" hx-swap="morph:outerHTML"
+            hx-push-url="true" hx-sync="this:replace">
+        <input type="hidden" name="tab" value="rejections">
+        <div class="series-toolbar-body">
+          <div class="series-toolbar-browse">
+            {{ search_field(name="search", value=search_query, placeholder="Search issues or releases...",
+              root_testid="rejections-search-field", input_testid="rejections-search",
+              clear_testid="rejections-search-clear", panel_testid="rejections-search-history",
+              mode="remote", history_key="pullbox.searchHistory.rejections", debounce_ms=250,
+              size="sm", class_name="series-registry-search") }}
+          </div>
+        </div>
+      </form>
+      {% if rejections %}
+        <table class="downloads-table">
+          <thead><tr>
+            <th>Release</th><th class="hidden sm:table-cell">Rejected</th><th class="is-right">Action</th>
+          </tr></thead>
+          {% for item in rejections %}
+          <tbody><tr data-testid="rejection-{{ item.id }}">
+            <td>
+              <span class="downloads-release-name tooltip-wrap" data-tooltip-auto data-tip-size="wide">
+                <span class="block truncate" data-tooltip-measure>{{ item.release_title }}</span>
+              </span>
+              {% with issue=item.issue %}{% include "partials/review_issue_link.html" %}{% endwith %}
+            </td>
+            <td class="downloads-mono-cell hidden sm:table-cell">{{ item.created_at|localtime }}</td>
+            <td class="is-right">
+              <button type="button" class="btn-ghost btn-sm"
+                      @click="undoRejection({{ item.id }}, $el)">Undo rejection</button>
+            </td>
+          </tr></tbody>
+          {% endfor %}
+        </table>
+      {% else %}
+        <div class="downloads-empty">
+          <p class="downloads-empty-title">{{ 'No rejections match your search' if search_query else 'No rejected matches' }}</p>
+          <p class="downloads-empty-copy">To manage blocks across all issues, open <a href="/blocklist" class="downloads-issue-link">Blocklist</a>.</p>
+        </div>
+      {% endif %}
+    </div>
+  </div>
+</section>

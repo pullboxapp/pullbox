@@ -115,7 +115,7 @@ async def test_load_blocklist_context_requeries_when_requested_page_is_too_high(
 
     async def _list_entries(_session: object, **kwargs: object) -> tuple[list[object], int]:
         calls.append(kwargs)
-        return [SimpleNamespace(id=1, error_message="failed")], 26
+        return [SimpleNamespace(id=1, error_message="failed", issue=None)], 26
 
     async def _count_entries_by_reason(
         _session: object, **kwargs: object

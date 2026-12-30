@@ -173,6 +173,44 @@ def _get_indexes(sync_url: str, table: str) -> dict[str, list[str]]:
         engine.dispose()
 
 
+def test_intervention_decisions_upgrade_and_downgrade(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "a60534bc5678")
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as conn:
+            _insert_download_history_issue(conn)
+            for key, title, reason in [
+                ("one", "Book  1", "match_rejected"),
+                ("two", "BOOK 1", "match_rejected"),
+                ("three", "Dismissed", "recovery_dismissed"),
+                ("four", "Legacy", ""),
+            ]:
+                conn.execute(
+                    text(
+                        "INSERT INTO pending_matches(issue_id,release_title,download_url,"
+                        "is_torrent,confidence,match_details,status) "
+                        "VALUES (1,:title,:key,false,'low',:details,'rejected')"
+                    ),
+                    {
+                        "title": title,
+                        "key": key,
+                        "details": '{"resolution_reason":"' + reason + '"}',
+                    },
+                )
+        command.upgrade(cfg, "head")
+        with engine.begin() as conn:
+            assert conn.execute(
+                text("SELECT issue_id,release_title FROM intervention_decisions")
+            ).all() == [(1, "Book  1")]
+        command.downgrade(cfg, "a60534bc5678")
+        with engine.connect() as conn:
+            assert "intervention_decisions" not in inspect(conn).get_table_names()
+            assert conn.scalar(text("SELECT count(*) FROM pending_matches")) == 4
+    finally:
+        engine.dispose()
+
+
 def test_metadata_journal_upgrade_and_downgrade(alembic_cfg):
     cfg, sync_url = alembic_cfg
     command.upgrade(cfg, "z59423ab4567")
@@ -4262,7 +4300,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["a60534bc5678"]
+        assert script.get_heads() == ["b71645cd6789"]
+        assert script.get_revision("b71645cd6789").down_revision == "a60534bc5678"
         assert script.get_revision("a60534bc5678").down_revision == "z59423ab4567"
         assert script.get_revision("z59423ab4567").down_revision == "y48312fa3456"
         assert script.get_revision("y48312fa3456").down_revision == "x37201ef2345"

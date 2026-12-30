@@ -15,6 +15,7 @@ from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
+    CheckConstraint,
     ForeignKey,
     Index,
     Integer,
@@ -74,3 +75,28 @@ class PendingMatch(Base, IdentityMixin, TimestampMixin):
     # Relationships
     issue: Mapped[Issue] = relationship(lazy="joined")
     indexer: Mapped[IndexerConfig | None] = relationship(lazy="joined")
+
+
+class InterventionDecision(Base, IdentityMixin, TimestampMixin):
+    """Active issue rejection or closed direct attempt, independent of review history."""
+
+    __tablename__ = "intervention_decisions"
+    __table_args__ = (
+        UniqueConstraint("issue_id", "title_key", name="uq_intervention_issue_title"),
+        UniqueConstraint("direct_attempt_id", name="uq_intervention_attempt"),
+        CheckConstraint(
+            "(direct_attempt_id IS NULL AND release_title IS NOT NULL AND title_key IS NOT NULL)"
+            " OR (direct_attempt_id IS NOT NULL AND release_title IS NULL AND title_key IS NULL)",
+            name="ck_intervention_decision_kind",
+        ),
+        # A stale Undo must never target a later rejection.
+        {"sqlite_autoincrement": True},
+    )
+
+    issue_id: Mapped[int] = mapped_column(ForeignKey("issues.id", ondelete="CASCADE"))
+    release_title: Mapped[str | None] = mapped_column(String(500))
+    title_key: Mapped[str | None] = mapped_column(String(64))
+    direct_attempt_id: Mapped[int | None] = mapped_column(
+        ForeignKey("direct_acquisition_attempts.id", ondelete="CASCADE")
+    )
+    issue: Mapped[Issue] = relationship()

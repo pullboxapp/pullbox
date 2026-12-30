@@ -41,4 +41,12 @@
   >
     History
   </a>
+  <a href="/intervention?tab=rejections"
+     data-testid="intervention-tab-rejections"
+     hx-get="/intervention?tab=rejections"
+     hx-target="#intervention-page" hx-swap="outerHTML" hx-push-url="true"
+     aria-current="{{ 'page' if tab == 'rejections' else 'false' }}"
+     class="downloads-tab-btn{% if tab == 'rejections' %} is-active{% endif %}">
+    Rejected matches
+  </a>
 </div>
