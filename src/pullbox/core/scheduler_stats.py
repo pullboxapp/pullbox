@@ -24,6 +24,7 @@ class TaskExecutionResult:
     status: TaskStatus = "completed"
     summary: str = ""
     duration_seconds: float | None = None
+    completed_at: datetime | None = None
 
 
 @dataclass

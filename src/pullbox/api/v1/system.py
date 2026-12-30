@@ -720,6 +720,24 @@ async def list_tasks(
         task["manual_run_disabled_reason"] = manual_run_disabled_reason
         if task.get("task_id") == "search_wanted" and wanted_sweep is not None:
             task["sweep_progress"] = wanted_search_sweep_view(wanted_sweep)
+            if wanted_sweep.state in {"running", "waiting"}:
+                task["last_status"] = "waiting"
+                task["elapsed"] = wanted_sweep.result().duration_seconds
+                task.pop("summary", None)
+            elif wanted_sweep.state == "failed":
+                task["last_status"] = "failed"
+            elif wanted_sweep.completed_at and (
+                not task.get("last_execution")
+                or wanted_sweep.completed_at.timestamp()
+                >= datetime.fromisoformat(task["last_execution"]).timestamp()
+            ):
+                result = wanted_sweep.result()
+                task.update(
+                    last_status=result.status,
+                    last_execution=wanted_sweep.completed_at.isoformat(),
+                    last_duration_seconds=result.duration_seconds,
+                    summary=result.summary,
+                )
     return {
         "scheduled": scheduled_tasks,
     }

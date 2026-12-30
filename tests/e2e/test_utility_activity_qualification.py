@@ -1,8 +1,10 @@
 """Follow a real notification into History on an isolated browser server."""
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 from playwright.sync_api import expect
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from pullbox.database import get_session_factory
 from pullbox.services.utility_operation_progress import project_utility_operation_progress
@@ -11,6 +13,88 @@ from pullbox.utilities.models import JobState, JobType, UtilityJob, UtilityJobIt
 pytestmark = pytest.mark.e2e
 
 _REVIEW = "a" * 32
+
+
+async def _scheduled_sweep(*, finished=False):
+    from pullbox.tasks.metadata_sweep_state import MetadataSweep, SweepException, save_sweep
+
+    now = datetime.now(UTC)
+    state = MetadataSweep(
+        active=not finished,
+        total=4,
+        checked=4 if finished else 2,
+        cursor=2,
+        upper_bound=4,
+        started_at=(now - timedelta(minutes=5)).timestamp(),
+        ended_at=now.timestamp() if finished else 0,
+        retry_at=0 if finished else (now + timedelta(hours=1)).timestamp(),
+        wait_reason="" if finished else "Waiting for provider retry",
+    )
+    if finished:
+        state.record([SweepException(1, "Check series link.")])
+    async with get_session_factory().begin() as db:
+        await save_sweep(db, "sync_new_issues", state)
+
+
+@pytest.fixture
+def seeded_sweep(seeded_server):
+    from pullbox.models.config import SystemConfig
+    from pullbox.models.operation_progress import OperationProgress
+
+    async def clear_sweep():
+        async with get_session_factory().begin() as db:
+            await db.execute(
+                delete(OperationProgress).where(
+                    OperationProgress.operation_key == "scheduled:sync_new_issues"
+                )
+            )
+            await db.execute(
+                delete(SystemConfig).where(
+                    SystemConfig.key.in_(
+                        ("metadata_sweep_sync_new_issues", "scheduler.history.sync_new_issues")
+                    )
+                )
+            )
+
+    seeded_server.run_on_server(_scheduled_sweep())
+    try:
+        yield
+    finally:
+        seeded_server.run_on_server(clear_sweep())
+
+
+def test_scheduled_sweep_navigation_without_duplicate_controls(
+    authed_page, seeded_server, seeded_sweep
+):
+    page = authed_page
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(f"{seeded_server}/utilities?tab=queue")
+    row = page.get_by_test_id("utilities-queue-active-job").filter(has_text="Sync New Issues")
+    expect(row).to_contain_text("2 of 4 series checked")
+    expect(row.get_by_role("link", name="View task")).to_have_attribute(
+        "href", "/system?tab=tasks#task-sync_new_issues"
+    )
+    expect(row.get_by_role("button")).to_have_count(0)
+    page.get_by_test_id("header-activity").locator(":scope > button").click()
+    entry = page.get_by_test_id("header-activity-operation").filter(has_text="Sync New Issues")
+    expect(entry).to_contain_text("Resumes")
+    expect(entry.get_by_role("button", name="Cancel")).to_have_count(0)
+    entry.get_by_role("link", name="View").click()
+    task = page.locator("#task-sync_new_issues")
+    expect(page).to_have_url(f"{seeded_server}/system?tab=tasks#task-sync_new_issues")
+    expect(task).to_be_focused()
+    expect(task).to_contain_text("Waiting for provider retry")
+    seeded_server.run_on_server(_scheduled_sweep(finished=True))
+    page.goto(f"{seeded_server}/utilities?tab=history")
+    history = page.get_by_test_id("scheduled-task-history")
+    history.locator("summary").click()
+    expect(history).to_contain_text("4 of 4 series checked")
+    expect(history.get_by_role("link", name="Sync New Issues")).to_have_count(1)
+    history.get_by_role("link", name="Sync New Issues").click()
+    expect(task).to_be_focused()
+    expect(task).to_contain_text("Partial")
+    assert not errors
 
 
 async def _seed_history():

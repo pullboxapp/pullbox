@@ -48,6 +48,9 @@ class _FakeScheduler:
     async def load_persisted_stats(self) -> None:
         self.loaded = True
 
+    def restore_health_schedule(self) -> None:
+        assert self.loaded and not self.running
+
     def start(self) -> None:
         _LIFESPAN_EVENTS.append("scheduler_started")
         self.running = True

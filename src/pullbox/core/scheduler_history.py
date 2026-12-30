@@ -42,6 +42,20 @@ async def save_run(db: AsyncSession, task_id: str, stats: TaskStats) -> None:
     # overlap or missed trigger must not masquerade as another completed run.
     if not stats.last_execution or not stats.last_status or stats.last_status == "waiting":
         return
+    if stats.last_status in {"cancelled", "failed", "deferred"}:
+        from pullbox.models.operation_progress import OperationProgress, OperationProgressState
+
+        # Stopping a worker between checkpoints does not finish the logical sweep.
+        if await db.scalar(
+            select(OperationProgress.id).where(
+                OperationProgress.group_key == "scheduled_sweep",
+                OperationProgress.operation_key == f"scheduled:{task_id}",
+                OperationProgress.state.in_(
+                    (OperationProgressState.RUNNING, OperationProgressState.RETRYING)
+                ),
+            )
+        ):
+            return
     key = _KEY + task_id
     try:
         ended = datetime.fromisoformat(stats.last_execution)

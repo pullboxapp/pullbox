@@ -40,10 +40,10 @@
                   </td>
                   <td class="align-top">
                     <div class="utilities-queue-job-name text-sm font-medium text-pb-text">
-                      <template x-if="job.series_id || job.sync_scope === 'overviews'">
+                      <template x-if="job.task_id || job.series_id || job.sync_scope === 'overviews'">
                         <a class="text-pb-interactive hover:underline" :href="seriesJobUrl(job)" x-text="job.display_name"></a>
                       </template>
-                      <span x-show="!job.series_id && job.sync_scope !== 'overviews'" x-text="job.display_name"></span>
+                      <span x-show="!job.task_id && !job.series_id && job.sync_scope !== 'overviews'" x-text="job.display_name"></span>
                     </div>
                     <div class="utilities-queue-job-type" x-text="job.status_message || job.job_type"></div>
                     <div class="utilities-queue-job-meta" x-text="stateLabel(job)"></div>
@@ -76,6 +76,9 @@
                   </td>
                   <td class="r align-top">
                     <div class="utilities-queue-actions">
+                      <template x-if="job.task_id">
+                        <a class="btn-ghost btn-sm" :href="seriesJobUrl(job)">View task</a>
+                      </template>
                       <button
                         x-show="canControl(job, 'pause')"
                         :disabled="!!controlBusy[job.id]"

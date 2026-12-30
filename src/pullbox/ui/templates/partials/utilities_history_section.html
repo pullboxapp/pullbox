@@ -56,4 +56,19 @@
   </div>
 
   {% include "partials/utilities_history_results.html" %}
+  {% if scheduled_runs %}
+  <details class="section-card" data-testid="scheduled-task-history">
+    <summary class="cursor-pointer p-3 text-sm font-medium text-pb-text">Recent scheduled sweeps ({{ scheduled_runs|length }})</summary>
+    <div class="divide-y divide-pb-border px-3">
+      {% for run in scheduled_runs %}
+      <div class="flex flex-wrap items-center gap-2 py-3 text-sm">
+        <a href="{{ run.url }}" class="font-medium text-pb-interactive hover:underline">{{ run.name }}</a>
+        <span class="{{ run.pill }}">{{ 'Needs review' if run.status == 'review' else run.status|capitalize }}</span>
+        <span class="text-xs text-pb-text-sec">{{ run.completed_label }}</span>
+        {% if run.summary %}<p class="w-full text-xs text-pb-text-sec">{{ run.summary }}</p>{% endif %}
+      </div>
+      {% endfor %}
+    </div>
+  </details>
+  {% endif %}
 </section>

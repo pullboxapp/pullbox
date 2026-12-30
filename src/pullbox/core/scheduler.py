@@ -59,6 +59,7 @@ from pullbox.core.scheduler_stats import (
     TaskExecutionResult,
     TaskStats,
     merge_stats_into,
+    parse_stat_timestamp,
     resolve_interval_seconds,
 )
 from pullbox.core.scheduler_stats_persistence import (
@@ -105,6 +106,17 @@ _HOT_TASK_INTERVAL_SECONDS = 300
 _HOT_TASK_PERSIST_WINDOW_SECONDS = 300.0
 _EXCLUSIVE_WAIT_SECONDS = 5.0
 _EXCLUSIVE_RETRY_SECONDS = 60
+_LOCAL_HEALTH = (
+    "run_scheduler_health_check",
+    "run_database_health_check",
+    "run_filesystem_health_check",
+    "run_system_health_check",
+)
+_EXTERNAL_HEALTH = (
+    "run_download_client_health_checks",
+    "run_indexer_health_checks",
+    "run_comicvine_health_check",
+)
 
 
 # ── Scheduler ─────────────────────────────────────────────────
@@ -186,6 +198,24 @@ class PullboxScheduler:
             await _load(own_session)
 
     # ── Lifecycle ──────────────────────────────────────────────
+
+    def restore_health_schedule(self, *, now: datetime | None = None) -> None:
+        """Anchor intervals to the last check, never replay missed external requests."""
+        now = now or datetime.now(UTC)
+        for index, tid in enumerate((*_LOCAL_HEALTH, *_EXTERNAL_HEALTH)):
+            seconds = self._task_interval_seconds.get(tid)
+            last = parse_stat_timestamp(self._task_stats.get(tid, TaskStats()).last_execution)
+            if not seconds or not last or not last.tzinfo or last >= now:
+                continue
+            interval = timedelta(seconds=seconds)
+            due = last + interval
+            if due <= now:
+                if tid in _EXTERNAL_HEALTH:
+                    # Preserve the next regular slot, even across frequent restarts.
+                    due += ((now - due) // interval + 1) * interval
+                else:
+                    due = now + timedelta(seconds=min(seconds, 30 + 15 * index))
+            self._scheduler.modify_job(tid, next_run_time=due)
 
     def start(self) -> None:
         """Start the scheduler and begin executing registered jobs."""
@@ -347,6 +377,17 @@ class PullboxScheduler:
             and isinstance(getattr(job, "next_run_time", None), datetime)
         }
         for task in tasks:
+            tid = task["task_id"]
+            if tid in _LOCAL_HEALTH or tid in _EXTERNAL_HEALTH:
+                seconds = self._task_interval_seconds.get(tid)
+                last = parse_stat_timestamp(task["last_execution"])
+                if (
+                    seconds
+                    and last
+                    and last.tzinfo
+                    and last + timedelta(seconds=seconds) <= datetime.now(UTC)
+                ):
+                    task["overdue"] = True
             if resume := continuations.get(self._continuation_job_id(task["task_id"])):
                 task["resume_at"] = resume.isoformat()
         return tasks
@@ -461,7 +502,11 @@ class PullboxScheduler:
                 if isinstance(result, TaskExecutionResult) and result.duration_seconds is not None:
                     elapsed = result.duration_seconds
                 stats.summary = result.summary if isinstance(result, TaskExecutionResult) else ""
-                ended_dt = datetime.now(UTC)
+                ended_dt = (
+                    result.completed_at
+                    if isinstance(result, TaskExecutionResult) and result.completed_at
+                    else datetime.now(UTC)
+                )
                 ended = ended_dt.isoformat()
 
                 stats.last_execution = ended

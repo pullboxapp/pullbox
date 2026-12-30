@@ -9784,6 +9784,7 @@ function utilitiesQueue(config) {
     },
 
     seriesJobUrl: function (job) {
+      if (job.task_id) return "/system?tab=tasks#task-" + encodeURIComponent(job.task_id);
       if (job.sync_scope === "overviews") return "/utilities/enrich-metadata/locg-overviews";
       return job.sync_scope === "artwork"
         ? "/utilities/rebuild-cover-cache?series_id=" + job.series_id
@@ -9841,6 +9842,7 @@ function utilitiesQueue(config) {
       const resume = job.state !== "PAUSED" && job.resume_at && Date.parse(job.resume_at) > Date.now()
         ? " · Resumes " + window._pb.formatFull(job.resume_at) : "";
       const prefix = job.state === "PAUSED" ? "Paused · " : resume ? "Waiting · " : "";
+      if (job.task_id) return "System task" + resume;
       if (job.series_id && !job.sync_scope) {
         return prefix + this.processedItems(job)
           + " of " + (job.total_items || 0) + " issues checked" + resume;
@@ -14038,6 +14040,9 @@ function appShell() {
     },
 
     activitySyncDeadline: function (operation) {
+      if (operation.group_key === "scheduled_sweep" && operation.state === "retrying") {
+        return window._pb.parseDate(operation.detail_snapshot.resume_at);
+      }
       if (!this.isMetadataSync(operation) || !["queued", "running"].includes(operation.state)) return null;
       const due = window._pb.parseDate(operation.detail_snapshot.resume_at);
       return due && due.getTime() > Date.now() ? due : null;
@@ -14152,7 +14157,7 @@ function appShell() {
     activityStateLabel: function (operation) {
       if (operation?.detail_snapshot?.recovery_label) return operation.detail_snapshot.recovery_label;
       if (operation?.operation_type === "utility") {
-        const label = { partial: "Partial", rolled_back: "Rolled back", rolling_back: "Rolling back",
+        const label = { partial: "Partial", review: "Needs review", rolled_back: "Rolled back", rolling_back: "Rolling back",
           pausing: "Pausing", cancelling: "Cancelling" }[operation.detail_snapshot?.outcome];
         if (label) return label;
         if (operation.state === "paused") return "Paused";

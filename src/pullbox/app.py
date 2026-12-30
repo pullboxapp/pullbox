@@ -717,6 +717,8 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     bind_scheduled_locg(getattr(_app.state, "locg_discovery", None))
     scheduler.register_tasks(overrides=overrides)
     await scheduler.load_persisted_stats()
+    if recover_jobs:
+        scheduler.restore_health_schedule()
     scheduler.start()
     if recover_jobs:
         try:

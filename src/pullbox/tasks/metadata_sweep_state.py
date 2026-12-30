@@ -14,6 +14,7 @@ from sqlalchemy import func, select
 from pullbox.core.scheduler import TaskExecutionResult, get_scheduler
 from pullbox.models.config import SystemConfig
 from pullbox.models.series import Series
+from pullbox.services.scheduled_activity import project_sweep
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -49,6 +50,7 @@ class MetadataSweep:
     exceptions: list[SweepException] = field(default_factory=list)
     omitted: int = 0
     wait_reason: str = ""
+    held: bool = False
 
     def record(self, entries: list[SweepException], *, failed: bool = False) -> None:
         self.failed += int(failed)
@@ -71,6 +73,10 @@ class MetadataSweep:
             if count:
                 parts.append(f"{count} {label}")
         status: TaskStatus
+        if self.held:
+            return TaskExecutionResult(
+                "review", "Held after database restore. Review before starting new work."
+            )
         if self.active:
             status = "waiting"
         elif self.failed and self.failed >= self.checked - self.skipped:
@@ -82,7 +88,12 @@ class MetadataSweep:
         else:
             status = "completed"
         return TaskExecutionResult(
-            status, ", ".join(parts) + ".", elapsed if self.started_at else None
+            status,
+            ", ".join(parts) + ".",
+            elapsed if self.started_at else None,
+            datetime.fromtimestamp(self.ended_at, UTC)
+            if self.ended_at and not self.active
+            else None,
         )
 
 
@@ -140,6 +151,25 @@ async def save_sweep(session: AsyncSession, task_id: str, state: MetadataSweep) 
         session.add(SystemConfig(key=key, value=value, value_type="string"))
     else:
         row.value = value
+    if state.started_at:
+        resume = None
+        if state.active and (state.wait_reason or state.retry_at):
+            resume = (
+                datetime.fromtimestamp(state.retry_at, UTC)
+                if state.retry_at
+                else datetime.now(UTC) + timedelta(seconds=60)
+            )
+        await project_sweep(
+            session,
+            task_id,
+            started=datetime.fromtimestamp(state.started_at, UTC),
+            current=state.checked,
+            total=max(state.total, state.checked),
+            result=state.result(),
+            wait=state.wait_reason if state.active else "",
+            resume=resume,
+            held=state.held,
+        )
 
 
 def schedule_sweep(task_id: str, state: MetadataSweep) -> None:
@@ -168,9 +198,17 @@ async def recover_metadata_sweep_schedules() -> None:
         )
         for task_id in TASK_IDS:
             state = await load_sweep(session, task_id)
-            if not state.active:
+            if not state.active and not state.held:
                 deadline = await retry_deadline(session, task_id, runtime)
                 if deadline is not None:
-                    state = MetadataSweep(active=True, retry_at=deadline.timestamp())
+                    state = MetadataSweep(
+                        active=True,
+                        retry_at=deadline.timestamp(),
+                        started_at=datetime.now(UTC).timestamp(),
+                    )
             if state.active:
+                state.started_at = state.started_at or datetime.now(UTC).timestamp()
+                state.wait_reason = state.wait_reason or "Resuming after restart"
+                await save_sweep(session, task_id, state)
+                await session.commit()
                 schedule_sweep(task_id, state)

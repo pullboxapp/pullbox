@@ -17,6 +17,7 @@ from pullbox.api.deps import AuthenticatedUser, DbSession, InteractiveOperatorUs
 from pullbox.config import get_settings
 from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.core.issue_numbers import format_issue_number, parse_issue_number_text
+from pullbox.core.scheduler_history import run_history
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import LibraryRoot
 from pullbox.models.publisher import Publisher
@@ -46,6 +47,7 @@ from pullbox.services.metadata_enrichment import (
     locg_cache_enabled,
     preview_series_enrichment,
 )
+from pullbox.services.scheduled_activity import SWEEPS, task_url
 from pullbox.ui.metadata_job_details import metadata_exceptions
 from pullbox.utilities import export_catalog
 from pullbox.utilities.history_cleanup import history_policies
@@ -336,7 +338,29 @@ async def load_utility_history_context(
         }
         for job in jobs
     ]
+    # Scheduler history is separately retained and cannot be cleared or rolled back as a job.
+    scheduled_runs: list[dict[str, Any]] = []
+    if page == 1 and not job_id:
+        summaries = await run_history(session, list(SWEEPS))
+        for task_id, rows in summaries.items():
+            for run in rows:
+                key = "partial" if run.status == "review" else run.status
+                if normalized_status and key != normalized_status:
+                    continue
+                scheduled_runs.append(
+                    {
+                        "name": SWEEPS[task_id],
+                        "url": task_url(task_id),
+                        "status": run.status,
+                        "summary": run.summary,
+                        "completed": run.ended.timestamp(),
+                        "completed_label": _utility_history_timestamp_label(run.ended.isoformat()),
+                        "pill": _utility_history_status_pill_class(key),
+                    }
+                )
+        scheduled_runs.sort(key=lambda row: row["completed"], reverse=True)
     return {
+        "scheduled_runs": scheduled_runs,
         "history_jobs": history_jobs,
         "focus_job_id": job_id if job_id in job_ids else "",
         "job_missing": bool(job_id and job_id not in job_ids),

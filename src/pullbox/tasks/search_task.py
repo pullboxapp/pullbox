@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -1288,7 +1289,7 @@ async def search_wanted() -> TaskExecutionResult:
                 ):
                     _schedule_wanted_sweep_continuation(sweep)
                     await session.commit()
-                    return TaskExecutionResult(status="waiting")
+                    return sweep.result()
                 else:
                     sweep = mark_wanted_search_batch_running(sweep)
                     await save_wanted_search_sweep(session, sweep)
@@ -1324,7 +1325,7 @@ async def search_wanted() -> TaskExecutionResult:
                     await session.commit()
                     await _sync_wanted_sweep_schedule(session, completed)
                     logger.debug("search_wanted_no_targets")
-                    return TaskExecutionResult()
+                    return completed.result()
                 if not targets:
                     completed = complete_wanted_search_batch(
                         sweep,
@@ -1338,9 +1339,7 @@ async def search_wanted() -> TaskExecutionResult:
                     await save_wanted_search_sweep(session, completed)
                     await session.commit()
                     await _sync_wanted_sweep_schedule(session, completed)
-                    return TaskExecutionResult(
-                        status="completed" if completed.state == "completed" else "waiting"
-                    )
+                    return completed.result()
                 preload_ms = int((time.monotonic() - preload_started_at) * 1000)
                 pending_log_ids = await _create_pending_wanted_search_logs(
                     session,
@@ -1524,9 +1523,7 @@ async def search_wanted() -> TaskExecutionResult:
                 routing_ms=routing_ms,
                 **_search_outcome_log_diagnostics(wanted_outcomes),
             )
-            return TaskExecutionResult(
-                status="completed" if completed_sweep.state == "completed" else "waiting"
-            )
+            return completed_sweep.result()
         except asyncio.CancelledError:
             await session.rollback()
             remaining_log_ids = {
@@ -1581,20 +1578,40 @@ async def recover_wanted_search_sweep_schedule() -> bool:
     factory = get_session_factory()
     async with factory() as session:
         sweep = await load_wanted_search_sweep(session)
-        if (
-            sweep is None
-            or sweep.state not in {"running", "waiting"}
-            or not sweep.pending_issue_ids
-        ):
+        if sweep is None or sweep.state not in {"running", "waiting"}:
             return False
-        if sweep.state == "running":
-            sweep = pause_wanted_search_sweep(
-                sweep,
-                now=datetime.now(UTC) - timedelta(hours=1),
-                message="Resuming interrupted batch",
-            )
+        if not sweep.pending_issue_ids:
+            # Item outcomes and dispatches are committed before final batch accounting.
+            # Finish the interrupted run from its counters; never rebuild its target list.
+            if sweep.attempted_count == sweep.total_targets:
+                sweep = complete_wanted_search_batch(
+                    sweep, issue_ids=[], searched_count=0, sent=0, queued=0, failed=0
+                )
+            else:
+                sweep = replace(
+                    sweep,
+                    state="failed",
+                    next_batch_at=None,
+                    completed_at=datetime.now(UTC),
+                    message="Incomplete checkpoint. Review Search History before restarting.",
+                )
             await save_wanted_search_sweep(session, sweep)
             await session.commit()
+            await _sync_wanted_sweep_schedule(session, sweep)
+            return False
+        if (
+            sweep.state == "running"
+            or not sweep.next_batch_at
+            or sweep.next_batch_at <= datetime.now(UTC)
+        ):
+            sweep = replace(
+                sweep,
+                state="waiting",
+                next_batch_at=datetime.now(UTC) + timedelta(seconds=1),
+                message="Resuming interrupted batch",
+            )
+        await save_wanted_search_sweep(session, sweep)
+        await session.commit()
         _schedule_wanted_sweep_continuation(sweep)
         return True
 

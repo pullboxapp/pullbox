@@ -199,6 +199,10 @@ async def _run_metadata_sweep(task_id: str) -> TaskExecutionResult:
         if state.retry_at > datetime.now(UTC).timestamp() and not due:
             await session.commit()
             return state.result()
+        if state.wait_reason or state.retry_at:
+            state.wait_reason = ""
+            state.retry_at = 0
+            await save_sweep(session, task_id, state)
         await session.commit()
         state.batches += 1
         state.wait_reason = ""

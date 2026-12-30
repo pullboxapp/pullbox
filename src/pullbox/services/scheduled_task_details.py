@@ -49,6 +49,22 @@ async def add_task_details(db: AsyncSession, tasks: list[dict[str, Any]]) -> Non
         if not state.started_at:
             continue
         result = state.result()
+        if (
+            state.held
+            or state.active
+            or (
+                result.completed_at
+                and (
+                    not task.get("last_execution")
+                    or result.completed_at.timestamp()
+                    >= datetime.fromisoformat(task["last_execution"]).timestamp()
+                )
+            )
+        ):
+            task["last_status"] = result.status
+            if result.completed_at:
+                task["last_execution"] = result.completed_at.isoformat()
+                task["last_duration_seconds"] = result.duration_seconds
         task["summary"] = result.summary
         task["batches"] = state.batches
         task["wait_reason"] = state.wait_reason if state.active else ""

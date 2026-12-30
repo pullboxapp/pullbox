@@ -722,7 +722,6 @@ async def test_search_wanted_continues_durable_batches_until_full_sweep_complete
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A bounded invocation must pause, persist, and resume one logical sweep."""
-    from pullbox.core.scheduler import TaskExecutionResult
     from pullbox.services.wanted_search_sweep import load_wanted_search_sweep
     from pullbox.tasks import search_task
 
@@ -765,7 +764,9 @@ async def test_search_wanted_continues_durable_batches_until_full_sweep_complete
 
     first_result = await search_task.search_wanted()
 
-    assert first_result == TaskExecutionResult(status="waiting")
+    assert first_result.status == "waiting"
+    assert first_result.summary == "1 of 2 issues checked, 0 skipped, 0 sent, 0 queued, 0 failed."
+    assert first_result.completed_at is None
     async with db_factory() as session:
         waiting = await load_wanted_search_sweep(session)
     assert waiting is not None
@@ -777,11 +778,17 @@ async def test_search_wanted_continues_durable_batches_until_full_sweep_complete
 
     second_result = await search_task.search_wanted()
 
-    assert second_result == TaskExecutionResult(status="completed")
+    assert second_result.status == "completed"
+    assert second_result.summary == "2 of 2 issues checked, 0 skipped, 0 sent, 0 queued, 0 failed."
     async with db_factory() as session:
         completed = await load_wanted_search_sweep(session)
     assert completed is not None
     assert completed.state == "completed"
+    assert second_result.completed_at == completed.completed_at
+    assert (
+        second_result.duration_seconds
+        == (completed.completed_at - completed.started_at).total_seconds()
+    )
     assert completed.attempted_count == 2
     assert completed.remaining_count == 0
     scheduler.clear_task_continuation.assert_called_once_with("search_wanted")

@@ -1,7 +1,8 @@
 {#- System: Tasks tab -#}
 {% from "components/settings_shell.html" import ui_icon %}
 
-<div class="space-y-6 pt-6" x-data='taskManager({{ system_tasks | default([], true) | tojson }})' x-init="init()">
+<div class="space-y-6 pt-6" x-data='taskManager({{ system_tasks | default([], true) | tojson }})'
+     @pullbox:shell-ready.document="focusLinkedTask()" @htmx:after-settle.window="focusLinkedTask()" @hashchange.window="focusLinkedTask()">
   <div class="section-card">
     <div class="section-header">
       <div class="section-header-copy">
@@ -63,13 +64,14 @@
             </thead>
             <tbody>
               <template x-for="task in scheduled" :key="task.task_id">
-                <tr>
+                <tr :id="'task-' + task.task_id" tabindex="-1">
                   <td>
                     <div class="min-w-0">
                       <p class="font-medium text-pb-text" x-text="task.name"></p>
                       <p class="downloads-mono-dim-cell mt-1" x-text="task.task_id"></p>
                       <div class="mt-1 space-y-1 text-xs text-pb-text-sec whitespace-normal">
                         <p x-show="task.scope" x-text="task.scope"></p>
+                        <p class="text-pb-warning" x-show="task.overdue && !isTaskRunning(task)">Overdue. Check the next execution time or choose Run now.</p>
                         <p x-show="task.summary" x-text="task.summary"></p>
                         <p x-show="task.wait_reason" x-text="task.wait_reason"></p>
                         <details x-show="task.exceptions?.length" class="mt-1">
@@ -164,9 +166,24 @@ function taskManager(initialTasks) {
     refreshing: false,
     runningTasks: {},
     _refreshInterval: null,
+    _linkedTask: null,
+
+    focusLinkedTask() {
+      this.$nextTick(() => {
+        const id = window.location.hash.slice(1);
+        if (document.body.hasAttribute('data-shell-pending')) return;
+        if (!id.startsWith('task-') || id === this._linkedTask) return;
+        const row = document.getElementById(id);
+        if (row && this.$root.contains(row)) {
+          row.focus();
+          if (document.activeElement === row) this._linkedTask = id;
+        }
+      });
+    },
 
     init() {
       this.loading = false;
+      this.focusLinkedTask();
       if (!this._refreshInterval) {
         this._refreshInterval = setInterval(() => this.refreshTasks(false), 10000);
       }
@@ -303,12 +320,13 @@ function taskManager(initialTasks) {
     taskState(task) {
       if (this.isTaskRunning(task)) return 'running';
       if (this.isTaskQueued(task)) return 'queued';
-      if (!task.last_execution) return 'idle';
-      if (task.last_status === 'deferred') return 'deferred';
       if (task.last_status === 'waiting' || task.sweep_progress?.state === 'waiting') return 'waiting';
+      if (!task.last_execution && !['review', 'failed'].includes(task.last_status)) return 'idle';
+      if (task.last_status === 'deferred') return 'deferred';
       if (task.last_status === 'cancelled') return 'interrupted';
       if (task.last_status === 'failed') return 'failed';
       if (task.last_status === 'review' || task.last_status === 'partial') return task.last_status;
+      if (task.overdue) return 'overdue';
       if (task.scope && !task.summary) return 'legacy';
       return 'healthy';
     },
@@ -359,6 +377,7 @@ function taskManager(initialTasks) {
       if (state === 'waiting') return task.wait_reason ? 'Waiting' : 'Paused between batches';
       if (state === 'partial') return 'Partial';
       if (state === 'review') return 'Needs review';
+      if (state === 'overdue') return 'Overdue';
       if (state === 'legacy') return 'Completed';
       if (state === 'interrupted') return 'Interrupted';
       if (state === 'failed') return 'Failed';
@@ -372,7 +391,7 @@ function taskManager(initialTasks) {
       if (state === 'queued') return 'pill-neutral';
       if (state === 'deferred') return 'pill-warning';
       if (state === 'waiting') return 'pill-warning';
-      if (state === 'partial' || state === 'review') return 'pill-warning';
+      if (state === 'partial' || state === 'review' || state === 'overdue') return 'pill-warning';
       if (state === 'legacy') return 'pill-neutral';
       if (state === 'interrupted') return 'pill-warning';
       if (state === 'failed') return 'pill-error';

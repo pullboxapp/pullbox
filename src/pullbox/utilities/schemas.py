@@ -32,6 +32,7 @@ class JobResponse(BaseModel):
     display_name: str
     controls: list[str] = Field(default_factory=list)
     processed_items: int = 0
+    task_id: str | None = None
     outcome: str = ""
     series_id: int | None = None
     status_message: str | None = None

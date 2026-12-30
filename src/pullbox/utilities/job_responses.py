@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import func, select
 
+from pullbox.services.scheduled_activity import active_sweeps
 from pullbox.utilities.job_outcomes import history_status_key, job_controls
 from pullbox.utilities.job_queue_state import TERMINAL_STATES
 from pullbox.utilities.models import JobState, UtilityJob
@@ -72,11 +73,17 @@ def queue_status_to_response(counts: Mapping[str, int]) -> QueueStatusResponse:
     )
 
 
-async def queue_stats(session: AsyncSession) -> QueueStatusResponse:
+async def queue_stats(
+    session: AsyncSession, *, scheduled_count: int | None = None
+) -> QueueStatusResponse:
     result = await session.execute(
         select(UtilityJob.state, func.count()).group_by(UtilityJob.state)
     )
-    return queue_status_to_response({state: n for state, n in result})
+    stats = queue_status_to_response({state: n for state, n in result})
+    stats.running += (
+        len(await active_sweeps(session)) if scheduled_count is None else scheduled_count
+    )
+    return stats
 
 
 async def active_queue(session: AsyncSession) -> ActiveQueueResponse:
@@ -86,6 +93,26 @@ async def active_queue(session: AsyncSession) -> ActiveQueueResponse:
         .where(UtilityJob.state.not_in(TERMINAL_STATES))
         .order_by(UtilityJob.queue_position.asc().nullslast(), UtilityJob.created_at, UtilityJob.id)
     )
+    active = [job_to_response(j) for j in jobs]
+    scheduled = await active_sweeps(session)
+    for op in scheduled:
+        resume = op.detail_snapshot.get("resume_at")
+        active.append(
+            JobResponse(
+                id=op.operation_key,
+                task_id=str(op.detail_snapshot["task_id"]),
+                job_type="scheduled_task",
+                state=JobState.RUNNING,
+                display_name=op.title,
+                status_message=op.message,
+                outcome=op.state.value,
+                started_at=op.started_at.isoformat() if op.started_at else None,
+                total_items=op.overall_total,
+                processed_items=op.overall_current or 0,
+                progress_pct=op.overall_percent or 0,
+                resume_at=resume if isinstance(resume, str) else None,
+            )
+        )
     return ActiveQueueResponse(
-        jobs=[job_to_response(j) for j in jobs], stats=await queue_stats(session)
+        jobs=active, stats=await queue_stats(session, scheduled_count=len(scheduled))
     )

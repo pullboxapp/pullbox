@@ -1095,6 +1095,20 @@ the last eight persisted run summaries per task, subject to the existing write
 throttle for frequent tasks. Waiting batches are not separate completed runs.
 Prior task records without summaries are not retroactively rated.
 
+Restart scheduling preserves the last execution anchor for the seven interval
+health checks. Overdue local checks are staggered; external checks take the next
+regular slot instead of probing clients and providers on startup. Neither cron
+maintenance nor missed acquisition runs are replayed as catch-up work.
+
+Sync New Issues, Refresh Metadata and Search Wanted share their committed
+checkpoints with Background Activity and the read-only Utilities queue.
+These are projections, not executable utility jobs. A wait is visible without
+a busy spinner. Each terminal checkpoint records one result using its completion
+time; the scheduler's subsequent stats write uses the same time. Utilities
+History shows these separately from jobs eligible for rollback or deletion.
+Interrupted searches with all targets accounted for finalize their counters
+without rebuilding the target list. A database restore holds old work for review.
+
 The daily issue sweep uses the same configured-source eligibility, with partial
 windows where a valid source checkpoint permits them. Native and local sources
 do not require a ComicVine API key. Failed sources retain their checkpoints,

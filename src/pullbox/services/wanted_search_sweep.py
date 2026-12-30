@@ -9,10 +9,12 @@ from typing import TYPE_CHECKING, Literal
 
 from sqlalchemy import case, func, select
 
+from pullbox.core.scheduler_stats import TaskExecutionResult
 from pullbox.models.config import SystemConfig
 from pullbox.models.issue import Issue
 from pullbox.models.search_log import SearchLog
 from pullbox.models.series import Series
+from pullbox.services.scheduled_activity import project_sweep
 from pullbox.services.search_targets import (
     IssueSearchTarget,
     load_wanted_issue_search_targets_by_ids,
@@ -54,6 +56,25 @@ class WantedSearchSweepState:
     def remaining_count(self) -> int:
         """Return how many snapshotted targets have not been attempted."""
         return len(self.pending_issue_ids)
+
+    def result(self) -> TaskExecutionResult:
+        elapsed = max(
+            0.0, ((self.completed_at or datetime.now(UTC)) - self.started_at).total_seconds()
+        )
+        return TaskExecutionResult(
+            "waiting"
+            if self.state in {"running", "waiting"}
+            else "failed"
+            if self.state == "failed"
+            else "partial"
+            if self.failed_count
+            else "completed",
+            f"{self.attempted_count} of {self.total_targets} issues checked, "
+            f"{self.skipped_count} skipped, {self.sent_count} sent, "
+            f"{self.queued_count} queued, {self.failed_count} failed.",
+            elapsed,
+            self.completed_at,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,9 +163,20 @@ async def save_wanted_search_sweep(
                 value_type="string",
             )
         )
-        return
-    row.value = encoded
-    row.value_type = "string"
+    else:
+        row.value = encoded
+        row.value_type = "string"
+    await project_sweep(
+        session,
+        "search_wanted",
+        started=sweep.started_at,
+        current=sweep.attempted_count,
+        total=sweep.total_targets,
+        result=sweep.result(),
+        resume=sweep.next_batch_at,
+        wait="Next batch" if sweep.state == "waiting" else "",
+        held=sweep.state == "failed" and sweep.message.startswith("Held after database restore"),
+    )
 
 
 async def load_wanted_search_batch(

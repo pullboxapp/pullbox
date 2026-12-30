@@ -195,6 +195,7 @@
           afterHydration(function() {
             if (document.body) {
               document.body.removeAttribute('data-shell-pending');
+              document.dispatchEvent(new Event('pullbox:shell-ready'));
             }
             if (stylesheetRecoveryPanel) {
               stylesheetRecoveryPanel.remove();
@@ -420,7 +421,7 @@
                   <span class="shrink-0 text-[10px] font-semibold uppercase tracking-wide" :class="activityToneTextClass(operation)" x-text="activityStateLabel(operation)"></span>
                 </div>
 
-                <p x-show="!isMetadataSync(operation) && operation.message" class="mt-2 text-xs leading-5 text-pb-text-sec" :class="!operation.detail_snapshot?.recovery_label && 'line-clamp-2'" x-text="operation.message"></p>
+                <p x-show="!isMetadataSync(operation) && operation.group_key !== 'scheduled_sweep' && operation.message" class="mt-2 text-xs leading-5 text-pb-text-sec" :class="!operation.detail_snapshot?.recovery_label && 'line-clamp-2'" x-text="operation.message"></p>
                 <template x-if="operation.detail_snapshot?.recovery_label && operation.detail_snapshot.last_checked">
                   <p class="mt-1 text-xs text-pb-text-dim" x-text="'Last checked ' + window._pb.format(operation.detail_snapshot.last_checked)"></p>
                 </template>
@@ -451,7 +452,7 @@
                   </div>
                 </div>
 
-                <template x-if="isMetadataSync(operation)">
+                <template x-if="isMetadataSync(operation) || operation.group_key === 'scheduled_sweep'">
                   <p class="mt-2 whitespace-pre-line text-xs leading-5 text-pb-text-sec" x-text="activitySyncMessage(operation)"></p>
                 </template>
 

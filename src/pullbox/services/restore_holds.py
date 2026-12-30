@@ -240,7 +240,9 @@ async def _hold_continuations(db: AsyncSession) -> int:
     for task_id in TASK_IDS:
         state = await load_sweep(db, task_id)
         if state.active:
-            await save_sweep(db, task_id, replace(state, active=False, retry_at=0))
+            await save_sweep(
+                db, task_id, replace(state, active=False, retry_at=0, held=True, wait_reason="")
+            )
             count += 1
     sweep = await load_wanted_search_sweep(db)
     if sweep and sweep.state in {"running", "waiting"}:
