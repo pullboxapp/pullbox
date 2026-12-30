@@ -48,11 +48,12 @@ from pullbox.services.metadata_enrichment import (
 )
 from pullbox.ui.metadata_job_details import metadata_exceptions
 from pullbox.utilities import export_catalog
+from pullbox.utilities.history_cleanup import history_policies
 from pullbox.utilities.job_outcomes import history_partial_clause as _utility_history_partial_clause
 from pullbox.utilities.job_outcomes import job_url, result_url
 from pullbox.utilities.job_queue_state import TERMINAL_STATES as _UTILITY_HISTORY_TERMINAL_STATES
 from pullbox.utilities.job_responses import active_queue, job_to_response, queue_stats
-from pullbox.utilities.models import JobState, JobType, UtilityJob
+from pullbox.utilities.models import JobState, UtilityJob
 
 page_router = APIRouter()
 htmx_router = APIRouter()
@@ -315,19 +316,7 @@ async def load_utility_history_context(
     jobs = list(jobs_result.scalars().all())
     job_ids = [job.id for job in jobs]
 
-    blocked_rollback_parent_ids: set[str] = set()
-    if job_ids:
-        rollback_result = await session.execute(
-            select(UtilityJob.parent_job_id).where(
-                UtilityJob.job_type == JobType.ROLLBACK,
-                UtilityJob.parent_job_id.in_(job_ids),
-                UtilityJob.state.notin_([JobState.FAILED, JobState.CANCELLED]),
-            )
-        )
-        blocked_rollback_parent_ids = {
-            parent_id for parent_id in rollback_result.scalars().all() if parent_id
-        }
-
+    policies = await history_policies(session, jobs)
     clearable_jobs_total = int(
         (
             await session.scalar(
@@ -339,44 +328,12 @@ async def load_utility_history_context(
         or 0
     )
 
-    from pullbox.utilities import file_convert_receipts
-    from pullbox.utilities.db_check_undo import recoverable_checks
-    from pullbox.utilities.integrity_receipts import recoverable_integrity
-    from pullbox.utilities.permission_recovery import recoverable_permissions
-
-    available_conversions = await file_convert_receipts.recoverable(
-        session, [j.id for j in jobs if j.job_type == JobType.FILE_CONVERT]
-    )
-    available_permissions = await recoverable_permissions(
-        session, [j.id for j in jobs if j.job_type == JobType.LIBRARY_PERMISSIONS]
-    )
-    available_checks = await recoverable_checks(
-        session, [j.id for j in jobs if j.job_type == JobType.DB_CHECK_CLEANUP]
-    )
-    available_integrity = await recoverable_integrity(
-        session, [j.id for j in jobs if j.job_type == JobType.INTEGRITY_CHECK]
-    )
     history_jobs = [
-        _utility_job_payload(
-            job,
-            can_rollback=(
-                job.job_type
-                not in {
-                    JobType.ROLLBACK,
-                    JobType.SERIES_RESCAN,
-                    JobType.FILE_METADATA,
-                    JobType.STORY_ARC_CLEANUP,
-                    JobType.METADATA_ENRICHMENT,
-                    JobType.SERIES_METADATA_SYNC,
-                }
-                and job.state in (JobState.COMPLETED, JobState.CANCELLED)
-                and job.id not in blocked_rollback_parent_ids
-                and (job.job_type != JobType.FILE_CONVERT or job.id in available_conversions)
-                and (job.job_type != JobType.LIBRARY_PERMISSIONS or job.id in available_permissions)
-                and (job.job_type != JobType.DB_CHECK_CLEANUP or job.id in available_checks)
-                and (job.job_type != JobType.INTEGRITY_CHECK or job.id in available_integrity)
-            ),
-        )
+        {
+            **_utility_job_payload(job, can_rollback=policies[job.id].can_rollback),
+            "history_protection": policies[job.id].reason,
+            "deletion_blocked": policies[job.id].blocked,
+        }
         for job in jobs
     ]
     return {

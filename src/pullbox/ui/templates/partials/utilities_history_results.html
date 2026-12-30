@@ -74,6 +74,9 @@
                       <span class="block truncate text-pb-text">{{ job.display_name }}</span>
                       <span class="mt-0.5 block text-xs text-pb-text-dim">{{ job.job_type }}</span>
                     {% endif %}
+                    {% if job.history_protection %}
+                      <span class="mt-0.5 block text-xs text-pb-text-dim">Kept on clear: {{ job.history_protection }}</span>
+                    {% endif %}
                   </div>
                 </td>
                 <td class="table-cell table-cell-tight">
@@ -146,13 +149,14 @@
                         </svg>
                       </button>
                     {% endif %}
+                    {% set delete_label = job.history_protection if job.deletion_blocked else ('Discard recovery information' if job.history_protection else 'Delete job') %}
                     <button
                       type="button"
-                      @click="deleteJob({{ job_id_expr }})"
+                      {% if job.deletion_blocked %}disabled{% else %}@click="removeUtilityHistory($el, {{ job_id_expr }})"{% endif %}
                       class="utilities-queue-act-btn utilities-queue-act-btn-danger"
-                      data-tip="Delete job"
+                      data-tip="{{ delete_label }}"
                       data-tip-pos="left"
-                      aria-label="Delete job"
+                      aria-label="{{ delete_label }}"
                     >
                       <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                         <path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0"/>

@@ -161,6 +161,37 @@ async def test_clear_history_deletes_only_terminal_jobs(
 
 
 @pytest.mark.asyncio
+async def test_history_preview_does_not_authorize_bulk_discard(authenticated_client, sec_db):
+    async with sec_db() as db:
+        db.add(
+            UtilityJob(
+                id="rename",
+                job_type=JobType.MASS_RENAME,
+                display_name="Rename",
+                state=JobState.COMPLETED,
+                config="{}",
+            )
+        )
+        await db.commit()
+    root = "/api/v1/utilities"
+    csrf = _csrf_header_for(authenticated_client)
+    bulk = (await authenticated_client.get(f"{root}/history/preview")).json()
+    assert bulk["selected"] == 0 and bulk["protected"] == 1
+    url = f"{root}/jobs/rename"
+    for token in ("", bulk["confirmation"], "invalid"):
+        response = await authenticated_client.delete(
+            url, headers={**csrf, "X-History-Confirmation": token}
+        )
+        assert 400 <= response.status_code < 500
+    single = (await authenticated_client.get(f"{root}/history/preview?job_id=rename")).json()
+    assert single["protected"] == 1 and "Rollback" in single["reason"]
+    response = await authenticated_client.delete(
+        url, headers={**csrf, "X-History-Confirmation": single["confirmation"]}
+    )
+    assert response.status_code == 204
+
+
+@pytest.mark.asyncio
 async def test_clear_history_returns_zero_when_history_is_empty(
     authenticated_client,
 ) -> None:  # type: ignore[no-untyped-def]

@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 
 import structlog
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Header, Query, Request
 from fastapi.responses import Response, StreamingResponse
-from sqlalchemy import delete, select
 from sqlalchemy import func as sa_func
+from sqlalchemy import select
 
 from pullbox.api.deps import DbSession, InteractiveOperatorUser  # noqa: TC001
 from pullbox.core.exceptions import NotFoundError, ValidationError
@@ -21,6 +21,7 @@ from pullbox.services.database_optimization_service import DatabaseOptimizationS
 from pullbox.services.health_helpers import _sqlite_database_path
 from pullbox.services.library_trash_cleanup import cleanup_trash
 from pullbox.utilities.file_convert_plan import plan_file_convert
+from pullbox.utilities.history_cleanup import cleanup_scope, remove_history
 from pullbox.utilities.import_guards import (
     ensure_no_active_import_file_mutation,
     ensure_utility_job_allowed_during_import,
@@ -41,7 +42,6 @@ from pullbox.utilities.models import (
     JobType,
     UtilityJob,
     UtilityJobItem,
-    UtilityJobLog,
 )
 from pullbox.utilities.preview_builders import (
     build_library_permissions_preview,
@@ -172,16 +172,6 @@ async def _enforce_utility_trash_retention(session: DbSession) -> int:
     # Setup only reads configuration/guards; finish it before per-entry maintenance.
     await session.commit()
     return (await cleanup_trash(session, trash_dir, retention_days=retention_days)).deleted_entries
-
-
-async def _delete_job_records(
-    session: DbSession,
-    job: UtilityJob,
-) -> None:
-    """Delete a job and all dependent records in a consistent order."""
-    await session.execute(delete(UtilityJobLog).where(UtilityJobLog.job_id == job.id))
-    await session.execute(delete(UtilityJobItem).where(UtilityJobItem.job_id == job.id))
-    await session.delete(job)
 
 
 # ── Job CRUD ───────────────────────────────────────────────────
@@ -365,48 +355,53 @@ async def get_job(
     return job_detail_to_response(job)
 
 
+HistoryConfirmation = Annotated[str | None, Header(alias="X-History-Confirmation")]
+
+
+@router.get("/history/preview")
+async def preview_history(
+    _user: InteractiveOperatorUser,
+    session: DbSession,
+    job_id: str | None = None,
+) -> dict[str, int | str]:
+    """Count all pages without exposing job configuration or recovery data."""
+    scope = await cleanup_scope(session, job_id)
+    return {
+        "selected": len(scope.ids),
+        "protected": scope.protected,
+        "reason": scope.reason,
+        "confirmation": scope.confirmation(_user.id),
+    }
+
+
 @router.delete("/jobs/{job_id}", status_code=204)
 async def delete_job(
     job_id: str,
     _user: InteractiveOperatorUser,
     session: DbSession,
+    confirmation: HistoryConfirmation = None,
 ) -> None:
-    """Delete a job and its items/logs. Only terminal-state jobs can be deleted."""
-    job = await session.get(UtilityJob, job_id)
-    if not job:
-        raise NotFoundError("UtilityJob", job_id)
-    if not job.is_terminal:
-        raise ValidationError(
-            f"Cannot delete job in state {job.state}. "
-            f"Only completed, failed, cancelled, or rolled-back jobs can be deleted."
-        )
-    await _delete_job_records(session, job)
-    await session.flush()
+    """Only an explicit single-job confirmation can discard recovery information."""
+    scope = await cleanup_scope(session, job_id, lock=True)
+    if scope.reason and not confirmation:
+        raise ValidationError(f"{scope.reason} Review and confirm discarding this record first.")
+    if confirmation is not None:
+        scope.confirmation(_user.id, confirmation)
+    await remove_history(session, scope)
 
 
 @router.delete("/history")
 async def clear_history(
     _user: InteractiveOperatorUser,
     session: DbSession,
+    confirmation: HistoryConfirmation = None,
 ) -> dict[str, int]:
-    """Delete all terminal utility jobs and their dependent records."""
-    result = await session.execute(
-        select(UtilityJob).where(
-            UtilityJob.state.in_(
-                [
-                    JobState.COMPLETED,
-                    JobState.FAILED,
-                    JobState.CANCELLED,
-                    JobState.ROLLED_BACK,
-                ]
-            )
-        )
-    )
-    jobs = list(result.scalars().all())
-    for job in jobs:
-        await _delete_job_records(session, job)
-    await session.flush()
-    return {"deleted": len(jobs)}
+    """Keep active and protected jobs, even for callers without a preview."""
+    scope = await cleanup_scope(session, None, lock=True)
+    if confirmation is not None:
+        scope.confirmation(_user.id, confirmation)
+    await remove_history(session, scope)
+    return {"deleted": len(scope.ids)}
 
 
 # ── Job Items & Logs ───────────────────────────────────────────

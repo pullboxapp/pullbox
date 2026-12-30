@@ -42,7 +42,7 @@
       {% if clearable_jobs_total|default(0) > 0 %}
         <button
           type="button"
-          @click="clearHistory($el)"
+          @click="removeUtilityHistory($el)"
           data-testid="utilities-history-clear"
           class="btn-danger btn-sm shrink-0 gap-1.5 whitespace-nowrap"
         >

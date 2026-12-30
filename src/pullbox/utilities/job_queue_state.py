@@ -10,10 +10,15 @@ from sqlalchemy import false, update
 from pullbox.utilities.models import JobState, UtilityJob
 
 
-async def lock_cleanup_control(session: Any, job: UtilityJob) -> None:
-    """Serialize a pause/cancel against the irreversible last step of arc cleanup."""
+async def lock_utility_writes(session: Any) -> None:
+    """Take SQLite's writer slot before selecting the same rows PostgreSQL locks."""
     if session.get_bind().dialect.name == "sqlite":
         await session.execute(update(UtilityJob).where(false()).values(state=UtilityJob.state))
+
+
+async def lock_cleanup_control(session: Any, job: UtilityJob) -> None:
+    """Serialize a pause/cancel against the irreversible last step of arc cleanup."""
+    await lock_utility_writes(session)
     await session.refresh(job, with_for_update=True)
 
 

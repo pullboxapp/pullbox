@@ -9689,6 +9689,7 @@ function utilitiesQueue(config) {
     _queueLoading: false,
     _queueRevision: 0,
     controlBusy: {},
+    historyBusy: false,
     _pendingRollbacks: {},
 
     // Log viewer state (shared scope — no separate x-data)
@@ -10295,25 +10296,65 @@ function utilitiesQueue(config) {
       }
     },
 
-    deleteJob: async function (jobId) {
+    removeUtilityHistory: async function (btn, jobId) {
+      var root = "/api/v1/utilities/";
+      var single = jobId != null;
+      var query = single ? "?job_id=" + encodeURIComponent(jobId) : "";
+      if (this.historyBusy) return;
+      this.historyBusy = true;
+      btn.disabled = true;
       try {
-        var response = await fetch("/api/v1/utilities/jobs/" + jobId, {
-          method: "DELETE",
-          headers: { "X-CSRF-Token": this.csrfToken() },
-        });
-        if (!response.ok && response.status !== 204) {
-          var error = await response.json();
-          showToast({
-            message: (error.error && error.error.message) || "Failed to delete.",
-            level: "error",
-          });
+        var response = await fetch(root + "history/preview" + query, { cache: "no-store" });
+        var plan = await response.json();
+        if (!response.ok) {
+          throw new Error((plan.error && plan.error.message) || "Could not check utility history.");
+        }
+        if (!plan.selected) {
+          showToast({ message: "All remaining jobs are protected for rollback or review.", level: "info" });
           return;
         }
-        showToast({ message: "Job deleted.", level: "success" });
+        var discard = single && plan.protected > 0;
+        var message = single
+          ? "Permanently delete this history record and its logs? This will not undo the job."
+          : "Permanently delete " + plan.selected + " history record" + (plan.selected === 1 ? "" : "s") +
+            " and associated logs across all pages and filters? Active jobs will stay in the queue.";
+        if (discard) {
+          message = plan.reason + " Deleting this record permanently discards its recovery information and logs. This will not undo the job.";
+        } else if (plan.protected) {
+          message += " Pullbox will keep " + plan.protected + " protected record" +
+            (plan.protected === 1 ? "" : "s") + " for rollback or review.";
+        }
+        var ok = await pbConfirm({
+          title: discard ? "Discard recovery information?" : single ? "Delete history record?" : "Clear Utility History",
+          message: message,
+          confirmText: discard ? "Discard and delete" : single ? "Delete record" : "Clear History",
+        });
+        if (!ok) return;
+        response = await fetch(root + (single ? "jobs/" + encodeURIComponent(jobId) : "history"), {
+          method: "DELETE",
+          headers: {
+            "X-CSRF-Token": this.csrfToken(),
+            "X-History-Confirmation": plan.confirmation,
+          },
+        });
+        if (!response.ok) {
+          var problem = await response.json();
+          throw new Error((problem.error && problem.error.message) || "Could not update history. Review the selection again.");
+        }
+        var count = single ? 1 : (await response.json()).deleted;
+        this.expandedJob = null;
+        showToast({
+          message: "Cleared " + count + " utility history record" + (count === 1 ? "" : "s") + ".",
+          level: "success",
+        });
+        window.dispatchEvent(new CustomEvent("utility-activity-changed"));
         await this.loadQueue();
         await this.refreshHistorySection();
-      } catch (_) {
-        showToast({ message: "Failed to delete job.", level: "error" });
+      } catch (error) {
+        showToast({ message: error.message, level: "error" });
+      } finally {
+        this.historyBusy = false;
+        btn.disabled = false;
       }
     },
 
@@ -10349,42 +10390,6 @@ function utilitiesQueue(config) {
       });
     },
 
-    clearHistory: async function (btn) {
-      var self = this;
-      pbConfirm({
-        title: "Clear Utility History",
-        message: "This will permanently delete all completed, partial, failed, cancelled, and rolled-back utility job records. Active jobs will not be affected.",
-        confirmText: "Clear History",
-      }).then(async function (ok) {
-        if (!ok) return;
-        btn.disabled = true;
-        try {
-          var response = await fetch("/api/v1/utilities/history", {
-            method: "DELETE",
-            headers: { "X-CSRF-Token": self.csrfToken() },
-          });
-          if (!response.ok) {
-            throw new Error("Failed to clear history.");
-          }
-          var data = await response.json();
-          self.expandedJob = null;
-          showToast({
-            message:
-              "Cleared " +
-              data.deleted +
-              " utility history record" +
-              (data.deleted !== 1 ? "s" : "") +
-              ".",
-            level: "success",
-          });
-          await self.loadQueue();
-          await self.refreshHistorySection();
-        } catch (error) {
-          btn.disabled = false;
-          showToast({ message: error.message, level: "error" });
-        }
-      });
-    },
   };
 }
 

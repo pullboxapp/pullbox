@@ -22,7 +22,10 @@ from sqlalchemy.ext.asyncio import AsyncSession  # noqa: TC002
 
 from pullbox.core.log_sanitizer import sanitize_log_string
 from pullbox.core.operation_logging import committed_event, job_scope
-from pullbox.services.utility_operation_progress import project_utility_operation_progress
+from pullbox.services.utility_operation_progress import (
+    project_utility_operation_progress,
+    reconcile_utility_activity,
+)
 from pullbox.utilities.job_outcomes import history_status_key
 from pullbox.utilities.job_queue_batch_processing import process_dispatch_batches
 from pullbox.utilities.job_queue_cancellation import drain_task
@@ -60,6 +63,7 @@ from pullbox.utilities.job_queue_state import (
 from pullbox.utilities.job_queue_state import (
     VALID_TRANSITIONS,
     lock_cleanup_control,
+    lock_utility_writes,
     transition_job_state,
 )
 from pullbox.utilities.job_queue_worker_runtime import build_worker_runtime
@@ -651,6 +655,7 @@ class JobQueueManager:
         await recover_conversion_jobs(self._session_factory)
         async with self._session_factory() as session:
             recovered = await self.recover_interrupted_jobs(session)
+            await reconcile_utility_activity(session)
             await session.commit()
         await self.dispatch_next()
         return recovered
@@ -720,12 +725,11 @@ class JobQueueManager:
 
         If rollback=True, creates a new rollback job with parent_job_id.
         """
-        job = await session.get(UtilityJob, job_id)
+        await lock_utility_writes(session)
+        job = await session.get(UtilityJob, job_id, with_for_update=True, populate_existing=True)
         if job is None:
             raise ValueError(f"Job not found: {job_id}")
 
-        if job.job_type == JobType.STORY_ARC_CLEANUP:
-            await lock_cleanup_control(session, job)
         current = JobState(job.state)
         if current in {JobState.CANCELLING, JobState.CANCELLED}:
             # Retrying the same request must neither restart work nor duplicate rollback.
@@ -781,7 +785,8 @@ class JobQueueManager:
         created_by: str | None = None,
     ) -> UtilityJob:
         """Queue a rollback child job for a completed or cancelled parent job."""
-        job = await session.get(UtilityJob, job_id)
+        await lock_utility_writes(session)
+        job = await session.get(UtilityJob, job_id, with_for_update=True, populate_existing=True)
         if job is None:
             raise ValueError(f"Job not found: {job_id}")
 

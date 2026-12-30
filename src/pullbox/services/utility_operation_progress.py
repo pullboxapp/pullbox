@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import json
+from contextlib import suppress
+from datetime import datetime
 from typing import TYPE_CHECKING
 
+from sqlalchemy import delete, exists, select
+
 from pullbox.models.operation_progress import (
+    OperationProgress,
     OperationProgressState,
     OperationProgressTone,
     OperationProgressType,
@@ -24,12 +29,13 @@ from pullbox.utilities.job_outcomes import (
     requires_attention,
     result_url,
 )
-from pullbox.utilities.models import JobState, JobType
+from pullbox.utilities.job_queue_state import TERMINAL_STATES
+from pullbox.utilities.models import JobState, JobType, UtilityJob
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from pullbox.utilities.models import UtilityJob, UtilityJobItem
+    from pullbox.utilities.models import UtilityJobItem
 
 
 def _shared_state(
@@ -187,3 +193,36 @@ async def project_utility_operation_progress(
         session,
         build_utility_operation_update(job, current_item=current_item),
     )
+
+
+async def reconcile_utility_activity(session: AsyncSession) -> None:
+    """Repair stale live projections after recovery without replaying historical notices."""
+    op = OperationProgress
+    utility = op.operation_type == OperationProgressType.UTILITY
+    job_key = UtilityJob.id == op.operation_key
+    # Standalone operations (such as release refreshes) also use the utility family.
+    await session.execute(
+        delete(op)
+        .where(
+            utility,
+            op.detail_snapshot["job_type"].as_string().in_(list(JobType)),
+            ~exists().where(job_key),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    live = [state for state in OperationProgressState if not state.is_terminal]
+    jobs = await session.execute(
+        select(UtilityJob, op.state)
+        .outerjoin(op, utility & job_key)
+        .where(UtilityJob.state.not_in(TERMINAL_STATES) | op.state.in_(live))
+    )
+    for job, projected in jobs:
+        if (job.error_message or "").startswith("Held after database restore"):
+            continue
+        if projected == _shared_state(JobState(job.state))[0]:
+            continue
+        result = await publish_operation_progress(session, build_utility_operation_update(job))
+        if job.is_terminal and job.completed_at:
+            # Rebuilding a stale spinner must not restart the completion grace period.
+            with suppress(ValueError):
+                result.operation.completed_at = datetime.fromisoformat(job.completed_at)

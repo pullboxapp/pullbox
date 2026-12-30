@@ -1728,7 +1728,7 @@ class TestUtilitiesPage:
             .startswith("Alpha Convert")
         )
 
-    def test_utilities_history_clear_button_removes_terminal_jobs(
+    def test_utilities_history_clear_keeps_rollback_until_individually_discarded(
         self,
         authed_page,
         seeded_server: str,  # type: ignore[no-untyped-def]
@@ -1801,8 +1801,19 @@ class TestUtilitiesPage:
         utilities.history_clear_button.click()
 
         confirm_dialog = authed_page.locator("#pb-confirm-dialog")
+        expect(confirm_dialog).to_contain_text("1 protected")
         confirm_dialog.locator("button", has_text="Clear History").click()
-        utilities.history_clear_button.wait_for(state="hidden", timeout=5000)
+        expect(utilities.history_table).not_to_contain_text("Completed Utility Job")
+        kept = authed_page.locator("#utility-job-job-history-2")
+        expect(kept).to_contain_text("Rollback is available.")
+        discard = kept.get_by_role("button", name="Discard recovery information")
+        discard.click()
+        expect(confirm_dialog).to_contain_text("This will not undo the job")
+        confirm_dialog.get_by_role("button", name="Cancel").click()
+        expect(kept).to_be_visible()
+        discard.click()
+        confirm_dialog.get_by_role("button", name="Discard and delete").click()
+        expect(utilities.history_clear_button).to_be_hidden()
 
         assert not utilities.history_clear_button.is_visible()
         utilities.switch_tab("queue")
