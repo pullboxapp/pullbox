@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from itertools import groupby
+from itertools import batched, groupby
 from typing import TYPE_CHECKING
 
 from sqlalchemy import false, func, insert, or_, select, true, tuple_, update
@@ -40,6 +40,9 @@ if TYPE_CHECKING:
     from pullbox.core.metadata_identity_events import IdentityEventRequest
 
 _BATCH_SIZE = 200
+# Large issue catalogs bind up to three parameters per claim, but only one per ID.
+_ISSUE_CLAIM_BATCH = 250
+_ISSUE_ID_BATCH = 500
 _TARGET_MODELS: dict[MetadataEntityKind, type[Series] | type[Issue] | type[StoryArc]] = {
     MetadataEntityKind.SERIES: Series,
     MetadataEntityKind.ISSUE: Issue,
@@ -176,12 +179,13 @@ async def _attach_validated(
                 ordered, key=lambda item: item.evidence.claim.identity.entity_kind
             ):
                 group = list(members)
-                for offset in range(0, len(group), _BATCH_SIZE):
+                size = _ISSUE_CLAIM_BATCH if kind is MetadataEntityKind.ISSUE else _BATCH_SIZE
+                for offset in range(0, len(group), size):
                     receipts.update(
                         await _attach_batch(
                             session,
                             kind,
-                            group[offset : offset + _BATCH_SIZE],
+                            group[offset : offset + size],
                             require_current_ownership=require_current_ownership,
                         )
                     )
@@ -212,10 +216,10 @@ async def _lock_parent_graph(session: AsyncSession, requests: list[IdentityEvent
             if request.evidence.claim.identity.entity_kind is MetadataEntityKind.STORY_ARC
         }
     )
-    for offset in range(0, len(arc_ids), _BATCH_SIZE):
+    for batch in batched(arc_ids, _BATCH_SIZE):
         await session.execute(
             select(StoryArc.id)
-            .where(StoryArc.id.in_(arc_ids[offset : offset + _BATCH_SIZE]))
+            .where(StoryArc.id.in_(batch))
             .order_by(StoryArc.id)
             .with_for_update()
         )
@@ -232,31 +236,21 @@ async def _lock_parent_graph(session: AsyncSession, requests: list[IdentityEvent
         }
     )
     expected_parents: dict[int, int] = {}
-    for offset in range(0, len(issue_ids), _BATCH_SIZE):
+    for batch in batched(issue_ids, _ISSUE_ID_BATCH):
         expected_parents.update(
-            (
-                await session.execute(
-                    select(Issue.id, Issue.series_id).where(
-                        Issue.id.in_(issue_ids[offset : offset + _BATCH_SIZE])
-                    )
-                )
-            )
+            (await session.execute(select(Issue.id, Issue.series_id).where(Issue.id.in_(batch))))
             .tuples()
             .all()
         )
     series_ids.update(expected_parents.values())
-    ordered_parents = sorted(series_ids)
-    for offset in range(0, len(ordered_parents), _BATCH_SIZE):
+    for batch in batched(sorted(series_ids), _BATCH_SIZE):
         await session.execute(
-            select(Series.id)
-            .where(Series.id.in_(ordered_parents[offset : offset + _BATCH_SIZE]))
-            .order_by(Series.id)
-            .with_for_update()
+            select(Series.id).where(Series.id.in_(batch)).order_by(Series.id).with_for_update()
         )
-    for offset in range(0, len(issue_ids), _BATCH_SIZE):
+    for batch in batched(issue_ids, _ISSUE_ID_BATCH):
         rows = await session.execute(
             select(Issue.id, Issue.series_id)
-            .where(Issue.id.in_(issue_ids[offset : offset + _BATCH_SIZE]))
+            .where(Issue.id.in_(batch))
             .order_by(Issue.id)
             .with_for_update()
         )
@@ -272,10 +266,16 @@ async def _locked_targets(
     columns = [table.c.id, table.c.comicvine_id]
     if kind is MetadataEntityKind.ISSUE:
         columns.append(table.c.series_id)
+    baseline = Base.metadata.tables[f"{kind.value}_metadata_baselines"]
+    has_baseline = (
+        select(baseline.c.id).where(baseline.c[f"{kind.value}_id"] == table.c.id).exists()
+    )
     rows = (
         (
             await session.execute(
-                select(*columns).where(table.c.id.in_(target_ids)).order_by(table.c.id)
+                select(*columns, has_baseline.label("has_baseline"))
+                .where(table.c.id.in_(target_ids))
+                .order_by(table.c.id)
             )
         )
         .mappings()
@@ -527,6 +527,7 @@ async def _attach_batch(
         if by_target[key].verification_state != IdentityVerificationState.VERIFIED
     )
     if linked:
+        from pullbox.services.metadata_baseline_links import queue_link_check
         from pullbox.services.metadata_journal import (
             Change,
             Decisions,
@@ -544,6 +545,7 @@ async def _attach_batch(
                     provider_decision(request, "confirmed")
                 )
         await links_changed(session, kind, set(groups))
+        queue_link_check(session, kind, (key for key in groups if targets[key].has_baseline))
         await record_changes(
             session, "link", [Change(kind, key, items) for key, items in groups.items()]
         )

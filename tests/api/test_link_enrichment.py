@@ -7,8 +7,8 @@ from datetime import UTC, date, datetime
 import pytest
 from sqlalchemy import func, select
 
+from pullbox.core.metadata_identity import ExternalIdentityRef, IdentityNamespace, MetadataSource
 from pullbox.core.metadata_identity import MetadataEntityKind as Kind
-from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models import Issue, Series
 from pullbox.models.metadata_baseline import IssueMetadataBaseline
 from pullbox.models.metadata_identity import IssueExternalIdentity
@@ -129,7 +129,14 @@ async def test_series_link_fills_only_verified_gaps_once(
         assert await load_metadata_baseline(session, Kind.ISSUE, other.id) is None
         saved = await load_metadata_baseline(session, Kind.ISSUE, first.id)
         if cleared:
-            assert saved.revision == 1 and saved.snapshot == prior
+            assert saved.revision == 2
+            assert saved.snapshot == prior.model_copy(
+                update={
+                    "identities": (
+                        ExternalIdentityRef(IdentityNamespace.METRON, Kind.ISSUE, "101"),
+                    )
+                }
+            )
         elif available:
             assert saved.revision == 1
             assert {

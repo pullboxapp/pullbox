@@ -608,6 +608,8 @@ async def _confirm_locg_selection(
 
 
 async def _confirm(session: AsyncSession, request: IdentityEventRequest) -> None:
+    from pullbox.services.metadata_baseline_links import queue_link_check
+
     identity = request.evidence.claim.identity
     kind, namespace = identity.entity_kind, identity.namespace
     if namespace is IdentityNamespace.COMICVINE and int(identity.external_id) >= 2**63:
@@ -656,6 +658,8 @@ async def _confirm(session: AsyncSession, request: IdentityEventRequest) -> None
         )
         await session.execute(insert(active).values(**values))
     await links_changed(session, kind, [request.local_id])
+    if targets[request.local_id].has_baseline:
+        queue_link_check(session, kind, [request.local_id])
     if namespace is IdentityNamespace.COMICVINE:
         target = Base.metadata.tables[
             {

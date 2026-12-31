@@ -745,6 +745,14 @@ change chapter membership or reorder the reading list.
 
 ### M3 issue and Story Arc comparisons
 
+Verified provider links and saved metadata have separate lifetimes. On link
+confirmation, include newly verified IDs in the existing baseline in the same
+transaction, even if no fields are filled and the later refresh never runs.
+Ordinary startup also checks older baselines in batches. Neither path creates
+a missing baseline, accepts provider values, or rewrites files. A removed or
+replaced ID or contradictory observation still needs review. Recheck ownership
+and revision before writing; keep protected blanks, origins and reading order.
+
 Migration `r17c890f0123` adds `issue_provider_observations` and
 `story_arc_provider_observations`. Keep only the last successful comparison
 for each verified link and API source, separate from accepted library fields.

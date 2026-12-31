@@ -770,6 +770,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     else:
         from pullbox.services.issue_number_consolidation import backfill as backfill_issue_numbers
         from pullbox.services.locg_edition_parents import backfill as backfill_edition_parents
+        from pullbox.services.metadata_baseline_links import backfill as backfill_baseline_links
         from pullbox.services.variant_registry import backfill as backfill_variants
         from pullbox.tasks.cover_backfill_task import backfill_series_covers
 
@@ -781,7 +782,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
             with suppress(asyncio.CancelledError):
                 exc = task.exception()
                 if exc is not None:
-                    logger.warning("startup_cover_backfill_failed", exc_info=exc)
+                    logger.warning("startup_backfill_failed", task=task.get_name(), exc_info=exc)
 
         startup_cover_task.add_done_callback(_cleanup_startup_task)
         variant_task = asyncio.create_task(backfill_variants(get_session_factory()))
@@ -793,6 +794,11 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         number_task = asyncio.create_task(backfill_issue_numbers(get_session_factory()))
         _startup_background_tasks.add(number_task)
         number_task.add_done_callback(_cleanup_startup_task)
+        link_task = asyncio.create_task(
+            backfill_baseline_links(get_session_factory()), name="metadata_baseline_links"
+        )
+        _startup_background_tasks.add(link_task)
+        link_task.add_done_callback(_cleanup_startup_task)
 
     if not restore_recovery_pending:
         from pullbox.services.whats_new_refresh_queue import refresh_whats_new_cache_if_needed

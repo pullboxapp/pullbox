@@ -295,6 +295,7 @@ async def record_edition_identity(
         )
     )
     await session.flush()
+    from pullbox.services.metadata_baseline_links import queue_link_check
     from pullbox.services.variant_registry import synchronize
 
     edition = await linked_edition(session, issue.series_id)
@@ -303,6 +304,7 @@ async def record_edition_identity(
     session.add(reference(edition, selection.series.slug))
     await record_locg_issue(session, link, row)
     await synchronize(session, [issue.id])
+    queue_link_check(session, MetadataEntityKind.ISSUE, [issue.id])
     return ref
 
 
