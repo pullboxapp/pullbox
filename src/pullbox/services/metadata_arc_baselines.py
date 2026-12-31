@@ -10,6 +10,7 @@ from pullbox.core.metadata_identity import (
     ExternalIdentityRef,
     IdentityNamespace,
     MetadataEntityKind,
+    MetadataSource,
 )
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.core.story_arc_identity import normalize_story_arc_name
@@ -22,6 +23,7 @@ from pullbox.schemas.metadata_snapshot import (
     field_domain,
 )
 from pullbox.schemas.metadata_sources import ProviderStoryArcRead
+from pullbox.services import editor_observations
 from pullbox.services.metadata_assembly import MetadataCandidate, assemble_metadata
 from pullbox.services.metadata_baselines import (
     MetadataBaselineWrite,
@@ -199,6 +201,17 @@ async def persist_arc_metadata(
         [MetadataBaselineWrite(arc.id, snapshot, saved.revision if saved else 0, offers=offers)],
         workflow="add" if created else "refresh",
     )
+    if not created:
+        remote = [
+            p
+            for p in profiles
+            if isinstance(p, ProviderStoryArcRead)
+            and p.source not in {MetadataSource.COMICVINE_LOCAL, MetadataSource.GCD_LOCAL}
+        ]
+        if remote:
+            bindings = await editor_observations.arc_bindings(session, arc.id)
+            for profile in remote:
+                await editor_observations.remember(session, bindings, profile, now)
 
 
 async def persist_seeded_metadata(

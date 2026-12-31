@@ -1,8 +1,9 @@
-"""Explicit LOCG choices for a verified series, independent of scheduled refresh."""
+"""Link-bound LOCG series comparisons for the editor and reconciliation."""
 
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
@@ -54,20 +55,24 @@ def saved_profile(
     return ProfileContext(slug, (checked, hit))
 
 
-def _verified(
+def retained_comparison(
     payload: dict[str, object], series_id: int, external_id: str, revision: int
-) -> SeriesHit | None:
+) -> tuple[SeriesHit | None, Literal["invalid", "changed", "conflict"] | None]:
     try:
         facts = SeriesFacts.model_validate(payload)
     except ValueError:
-        return None
-    if (
-        facts.series_id != series_id
-        or facts.revision != revision
-        or str(facts.hit.id) != external_id
-    ):
-        return None
-    return facts.hit
+        return None, "invalid"
+    if facts.revision != revision:
+        return None, "changed"
+    if facts.series_id != series_id or str(facts.hit.id) != external_id:
+        return None, "conflict"
+    return facts.hit, None
+
+
+def _verified(
+    payload: dict[str, object], series_id: int, external_id: str, revision: int
+) -> SeriesHit | None:
+    return retained_comparison(payload, series_id, external_id, revision)[0]
 
 
 async def profile_context(
@@ -125,9 +130,17 @@ async def remember_selection(
             )
         )
     ).one()
+    await remember_series_address(session, series_id, hit)
+    if not hit.overview:
+        previous = await session.scalar(
+            select(Observation).where(Observation.identity_id == link.id)
+        )
+        if previous and previous.external_id == link.external_id:
+            old = _verified(previous.values_json, series_id, link.external_id, link.revision)
+            if old and old.overview:
+                return
     facts = SeriesFacts(series_id=series_id, revision=link.revision, hit=hit)
     await record_locg_series(session, link, hit)
-    await remember_series_address(session, series_id, hit)
     await store_series(
         session,
         link.id,
@@ -225,6 +238,9 @@ async def compare(
                 else "The search did not return the linked LOCG series ID. Check the series link."
             )
         else:
+            if old and old.overview and not match[1].overview:
+                row.notice = "Showing the last complete LOCG Overview."
+                return row, None
             row.checked_at, hit = match
             row.values, row.status = choices(hit), SourceStatus.OK
             fresh = SeriesFacts(series_id=series_id, revision=revision, hit=hit) if remote else None

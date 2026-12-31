@@ -485,26 +485,37 @@ def _validated_detail(
 async def peek_series(
     db: AsyncSession, parent: int, title: str, now: datetime
 ) -> tuple[datetime, SeriesHit] | None:
+    hit, _ = await series_comparison(db, parent, title, now, diagnose_expiry=False)
+    return hit
+
+
+async def series_comparison(
+    db: AsyncSession, parent: int, title: str, now: datetime, *, diagnose_expiry: bool = True
+) -> tuple[tuple[datetime, SeriesHit] | None, bool]:
+    """Only report expiry if the search actually contained the linked parent ID."""
     query = " ".join(title.split())[:120].strip()
     if len(query) < 2:
-        return None
-    row = await db.scalar(
-        select(Entry).where(
-            Entry.provider_name == "locg",
-            Entry.cache_kind == _SEARCH,
-            Entry.cache_key == LocgStore._search_key(query, False),
-            Entry.expires_at > now,
-            Entry.fetched_at > now - CATALOG_TTL,
-            Entry.fetched_at <= now,
-        )
+        return None, False
+    statement = select(Entry).where(
+        Entry.provider_name == "locg",
+        Entry.cache_kind == _SEARCH,
+        Entry.cache_key == LocgStore._search_key(query, False),
+        Entry.fetched_at <= now,
     )
+    if not diagnose_expiry:
+        statement = statement.where(Entry.expires_at > now, Entry.fetched_at > now - CATALOG_TTL)
+    row = await db.scalar(statement)
     if row:
         try:
             page = SeriesPage.model_validate_json(json.dumps(row.payload))
-            return next(((row.fetched_at, hit) for hit in page.items if hit.id == parent), None)
+            found = next((hit for hit in page.items if hit.id == parent), None)
+            if found:
+                if row.expires_at <= now or row.fetched_at <= now - CATALOG_TTL:
+                    return None, True
+                return (row.fetched_at, found), False
         except (ValueError, TypeError, CatalogPreviewError):
-            return None
-    return None
+            pass
+    return None, False
 
 
 async def cached_watch_catalog(

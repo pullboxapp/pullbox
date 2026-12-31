@@ -12,7 +12,7 @@ from itertools import batched
 from typing import TYPE_CHECKING, Literal
 
 import structlog
-from sqlalchemy import delete, select
+from sqlalchemy import case, delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
@@ -34,7 +34,9 @@ from pullbox.schemas.metadata_sources import (
 from pullbox.services import metadata_cache_policy as policy
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+
+    from pullbox.services.metadata_discovery import MetadataSourceRegistry
 
 logger = structlog.get_logger(__name__)
 _KIND = policy.READ_KIND
@@ -331,6 +333,103 @@ def _validated_detail[T: (ProviderSeriesRead, ProviderStoryArcRead, ProviderIssu
     ):
         return None
     return row
+
+
+@dataclass(frozen=True)
+class SeriesCacheRead:
+    profile: ProviderSeriesRead | None = None
+    checked: datetime | None = None
+    reason: Literal["expired", "invalid", "conflict"] | None = None
+
+
+async def series_comparison(
+    session: AsyncSession, source: MetadataSource, revision: int, identifier: str
+) -> SeriesCacheRead:
+    """Diagnose a current-key miss without touching the cache or reading expired payloads."""
+    key, request = _address(source, revision, SourceCapability.SERIES_DETAILS, identifier, 1)
+    now = datetime.now(UTC)
+    row = (
+        await session.execute(
+            select(
+                Entry.request,
+                Entry.fetched_at,
+                Entry.expires_at,
+                case((Entry.expires_at > now, Entry.payload)),
+            ).where(
+                Entry.provider_name == source.value,
+                Entry.cache_kind == _KIND,
+                Entry.cache_key == key,
+            )
+        )
+    ).one_or_none()
+    if row is None:
+        return SeriesCacheRead()
+    recorded, checked, expires, payload = row
+    if recorded != request or checked > now:
+        return SeriesCacheRead(reason="invalid")
+    if expires <= now:
+        return SeriesCacheRead(reason="expired")
+    try:
+        result = _from_cache(MetadataFetch[ProviderSeriesRead], payload)
+    except ValueError:
+        return SeriesCacheRead(reason="invalid")
+    if result.status != SourceStatus.OK or result.data is None:
+        return SeriesCacheRead(reason="invalid")
+    profile = result.data
+    if (profile.source, profile.identity_namespace, profile.external_id) != (
+        source,
+        source.identity_namespace,
+        identifier,
+    ):
+        return SeriesCacheRead(reason="conflict")
+    return SeriesCacheRead(profile, checked)
+
+
+async def comparison_times(
+    session: AsyncSession,
+    registry: MetadataSourceRegistry,
+    profiles: Iterable[ProviderSeriesRead | ProviderIssueRead],
+    started: datetime,
+) -> dict[MetadataSource, datetime]:
+    """A cache-first refresh must not date a reused detail as a new upstream check."""
+    if not registry.read_cache:
+        return {}
+    requests = {}
+    for profile in profiles:
+        source = profile.source
+        if source not in registry.runtime or source in {
+            MetadataSource.COMICVINE_LOCAL,
+            MetadataSource.GCD_LOCAL,
+        }:
+            continue
+        capability = (
+            SourceCapability.SERIES_DETAILS
+            if isinstance(profile, ProviderSeriesRead)
+            else SourceCapability.ISSUE_DETAILS
+        )
+        key, request = _address(
+            source,
+            registry.runtime[source].policy.cache_revision,
+            capability,
+            profile.external_id,
+            1,
+        )
+        requests[key] = (source, request)
+    if not requests:
+        return {}
+    rows = await session.execute(
+        select(Entry.cache_key, Entry.provider_name, Entry.request, Entry.fetched_at).where(
+            Entry.cache_kind == _KIND,
+            Entry.cache_key.in_(requests),
+            Entry.fetched_at < started,
+            Entry.expires_at > started,
+        )
+    )
+    return {
+        requests[key][0]: checked
+        for key, name, request, checked in rows
+        if requests[key] == (name, request)
+    }
 
 
 async def retained_detail[T: (ProviderSeriesRead, ProviderIssueRead)](

@@ -30,7 +30,7 @@ from pullbox.providers.metadata.locg import (
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
 from pullbox.schemas.metadata_sources import SourcePolicyRead
 from pullbox.services import locg_series_editor
-from pullbox.services.locg_addresses import remember_addresses, remember_series_address
+from pullbox.services.locg_addresses import remember_addresses
 from pullbox.services.locg_budget import MAX_INTERVAL
 from pullbox.services.locg_editions import collected_series, remember_volumes, volume_type
 from pullbox.services.locg_issue_linking import catalog_request
@@ -329,12 +329,10 @@ async def apply_catalog(
         or (_collected(state) and not selection.volume_format)
     ):
         raise ValueError("The linked LOCG series changed.")
-    if catalog.profile and catalog.profile[1].overview:
+    if catalog.profile:
         await locg_series_editor.remember_selection(
             session, series.id, catalog.profile[1], checked_at=catalog.profile[0]
         )
-    elif catalog.profile:
-        await remember_series_address(session, series.id, catalog.profile[1])
     by_number = {i.values.issue_number_text: i for i in state.issues}
     if len(by_number) != len(state.issues):
         raise ValueError("The library has ambiguous issue numbers.")

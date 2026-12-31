@@ -731,6 +731,11 @@ async def test_native_refresh_preserves_decisions_and_reports_membership_delta(
         assert [row.source_issue_id for row in rows] == ["101", "100", "102"]
         assert rows[1].resolution_state.value == "skipped"
         assert rows[2].evidence["catalog_review_required"] and not rows[2].sync_eligible
+        from pullbox.models.metadata_identity import StoryArcProviderObservation
+
+        saved = (await session.scalars(select(StoryArcProviderObservation))).one()
+        assert saved.source == "metron_api" and saved.values_json["external_id"] == "4"
+        assert not {"issue_external_ids", "resource_url", "image_url"} & saved.values_json.keys()
     replay = await authenticated_client.post(
         f"{BASE}/{arc_id}", json=refresh, headers=csrf(authenticated_client)
     )

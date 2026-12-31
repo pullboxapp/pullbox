@@ -93,9 +93,9 @@
           {% for group in publications.groups %}
             <li class="min-w-0 space-y-1 py-3">
               {{ publication_record(group.series) }}
-              {% if group.unavailable %}
-                <p class="text-pb-text-sec">No current series data: {{ group.unavailable|join(', ') }}</p>
-              {% endif %}
+              {% for notice in group.notices %}
+                <p class="{{ 'text-pb-warning' if notice.reason == 'conflict' else 'text-pb-text-sec' }}">{{ notice.message }}</p>
+              {% endfor %}
               {% if group.unclassified %}
                 <p class="text-pb-text-sec">No specific classification in series data: {{ group.unclassified|join(', ') }}</p>
               {% endif %}

@@ -29,7 +29,7 @@ from pullbox.services.metadata_baselines import (
 )
 from pullbox.services.metadata_sources import read_source_policies
 from pullbox.services.publication_classification import classification
-from pullbox.services.publication_evidence import Catalogs, Evidence, SeriesEvidence
+from pullbox.services.publication_evidence import Catalogs, ComparisonGap, Evidence, SeriesEvidence
 
 PAGE_SIZE = 20
 _FIELDS = {
@@ -139,12 +139,42 @@ class Record:
 
 
 @dataclass(frozen=True)
+class ComparisonNotice:
+    provider: str
+    reason: ComparisonGap
+
+    @property
+    def message(self) -> str:
+        if self.reason == "disabled":
+            return f"{self.provider} is disabled in Settings > Metadata. No saved comparison."
+        if self.reason == "configuration":
+            return f"{self.provider}: check the provider configuration in Settings > Metadata."
+        if self.reason == "catalog":
+            return f"{self.provider}: the local catalog could not verify this series."
+        if self.reason == "conflict":
+            return (
+                f"{self.provider}: provider IDs disagree. Review the link under Metadata Sources."
+            )
+        reason = {
+            "missing": "No saved comparison.",
+            "expired": "The cached response expired. No saved comparison.",
+            "changed": "The link changed since the last comparison.",
+            "invalid": "The saved response could not be verified.",
+        }[self.reason]
+        return f"{self.provider}: {reason} Open Edit metadata and choose Fetch provider values."
+
+
+@dataclass(frozen=True)
 class Group:
     series: Record
     issues: tuple[Record, ...]
     checked: int
-    unavailable: tuple[str, ...]
+    notices: tuple[ComparisonNotice, ...]
     unclassified: tuple[str, ...]
+
+    @property
+    def unavailable(self) -> tuple[str, ...]:
+        return tuple(n.provider for n in self.notices)
 
 
 @dataclass(frozen=True)
@@ -332,8 +362,15 @@ async def _record(
             if issue
             else {ns: v[1] for ns, v in data.links.items()}
         )
-        if {ref.namespace: ref.external_id for ref in snapshot.identities} != links:
-            reason = "Verified provider links differ from the last saved metadata."
+        saved_links = {ref.namespace: ref.external_id for ref in snapshot.identities}
+        if saved_links != links:
+            changed = ", ".join(
+                name for ns, name in _PROVIDERS.items() if saved_links.get(ns) != links.get(ns)
+            )
+            reason = (
+                f"Verified links differ from the last saved metadata: {changed}. "
+                "Review the links under Metadata Sources."
+            )
     priority = FieldPriority(catalogs.policies)
     offers.sort(key=lambda row: priority.rank(row.source, MetadataDomain.CORE))
     printing = not issue
@@ -470,7 +507,10 @@ async def _group(db: AsyncSession, series: Series, catalogs: Catalogs) -> Group:
         parent,
         tuple(issues),
         len(rows),
-        tuple(sorted(_PROVIDERS[n] for n in data.links.keys() - available)),
+        tuple(
+            ComparisonNotice(_PROVIDERS[n], data.gaps.get(n) or catalogs.missing_reason(n))
+            for n in sorted(data.links.keys() - available, key=_PROVIDERS.__getitem__)
+        ),
         tuple(sorted(_PROVIDERS[n] for n in available - classified)),
     )
 

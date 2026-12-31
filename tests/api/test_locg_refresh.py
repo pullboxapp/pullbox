@@ -84,6 +84,11 @@ async def test_direct_series_profile_supplies_editor_and_inheritance(
     reader.series.assert_not_awaited()
     reader.series_details.assert_awaited_once_with(178012, "absolute-batman")
     reader.issue_details.assert_not_awaited()
+    # A later search-only match cannot replace the complete Overview.
+    from pullbox.services.locg_series_editor import remember_selection
+
+    async with sec_db.begin() as db:
+        await remember_selection(db, sid, reader.series.return_value.items[0])
     series = (await authenticated_client.get(f"/api/v1/series/{sid}")).json()["classification"]
     child = (await authenticated_client.get(f"/api/v1/issues/{iid}")).json()["classification"]
     assert series["publishing_format"] == child["publishing_format"] == "limited_series"
@@ -543,6 +548,11 @@ async def test_refresh_complete_catalog_is_idempotent_without_issue_requests(
         state = await read_series_refresh_state(db, sid)
         assert state.series.values.publisher == "DC Comics"
         assert state.series.values.year_start == 2024
+        from pullbox.models.metadata_identity import SeriesProviderObservation
+
+        comparison = (await db.scalars(select(SeriesProviderObservation))).one()
+        assert comparison.external_id == "178012"
+        assert comparison.values_json["hit"]["title"] == "Absolute Batman"
         original = await db.get(Issue, iid)
         assert original.store_date == DAY and original.status == IssueStatus.OWNED
         assert original.title == "Keep me"

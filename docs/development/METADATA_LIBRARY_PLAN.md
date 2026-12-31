@@ -753,9 +753,19 @@ or selection proofs. Revalidate the link revision, parent series for issues,
 provider IDs and cross-references before offering any choice. A changed link
 invalidates its saved comparison, even if the transport cache is still warm.
 
-These comparisons are for manual selection only. Show the original check
-time and the provider failure when a timeout, temporary outage or rate
-limit prevents a fresh comparison. Never substitute them during refresh.
+Successful refreshes retain verified series, issue and Story Arc details in
+the same transaction as the library update. The editor and refresh share
+these comparisons. Local catalogs are read directly and never replace their
+API counterparts. A series catalog row is not an issue detail response, and
+a partial LOCG series result cannot replace a complete Overview.
+
+Keep the original check time when reusing a response. Expiring or clearing
+the response cache does not clear comparisons. Never substitute them for a
+provider read during refresh. The editor can offer them for manual selection;
+the Publication details preview can use verified evidence without live calls.
+Distinguish disabled or unconfigured providers, missing comparisons, expired
+responses and identity conflicts. A mismatch with the saved library identities
+still requires review before Apply.
 
 ### M5 indexed issue contents: GCD Local
 

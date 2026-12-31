@@ -18,7 +18,7 @@ from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.providers.metadata.locg import LocgDeniedError, LocgDiscovery, LocgPausedError
 from pullbox.schemas.issue_metadata_links import PRICE_REVIEW_NOTICE, IssueRefreshRead
 from pullbox.schemas.metadata_sources import ProviderIssueRead, SourceStatus
-from pullbox.services import gcd_variants, locg_refresh
+from pullbox.services import editor_observations, gcd_variants, locg_refresh
 from pullbox.services.gcd_edition_fallback import LOCAL_MISSES
 from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, recheck_standalone_issue
 from pullbox.services.locg_budget import DetailTiming, access_kind
@@ -40,7 +40,7 @@ from pullbox.services.metadata_locg_enrichment import (
     read_series_release_facts,
 )
 from pullbox.services.metadata_publication_refresh import ISSUE_PUBLICATION
-from pullbox.services.metadata_read_cache import source_read_cache
+from pullbox.services.metadata_read_cache import comparison_times, source_read_cache
 from pullbox.services.metadata_refresh_snapshot import fetch_metadata_snapshot
 from pullbox.services.metadata_series_refresh_state import ISSUE_FIELDS, read_series_refresh_state
 from pullbox.services.metadata_source_notices import source_access_detail
@@ -117,11 +117,12 @@ async def refresh_issue_from_sources(
         fields = fields - {"imprint"}
     try:
         async with asyncio.timeout(65) as budget:
+            started = datetime.now(UTC)
             fetched = await fetch_metadata_snapshot(
                 registry,
                 MetadataEntityKind.ISSUE,
                 member.identities,
-                now=datetime.now(UTC),
+                now=started,
                 requested_fields=fields,
                 cache_first=cache_first,
                 current=member.values,
@@ -443,6 +444,21 @@ async def refresh_issue_from_sources(
             workflow="refresh",
         )
         await save_issue_catalog(session, issue_id, catalogs)
+        # Only verified detail responses, never the sparse rows of a series catalog.
+        remote = [
+            p
+            for p in profiles
+            if p.source not in {MetadataSource.COMICVINE_LOCAL, MetadataSource.GCD_LOCAL}
+        ]
+        if remote:
+            bindings = await editor_observations.issue_bindings(session, issue_id, series_id)
+            checked = (
+                await comparison_times(session, registry, remote, started) if cache_first else {}
+            )
+            for profile in remote:
+                await editor_observations.remember(
+                    session, bindings, profile, checked.get(profile.source, started)
+                )
         await gcd_variants.save_variants(session, issue_id, variants)
         await session.flush()
     committed_event(

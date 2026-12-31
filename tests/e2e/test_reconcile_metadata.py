@@ -230,7 +230,12 @@ def test_publication_field_decisions(authed_page, seeded_server, monkeypatch, wi
                 pub.Field("Numbering", "", "Book 1", ("LOCG: Book 1",), ""),
             ),
         )
-        return pub.Preview((pub.Group(series, (issue,), 1, (), ()),), 1, page, query, ())
+        notices = (
+            pub.ComparisonNotice("Metron", "disabled"),
+            pub.ComparisonNotice("LOCG", "expired"),
+            pub.ComparisonNotice("GCD", "conflict"),
+        )
+        return pub.Preview((pub.Group(series, (issue,), 1, notices, ()),), 1, page, query, ())
 
     monkeypatch.setattr(pub, "preview", compare)
     page = authed_page
@@ -240,6 +245,9 @@ def test_publication_field_decisions(authed_page, seeded_server, monkeypatch, wi
     panel = page.locator("#publication-preview")
     expect(panel).to_contain_text("Verified fields: 1")
     expect(panel).to_contain_text("Partially verified: 1")
+    expect(panel).to_contain_text("Metron is disabled")
+    expect(panel).to_contain_text("LOCG: The cached response expired")
+    expect(panel).to_contain_text("GCD: provider IDs disagree")
     expect(panel).to_contain_text("Information only: 1")
     panel.get_by_text("Compare series details").click()
     expect(panel.get_by_text("legacy label differs")).to_be_visible()

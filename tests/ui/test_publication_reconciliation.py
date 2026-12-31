@@ -69,6 +69,8 @@ async def test_publications_page_preserves_filter_and_reports_bound_sources(
     last = await authenticated_client.get(URL, params=params)
     assert "Group &amp; 20 Omnibus" in last.text and "Group &amp; 19 Omnibus" not in last.text
     assert "Not enough evidence" in last.text
+    assert "Metron is disabled" in last.text
+    assert "No current series data" not in last.text
 
 
 async def test_publication_selection_requires_csrf_and_current_preview(

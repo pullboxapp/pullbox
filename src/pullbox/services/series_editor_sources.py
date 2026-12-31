@@ -1,8 +1,10 @@
 """Read comparison choices without refreshing canonical series metadata."""
 
 import asyncio
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from html import unescape
+from typing import Literal
 
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
@@ -16,7 +18,7 @@ from pullbox.core.metadata_identity import (
     MetadataSource,
 )
 from pullbox.core.metadata_identity_state import IdentityVerificationState
-from pullbox.core.publication import publication_choices
+from pullbox.core.publication import normalize, publication_choices
 from pullbox.core.series_codes import SERIES_CODES
 from pullbox.models import Series
 from pullbox.models.metadata_identity import SeriesExternalIdentity as Link
@@ -31,6 +33,7 @@ from pullbox.schemas.metadata_sources import (
     SourceOutcome,
     SourceStatus,
 )
+from pullbox.schemas.publication import PublicationFacts
 from pullbox.services import (
     locg_catalog_refresh,
     locg_edition_parents,
@@ -58,6 +61,8 @@ class _SeriesComparison(BaseModel):
     revision: int
     cross_identities: list[ExternalIdentityRef]
     values: dict[str, str]
+    publication: PublicationFacts | None = None
+    uncertain_year: bool = False
 
 
 def _cross_ids_match(refs: list[ExternalIdentityRef], links: Links) -> bool:
@@ -68,20 +73,30 @@ def _cross_ids_match(refs: list[ExternalIdentityRef], links: Links) -> bool:
     )
 
 
-def _retained_values(
+def retained_comparison(
     saved: dict[str, object], series_id: int, source: MetadataSource, links: Links
-) -> dict[str, str] | None:
+) -> tuple[_SeriesComparison | None, Literal["invalid", "changed", "conflict"] | None]:
     try:
         observation = _SeriesComparison.model_validate(saved)
     except ValidationError:
         # Legacy flat values cannot establish which revision was checked.
-        return None
+        return None, "invalid"
+    if observation.revision != links[source.identity_namespace][2]:
+        return None, "changed"
     if (
         observation.series_id != series_id
         or observation.source != source
-        or observation.revision != links[source.identity_namespace][2]
         or not _cross_ids_match(observation.cross_identities, links)
     ):
+        return None, "conflict"
+    return observation, None
+
+
+def _retained_values(
+    saved: dict[str, object], series_id: int, source: MetadataSource, links: Links
+) -> dict[str, str] | None:
+    observation, _ = retained_comparison(saved, series_id, source, links)
+    if observation is None:
         return None
     values = observation.values.copy()
     values.update(
@@ -147,6 +162,48 @@ async def _links(session: AsyncSession, series_id: int) -> Links:
         )
     )
     return {namespace: (pk, external_id, rev) for namespace, pk, external_id, rev in rows}
+
+
+def publication_facts(profile: ProviderSeriesRead) -> PublicationFacts:
+    choices = profile.publication_choices
+    binding, size = choices.get("binding"), choices.get("dimensions")
+    return normalize(
+        title=profile.title,
+        label=profile.series_type,
+        publication=profile.publication_type,
+        publishing=profile.publishing_format,
+        binding=binding if isinstance(binding, str) else None,
+        dimensions=size if isinstance(size, str) else None,
+    )
+
+
+async def remember_profiles(
+    session: AsyncSession,
+    series_id: int,
+    profiles: Iterable[tuple[ProviderSeriesRead, datetime]],
+    *,
+    links: Links | None = None,
+) -> None:
+    """Share the editor's verified, link-bound comparisons with committed refreshes."""
+    for profile, checked in profiles:
+        # A local catalog is read directly. It must not replace its API counterpart.
+        if profile.source in LOCAL:
+            continue
+        if links is None:
+            links = await _links(session, series_id)
+        link = links.get(profile.source.identity_namespace)
+        if not link or not _matches(profile, profile.source, link[1], links):
+            continue
+        evidence = _SeriesComparison(
+            series_id=series_id,
+            source=profile.source,
+            revision=link[2],
+            cross_identities=profile.cross_identities,
+            values=_values(profile),
+            publication=publication_facts(profile),
+            uncertain_year=bool(profile.publication_choices.get("year_start_uncertain")),
+        ).model_dump(mode="json")
+        await store_series(session, link[0], link[1], evidence, checked)
 
 
 async def compare_series_sources(
@@ -234,7 +291,7 @@ async def compare_series_sources(
             ):
                 cached_match = True
                 if remote and (old is None or old[2] < cached[0]):
-                    comparisons.append((row, pk, external_id, cached[1], cached[0]))
+                    comparisons.append((cached[1], cached[0]))
                 row.checked_at, row.values, row.status = (
                     cached[0],
                     _values(cached[1]),
@@ -243,14 +300,14 @@ async def compare_series_sources(
         if remote and cached_match:
             row.notice = "Using cached series details."
         elif access is None and (remote or source in LOCAL):
-            requests.append((row, pk, external_id))
+            requests.append((row, external_id))
         elif access:
             row.notice = source_access_detail(SourceOutcome(source=source, status=access))
         rows.append(row)
 
     started = datetime.now(UTC)
     lookups = asyncio.gather(
-        *(reader.series(row.source, external_id) for row, _, external_id in requests)
+        *(reader.series(row.source, external_id) for row, external_id in requests)
     )
     experimental = None
     if locg and locg_link:
@@ -279,7 +336,7 @@ async def compare_series_sources(
         results = await lookups
     if await _links(session, series_id) != links:
         raise ValueError("The linked series changed. Reopen the editor to compare its sources.")
-    for (row, pk, external_id), result in zip(requests, results, strict=True):
+    for (row, external_id), result in zip(requests, results, strict=True):
         profile = result.data
         row.status = result.status
         if row.status is SourceStatus.OK:
@@ -289,7 +346,7 @@ async def compare_series_sources(
             else:
                 row.values, row.checked_at = _values(profile), started
                 if remote:
-                    comparisons.append((row, pk, external_id, profile, started))
+                    comparisons.append((profile, started))
         if row.status is not SourceStatus.OK:
             row.notice = (
                 source_access_detail(
@@ -301,15 +358,7 @@ async def compare_series_sources(
                 )
                 or "No values returned for this series."
             )
-    for row, pk, external_id, detail, checked in comparisons:
-        evidence = _SeriesComparison(
-            series_id=series_id,
-            source=row.source,
-            revision=links[row.source.identity_namespace][2],
-            cross_identities=detail.cross_identities,
-            values=row.values,
-        ).model_dump(mode="json")
-        await store_series(session, pk, external_id, evidence, checked)
+    await remember_profiles(session, series_id, comparisons, links=links)
     series_links = tuple((ns, key, rev) for ns, (_, key, rev) in links.items())
     for row in rows:
         sign_comparison(

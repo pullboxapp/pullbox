@@ -78,7 +78,7 @@ from pullbox.services.metadata_locg_enrichment import (
 )
 from pullbox.services.metadata_provider_pages import remember_metron_series_page
 from pullbox.services.metadata_publication_refresh import SERIES_PUBLICATION
-from pullbox.services.metadata_read_cache import source_read_cache
+from pullbox.services.metadata_read_cache import comparison_times, source_read_cache
 from pullbox.services.metadata_refresh_snapshot import fetch_metadata_snapshot
 from pullbox.services.metadata_series_adoption import (
     SeriesAdoptionError,
@@ -750,6 +750,16 @@ async def refresh_series_catalog_from_sources(
                 series_id,
                 profiles.values(),
                 reviewed_gcd=bool(len(before.issues) == 1 and before.issues[0].gcd_edition),
+            )
+            from pullbox.services.series_editor_sources import remember_profiles
+
+            checked = (
+                await comparison_times(session, registry, profiles.values(), now)
+                if cache_first
+                else {}
+            )
+            await remember_profiles(
+                session, series_id, ((p, checked.get(p.source, now)) for p in profiles.values())
             )
             # Another catalog in this same write must not turn a standalone into a run.
             if projected:

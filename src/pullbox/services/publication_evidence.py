@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from itertools import batched
+from typing import Literal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,6 +16,7 @@ from pullbox.core.metadata_identity import IdentityNamespace as Namespace
 from pullbox.core.metadata_identity import MetadataEntityKind as Kind
 from pullbox.core.metadata_identity import MetadataSource as Source
 from pullbox.core.metadata_identity_state import IdentityVerificationState as State
+from pullbox.core.metadata_proxy import locg_enabled
 from pullbox.core.publication import comicvine_label, normalize
 from pullbox.models import Issue, Series
 from pullbox.models.metadata_identity import (
@@ -53,7 +55,11 @@ from pullbox.services.metadata_edition_refresh import (
     confirmed_edition_codes,
     provider_offers,
 )
-from pullbox.services.metadata_enrichment import cached_policies
+from pullbox.services.metadata_enrichment import cached_policies, locg_cache_enabled
+
+type ComparisonGap = Literal[
+    "disabled", "configuration", "missing", "expired", "changed", "conflict", "invalid", "catalog"
+]
 
 
 @dataclass(frozen=True)
@@ -70,6 +76,16 @@ class Catalogs:
     gcd: GcdLocalSource | None
     cv: bool
     notices: set[str] = field(default_factory=set)
+
+    def missing_reason(self, namespace: Namespace) -> ComparisonGap:
+        if namespace == Namespace.LOCG:
+            return "missing" if locg_cache_enabled() and locg_enabled() else "disabled"
+        policies = [p for p in self.policies if p.identity_namespace == namespace]
+        if any(p.identity_namespace == namespace for p in self.api):
+            return "missing"
+        if any(p.configuration_status or p.enabled for p in policies):
+            return "configuration"
+        return "disabled"
 
     @classmethod
     async def open(cls, db: AsyncSession, policies: list[SourcePolicyRead]) -> "Catalogs":
@@ -129,20 +145,11 @@ async def _series_check(
 async def _series_profile(
     db: AsyncSession, series: Series, profile: ProviderSeriesRead, cover_year: int | None = None
 ) -> Evidence:
-    choices = profile.publication_choices
-    binding, size = choices.get("binding"), choices.get("dimensions")
-    facts = normalize(
-        title=profile.title,
-        label=profile.series_type,
-        publication=profile.publication_type,
-        publishing=profile.publishing_format,
-        binding=binding if isinstance(binding, str) else None,
-        dimensions=size if isinstance(size, str) else None,
-    )
+    facts = series_editor_sources.publication_facts(profile)
     reason = await _series_check(
         db, series, profile.title, profile.year_start, cover_year=cover_year
     )
-    if choices.get("year_start_uncertain"):
+    if profile.publication_choices.get("year_start_uncertain"):
         reason = "The provider marks this start year as uncertain."
     return Evidence(profile.source, facts, reason)
 
@@ -157,6 +164,7 @@ class SeriesEvidence:
     details: dict[int, IssueDetails] = field(default_factory=dict)
     edition: locg_editions.Edition | None = None
     sole_issue_id: int | None = None
+    gaps: dict[Namespace, ComparisonGap] = field(default_factory=dict)
 
     def add_issue(self, iid: int, evidence: Evidence) -> None:
         if any(evidence.facts.model_dump().values()):
@@ -231,6 +239,7 @@ async def _series(
     links = data.links
     cover_year = None
     if (link := links.get(Namespace.COMICVINE)) and catalogs.cv:
+        data.gaps[Namespace.COMICVINE] = "catalog"
         try:
             cv = await get_catalog_reader().series(int(link[1]))
         except (ValueError, OSError, TimeoutError):
@@ -245,6 +254,7 @@ async def _series(
                     )
                 )
     if (link := links.get(Namespace.GCD)) and catalogs.gcd:
+        data.gaps[Namespace.GCD] = "catalog"
         try:
             gcd = (await catalogs.gcd.series(link[1])).data
         except (ValueError, MetadataSourceError, OSError, TimeoutError):
@@ -270,17 +280,28 @@ async def _series(
     now = datetime.now(UTC)
     for namespace, (pk, external, revision) in links.items():
         record = saved.get(pk)
-        if record and (record.external_id != external or record.checked_at > now):
+        if record and record.external_id != external:
+            data.gaps[namespace] = "conflict"
+            continue
+        if record and (record.checked_at > now or not isinstance(record.values_json, dict)):
+            data.gaps[namespace] = "invalid"
             continue
         if namespace == Namespace.LOCG:
             if not external.isdecimal():
+                data.gaps[namespace] = "invalid"
                 continue
             if record:
-                hit = locg_series_editor._verified(
+                hit, locg_error = locg_series_editor.retained_comparison(
                     record.values_json, series.id, external, revision
                 )
+                if locg_error:
+                    data.gaps[namespace] = locg_error
             else:
-                cached = await locg_cache.peek_series(db, int(external), series.title, now)
+                cached, expired = await locg_cache.series_comparison(
+                    db, int(external), series.title, now
+                )
+                if expired and catalogs.missing_reason(namespace) != "disabled":
+                    data.gaps[namespace] = "expired"
                 hit = cached[1] if cached else None
             if hit:
                 data.series.append(
@@ -295,52 +316,61 @@ async def _series(
                 )
             continue
         api = next((p for p in catalogs.api if p.source.identity_namespace == namespace), None)
+        saved_offer = None
+        first_cover = cover_year if namespace == Namespace.GCD else None
         if record:
             try:
                 source = Source(str(record.values_json.get("source")))
             except ValueError:
+                data.gaps[namespace] = "invalid"
                 continue
             if source.identity_namespace != namespace:
+                data.gaps[namespace] = "conflict"
                 continue
-            values = series_editor_sources._retained_values(
+            comparison, error = series_editor_sources.retained_comparison(
                 record.values_json, series.id, source, links
             )
-            if values is None:
+            if comparison is None:
+                data.gaps[namespace] = error or "invalid"
                 continue
+            values = comparison.values
             year = values.get("year_start", "")
-            data.series.append(
-                Evidence(
-                    source,
-                    normalize(
-                        title=values.get("title"),
-                        label=values.get("series_type"),
-                        binding=values.get("binding"),
-                        publishing=values.get("archive_format"),
-                    ),
-                    await _series_check(
-                        db,
-                        series,
-                        values.get("title"),
-                        int(year) if len(year) == 4 and year.isdecimal() else None,
-                        cover_year=cover_year if namespace == Namespace.GCD else None,
-                    ),
-                )
+            reason = await _series_check(
+                db,
+                series,
+                values.get("title"),
+                int(year) if len(year) == 4 and year.isdecimal() else None,
+                cover_year=first_cover,
+            )
+            if comparison.uncertain_year:
+                reason = "The provider marks this start year as uncertain."
+            saved_offer = Evidence(
+                source,
+                comparison.publication
+                or normalize(
+                    title=values.get("title"),
+                    label=values.get("series_type"),
+                    binding=values.get("binding"),
+                    publishing=values.get("archive_format"),
+                ),
+                reason,
             )
         if api:
-            profile = await metadata_read_cache.retained_detail(
-                db,
-                api.source,
-                api.revision,
-                external,
-                SourceCapability.SERIES_DETAILS,
-                MetadataFetch[ProviderSeriesRead],
+            result = await metadata_read_cache.series_comparison(
+                db, api.source, api.cache_revision, external
             )
-            if profile and series_editor_sources._matches(profile, api.source, external, links):
-                data.series.append(
-                    await _series_profile(
-                        db, series, profile, cover_year if namespace == Namespace.GCD else None
-                    )
-                )
+            if result.profile and (
+                not record or (result.checked and result.checked > record.checked_at)
+            ):
+                if not series_editor_sources._matches(result.profile, api.source, external, links):
+                    data.gaps[namespace] = "conflict"
+                    continue
+                data.series.append(await _series_profile(db, series, result.profile, first_cover))
+                continue
+            if result.reason:
+                data.gaps[namespace] = result.reason
+        if saved_offer:
+            data.series.append(saved_offer)
 
 
 def _number_matches(number: str, expected: str) -> bool:
@@ -413,7 +443,7 @@ async def _comicvine(
                 add(claim.issue_id, source, profile.title, profile.issue_number_text)
     if api:
         async for profile in metadata_read_cache.cached_issue_details(
-            db, source, api.revision, remaining
+            db, source, api.cache_revision, remaining
         ):
             if profile.series_external_id == parent[1]:
                 add(
@@ -580,7 +610,7 @@ async def _printing_number_matches(
             parent = await metadata_read_cache.retained_detail(
                 db,
                 api.source,
-                api.revision,
+                api.cache_revision,
                 profile.series_external_id,
                 SourceCapability.SERIES_DETAILS,
                 MetadataFetch[ProviderSeriesRead],
@@ -644,7 +674,7 @@ async def verified_printing(
             profile = await metadata_read_cache.retained_detail(
                 db,
                 source,
-                api.revision,
+                api.cache_revision,
                 external,
                 SourceCapability.ISSUE_DETAILS,
                 MetadataFetch[ProviderIssueRead],
