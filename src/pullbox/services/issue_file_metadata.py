@@ -129,6 +129,7 @@ from pullbox.services.summary_sync import (
 from pullbox.services.verified_issue_sync import (
     RATING_REPAIRS,
     apply_repairs,
+    rating_review_note,
     repair_fields,
     verified_file_credits,
     verified_repairs,
@@ -2102,6 +2103,19 @@ def resolve_metadata_pair(
             ),
             verified_summary=verified_summary,
         )
+    if fill_gaps:
+        for row in conflicts:
+            if row.key == "xml.AgeRating" and not row.selected and not row.fill_source:
+                row.label = "Content rating"
+                row.note = (
+                    rating_review_note(
+                        state,
+                        archive,
+                        roots[0].findtext("AgeRating"),
+                        roots[1].findtext("AgeRating"),
+                    )
+                    or row.note
+                )
     return _ResolvedPair(
         series,
         issue,
@@ -2243,6 +2257,13 @@ def _prepare(
         and c.field not in verified_stories
         and not measured_page_change(c, files.file_page_count)
     ]
+    saved_issue = binding.metadata.issues[0]
+    replacing_protected_rating = (
+        effective
+        and "age_rating" in effective.edits
+        and saved_issue.file_rating_protected
+        and saved_issue.values.age_rating != issue.values.age_rating
+    )
     confirm_adult = bool(
         effective
         and "age_rating" in effective.edits
@@ -2318,6 +2339,7 @@ def _prepare(
                 and not (managed and managed.comicinfo_merge)
                 and not confirm_adult
                 and not removed_rating
+                and not replacing_protected_rating
                 and not credit_removals
                 and not removal
                 and not conflicts

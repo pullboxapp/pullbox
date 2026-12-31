@@ -172,6 +172,8 @@ def library_read(
                 # Keep an unrecognized saved description on this issue only.
                 options[key] = {**options[key], raw: raw}
     notes: dict[str, str] = {}
+    if member.legacy_rating_protected:
+        notes["content_rating"] = member.file_rating_notice
     if publication:
         values["volume_number"] = publication_choice(publication, "volume_number") or ""
         if source := publication_source(publication, "volume_number"):

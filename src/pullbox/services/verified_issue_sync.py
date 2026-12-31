@@ -103,41 +103,100 @@ def _candidate(
 RATING_REPAIRS = frozenset({"issue.age_rating", "issue.rating_label"})
 
 
+def _verified_rating_evidence(
+    state: SeriesRefreshState,
+    archive: ArchiveMetadataReconciliation,
+) -> bool:
+    from pullbox.services.managed_appearance_sync import provider_managed
+
+    member = state.issues[0]
+    number = member.values.issue_number_text
+    return bool(
+        member.baseline
+        and provider_managed(member.baseline, member, "content_rating")
+        and number
+        and archive.comicinfo.issue.issue_number_text == number
+        and archive.metroninfo.issue.issue_number_text == number
+        and not archive.files.comicinfo.diagnostics
+        and not archive.files.metroninfo.diagnostics
+        and all(d.code == "unmapped_content" for d in archive.diagnostics)
+        and verified_count_pair(state.series.identities, member.identities, archive)
+    )
+
+
+def rating_review_note(
+    state: SeriesRefreshState,
+    archive: ArchiveMetadataReconciliation,
+    left: str | None,
+    right: str | None,
+) -> str:
+    """Explain a rating conflict without authorizing a selection or XML removal."""
+    from pullbox.services.metadata_refresh_snapshot import can_supply_issue_field
+    from pullbox.services.series_metadata_links import SOURCE_LABELS
+
+    member = state.issues[0]
+    approved = member.values.age_rating
+    if member.file_rating_protected:
+        note = member.file_rating_notice
+        if member.legacy_rating_protected and approved and approved.labels == (left, right):
+            if left is None:
+                return note + " Choose MetronInfo.xml to keep this rating protected."
+            return note + " Both XML files match. Choose either file to keep this rating protected."
+        return note + " Review the saved choice before replacing it."
+    if left != "Teen" or right not in {"Unknown", "Teen", "Teen Plus", None}:
+        return ""
+    saved = member.values.content_rating
+    baseline = member.baseline
+    if (
+        saved
+        and saved.file_rating == SharedAgeRating.TEEN_PLUS
+        and saved.classification is None
+        and saved.xml_choice is None
+        and not approved
+        and baseline
+        and _verified_rating_evidence(state, archive)
+    ):
+        source = next(o.managed_source for o in baseline.origins if o.field == "content_rating")
+        if (
+            source
+            and can_supply_issue_field(source, "content_rating")
+            and any(ref.namespace == source.identity_namespace for ref in state.series.identities)
+            and any(
+                row.identity.namespace == source.identity_namespace
+                and row.identity in member.identities
+                for row in archive.metroninfo.evidence
+            )
+        ):
+            return (
+                f"Recommended: keep the library's Teen Plus rating from {SOURCE_LABELS[source]}. "
+                "ComicInfo.xml cannot represent Teen Plus. Removing Teen requires confirmation."
+            )
+    if right == "Teen Plus" or (saved and saved.file_rating == SharedAgeRating.TEEN_PLUS):
+        return "Teen and Teen Plus are different ratings. Choose which to keep."
+    return ""
+
+
 def _provider_rating_gap(
     state: SeriesRefreshState,
     archive: ArchiveMetadataReconciliation,
     edits: Container[str],
 ) -> frozenset[str]:
     """Only recover an attributed placeholder, never a user selection or age threshold."""
-    from pullbox.services.managed_appearance_sync import provider_managed
-
     member = state.issues[0]
     saved = member.values.content_rating
-    number = member.values.issue_number_text
     if (
         not saved
         or saved.file_rating != SharedAgeRating.UNKNOWN
         or saved.xml_choice is not None
-        or not member.baseline
-        or not provider_managed(member.baseline, member, "content_rating")
         or "content_rating" in edits
         or "age_rating" in edits
-        or not number
-        or archive.comicinfo.issue.issue_number_text != number
-        or archive.metroninfo.issue.issue_number_text != number
-        or archive.files.comicinfo.diagnostics
-        or archive.files.metroninfo.diagnostics
-        or any(d.code != "unmapped_content" for d in archive.diagnostics)
-        or not verified_count_pair(state.series.identities, member.identities, archive)
+        or not _verified_rating_evidence(state, archive)
     ):
         return frozenset()
     ci, mi = preserved_roots(archive.files)
     pair = ci.findtext("AgeRating"), mi.findtext("AgeRating")
     approved = member.values.age_rating
-    protected = "age_rating" in member.overrides or any(
-        o.field == "age_rating" and o.user_override for o in member.baseline.origins
-    )
-    if (protected and not approved) or (approved and pair != approved.labels):
+    if (member.file_rating_protected and not approved) or (approved and pair != approved.labels):
         return frozenset()
     if comicinfo_only_rating(ci, mi):
         return frozenset({"issue.rating_label"})

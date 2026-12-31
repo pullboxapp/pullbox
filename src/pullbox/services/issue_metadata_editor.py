@@ -973,6 +973,19 @@ def prepare_issue_editor(
         if projection and projection.labels[0] is None and not file_choice:
             projection = None
         if projection:
+            if (
+                file_choice
+                and issue_state.legacy_rating_protected
+                and projection == issue_state.values.age_rating
+                and correction.selection
+                and correction.selection.source in {"ComicInfo.xml", "MetronInfo.xml"}
+            ):
+                # The old lock belonged to the file, not the library field the editor loaded.
+                correction = correction.model_copy(update={"protect": True})
+                effective["content_rating"] = correction
+                origins["content_rating"] = origins["content_rating"].model_copy(
+                    update={"user_override": True, "provider_managed": False}
+                )
             effective["age_rating"] = IssueMetadataEdit(
                 source="custom", value=projection.value, protect=correction.protect
             )

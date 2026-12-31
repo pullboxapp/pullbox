@@ -135,6 +135,26 @@ class RefreshEntityState:
             ref for ref, state, _ in self.claims if state is IdentityVerificationState.VERIFIED
         )
 
+    @property
+    def file_rating_protected(self) -> bool:
+        """Older file-only decisions can be locked solely in the saved baseline."""
+        return "age_rating" in self.overrides or bool(
+            self.baseline
+            and any(o.field == "age_rating" and o.user_override for o in self.baseline.origins)
+        )
+
+    @property
+    def legacy_rating_protected(self) -> bool:
+        rating = self.values.content_rating
+        return self.file_rating_protected and not (
+            rating and rating.xml_choice and rating.xml_choice == self.values.age_rating
+        )
+
+    @property
+    def file_rating_notice(self) -> str:
+        rating = self.values.age_rating
+        return f"Protected file rating: {rating.value if rating else 'blank'}."
+
 
 @dataclass(frozen=True)
 class SeriesRefreshState:
