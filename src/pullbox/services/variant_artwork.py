@@ -290,8 +290,10 @@ async def download(
         elif isinstance(choice, gcd.GcdChoice):
             data = await gcd.download(db, choice)
             await db.rollback()
-        if data and (jpeg := await asyncio.to_thread(cover_files.clean_jpeg, data)):
-            return jpeg, choice.provider
+        if data:
+            jpeg = await asyncio.to_thread(cover_files.clean_jpeg, data, require_full_size=True)
+            if jpeg:
+                return jpeg, choice.provider
     if deferred:
         raise deferred
     return None

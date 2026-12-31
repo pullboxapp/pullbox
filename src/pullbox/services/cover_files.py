@@ -117,11 +117,17 @@ def read(path: Path) -> bytes:
     return data
 
 
-def clean_jpeg(data: bytes) -> bytes | None:
+def _thumbnail_size(width: int, height: int) -> bool:
+    return width <= 160 and height <= 240
+
+
+def clean_jpeg(data: bytes, *, require_full_size: bool = False) -> bytes | None:
     try:
         if len(data) > MAX_ARTWORK_BYTES:
             return None
         with _decode(data) as image:
+            if require_full_size and _thumbnail_size(*image.size):
+                return None
             image.info.clear()
             buf = io.BytesIO()
             image.save(buf, "JPEG", quality=92)
@@ -141,7 +147,7 @@ def thumbnail_only(path: Path) -> bool:
         if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_ARTWORK_BYTES:
             return False
         with Image.open(path, formats=("JPEG",)) as image:
-            return image.width <= 160 and image.height <= 240
+            return _thumbnail_size(*image.size)
     except (OSError, ValueError, Image.DecompressionBombError):
         return False
 
@@ -288,7 +294,7 @@ def audit(
                 try:
                     data = read(path)
                     width, height = _size(data)
-                    if (width > 160 or height > 240) and all(
+                    if not _thumbnail_size(width, height) and all(
                         fingerprint(other) not in {"protected", "missing"} and read(other) == data
                         for other in alternatives
                     ):
@@ -306,7 +312,7 @@ def audit(
             return "Damaged", state
         if portrait:
             return ("Damaged" if min(w, h) < 32 else "Ready"), state
-        return ("Thumbnail only" if w <= 160 and h <= 240 else "Ready"), state
+        return ("Thumbnail only" if _thumbnail_size(w, h) else "Ready"), state
     except OSError:
         return "Protected", "protected"
 
@@ -315,7 +321,7 @@ def install(
     path: Path, data: bytes, expected: str, *, portrait: bool = False, source: str | None = None
 ) -> None:
     w, h = _size(data)
-    if min(w, h) < 32 if portrait else w <= 160 and h <= 240:
+    if min(w, h) < 32 if portrait else _thumbnail_size(w, h):
         raise ValueError("Only a thumbnail was available")
     _atomic(path, data, expected)
     if source and not portrait:
