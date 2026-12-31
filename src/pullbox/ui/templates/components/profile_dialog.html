@@ -57,6 +57,11 @@
               </div>
             {% endfor %}
           {% else %}
+            {% if library and kind == "character" %}
+              {% for name in row.saved_names %}
+                <span class="max-w-full break-words">{{ name }}</span>
+              {% endfor %}
+            {% endif %}
             {% for role in row.roles|map("trim")|select|unique %}
               <span class="badge-neutral max-w-full break-words">{{ role|title if kind == 'creator' else role[0]|upper ~ role[1:] }}</span>
             {% endfor %}

@@ -370,6 +370,8 @@ async def metadata_rows(
             issues[row.id] = _issue_data(
                 state, publication, issue_sources, related.get(row.id, {}).get("creators", [])
             )
+            if "character_profiles" in fields:
+                issues[row.id]["character_profiles"] = related[row.id]["character_profiles"]
             if "stories" in fields:
                 issues[row.id]["stories"] = entries.get(row.id, [])
     return series_data, issues

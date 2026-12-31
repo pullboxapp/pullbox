@@ -149,6 +149,7 @@ class CharacterIssueRead(CreditedIssue):
     supplemental_count: int
     roles: list[str]
     character_ids: list[int]
+    saved_names: list[str] = Field(default_factory=list, exclude_if=lambda names: not names)
 
 
 class CreatorIssueCredit(BaseModel, frozen=True):

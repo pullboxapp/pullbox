@@ -4055,11 +4055,14 @@ class TestUtilitiesPage:
         page.choose_scope("series")
         expect(grid.get_by_text("Series Genres", exact=True)).to_be_visible()
         expect(grid.get_by_text("Creator Credits", exact=True)).to_be_hidden()
+        expect(grid.get_by_text("Character Profiles", exact=True)).to_be_hidden()
         page.choose_scope("issues")
         page.choose_format("json")
         expect(page.list_format).to_contain_text("JSON arrays")
         page.page_root.get_by_test_id("utilities-export-clear-all").click()
         grid.get_by_text("Creator Credits", exact=True).click()
+        grid.get_by_text("Characters", exact=True).click()
+        grid.get_by_text("Character Profiles", exact=True).click()
         grid.get_by_text("Story Arc Memberships", exact=True).click()
         with page.page.expect_request("**/api/v1/utilities/jobs") as submitted:
             page.page.route(
@@ -4070,5 +4073,10 @@ class TestUtilitiesPage:
             )
             page.start_button.click()
         config = submitted.value.post_data_json["config"]
-        assert config["fields"] == ["creators", "arc_memberships"]
+        assert config["fields"] == [
+            "creators",
+            "characters",
+            "character_profiles",
+            "arc_memberships",
+        ]
         assert "multi_value_fields" not in config

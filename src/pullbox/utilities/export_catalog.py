@@ -94,6 +94,7 @@ _GROUPS: dict[str, dict[str, tuple[str, Any]]] = {
         "keywords": ("Issue Keywords", None),
         "creators": ("Creator Credits", None),
         "characters": ("Characters", None),
+        "character_profiles": ("Character Profiles", None),
         "teams": ("Teams", None),
         "locations": ("Locations", None),
         "universes": ("Universes", None),
@@ -166,7 +167,10 @@ _DESCRIPTIVE = (
     | _GROUPS["publication"].keys()
     | _GROUPS["physical"].keys()
     | _GROUPS["commercial"].keys()
-    | (_GROUPS["relationships"].keys() - {"arc_memberships", "stories", "variants"})
+    | (
+        _GROUPS["relationships"].keys()
+        - {"arc_memberships", "character_profiles", "stories", "variants"}
+    )
 )
 _SOURCES = {
     f"{key}_source": key
@@ -184,6 +188,8 @@ def _available(scope: str, key: str) -> bool:
 def _description(key: str, column: Any) -> str:
     descriptions = {
         "creators": "Saved names, roles and linked library profile IDs",
+        "characters": "Saved names only",
+        "character_profiles": "Saved names with verified roles and linked library profile IDs",
         "story_arcs": "Descriptive or inherited",
         "arc_memberships": "Confirmed chapters only",
         "stories": "Verified provider entries",

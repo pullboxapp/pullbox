@@ -22,15 +22,17 @@ async def list_issues(
     role: str | None,
     include_supplemental: bool,
     include_linked: bool = False,
+    library: bool = False,
     limit: int,
     offset: int,
 ) -> PaginatedResponse[CharacterIssueRead] | None:
-    if include_linked:
+    if include_linked or library:
         _, result = await linked_issues(
             session,
             character_id,
             role=role,
             include_supplemental=include_supplemental,
+            library=library,
             limit=limit,
             offset=offset,
         )
@@ -60,7 +62,7 @@ async def linked_issues(
     if not group:
         return (), None
     ids = {p.id for p in group}
-    accepted: set[int] | None = None
+    saved_names: dict[int, list[str]] | None = None
     inferred: frozenset[int] = frozenset()
     if library:
         candidates = await session.scalars(
@@ -70,14 +72,18 @@ async def linked_issues(
             .distinct()
         )
         casts, _ = await character_memberships(session, candidates.all())
-        accepted = {iid for iid, cast in casts.items() if ids & cast.linked}
+        saved_names = {
+            iid: [name for name, pid in cast.saved if pid in ids]
+            for iid, cast in casts.items()
+            if ids & cast.linked
+        }
         inferred = frozenset(
             c.inferred_content_id for c in casts.values() if c.inferred_content_id is not None
         )
     result = await _for_ids(
         session,
         ids,
-        accepted=accepted,
+        saved_names=saved_names,
         inferred=inferred,
         role=role,
         include_supplemental=include_supplemental,
@@ -95,14 +101,14 @@ async def _for_ids(
     include_supplemental: bool,
     limit: int,
     offset: int,
-    accepted: set[int] | None = None,
+    saved_names: dict[int, list[str]] | None = None,
     inferred: frozenset[int] = frozenset(),
 ) -> PaginatedResponse[CharacterIssueRead] | None:
     query = appearances(include_supplemental=include_supplemental, inferred=inferred).where(
         LibraryCharacter.id.in_(ids)
     )
-    if accepted is not None:
-        query = query.where(Issue.id.in_(accepted))
+    if saved_names is not None:
+        query = query.where(Issue.id.in_(saved_names.keys()))
     if role is not None:
         query = query.where(func.lower(func.trim(ContentAppearance.role)) == role.strip().lower())
     credits = query.with_only_columns(
@@ -156,6 +162,7 @@ async def _for_ids(
                 supplemental_count=len(extras[row.id]),
                 roles=sorted(roles[row.id]),
                 character_ids=sorted(matched[row.id]),
+                saved_names=saved_names[row.id] if saved_names is not None else [],
             )
             for row in page
         ]

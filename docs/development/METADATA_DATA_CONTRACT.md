@@ -247,6 +247,16 @@ must be explainable from persisted library state without contacting a provider.
   The default endpoint continues to report provider observations. Only that
   view supports supplemental credits or narrowing to a single provider.
   Never write the library navigation key to either XML file.
+- For characters, `GET /api/v1/characters/{character_id}/issues?library=true`
+  returns `saved_names` in issue order for that verified profile group.
+  Use those names on the library tab, not the profile's display name.
+  Roles remain evidence about that group's appearances on the issue.
+  The default provider view does not include saved names. Supplemental
+  evidence and single-provider filtering belong only in that view.
+  Export **Characters** as names, and **Character Profiles** as ordered
+  names with roles and the same local navigation key as the issue card.
+  No current link means no key and no inferred roles. Neither the key
+  nor the relationship decision replaces a provider ID in XML.
 
 ## Acceptance checks
 

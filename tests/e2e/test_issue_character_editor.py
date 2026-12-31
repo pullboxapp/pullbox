@@ -114,3 +114,21 @@ def test_edit_character(authed_page, seeded_server, cast_issue):
     expect(page.get_by_role("button", name="Kept local: Another")).to_be_visible()
     page.reload()
     expect(page.get_by_role("button", name="Linked: Hero, Jr.")).to_be_visible()
+    page.get_by_role("button", name="View issues for Hero, Jr.", exact=True).click()
+    profile = page.get_by_role("dialog", name="Character appearances")
+    saved = profile.get_by_role("list", name="Library issues")
+    current = saved.get_by_role("listitem").filter(
+        has=page.locator(f'a[href="/issues/{cast_issue}"]')
+    )
+    expect(profile.get_by_role("heading", name="Hero", exact=True)).to_be_visible()
+    expect(current.get_by_text("Hero, Jr.", exact=True)).to_be_visible()
+    expect(current.get_by_text("Main", exact=True)).to_be_visible()
+    expect(saved).not_to_contain_text("Another")
+    assert profile.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert_no_axe_violations(page, name="saved-character", include=["#character-issues"])
+    profile.get_by_role("button", name="Provider evidence").click()
+    expect(profile.get_by_role("button", name="Provider evidence")).to_have_attribute(
+        "aria-pressed", "true"
+    )
+    expect(saved).not_to_contain_text("Hero, Jr.")
+    expect(current.get_by_text("Main", exact=True)).to_be_visible()

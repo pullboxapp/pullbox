@@ -233,17 +233,23 @@ async def get_character_issues(
     session: DbSession,
     role: Annotated[str | None, Query(max_length=255, pattern=r"^\s*[^\s\x00][^\x00]*$")] = None,
     include_supplemental: bool = False,
-    include_linked: bool = False,
+    include_linked: bool | None = None,
+    library: bool = False,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     offset: Annotated[int, Query(ge=0, le=2**31 - 1)] = 0,
 ) -> PaginatedResponse[CharacterIssueRead]:
-    """List local issues for an incarnation, optionally including confirmed provider links."""
+    """List provider appearances, or saved issue names across linked profiles with library=true."""
+    if library and (include_supplemental or include_linked is False):
+        raise HTTPException(
+            422, "Saved characters use linked profiles without supplemental appearances."
+        )
     result = await character_issues.list_issues(
         session,
         character_id,
         role=role,
         include_supplemental=include_supplemental,
-        include_linked=include_linked,
+        include_linked=bool(include_linked),
+        library=library,
         limit=limit,
         offset=offset,
     )

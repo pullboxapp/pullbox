@@ -898,6 +898,18 @@ Compare provider IDs, universes, aliases and roles. **Link profile** keeps
 the saved name, **Keep local** suppresses automatic linking for that row,
 and **Undo** restores automatic matching. These decisions never write XML.
 
+Open a linked name to see **Saved in library**. The heading identifies
+the shared profile. Each issue lists its own saved name alongside any
+verified roles and the appearance count. **Provider evidence** keeps
+the original observations separate from the names you chose.
+
+In **Export Library**, choose **Characters** for names only. Choose
+**Character Profiles** for the same list in the same order, with
+`name`, `roles` and, for a verified link, `profile_id`. This ID opens a
+local profile group, not a provider page. Unlinked names have an empty
+role list and no ID. Both fields work with issue, owned issue and file
+exports. CSV stores each list as JSON in one cell.
+
 **Utilities > Reconcile metadata > Character memberships** compares the
 saved issue list with the same provider's verified story and supplemental
 credits. The read-only preview groups names by issue and shows the original

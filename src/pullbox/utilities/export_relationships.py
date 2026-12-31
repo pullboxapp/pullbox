@@ -13,7 +13,7 @@ from pullbox.services.metadata_issue_arc_references import (
 )
 from pullbox.services.metadata_issue_labels import read_labels, read_title_entries
 from pullbox.services.metadata_issue_universes import read_universes
-from pullbox.services.relationship_projection import creator_memberships
+from pullbox.services.relationship_projection import character_memberships, creator_memberships
 
 if TYPE_CHECKING:
     from pullbox.schemas.metadata_credits import MetadataCredit
@@ -30,9 +30,23 @@ async def issue_lists(
     if fields & {"reprints", "story_titles"}:
         for (iid, kind), titles in (await read_title_entries(session, ids)).items():
             selected[iid][kind] = tuple(titles)
-    if fields & {"characters", "teams", "locations"}:
+    if fields & {"teams", "locations"} or (
+        "characters" in fields and "character_profiles" not in fields
+    ):
         for (iid, kind), appearances in (await read_appearances(session, ids)).items():
             selected[iid][kind] = tuple(row[1] for row in appearances)
+    if "character_profiles" in fields:
+        casts, _ = await character_memberships(session, ids)
+        for iid, cast in casts.items():
+            selected[iid]["characters"] = tuple(name for name, _ in cast.saved) or None
+            selected[iid]["character_profiles"] = [
+                {
+                    "name": name,
+                    "roles": sorted(cast.roles[pid]) if pid is not None else [],
+                    **({"profile_id": pid} if pid is not None else {}),
+                }
+                for name, pid in cast.saved
+            ]
     if "universes" in fields:
         for iid, universes in (await read_universes(session, ids)).items():
             selected[iid]["universes"] = tuple(universes)

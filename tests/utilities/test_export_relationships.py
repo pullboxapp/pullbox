@@ -27,6 +27,7 @@ def test_relationship_scope_and_legacy_strategies() -> None:
         "keywords",
         "creators",
         "characters",
+        "character_profiles",
         "teams",
         "locations",
         "universes",
@@ -42,6 +43,8 @@ def test_relationship_scope_and_legacy_strategies() -> None:
         with pytest.raises(ValueError):
             export_scope([key], "series")
     assert export_scope(["digital_cover"], None) == "files"
+    assert not exposed["character_profiles"]["provenance"]
+    assert exposed["characters"]["provenance"]
     assert export_scope(["creators", "digital_cover"], None) == "issues"
 
 

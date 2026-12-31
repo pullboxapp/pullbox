@@ -486,10 +486,15 @@ class Membership:
 class Cast:
     policy: Policy
     saved: list[tuple[str, int | None]] = field(default_factory=list)
-    evidence: set[int] = field(default_factory=set)
+    roles: dict[int, set[str]] = field(default_factory=dict)
     inferred_content_id: int | None = None
     members: dict[str, Membership] = field(default_factory=dict)
     direct: dict[int, str] = field(default_factory=dict)
+
+    @property
+    def evidence(self) -> set[int]:
+        # Issue-wide appearances can establish an identity without supplying a role.
+        return set(self.roles)
 
     @property
     def linked(self) -> set[int]:
@@ -505,7 +510,7 @@ async def character_memberships(
     for i, proof in proofs.items():
         casts[i].inferred_content_id = proof.content_id
     matches: dict[tuple[int, str, str, str], set[int]] = defaultdict(set)
-    ids_by_issue: dict[int, set[int]] = defaultdict(set)
+    roles_by_issue: dict[int, dict[int, set[str]]] = defaultdict(dict)
     for batch in batched(ids, 200):
         query = (
             character_registry.appearances(
@@ -522,6 +527,7 @@ async def character_memberships(
                 ContentAppearance.name,
                 ContentAppearance.alternate_name,
                 ContentAppearance.name_external_id,
+                ContentAppearance.role,
                 ContentAppearance.content_id,
                 LibraryCharacter.universe_id,
                 IssueExternalIdentity.external_id,
@@ -540,6 +546,7 @@ async def character_memberships(
             credited,
             alias,
             name_id,
+            role,
             content,
             universe,
             issue_key,
@@ -549,7 +556,9 @@ async def character_memberships(
         ) in await db.execute(query):
             if choices[iid].unreadable:
                 continue
-            ids_by_issue[iid].add(pid)
+            roles = roles_by_issue[iid].setdefault(pid, set())
+            if role:
+                roles.add(role)
             # Inferred entries can explain existing labels, but never authorize a new choice.
             if content is None or content != casts[iid].inferred_content_id:
                 casts[iid].direct[pid] = issue_creator_links.fingerprint(
@@ -569,13 +578,15 @@ async def character_memberships(
                 if label:
                     matches[iid, source, "credit", normalized(label)].add(pid)
     groups = (
-        await character_links.profile_groups(db, {p for ps in ids_by_issue.values() for p in ps})
-        if ids_by_issue
+        await character_links.profile_groups(db, {p for ps in roles_by_issue.values() for p in ps})
+        if roles_by_issue
         else {}
     )
     groups.update({group[0].id: group for group in groups.values()})
-    for iid, people in ids_by_issue.items():
-        casts[iid].evidence = {groups[p][0].id for p in people if p in groups}
+    for iid, people in roles_by_issue.items():
+        for pid, labels in people.items():
+            if pid in groups:
+                casts[iid].roles.setdefault(groups[pid][0].id, set()).update(labels)
     a = IssueAppearance
     d = IssueCharacterDecision
     for batch in batched(ids, 200):
