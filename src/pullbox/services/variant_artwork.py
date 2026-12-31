@@ -22,6 +22,7 @@ from pullbox.services.metadata_sources import read_source_policies
 from pullbox.services.provider_artwork import ProviderArtworkClient, allowed_artwork_url
 from pullbox.services.variant_catalog import Group, Listing, catalog
 from pullbox.services.variant_confidence import IdentifierEvidence, identifier_confidence
+from pullbox.services.variant_presentation import CoverCredit, cover_credits, registered
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -51,6 +52,7 @@ class VariantView:
     cover_url: str
     variant_id: int | None
     identifiers: tuple[IdentifierEvidence, ...] = ()
+    credits: tuple[CoverCredit, ...] = ()
 
 
 async def variants(db: AsyncSession, iid: int) -> list[VariantView]:
@@ -58,30 +60,22 @@ async def variants(db: AsyncSession, iid: int) -> list[VariantView]:
     if sid is None:
         return []
     groups = await catalog(db, sid, iid=iid)
-    from pullbox.models import IssueVariant, IssueVariantSource
-
-    # A stale projection must never authorize an image or identify a partial group.
-    members: dict[int, set[int]] = {}
-    for vid, lid in await db.execute(
-        select(IssueVariant.id, IssueVariantSource.listing_id)
-        .join(IssueVariantSource, IssueVariantSource.variant_id == IssueVariant.id)
-        .where(IssueVariant.issue_id == iid, IssueVariantSource.listing_id.is_not(None))
-    ):
-        if lid is not None:
-            members.setdefault(vid, set()).add(lid)
-    registry = {frozenset(lids): vid for vid, lids in members.items()}
+    registry = await registered(db, [iid])
+    credits = await cover_credits(db, [v.id for v in registry.values()])
     evidence = await identifier_confidence(db, iid) if registry else {}
     result = []
     for group in groups.get(iid, []):
-        variant_id = registry.get(frozenset(r.id for r in group.rows))
+        variant = registry.get((iid, frozenset(r.id for r in group.rows)))
+        variant_id = variant.id if variant else None
         result.append(
             VariantView(
                 group.anchor.key,
-                group.anchor.name,
+                variant.name if variant else group.anchor.name,
                 [SourceRef(r.source, r.external_id, r.name, r.sku, r.barcode) for r in group.rows],
                 f"/api/v1/issues/{iid}/variants/{group.anchor.key}/cover",
                 variant_id,
                 evidence.get(variant_id, ()) if variant_id is not None else (),
+                tuple(credits.get(variant_id, ())) if variant_id is not None else (),
             )
         )
     return result

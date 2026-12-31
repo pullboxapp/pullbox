@@ -87,7 +87,13 @@ must be explainable from persisted library state without contacting a provider.
     and reprints with the exact issue. Preserve source listings, IDs, names,
     designation, category, printing, incentive ratio, treatments, identifiers,
     cover-only credits and artwork references when supplied. Keep uncertain
-    editions separate. Display every accepted variant, even without artwork.
+    editions separate. Accept a provider-managed variant name using core
+    metadata priority on refresh, not artwork priority or retrieval order.
+    Use that saved name in the cover list, digital cover selector and exports.
+    Show each provider ID once per cover and collapse identical bylines only
+    for the same provider, creator profile, credited name and role. Keep the
+    individual observations and conflicting identifiers as evidence.
+    Display every accepted variant, even without artwork.
     Prefer user artwork; otherwise use eligible artwork priority when obtaining
     a missing image. Cache on demand and reuse the local image. Catalog presence,
     a downloaded image and a file's manually assigned digital cover are distinct

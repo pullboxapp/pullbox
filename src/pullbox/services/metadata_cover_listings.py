@@ -10,6 +10,7 @@ from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models import IssueCoverListing
 from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.schemas.metadata_sources import CatalogCover
+from pullbox.services.variant_presentation import refresh_names
 from pullbox.services.variant_registry import synchronize
 
 
@@ -73,5 +74,9 @@ async def save_cover_listings(
                     identity_id=link, source=source, listing_key=key, **cover.model_dump()
                 )
             )
-    if changed and source != "comicvine_api":
+    if source == "comicvine_api":
+        return
+    if changed:
         await synchronize(session, [issue_id])
+    else:
+        await refresh_names(session, [issue_id])

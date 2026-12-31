@@ -12,15 +12,13 @@ from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models import Issue, IssueVariant, IssueVariantSource, LibraryFile, LibraryFileVariant
 from pullbox.models.issue import IssueStatus
 from pullbox.models.issue_variant import (
-    IssueVariantCredit as Credit,
-)
-from pullbox.models.issue_variant import (
     IssueVariantIdentifier as Code,
 )
 from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.services.file_variants import catalog_states
 from pullbox.services.variant_catalog import catalog
 from pullbox.services.variant_confidence import assess_identifiers
+from pullbox.services.variant_presentation import cover_credits
 
 type Cover = dict[str, Any]
 
@@ -50,15 +48,9 @@ async def _cover_evidence(
         for code in await session.scalars(select(Code).where(Code.source_id.in_(batch))):
             iid, vid = sources[code.source_id]
             codes[iid].append((vid, code))
-        for credit in await session.scalars(
-            select(Credit)
-            .where(Credit.source_id.in_(batch))
-            .order_by(Credit.source_id, Credit.position, Credit.id)
-        ):
-            _, vid = sources[credit.source_id]
-            exported[vid]["credits"].append(
-                {"source": credit.source, "name": credit.credited_as, "role": credit.role}
-            )
+    billing = await cover_credits(session, list(exported), approved_sources=sources.keys())
+    for vid, credits in billing.items():
+        exported[vid]["credits"] = [asdict(credit) for credit in credits]
     for observations in codes.values():
         for vid, identifiers in assess_identifiers(observations).items():
             exported[vid]["identifiers"] = [asdict(code) for code in identifiers]
@@ -143,11 +135,11 @@ async def cover_rows(
                     if not providers and not matched:
                         continue
                 elif group := matched.get(v.id):
+                    # GCD Local and API are two observations of one provider ID.
+                    refs = {(row.provider, row.external_id) for row in group.rows}
                     providers = [
-                        {"provider": row.provider, "external_id": row.external_id}
-                        for row in sorted(
-                            group.rows, key=lambda r: (r.provider, r.external_id or "", r.id)
-                        )
+                        {"provider": name, "external_id": external}
+                        for name, external in sorted(refs, key=lambda ref: (ref[0], ref[1] or ""))
                     ]
                 else:
                     continue

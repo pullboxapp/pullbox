@@ -18,9 +18,11 @@ from pullbox.models import (
     IssueVariantSource,
     LibraryFileVariant,
 )
+from pullbox.models.config import SystemConfig
 from pullbox.models.issue_variant import primary_cover
 from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.services.variant_catalog import Group, _evidence, catalog, needs_label_check
+from pullbox.services.variant_presentation import name_ranks, preferred_name, refresh_names
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -28,6 +30,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 _BATCH = 200
+_NAMES_UPGRADED = "variant_cover_names_v1"
 
 
 def _unique(values: Iterable[str | None]) -> str | None:
@@ -74,7 +77,9 @@ def _assign(groups: list[Group], owners: dict[int, int]) -> dict[int, int]:
     return assigned
 
 
-async def _sync_batch(db: AsyncSession, ids: Sequence[int]) -> None:
+async def _sync_batch(
+    db: AsyncSession, ids: Sequence[int], *, preserve_names: bool = False
+) -> None:
     # Lock in issue order before reading either the registry or current evidence.
     scope = list(
         await db.scalars(
@@ -92,6 +97,10 @@ async def _sync_batch(db: AsyncSession, ids: Sequence[int]) -> None:
     ):
         bases[iid].append(lid)
     grouped = await catalog(db, None, issue_ids=scope)
+    competing = any(
+        len({r.name for r in group.rows}) > 1 for groups in grouped.values() for group in groups
+    )
+    ranks = await name_ranks(db) if competing else {}
     old: dict[int, IssueVariant] = {}
     primaries: dict[int, IssueVariant] = {}
     owners: dict[int, int] = {}
@@ -110,6 +119,7 @@ async def _sync_batch(db: AsyncSession, ids: Sequence[int]) -> None:
             if source.listing_id is not None:
                 owners[source.listing_id] = variant.id
 
+    prior_sizes = Counter(owners.values()) if preserve_names else Counter()
     obsolete = set(old)
     split: set[int] = set()
     desired: list[tuple[tuple[int, str], int | None, int | None]] = []
@@ -132,8 +142,18 @@ async def _sync_batch(db: AsyncSession, ids: Sequence[int]) -> None:
         assigned = _assign(groups, owners)
         for i, group in enumerate(groups):
             details = _details(group)
-            if i in assigned:
-                current = old[assigned[i]]
+            current = old[assigned[i]] if i in assigned else None
+            if (
+                preserve_names
+                and current
+                and prior_sizes[current.id] == len(group.rows)
+                and all(owners.get(r.id) == current.id for r in group.rows)
+            ):
+                # A startup designation check is not a provider refresh.
+                details["name"] = current.name
+            else:
+                details["name"] = preferred_name(group, ranks, current.name if current else None)
+            if current is not None:
                 key = current.variant_key
                 obsolete.discard(current.id)
                 for field, value in details.items():
@@ -214,7 +234,34 @@ async def reconcile_labels(factory: async_sessionmaker[AsyncSession]) -> None:
         affected = await label_issues(db)
     for batch in batched(sorted(affected), _BATCH):
         async with factory.begin() as db:
-            await synchronize(db, batch)
+            await _sync_batch(db, batch, preserve_names=True)
+
+
+async def upgrade_names(factory: async_sessionmaker[AsyncSession]) -> None:
+    """Adopt the configured order once. Settings changes alone must not rewrite labels."""
+    async with factory() as db:
+        if await db.get(SystemConfig, _NAMES_UPGRADED) is not None:
+            return
+    last = None
+    query = (
+        select(IssueVariant.issue_id)
+        .where(IssueVariant.variant_key != "primary")
+        .distinct()
+        .order_by(IssueVariant.issue_id)
+        .limit(_BATCH)
+    )
+    while True:
+        async with factory.begin() as db:
+            ids = list(
+                await db.scalars(
+                    query if last is None else query.where(IssueVariant.issue_id > last)
+                )
+            )
+            if not ids:
+                await db.merge(SystemConfig(key=_NAMES_UPGRADED, value="true", value_type="bool"))
+                return
+            await refresh_names(db, ids)
+            last = ids[-1]
 
 
 async def links_changed(db: AsyncSession, kind: MetadataEntityKind, ids: Iterable[int]) -> None:
@@ -255,4 +302,5 @@ async def backfill(factory: async_sessionmaker[AsyncSession]) -> int:
 
     await backfill_facts(factory)
     await reconcile_labels(factory)
+    await upgrade_names(factory)
     return done
