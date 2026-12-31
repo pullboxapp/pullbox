@@ -260,7 +260,8 @@ async def _coverage_proofs(db: AsyncSession, rows: list[_Link]) -> dict[int, str
         missing = [
             (credit.name, credit.role, review)
             for credit, review in saved.local
-            if not policy.credits or credit in policy.credits
+            if (not policy.credits or credit in policy.credits)
+            and (credit not in saved.reviews or saved.reviews[credit].state != "local")
         ]
         if missing:
             proofs[row.binding.id] = _digest((policy.source, policy.external_id, missing))

@@ -26,6 +26,7 @@ from pullbox.models.creator import (
     CreatorMatch,
     CreatorProfile,
     IssueCreator,
+    IssueCreatorDecision,
 )
 from pullbox.models.dashboard import DashboardMetricRollup, DashboardStorageSnapshot
 from pullbox.models.direct_acquisition import (
@@ -257,6 +258,7 @@ __all__ = [
     "IssueCoverListing",
     "IssueCoverRecovery",
     "IssueCreator",
+    "IssueCreatorDecision",
     "IssueEdition",
     "IssueEditionIdentifier",
     "IssueEditionPrice",

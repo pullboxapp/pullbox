@@ -11,15 +11,16 @@ from typing import Annotated, cast
 from urllib.parse import unquote, urlencode, urlsplit
 
 import structlog
-from fastapi import APIRouter, HTTPException, Path, Query, Request
+from fastapi import APIRouter, Form, HTTPException, Path, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError as SchemaValidationError
 from sqlalchemy import ColumnElement, and_, false, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload, load_only
 from starlette.responses import Response
 
-from pullbox.api.deps import AuthenticatedUser, DbSession, DeletionToken
+from pullbox.api.deps import AuthenticatedUser, DbSession, DeletionToken, InteractiveOperatorUser
 from pullbox.composition.airdcpp import (
     get_airdcpp_search_coordinator,
     get_airdcpp_supervisor_registry,
@@ -50,6 +51,7 @@ from pullbox.services import (
     creator_profiles,
     digital_copies,
     file_variants,
+    issue_creator_links,
 )
 from pullbox.services.airdcpp_route_tokens import (
     can_override_dc_rejection,
@@ -669,6 +671,66 @@ async def htmx_issue_metadata(
             reader_enabled=reader_enabled,
             issue_reading=reading,
         ),
+    )
+
+
+_CREDIT_PATH = "/htmx/issues/{issue_id}/creator-credits/{creator_id}"
+
+
+@issue_router.get(_CREDIT_PATH, response_class=HTMLResponse, include_in_schema=False)
+async def review_issue_creator(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    issue_id: int,
+    creator_id: int,
+) -> Response:
+    try:
+        review, token = await issue_creator_links.preview(session, user.id, issue_id, creator_id)
+    except ValueError as exc:
+        raise HTTPException(404, "This credit is no longer available for review.") from exc
+    return _templates().TemplateResponse(
+        request,
+        "partials/issue_creator_review.html",
+        _ctx(request, user, review=review, review_token=token, issue_id=issue_id),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@issue_router.post(_CREDIT_PATH, response_class=HTMLResponse, include_in_schema=False)
+async def decide_issue_creator(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    issue_id: int,
+    creator_id: int,
+    review_token: Annotated[str, Form(max_length=512)],
+    choice: Annotated[str, Form(pattern=r"^(local|undo|[1-9][0-9]{0,18})$")],
+) -> Response:
+    if request.query_params or len((await request.form()).multi_items()) != 2:
+        raise HTTPException(422, "Submit only the reviewed credit and decision.")
+    try:
+        await issue_creator_links.decide(
+            session, user.id, issue_id, creator_id, review_token, choice
+        )
+        cards = await creator_presentation.issue_cards(session, issue_id)
+        series_id = await session.scalar(select(Issue.series_id).where(Issue.id == issue_id))
+        await session.commit()
+    except (ValueError, IntegrityError) as exc:
+        await session.rollback()
+        raise HTTPException(409, "Credit or evidence changed. Reopen the review.") from exc
+    logger.info(
+        "issue_creator_decision",
+        issue_id=issue_id,
+        creator_id=creator_id,
+        decision="confirmed" if choice.isdigit() else choice,
+        user_id=user.id,
+    )
+    return _templates().TemplateResponse(
+        request,
+        "partials/issue_detail_creators.html",
+        _ctx(request, user, issue={"id": issue_id, "series_id": series_id}, creator_cards=cards),
+        headers={"Cache-Control": "no-store"},
     )
 
 

@@ -11,6 +11,7 @@ from pullbox.schemas.metadata_credits import MetadataCredit
 from pullbox.schemas.metadata_sources import MetadataDomain
 from pullbox.services import creator_artwork, creator_profiles
 from pullbox.services.creator_match_rules import LABELS, Group, normalized
+from pullbox.services.issue_creator_links import Review
 from pullbox.services.metadata_sources import read_source_policies
 from pullbox.services.relationship_projection import creator_memberships
 
@@ -25,6 +26,7 @@ class Card:
     review: bool
     provider: str | None = None
     additional: bool = False
+    decisions: tuple[Review, ...] = ()
 
 
 def initials(name: str) -> str:
@@ -88,7 +90,16 @@ async def issue_cards(db: AsyncSession, issue_id: int) -> list[Card]:
     memberships, groups = await creator_memberships(db, [issue_id])
     billing = memberships[issue_id]
     cards = [
-        Card(c.name, c.role, initials(c.name), None, None, review) for c, review in billing.local
+        Card(
+            c.name,
+            c.role,
+            initials(c.name),
+            None,
+            None,
+            review,
+            decisions=(billing.reviews[c],) if c in billing.reviews else (),
+        )
+        for c, review in billing.local
     ]
     keys = set(billing.linked) | (billing.evidence.keys() - billing.suppressed)
     if keys:
@@ -107,7 +118,10 @@ async def issue_cards(db: AsyncSession, issue_id: int) -> list[Card]:
                 cached,
                 key in billing.review,
             )
-            cards.append(replace(card, additional=additional))
+            decisions = tuple(
+                billing.reviews[c] for c in billing.linked.get(key, ()) if c in billing.reviews
+            )
+            cards.append(replace(card, additional=additional, decisions=decisions))
     # Only disambiguate names that repeat. Never collapse unconfirmed people by spelling.
     names_seen = Counter(normalized(c.name) for c in cards)
     cards = [

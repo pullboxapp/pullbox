@@ -5,7 +5,15 @@ from __future__ import annotations
 from datetime import datetime  # noqa: TC003 - SQLAlchemy resolves mapped types at runtime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import JSON, CheckConstraint, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    CheckConstraint,
+    ForeignKey,
+    ForeignKeyConstraint,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from pullbox.models.base import Base, IdentityMixin, TimestampMixin, UTCDateTime
@@ -40,6 +48,34 @@ class IssueCreator(Base):
         ForeignKey("creators.id", ondelete="CASCADE"), primary_key=True
     )
     role: Mapped[str] = mapped_column(String(100))
+
+
+class IssueCreatorDecision(Base, IdentityMixin, TimestampMixin):
+    """Manual navigation choice for one byline. Lost evidence must not redirect it."""
+
+    __tablename__ = "issue_creator_decisions"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["issue_id", "creator_id"],
+            ["issue_creators.issue_id", "issue_creators.creator_id"],
+            ondelete="CASCADE",
+            name="fk_issue_creator_decision_credit",
+        ),
+        UniqueConstraint("issue_id", "creator_id", name="uq_issue_creator_decision"),
+        CheckConstraint(
+            "decision IN ('confirmed','local','undone')", name="ck_issue_creator_decision"
+        ),
+    )
+
+    issue_id: Mapped[int]
+    creator_id: Mapped[int]
+    profile_id: Mapped[int | None] = mapped_column(
+        ForeignKey("creator_profiles.id", ondelete="SET NULL"), index=True
+    )
+    decision: Mapped[str] = mapped_column(String(12))
+    credit_key: Mapped[str] = mapped_column(String(64))
+    evidence_key: Mapped[str | None] = mapped_column(String(64))
+    revision: Mapped[int]
 
 
 class CreatorProfile(Base, IdentityMixin, TimestampMixin):

@@ -13,7 +13,7 @@ from pathlib import Path  # noqa: TC003 — used at runtime via parameter values
 from typing import TYPE_CHECKING
 
 import structlog
-from sqlalchemy import delete, select
+from sqlalchemy import select
 
 from pullbox.core.exceptions import NotFoundError, ProviderError, ValidationError
 from pullbox.core.issue_numbers import format_issue_number, normalize_issue_number_text
@@ -38,6 +38,7 @@ from pullbox.providers.base import SeriesMetadata
 from pullbox.providers.metadata.comicvine import ComicVineError
 from pullbox.services.catalog.reader import CatalogIssueSummary, CatalogSeriesMetadata
 from pullbox.services.cover_cache_service import purge_series_cover_cache
+from pullbox.services.metadata_credits import replace_credit_links
 from pullbox.services.metadata_imprints import ensure_imprints
 from pullbox.services.metadata_writer_identity import (
     attach_issue_metadata_identity,
@@ -751,8 +752,15 @@ class MetadataService:
         if issue.id is None:
             return
 
-        await session.execute(delete(IssueCreator).where(IssueCreator.issue_id == issue.id))
-        linked_creator_ids: set[int] = set()
+        current = {
+            (issue.id, cid): role
+            for cid, role in await session.execute(
+                select(IssueCreator.creator_id, IssueCreator.role).where(
+                    IssueCreator.issue_id == issue.id
+                )
+            )
+        }
+        desired: dict[tuple[int, int], str] = {}
         for credit in creators:
             name = (credit.get("name") or "").strip()
             role = (credit.get("role") or "").strip()
@@ -766,10 +774,9 @@ class MetadataService:
                 comicvine_id=provider_id,
                 comicvine_url=(credit.get("comicvine_url") or None),
             )
-            if creator.id is None or creator.id in linked_creator_ids:
-                continue
-            linked_creator_ids.add(creator.id)
-            session.add(IssueCreator(issue_id=issue.id, creator_id=creator.id, role=role))
+            if creator.id is not None:
+                desired.setdefault((issue.id, creator.id), role)
+        await replace_credit_links(session, desired, current)
 
     @staticmethod
     async def _get_or_create_creator(

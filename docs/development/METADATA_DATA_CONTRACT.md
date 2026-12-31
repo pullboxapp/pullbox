@@ -187,6 +187,17 @@ must be explainable from persisted library state without contacting a provider.
   and ambiguity on this issue. Show one library card and use only the saved
   roles in both directions. Never infer inks from art or merge identities
   from this rule.
+- Review an unresolved credit on the issue itself. A confirmed choice links
+  only that saved byline to a profile with direct, verified billing on the
+  same issue. Never use a preview, supplement, inferred story or cover alone
+  to support interior work. Show possible spelling and role differences for
+  manual confirmation only. Preserve saved names and roles, other issues,
+  provider evidence, global identity groups and embedded metadata.
+- Keep local excludes the byline from automatic linking and missing-credit
+  discovery. Undo returns the credit to normal matching. Recheck a chosen
+  profile on read: lost evidence leaves the credit local for review, never
+  redirected to a namesake. Removing or replacing the credit retires its
+  decision; unrelated edits preserve it.
 - Check discovery coverage per saved byline. Partial billing does not close
   discovery for file or legacy credits. For a known source, check only the
   verified provider issue from which the credits were accepted.

@@ -20,6 +20,7 @@ from pullbox.models import (
     Issue,
     IssueAppearance,
     IssueCreator,
+    IssueCreatorDecision,
     LibraryCharacter,
 )
 from pullbox.models.metadata_identity import IssueExternalIdentity
@@ -31,6 +32,7 @@ from pullbox.services import (
     creator_links,
     creator_profiles,
     creator_resolution,
+    issue_creator_links,
 )
 from pullbox.services.creator_match_rules import Group, Roster
 from pullbox.services.creator_registry import LEGACY_CV
@@ -107,6 +109,7 @@ class Billing:
     evidence: dict[int, set[str]] = field(default_factory=lambda: defaultdict(set))
     review: set[int] = field(default_factory=set)
     suppressed: set[int] = field(default_factory=set)
+    reviews: dict[MetadataCredit, issue_creator_links.Review] = field(default_factory=dict)
     policy: Policy = Policy()
 
     def roles(self, profile: int) -> set[str]:
@@ -315,11 +318,62 @@ async def _resolve_remaining(
         row.linked.setdefault(anchor, []).append(credit)
 
 
+def _apply_decisions(
+    row: Billing,
+    saved: list[Saved],
+    records: list[tuple[int, IssueCreatorDecision | None]],
+    claims: list[Claim],
+    groups: dict[int, Group],
+    review_id: int | None,
+) -> None:
+    if row.policy.unreadable or row.policy.cleared:
+        return
+    local = dict(row.local)
+    counts = Counter(normalized(s[0]) for s in saved)
+    for entry, (cid, record) in zip(saved, records, strict=True):
+        name, external, raw = entry
+        if external is not None or counts[normalized(name)] != 1:
+            continue
+        credit = MetadataCredit(name=name, role=raw)
+        key = issue_creator_links.fingerprint(entry)
+        active = bool(record and record.decision != "undone" and record.credit_key == key)
+        if not active and credit not in local:
+            continue
+        options: tuple[issue_creator_links.Candidate, ...] = ()
+        if review_id == cid or (active and record and record.decision == "confirmed"):
+            options = issue_creator_links.candidates(
+                credit, claims, groups, record.profile_id if record else None
+            )
+        review = issue_creator_links.Review(cid, credit, key, record, options)
+        row.reviews[credit] = review
+        if not active:
+            continue
+        # Manual choices supersede derived navigation only, including when
+        # another provider starts matching after a Keep local decision.
+        for anchor, credits in list(row.linked.items()):
+            if credit in credits:
+                credits.remove(credit)
+                if not credits:
+                    del row.linked[anchor]
+                break
+        row.local = [item for item in row.local if item[0] != credit]
+        if selected := review.selected:
+            row.linked.setdefault(selected.group[0].id, []).append(credit)
+        else:
+            row.local.append((credit, False))
+
+
 async def creator_memberships(
-    db: AsyncSession, ids: Sequence[int], *, choices: dict[int, Policy] | None = None
+    db: AsyncSession,
+    ids: Sequence[int],
+    *,
+    choices: dict[int, Policy] | None = None,
+    review_id: int | None = None,
 ) -> tuple[dict[int, Billing], dict[int, Group]]:
     data: dict[int, list[Claim]] = defaultdict(list)
     saved: dict[int, list[Saved]] = defaultdict(list)
+    records: dict[int, list[tuple[int, IssueCreatorDecision | None]]] = defaultdict(list)
+    direct: dict[int, list[Claim]] = defaultdict(list)
     local_ids: dict[tuple[int, str], int] = {}
     proofs = await inferred_stories(db, ids)
     for batch in batched(ids, 200):
@@ -330,14 +384,18 @@ async def creator_memberships(
                 Creator.comicvine_id,
                 IssueCreator.role,
                 Creator.id,
+                IssueCreatorDecision,
             )
+            .select_from(IssueCreator)
             .join(Creator, Creator.id == IssueCreator.creator_id)
+            .outerjoin(IssueCreatorDecision)
             .where(IssueCreator.issue_id.in_(batch))
             .order_by(Creator.name, Creator.id)
             .limit(len(batch) * MAX_CREDITS + 1)
         )
-        for iid, name, ref, role, cid in await db.execute(query):
+        for iid, name, ref, role, cid, decision in await db.execute(query):
             saved[iid].append((name, ref, role))
+            records[iid].append((cid, decision))
             if ref is None:
                 local_ids[iid, name] = cid
         active: ColumnElement[bool] = CreatorCredit.scope.not_in(("preview", "supplement"))
@@ -363,9 +421,10 @@ async def creator_memberships(
             .distinct()
         )
         for iid, pid, by, role, scope, source, external in await db.execute(verified):
-            data[iid].append(
-                (pid, by, role, "story" if scope == "supplement" else scope, source, external)
-            )
+            claim = (pid, by, role, "story" if scope == "supplement" else scope, source, external)
+            if scope != "supplement":
+                direct[iid].append(claim)
+            data[iid].append(claim)
     groups: dict[int, Group] = {}
     pending: set[tuple[int, int]] = set()
     roster = None
@@ -397,6 +456,9 @@ async def creator_memberships(
     }
     variants = creator_resolution.variant_candidates(claims, groups, unresolved)
     await _resolve_remaining(db, result, groups, roster, saved, local_ids, data, variants)
+    for i, billing in result.items():
+        if billing.local or any(choice for _, choice in records[i]):
+            _apply_decisions(billing, saved[i], records[i], direct[i], groups, review_id)
     return result, groups
 
 

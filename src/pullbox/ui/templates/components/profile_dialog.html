@@ -13,7 +13,8 @@
         <p role="alert" x-show="failed">Could not load this {{ kind }}. Close this dialog and refresh the page.</p>
       </div>
       <div id="{{ kind }}-issue-list" x-ref="list" class="modal-body min-h-0 space-y-4 p-5 text-sm"
-           x-show="!loading && !failed" hx-target="this" hx-push-url="false" hx-boost="false"></div>
+           x-show="!loading && !failed" hx-target="this" hx-push-url="false" hx-boost="false"
+           {% if kind == "creator" %}hx-swap="innerHTML settle:0ms"{% endif %}></div>
       <footer class="modal-footer">
         <button type="button" class="btn-ghost btn-sm" @click="$refs.profileDialog.close()">Close</button>
       </footer>

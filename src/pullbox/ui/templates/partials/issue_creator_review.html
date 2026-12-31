@@ -1,0 +1,51 @@
+{% macro action(value, label, style, name="") %}
+  <form method="post" hx-post="/htmx/issues/{{ issue_id }}/creator-credits/{{ review.creator_id }}"
+        hx-target="#issue-creators" hx-swap="outerHTML settle:0ms" hx-sync="#creator-credit-body:drop"
+        @submit.prevent>
+    <input type="hidden" name="review_token" value="{{ review_token }}">
+    <input type="hidden" name="choice" value="{{ value }}">
+    <button type="submit" class="{{ style }} btn-sm" :disabled="saving"
+            {% if name %}aria-label="{{ label }}: {{ name }}"{% endif %}>{{ label }}</button>
+  </form>
+{% endmacro %}
+<div class="modal-body min-h-0 space-y-4 p-5 text-sm">
+  <div class="break-words">
+    <p class="utility-tool-section-label">Saved credit</p>
+    <p class="font-semibold">{{ review.credit.name }}</p>
+    <p class="text-pb-text-sec">{{ review.credit.role or "Unspecified role" }}</p>
+  </div>
+  <p>Link a profile for this issue only. The saved name and roles stay the same. No profiles will be merged.</p>
+  {% if review.state == "stale" %}
+    <p class="text-pb-warning">The previous link can no longer be verified. This credit is local until you choose a profile or undo the decision.</p>
+  {% elif review.state == "local" %}
+    <p class="text-pb-text-sec">You chose to keep this credit local.</p>
+  {% endif %}
+  <ul class="space-y-2" aria-label="Verified profiles on this issue">
+    {% for option in review.options %}
+      <li class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-pb-border p-3">
+        <div class="min-w-0 flex-1 break-words">
+          <p class="font-semibold">{{ option.person.name }}</p>
+          <p>{{ option.person.label }}: {{ option.roles|join(", ") }}</p>
+          {% if option.person.aliases %}<p class="text-pb-text-sec">Aliases: {{ option.person.aliases|join(", ") }}</p>{% endif %}
+          {% for person in option.group if person.id != option.person.id %}
+            <p class="text-pb-text-sec">Linked: {{ person.label }} ({{ person.name }})</p>
+          {% endfor %}
+        </div>
+        {% if option == review.selected %}
+          <span class="badge-neutral">Linked</span>
+        {% else %}
+          {{ action(option.person.id, "Link profile", "btn-primary", option.person.label) }}
+        {% endif %}
+      </li>
+    {% else %}
+      <li class="text-pb-text-sec">No matching profile has a verified credit for this issue.</li>
+    {% endfor %}
+  </ul>
+  <p class="text-pb-text-sec">Choose Keep local to prevent automatic linking for this credit. Undo restores automatic matching.</p>
+</div>
+<footer class="modal-footer flex-wrap">
+  <span role="status" x-show="saving">Saving...</span>
+  <button type="button" class="btn-ghost btn-sm" :disabled="saving" @click="$refs.creditDialog.close()">Cancel</button>
+  {% if review.state != "pending" %}{{ action("undo", "Undo", "btn-ghost") }}{% endif %}
+  {% if review.state != "local" %}{{ action("local", "Keep local", "btn-ghost") }}{% endif %}
+</footer>

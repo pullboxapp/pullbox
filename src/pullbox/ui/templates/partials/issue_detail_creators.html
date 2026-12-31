@@ -1,7 +1,7 @@
 {% from "components/creator_portrait.html" import portrait %}
 {% if creator_cards %}
-<section data-testid="issue-creators-section" aria-labelledby="issue-creators-title" class="series-domain-section-card">
-  <h2 id="issue-creators-title" data-testid="issue-creators-title" class="series-domain-section-title">Creators</h2>
+<section id="issue-creators" data-testid="issue-creators-section" aria-labelledby="issue-creators-title" class="series-domain-section-card">
+  <h2 id="issue-creators-title" tabindex="-1" data-testid="issue-creators-title" class="series-domain-section-title">Creators</h2>
   <div data-testid="issue-creators-grid" class="issue-domain-creators-grid">
     {% for creator in creator_cards %}
     {% if creator.additional and (loop.first or not loop.previtem.additional) %}
@@ -19,13 +19,24 @@
                   aria-label="View profile for {{ creator.name }}{% if creator.provider %} ({{ creator.provider }}){% endif %}"
                   hx-get="/htmx/creators/{{ creator.profile_id }}/issues"
                   {% if not creator.additional %}hx-vals='{"library":true}'{% endif %}
-                  hx-target="#creator-issue-list" hx-sync="#creator-issue-list:replace" hx-push-url="false">{{ creator.name }}</button>
+                  hx-target="#creator-issue-list" hx-swap="innerHTML settle:0ms"
+                  hx-sync="#creator-issue-list:replace" hx-push-url="false">{{ creator.name }}</button>
         {% else %}
           <p class="issue-domain-creator-name">{{ creator.name }}</p>
         {% endif %}
         {% if creator.provider %}<p class="issue-domain-creator-role">{{ creator.provider }}</p>{% endif %}
         {% if creator.role %}<p class="issue-domain-creator-role">{{ creator.role }}</p>{% endif %}
-        {% if creator.review %}
+        {% for decision in creator.decisions %}
+          {% set label = {"confirmed": "Linked", "local": "Kept local", "pending": "Review credit", "stale": "Review lost link"}[decision.state] %}
+          <button id="creator-credit-{{ decision.creator_id }}" type="button" class="block text-left text-xs text-pb-text-link underline"
+                  aria-haspopup="dialog" aria-label="{{ label }}: {{ decision.credit.name }}"
+                  hx-get="/htmx/issues/{{ issue.id }}/creator-credits/{{ decision.creator_id }}"
+                  hx-target="#creator-credit-body" hx-swap="innerHTML settle:0ms"
+                  hx-sync="#creator-credit-body:replace" hx-push-url="false">
+            {{ label }}{% if creator.decisions|length > 1 %}: {{ decision.credit.name }}{% endif %}
+          </button>
+        {% endfor %}
+        {% if creator.review and not creator.decisions %}
           <a class="text-xs text-pb-text-link underline" aria-label="Review matches for {{ creator.name }}"
              href="/utilities/enrich-metadata/creator-matches?series_id={{ issue.series_id }}">Review matches</a>
         {% endif %}
@@ -34,5 +45,8 @@
     {% if loop.last and creator.additional %}</div></details>{% endif %}
     {% endfor %}
   </div>
+  {% if creator_cards|selectattr("review")|selectattr("decisions")|list %}
+    <a class="text-xs text-pb-text-link underline" href="/utilities/enrich-metadata/creator-matches?series_id={{ issue.series_id }}">Compare provider profiles for this series</a>
+  {% endif %}
 </section>
 {% endif %}

@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping, Sequence
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.models.creator import Creator, IssueCreator
@@ -89,6 +89,28 @@ async def check_archive_credits(
         _credit_links(await _rows(session, [issue_id]), {issue_id: proposed})
 
 
+async def replace_credit_links(
+    session: AsyncSession,
+    desired: Mapping[tuple[int, int], str],
+    current: Mapping[tuple[int, int], str],
+) -> None:
+    # Deleting an unchanged junction row also deletes its issue-only decision.
+    removed = [key for key, role in current.items() if desired.get(key) != role]
+    for offset in range(0, len(removed), _BATCH):
+        await session.execute(
+            delete(IssueCreator).where(
+                tuple_(IssueCreator.issue_id, IssueCreator.creator_id).in_(
+                    removed[offset : offset + _BATCH]
+                )
+            )
+        )
+    session.add_all(
+        IssueCreator(issue_id=iid, creator_id=cid, role=role)
+        for (iid, cid), role in desired.items()
+        if current.get((iid, cid)) != role
+    )
+
+
 async def write_issue_credits(
     session: AsyncSession, values: Mapping[int, tuple[MetadataCredit, ...] | None]
 ) -> None:
@@ -137,7 +159,8 @@ async def write_issue_credits(
     session.add_all(pending.values())
     await session.flush()
     generic.update({name: creator.id for name, creator in pending.items()})
-    await session.execute(delete(IssueCreator).where(IssueCreator.issue_id.in_(changed)))
+    previous = {(iid, cid): role for iid, cid, _, role in rows if iid in changed}
+    desired = {}
     for issue_id, credits in changed.items():
         for credit in credits:
             people = existing.get((issue_id, credit.name))
@@ -145,8 +168,11 @@ async def write_issue_credits(
                 people = [(generic[credit.name], credit.role)]
             elif len(people) == 1:
                 people = [(people[0][0], credit.role)]
-            session.add_all(
-                IssueCreator(issue_id=issue_id, creator_id=creator_id, role=role)
-                for creator_id, role in people
-            )
+            for creator_id, role in people:
+                key = issue_id, creator_id
+                raw = previous.get(key)
+                if raw is not None and MetadataCredit(name=credit.name, role=raw).role == role:
+                    role = raw
+                desired[key] = role
+    await replace_credit_links(session, desired, previous)
     await session.flush()
