@@ -3,6 +3,7 @@
 import pytest
 
 from pullbox.services.variant_catalog import Listing, consolidate
+from pullbox.services.variant_registry import _details
 
 UPC = "75960620427400141"
 
@@ -13,6 +14,115 @@ def row(n, source, name, **facts):
 
 def groups(*rows):
     return sorted(sorted(r.id for r in g.rows) for g in consolidate(rows))
+
+
+@pytest.mark.parametrize(
+    "caption,expected",
+    [
+        ("Black & White Cover E - Ryan Ottley", "E"),
+        ("Igor Vitorino - 2025 Diamond Retailer March Bronze Collectible Cover E", "E"),
+        ("AlexRossArt.com Exclusive - Alex Ross Cover A", "A"),
+        ("Cover by Alex Ross", None),
+        ("Ryan Ottley Cover Art", None),
+        ("Cover E and Cover F", None),
+    ],
+)
+def test_cover_letter_is_not_limited_to_a_prefix(caption, expected):
+    (group,) = consolidate([row(1, "gcd_local", caption)])
+    assert _details(group)["designation"] == expected
+    assert group.anchor.name == caption
+
+
+def test_short_print_ordinal_is_not_an_original_or_a_misprint():
+    local = row(1, "gcd_local", "Second Print", barcode="75960620137200612")
+    api = row(2, "gcd_api_v2", "Second Print", external_id="1", barcode=local.barcode)
+    locg = row(3, "locg", "Moon Knight #6 2nd Printing Alessandro Cappuccio")
+    original = row(4, "locg", "Moon Knight #6 Alessandro Cappuccio")
+    assert groups(local, api, locg, original) == [[1, 2, 3], [4]]
+    assert groups(local, locg, row(5, "locg", "Moon Knight #6 2nd Print Another Artist")) == [
+        [1],
+        [3],
+        [5],
+    ]
+    alternate = row(6, "gcd_local", "2nd Print", barcode=UPC)
+    assert groups(alternate, locg) == [[3], [6]]
+    for caption in ("Misprint Variant", "Print Edition", "2 Print Set"):
+        (group,) = consolidate([row(7, "gcd_local", caption)])
+        assert not _details(group)["is_reprint"]
+
+
+@pytest.mark.parametrize(
+    "caption,other,artist",
+    [
+        ("Black & White Cover E - Ryan Ottley", "1:50 Ryan Ottley Black & White", "Ryan Ottley"),
+        ("Igor Vitorino - Cover E", "Igor Vitorino", "Igor Vitorino"),
+        (
+            "I Hate Fairyland Team-Up Cover E - Mark Englert",
+            "Mark Englert I Hate Fairyland Team Up",
+            "Mark Englert",
+        ),
+    ],
+)
+def test_reordered_designations_require_exact_cover_billing_and_unique_evidence(
+    caption, other, artist
+):
+    local = row(1, "gcd_local", caption, barcode=UPC)
+    api = row(2, "gcd_api_v2", caption, external_id="1", barcode=UPC)
+    locg = row(3, "locg", f"Book #1 Cover E {other} Variant")
+    metron = row(4, "metron_api", f"Cover E {other} Variant")
+    for rows in ((local, api, locg, metron), (metron, locg, api, local)):
+        assert groups(*rows) == [[1, 2], [3, 4]]
+        (group,) = consolidate(rows, artists={1: {artist}})
+        assert [r.id for r in group.rows] == [1, 2, 3, 4]
+        assert _details(group)["designation"] == "E"
+    for proof in ({2: {artist}}, {1: {"Someone Else"}}, {1: {artist.split()[-1]}}):
+        assert len(consolidate([local, api, locg], artists=proof)) == 2
+    for extra in (
+        row(5, "locg", locg.name),
+        row(5, "gcd_local", "Another Artist - Cover E"),
+        row(5, "gcd_api_v2", "Another Artist - Cover E", external_id="1"),
+        row(5, "gcd_local", "Another Artist - Cover F", barcode=UPC),
+    ):
+        result = consolidate([local, locg, extra], artists={1: {artist}})
+        assert all(not {1, 3} <= {r.id for r in g.rows} for g in result)
+
+
+@pytest.mark.parametrize(
+    "label,props",
+    [
+        ("Cover F Mark Englert Invincible Team-Up", {}),
+        ("Cover E Mark Englert Invincible Month", {}),
+        ("Cover F Mark Englert Invincible Month Foil", {}),
+        ("Cover F Mark Englert Invincible Month", {"barcode": "75960620427400151"}),
+        ("Cover F Mark Englert Invincible Month", {"sku": "OTHER"}),
+        ("Cover F Mark Englert Invincible Month", {"ratio": "1:50"}),
+        ("Cover F Mark Englert Invincible Month", {"printing": "Second Print"}),
+    ],
+)
+def test_cover_letter_never_overrules_conflicting_details(label, props):
+    rows = [
+        row(
+            1,
+            "gcd_local",
+            "Invincible Month Cover F - Mark Englert",
+            barcode=UPC,
+            sku="SKU",
+            ratio="1:25",
+        ),
+        row(2, "locg", "Capes #5 " + label + " Variant", **props),
+    ]
+    assert len(consolidate(rows, artists={1: {"Mark Englert"}})) == 2
+
+
+def test_reordered_caption_cannot_hide_a_competing_sku_or_a_conflicting_gcd_letter():
+    local = row(1, "gcd_local", "Ryan Ottley - Cover E")
+    locg = row(2, "locg", "Book #1 Cover E Ryan Ottley Variant", sku="SHARED")
+    for extra in (
+        row(3, "locg", "Book #1 Cover F Joe Artist Variant", sku="SHARED"),
+        row(3, "gcd_api_v2", "Ryan Ottley - Cover F", external_id="1"),
+    ):
+        result = consolidate([local, locg, extra], artists={1: {"Ryan Ottley"}})
+        assert all(not {1, 2} <= {r.id for r in g.rows} for g in result)
 
 
 def test_explicit_reprint_does_not_veto_corroborated_original():

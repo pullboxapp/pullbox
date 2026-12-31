@@ -7,6 +7,7 @@ import re
 import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass
+from itertools import batched
 from typing import TYPE_CHECKING
 
 from sqlalchemy import select
@@ -25,7 +26,11 @@ if TYPE_CHECKING:
 
 _NAMESPACES = {"gcd_local": "gcd", "gcd_api_v2": "gcd", "metron_api": "metron", "locg": "locg"}
 _ORDINALS = ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth")
-_PRINT = re.compile(r"\b(\d{1,3}(?:st|nd|rd|th)?|" + "|".join(_ORDINALS) + r")\s+printing\b")
+_PRINT = re.compile(
+    r"\b(\d{1,3}(?:st|nd|rd|th|(?=\s+printing\b))|" + "|".join(_ORDINALS) + r")\s+print(?:ing)?\b"
+)
+_LETTER = re.compile(r"\bcover\s+([a-z]{1,2})\b")
+_RATIO = re.compile(r"\b1:\d{1,5}\b")
 _GENERIC = {"cover", "variant", "cardstock", "incentive", "exclusive", "art"}
 _SPECIAL = {
     "virgin",
@@ -113,15 +118,45 @@ class _Evidence:
         return " ".join(tokens)
 
 
-def _evidence(row: Listing) -> _Evidence:
-    name = unicodedata.normalize("NFKC", row.name).casefold()
-    if row.source == "locg":
+def _caption(source: str, caption: str) -> str:
+    name = unicodedata.normalize("NFKC", caption).casefold()
+    if source == "locg":
         name = re.sub(r"^.*#\S+\s+", "", name)
-    prefix = re.match(r"cover\s+([a-z]{1,2})\b", name)
-    letter = (row.designation or (prefix[1] if prefix else "")).upper() or None
-    if prefix:
-        name = name[prefix.end() :].strip()
-    ratio = re.search(r"\b1:\d{1,5}\b", name)
+    return name
+
+
+def _designation(name: str) -> re.Match[str] | None:
+    match = _LETTER.search(name)
+    if not match or match[1] in {"by", "of", "in", "on", "to"} or _LETTER.search(name, match.end()):
+        return None
+    if match.start() and (
+        len(match[1]) != 1 or not re.match(r"\s*(?:$|[-:\u2013\u2014])", name[match.end() :])
+    ):
+        return None
+    return match
+
+
+def needs_label_check(source: str, caption: str) -> bool:
+    """Limit upgrade and late credit checks to labels affected by these rules."""
+    name = _caption(source, caption)
+    marker = _designation(name)
+    printing = _PRINT.search(name)
+    return bool(
+        (marker and marker.start())
+        or (printing and printing[0].endswith("print"))
+        or (not marker and _LETTER.match(name))
+    )
+
+
+def _evidence(row: Listing) -> _Evidence:
+    name = _caption(row.source, row.name)
+    marker = _designation(name)
+    letter = (row.designation or (marker[1] if marker else "")).upper() or None
+    # Keep non-prefix letters in the strict caption. Removing them here would
+    # silently admit a weaker name-only match before checking the artist.
+    if marker and not marker.start():
+        name = name[marker.end() :].strip()
+    ratio = _RATIO.search(name)
     if ratio:
         name = name.replace(ratio[0], "")
     printing = None
@@ -224,7 +259,43 @@ def _marketing_omission(rows: list[Listing], facts: list[_Evidence]) -> bool:
     )
 
 
-def consolidate(rows: Iterable[Listing]) -> list[Group]:
+def _credited_caption(row: Listing, letter: str, artist: str) -> str | None:
+    name = _caption(row.source, row.name)
+    marker = _designation(name)
+    if not marker or marker[1].upper() != letter:
+        return None
+    name = name[: marker.start()] + " " + name[marker.end() :]
+    name = _RATIO.sub(" ", _PRINT.sub(" ", name))
+    words = " ".join(re.findall(r"[^\W_]+", name)).removesuffix(" variant")
+    # Move only the complete credited byline, not arbitrary title words.
+    padded = f" {words} "
+    if padded.count(f" {artist} ") != 1:
+        return None
+    return padded.replace(f" {artist} ", " ").strip()
+
+
+def _credited_letter(rows: list[Listing], letter: str, artists: dict[int, set[str]]) -> bool:
+    if not any(r.source == "locg" for r in rows):
+        return False
+    for row in rows:
+        if row.source != "gcd_local":
+            continue
+        marker = _designation(_caption(row.source, row.name))
+        if not marker or not marker.start():
+            continue
+        for byline in artists.get(row.id, ()):
+            words = re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", byline).casefold())
+            if len(words) < 2:
+                continue
+            captions = {_credited_caption(r, letter, " ".join(words)) for r in rows}
+            if len(captions) == 1 and None not in captions:
+                return True
+    return False
+
+
+def consolidate(
+    rows: Iterable[Listing], *, artists: dict[int, set[str]] | None = None
+) -> list[Group]:
     """Combine native IDs first, then unique proofs. A tie is not a match."""
     native: dict[str, list[Listing]] = defaultdict(list)
     for row in rows:
@@ -245,18 +316,21 @@ def consolidate(rows: Iterable[Listing]) -> list[Group]:
         else:
             result.append(Group(tuple(items)))
     for groups in editions.values():
-        result.extend(_consolidate_printing(groups, evidence))
+        result.extend(_consolidate_printing(groups, evidence, artists))
     return sorted(result, key=lambda g: g.anchor.id)
 
 
 def _consolidate_printing(
-    groups: list[list[Listing]], evidence: dict[int, _Evidence]
+    groups: list[list[Listing]], evidence: dict[int, _Evidence], artists: dict[int, set[str]] | None
 ) -> list[Group]:
     code_keys: dict[str, set[str]] = defaultdict(set)
+    sku_keys: dict[str, set[str]] = defaultdict(set)
     for items in groups:
         for row in items:
             if upc := evidence[row.id].upc:
                 code_keys[upc].add(row.key)
+            if sku := evidence[row.id].sku:
+                sku_keys[sku].add(row.key)
     # Revisit full codes only after strict captions have attached corroborating
     # listings. This also keeps a conflict in an attached listing disqualifying.
     for field in (
@@ -267,7 +341,10 @@ def _consolidate_printing(
         "blank_letter",
         "corroborated_upc",
         "marketed_caption",
+        "letter",
     ):
+        if field == "letter" and not artists:
+            continue
         key = "upc" if field == "corroborated_upc" else field
         by_value: dict[str, list[int]] = defaultdict(list)
         for i, items in enumerate(groups):
@@ -296,11 +373,18 @@ def _consolidate_printing(
             elif field == "marketed_caption":
                 if not _marketing_omission(joined, facts):
                     continue
-                # A caption must not hide a competing listing for the same code.
-                if any(f.upc and not code_keys[f.upc] <= {r.key for r in joined} for f in facts):
-                    continue
             elif len({f.special for f in facts}) > 1:
                 continue
+            if field == "letter":
+                if not artists or not _credited_letter(joined, value, artists):
+                    continue
+                if any(f.sku and not sku_keys[f.sku] <= {r.key for r in joined} for f in facts):
+                    continue
+            if field in {"marketed_caption", "letter", "printing"}:
+                # A caption must not hide a competing listing for the same code.
+                joined_keys = {r.key for r in joined}
+                if any(f.upc and not code_keys[f.upc] <= joined_keys for f in facts):
+                    continue
             if field == "blank_letter" and (
                 not all(f.blank_letter for f in facts) or not any(f.upc for f in facts)
             ):
@@ -404,4 +488,44 @@ async def catalog(
                 row.category,
             )
         )
-    return {key: consolidate(rows) for key, rows in members.items()}
+    artists = await _cover_artists(db, members)
+    return {key: consolidate(rows, artists=artists) for key, rows in members.items()}
+
+
+async def _cover_artists(
+    db: AsyncSession, members: dict[int, list[Listing]]
+) -> dict[int, set[str]]:
+    from pullbox.models import IssueVariantCredit as Credit
+    from pullbox.services.creator_profiles import verified_variant_credits
+
+    candidates = (
+        row.id
+        for rows in members.values()
+        if any(r.source == "locg" for r in rows)
+        for row in rows
+        if row.source == "gcd_local"
+        and (marker := _designation(_caption(row.source, row.name)))
+        and marker.start()
+    )
+    artists: dict[int, set[str]] = defaultdict(set)
+    for batch in batched(candidates, 400):
+        query = (
+            verified_variant_credits()
+            .where(
+                IssueCoverListing.id.in_(batch),
+                Credit.role.in_(
+                    (
+                        "penciller",
+                        "cover penciller",
+                        "artist",
+                        "cover artist",
+                        "painter",
+                        "painting",
+                    )
+                ),
+            )
+            .with_only_columns(IssueCoverListing.id, Credit.credited_as)
+        )
+        for lid, name in await db.execute(query):
+            artists[lid].add(name)
+    return artists

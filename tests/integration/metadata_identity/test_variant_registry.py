@@ -15,6 +15,99 @@ from tests.integration.metadata_identity.test_series_adoption import (
 linked = test_variant_artwork.linked
 
 
+async def test_reordered_cover_joins_when_verified_billing_arrives_and_undoes_on_unlink(linked):
+    from pullbox.models import IssueVariantCredit, IssueVariantIdentifier, IssueVariantSource
+    from pullbox.schemas.creator import billing
+    from pullbox.services.variant_facts import record_gcd
+    from pullbox.services.variant_registry import synchronize
+
+    factory, _, iid, *_ = linked
+    local = CatalogCover(
+        external_id="9004",
+        category="other",
+        name="Black & White Cover E - Ryan Ottley",
+        barcode="70985300055600251",
+    )
+    locg = CatalogCover(
+        external_id="6632510",
+        category="incentive",
+        name="Capes #2 Cover E 1:50 Ryan Ottley Black & White Variant",
+        designation="E",
+        ratio="1:50",
+    )
+    async with factory.begin() as db:
+        await save_cover_listings(db, iid, "gcd_local", "9000", (local,))
+        await save_cover_listings(db, iid, "gcd_api_v2", "9000", (local,))
+        await save_cover_listings(db, iid, "locg", "4149670", (locg,))
+        credit = billing(302, "Ryan Ottley", "Penciller", scope="cover", content="22")
+        await record_gcd(db, iid, "9000", {"9001": credit})
+        assert len(await variant_artwork.variants(db, iid)) == 4
+        code = await db.scalar(
+            select(IssueVariantIdentifier.id).where(
+                IssueVariantIdentifier.literal == local.barcode,
+                IssueVariantIdentifier.source == "gcd_local",
+            )
+        )
+        assert code
+        await record_gcd(db, iid, "9000", {"9004": credit})
+        views = await variant_artwork.variants(db, iid)
+        assert len(views) == 3
+        (merged,) = [v for v in views if len(v.sources) == 3]
+        assert merged.variant_id
+        assert {s.name for s in merged.sources} == {local.name, locg.name}
+        assert await db.scalar(
+            select(IssueVariantCredit.id)
+            .join(IssueVariantSource)
+            .where(IssueVariantSource.variant_id == merged.variant_id)
+        )
+        assert (
+            await db.scalar(
+                select(IssueVariantSource.variant_id)
+                .join(IssueVariantIdentifier)
+                .where(IssueVariantIdentifier.id == code)
+            )
+            == merged.variant_id
+        )
+        before = await snapshot(db, iid)
+        await synchronize(db, [iid])
+        assert await snapshot(db, iid) == before
+        await db.execute(delete(IssueCoverListing).where(IssueCoverListing.source == "gcd_local"))
+        await synchronize(db, [iid])
+        assert len(await variant_artwork.variants(db, iid)) == 4
+
+
+async def test_backfill_rechecks_previously_indexed_print_and_designation_once(linked):
+    from pullbox.models import IssueVariant
+    from pullbox.services.variant_registry import backfill
+
+    factory, _, iid, *_ = linked
+    async with factory.begin() as db:
+        await save_cover_listings(
+            db,
+            iid,
+            "gcd_local",
+            "9000",
+            (
+                CatalogCover(external_id="9004", name="Second Print", category="other"),
+                CatalogCover(external_id="9005", name="Noah Bailey - Cover E", category="other"),
+            ),
+        )
+        await db.execute(
+            update(IssueVariant)
+            .where(IssueVariant.name.in_(["Second Print", "Noah Bailey - Cover E"]))
+            .values(printing=None, is_reprint=False, designation=None)
+        )
+    await backfill(factory)
+    async with factory() as db:
+        rows = {v.name: v for v in await db.scalars(select(IssueVariant))}
+        assert rows["Second Print"].printing == 2 and rows["Second Print"].is_reprint
+        assert rows["Noah Bailey - Cover E"].designation == "E"
+        first = await snapshot(db, iid)
+    assert await backfill(factory) == 0
+    async with factory() as db:
+        assert await snapshot(db, iid) == first
+
+
 async def test_variant_registry_provisional_issue_has_no_invented_source(linked):
     factory, sid, *_ = linked
     async with factory.begin() as db:

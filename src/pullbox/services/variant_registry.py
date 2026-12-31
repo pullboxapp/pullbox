@@ -11,10 +11,16 @@ from sqlalchemy import delete, insert, select, update
 
 from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.core.metadata_identity_state import IdentityVerificationState
-from pullbox.models import Issue, IssueVariant, IssueVariantSource, LibraryFileVariant
+from pullbox.models import (
+    Issue,
+    IssueCoverListing,
+    IssueVariant,
+    IssueVariantSource,
+    LibraryFileVariant,
+)
 from pullbox.models.issue_variant import primary_cover
 from pullbox.models.metadata_identity import IssueExternalIdentity
-from pullbox.services.variant_catalog import Group, _evidence, catalog
+from pullbox.services.variant_catalog import Group, _evidence, catalog, needs_label_check
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -187,13 +193,35 @@ async def synchronize(db: AsyncSession, issue_ids: Iterable[int]) -> None:
         await _sync_batch(db, batch)
 
 
+async def label_issues(db: AsyncSession, source_ids: Sequence[int] | None = None) -> set[int]:
+    """Find registered covers whose grouping can change with embedded letters or short ordinals."""
+    listing = IssueCoverListing
+    query = (
+        select(IssueVariant.issue_id, listing.source, listing.name)
+        .join_from(IssueVariant, IssueVariantSource)
+        .join_from(IssueVariantSource, listing)
+    )
+    if source_ids is not None:
+        query = query.where(IssueVariantSource.id.in_(source_ids))
+    else:
+        query = query.where(listing.name.ilike("%cover%") | listing.name.ilike("%print%"))
+    rows = await db.stream(query.execution_options(yield_per=400))
+    return {iid async for iid, source, name in rows if needs_label_check(source, name)}
+
+
+async def reconcile_labels(factory: async_sessionmaker[AsyncSession]) -> None:
+    async with factory() as db:
+        affected = await label_issues(db)
+    for batch in batched(sorted(affected), _BATCH):
+        async with factory.begin() as db:
+            await synchronize(db, batch)
+
+
 async def links_changed(db: AsyncSession, kind: MetadataEntityKind, ids: Iterable[int]) -> None:
     if kind == MetadataEntityKind.ISSUE:
         await synchronize(db, ids)
     elif kind == MetadataEntityKind.SERIES:
         # A change to a series link can invalidate the parent behind an existing listing.
-        from pullbox.models import IssueCoverListing
-
         for batch in batched(ids, _BATCH):
             touched = await db.scalars(
                 select(Issue.id)
@@ -226,4 +254,5 @@ async def backfill(factory: async_sessionmaker[AsyncSession]) -> int:
     from pullbox.services.variant_backfill import backfill_facts
 
     await backfill_facts(factory)
+    await reconcile_labels(factory)
     return done

@@ -94,6 +94,7 @@ async def save_credits(db: AsyncSession, facts: CreditMap) -> None:
             db, namespace, {c.person_id: c for group in groups.values() for c in group.values()}
         )
         for batch in batched(groups, 300):
+            changed = set()
             existing = {
                 (r.source_id, r.credit_key): r
                 for r in await db.scalars(
@@ -104,8 +105,11 @@ async def save_credits(db: AsyncSession, facts: CreditMap) -> None:
             for key in batch:
                 for pos, (token, c) in enumerate(groups[key].items()):
                     if row := existing.get((key, token)):
+                        if row.credited_as != c.credited_as:
+                            changed.add(key)
                         row.credited_as, row.raw_role, row.position = c.credited_as, c.raw_role, pos
                         continue
+                    changed.add(key)
                     additions.append(
                         dict(
                             source_id=key,
@@ -126,6 +130,11 @@ async def save_credits(db: AsyncSession, facts: CreditMap) -> None:
                 await db.execute(
                     insert(Credit), additions, execution_options={"render_nulls": True}
                 )
+            if changed and source == "gcd_local":
+                # The first catalog pass precedes the listing-specific front credits.
+                from pullbox.services.variant_registry import label_issues, synchronize
+
+                await synchronize(db, await label_issues(db, sorted(changed)))
 
 
 async def record_listings(db: AsyncSession, ids: Sequence[int]) -> None:
