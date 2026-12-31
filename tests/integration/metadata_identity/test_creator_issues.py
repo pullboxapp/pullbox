@@ -137,8 +137,7 @@ async def test_creator_coverage_across_providers(lookup, monkeypatch):
         character_discovery, "_sources", AsyncMock(return_value={"gcd_local": (1, 1)})
     )
 
-    # With no accepted source, a different provider's main credit covers
-    # this issue. Check the final saved-credit preview, not the SQL shortlist.
+    # A single story credit cannot resolve both same-name library entries.
     async with factory.begin() as db:
 
         async def targets():
@@ -154,7 +153,17 @@ async def test_creator_coverage_across_providers(lookup, monkeypatch):
         for scope in ("preview", "supplement", "story"):
             entries += billing("71", "Writer", "Writer", scope=scope)
             await index_credits(db, iid, "locg", "100", "42", entries)
-            assert await targets() == ([] if scope == "story" else expected)
+            assert await targets() == expected
+        await db.execute(
+            delete(IssueCreator).where(
+                IssueCreator.issue_id == iid,
+                IssueCreator.creator_id.in_(select(Creator.id).where(Creator.comicvine_id == 71)),
+            )
+        )
+        await db.execute(
+            update(IssueCreator).where(IssueCreator.issue_id == iid).values(role="writer")
+        )
+        assert await targets() == []
         await db.execute(
             update(Link)
             .where(Link.issue_id == iid, Link.identity_namespace == "locg")

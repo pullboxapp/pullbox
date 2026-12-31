@@ -48,6 +48,14 @@ type Pair = tuple[int, int]
 type Group = tuple[Person, ...]
 
 
+def initial_key(label: str) -> str:
+    """Index a normalized primary name for comparison, not as a new alias."""
+    match = re.fullmatch(r"([^\W\d_]{2,}) [^\W\d_]\.? ([^\W\d_]{2,})", label)
+    if match and match[2] not in {"jr", "sr", "ii", "iii", "iv"}:
+        return f"{match[1]} {match[2]}"
+    return label
+
+
 def _abbreviated(name: str) -> str:
     parts = name.split()
     if len(parts) < 2:
@@ -155,12 +163,16 @@ class Roster:
     )
     names: dict[int, set[str]] = field(default_factory=lambda: defaultdict(set))
     owners: dict[tuple[str, str], set[int]] = field(default_factory=lambda: defaultdict(set))
+    initial_forms: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
 
     def register(self, p: Person, value: str) -> None:
         label = normalized(value)
         if label:
             self.names[p.id].add(label)
             self.owners[p.namespace, label].add(p.id)
+            base = initial_key(label)
+            if base != label:
+                self.initial_forms[base].add(label)
 
     def billing(self, group: Group) -> dict[int, set[Evidence]]:
         result: dict[int, set[Evidence]] = defaultdict(set)
@@ -178,11 +190,13 @@ class Roster:
         for anchor, people in self.groups.items():
             for p in people:
                 label = normalized(p.name)
+                base = initial_key(label)
                 abbreviation = _abbreviated(label)
                 if abbreviation and any(len(t.rstrip(".")) == 1 for t in label.split()[:-1]):
                     short.add(anchor)
                 for iid in self.credits[p.id]:
                     primary[iid].add((anchor, label))
+                    index[iid, base].add(anchor)
                     for name in self.names[p.id]:
                         index[iid, name].add(anchor)
                     if abbreviation:
@@ -216,9 +230,10 @@ class Roster:
         return ""
 
     def _name_reason(self, a: Person, b: Person) -> str:
-        name = normalized(a.name)
-        if normalized(b.name) != name:
-            if close_spelling(name, normalized(b.name)):
+        name, other = normalized(a.name), normalized(b.name)
+        base = initial_key(name)
+        if name != other and base != initial_key(other):
+            if close_spelling(name, other):
                 return "Similar spelling. Verify these are the same person before linking."
             return "Primary names differ. Check aliases, initials and credited names."
         words = re.findall(r"[^\W\d_]+", name)
@@ -227,7 +242,16 @@ class Roster:
             or len(words[0]) < 2
         ):
             return "An abbreviated or single name needs confirmation."
-        if any(len(self.owners[ns, name]) > 1 for ns in LABELS):
+        forms = {name}
+        if name != other:
+            initials = self.initial_forms[base]
+            if len({form.split()[1].rstrip(".") for form in initials}) > 1:
+                return "Conflicting middle initials. Verify these profiles before linking."
+            forms = {base, *initials}
+        if any(
+            len({pid for form in forms for pid in self.owners.get((ns, form), ())}) > 1
+            for ns in LABELS
+        ):
             return "Another profile from the same provider uses this name or alias."
         return ""
 

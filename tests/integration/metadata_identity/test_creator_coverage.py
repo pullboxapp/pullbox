@@ -142,6 +142,57 @@ async def test_missing_coverage_tracks_the_accepted_source(identity_probe_db, mo
         assert not (await preview("comicvine_api")).targets
 
 
+async def test_partial_file_billing_rechecks_only_unresolved_credits(
+    identity_probe_db, monkeypatch
+):
+    async def sources(db):
+        return {"comicvine_api": (1, 1), "locg": (1, 1)}
+
+    monkeypatch.setattr(discovery, "_sources", sources)
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        sid, _ = await credits(db, count=1, providers=("locg",))
+        attrs = dict(
+            identity_namespace="comicvine",
+            verification_state="verified",
+            evidence_kind="user_selection",
+        )
+        db.add(Parent(series_id=sid, external_id="42", **attrs))
+        db.add(Link(issue_id=1, external_id="1", **attrs))
+        writer, artist = Creator(name="Kurt Busiek"), Creator(name="Test Artist")
+        db.add_all([writer, artist])
+        await db.flush()
+        db.add(IssueCreator(issue_id=1, creator_id=writer.id, role="writer"))
+
+        async def preview():
+            await db.flush()
+            return await discovery.preview(
+                db, sid, 1, page=None, source="comicvine_api", creators=True, missing_coverage=True
+            )
+
+        assert not (await preview()).targets
+        saved = IssueCreator(issue_id=1, creator_id=artist.id, role="cover")
+        db.add(saved)
+        plan = await preview()
+        assert plan.online == plan.missing == 1
+        (target,) = plan.targets
+        assert target["source"] == "comicvine_api" and await discovery._current(db, target, True)
+        saved.role = "writer"
+        assert (await preview()).online == 1
+        assert not await discovery._current(db, target, True)
+        saved.role = "cover"
+        await index_credits(
+            db,
+            1,
+            "locg",
+            "1",
+            "42",
+            billing(71, "Kurt Busiek", "writer") + billing(72, "Test Artist", "cover"),
+        )
+        assert not (await preview()).targets
+        assert await discovery.discover(db, target, creators=True) == (SourceStatus.NOT_QUERIED, 0)
+
+
 async def test_missing_coverage_does_not_substitute_an_unrelated_source(
     identity_probe_db, monkeypatch
 ):

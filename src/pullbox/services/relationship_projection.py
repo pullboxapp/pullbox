@@ -34,6 +34,7 @@ from pullbox.services import (
 )
 from pullbox.services.creator_match_rules import Group, Roster
 from pullbox.services.creator_registry import LEGACY_CV
+from pullbox.services.creator_resolution import cover_key
 from pullbox.services.identity_names import normalized
 from pullbox.services.metadata_baselines import (
     MetadataBaselineConflictError,
@@ -203,7 +204,7 @@ async def _resolve_remaining(
     saved: dict[int, list[Saved]],
     local_ids: dict[tuple[int, str], int],
     data: dict[int, list[Claim]],
-    variants: dict[tuple[int, str, str], set[int]],
+    variants: creator_resolution.VariantCandidates,
 ) -> None:
     pending: list[tuple[int, MetadataCredit, int]] = []
     peers: set[int] = set()
@@ -224,25 +225,44 @@ async def _resolve_remaining(
         return
     history = await creator_resolution.peer_roles(db, peers)
     owners: dict[str, set[int]] = defaultdict(set)
+    cover_owners: dict[str, set[int]] = defaultdict(set)
     disputed: set[int] = set()
     if roster:
         disputed = {groups[p][0].id for p in roster.disputed if p in groups}
         # Primary names and aliases are global; credited-as labels are page-scoped.
         requested = {normalized(c.name) for _, c, _ in pending}
+        folded = {cover_key(c.name) for _, c, _ in pending if c.role.startswith("cover")}
         for (_, label), profiles in roster.owners.items():
-            if label not in requested:
+            plain = cover_key(label) if folded else ""
+            if label not in requested and plain not in folded:
                 continue
             for pid in profiles:
-                owners[label].add(groups[pid][0].id if pid in groups else pid)
+                anchor = groups[pid][0].id if pid in groups else pid
+                owners[label].add(anchor)
+                cover_owners[plain].add(anchor)
     bylines: dict[tuple[int, str], set[int]] = defaultdict(set)
+    folded_bylines: dict[tuple[int, str], set[int]] = defaultdict(set)
+    cover_counts: Counter[tuple[int, str]] = Counter()
     for iid in {i for i, c, _ in pending if c.role.startswith("cover")}:
+        cover_counts.update((iid, cover_key(s[0])) for s in saved[iid])
         for pid, by, *_ in data[iid]:
             if pid in groups:
                 bylines[iid, normalized(by)].add(groups[pid][0].id)
+                folded_bylines[iid, cover_key(by)].add(groups[pid][0].id)
     for iid, credit, cid in pending:
         row = result[iid]
         name = normalized(credit.name)
-        cover = variants.get((iid, name, credit.role))
+        cover = variants.exact.get((iid, name, credit.role))
+        if not cover and credit.role.startswith("cover"):
+            plain = cover_key(name)
+            fallback = variants.accented.get((iid, plain, credit.role))
+            if (
+                fallback
+                and cover_counts[iid, plain] == 1
+                and not (cover_owners[plain] - fallback)
+                and not (folded_bylines[iid, plain] - fallback)
+            ):
+                cover = fallback
         candidates = cover or set()
         if roster and credit.role in creator_resolution.RELATED and len(owners[name]) == 1:
             for pid, by, raw, scope, source, _ in data[iid]:
@@ -336,9 +356,9 @@ async def creator_memberships(
     cover_ids = {i for i, rows in saved.items() if any("cover" in s[2].lower() for s in rows)}
     claims = await creator_resolution.variant_claims(db, cover_ids)
     focus = {r[0] for rows in data.values() for r in rows}
-    focus.update(person.id for _, person, _, _ in claims)
+    focus.update(c.person.id for c in claims)
     if focus:
-        cover_names = {normalized(n) for _, p, by, _ in claims for n in (p.name, by)}
+        cover_names = {normalized(n) for c in claims for n in (c.person.name, c.byline)}
         roster = await creator_links.evidence(
             db, focus, require_billing=True, focus_names=cover_names
         )
@@ -352,7 +372,13 @@ async def creator_memberships(
     if choices is None:
         choices = await policies(db, ids, "credits")
     result = {i: _billing(saved[i], data[i], groups, pending, choices[i]) for i in ids}
-    variants = creator_resolution.variant_candidates(claims, groups)
+    unresolved = {
+        (iid, cover_key(credit.name))
+        for iid, row in result.items()
+        for credit, review in row.local
+        if not review and credit.role.startswith("cover")
+    }
+    variants = creator_resolution.variant_candidates(claims, groups, unresolved)
     await _resolve_remaining(db, result, groups, roster, saved, local_ids, data, variants)
     return result, groups
 

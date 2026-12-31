@@ -22,6 +22,7 @@ from pullbox.services.creator_match_rules import (
     Pair,
     Person,
     Roster,
+    initial_key,
     key,
     normalized,
 )
@@ -74,12 +75,12 @@ def _explicit(people: dict[int, Person]) -> tuple[dict[int, Group], set[int]]:
 
 
 def _focus(roster: Roster, profiles: set[int]) -> set[int]:
-    # Automatic matches require the same primary name, manual decisions can span aliases.
+    # Follow the same primary-name candidates as the library-wide comparison.
     by_name: dict[str, set[int]] = defaultdict(set)
     related: dict[int, set[int]] = defaultdict(set)
     for anchor, group in roster.groups.items():
         for p in group:
-            by_name[normalized(p.name)].add(p.id)
+            by_name[initial_key(normalized(p.name))].add(p.id)
             related[p.id].add(anchor)
             related[anchor].add(p.id)
     for left, right in roster.saved:

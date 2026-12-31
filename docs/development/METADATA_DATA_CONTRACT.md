@@ -153,6 +153,10 @@ must be explainable from persisted library state without contacting a provider.
   and issue designation once, not each file, role, story or feed. Require
   compatible creator billing on both issues, including evidence of the exact
   printing for a cover. Never infer a third link by transitivity.
+- A single middle initial may be omitted, or written with or without a
+  period, between the same full first and last names. Keep the two-issue
+  rule. A competing initial or another same-provider ID using either form
+  requires review. Do not drop suffixes, full middle names or first initials.
 - For creator identity only, Artist is compatible with both Penciller
   and Inker credited to one profile on the same identified interior story
   in one provider feed. Neither role alone qualifies. Count at most one
@@ -175,12 +179,18 @@ must be explainable from persisted library state without contacting a provider.
   Penciller (including saved pencils with inks), can support navigation only
   when the same local creator and provider profile have exact billing on two
   other distinct issues. Keep the saved roles. Never infer inks from art.
+- Check discovery coverage per saved byline. Partial billing does not close
+  discovery for file or legacy credits. For a known source, check only the
+  verified provider issue from which the credits were accepted.
 - A verified alternate cover credit can resolve a saved cover byline on
   that issue. It cannot add an issue credit, identify a digital copy or
   merge profiles. A same-name profile from another provider on other work
   does not veto a unique cover credit. Check for competing credits and
   bylines on the issue, duplicate IDs for that name within a provider,
   conflicting provider claims and prior decisions even on single-issue views.
+  Exact evidence wins. An accent-only difference can support navigation
+  only for a unique variant and artist when the verified structured credit,
+  profile and that cover's listing agree. Preserve both original spellings.
   Neither fallback overrides manual edits, explicit IDs or protected blanks.
 - Issue cards and library navigation use accepted relationships. A saved
   label lacking a reliable profile link is still visible as library text.

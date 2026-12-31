@@ -33,7 +33,8 @@
   </div>
   <p class="text-sm text-pb-text-sec">
     {% if match_view == "confirmed" %}
-      Automatic matches need the same name and compatible roles on at least two verified issues.
+      Automatic matches need matching names and compatible roles on at least two verified issues.
+      One middle initial can be missing if no conflicting names or initials are on file.
       Artist can match both pencils and inks on the same story. Saved roles stay unchanged.
       Undo returns a match to manual review.
     {% elif match_view == "suggested" %}

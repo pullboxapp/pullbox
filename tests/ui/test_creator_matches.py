@@ -96,6 +96,54 @@ async def test_inadequate_evidence_does_not_link(sec_db, options):
         assert len(await creator_profiles.group(db, people["metron"].id)) == 1
 
 
+@pytest.mark.parametrize("initial", ["J.", "J"])
+async def test_middle_initial_matches_require_two_direct_issues_and_respect_undo(
+    authenticated_client, sec_db, initial
+):
+    async with sec_db.begin() as db:
+        sid, people = await credits(db, names=(f"Benito {initial} Cereno", "Benito Cereno"))
+        await db.execute(update(Link).where(Link.issue_id == 2).values(verification_state="stale"))
+        assert len(await creator_profiles.group(db, people["locg"].id)) == 1
+        await db.execute(
+            update(Link).where(Link.issue_id == 2).values(verification_state="verified")
+        )
+        for person in people.values():
+            group = await creator_profiles.group(db, person.id)
+            assert {p.name for p in group} == {f"Benito {initial} Cereno", "Benito Cereno"}
+    token, _ = await review(authenticated_client, PATH + f"?series_id={sid}&view=confirmed")
+    await post(authenticated_client, PATH, review_token=token, action="undo")
+    async with sec_db() as db:
+        assert len(await creator_profiles.group(db, people["locg"].id)) == 1
+
+
+@pytest.mark.parametrize(
+    "other", ["Benito K. Cereno", "Benito John Cereno", "Benito Cereno III", "B. Cereno"]
+)
+async def test_middle_initial_never_drops_a_conflicting_name(sec_db, other):
+    async with sec_db.begin() as db:
+        _, people = await credits(db, names=("Benito J. Cereno", other))
+        assert len(await creator_profiles.group(db, people["locg"].id)) == 1
+
+
+@pytest.mark.parametrize("rival", ["initial", "alias", "roles"])
+async def test_middle_initial_rejects_ambiguous_or_incompatible_billing(sec_db, rival):
+    async with sec_db.begin() as db:
+        _, people = await credits(
+            db,
+            providers=("metron", "locg", "gcd"),
+            names=(
+                "Benito J. Cereno",
+                "Benito Cereno",
+                "Benito K. Cereno" if rival == "initial" else "Another Writer",
+            ),
+            roles=("writer", "editor" if rival == "roles" else "writer", "writer"),
+        )
+        if rival == "alias":
+            people["gcd"].aliases = ["Benito K. Cereno"]
+            await db.flush()
+        assert len(await creator_profiles.group(db, people["locg"].id)) == 1
+
+
 @pytest.mark.parametrize(
     "other,expected", [("76194138648500311", 2), ("76194138648500321", 1), ("761941386485", 1)]
 )

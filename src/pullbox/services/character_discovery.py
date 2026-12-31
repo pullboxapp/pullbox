@@ -255,10 +255,8 @@ async def _coverage_proofs(db: AsyncSession, rows: list[_Link]) -> dict[int, str
     for row in eligible:
         saved = billing[row.id]
         policy = saved.policy
-        # For legacy or file-only names keep the original no-main-credits
-        # rule. There is no accepted provider to prefer over another.
-        if not policy.has_provider and saved.evidence:
-            continue
+        # For file-only or legacy credits, a partial roster from another
+        # provider cannot establish coverage of the remaining saved bylines.
         missing = [
             (credit.name, credit.role, review)
             for credit, review in saved.local

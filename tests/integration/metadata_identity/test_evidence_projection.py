@@ -12,6 +12,7 @@ from pullbox.models import (
     Issue,
     IssueAppearance,
     IssueContent,
+    IssueCoverListing,
     IssueCreator,
     IssueVariantCredit,
 )
@@ -449,6 +450,70 @@ async def test_variant_byline_still_checks_real_competitors(linked, conflict):  
         await _saved(db, iid, "Test Artist", "cover")
         result, _ = await relationship_projection.creator_memberships(db, [iid])
         assert not result[iid].linked and result[iid].local[0][1]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "unique",
+        "accented caption",
+        "exact",
+        "wrong listing",
+        "different role",
+        "rival",
+        "duplicate",
+        "stale",
+    ],
+)
+async def test_accented_variant_is_only_a_fallback_for_one_verified_cover(linked, case):  # noqa: F811
+    factory, _, iid, *_ = linked
+    saved_name = "Viktor Bogdanovic"
+    provider_name = "Viktor Bogdanović"
+    caption = {
+        "wrong listing": "Cover E - Another Artist",
+        "accented caption": "Cover E \u2013 " + provider_name,
+    }.get(case, "Cover E - " + saved_name)
+    async with factory.begin() as db:
+        await db.execute(
+            update(IssueCoverListing)
+            .where(IssueCoverListing.external_id == "9001")
+            .values(name=caption)
+        )
+        await variant_registry.synchronize(db, [iid])
+        entries = billing(92, provider_name, "Penciller, Inker", scope="cover")
+        if case == "rival":
+            entries += billing(93, provider_name, "Penciller", scope="cover")
+        await variant_facts.record_gcd(db, iid, "9000", {"9001": entries})
+        pid = await db.scalar(select(IssueVariantCredit.profile_id))
+        assert pid
+        role = "cover colorist" if case == "different role" else "cover"
+        await _saved(db, iid, saved_name, role)
+        if case == "duplicate":
+            await _saved(db, iid, provider_name, role)
+        if case == "stale":
+            await db.execute(
+                update(Link)
+                .where(Link.identity_namespace == "gcd")
+                .values(verification_state="stale")
+            )
+        if case == "exact":
+            await index_credits(
+                db, iid, "locg", "4149670", "155686", billing(71, saved_name, "cover")
+            )
+            await db.flush()
+        cards = await creator_presentation.issue_cards(db, iid)
+        (card,) = [c for c in cards if c.name == saved_name and not c.additional]
+        assert card.role == role
+        if case in {"unique", "accented caption"}:
+            assert card.profile_id == pid and not card.review
+            await _check_profile(db, iid, pid, "cover")
+            assert (await creator_profiles.group(db, pid))[0].name == provider_name
+        elif case == "exact":
+            assert card.profile_id == await db.scalar(select(CreatorCredit.profile_id))
+            assert card.profile_id != pid
+        else:
+            assert card.profile_id is None
+        assert not await db.scalar(select(CreatorMatch.id))
 
 
 async def test_verified_variant_only_resolves_a_saved_cover(linked):  # noqa: F811

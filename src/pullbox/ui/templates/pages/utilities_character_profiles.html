@@ -90,7 +90,7 @@
         {% set selection = selection ~ coverage_suffix %}
       {% endif %}
       <p class="text-sm text-pb-text-sec">
-        {% if coverage_suffix %}Check the provider of saved credits that still lack a profile link. For credits without a known provider, only issues with no verified credits outside previews and supplements are included.{% endif %}
+        {% if coverage_suffix %}Check saved credits that still lack a profile link. Credits from a known provider stay with that provider. For other credits, you can check another verified issue link even if some creators already have profiles.{% endif %}
         {% if plan.source == "cached" %}Use {{ "saved credits" if creator_credits else "saved story credits" }} and current cached issue details only.
         {% elif plan.source == "gcd_local" %}Check the local GCD catalog for missing story credits.
         {% else %}Use cached details first. Looking up missing issues uses your provider quota.{% endif %}
