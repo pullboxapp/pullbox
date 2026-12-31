@@ -544,6 +544,10 @@ class ComicInfoMerge(BaseModel):
     ] = Field(max_length=48)
 
 
+# Preserve the existing journal representation: true means a verified replacement.
+type IdentityWrite = StrictBool | Literal["remove"]
+
+
 class ManagedIssueReview(IssueMetadataEditorReview):
     """Only the issue page may combine file sync and scoped, inspected series choices."""
 
@@ -566,23 +570,29 @@ class ManagedIssueReview(IssueMetadataEditorReview):
     sync_file: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     comicinfo_merge: ComicInfoMerge | None = Field(default=None, exclude_if=lambda v: v is None)
     correct_provider_id: StrictBool = Field(default=False, exclude_if=lambda v: not v)
+    remove_provider_id: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     confirmed_publisher_id: str | None = Field(
         default=None, pattern=r"^[1-9][0-9]{0,18}$", exclude_if=lambda v: v is None
     )
+
+    @property
+    def identity_write(self) -> IdentityWrite:
+        return "remove" if self.remove_provider_id else self.correct_provider_id
 
     @model_validator(mode="after")
     def validate_scope(self) -> Self:
         if self.comicinfo_merge and (
             not self.library_revision
-            or self.correct_provider_id
+            or self.identity_write
             or isinstance(self, RefreshedIssueReview)
             or ((self.edits or self.sync_file or self.series_choices) and not self.file_revision)
         ):
             raise ValueError("Review the conflicting ComicInfo values before editing this comic.")
         if self.confirmed_publisher_id and "series.publisher" not in self.series_choices:
             raise ValueError("Choose the publisher before confirming a publisher ID removal.")
-        if self.correct_provider_id and (
+        if self.identity_write and (
             not self.sync_file
+            or (self.correct_provider_id and self.remove_provider_id)
             or self.series_choices
             or self.confirmed_rating
             or isinstance(self, RefreshedIssueReview)

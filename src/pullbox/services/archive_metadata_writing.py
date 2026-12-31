@@ -23,7 +23,7 @@ from pullbox.core.metadata_archive_source import MetadataArchiveSource, open_met
 from pullbox.core.metadata_identity import ExternalIdentityRef
 from pullbox.core.metadata_pdf_source import PdfQuality
 from pullbox.schemas.issue_file_metadata import PublisherIdRemoval, SharedXmlChoices
-from pullbox.schemas.issue_metadata_editor import ComicInfoMerge, EditorXmlField
+from pullbox.schemas.issue_metadata_editor import ComicInfoMerge, EditorXmlField, IdentityWrite
 from pullbox.schemas.metadata_issue_arcs import ArcProjection
 from pullbox.schemas.metadata_labels import GenreProjection
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
@@ -69,7 +69,7 @@ def write_cbz_metadata(
     publisher_id_removal: PublisherIdRemoval | None = None,
     expected_file_pages: int | None = None,
     propagation_fields: frozenset[str] | None = None,
-    identity_only: bool = False,
+    identity_only: IdentityWrite = False,
     unlink_issue: bool = False,
 ) -> bool:
     """Write a verified pair in one CBZ construction, off the event loop.

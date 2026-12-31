@@ -88,6 +88,8 @@ class ProviderIdDifference(BaseModel):
     linked: str | None
     parent: str | None
     correctable: bool = False
+    removable: bool = False
+    primary: bool = False
 
 
 class PublisherIdRemoval(BaseModel):

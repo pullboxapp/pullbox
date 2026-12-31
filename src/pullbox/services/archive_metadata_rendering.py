@@ -39,7 +39,11 @@ from pullbox.core.metadata_identity import (
 from pullbox.core.metadata_xml import MetadataXmlError, parse_metadata_xml
 from pullbox.core.metroninfo_schema import metron_credit_roles, validate_metroninfo_xml
 from pullbox.schemas.issue_file_metadata import PublisherIdRemoval, SharedXmlChoices
-from pullbox.schemas.issue_metadata_editor import HIDDEN_ISSUE_XML_FIELDS, EditorXmlField
+from pullbox.schemas.issue_metadata_editor import (
+    HIDDEN_ISSUE_XML_FIELDS,
+    EditorXmlField,
+    IdentityWrite,
+)
 from pullbox.schemas.metadata_issue_arcs import ArcProjection, comicinfo_arcs
 from pullbox.schemas.metadata_issue_prices import project_prices, xml_prices_match
 from pullbox.schemas.metadata_labels import LABEL_XML_PATHS, METRON_TITLE_LISTS, GenreProjection
@@ -113,7 +117,7 @@ def render_archive_metadata(
     arc_projection: ArcProjection | None = None,
     reviewed_xml_fields: frozenset[EditorXmlField] = frozenset(),
     propagation_fields: frozenset[str] | None = None,
-    identity_only: bool = False,
+    identity_only: IdentityWrite = False,
     unlink_issue: bool = False,
     publisher_id_removal: PublisherIdRemoval | None = None,
 ) -> RenderedArchiveMetadata:
@@ -138,7 +142,7 @@ def render_archive_metadata(
     if identity_only:
         from pullbox.services.issue_provider_id_review import corrected_pair
 
-        return corrected_pair(series, issue, files)
+        return corrected_pair(series, issue, files, remove=identity_only == "remove")
     if propagation_fields is not None:
         from pullbox.services.series_metadata_propagation_rendering import render_series_propagation
 

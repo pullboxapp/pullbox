@@ -546,6 +546,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
     numberChoice: "",
     copyPreview: null, copyChoices: {},
     seriesChoices: {}, physicalOpen: false, overridesOpen: false, additionalOpen: false, showIds: false, removePublisherId: false,
+    confirmIdRemoval: false,
     fileBusy: false, fileError: "", preview: null, review: null, choicesDirty: false,
     destroy() { this.disposed = true; this.generation++; this.sourceGeneration++; },
     resetDraft() {
@@ -558,6 +559,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       this.seriesChoices = {};
       this.copyPreview = null; this.copyChoices = {};
       this.removePublisherId = false;
+      this.confirmIdRemoval = false;
       this.physicalOpen = false; this.overridesOpen = false;
       this.additionalOpen = false; this.showIds = false; this.choicesDirty = false;
     },
@@ -683,6 +685,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
         return missing.length ? "The following fields require resolution: " + missing.join(", ") + "."
           : "Ready to compare with the library. Nothing has been saved.";
       }
+      if (this.review?.remove_provider_id) return "Confirm the ID to remove from this comic.";
       if (this.review?.correct_provider_id) return "Review the provider ID before writing.";
       if (this.mode === "file" && this.file?.provider_ids?.length) return "Review provider IDs before syncing this comic.";
       const numberError = this.bookNumberError();
@@ -834,6 +837,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
     canApply() {
       if (this.busy || this.choicesDirty || !this.preview?.ready || !this.preview.editor_changed || !this.review) return false;
       if (this.preview.publisher_id_removal && !this.removePublisherId) return false;
+      if (this.review.remove_provider_id) return this.confirmIdRemoval && this.preview.provider_ids?.[0]?.removable
+        && !this.hasUnsavedChanges() && this.sameFile(this.preview);
       if (this.review.correct_provider_id) return !this.hasUnsavedChanges() && this.sameFile(this.preview);
       try { return JSON.stringify(this.payload()) === JSON.stringify(this.review); }
       catch { return false; }
@@ -1067,10 +1072,12 @@ function issueLibraryEditor(id, managed, sync = {}) {
         detail: {id, namespace: row.namespace, embedded: row.embedded},
       })));
     },
-    async previewIdCorrection() {
-      if (this.busy || this.hasUnsavedChanges() || !this.file?.provider_ids?.[0]?.correctable) return;
+    async previewIdCorrection(remove = false) {
+      if (this.busy || this.hasUnsavedChanges() || !this.file?.provider_ids?.[0]?.[remove ? "removable" : "correctable"]) return;
+      this.confirmIdRemoval = false;
       const body = {edits: {}, library_revision: this.original.revision,
-        file_revision: this.file.editor_file_revision, sync_file: true, correct_provider_id: true};
+        file_revision: this.file.editor_file_revision, sync_file: true,
+        [remove ? "remove_provider_id" : "correct_provider_id"]: true};
       const generation = this.generation;
       this.busy = true; this.error = "";
       try {
@@ -1098,6 +1105,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
       return this.drafts[field.key]?.value || "Empty";
     },
     reviewReason() {
+      if (this.review?.remove_provider_id)
+        return "Only this ID will be removed. Library links, other metadata and comic pages stay unchanged.";
       if (this.review?.correct_provider_id)
         return "Only the issue ID in MetronInfo.xml will change. Other metadata and comic pages stay unchanged.";
       if (!this.preview) return "";

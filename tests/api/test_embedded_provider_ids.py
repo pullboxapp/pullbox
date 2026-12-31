@@ -2,6 +2,7 @@
 
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from hashlib import sha256
 from zipfile import ZipFile
 
 import pytest
@@ -21,6 +22,8 @@ from pullbox.schemas.metadata_sources import (
     ProviderSeriesRead,
     SourceStatus,
 )
+from pullbox.services.archive_metadata_rendering import ArchiveMetadataRenderError
+from pullbox.services.issue_file_metadata import prepare_file_metadata
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_sync_identity import verify_embedded_issue
 from tests.api.test_issue_archive_metadata import sec_db as sec_db
@@ -298,6 +301,10 @@ async def test_provider_id_review_requires_confirmed_link_and_exact_file(
         linked, approval = await open_editor()
         assert linked["provider_ids"][0]["linked"] == "999"
         assert linked["provider_ids"][0]["correctable"]
+        assert not linked["provider_ids"][0]["removable"]
+        removal = dict(approval, correct_provider_id=False, remove_provider_id=True)
+        rejected = await client.post(endpoint + "/preview", json=removal, headers=headers)
+        assert rejected.status_code == 409
         assert (
             await client.post(
                 endpoint + "/preview",
@@ -338,3 +345,142 @@ async def test_provider_id_review_requires_confirmed_link_and_exact_file(
             after = {name: archive.read(name) for name in archive.namelist()}
         original["MetronInfo.xml"] = original["MetronInfo.xml"].replace(b">777</ID>", b">999</ID>")
         assert after == original
+
+
+BAD_ID = b'<ID source="Grand Comics Database" primary="true">4000</ID>'
+
+
+@asynccontextmanager
+async def invalid_primary(factory, tmp_path, *, ids=BAD_ID, publisher=b"", parent=True):
+    async with imported(factory, tmp_path) as (path, _, iid, fid):
+        marker = b"[cv_vol_id:1234]" if parent else b""
+        docs = {
+            "page.jpg": b"unchanged page",
+            "extras/MetronInfo.xml": b"nested copy",
+            "ComicInfo.xml": (
+                b"<ComicInfo><Series>Example</Series><Number>50-X</Number>"
+                b"<Notes>" + marker + b"</Notes>"
+                b"<Web>https://comicvine.gamespot.com/example/4000-12345/</Web></ComicInfo>"
+            ),
+            "MetronInfo.xml": (
+                b"<MetronInfo>\n<IDS><!-- keep -->\n"
+                + ids
+                + b"\n</IDS>"
+                + publisher
+                + b"<Series><Name>Example</Name></Series><Number>50-X</Number>"
+                b"<Summary>Original summary.</Summary></MetronInfo>"
+            ),
+        }
+        with ZipFile(path, "w") as output:
+            for name, data in docs.items():
+                output.writestr(name, data)
+        async with factory.begin() as session:
+            file = await session.get(LibraryFile, fid)
+            file.file_size = path.stat().st_size
+            file.file_modified_at = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+        yield path, iid, fid, docs
+
+
+async def test_removing_unlinked_primary_is_separate_reviewed_file_only_change(
+    authenticated_client, sec_db, tmp_path, monkeypatch, queue
+):
+    monkeypatch.setattr(utilities, "_get_manager", lambda: queue)
+    monkeypatch.setattr(utilities, "_schedule_dispatch", lambda manager: None)
+    client = authenticated_client
+    headers = csrf(client)
+    async with invalid_primary(sec_db, tmp_path) as (path, iid, fid, docs):
+        endpoint = f"/api/v1/issues/{iid}/metadata-editor"
+        original = path.read_bytes()
+        async with sec_db() as session:
+            with pytest.raises(ArchiveMetadataRenderError, match="unverified_identity"):
+                await prepare_file_metadata(session, iid, automatic_pair=True)
+        library = (await client.get(endpoint + "/library")).json()
+        body = {"edits": {}, "library_revision": library["revision"]}
+        opened = await client.post(endpoint + "/preview", json=body, headers=headers)
+        assert opened.status_code == 200, opened.text
+        data = opened.json()
+        row = data["provider_ids"][0]
+        assert row["primary"] and row["removable"] and row["embedded"] == "4000"
+        assert not row["correctable"]
+        assert not data["ready"]
+        request = dict(
+            body,
+            sync_file=True,
+            file_revision=data["editor_file_revision"],
+            remove_provider_id=True,
+        )
+        for extra in (
+            {"correct_provider_id": True},
+            {"series_choices": {"series.title": "library"}},
+        ):
+            invalid = await client.post(
+                endpoint + "/preview", json=request | extra, headers=headers
+            )
+            assert invalid.status_code == 422
+        preview = await client.post(endpoint + "/preview", json=request, headers=headers)
+        assert preview.status_code == 200, preview.text
+        plan = preview.json()
+        assert plan["ready"] and not plan["editor_direct_save"]
+        assert plan["changes"] == [
+            {"document": "MetronInfo.xml", "field": "GCD issue ID", "before": "4000", "after": None}
+        ]
+        assert original == path.read_bytes()
+        approval = dict(request, review_key=plan["review_key"])
+        stale = await client.post(
+            endpoint + "/write", json=dict(approval, file_revision="0" * 64), headers=headers
+        )
+        assert stale.status_code == 409
+        assert original == path.read_bytes()
+        approved = await client.post(endpoint + "/write", json=approval, headers=headers)
+        assert approved.status_code == 202, approved.text
+        await queue.dispatch_next()
+        docs["MetronInfo.xml"] = docs["MetronInfo.xml"].replace(BAD_ID, b"")
+        with ZipFile(path) as source:
+            assert {name: source.read(name) for name in source.namelist()} == docs
+        async with sec_db() as session:
+            assert (await session.get(LibraryFile, fid)).file_hash == sha256(
+                path.read_bytes()
+            ).hexdigest()
+            links = await session.scalars(
+                select(IssueExternalIdentity).where(IssueExternalIdentity.issue_id == iid)
+            )
+            assert [(r.identity_namespace, r.external_id) for r in links] == [
+                ("comicvine", "12345")
+            ]
+        assert (await client.get(endpoint + "/library")).json()["revision"] == library["revision"]
+        assert (
+            await client.post(endpoint + "/write", json=approval, headers=headers)
+        ).status_code == 409
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"publisher": b'<Publisher id="7"><Name>Other</Name></Publisher>'},
+        {"ids": BAD_ID + b'<ID source="Grand Comics Database">4000</ID>'},
+        {"ids": BAD_ID + b'<ID source="Comic Vine">12345</ID>'},
+        {"ids": BAD_ID + b"<!-- " + BAD_ID + b" -->"},
+        {"ids": BAD_ID + b'<ID source="Metron">42</ID>'},
+        {"parent": False},
+    ],
+)
+async def test_unlinked_id_removal_fails_closed(authenticated_client, sec_db, tmp_path, options):
+    client = authenticated_client
+    async with invalid_primary(sec_db, tmp_path, **options) as (path, iid, _, _):
+        before = path.read_bytes()
+        endpoint = f"/api/v1/issues/{iid}/metadata-editor"
+        revision = (await client.get(endpoint + "/library")).json()["revision"]
+        body = dict(library_revision=revision, edits={})
+        opened = await client.post(endpoint + "/preview", json=body, headers=csrf(client))
+        assert opened.status_code == 200, opened.text
+        data = opened.json()
+        assert not any(r["removable"] for r in data["provider_ids"])
+        request = dict(
+            body,
+            file_revision=data["editor_file_revision"],
+            sync_file=True,
+            remove_provider_id=True,
+        )
+        refused = await client.post(endpoint + "/preview", json=request, headers=csrf(client))
+        assert refused.status_code == 409
+        assert path.read_bytes() == before

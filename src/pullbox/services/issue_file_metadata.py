@@ -655,7 +655,7 @@ async def prepare_file_metadata(
                 or automatic_pair
                 or choices
                 or propagation_fields is not None
-                or editor.correct_provider_id
+                or editor.identity_write
                 or isinstance(editor, RefreshedIssueReview)
             ):
                 raise ArchiveMetadataRenderError("approval_changed")
@@ -664,7 +664,7 @@ async def prepare_file_metadata(
             if isinstance(result, PreparedFileMetadata):
                 return result
             files = result
-        if isinstance(editor, ManagedIssueReview) and editor.correct_provider_id:
+        if isinstance(editor, ManagedIssueReview) and editor.identity_write:
             from pullbox.services.issue_provider_id_review import prepare_id_review
 
             if choices or automatic_pair or propagation_fields is not None:
@@ -1039,7 +1039,7 @@ async def prepare_file_metadata(
             and editor.library_revision
             and not editor.edits
             and not editor.file_revision
-            and not editor.correct_provider_id
+            and not editor.identity_write
         ):
             raise
         from pullbox.services.issue_provider_id_review import prepare_id_review
@@ -2390,7 +2390,7 @@ async def write_file_metadata(
         propagation_fields = propagation_fields.union(
             REPLACEMENTS[key] for key in prepared.managed_replacements
         )
-    identity_only = isinstance(editor, ManagedIssueReview) and editor.correct_provider_id
+    identity_only = isinstance(editor, ManagedIssueReview) and editor.identity_write
     exemption_limit = remember_size_limit
     if remember_size_limit is not None:
         if not series_sync or not job_id or limit <= remember_size_limit:

@@ -35,6 +35,7 @@ async def source(
     mi_extra="",
     number="50-X",
     series_extra="",
+    extra_ids="",
 ):
     with ZipFile(path, "w") as archive:
         archive.writestr("page.jpg", b"page bytes")
@@ -44,7 +45,7 @@ async def source(
         )
         archive.writestr(
             "MetronInfo.xml",
-            '<MetronInfo><IDS><ID source="Metron" primary="true">42</ID></IDS>'
+            f'<MetronInfo><IDS><ID source="Metron" primary="true">42</ID>{extra_ids}</IDS>'
             f'<Series id="12"><Name>Example</Name>{series_extra}</Series>'
             f"<Number>{number}</Number>{mi_extra}<Tags>{mi_tags}</Tags></MetronInfo>",
         )

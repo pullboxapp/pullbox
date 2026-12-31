@@ -24,6 +24,7 @@ from pullbox.core.operation_logging import trace_fields
 from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication, PublicationState
 from pullbox.schemas.archive_publication_owner import ImportArchiveOwner
 from pullbox.schemas.issue_characters import CharacterAssignments
+from pullbox.schemas.issue_metadata_editor import IdentityWrite
 from pullbox.schemas.issue_subjects import SubjectAssignments
 from pullbox.schemas.issue_unlink import UnlinkIntent
 from pullbox.schemas.metadata_credits import CreatorAssignments
@@ -83,7 +84,7 @@ class ArchivePublicationPlan(BaseModel):
         default=None, exclude_if=lambda v: not v
     )
     issue_roster_updates: frozenset[str] = Field(default=frozenset(), exclude_if=lambda v: not v)
-    identity_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
+    identity_only: IdentityWrite = Field(default=False, exclude_if=lambda value: not value)
     unlink: UnlinkIntent | None = Field(default=None, exclude_if=lambda v: v is None)
     propagation_fields: frozenset[str] | None = None
     genre_projection: GenreProjection | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -324,7 +325,7 @@ async def prepare_archive_publication(
     propagation_fields: frozenset[str] | None = None,
     previous_catalog_count: int | None = None,
     legacy_artist_projection: bool = False,
-    identity_only: bool = False,
+    identity_only: IdentityWrite = False,
     preserve_genre_variants: bool = False,
     preserve_hidden_fields: bool = False,
     unlink: UnlinkIntent | None = None,
@@ -361,7 +362,7 @@ def _prepare(
     propagation_fields: frozenset[str] | None = None,
     previous_catalog_count: int | None = None,
     legacy_artist_projection: bool = False,
-    identity_only: bool = False,
+    identity_only: IdentityWrite = False,
     preserve_genre_variants: bool = False,
     preserve_hidden_fields: bool = False,
     unlink: UnlinkIntent | None = None,
@@ -413,7 +414,7 @@ def _prepare(
             original = read_archive_metadata(
                 target.path, "cbz", max_solid_scan_bytes=_MAX_PLAN_BYTES
             )
-            pair = render_archive_metadata(series, issue, original, identity_only=True)
+            pair = render_archive_metadata(series, issue, original, identity_only=identity_only)
         else:
             pair = render_archive_metadata(
                 series,

@@ -18,7 +18,7 @@ from pullbox.core.file_safety import FileSafetyError, classify_resource_safety_e
 from pullbox.core.metadata_identity import ExternalIdentityRef
 from pullbox.core.metadata_pdf_source import PdfQuality
 from pullbox.schemas.issue_file_metadata import PublisherIdRemoval, SharedXmlChoices
-from pullbox.schemas.issue_metadata_editor import ComicInfoMerge, EditorXmlField
+from pullbox.schemas.issue_metadata_editor import ComicInfoMerge, EditorXmlField, IdentityWrite
 from pullbox.schemas.metadata_issue_arcs import ArcProjection
 from pullbox.schemas.metadata_labels import GenreProjection
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
@@ -68,7 +68,7 @@ class _StagingRequest(BaseModel):
     publisher_id_removal: PublisherIdRemoval | None = None
     expected_file_pages: int | None = Field(default=None, gt=0, strict=True)
     propagation_fields: frozenset[str] | None = None
-    identity_only: bool = Field(default=False, strict=True)
+    identity_only: IdentityWrite = False
     unlink_issue: bool = Field(default=False, strict=True)
 
 
@@ -144,7 +144,7 @@ async def stage_cbz_metadata_interruptible(
     publisher_id_removal: PublisherIdRemoval | None = None,
     expected_file_pages: int | None = None,
     propagation_fields: frozenset[str] | None = None,
-    identity_only: bool = False,
+    identity_only: IdentityWrite = False,
     unlink_issue: bool = False,
 ) -> AsyncIterator[StagedArchiveMetadata]:
     """Stage a verified pair, then yield to the independently authorized owner.

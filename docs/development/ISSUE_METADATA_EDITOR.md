@@ -104,6 +104,16 @@ the old and verified IDs. **Correct provider ID** changes only that ID;
 other field differences remain for normal review. There is no free-form
 ID override, and a stale preview cannot authorize a replacement.
 
+If the provider has no verified issue link, **Review provider IDs** can offer
+**Preview ID removal** for a single unverified MetronInfo issue ID in a CBZ.
+Both root documents must agree with the library issue number, and the file
+must independently identify the verified series and issue from the same
+provider. A primary ID cannot be removed if other IDs would be left behind
+or resource IDs depend on its source. Confirm the exact ID and choose
+**Remove provider ID** to change just that element. This does not link or
+unlink providers, assign a replacement, or apply other metadata changes.
+Automatic synchronization never removes an unverified provider ID.
+
 **Verified file differences.** When Metron identifies both the linked series
 and issue, an empty library volume need not erase the comic's series volume.
 The Issue editor preserves it in MetronInfo, leaving ComicInfo's volume year

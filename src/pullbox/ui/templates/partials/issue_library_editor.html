@@ -63,7 +63,13 @@
                         <button type="button" class="btn-ghost btn-sm" :disabled="hasUnsavedChanges()" @click="compareId(row)" x-text="'Compare ' + idLabel(row) + ' issues'"></button>
                       </div>
                     </template>
-                    <p class="{{ helper_type }}" x-show="!row.parent || row.entity === 'series'">Check the series link in Metadata Sources on Series Details first.</p>
+                    <p class="{{ helper_type }}" x-show="(!row.parent || row.entity === 'series') && !row.removable">Check the series link in Metadata Sources on Series Details first.</p>
+                    <template x-if="row.removable">
+                      <div class="space-y-2">
+                        <p class="{{ helper_type }}">If this ID is wrong, you can remove it from this comic only. To replace it instead, first link the series and issue to this provider.</p>
+                        <button type="button" class="btn-primary btn-sm" @click="previewIdCorrection(true)" :disabled="busy || hasUnsavedChanges()">Preview ID removal</button>
+                      </div>
+                    </template>
                     <button type="button" class="btn-primary btn-sm" x-show="row.correctable" @click="previewIdCorrection()" :disabled="hasUnsavedChanges()">Preview ID correction</button>
                     <p class="{{ helper_type }}" x-show="row.linked && row.entity === 'issue' && !row.correctable">Check the other provider IDs and the embedded documents before changing this ID.</p>
                   </div>
@@ -216,6 +222,16 @@
         </template>
         <p class="text-sm text-pb-warning break-words" role="status" x-show="preview?.credit_removals?.length" x-text="creditWarning()"></p>
         <p class="text-sm text-pb-warning" x-show="preview?.converts_to_cbz">This managed file will be converted to CBZ with both reconciled XML files. Its original is saved in your configured library trash directory.</p>
+        <template x-if="review?.remove_provider_id && preview?.provider_ids?.[0]?.removable">
+          <fieldset class="min-w-0 rounded-lg border border-pb-warning px-4 pb-4 pt-2 space-y-2">
+            <legend class="px-1 text-sm font-medium text-pb-warning">Confirm provider ID removal</legend>
+            <p class="{{ helper_type }}" x-show="preview.provider_ids[0].primary">This is the primary ID. No replacement will be assigned.</p>
+            <label class="flex items-start gap-2 cursor-pointer {{ label_type }}">
+              <input type="checkbox" class="checkbox-pb shrink-0" x-model="confirmIdRemoval" :disabled="busy">
+              <span x-text="'Remove ' + idLabel(preview.provider_ids[0]) + ' issue ID ' + preview.provider_ids[0].embedded + ' from MetronInfo.xml'"></span>
+            </label>
+          </fieldset>
+        </template>
         <template x-if="preview?.publisher_id_removal">
           <fieldset class="min-w-0 rounded-lg border border-pb-warning px-4 pb-4 pt-2 space-y-2">
             <legend class="px-1 text-sm font-medium text-pb-warning">Confirm publisher ID removal</legend>
@@ -263,7 +279,7 @@
       <button type="button" class="btn-primary" x-show="screen === 'editor'" :disabled="!canSave()" @click="save()" x-text="saving ? 'Saving...' : busy && original ? 'Checking file...' : comparingCopies() ? 'Continue to editor' : syncOnly() ? 'Preview file changes' : 'Save changes'"></button>
       {% if can_edit_file_metadata %}
       <button type="button" class="btn-ghost" x-show="screen === 'preview'" @click="showEditor()">Back</button>
-      <button type="button" class="btn-primary" x-show="screen === 'preview'" :disabled="!canApply()" @click="apply()" x-text="review?.correct_provider_id ? 'Correct provider ID' : preview?.rating_confirmation === 'Adults Only' ? 'Confirm adult ratings and apply' : preview?.rating_confirmation ? 'Confirm rating removal and apply' : preview?.converts_to_cbz ? 'Convert to CBZ and write metadata' : 'Apply selected changes'"></button>
+      <button type="button" class="btn-primary" x-show="screen === 'preview'" :disabled="!canApply()" @click="apply()" x-text="review?.remove_provider_id ? 'Remove provider ID' : review?.correct_provider_id ? 'Correct provider ID' : preview?.rating_confirmation === 'Adults Only' ? 'Confirm adult ratings and apply' : preview?.rating_confirmation ? 'Confirm rating removal and apply' : preview?.converts_to_cbz ? 'Convert to CBZ and write metadata' : 'Apply selected changes'"></button>
       {% endif %}
     {% endif %}
   {% endcall %}

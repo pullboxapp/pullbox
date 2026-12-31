@@ -156,6 +156,49 @@ def test_review_embedded_provider_id_before_editing(authed_page, seeded_server, 
     assert not errors
 
 
+def test_unlinked_id_removal_requires_a_fresh_confirmation(
+    authed_page, seeded_server, credit_issue
+):
+    page = authed_page
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    path, plan = credit_issue
+    iid = plan.target.binding.metadata.issues[0].local_id
+    _run_async_blocking(
+        source(
+            get_session_factory(),
+            plan,
+            path,
+            "",
+            "",
+            extra_ids='<ID source="Grand Comics Database">4000</ID>',
+        )
+    )
+    original = path.read_bytes()
+    page.goto(f"{seeded_server}/issues/{iid}")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    dialog.get_by_role("button", name="Review provider IDs").click()
+    preview = dialog.get_by_role("button", name="Preview ID removal")
+    preview.click()
+    confirm = dialog.get_by_role("checkbox", name="Remove GCD issue ID 4000 from MetronInfo.xml")
+    remove = dialog.get_by_role("button", name="Remove provider ID", exact=True)
+    expect(remove).to_be_disabled()
+    expect(dialog.get_by_text("Current: 4000", exact=True)).to_be_visible()
+    confirm.check()
+    expect(remove).to_be_enabled()
+    dialog.get_by_role("button", name="Back", exact=True).click()
+    preview.click()
+    expect(confirm).not_to_be_checked()
+    expect(remove).to_be_disabled()
+    assert_no_axe_violations(
+        page, name="issue-id-removal", include=['[aria-labelledby="issue-editor-title"]']
+    )
+    dialog.get_by_role("button", name="Close", exact=True).click()
+    assert path.read_bytes() == original
+    assert not errors
+
+
 def test_credit_removal_warning_and_optional_combine(authed_page, seeded_server, credit_issue):
     page = authed_page
     path, plan = credit_issue
