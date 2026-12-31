@@ -938,6 +938,12 @@ function issueLibraryEditor(id, managed, sync = {}) {
           });
         }
       }
+      if (field.key === "alternative_number" && this.original.summary_legacy_number
+          && this.drafts.description?.source === "unchanged" && !this.locked(field)) {
+        const value = this.original.summary_legacy_number;
+        if (!choices.some(option => option.value === value))
+          choices.push({key: "summary-legacy", label: "Legacy number from Summary", value, displayValue: value});
+      }
       if (field.key === "story_arcs") {
         for (const {source, label, rows} of this.crossoverLabels()) {
           if (rows) choices.push({key: "crossover:" + source, label: source + " crossover", rows,

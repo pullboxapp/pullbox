@@ -178,6 +178,12 @@ If the saved labels disagree, including a protected blank, **Metadata Sources**
 flags the issue. Open **Edit metadata** and choose which label and lock to keep.
 That decision updates the library only. The comic stays untouched during review.
 
+If a verified provider Summary ends with a separate paragraph such as
+**LEGACY #281**, an empty, unlocked Alternative issue number can offer
+**Legacy number from Summary**. Choose it to enter the number as a manual
+edit. It is not selected automatically. The original Summary stays intact.
+Inline mentions, competing labels and the tracked issue number are not suggestions.
+
 **Final order cutoff** is the date when retailers must finalize orders.
 It is separate from the cover, publication and store dates. It does not
 schedule a download. The cutoff can be left empty, has its own lock and
@@ -584,8 +590,12 @@ or spacing around an em dash. Normally the library Summary must be unlocked
 and either blank or an exact match for one copy. When ComicInfo identifies
 the verified series and issue, an unlocked provider-managed library Summary
 can also supply or receive missing sentence breaks, paragraph breaks and
-spaces around an em dash, even when
-there is only one XML file. Every available text must agree. Pullbox takes
+spaces around an em dash, even when there is only one XML file. This comparison
+also recognizes straight and curly quotes, equivalent word and separator dashes,
+and missing paragraph breaks after quoted sentences. A verified library Summary
+can restore a single trailing legacy label when all available prose agrees and
+no saved or embedded number conflicts. It never drops the label from a file or
+assigns the number automatically. Pullbox takes
 one complete text, never a blend. A different word, moved paragraph break or changed sentence punctuation
 still requires review. Switching to library-only editing leaves automatic
 suggestions out.

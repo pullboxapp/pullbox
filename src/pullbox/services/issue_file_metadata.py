@@ -119,7 +119,7 @@ from pullbox.services.issue_sync_choices import (
     suggest_sync_choices,
 )
 from pullbox.services.library_mutation_coordination import lock_file_mutation_admission
-from pullbox.services.summary_sync import reconcile_summary, restores_summary
+from pullbox.services.summary_sync import reconcile_summary, restores_library_summary
 from pullbox.services.verified_issue_sync import (
     RATING_REPAIRS,
     apply_repairs,
@@ -1954,7 +1954,14 @@ def resolve_metadata_pair(
                 if summary is not None:
                     issue = summary
                     corrections = corrections | {"issue.description"}
-            if verified_summary and description and restores_summary(description, ci_text, mi_text):
+            metron = archive.metroninfo.metron
+            if verified_summary and restores_library_summary(
+                member,
+                ci_text,
+                mi_text,
+                metron.alternative_number if metron else None,
+                editor.edits.get("alternative_number") if editor else None,
+            ):
                 corrections = corrections | {"issue.description"}
     suggest = bool(
         managed

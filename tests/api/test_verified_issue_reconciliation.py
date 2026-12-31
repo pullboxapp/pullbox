@@ -11,14 +11,16 @@ from sqlalchemy import delete, select
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.models import CreatorCredit, CreatorProfile, Issue
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+from pullbox.schemas.issue_metadata_editor import ManagedIssueReview
 from pullbox.schemas.metadata_credits import parse_credits
 from pullbox.schemas.metadata_snapshot import FieldOrigin, MetadataSnapshot, field_domain
 from pullbox.services.archive_metadata_publication import ArchivePublicationError
 from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
-from pullbox.services.issue_library_editor import issue_editor_state
+from pullbox.services.issue_library_editor import issue_editor_state, library_read
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_credits import read_issue_credits, write_issue_credits
 from pullbox.services.metadata_sync import inspect_issue_sync, pair_review_reason
+from pullbox.services.summary_sync import restores_library_summary, restores_summary
 from tests.api.test_issue_archive_metadata import sec_db as sec_db
 from tests.api.test_legacy_catalog_count_sync import legacy_copy
 from tests.integration.metadata_identity.test_issue_metadata_editor import no_control, no_progress
@@ -29,7 +31,7 @@ HEADER = "<Series>Example</Series><Notes>[cv_vol_id:300] [cv_issue_id:400]</Note
 SUMMARY = "OUT OF CONTROL!\n\nThe crew's here... or are they?"
 
 
-async def baseline(db, iid, *, locked=False, locg=False):
+async def baseline(db, iid, *, locked=False, locg=False, protected_number=False):
     if locg:
         claim = dict(
             identity_namespace="locg",
@@ -62,6 +64,14 @@ async def baseline(db, iid, *, locked=False, locg=False):
             if getattr(member.values, field)
         ),
     )
+    if protected_number:
+        lock = FieldOrigin(
+            field="alternative_number",
+            domain=field_domain(MetadataEntityKind.ISSUE, "alternative_number"),
+            observed_at=datetime.now(UTC),
+            user_override=True,
+        )
+        snapshot = snapshot.model_copy(update={"origins": (*snapshot.origins, lock)})
     await save_metadata_baselines(db, [MetadataBaselineWrite(iid, snapshot)])
 
 
@@ -79,6 +89,188 @@ async def sync(factory, iid, auto):
     async with factory() as db:
         again = await inspect_issue_sync(db, iid)
         assert again.preview.unchanged and not again.preview.conflicts
+
+
+@pytest.mark.parametrize(
+    ("case", "embedded", "safe"),
+    [
+        ("quotes", '"Run!"Next: Award\u2013winning \u2013 and more.', True),
+        ("paragraph", '"Run!" Next: Award\u2013winning - and more.', True),
+        ("word", '"Run!"Next: Awardwinning \u2013 and more.', False),
+        ("punctuation", '"Run?"Next: Award-winning - and more.', False),
+        ("unverified", '"Run!"Next: Award\u2013winning - and more.', False),
+        ("locked", '"Run!"Next: Award\u2013winning - and more.', False),
+    ],
+)
+async def test_verified_summary_typography(sec_db, tmp_path, case, embedded, safe):
+    summary = "\u201cRun!\u201d\n\nNext: Award-winning \u2014 and more."
+    header = HEADER if case != "unverified" else "<Series>Example</Series>"
+    xml = f"{header}<Summary>{embedded}</Summary>"
+    async with legacy_copy(sec_db, tmp_path, count=2, provisional=False, credits=xml) as (
+        path,
+        _,
+        iid,
+    ):
+        async with sec_db.begin() as db:
+            (await db.get(Issue, iid)).description = summary
+            await db.flush()
+            await baseline(db, iid, locked=case == "locked")
+        async with sec_db() as db:
+            auto = await prepare_file_metadata(db, iid, automatic_pair=True)
+            editor = await inspect_issue_sync(db, iid)
+        assert (pair_review_reason(auto) is None) == safe
+        assert any(c.key == "issue.description" for c in editor.preview.conflicts) != safe
+        if safe:
+            await sync(sec_db, iid, auto)
+            with ZipFile(path) as archive:
+                for name in ("ComicInfo.xml", "MetronInfo.xml"):
+                    assert fromstring(archive.read(name)).findtext("Summary") == summary
+
+
+@pytest.mark.parametrize(
+    ("case", "suffix", "embedded", "safe"),
+    [
+        ("exact", "\n\nLEGACY #281", SUMMARY, True),
+        (
+            "formatted",
+            "\n\nLEGACY #282",
+            "OUT OF CONTROL!The crew\u2019s here\u2026or are they?",
+            True,
+        ),
+        ("locked", "\n\nLEGACY #283", SUMMARY, False),
+        ("protected_blank", "\n\nLEGACY #283", SUMMARY, False),
+        ("primary", "\n\nLEGACY #281", SUMMARY, False),
+        ("unmanaged", "\n\nLEGACY #281", SUMMARY, False),
+        ("conflict", "\n\nLEGACY #284", SUMMARY, False),
+        ("same", "\n\nLEGACY #285", SUMMARY, True),
+        ("competing", "\n\nLEGACY #281", SUMMARY + "\n\nLEGACY #282", False),
+        ("extra", "\n\nLEGACY #281\n\nAfterword", SUMMARY, False),
+        ("repeated", "\n\nLEGACY #281\n\nLEGACY #282", SUMMARY, False),
+        ("inline", " LEGACY #281", SUMMARY, False),
+        ("different", "\n\nLEGACY #281", SUMMARY.replace("crew", "gang"), False),
+        ("unidentified", "\n\nLEGACY #281", SUMMARY, False),
+    ],
+)
+async def test_legacy_summary_number_is_a_suggestion_not_a_write(
+    sec_db, tmp_path, case, suffix, embedded, safe
+):
+    header = HEADER if case != "unidentified" else "<Series>Example</Series>"
+    xml = f"{header}<Summary>{embedded}</Summary>"
+    saved = {"conflict": "777", "same": "285"}.get(case)
+    async with legacy_copy(
+        sec_db,
+        tmp_path,
+        count=2,
+        provisional=False,
+        credits=xml,
+        number="281" if case == "primary" else "50-X",
+    ) as (path, _, iid):
+        async with sec_db.begin() as db:
+            issue = await db.get(Issue, iid)
+            issue.description = SUMMARY + suffix
+            issue.alternative_number = saved
+            await db.flush()
+            if case != "unmanaged":
+                await baseline(
+                    db,
+                    iid,
+                    locg=case != "locked",
+                    locked=case == "locked",
+                    protected_number=case == "protected_blank",
+                )
+        async with sec_db() as db:
+            auto = await prepare_file_metadata(db, iid, automatic_pair=True)
+            editor = await inspect_issue_sync(db, iid)
+            library = library_read(await issue_editor_state(db, iid))
+        assert (pair_review_reason(auto) is None) == safe
+        assert any(c.key == "issue.description" for c in editor.preview.conflicts) != safe
+        # The offer comes from the verified library Summary, not from either file.
+        offer = case in {"exact", "formatted", "different", "unidentified", "competing"}
+        assert library.summary_legacy_number == (suffix.split("#")[-1] if offer else None)
+        if safe:
+            await sync(sec_db, iid, auto)
+            with ZipFile(path) as archive:
+                for name in ("ComicInfo.xml", "MetronInfo.xml"):
+                    doc = fromstring(archive.read(name))
+                    assert doc.findtext("Summary") == SUMMARY + suffix
+                    # A Summary correction isn't an explicit number edit.
+                    assert doc.find("AlternativeNumber") is None
+            async with sec_db() as db:
+                issue = await db.get(Issue, iid)
+                assert issue.description == SUMMARY + suffix
+                assert issue.alternative_number == saved and issue.legacy_number is None
+
+
+async def test_chosen_legacy_number_preserves_synopsis_and_both_primary_numbers(sec_db, tmp_path):
+    xml = f"{HEADER}<Summary>{SUMMARY}</Summary>"
+    full = SUMMARY + "\n\nLEGACY #281"
+    async with legacy_copy(sec_db, tmp_path, count=2, provisional=False, credits=xml) as (
+        path,
+        _,
+        iid,
+    ):
+        async with sec_db.begin() as db:
+            (await db.get(Issue, iid)).description = full
+            await db.flush()
+            await baseline(db, iid)
+        async with sec_db() as db:
+            state = await issue_editor_state(db, iid)
+            member = state.issues[0]
+            assert restores_library_summary(member, SUMMARY, full, "281")
+            assert not restores_library_summary(member, SUMMARY, full, "282")
+            assert not restores_library_summary(member, full, "Different.", None)
+            library = library_read(state)
+            assert library.summary_legacy_number == "281"
+            draft = ManagedIssueReview.model_validate(
+                {
+                    "library_revision": library.revision,
+                    "edits": {
+                        "alternative_number": {
+                            "source": "custom",
+                            "value": library.summary_legacy_number,
+                            "protect": False,
+                        }
+                    },
+                }
+            )
+            competing = draft.model_copy(deep=True)
+            competing.edits["alternative_number"].value = "282"
+            conflict = await prepare_file_metadata(db, iid, editor=competing)
+            assert any(c.key == "issue.description" for c in conflict.preview.conflicts)
+            plan = await prepare_file_metadata(db, iid, editor=draft)
+            assert plan.preview.ready
+        await write_file_metadata(
+            sec_db,
+            iid,
+            plan.preview.review_key,
+            uuid4(),
+            limit=1000000,
+            check_control=no_control,
+            progress=no_progress,
+            editor=draft,
+        )
+        with ZipFile(path) as archive:
+            ci = fromstring(archive.read("ComicInfo.xml"))
+            mi = fromstring(archive.read("MetronInfo.xml"))
+            assert ci.findtext("Summary") == mi.findtext("Summary") == full
+            assert ci.findtext("Number") == mi.findtext("Number") == "50-X"
+            assert ci.find("AlternateNumber") is None
+            assert mi.findtext("AlternativeNumber") == "281"
+        async with sec_db() as db:
+            saved = library_read(await issue_editor_state(db, iid))
+            assert saved.values["alternative_number"] == "281"
+            assert saved.values["description"] == full
+            assert saved.summary_legacy_number is None
+
+
+def test_verified_typography_does_not_equate_ranges_or_move_breaks():
+    assert restores_summary(
+        "The \u2018hero\u2019: Award- and prize-winning.",
+        "The 'hero': Award\u2013 and prize\u2013winning.",
+    )
+    assert not restores_summary("Ages 8-10", "Ages 8\u201310")
+    assert not restores_summary("One.\n\nTwo. Three.", "One. Two.\n\nThree.")
+    assert not restores_summary("Go!\n\nThere!\n\nLEGACY #281", "Go!There!")
 
 
 @pytest.mark.parametrize(

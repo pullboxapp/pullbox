@@ -62,6 +62,7 @@ from pullbox.services.metadata_series_refresh_state import (
 )
 from pullbox.services.metadata_writer_identity import metadata_write_scope
 from pullbox.services.publication_classification import classification
+from pullbox.services.summary_sync import summary_legacy_number
 
 
 async def issue_editor_state(
@@ -209,6 +210,9 @@ def library_read(
     if cover_build and "cover_type" in locked:
         locked.remove("cover_type")
     return IssueLibraryRead(
+        summary_legacy_number=(
+            summary_legacy_number(member) if member.values.alternative_number is None else None
+        ),
         inherited_arcs=bool(arcs),
         arc_totals={c.name: c.total for c in member.tracked_chapters} if arcs else {},
         number_conflict=IssueNumberConflict(

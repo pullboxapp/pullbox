@@ -3,16 +3,21 @@
 import re
 from datetime import UTC, datetime
 
+from pullbox.schemas.issue_metadata_editor import IssueMetadataEdit
 from pullbox.schemas.metadata_snapshot import (
     EmbeddedDocument,
     FieldOrigin,
     MetadataSnapshot,
     field_domain,
 )
+from pullbox.services.issue_number_consolidation import pending
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState
 
 _APOSTROPHE = re.compile(r"(?<=[^\W\d_])\u2019(?=[^\W\d_])")
 _ELLIPSIS = re.compile(r"(?<![.\u2026])\.\.\.(?![.\u2026])")
+_QUOTES = str.maketrans({"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'"})
+_WORD_DASH = re.compile(r"(?<=[^\W\d_])\u2013(?=[^\W\d_]| )")
+_LEGACY = re.compile(r"\n\nLEGACY #([1-9][0-9]{0,8})\Z", re.IGNORECASE | re.ASCII)
 _SEPARATOR = re.compile(
     r"(?:(?<=[!?\u2026])|(?<=[a-z]{2}\.))(?: (?=[A-Z])|\n\n(?=[^\W\d_]))"
     r"|(?<=\u2014) | (?=\u2014)"
@@ -21,6 +26,7 @@ _LIBRARY_GAP = re.compile(
     r"(?:(?<=[!?])|(?<=[a-zA-Z]{2}\.)) (?=[A-Z])"
     r"|(?<=\u2026) (?=[^\W\d_])"
     r"|(?<=[.!?\u2026])\n\n(?=[^\W\d_])"
+    r"""|(?<=[.!?\u2026]["')])\n\n(?=[^\W\d_])"""
     r"|(?<=\u2014) | (?=\u2014)"
 )
 
@@ -39,7 +45,9 @@ def restores_summary(candidate: str, *others: str | None) -> bool:
     """Compare each complete text, including a verified provider's library synopsis."""
 
     def normalized(value: str) -> str:
-        return _typography(value).replace(" - ", " \u2014 ")
+        text = _typography(value).translate(_QUOTES)
+        text = text.replace(" - ", " \u2014 ").replace(" \u2013 ", " \u2014 ")
+        return _WORD_DASH.sub("-", text)
 
     rich = normalized(candidate)
     if not candidate or not any(doc and doc != candidate for doc in others):
@@ -51,6 +59,65 @@ def restores_summary(candidate: str, *others: str | None) -> bool:
         if rich != flat and not _restores_formatting(rich, flat, verified=True):
             return False
     return True
+
+
+def summary_legacy_number(member: RefreshEntityState) -> str | None:
+    """Only the final, standalone label of a verified saved synopsis is evidence."""
+    from pullbox.services.managed_appearance_sync import provider_managed
+
+    values, baseline = member.values, member.baseline
+    text = values.description
+    if not text or not (match := _LEGACY.search(text)):
+        return None
+    body = text[: match.start()]
+    number = match[1]
+    if (
+        not body.strip()
+        or re.search(r"\blegacy\s*#", body, re.IGNORECASE)
+        or not values.issue_number_text
+        or number == values.issue_number_text
+        or values.alternative_number not in (None, number)
+        or pending(values, baseline)
+        or "alternative_number" in member.overrides
+        or not baseline
+        or any(o.field == "alternative_number" and o.user_override for o in baseline.origins)
+        or not provider_managed(baseline, member, "description")
+    ):
+        return None
+    return number
+
+
+def restores_library_summary(
+    member: RefreshEntityState,
+    comicinfo: str | None,
+    metroninfo: str | None,
+    embedded_number: str | None,
+    number_edit: IssueMetadataEdit | None = None,
+) -> bool:
+    """Allow adding an intact label from the library, never stripping one from a file."""
+    text = member.values.description
+    if not text:
+        return False
+    if restores_summary(text, comicinfo, metroninfo):
+        return True
+    number = summary_legacy_number(member)
+    if not number or embedded_number not in (None, number):
+        return False
+    if number_edit is not None:
+        chosen = {
+            "custom": number_edit.value,
+            "library": member.values.alternative_number,
+            "MetronInfo.xml": embedded_number,
+        }.get(number_edit.source)
+        if chosen != number:
+            return False
+    body, _, label = text.rpartition("\n\n")
+    return all(
+        not doc
+        or doc in (body, text)
+        or restores_summary(text if doc.endswith("\n\n" + label) else body, doc)
+        for doc in (comicinfo, metroninfo)
+    )
 
 
 def _restores_formatting(rich: str, flat: str, *, verified: bool = False) -> bool:

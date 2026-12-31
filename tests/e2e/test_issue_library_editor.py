@@ -687,6 +687,47 @@ def test_hidden_issue_fields_do_not_enter_library_edits(authed_page, seeded_serv
     }
 
 
+def test_summary_legacy_number_requires_explicit_choice(authed_page, seeded_server):
+    page = authed_page
+    saves = []
+    summary = "A complete synopsis.\n\nLEGACY #281"
+
+    def library(route):
+        if route.request.method == "PATCH":
+            saves.append(route.request.post_data_json)
+        route.fulfill(
+            json={
+                "revision": "a" * 64,
+                "source_labels": {"description": "LOCG"},
+                "protected_fields": [],
+                "values": {"description": summary},
+                "summary_legacy_number": "281",
+            }
+        )
+
+    page.route("**/issues/2/metadata-editor/library", library)
+    page.goto(f"{seeded_server}/issues/2")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    field = dialog.get_by_label("New Alternative issue number", exact=True)
+    expect(field).to_have_value("")
+    compare = dialog.get_by_role("button", name="Compare Alternative issue number sources")
+    expect(compare).to_be_visible()
+    description = dialog.get_by_label("New Summary", exact=True)
+    description.fill("New text")
+    expect(compare).to_be_hidden()
+    dialog.get_by_role("button", name="Undo Summary value change").click()
+    compare.click()
+    dialog.get_by_role("menuitem", name="Legacy number from Summary: 281").click()
+    expect(field).to_have_value("281")
+    expect(description).to_have_value(summary)
+    dialog.get_by_role("button", name="Save changes", exact=True).click()
+    expect(dialog).to_be_hidden()
+    assert saves[0]["edits"] == {
+        "alternative_number": {"source": "custom", "value": "281", "protect": False}
+    }
+
+
 @pytest.mark.parametrize("legacy_position", ["003-B", "3"])
 def test_story_arcs_inherit_confirmed_chapters_without_crossover_controls(
     authed_page, seeded_server, legacy_position
