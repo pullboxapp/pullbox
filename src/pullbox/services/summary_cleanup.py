@@ -16,7 +16,7 @@ _COVERS = re.compile(
 )
 _TAGGER = re.compile(
     r"(Tagged with [^\n]{0,100}ComicTagger [\d.]+ using info from Comic Vine on "
-    r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\. +\[Issue ID ([1-9]\d{0,18})\])\n\n"
+    r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\. +\[(?:Issue ID |CVDB)([1-9]\d{0,18})\])\n\n"
     r"(https://comicvine\.gamespot\.com/[\w-]+/4000-\2/)"
 )
 
@@ -54,6 +54,11 @@ def suggest_summary_cleanup(
         extra, issue_id, url = match.groups()
         if str(comicvine_id) != issue_id:
             return None
+        # CVDB is a machine-readable link in Notes. Keep the attribution and
+        # number as prose, never introduce a second identity marker.
+        marker = f"[CVDB{issue_id}]"
+        if extra.endswith(marker):
+            extra = extra.removesuffix(marker) + f"[Issue ID {issue_id}]"
         right = body.rstrip()
 
     # Removing the known supplement must leave agreeing story text, never

@@ -138,15 +138,20 @@ write endpoint and queued job both recheck the approved preview, the exact
 ID and the local catalog evidence. Missing or conflicting evidence blocks
 removal. Pullbox does not guess a replacement ID.
 
-For cover dates, Pullbox checks the linked Comic Vine and Metron records
-without making a network request. Both must agree on the store date and
-confirm their respective embedded dates: the store date in ComicInfo and
-the first of that same month in MetronInfo. The winner under **Core**
-priority must already match the unchanged library cover date. A missing
-issue marker needs additional proof from the original import and matching
-provider IDs. Protected dates, missing evidence and other differences stay
-in review. **Fetch provider values** can refresh missing evidence. A preview
-does not write either document.
+For **Cover date**, Pullbox checks existing evidence without a network request.
+The first day of a month is not automatically a placeholder. When GCD Local
+and Comic Vine Local lead the linked providers under **Core** priority, both
+catalogs must independently confirm the saved Cover date and Store date for
+the exact issue and series. The two dates can differ. ComicInfo must match the
+saved Cover date, and MetronInfo must have the first of that cover month,
+the same Store date and the verified GCD issue ID. Only the file date changes.
+
+The Comic Vine and Metron comparison still requires a shared Store date and
+confirmation of their respective embedded dates: the Store date in ComicInfo
+and the first of that month in MetronInfo. The winning source must match the
+unchanged library Cover date. A missing ComicInfo issue marker needs additional
+proof from the original import and matching provider IDs for this comparison.
+Protected dates, missing evidence and other differences stay in review.
 
 **Summary** stays editable. Editing it leaves the saved summary type, its
 source and its refresh lock unchanged.
@@ -568,7 +573,8 @@ differ in apostrophes within words, ellipsis typography, nonbreaking spaces
 or spacing around an em dash. Normally the library Summary must be unlocked
 and either blank or an exact match for one copy. When ComicInfo identifies
 the verified series and issue, an unlocked provider-managed library Summary
-can also supply or receive missing sentence and paragraph breaks, even when
+can also supply or receive missing sentence breaks, paragraph breaks and
+spaces around an em dash, even when
 there is only one XML file. Every available text must agree. Pullbox takes
 one complete text, never a blend. A different word, moved paragraph break or changed sentence punctuation
 still requires review. Switching to library-only editing leaves automatic
@@ -578,7 +584,9 @@ suggestions out.
 when removing a recognized miniseries heading, cover table or ComicTagger footer
 leaves matching story text. Check **Notes after cleanup** to see the existing
 note and the extra information together. The footer's Comic Vine URL must
-already be in both XML link fields and match the verified issue. Protected
+already be in both XML link fields and match the verified issue. A ComicTagger
+`[CVDB123]` marker becomes `[Issue ID 123]` in the suggested Notes, preserving
+the attribution without adding a new machine-readable provider link. Protected
 values, differing notes or insufficient room for file-specific ID markers
 prevent the suggestion. Choosing it fills both drafts. Undoing either untouched
 draft undoes the pair. Review the proposed changes before applying them.

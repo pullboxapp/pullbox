@@ -1102,7 +1102,7 @@ async def test_duplicate_characters_respect_existing_value_or_locked_blank(sec_d
             assert pair_review_reason(pair)
 
 
-@pytest.mark.parametrize("kind", ["heading", "covers", "tagger"])
+@pytest.mark.parametrize("kind", ["heading", "covers", "tagger", "cvdb"])
 async def test_summary_cleanup_requires_review_and_keeps_supplements(sec_db, tmp_path, kind):
     from pullbox.schemas.issue_metadata_editor import ManagedIssueReview
     from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
@@ -1129,7 +1129,8 @@ async def test_summary_cleanup_requires_review_and_keeps_supplements(sec_db, tmp
                 "Tagged with the example fork of ComicTagger 1.3.5 using info from "
                 "Comic Vine on 2024-01-21 00:41:34.  [Issue ID 301]"
             )
-            mi += "\n\n" + extra + "\n\n" + url
+            marker = extra.replace("Issue ID ", "CVDB") if kind == "cvdb" else extra
+            mi += "\n\n" + marker + "\n\n" + url
         await source(
             sec_db,
             plan,
@@ -1164,7 +1165,7 @@ async def test_summary_cleanup_requires_review_and_keeps_supplements(sec_db, tmp
             suggestion = row.summary_cleanup
             assert suggestion and suggestion.summary == summary
             assert suggestion.notes == "Existing note.\n\n" + extra
-            assert suggestion.retained_url == (url if kind == "tagger" else None)
+            assert suggestion.retained_url == (url if kind in {"tagger", "cvdb"} else None)
             draft = ManagedIssueReview.model_validate(
                 dict(
                     library_revision=issue_library_revision(opened.target.binding.metadata),
@@ -2164,6 +2165,17 @@ def refresh_issue(authenticated_client, queue, monkeypatch):
         "backfilled",
         "altered_import",
         "no_crosswalk",
+        "local_pair",
+        "local_pair_store_origin",
+        "local_pair_distinct",
+        "local_pair_stale",
+        "local_pair_wrong_store",
+        "local_pair_wrong_day",
+        "local_pair_wrong_parent",
+        "local_pair_no_marker",
+        "local_pair_locked",
+        "local_pair_priority",
+        "local_pair_api_first",
         "wrong_parent",
         "wrong_number",
         "no_evidence",
@@ -2188,13 +2200,40 @@ async def test_cover_date_requires_verified_priority_and_same_store_date(
     from pullbox.services.metadata_read_cache import MetadataReadCache
 
     client = authenticated_client
+    local_pair = case.startswith("local_pair")
+    if local_pair:
+        import sqlite3
+        from contextlib import closing
+
+        from tests.api.test_gcd_local import activate, gcd_dump
+
+        catalog = gcd_dump(tmp_path / "local.db")
+        with closing(sqlite3.connect(catalog)) as db, db:
+            db.execute(
+                "UPDATE gcd_issue SET key_date=?, on_sale_date=? WHERE id=12",
+                (
+                    "2026-04-23"
+                    if case in {"local_pair_wrong_day", "local_pair_distinct"}
+                    else "2026-04-22",
+                    "2026-04-21" if case == "local_pair_wrong_store" else "2026-04-22",
+                ),
+            )
+        assert (await activate(client, catalog)).status_code == 200
+    cv_rank = 50 if case in {"metron", "priority_mismatch"} else 20
+    if local_pair and case != "local_pair_api_first":
+        cv_rank = 10
     for source, settings in (
-        ("metron_api", policy(credential="test-only-token", priority=30)),
+        (
+            "metron_api",
+            policy(
+                credential="test-only-token", priority=1 if case == "local_pair_priority" else 30
+            ),
+        ),
         (
             "comicvine_local",
             policy(
                 priority=40,
-                domain_priorities={"core": 50 if case in {"metron", "priority_mismatch"} else 20},
+                domain_priorities={"core": cv_rank},
             ),
         ),
     ):
@@ -2204,7 +2243,7 @@ async def test_cover_date_requires_verified_priority_and_same_store_date(
         assert response.status_code == 200, response.text
     first = date(2026, 4, 1)
     store = date(2026, 4, 22)
-    cv_date = date(2026, 4, 23) if case == "different_day" else store
+    cv_date = date(2026, 4, 23) if case in {"different_day", "local_pair_distinct"} else store
     current = first if case == "metron" else cv_date
     cv = issue_row(
         source=Source.COMICVINE_LOCAL,
@@ -2231,10 +2270,12 @@ async def test_cover_date_requires_verified_priority_and_same_store_date(
 
     async def local(self, external_id):
         assert external_id == "12345"
+        if local_pair and not available:
+            return MetadataFetch(status=SourceStatus.UNAVAILABLE)
         return MetadataFetch(status=SourceStatus.OK, data=cv)
 
     async def cached(self, source, revision, identifier):
-        if source == Source.METRON_API and available:
+        if source == Source.METRON_API and available and not local_pair:
             assert identifier == "42"
             return datetime.now(UTC), metron
         return None
@@ -2244,7 +2285,8 @@ async def test_cover_date_requires_verified_priority_and_same_store_date(
     async with prepared(sec_db, tmp_path) as (path, staged, plan):
         sid = plan.target.binding.metadata.series.local_id
         iid = plan.target.binding.metadata.issues[0].local_id
-        marker = "" if backfilled else " [cv_issue_id:12345]"
+        marker = "" if backfilled or case == "local_pair_no_marker" else " [cv_issue_id:12345]"
+        extra = b'<ID source="Grand Comics Database">12</ID>' if local_pair else b""
         with ZipFile(staged.path) as source, ZipFile(path, "w") as output:
             output.writestr("page.jpg", source.read("page.jpg"))
             output.writestr(
@@ -2258,7 +2300,7 @@ async def test_cover_date_requires_verified_priority_and_same_store_date(
             output.writestr(
                 "MetronInfo.xml",
                 source.read("MetronInfo.xml")
-                .replace(b"</IDS>", b'<ID source="Comic Vine">12345</ID></IDS>')
+                .replace(b"</IDS>", b'<ID source="Comic Vine">12345</ID>' + extra + b"</IDS>")
                 .replace(
                     b"</MetronInfo>",
                     b"<CoverDate>2026-04-01</CoverDate><StoreDate>2026-04-22</StoreDate></MetronInfo>",
@@ -2271,6 +2313,20 @@ async def test_cover_date_requires_verified_priority_and_same_store_date(
             issue.comicvine_id = 12345
             issue.release_date = current
             issue.store_date = store
+            if local_pair:
+                gcd = dict(
+                    identity_namespace="gcd",
+                    verification_state="verified",
+                    evidence_kind="provider_result",
+                )
+                s.add(
+                    SeriesExternalIdentity(
+                        series_id=sid,
+                        external_id="3001" if case == "local_pair_wrong_parent" else "2999",
+                        **gcd,
+                    )
+                )
+                s.add(IssueExternalIdentity(issue_id=iid, external_id="12", **gcd))
             for model, owner, external in (
                 (SeriesExternalIdentity, {"series_id": sid}, "1234"),
                 (IssueExternalIdentity, {"issue_id": iid}, "12345"),
@@ -2299,7 +2355,11 @@ async def test_cover_date_requires_verified_priority_and_same_store_date(
                         field=k,
                         domain=field_domain(kind, k),
                         observed_at=datetime.now(UTC),
-                        user_override=case == "protected" and k == "cover_date",
+                        user_override=case in {"protected", "local_pair_locked"}
+                        and k == "cover_date",
+                        source=Source.COMICVINE_LOCAL
+                        if case == "local_pair_store_origin" and k == "store_date"
+                        else None,
                     )
                     for k in ("cover_date", "store_date")
                 ),
@@ -2316,7 +2376,16 @@ async def test_cover_date_requires_verified_priority_and_same_store_date(
                 return hashlib.sha256(before if case != "altered_import" else b"old").hexdigest()
 
             monkeypatch.setattr(legacy_import_count, "legacy_import_digest", original_digest)
-        safe = case in {"comicvine", "metron", "changed_after_preview", "backfilled"}
+        safe = case in {
+            "comicvine",
+            "metron",
+            "changed_after_preview",
+            "backfilled",
+            "local_pair",
+            "local_pair_store_origin",
+            "local_pair_stale",
+            "local_pair_distinct",
+        }
         async with sec_db() as s:
             opened = await inspect_issue_sync(s, iid)
             assert {c.key for c in opened.preview.conflicts} == (
@@ -2341,7 +2410,7 @@ async def test_cover_date_requires_verified_priority_and_same_store_date(
             assert path.read_bytes() == before
             return
         assert await refresh_issue(iid) == "queued"
-        if case == "changed_after_preview":
+        if case in {"changed_after_preview", "local_pair_stale"}:
             available = False
         await queue.dispatch_next()
         if not available:

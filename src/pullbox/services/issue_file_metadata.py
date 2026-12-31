@@ -487,6 +487,7 @@ class PreparedFileMetadata:
     legacy_artist_projection: bool = False
     file_credits: tuple[MetadataCredit, ...] = ()
     verified_series_title: str | None = None
+    verified_paired_date: bool = False
     title_from_import: bool = False
     equivalent_format_change: tuple[str, str] | None = None
     binding_proof: str | None = None
@@ -2238,6 +2239,7 @@ def _prepare(
         shared_choices=shared_choices,
         effective_editor=effective,
         equivalent_format_change=normalize_format,
+        verified_paired_date=paired_date,
         preserve_genre_variants=preserve_genre_variants,
         comicinfo_corrections=corrections,
         equivalent_alias_changes=equivalent_alias_changes,

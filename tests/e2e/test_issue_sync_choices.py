@@ -663,9 +663,17 @@ def test_verified_repair_is_explained_only_for_file_sync(
 ):
     path, plan = credit_issue
     issue = plan.target.binding.metadata.issues[0].local_id
-    # A separate file suggestion makes the library-only alternative available.
+    # A separate XML conflict makes the library-only alternative available.
     _run_async_blocking(
-        source(get_session_factory(), plan, path, "", "", ci_extra="<PageCount>33</PageCount>")
+        source(
+            get_session_factory(),
+            plan,
+            path,
+            "",
+            "",
+            ci_extra="<Genre>Thriller</Genre>",
+            mi_extra="<Genres><Genre>Historical</Genre></Genres>",
+        )
     )
     page = authed_page
 

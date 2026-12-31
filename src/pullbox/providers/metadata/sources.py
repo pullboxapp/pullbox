@@ -48,12 +48,16 @@ if TYPE_CHECKING:
 _catalog_reads: dict[asyncio.AbstractEventLoop, set[asyncio.Task[object]]] = {}
 
 
-async def _catalog_read[T](operation: Callable[[], Awaitable[T]]) -> T:
+async def _catalog_read[T](operation: Callable[[], Awaitable[T]], *, slot_wait: float = 0) -> T:
     """Return promptly on cancellation without spawning unbounded disk workers."""
     loop = asyncio.get_running_loop()
-    reads = _catalog_reads.setdefault(loop, set())
-    if len(reads) >= 2:
-        raise MetadataSourceError(SourceStatus.UNAVAILABLE, retry_after_seconds=1)
+    deadline = loop.time() + slot_wait
+    while len(reads := _catalog_reads.setdefault(loop, set())) >= 2:
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            raise MetadataSourceError(SourceStatus.UNAVAILABLE, retry_after_seconds=1)
+        # Waiting for a slot must not cancel another caller's catalog validation.
+        await asyncio.wait(tuple(reads), timeout=remaining, return_when=asyncio.FIRST_COMPLETED)
 
     async def owned_read() -> object:
         return await operation()
@@ -364,8 +368,9 @@ class ComicVineApiSource:
 
 
 class ComicVineLocalSource:
-    def __init__(self, reader: CatalogReader) -> None:
+    def __init__(self, reader: CatalogReader, *, issue_slot_wait: float = 0) -> None:
         self.reader = reader
+        self._issue_slot_wait = issue_slot_wait
 
     async def recent_issues(
         self, external_id: str, *, since: datetime
@@ -452,7 +457,7 @@ class ComicVineLocalSource:
             row = await self.reader.issue(int(identifier), preserve_number_text=True)
             return normalize.issue(MetadataSource.COMICVINE_LOCAL, row) if row else None
 
-        return await _fetch(lambda: _catalog_read(read))
+        return await _fetch(lambda: _catalog_read(read, slot_wait=self._issue_slot_wait))
 
     async def issues(
         self, external_id: str, *, page: int = 1, validator: str | None = None

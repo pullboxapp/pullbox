@@ -1,4 +1,4 @@
-"""Prove one specific paired cover-date difference using offline evidence only."""
+"""Verify paired cover dates against the accepted library date using offline evidence."""
 
 import asyncio
 
@@ -7,8 +7,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pullbox.core.archive_metadata import ArchiveMetadataFiles
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
+from pullbox.providers.metadata.gcd_local import GcdLocalSource
 from pullbox.providers.metadata.sources import ComicVineLocalSource
-from pullbox.schemas.metadata_snapshot import field_domain
+from pullbox.schemas.metadata_snapshot import MetadataValues, field_domain
 from pullbox.schemas.metadata_sources import ProviderIssueRead, SourceStatus
 from pullbox.services import editor_observations, legacy_import_count
 from pullbox.services.archive_metadata_binding import ArchiveMetadataTarget
@@ -16,7 +17,75 @@ from pullbox.services.archive_metadata_publication import _digest, _file_work
 from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
 from pullbox.services.archive_series_metadata import verified_metron_pair
 from pullbox.services.catalog.reader import get_catalog_reader
+from pullbox.services.gcd_local_activation import active_snapshot
+from pullbox.services.issue_file_metadata_review import identified_comicinfo
+from pullbox.services.metadata_discovery import MetadataSourceError
 from pullbox.services.metadata_read_cache import source_read_cache
+from pullbox.services.metadata_sources import BoundSourcePolicy
+from pullbox.services.series_metadata_propagation_preview import canonical_snapshot
+
+# The first two reads may both be waiting for the same catalog generation to validate.
+_CATALOG_SLOT_WAIT = 8.0
+
+
+def _matches(
+    detail: ProviderIssueRead,
+    source: MetadataSource,
+    links: dict[IdentityNamespace, str],
+    parents: dict[IdentityNamespace, str],
+    values: MetadataValues,
+) -> bool:
+    ns = source.identity_namespace
+    try:
+        number = normalize_issue_number_text(detail.issue_number_text)
+    except ValueError:
+        return False
+    return (
+        detail.source == source
+        and detail.identity_namespace == ns
+        and detail.external_id == links[ns]
+        and detail.series_external_id == parents[ns]
+        and number == values.issue_number_text
+        and detail.store_date == values.store_date
+        and all(
+            ref.entity_kind == MetadataEntityKind.ISSUE
+            and links.get(ref.namespace, ref.external_id) == ref.external_id
+            for ref in detail.cross_identities
+        )
+    )
+
+
+async def _catalogs_agree(
+    session: AsyncSession,
+    gcd: BoundSourcePolicy,
+    links: dict[IdentityNamespace, str],
+    parents: dict[IdentityNamespace, str],
+    values: MetadataValues,
+) -> bool:
+    """A first-of-month value alone never proves that the day is a placeholder."""
+    try:
+        snapshot = await active_snapshot(session)
+        if not snapshot or snapshot.path != gcd.settings.database_path:
+            return False
+        await session.commit()
+        for source, reader in (
+            (MetadataSource.GCD_LOCAL, GcdLocalSource(snapshot)),
+            (
+                MetadataSource.COMICVINE_LOCAL,
+                ComicVineLocalSource(get_catalog_reader(), issue_slot_wait=_CATALOG_SLOT_WAIT),
+            ),
+        ):
+            result = await reader.issue(links[source.identity_namespace])
+            if (
+                result.status != SourceStatus.OK
+                or not result.data
+                or not _matches(result.data, source, links, parents, values)
+                or result.data.cover_date != values.cover_date
+            ):
+                return False
+    except (ValueError, MetadataSourceError):
+        return False
+    return True
 
 
 async def verified_cover_date(
@@ -30,8 +99,7 @@ async def verified_cover_date(
     fields = {"store_date", "cover_date"}
     if (
         not store
-        or store.day == 1
-        or values.cover_date not in (store, store.replace(day=1))
+        or not values.cover_date
         or not baseline
         or baseline.values.cover_date != values.cover_date
         or baseline.values.store_date != store
@@ -45,7 +113,6 @@ async def verified_cover_date(
         return False
     archive = await asyncio.to_thread(reconcile_archive_metadata, files, story_baseline=baseline)
     ci, mi = archive.comicinfo, archive.metroninfo
-    first = store.replace(day=1)
     cv_ids = {
         r.identity for r in ci.evidence if r.identity.namespace == IdentityNamespace.COMICVINE
     }
@@ -53,12 +120,54 @@ async def verified_cover_date(
         (r for r in member.identities if r.namespace == IdentityNamespace.COMICVINE), None
     )
     if (
-        ci.issue.cover_date != store
-        or mi.issue.cover_date != first
-        or mi.issue.store_date != store
-        or not verified_metron_pair(state.series.identities, member.identities, archive)
+        mi.issue.store_date != store
         or not cv_ids.intersection(state.series.identities)
         or not cv_issue
+    ):
+        return False
+    links = {r.namespace: r.external_id for r in member.identities}
+    parents = {r.namespace: r.external_id for r in state.series.identities}
+    domain = field_domain(MetadataEntityKind.ISSUE, "cover_date")
+    ordered = sorted(
+        (
+            p
+            for p in state.policies
+            if p.enabled and p.identity_namespace in links.keys() & parents.keys()
+        ),
+        key=lambda p: (p.domain_priorities.get(domain, p.priority), p.source.value),
+    )
+    # Use the leading source for each namespace. Never skip a higher-priority
+    # source or substitute a local catalog for an API selected above it.
+    leading: dict[IdentityNamespace, BoundSourcePolicy] = {}
+    for policy in ordered:
+        leading.setdefault(policy.identity_namespace, policy)
+    pair = list(leading.values())[:2]
+    if {p.source for p in pair} == {MetadataSource.GCD_LOCAL, MetadataSource.COMICVINE_LOCAL}:
+        return (
+            values.cover_date.day != 1
+            and ci.issue.cover_date == values.cover_date
+            and mi.issue.cover_date == values.cover_date.replace(day=1)
+            and cv_issue in cv_ids
+            and not any(p.configuration_status for p in pair)
+            and any(
+                item.identity.namespace == IdentityNamespace.GCD
+                and item.identity in member.identities
+                for item in mi.evidence
+            )
+            and identified_comicinfo(
+                state, archive, canonical_snapshot(member, MetadataEntityKind.ISSUE)
+            )
+            and await _catalogs_agree(
+                session, leading[IdentityNamespace.GCD], links, parents, values
+            )
+        )
+    first = store.replace(day=1)
+    if (
+        store.day == 1
+        or values.cover_date not in (store, first)
+        or ci.issue.cover_date != store
+        or mi.issue.cover_date != first
+        or not verified_metron_pair(state.series.identities, member.identities, archive)
     ):
         return False
     # A provisional import may have only a volume marker. The companion issue ID,
@@ -79,17 +188,6 @@ async def verified_cover_date(
             != expected
         ):
             return False
-    links = {r.namespace: r.external_id for r in member.identities}
-    parents = {r.namespace: r.external_id for r in state.series.identities}
-    domain = field_domain(MetadataEntityKind.ISSUE, "cover_date")
-    ordered = sorted(
-        (
-            p
-            for p in state.policies
-            if p.enabled and p.identity_namespace in links.keys() & parents.keys()
-        ),
-        key=lambda p: (p.domain_priorities.get(domain, p.priority), p.source.value),
-    )
     bindings = await editor_observations.issue_bindings(
         session, member.local_id, state.series.local_id
     )
@@ -107,7 +205,9 @@ async def verified_cover_date(
                 return False
             continue
         if source == MetadataSource.COMICVINE_LOCAL:
-            result = await ComicVineLocalSource(get_catalog_reader()).issue(links[ns])
+            result = await ComicVineLocalSource(
+                get_catalog_reader(), issue_slot_wait=_CATALOG_SLOT_WAIT
+            ).issue(links[ns])
             detail = result.data if result.status == SourceStatus.OK else None
         else:
             last = retained.get(source)
@@ -121,27 +221,13 @@ async def verified_cover_date(
             detail = last[1] if last else None
         if not detail:
             continue
-        try:
-            number = normalize_issue_number_text(detail.issue_number_text)
-        except ValueError:
-            return False
         if (
-            detail.source != source
-            or detail.identity_namespace != ns
-            or detail.external_id != links[ns]
-            or detail.series_external_id != parents[ns]
-            or number != values.issue_number_text
-            or detail.store_date != store
+            not _matches(detail, source, links, parents, values)
             or detail.cover_date != (first if ns == IdentityNamespace.METRON else store)
             or (
                 ns == IdentityNamespace.METRON
                 and cv_issue not in cv_ids
                 and cv_issue not in detail.cross_identities
-            )
-            or any(
-                ref.entity_kind != MetadataEntityKind.ISSUE
-                or links.get(ref.namespace, ref.external_id) != ref.external_id
-                for ref in detail.cross_identities
             )
         ):
             return False

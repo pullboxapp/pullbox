@@ -367,10 +367,11 @@ def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataCha
     ):
         dates = prepared.target.binding.metadata.issues[0].values
         return (
-            dates.store_date is not None
-            and dates.cover_date == dates.store_date
-            and change.before == dates.store_date.replace(day=1).isoformat()
-            and change.after == dates.store_date.isoformat()
+            prepared.verified_paired_date
+            and dates.cover_date is not None
+            and dates.cover_date == prepared.issue.values.cover_date
+            and change.before == dates.cover_date.replace(day=1).isoformat()
+            and change.after == dates.cover_date.isoformat()
         )
     if change.document == "ComicInfo.xml" and change.field in prepared.equivalent_alias_changes:
         return True

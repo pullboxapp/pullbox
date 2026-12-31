@@ -135,6 +135,46 @@ async def test_identified_summary_retains_existing_paragraphs(sec_db, tmp_path, 
                 assert fromstring(archive.read(name)).findtext("Summary") == SUMMARY
 
 
+@pytest.mark.parametrize(
+    ("case", "embedded", "safe"),
+    [
+        ("spacing", "First\u2014not last!Next...really?", True),
+        ("word", "First\u2014notlast!Next...really?", False),
+        ("punctuation", "First\u2014not last.Next...really?", False),
+        ("paragraph", "First\u2014not last!Next...\n\nreally?", False),
+        ("locked", "First\u2014not last!Next...really?", False),
+        ("unidentified", "First\u2014not last!Next...really?", False),
+    ],
+)
+async def test_summary_dash_spacing_requires_intact_verified_text(
+    sec_db, tmp_path, case, embedded, safe
+):
+    summary = "First \u2014 not last!\n\nNext... really?"
+    header = HEADER if case != "unidentified" else "<Series>Example</Series>"
+    xml = f"{header}<Summary>{embedded}</Summary>"
+    async with legacy_copy(sec_db, tmp_path, count=2, provisional=False, credits=xml) as (
+        path,
+        _,
+        iid,
+    ):
+        async with sec_db.begin() as db:
+            (await db.get(Issue, iid)).description = summary
+            await db.flush()
+            await baseline(db, iid, locked=case == "locked", locg=case != "locked")
+        before = path.read_bytes()
+        async with sec_db() as db:
+            auto = await prepare_file_metadata(db, iid, automatic_pair=True)
+            editor = await inspect_issue_sync(db, iid)
+        assert before == path.read_bytes()
+        assert (pair_review_reason(auto) is None) == safe
+        assert any(c.key == "issue.description" for c in editor.preview.conflicts) != safe
+        if safe:
+            await sync(sec_db, iid, auto)
+            with ZipFile(path) as archive:
+                for name in ("ComicInfo.xml", "MetronInfo.xml"):
+                    assert fromstring(archive.read(name)).findtext("Summary") == summary
+
+
 async def registry_credit(db, iid, sid, name, role, scope, key):
     identity = await db.scalar(
         select(IssueExternalIdentity.id).where(

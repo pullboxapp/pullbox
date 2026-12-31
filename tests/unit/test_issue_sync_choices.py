@@ -176,14 +176,15 @@ def test_summary_conflicts_do_not_guess_at_words_punctuation_or_layout(left, rig
         "missing_proof",
     ],
 )
-def test_summary_cleanup_only_offered_with_intact_references_and_safe_notes(case):
+@pytest.mark.parametrize("marker", ["Issue ID 301", "CVDB301"])
+def test_summary_cleanup_only_offered_with_intact_references_and_safe_notes(case, marker):
     url = "https://comicvine.gamespot.com/example/4000-301/"
     extra = (
         "Tagged with ComicTagger 1.3.5 using info from Comic Vine on "
         "2024-01-21 00:41:34.  [Issue ID 301]"
     )
     left = "Last?" if case == "different_text" else "Last."
-    right = f"Last.\n\n{extra}\n\n{url}"
+    right = f"Last.\n\n{extra.replace('Issue ID 301', marker)}\n\n{url}"
     note = {
         "notes_disagree": "My note.",
         "unsafe_notes": "Unknown cvid marker.",

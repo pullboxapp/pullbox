@@ -16,6 +16,46 @@ from pullbox.services.metadata_discovery import MetadataSourceError, MetadataSou
 from tests.unit.test_metadata_discovery import Adapter, registration, row, runtime
 
 
+async def test_local_issue_wait_is_bounded_and_does_not_take_a_third_slot():
+    from pullbox.providers.metadata.sources import ComicVineLocalSource
+
+    busy = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+
+    class Reader:
+        available = True
+
+        async def issue(self, identifier, **kwargs):
+            calls.append(identifier)
+            if len(calls) == 2:
+                busy.set()
+            await release.wait()
+
+    reader = Reader()
+    default = ComicVineLocalSource(reader)
+    tasks = [asyncio.create_task(default.issue(i)) for i in ("1", "2")]
+    try:
+        await asyncio.wait_for(busy.wait(), 2)
+        with pytest.raises(MetadataSourceError):
+            await default.issue("3")
+        with pytest.raises(MetadataSourceError):
+            await ComicVineLocalSource(reader, issue_slot_wait=0.01).issue("4")
+        waiting = ComicVineLocalSource(reader, issue_slot_wait=2)
+        cancelled = asyncio.create_task(waiting.issue("5"))
+        pending = asyncio.create_task(waiting.issue("6"))
+        await asyncio.sleep(0)
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        assert not pending.done() and sorted(calls) == [1, 2]
+    finally:
+        release.set()
+        await asyncio.gather(*tasks)
+    assert (await pending).status == SourceStatus.NOT_FOUND
+    assert sorted(calls) == [1, 2, 6]
+
+
 class ReadAdapter(Adapter):
     def __init__(self, *, result=None, **kwargs):
         super().__init__(Source.METRON_API, **kwargs)
