@@ -34,7 +34,7 @@ from pullbox.services.metadata_issue_labels import read_labels
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState, SeriesRefreshState
 from pullbox.services.publication_classification import PublicationTarget, classifications
 from pullbox.services.publisher_registry import publisher_names
-from pullbox.utilities.export_relationships import issue_lists
+from pullbox.utilities.export_relationships import SUBJECT_PROFILES, issue_lists
 from pullbox.utilities.export_stories import read_contents
 
 if TYPE_CHECKING:
@@ -291,7 +291,7 @@ async def metadata_rows(
         ):
             brands[iid].append(name)
         editions = await read_editions(session, list(batch))
-        related, chapters = await issue_lists(session, list(batch), fields)
+        related, chapters = await issue_lists(session, list(batch), fields, baselines=saved)
         entries, consensus = (
             await read_contents(
                 session,
@@ -370,8 +370,8 @@ async def metadata_rows(
             issues[row.id] = _issue_data(
                 state, publication, issue_sources, related.get(row.id, {}).get("creators", [])
             )
-            if "character_profiles" in fields:
-                issues[row.id]["character_profiles"] = related[row.id]["character_profiles"]
+            for key in fields & (SUBJECT_PROFILES.keys() | {"character_profiles"}):
+                issues[row.id][key] = related[row.id][key]
             if "stories" in fields:
                 issues[row.id]["stories"] = entries.get(row.id, [])
     return series_data, issues

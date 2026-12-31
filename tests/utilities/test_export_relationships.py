@@ -28,6 +28,9 @@ def test_relationship_scope_and_legacy_strategies() -> None:
         "creators",
         "characters",
         "character_profiles",
+        "team_profiles",
+        "location_profiles",
+        "universe_profiles",
         "teams",
         "locations",
         "universes",
@@ -44,6 +47,8 @@ def test_relationship_scope_and_legacy_strategies() -> None:
             export_scope([key], "series")
     assert export_scope(["digital_cover"], None) == "files"
     assert not exposed["character_profiles"]["provenance"]
+    for key in ("team_profiles", "location_profiles", "universe_profiles"):
+        assert not exposed[key]["provenance"]
     assert exposed["characters"]["provenance"]
     assert export_scope(["creators", "digital_cover"], None) == "issues"
 
@@ -140,6 +145,9 @@ async def test_related_values_preserve_names_roles_and_chapters_in_both_formats(
         "creators",
         "characters",
         "teams",
+        "team_profiles",
+        "location_profiles",
+        "universe_profiles",
         "locations",
         "universes",
         "series_genres",
@@ -156,6 +164,9 @@ async def test_related_values_preserve_names_roles_and_chapters_in_both_formats(
     assert one["creators"] == [{"name": author.name, "roles": ["artist", "writer"]}]
     assert one["characters"] == ["Smith, James"] and one["teams"] == ["A | B"]
     assert one["universes"] == [{"name": "Earth", "designation": "616"}]
+    assert one["universe_profiles"] == one["universes"]
+    assert one["team_profiles"] == [{"name": "A | B"}]
+    assert one["location_profiles"] == two["team_profiles"] == []
     assert one["series_genres"] == two["genres"] == ["Horror"]
     assert one["genres"] == ["Crime"] and two["genres_source"] == "Series"
     assert one["keywords"] == ["Dark"] and one["keywords_source"] == "Series"

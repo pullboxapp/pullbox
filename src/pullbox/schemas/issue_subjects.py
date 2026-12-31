@@ -35,3 +35,15 @@ class SubjectOptions(BaseModel):
     revision: Key
     profiles: tuple[SubjectOption, ...]
     members: tuple[SubjectMember, ...]
+
+
+class SavedSubject(BaseModel, frozen=True):
+    kind: str
+    name: str
+    designation: str | None
+    profile_id: int | None
+    stale: bool
+
+    @property
+    def label(self) -> str:
+        return f"{self.name} ({self.designation})" if self.designation else self.name

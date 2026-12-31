@@ -96,8 +96,11 @@ _GROUPS: dict[str, dict[str, tuple[str, Any]]] = {
         "characters": ("Characters", None),
         "character_profiles": ("Character Profiles", None),
         "teams": ("Teams", None),
+        "team_profiles": ("Team Profiles", None),
         "locations": ("Locations", None),
+        "location_profiles": ("Location Profiles", None),
         "universes": ("Universes", None),
+        "universe_profiles": ("Universe Profiles", None),
         "story_titles": ("Story Titles", None),
         "reprints": ("Reprints", None),
         "story_arcs": ("Story Arcs", None),
@@ -169,7 +172,15 @@ _DESCRIPTIVE = (
     | _GROUPS["commercial"].keys()
     | (
         _GROUPS["relationships"].keys()
-        - {"arc_memberships", "character_profiles", "stories", "variants"}
+        - {
+            "arc_memberships",
+            "character_profiles",
+            "team_profiles",
+            "location_profiles",
+            "universe_profiles",
+            "stories",
+            "variants",
+        }
     )
 )
 _SOURCES = {
@@ -190,6 +201,9 @@ def _description(key: str, column: Any) -> str:
         "creators": "Saved names, roles and linked library profile IDs",
         "characters": "Saved names only",
         "character_profiles": "Saved names with verified roles and linked library profile IDs",
+        "team_profiles": "Saved team names and verified library profile IDs",
+        "location_profiles": "Saved location names and verified library profile IDs",
+        "universe_profiles": "Saved names, designations and verified library profile IDs",
         "story_arcs": "Descriptive or inherited",
         "arc_memberships": "Confirmed chapters only",
         "stories": "Verified provider entries",

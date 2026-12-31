@@ -140,6 +140,15 @@ async def retained[T: (ProviderIssueRead, ProviderStoryArcRead)](
                 )
             )
         ).all()
+    return validated(records, bindings, model)
+
+
+def validated[T: (ProviderIssueRead, ProviderStoryArcRead)](
+    records: "Sequence[IssueProviderObservation | StoryArcProviderObservation]",
+    bindings: Bindings,
+    model: type[T],
+) -> dict[MetadataSource, tuple[datetime, T] | None]:
+    """Apply the same identity and revision checks to individual and batched reads."""
     result: dict[MetadataSource, tuple[datetime, T] | None] = {}
     for record in records:
         try:

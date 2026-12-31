@@ -24,7 +24,8 @@ from pullbox.core.library_root_resolution import resolve_path_inside_roots
 from pullbox.models.issue import Issue
 from pullbox.models.series import Series
 from pullbox.models.story_arc import StoryArc
-from pullbox.schemas.issue import CharacterIssueRead, CreatorIssueRead
+from pullbox.schemas.issue import CharacterIssueRead, CreatorIssueRead, SubjectIssueRead
+from pullbox.schemas.issue_subjects import SavedSubject
 from pullbox.schemas.pagination import PaginatedResponse
 from pullbox.services import (
     character_artwork,
@@ -36,6 +37,7 @@ from pullbox.services import (
     creator_artwork,
     creator_issues,
     creator_profiles,
+    subject_relationships,
     variant_artwork,
 )
 from pullbox.services.cover_cache_service import (
@@ -204,6 +206,35 @@ async def get_story_arc_cover(
 
 
 # ── Issue Cover ───────────────────────────────────────────────────
+
+
+@router.get("/issues/{issue_id}/subjects", response_model=list[SavedSubject])
+async def get_issue_subjects(
+    issue_id: Annotated[int, PathParam(gt=0, le=2**63 - 1)],
+    _user: AuthenticatedUser,
+    session: DbSession,
+) -> list[SavedSubject]:
+    """Read saved teams, locations and universes, without provider-only entries."""
+    if await session.scalar(select(Issue.id).where(Issue.id == issue_id)) is None:
+        raise HTTPException(404, "Issue not found.")
+    return (await subject_relationships.read(session, [issue_id]))[issue_id]
+
+
+@router.get("/subjects/{subject_id}/issues", response_model=PaginatedResponse[SubjectIssueRead])
+async def get_subject_issues(
+    subject_id: Annotated[int, PathParam(gt=0, le=2**63 - 1)],
+    _user: AuthenticatedUser,
+    session: DbSession,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0, le=2**31 - 1)] = 0,
+) -> PaginatedResponse[SubjectIssueRead]:
+    """List distinct library issues with a verified link to this subject."""
+    result = await subject_relationships.list_issues(
+        session, subject_id, limit=limit, offset=offset
+    )
+    if result is None:
+        raise HTTPException(404, "No saved issues for this subject.")
+    return result
 
 
 @router.get("/issues/{issue_id}/characters")

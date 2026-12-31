@@ -53,6 +53,7 @@ from pullbox.services import (
     file_variants,
     issue_character_editor,
     issue_creator_links,
+    subject_relationships,
 )
 from pullbox.services.airdcpp_route_tokens import (
     can_override_dc_rejection,
@@ -626,6 +627,7 @@ async def issue_detail(
             paired_import_metadata_enabled=paired_import_metadata_enabled,
             creator_cards=await creator_presentation.issue_cards(session, issue.id),
             issue_cast=await character_presentation.library_cast(session, issue.id),
+            issue_subjects=(await subject_relationships.read(session, [issue.id]))[issue.id],
             issue_story_arc_origin=story_arc_origin,
             issue_arc_chapter=arc_chapter,
             issue_arc_copy_paths=arc_copy_paths,
@@ -669,6 +671,7 @@ async def htmx_issue_metadata(
             detail=await load_detail_metadata(session, issue.series, issue),
             creator_cards=await creator_presentation.issue_cards(session, issue.id),
             issue_cast=await character_presentation.library_cast(session, issue.id),
+            issue_subjects=(await subject_relationships.read(session, [issue.id]))[issue.id],
             reader_enabled=reader_enabled,
             issue_reading=reading,
         ),
@@ -791,6 +794,31 @@ async def decide_issue_creator(
         "partials/issue_detail_creators.html",
         _ctx(request, user, issue={"id": issue_id, "series_id": series_id}, creator_cards=cards),
         headers={"Cache-Control": "no-store"},
+    )
+
+
+@issue_router.get(
+    "/htmx/subjects/{subject_id}/issues", response_class=HTMLResponse, include_in_schema=False
+)
+async def htmx_subject_issues(
+    request: Request,
+    subject_id: Annotated[int, Path(gt=0, le=2**63 - 1)],
+    issue_id: Annotated[int, Query(gt=0, le=2**63 - 1)],
+    user: AuthenticatedUser,
+    session: DbSession,
+    page: Annotated[int, Query(ge=1, le=2**31 - 1)] = 1,
+) -> Response:
+    limit = 50
+    result = await subject_relationships.list_issues(
+        session, subject_id, limit=limit, offset=(page - 1) * limit, issue_id=issue_id
+    )
+    if not result:
+        return Response(status_code=404)
+    return _templates().TemplateResponse(
+        request,
+        "partials/subject_issues.html",
+        _ctx(request, user, subject_id=subject_id, issue_id=issue_id, result=result, page=page),
+        headers={"Cache-Control": "private, no-store"},
     )
 
 

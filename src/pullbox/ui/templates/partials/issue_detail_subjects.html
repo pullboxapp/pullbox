@@ -1,0 +1,24 @@
+{% for kind in ("teams", "locations", "universes") %}
+  {% set rows = issue_subjects|default([])|selectattr("kind", "equalto", kind)|list %}
+  {% if rows %}
+    <section id="issue-{{ kind }}" aria-labelledby="issue-{{ kind }}-title" class="series-domain-section-card">
+      <h2 id="issue-{{ kind }}-title" class="series-domain-section-title">{{ kind|title }}</h2>
+      <div class="flex flex-wrap items-center gap-2">
+        {% for row in rows %}
+          {% if row.profile_id %}
+            <button type="button" class="chip-btn chip-btn-sm min-w-0 max-w-full break-words"
+                    aria-haspopup="dialog" aria-label="View issues for {{ row.label }}"
+                    hx-get="/htmx/subjects/{{ row.profile_id }}/issues?issue_id={{ issue.id }}" hx-target="#subject-issue-list"
+                    hx-swap="innerHTML settle:0ms" hx-sync="#subject-issue-list:replace"
+                    hx-push-url="false">{{ row.label }}</button>
+          {% else %}
+            <span class="badge-neutral max-w-full break-words">{{ row.label }}</span>
+          {% endif %}
+        {% endfor %}
+      </div>
+      {% if rows|selectattr("stale")|first %}
+        <p class="mt-2 text-xs text-pb-text-sec">A saved link could not be verified. Review {{ kind|title }} in Edit metadata.</p>
+      {% endif %}
+    </section>
+  {% endif %}
+{% endfor %}

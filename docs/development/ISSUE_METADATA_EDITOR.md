@@ -903,6 +903,21 @@ reassignable choice. If the evidence behind a manual link disappears,
 **Review lost link** lets you select another verified match or keep the
 name local. Removing the provider detaches its manual links.
 
+On Issue Details, **Teams**, **Locations** and **Universes** show only the
+saved entries, in their saved order. Choose a linked name to see other
+library issues that use that identity, including the name saved on each
+issue. A local name stays visible without a link. When a provider no
+longer verifies an identity, review it in **Edit metadata**. For an ID
+that came with a provider list, check the provider link and the selected
+list rather than assigning a different ID to the row.
+
+In Export Library, **Team Profiles**, **Location Profiles** and
+**Universe Profiles** add structured names and any saved designations to
+CSV or JSON. A verified relationship also includes the library
+`profile_id`. The existing Teams, Locations and Universes fields do not
+change. Story appearances and character affiliations never add names to
+these lists.
+
 Under **Appearances > Characters**, use **Add character** or **Edit** to
 choose a verified character on this issue or **Keep local**. Set the name
 to display on the issue, then choose **Apply character** and save the

@@ -90,6 +90,7 @@
   {% include "components/cover_modal.html" %}
   {{ character_dialog() }}
   {{ profile_dialog("creator", "Creator profile") }}
+  {{ profile_dialog("subject", "Related issues") }}
   {% include "components/issue_creator_dialog.html" %}
   {% if reader_enabled and issue.status.value == "owned" and issue.library_file and (digital_copies or issue.library_file.file_format.value in ["cbz", "cbr", "cb7", "cbt", "pdf"]) %}
     {% include "components/reader_dialog.html" %}

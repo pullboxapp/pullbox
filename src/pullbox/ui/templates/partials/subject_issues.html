@@ -1,0 +1,4 @@
+{% from "components/profile_dialog.html" import issue_list %}
+{% set labels = {"teams": "Team", "locations": "Location", "universes": "Universe"} %}
+<p class="break-words font-medium">{{ labels[result.origin.kind] }}: {{ result.origin.label }}</p>
+{{ issue_list("subject", result, page, "/htmx/subjects/" ~ subject_id ~ "/issues", suffix="&issue_id=" ~ issue_id) }}

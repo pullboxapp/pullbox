@@ -144,6 +144,10 @@ class CreditedIssue(BaseModel):
     has_file: bool
 
 
+class SubjectIssueRead(CreditedIssue):
+    saved_names: list[str]
+
+
 class CharacterIssueRead(CreditedIssue):
     appearance_count: int
     supplemental_count: int

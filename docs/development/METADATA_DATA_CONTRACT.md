@@ -272,6 +272,17 @@ must be explainable from persisted library state without contacting a provider.
   names with roles and the same local navigation key as the issue card.
   No current link means no key and no inferred roles. Neither the key
   nor the relationship decision replaces a provider ID in XML.
+- For teams, locations and universes, `GET /api/v1/issues/{issue_id}/subjects`
+  reads the saved rows in field order, preserving names and designations.
+  A local or unverifiable row has no navigation key. Require the current
+  verified issue and parent, the correct resource type and universe context,
+  and either the accepted native ID or still-current evidence for a manual
+  choice. Never use the GCD group-name ID as the team ID.
+  `GET /api/v1/subjects/{subject_id}/issues` lists each linked issue once
+  and reports its own saved labels. A provider-only appearance, affiliation
+  or cleared membership does not count. The optional profile exports carry
+  the same library keys. Neither these keys nor manual confirmations are
+  written to the embedded XML.
 
 ## Acceptance checks
 

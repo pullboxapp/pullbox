@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.schemas.metadata_issue_arcs import TrackedChapter
+from pullbox.services import subject_relationships
 from pullbox.services.metadata_issue_appearances import read_appearances
 from pullbox.services.metadata_issue_arc_references import (
     read_arc_references,
@@ -17,10 +18,21 @@ from pullbox.services.relationship_projection import character_memberships, crea
 
 if TYPE_CHECKING:
     from pullbox.schemas.metadata_credits import MetadataCredit
+    from pullbox.services.metadata_baselines import SavedMetadataBaseline
+
+SUBJECT_PROFILES = {
+    "team_profiles": "teams",
+    "location_profiles": "locations",
+    "universe_profiles": "universes",
+}
 
 
 async def issue_lists(
-    session: AsyncSession, ids: list[int], fields: set[str]
+    session: AsyncSession,
+    ids: list[int],
+    fields: set[str],
+    *,
+    baselines: "dict[int,SavedMetadataBaseline]|None" = None,
 ) -> tuple[dict[int, dict[str, Any]], dict[int, list[TrackedChapter]]]:
     selected: dict[int, dict[str, Any]] = defaultdict(dict)
     if fields & {"genres", "keywords"}:
@@ -47,6 +59,15 @@ async def issue_lists(
                 }
                 for name, pid in cast.saved
             ]
+    if profiles := fields & SUBJECT_PROFILES.keys():
+        subjects = await subject_relationships.read(session, ids, baselines=baselines)
+        for iid, entries in subjects.items():
+            for key in profiles:
+                selected[iid][key] = [
+                    row.model_dump(exclude={"kind", "stale"}, exclude_none=True)
+                    for row in entries
+                    if row.kind == SUBJECT_PROFILES[key]
+                ]
     if "universes" in fields:
         for iid, universes in (await read_universes(session, ids)).items():
             selected[iid]["universes"] = tuple(universes)
