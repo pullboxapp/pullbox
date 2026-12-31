@@ -517,7 +517,7 @@ Individual issue refresh captures only its target's metadata state, but release
 resolution still considers sibling candidates; a newly ambiguous sibling match
 aborts the refresh before values, credits or provenance are written.
 
-Issue snapshots can retain up to 128 descriptive creator credits. Each credit
+Issue snapshots can retain up to 512 descriptive creator credits. Each credit
 has a bounded name and normalized role list compatible with the existing
 Creator/IssueCreator columns. Relations and baseline values commit together;
 provider absence does not clear local credits. Refresh includes current creator

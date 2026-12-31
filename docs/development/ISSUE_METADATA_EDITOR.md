@@ -689,7 +689,7 @@ or a stale link does not produce an issue shortcut.
 | Store date | ISO date | No native equivalent | StoreDate | Editable; does not overwrite the cover date |
 | Catalog page count | 0-1000000, up to three decimal places; append `?` for uncertainty | None | None | Library only, including exact whole counts. |
 | File page count | Read-only reader measurement | PageCount | PageCount | Derived separately for each comic file. |
-| Creator credits | Up to 128 normalized Name / Role entries | Role-specific elements | Credits | An explicit edit can add a distinct creator while preserving identified Metron credits. Removing or relabeling identified entries is blocked. |
+| Creator credits | Up to 512 credited names with controlled issue and cover roles | Role-specific elements | Credits | An explicit edit can add a distinct creator while preserving identified Metron credits. Removing or relabeling identified entries is blocked. |
 | Content rating | Selected or entered label | AgeRating | AgeRating | Use each format's native spelling as described above. |
 | Community rating | Exact score from 0 to 5, up to two decimal places | CommunityRating | CommunityRating/AverageRating | Zero is a score; clearing removes the rating. Metron's optional RatingCount stays only with the same numeric average. |
 | Tags | Preserved | Tags, comma-separated | Tags/Tag | The Issue editor leaves each document's tags and resource IDs unchanged. |
@@ -703,8 +703,16 @@ or a stale link does not produce an issue shortcut.
 | Issue imprint | Single-line name, up to 255 characters | Imprint | Publisher/Imprint | Choose a Metron issue imprint, an existing XML value or a manual label. Requires a series publisher. Renaming does not transfer an XML ID or change sibling issues. |
 | Story arcs | Up to 128 unique arc names and optional positive positions | StoryArc and StoryArcNumber | Arcs/Arc/Name and Number | Edit names and positions together. Retained names keep their IDs. Does not create tracked arcs, change memberships, or reorder a reading list. |
 
-To add a creator to a book with identified Metron credits, keep the existing
-names and roles and add a new `Name | Role` line under **Creator credits**.
+Under **Creator credits**, choose **Add creator** or **Edit**. Search the
+verified profiles already credited on this issue, or choose **Keep local**.
+**Credited as** changes the name on this issue, not the shared profile.
+Choose **Issue** or **Cover** before adding each role. Roles accumulate on
+the same byline. Remove a role to replace it. **Apply credit** updates the
+draft; **Save changes** saves the issue. Undo restores the saved credit list.
+Story, supplemental and alternate cover records are not edited here.
+
+To add someone to a book with identified Metron credits, keep the original
+names and roles intact and choose **Add creator**.
 Existing credit nodes keep their IDs; the new creator and role receive none.
 If multiple entries could represent the same person, keep the embedded credits
 unchanged. This does not change how automatic metadata writes handle credits.

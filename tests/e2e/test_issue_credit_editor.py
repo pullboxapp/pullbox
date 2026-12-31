@@ -13,6 +13,22 @@ from tests.integration.metadata_identity.test_issue_tag_editor import source
 pytestmark = pytest.mark.e2e
 
 
+def add_credit(page, editor, name, role):
+    editor.get_by_role("button", name="Add creator", exact=True).click()
+    editor.get_by_label("Credited as").fill(name)
+    editor.get_by_label("Add role", exact=True).click()
+    page.get_by_role("option", name=role, exact=True).click()
+    editor.get_by_role("button", name="Apply credit").click()
+
+
+def expect_credits(editor, *expected):
+    rows = editor.get_by_role("list", name="Credited creators").get_by_role("listitem")
+    expect(rows).to_have_count(len(expected))
+    for i, (name, roles) in enumerate(expected):
+        expect(rows.nth(i).get_by_text(name, exact=True)).to_be_visible()
+        expect(rows.nth(i).get_by_text(roles, exact=True)).to_be_visible()
+
+
 @pytest.fixture(scope="module")
 def credit_issue(seeded_server, tmp_path_factory):
     async def seed():
@@ -49,9 +65,12 @@ def test_preview_additional_creator_from_existing_xml(
     page.get_by_role("button", name="Edit metadata", exact=True).click()
     editor = page.get_by_role("dialog", name="Edit issue metadata")
     expect(editor.get_by_role("button", name="Additional file fields")).to_be_visible()
-    draft = editor.get_by_label("New Creator credits", exact=True)
-    expect(draft).to_have_value("Original Writer | writer" if agree else "")
-    draft.fill("Original Writer | writer\nNew Translator | translator")
+    if agree:
+        expect_credits(editor, ("Original Writer", "writer"))
+    else:
+        expect_credits(editor)
+        add_credit(page, editor, "Original Writer", "Writer")
+    add_credit(page, editor, "New Translator", "Translator")
     editor.get_by_role("button", name="Save changes").click()
     expect(editor.get_by_role("button", name="Apply selected changes")).to_be_enabled()
     expect(
@@ -89,9 +108,13 @@ def test_review_unsupported_library_credit_without_guessing_a_role(
         expect(editor.get_by_role("button", name="Apply selected changes")).to_be_hidden()
         field.get_by_text("Supported creator roles", exact=True).press("Enter")
         expect(field.get_by_text("Writer, Script,", exact=False)).to_be_visible()
-        draft = field.get_by_label("New Creator credits")
-        expect(draft).to_have_value("Creator | art director, writer")
-        draft.fill("Creator | other, writer")
+        expect_credits(editor, ("Creator", "art director, writer"))
+        field.get_by_role("button", name="Edit credit: Creator").click()
+        field.get_by_role("button", name="Remove role: art director").click()
+        field.get_by_label("Add role", exact=True).click()
+        page.get_by_role("option", name="Other", exact=True).click()
+        field.get_by_role("button", name="Apply credit").click()
+        expect_credits(editor, ("Creator", "other, writer"))
         editor.get_by_role("button", name="Save changes").click()
         expect(editor.get_by_role("button", name="Apply selected changes")).to_be_enabled()
         editor.get_by_role("button", name="Close", exact=True).click()

@@ -1,10 +1,41 @@
 """Bounded descriptive credits shared by providers, snapshots and library relations."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
 MAX_CREDITS = 512
+
+
+class CreatorAssignments(BaseModel):
+    """Only manually edited bylines. Null explicitly keeps a credit local."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    profiles: dict[
+        Annotated[str, Field(min_length=1, max_length=255)],
+        Annotated[int, Field(strict=True, gt=0, le=2**63 - 1)] | Literal["auto"] | None,
+    ] = Field(max_length=MAX_CREDITS)
+
+
+class CreatorOption(BaseModel):
+    id: int
+    name: str
+    label: str
+    aliases: tuple[str, ...]
+    targets: tuple[str, ...]
+    roles: tuple[str, ...]
+
+
+class CreatorOptions(BaseModel):
+    revision: str
+    roles: dict[str, dict[str, str]]
+    profiles: tuple[CreatorOption, ...]
+    assigned: dict[str, int | None]
+    identified: tuple[str, ...]
+    stale: tuple[str, ...]
+
+
 # Equivalent provider spellings for MetronInfo roles; keep unknown roles intact.
 _ROLE_ALIASES = {
     "penciler": "penciller",

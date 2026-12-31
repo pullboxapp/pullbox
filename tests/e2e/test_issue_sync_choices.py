@@ -11,6 +11,7 @@ from pullbox.schemas.metadata_credits import MetadataCredit
 from pullbox.services.metadata_credits import read_issue_credits, write_issue_credits
 from tests.e2e.accessibility import assert_no_axe_violations
 from tests.e2e.conftest import _run_async_blocking
+from tests.e2e.test_issue_credit_editor import add_credit, expect_credits
 from tests.e2e.test_issue_credit_editor import credit_issue as credit_issue
 from tests.integration.metadata_identity.test_issue_tag_editor import source
 
@@ -203,8 +204,8 @@ def test_credit_removal_warning_and_optional_combine(authed_page, seeded_server,
         expect(warning).not_to_contain_text("Sandy King")
         combine.check()
         expect(warning).not_to_be_visible()
-        expect(dialog.get_by_label("New Creator credits", exact=True)).to_have_value(
-            "Jason Felix | artist, cover, penciller\nSandy King | editor"
+        expect_credits(
+            dialog, ("Jason Felix", "artist, cover, penciller"), ("Sandy King", "editor")
         )
         dialog.get_by_role("radio", name=re.compile("^Library")).check()
         dialog.get_by_role("button", name="Save changes").click()
@@ -238,7 +239,7 @@ def test_verified_additions_show_name_and_role_without_manual_conflict(
         ["Creator credits from the library: Drew Gill (designer); Rob Liefeld (penciller)."]
     )
     expect(card.get_by_role("radio")).to_have_count(0)
-    dialog.get_by_label("New Creator credits", exact=True).fill("Different | writer")
+    add_credit(page, dialog, "Different", "Writer")
     expect(card).to_have_count(0)
 
 
@@ -318,9 +319,7 @@ def test_gap_fills_and_explicit_combine(authed_page, seeded_server, credit_issue
         expect(dialog.get_by_label("New Summary", exact=True)).to_have_value("File summary")
         more.click()
         expect(dialog.get_by_label("New Summary", exact=True)).to_have_value("File summary")
-        expect(dialog.get_by_label("New Creator credits", exact=True)).to_have_value(
-            "Chris | designer" if roles else "Chris | letterer"
-        )
+        expect_credits(dialog, ("Chris", "designer" if roles else "letterer"))
         dialog.get_by_role("button", name="Close", exact=True).click()
         expect(dialog).to_be_hidden()
         edit.click()
@@ -338,7 +337,7 @@ def test_gap_fills_and_explicit_combine(authed_page, seeded_server, credit_issue
         expect(status).not_to_contain_text("require resolution")
         control = dialog.get_by_label(f"New {field}", exact=True)
         if roles:
-            expect(control).to_have_value("Chris | designer, letterer")
+            expect_credits(dialog, ("Chris", "designer, letterer"))
         else:
             for name in ("Thriller", "Historical"):
                 expect(
@@ -347,7 +346,7 @@ def test_gap_fills_and_explicit_combine(authed_page, seeded_server, credit_issue
         expect(combine).to_be_checked()
         expect(save).to_be_enabled()
         if roles:
-            control.fill("Alex | writer")
+            add_credit(page, dialog, "Alex", "Writer")
         else:
             control.click()
             page.get_by_role("option", name="Noir", exact=True).click()

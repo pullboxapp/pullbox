@@ -1537,6 +1537,12 @@ def test_reselecting_identical_locked_credits_corrects_the_source(authed_page, s
             json={
                 "revision": "a" * 64,
                 "values": {"credits": value},
+                "creator_options": {
+                    "roles": {"issue": {"writer": "Writer"}},
+                    "profiles": [],
+                    "assigned": {},
+                    "revision": "f" * 64,
+                },
                 "source_labels": {"credits": "GCD Local" if saves else "Custom"},
                 "protected_fields": ["credits"],
             }
@@ -1566,20 +1572,23 @@ def test_reselecting_identical_locked_credits_corrects_the_source(authed_page, s
     lock = dialog.get_by_role("button", name="Protect Creator credits from refresh")
     compare = dialog.get_by_role("button", name="Compare Creator credits sources")
     option = dialog.get_by_role("menuitem", name="GCD Local: Daniel Way")
-    credits = dialog.get_by_label("New Creator credits", exact=True)
+    credits = dialog.get_by_role("button", name="Edit credit: Daniel Way")
     expect(credits).to_be_disabled()
     lock.click()
     compare.click()
     option.click()
     expect(dialog.get_by_text("Selected source: GCD Local")).to_be_visible()
-    credits.fill("A manual correction | writer")
+    credits.click()
+    dialog.get_by_label("Credited as").fill("A manual correction")
+    dialog.get_by_role("button", name="Apply credit").click()
     expect(dialog.get_by_text("Selected source: GCD Local")).to_have_count(0)
     dialog.get_by_role("button", name="Undo Creator credits value change").click()
     expect(dialog.get_by_text("Saved source: Custom")).to_be_visible()
     compare.click()
     option.click()
     lock.click()
-    expect(credits).to_have_value(value)
+    expect(credits).to_be_disabled()
+    expect(dialog.get_by_role("button", name="Edit credit: Steve Dillon")).to_be_visible()
     expect(dialog.get_by_text("1 unsaved change", exact=True)).to_be_visible()
     dialog.get_by_role("button", name="Save changes").click()
     expect(dialog).to_be_hidden()

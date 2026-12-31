@@ -10,6 +10,7 @@ from pullbox.core.metadata_identity import IdentityNamespace
 from pullbox.core.publication import INHERITABLE_PUBLICATION_FIELDS
 from pullbox.core.publication_colors import COLOR_OPTIONS
 from pullbox.core.publication_stock import STOCK_OPTIONS
+from pullbox.schemas.metadata_credits import CreatorAssignments, CreatorOptions
 from pullbox.schemas.metadata_issue_arcs import IssueArcEntry, IssueArcList
 from pullbox.schemas.metadata_issue_links import IssueWebLink, IssueWebLinks, ProviderIssueLink
 from pullbox.schemas.metadata_issue_prices import IssuePriceEntry, IssuePriceList
@@ -286,6 +287,7 @@ class IssueNumberResolution(BaseModel):
 
 
 class IssueLibraryRead(BaseModel):
+    creator_options: CreatorOptions | None = Field(default=None, exclude_if=lambda v: v is None)
     arc_totals: dict[str, int] = Field(default_factory=dict)
     inherited_arcs: bool = False
     number_conflict: IssueNumberConflict | None = None
@@ -320,6 +322,7 @@ class IssueLibraryRead(BaseModel):
 
 class IssueMetadataEdit(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    billing: CreatorAssignments | None = Field(default=None, exclude_if=lambda v: v is None)
 
     primary_provider: IdentityNamespace | Literal["auto"] | None = Field(
         default=None, exclude_if=lambda v: v is None
@@ -415,6 +418,14 @@ class IssueMetadataEditorReview(BaseModel):
         if self.confirmed_rating and "content_rating" not in self.edits:
             raise ValueError("Confirm the mapping only with a content rating edit.")
         for field, edit in self.edits.items():
+            if edit.billing is not None and (
+                field != "credits"
+                or edit.source != "custom"
+                or edit.selection is not None
+                or edit.protect is None
+                or not self.library_revision
+            ):
+                raise ValueError("Assign profiles only when editing creator credits.")
             if edit.pin_inherited and field not in {
                 *INHERITABLE_PUBLICATION_FIELDS,
                 *COLOR_OPTIONS,

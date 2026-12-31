@@ -198,6 +198,14 @@ must be explainable from persisted library state without contacting a provider.
   profile on read: lost evidence leaves the credit local for review, never
   redirected to a namesake. Removing or replacing the credit retires its
   decision; unrelated edits preserve it.
+- In the Issue editor, an operator can choose a different credited name
+  and one or more standard roles. Profile choices require verified billing
+  on that issue for each selected target (issue or cover). Do not use
+  alternate cover, preview or supplementary credits to justify a link.
+  Changing only the selected profile retains the source of the saved text.
+  Recheck the credit list, profile evidence and prior decisions on save.
+  Keep the profile decision in the library, including through paired file
+  writes and recovery. Never copy a chosen profile ID into an XML ID slot.
 - Check discovery coverage per saved byline. Partial billing does not close
   discovery for file or legacy credits. For a known source, check only the
   verified provider issue from which the credits were accepted.

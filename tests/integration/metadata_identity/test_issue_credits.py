@@ -43,6 +43,24 @@ async def test_add_persists_credits_in_baseline_and_existing_xml_reader(identity
         assert (await session.scalar(select(Creator))).comicvine_id is None
 
 
+async def test_profile_only_change_preserves_provider_source(identity_probe_db):
+    from pullbox.services.issue_library_editor import read_issue_library, save_issue_library
+    from tests.integration.metadata_identity.test_structured_issue_credits import edit
+
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        result = await adopt_source_series_bundle(db, credited_bundle(), monitored=True)
+        iid = await db.scalar(select(Issue.id).where(Issue.series_id == result.series.id))
+    async with factory.begin() as db:
+        view = await read_issue_library(db, iid)
+        assert view.source_labels["credits"].startswith("Metron")
+        saved = await save_issue_library(
+            db, iid, edit(view, view.values["credits"], {"Fixture Author": None})
+        )
+        assert saved.source_labels["credits"] == view.source_labels["credits"]
+        assert saved.creator_options.assigned == {"Fixture Author": None}
+
+
 @pytest.mark.parametrize("edit", ["none", "rename", "clear"])
 async def test_refresh_replaces_only_managed_credits_and_preserves_edits(identity_probe_db, edit):
     _, factory, _ = identity_probe_db

@@ -216,8 +216,7 @@ FIELD_HELP = {
     "Clear removes the rating; Unknown writes a rating of Unknown.",
     "imprint": "Changes this issue only. The series publisher stays the same. "
     "A renamed imprint does not inherit the previous imprint's ID.",
-    "credits": "One creator per line: Name | Role. To add someone without changing existing "
-    "Metron IDs, keep the original names and roles and add a new line.",
+    "credits": "Keep original names and roles to preserve existing Metron IDs.",
 }
 
 
@@ -386,6 +385,15 @@ def issue_edit_source(
             )
         except ValueError as exc:
             raise IssueMetadataEditError(str(exc)) from exc
+    if field == "credits" and edit.billing and isinstance(edit.value, str):
+        member = state.issues[0]
+        if (
+            member.baseline
+            and member.values.credits == member.baseline.values.credits
+            and custom_issue_value("credits", edit.value) == member.values.credits
+        ):
+            # Selecting a profile is not an edit to the name or roles.
+            return retained_source(previous)
     if edit.source in {"library", "reset"}:
         return retained_source(previous)
     if edit.source in ("ComicInfo.xml", "MetronInfo.xml"):

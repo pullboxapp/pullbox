@@ -71,6 +71,64 @@ def test_issue_credit_review(authed_page, seeded_server, credit_issue):
 
 
 @pytest.fixture(scope="module")
+def byline_issues(seeded_server):
+    async def seed():
+        async with get_session_factory().begin() as db:
+            sid, _ = await credits(
+                db, 3, providers=("gcd",), names=("Profile Name",), roles=("artist",)
+            )
+            return (
+                await db.scalars(select(Issue.id).where(Issue.series_id == sid).order_by(Issue.id))
+            ).all()
+
+    ids = seeded_server.run_on_server(seed())
+    return dict(zip(("chromium", "firefox", "webkit"), ids, strict=True))
+
+
+def test_structured_byline(authed_page, seeded_server, byline_issues, browser_name):
+    iid = byline_issues[browser_name]
+    page = authed_page
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(f"{seeded_server}/issues/{iid}")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    editor = page.get_by_role("dialog", name="Edit issue metadata")
+    editor.get_by_role("button", name="Add creator", exact=True).click(timeout=4500)
+    editor.get_by_label("Credited as").fill("Cover Artist")
+    editor.get_by_label("Credit target", exact=True).click()
+    page.get_by_role("option", name="Cover", exact=True).click()
+    editor.get_by_label("Add role", exact=True).click()
+    page.get_by_role("option", name="Colorist", exact=True).click()
+    editor.get_by_role("button", name="Apply credit").click()
+    expect(editor.get_by_text("cover colorist", exact=True)).to_be_visible()
+    editor.get_by_role("button", name="Add creator", exact=True).click()
+    editor.get_by_label("Creator profile", exact=True).click()
+    page.get_by_label("Search credited profiles").fill("Profile Name")
+    page.get_by_role("option", name="Profile Name").click()
+    byline = editor.get_by_label("Credited as")
+    expect(byline).to_have_value("Profile Name")
+    # The toolbar must not steal a column from every row on narrow screens.
+    group = editor.get_by_role("group", name="Creator credits", exact=True)
+    assert byline.bounding_box()["width"] > 0.75 * group.bounding_box()["width"]
+    byline.fill("A. Byline")
+    apply = editor.get_by_role("button", name="Apply credit")
+    expect(apply).to_be_disabled()
+    for role in ("Penciller", "Inker"):
+        editor.get_by_label("Add role", exact=True).click()
+        page.get_by_role("option", name=role, exact=True).click()
+    expect(editor.get_by_role("button", name="Save changes")).to_be_disabled()
+    assert editor.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert_no_axe_violations(
+        page, name="structured-credits", include=['[aria-labelledby="issue-editor-title"]']
+    )
+    apply.click()
+    expect(editor.get_by_role("button", name="Edit credit: A. Byline")).to_be_visible()
+    editor.get_by_role("button", name="Save changes").click()
+    expect(editor).to_be_hidden()
+    expect(page.get_by_role("button", name="View profile for A. Byline")).to_be_visible()
+    expect(page.get_by_role("button", name="Kept local: Cover Artist")).to_be_visible()
+
+
+@pytest.fixture(scope="module")
 def profile_issue(seeded_server):
     async def seed():
         async with get_session_factory().begin() as db:

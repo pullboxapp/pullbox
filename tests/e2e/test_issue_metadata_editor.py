@@ -6,6 +6,7 @@ import pytest
 from playwright.sync_api import expect
 
 from tests.e2e.accessibility import assert_no_axe_violations
+from tests.e2e.test_issue_credit_editor import add_credit
 
 pytestmark = pytest.mark.e2e
 
@@ -109,7 +110,10 @@ def test_compare_writer_lists_requires_explicit_choice_and_allows_manual_edits(
     dialog.get_by_role("button", name="Compare writers again").click()
     expect(combine).to_be_checked()
     proceed.click()
-    dialog.get_by_label("New Creator credits", exact=True).fill("Alex | Writer\nLee | Writer")
+    for name in ("David Finch", "Tom King"):
+        dialog.get_by_role("button", name="Remove credit: " + name).click()
+    add_credit(page, dialog, "Alex", "Writer")
+    add_credit(page, dialog, "Lee", "Writer")
     dialog.get_by_role("button", name="Save changes", exact=True).click()
     expect(
         dialog.get_by_text("One Writer field will replace both lists.", exact=False)
@@ -117,7 +121,7 @@ def test_compare_writer_lists_requires_explicit_choice_and_allows_manual_edits(
     expect(dialog.get_by_text("The nested copy will be removed", exact=False)).to_have_count(0)
     expect(dialog.get_by_role("button", name="Apply selected changes")).to_be_enabled()
     assert previews[-1]["comicinfo_merge"] == dict(digest="c" * 64, choices={"Writer": "combine"})
-    assert previews[-1]["edits"]["credits"]["value"] == "Alex | Writer\nLee | Writer"
+    assert previews[-1]["edits"]["credits"]["value"] == "Alex | writer\nLee | writer"
     assert not writes
     assert not errors, "\n".join(errors)
 

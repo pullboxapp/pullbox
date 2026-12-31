@@ -1,3 +1,110 @@
+/* Keep the existing comparison and XML review format at the editor boundary. */
+function issueBylines() {
+  const scope = role => role === "cover" || role.startsWith("cover ") ? "cover" : "issue";
+  return {
+    byline: null,
+    creditRows() {
+      const draft = this.drafts.credits;
+      return (draft?.value || "").split("\n").filter(line => line.trim()).map(line => {
+        const at = line.lastIndexOf("|");
+        const name = (at < 0 ? line : line.slice(0, at)).trim();
+        const roles = at < 0 ? [] : line.slice(at + 1).split(",").map(r => r.trim().toLowerCase()).filter(Boolean);
+        const assigned = this.original.creator_options?.assigned || {};
+        const id = Object.hasOwn(draft.profiles || {}, name) ? draft.profiles[name]
+          : Object.hasOwn(assigned, name) ? assigned[name] : undefined;
+        const fallback = this.original.creator_options?.stale?.includes(name) ? "stale" : "auto";
+        return {name, roles, line, profile: id === null ? "local" : id ? String(id) : fallback};
+      });
+    },
+    creditProfile(key) {
+      return this.original?.creator_options?.profiles.find(p => String(p.id) === key);
+    },
+    profileChoices() {
+      const options = [{value: "local", label: "Keep local"}];
+      if (this.byline?.profile === "stale") options.push({value:"stale", label:"Review profile", disabled:true});
+      if (this.byline?.index >= 0) options.push({value: "auto", label: "Automatic matching"});
+      for (const p of this.original.creator_options?.profiles || []) {
+        const alias = p.aliases.length ? " (" + p.aliases.join(", ") + ")" : "";
+        options.push({value: String(p.id), label: p.name + alias + " · " + p.label + " · " + p.roles.join(", ")});
+      }
+      return options;
+    },
+    bylineRoleLabels() {
+      return this.original?.creator_options?.roles || {};
+    },
+    roleChoices(entry) {
+      const roles = this.bylineRoleLabels()[entry.target] || {};
+      return [{value: "", label: "Choose role", disabled: true},
+        ...Object.entries(roles).map(([value, label]) => ({value, label, disabled: entry.roles.includes(value)}))];
+    },
+    pickCreditRole() {
+      const entry = this.byline;
+      if (entry.role && !entry.roles.includes(entry.role)) entry.roles.push(entry.role);
+      entry.role = "";
+    },
+    startCredit(index) {
+      const row = this.creditRows()[index];
+      this.byline = {index, name: row?.name || "", profile: row?.profile || "local",
+        roles: row?.roles || [], target: scope(row?.roles[0] || ""), role: ""};
+      this.$nextTick(() => document.getElementById(index < 0 ? "credit-profile" : "credit-name")?.focus());
+    },
+    pickCreditProfile() {
+      const p = this.creditProfile(this.byline.profile);
+      if (!p) return;
+      if (!this.byline.name.trim() || this.byline.name === this.byline.suggested) {
+        this.byline.name = p.name;
+        this.byline.suggested = p.name;
+      }
+      if (p.targets.length === 1) this.byline.target = p.targets[0];
+    },
+    creditProblem() {
+      const entry = this.byline;
+      if (!entry) return "";
+      const name = entry.name.trim();
+      if (!name || name.includes("|")) return "Enter a credited name without a vertical bar.";
+      if (this.creditRows().some((r, i) => i !== entry.index && r.name.toLowerCase() === name.toLowerCase()))
+        return "That name is already credited. Edit its roles or use a distinct name.";
+      if (!entry.roles.length) return "Add at least one role.";
+      if (entry.roles.join(", ").length > 100) return "These roles exceed the 100-character limit.";
+      if (entry.roles.some(r => !Object.hasOwn(this.bylineRoleLabels()[scope(r)], r)))
+        return "Remove or replace the unlisted role to change this credit.";
+      const p = this.creditProfile(entry.profile);
+      if (entry.profile !== "auto" && this.original.creator_options?.identified?.includes(name))
+        return "This name already identifies a creator. Keep automatic matching or use a distinct byline.";
+      if (entry.profile !== "local" && entry.profile !== "auto" && (!p || entry.roles.some(r => !p.targets.includes(scope(r)))))
+        return "Choose a profile verified for these targets or keep the credit local.";
+      return "";
+    },
+    finishCredit(index = this.byline?.index) {
+      this.byline = null;
+      this.$nextTick(() => (document.getElementById("edit-credit-" + index) || document.getElementById("issue-editor-value-credits"))?.focus());
+    },
+    updateCredits(field, removeIndex = null) {
+      if (this.busy || this.locked(field) || (removeIndex === null && this.creditProblem())) return;
+      const rows = this.creditRows();
+      const draft = this.drafts.credits;
+      const profiles = new Map(Object.entries(draft.profiles || {}));
+      const index = removeIndex ?? this.byline.index;
+      if (index >= 0) profiles.delete(rows[index].name);
+      const lines = rows.map(r => r.line);
+      if (removeIndex !== null) lines.splice(index, 1);
+      else {
+        const name = this.byline.name.trim();
+        const line = name + " | " + [...this.byline.roles].sort().join(", ");
+        if (index < 0) lines.push(line);
+        else lines[index] = line;
+        const profile = this.byline.profile;
+        profiles.set(name, profile === "local" ? null : profile === "auto" ? profile : Number(profile));
+      }
+      draft.value = lines.join("\n");
+      this.directEdit(field);
+      draft.profiles = Object.fromEntries(profiles);
+      if (profiles.size) draft.source = "custom";
+      this.finishCredit(index);
+    },
+  };
+}
+
 /* Both destinations use Save. Only a verified, expected XML plan can skip manual review. */
 function issueLibraryEditor(id, managed, sync = {}) {
   const endpoint = "/api/v1/issues/" + id + "/metadata-editor";
@@ -61,7 +168,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
     {key: "review", label: "Review", input_type: "textarea", max_length: 20000,
       reason: "Separate from the summary. Saving to the comic file includes this text in ComicInfo.xml."},
     {key: "credits", label: "Creator credits", input_type: "textarea", max_length: 200000,
-      reason: "Enter one creator per line as Name | Role."},
+      reason: "Choose the target before adding each role. Profile names and other issues stay unchanged."},
   ];
   const lineList = (key, label) => ({key, label, input_type: "textarea", reason: "One entry per line."});
   const appearances = [
@@ -90,6 +197,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
   return {
     ...xml,
     ...controls,
+    ...issueBylines(),
     rowsFor(field, rows) {
       const entries = rows?.length ? rows : [{}];
       return entries.map(row => this[field.row + "Row"](row));
@@ -196,6 +304,10 @@ function issueLibraryEditor(id, managed, sync = {}) {
     },
     directEdit(field, badNumber = false) {
       const draft = this.drafts[field.key];
+      if (field.key === "credits") {
+        draft.profiles = {};
+        this.byline = null;
+      }
       if (draft.preset === "custom") draft.customText = draft.value;
       if (field.key === "prices") this.drafts.prices.pricePrompt = null;
       if (field.row) return this.updateRows(field);
@@ -244,6 +356,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
     fileBusy: false, fileError: "", preview: null, review: null, choicesDirty: false,
     destroy() { this.disposed = true; this.generation++; this.sourceGeneration++; },
     resetDraft() {
+      this.byline = null;
       this.numberChoice = "";
       this.original = null; this.drafts = {}; this.error = ""; this.stale = false;
       this.file = null; this.fileBusy = false; this.fileError = ""; this.mode = managed && sync.comics ? "file" : "library";
@@ -636,11 +749,13 @@ function issueLibraryEditor(id, managed, sync = {}) {
       return !!Object.keys(this.copyChoices).length || this.editorDirty();
     },
     editorDirty() {
+      if (this.byline) return true;
       if (this.original?.number_conflict) return !!this.numberChoice;
       return !!this.fileChoiceCount() || this.changes().some(field =>
         !this.drafts[field.key].autoFilled || this.locked(field) !== field.overridden);
     },
     canSave() {
+      if (this.byline) return false;
       if (this.original?.number_conflict)
         return !!this.numberChoice && !this.busy && !this.stale && !this.confirmingDiscard;
       if (this.comparingCopies()) return !this.busy && !this.confirmingDiscard && !this.missingCopies().length;
@@ -671,6 +786,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
           if (pin) edits[field.key].pin_inherited = true;
           edits[field.key].value = field.row ? this.rowValues(field, draft.value) : String(draft.originalLabel ?? draft.value);
           if (draft.selection) edits[field.key].selection = draft.selection;
+          if (field.key === "credits" && draft.profiles && this.original.creator_options && !draft.selection)
+            edits.credits.billing = {revision: this.original.creator_options.revision, profiles: draft.profiles};
         }
       }
       // Bind an unchanged partner to the saved book, never to the parent series volume.

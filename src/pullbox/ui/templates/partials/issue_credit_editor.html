@@ -1,0 +1,69 @@
+{% from "components/dropdown_select.html" import dropdown_select %}
+<template x-if="field.key === 'credits'">
+  <fieldset class="min-w-0 space-y-2" :disabled="busy || locked(field) || field.read_only === true">
+    <template x-if="byline">
+      <div x-data="{ entry: byline }" class="min-w-0 rounded-lg border border-pb-border p-3 space-y-3" @keydown.escape.stop.prevent="finishCredit()">
+        <div class="grid min-w-0 gap-3 md:grid-cols-2">
+          <div class="min-w-0 space-y-1">
+            <label class="{{ label_type }}" for="credit-profile">Creator profile</label>
+            {{ dropdown_select(name="credit-profile-choice", trigger_id="credit-profile",
+                options_expression="profileChoices()", local_model="entry.profile",
+                local_on_change="pickCreditProfile()", search_label="Search credited profiles",
+                wrap_options=true, disabled_expression="busy") }}
+          </div>
+          <div class="min-w-0 space-y-1">
+            <label class="{{ label_type }}" for="credit-name">Credited as</label>
+            <input class="input-pb w-full" type="text" id="credit-name" x-model="entry.name"
+                   maxlength="255" autocomplete="off" @keydown.enter.prevent>
+          </div>
+          <div class="min-w-0 space-y-1">
+            <label class="{{ label_type }}" for="credit-target">Credit target</label>
+            {{ dropdown_select(name="credit-target-choice", trigger_id="credit-target",
+                options=[("issue","Issue"),("cover","Cover")], local_model="entry.target",
+                disabled_expression="busy") }}
+          </div>
+          <div class="min-w-0 space-y-1">
+            <label class="{{ label_type }}" for="credit-role">Add role</label>
+            {{ dropdown_select(name="credit-role-choice", trigger_id="credit-role",
+                options_expression="roleChoices(entry)", local_model="entry.role",
+                local_on_change="pickCreditRole()", search_label="Search roles", disabled_expression="busy") }}
+          </div>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <template x-for="role in entry.roles" :key="role">
+            <span class="pill pill-neutral max-w-full">
+              <span class="truncate" x-text="role"></span>
+              <button type="button" class="icon-btn shrink-0" :aria-label="'Remove role: ' + role"
+                      @click="entry.roles = entry.roles.filter(r => r !== role)">
+                <svg aria-hidden="true" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18L18 6"/></svg>
+              </button>
+            </span>
+          </template>
+        </div>
+        <p class="{{ helper_type }}" role="status" x-text="creditProblem()"></p>
+        <div class="flex flex-wrap gap-2">
+          <button type="button" class="btn-primary btn-sm" :disabled="!!creditProblem()" @click="updateCredits(field)">Apply credit</button>
+          <button type="button" class="btn-ghost btn-sm" @click="finishCredit()">Cancel credit</button>
+        </div>
+      </div>
+    </template>
+    <ul class="divide-y divide-pb-border" aria-label="Credited creators">
+      <template x-for="(row, index) in creditRows()" :key="index">
+        <li class="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+          <div class="min-w-0 flex-1 break-words">
+            <span class="font-medium" x-text="row.name"></span>
+            <p class="{{ helper_type }}" x-text="row.roles.join(', ') || 'Unspecified role'"></p>
+            <p class="{{ helper_type }}" x-show="row.profile !== 'auto'"
+               x-text="row.profile === 'local' ? 'Kept local' : creditProfile(row.profile)?.label || 'Review profile'"></p>
+          </div>
+          <div class="flex flex-wrap gap-1">
+            <button type="button" class="btn-ghost btn-sm" :id="'edit-credit-' + index"
+                    :aria-label="'Edit credit: ' + row.name" :disabled="!!byline" @click="startCredit(index)">Edit</button>
+            <button type="button" class="btn-ghost btn-sm" :aria-label="'Remove credit: ' + row.name"
+                    :disabled="!!byline" @click="updateCredits(field, index)">Remove</button>
+          </div>
+        </li>
+      </template>
+    </ul>
+  </fieldset>
+</template>

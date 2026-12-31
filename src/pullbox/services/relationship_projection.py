@@ -342,7 +342,11 @@ def _apply_decisions(
         options: tuple[issue_creator_links.Candidate, ...] = ()
         if review_id == cid or (active and record and record.decision == "confirmed"):
             options = issue_creator_links.candidates(
-                credit, claims, groups, record.profile_id if record else None
+                credit,
+                claims,
+                groups,
+                record.profile_id if record else None,
+                record.evidence_key if active and record else None,
             )
         review = issue_creator_links.Review(cid, credit, key, record, options)
         row.reviews[credit] = review

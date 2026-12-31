@@ -561,6 +561,18 @@ async def prepare_file_metadata(
         from pullbox.services.issue_library_editor import publication_for_locks
 
         publication = await publication_for_locks(session, binding.metadata, editor)
+        if (credit := editor.edits.get("credits")) and credit.billing:
+            from pullbox.schemas.metadata_credits import parse_credits
+            from pullbox.services import issue_credit_editor
+            from pullbox.services.issue_metadata_editor import custom_issue_value
+
+            assert isinstance(credit.value, str)
+            await issue_credit_editor.validate(
+                session,
+                issue_id,
+                parse_credits(custom_issue_value("credits", credit.value)),
+                credit.billing,
+            )
     if expected_series_id is not None and binding.metadata.series.local_id != expected_series_id:
         raise ArchiveMetadataRenderError("approval_changed")
     if (
@@ -2380,6 +2392,11 @@ async def write_file_metadata(
                     update={
                         "issue_only": True,
                         "issue_roster_updates": prepared.managed_replacements,
+                        "creator_assignments": (
+                            editor.edits["credits"].billing
+                            if editor and "credits" in editor.edits
+                            else None
+                        ),
                     }
                 )
             if job_id is not None:

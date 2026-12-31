@@ -39,6 +39,7 @@ from pullbox.schemas.metadata_snapshot import (
     MetadataValues,
 )
 from pullbox.schemas.publication import PublicationRead
+from pullbox.services import issue_credit_editor
 from pullbox.services.arc_inheritance import inherited_arcs
 from pullbox.services.issue_inheritance import issue_defaults
 from pullbox.services.issue_metadata_editor import (
@@ -52,7 +53,6 @@ from pullbox.services.issue_number_consolidation import can_transfer, consolidat
 from pullbox.services.issue_reference_pages import with_reference_pages
 from pullbox.services.metadata_assembly import assemble_metadata
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
-from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_editor_origins import publication_source, saved_field_sources
 from pullbox.services.metadata_entity_values import apply_issue_metadata_values
 from pullbox.services.metadata_issue_ratings import accepted_rating
@@ -93,7 +93,9 @@ def _snapshot(state: SeriesRefreshState) -> MetadataSnapshot:
 
 async def read_issue_library(session: AsyncSession, issue_id: int) -> IssueLibraryRead:
     state = await issue_editor_state(session, issue_id)
-    return library_read(state, await _publication(session, state))
+    result = library_read(state, await _publication(session, state))
+    result.creator_options = await issue_credit_editor.options(session, issue_id)
+    return result
 
 
 async def _publication(session: AsyncSession, state: SeriesRefreshState) -> PublicationRead:
@@ -336,7 +338,9 @@ async def save_issue_library(
         assert issue is not None
         apply_issue_metadata_values(issue, updated.values)
         if "credits" in review.edits:
-            await write_issue_credits(session, {issue_id: updated.values.credits})
+            await issue_credit_editor.save(
+                session, issue_id, updated.values.credits, review.edits["credits"].billing
+            )
         await save_metadata_baselines(
             session,
             [MetadataBaselineWrite(issue_id, updated, member.baseline_revision)],

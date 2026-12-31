@@ -14,6 +14,7 @@ from pullbox.models import Issue, LibraryFile, LibraryRoot, Series
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.providers.metadata.locg import CatalogPage, IssueDetails, LocgDiscovery, Publication
 from pullbox.services.locg_cache import LocgStore
+from tests.e2e.test_issue_credit_editor import expect_credits
 
 
 @pytest.mark.e2e
@@ -140,9 +141,7 @@ def test_explicit_locg_choice_and_saved_source(authed_page, seeded_server, monke
     assert reader.issue_details.await_count == 2
     credits.click(timeout=5000)
     dialog.get_by_role("menuitem", name="LOCG: Jo").click()
-    expect(dialog.get_by_label("New Creator credits", exact=True)).to_have_value(
-        "Jo | cover colorist"
-    )
+    expect_credits(dialog, ("Jo", "cover colorist"))
     assert not errors
 
 
@@ -229,8 +228,8 @@ def test_cached_locg_appearances_and_credits_save_and_reopen(
         dialog.get_by_role("menuitem", name=source).click()
 
     def check_values():
-        expect(dialog.get_by_label("New Creator credits", exact=True)).to_have_value(
-            "Jo | writer\nKai | artist, cover\nRae | cover colorist"
+        expect_credits(
+            dialog, ("Jo", "writer"), ("Kai", "artist, cover"), ("Rae", "cover colorist")
         )
         expect(dialog.get_by_label("New Characters", exact=True)).to_have_value("Batman\nRobin")
         expect(dialog.get_by_label("Universe name 1", exact=True)).to_have_value("Earth")

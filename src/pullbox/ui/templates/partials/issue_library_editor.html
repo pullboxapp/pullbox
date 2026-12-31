@@ -132,6 +132,7 @@
               <p class="{{ helper_type }}" x-show="projectingBarcode()">Review the calculated GTIN before saving. This file correction is protected from refresh.</p>
             </div>
           </template>
+          {% include "partials/issue_credit_editor.html" %}
           <template x-if="field.key === 'credits' && mode === 'file' && creditHelp()">
             <details class="{{ helper_type }}">
               <summary class="cursor-pointer {{ label_type }}">Supported creator roles</summary>

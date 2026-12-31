@@ -5,7 +5,7 @@ from collections.abc import Mapping, Sequence
 from sqlalchemy import delete, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from pullbox.models.creator import Creator, IssueCreator
+from pullbox.models.creator import Creator, IssueCreator, IssueCreatorDecision
 from pullbox.schemas.metadata_credits import MAX_CREDITS, MetadataCredit, parse_credits
 
 _BATCH = 200
@@ -97,6 +97,18 @@ async def replace_credit_links(
     # Deleting an unchanged junction row also deletes its issue-only decision.
     removed = [key for key, role in current.items() if desired.get(key) != role]
     for offset in range(0, len(removed), _BATCH):
+        # SQLite can reuse a cascaded decision's ID in this same transaction.
+        # Explicitly retire loaded decisions so the ORM won't return a stale one.
+        if any(isinstance(row, IssueCreatorDecision) for row in session.identity_map.values()):
+            await session.execute(
+                delete(IssueCreatorDecision)
+                .where(
+                    tuple_(IssueCreatorDecision.issue_id, IssueCreatorDecision.creator_id).in_(
+                        removed[offset : offset + _BATCH]
+                    )
+                )
+                .execution_options(synchronize_session="fetch")
+            )
         await session.execute(
             delete(IssueCreator).where(
                 tuple_(IssueCreator.issue_id, IssueCreator.creator_id).in_(

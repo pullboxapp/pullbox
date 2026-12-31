@@ -99,11 +99,35 @@ def _similar(name: str, label: str) -> bool:
     )
 
 
+def target(role: str, scope: str = "issue") -> str:
+    return "cover" if scope == "cover" or role == "cover" or role.startswith("cover ") else "issue"
+
+
+def editor_evidence(
+    credit: MetadataCredit, namespace: str, external_id: str, claims: list[Claim]
+) -> str | None:
+    """A deliberate credited-as alias needs direct evidence for every selected target."""
+    required = {target(r) for r in credit.role.split(", ")}
+    evidence = sorted(
+        {
+            c
+            for c in claims
+            if c[4] != LEGACY_CV
+            and c[3] in ("issue", "cover", "story", "production")
+            and target(canonical_role(c[2]), c[3]) in required
+        }
+    )
+    if {target(canonical_role(c[2]), c[3]) for c in evidence} != required:
+        return None
+    return fingerprint(("credited-as", namespace, external_id, evidence))
+
+
 def candidates(
     credit: MetadataCredit,
     claims: list[Claim],
     groups: dict[int, Group],
     preferred: int | None,
+    saved_evidence: str | None = None,
 ) -> tuple[Candidate, ...]:
     name = cover_key(credit.name)
     roles = set(credit.role.split(", "))
@@ -134,6 +158,15 @@ def candidates(
     # One choice per already linked group. Pin the particular attesting provider,
     # not its current group leader, which can change as more profiles arrive.
     choices: dict[int, Candidate] = {}
+    # An explicitly chosen byline can be unrelated to the profile's spelling.
+    # Only restore that exact decision, never offer this as an inferred match.
+    if preferred in groups and saved_evidence:
+        group = groups[preferred]
+        person = next(p for p in group if p.id == preferred)
+        direct = [c for c in claims if c[0] == preferred]
+        if editor_evidence(credit, person.namespace, person.external_id, direct) == saved_evidence:
+            labels = tuple(sorted({c[2] for c in direct}))
+            choices[group[0].id] = Candidate(person, group, labels, saved_evidence)
     for pid in sorted(evidence, key=lambda k: (k != preferred, people[k].label)):
         person = people[pid]
         group = groups[pid]
