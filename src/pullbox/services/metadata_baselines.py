@@ -26,6 +26,7 @@ from pullbox.models.metadata_baseline import (
 )
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
+from pullbox.services import subject_registry
 from pullbox.services.metadata_editions import accepted_edition, write_editions
 from pullbox.services.metadata_imprints import accepted_imprint, write_imprints
 from pullbox.services.metadata_issue_appearances import (
@@ -324,6 +325,7 @@ async def _save_group(
     rating_changes: dict[int, SavedRating | None] = {}
     appearance_changes: AppearanceLists = {}
     universe_changes: dict[int, UniversePairs] = {}
+    worlds: dict[tuple[int, int], tuple[str, str]] = {}
     arc_changes: dict[int, ArcReferences] = {}
     reference_changes: dict[int, References] = {}
     imprint_changes: dict[int, str | None] = {}
@@ -399,8 +401,12 @@ async def _save_group(
                 if before.get(field) != after.get(field):
                     appearance_changes[item.local_id, field] = after.get(field, [])
             universes = accepted_universes(item.snapshot)
-            if universes != accepted_universes(previous):
+            refs = subject_registry.world_refs(item.snapshot)
+            if universes != accepted_universes(previous) or refs != subject_registry.world_refs(
+                previous
+            ):
                 universe_changes[item.local_id] = universes
+                worlds.update({(item.local_id, p): ref for p, ref in refs.items()})
             arcs = accepted_arc_references(item.snapshot)
             if arcs != accepted_arc_references(previous):
                 arc_changes[item.local_id] = arcs
@@ -434,8 +440,13 @@ async def _save_group(
     await write_labels(session, label_changes, series=kind is MetadataEntityKind.SERIES)
     await write_title_entries(session, title_changes)
     await write_ratings(session, rating_changes)
+    subjects = set(universe_changes) | {
+        i for i, k in appearance_changes if k in ("teams", "locations")
+    }
+    retained = await subject_registry.local_subjects(session, subjects)
     await write_appearances(session, appearance_changes)
     await write_universes(session, universe_changes)
+    await subject_registry.index_issues(session, subjects, retained, worlds)
     await write_arc_references(session, arc_changes)
     await write_references(session, reference_changes)
     return results

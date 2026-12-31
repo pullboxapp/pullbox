@@ -69,7 +69,9 @@ def list_choices(
         if not isinstance(rows, list) or not 0 < len(rows) <= MAX_NAMES:
             continue
         names = tuple(name for _, name in cast_names(resource_names(rows), ()))
-        if len(names) == len(rows) and all("," not in name for name in names):
+        if len(names) == len(rows) and (
+            key != "characters" or all("," not in name for name in names)
+        ):
             choices[key] = names
             ids = tuple(resource_id(row.get("id")) for row in rows)
             known = [value for value in ids if value]

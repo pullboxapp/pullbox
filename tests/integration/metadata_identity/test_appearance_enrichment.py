@@ -79,8 +79,8 @@ async def setup(factory, monkeypatch, priority=2, *, path="/catalog/gcd.db"):
             characters=[{"id": 44, "name": "Wonder Woman"}, {"id": 55, "name": "Steve Trevor"}],
             locations=[{"id": 33, "name": "Themyscira"}],
             universes=[
-                {"name": "Earth", "designation": "001"},
-                {"name": "Earth", "designation": "2"},
+                {"id": 41, "name": "Earth", "designation": "001"},
+                {"id": 42, "name": "Earth", "designation": "2"},
             ],
         )
     )
@@ -176,6 +176,8 @@ async def test_priority_is_per_list_and_apply_is_idempotent(
         assert [row.designation for row in (await read_universes(db, [iid]))[iid]] == ["001", "2"]
         saved = await load_metadata_baseline(db, MetadataEntityKind.ISSUE, iid)
         assert all(o.provider_managed and o.copied_from for o in saved.snapshot.origins)
+        origin = next(o for o in saved.snapshot.origins if o.field == "universes")
+        assert origin.resource_ids == ("41", "42")
         assert not (await preview(db, sid)).proposal_count
 
 

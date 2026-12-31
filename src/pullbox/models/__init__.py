@@ -169,6 +169,7 @@ from pullbox.models.story_arc_sync import (
     StoryArcSyncWork,
     StoryArcSyncWorkState,
 )
+from pullbox.models.subject import LibrarySubject, SubjectMembership
 from pullbox.models.user import APIKey, User
 from pullbox.models.whats_new import WhatsNewCacheKind, WhatsNewReleaseCache
 from pullbox.utilities.models import (
@@ -293,6 +294,7 @@ __all__ = [
     "LibraryRoot",
     "LibraryRootPolicy",
     "LibraryRootPolicySource",
+    "LibrarySubject",
     "LocgEditionParent",
     "LogLevel",
     "MatchConfidence",
@@ -341,6 +343,7 @@ __all__ = [
     "StoryArcSyncReason",
     "StoryArcSyncWork",
     "StoryArcSyncWorkState",
+    "SubjectMembership",
     "SuggestionStatus",
     "SystemConfig",
     "TimestampMixin",

@@ -153,6 +153,13 @@ must be explainable from persisted library state without contacting a provider.
   use inferred work to establish another identity.
 - A team, location or universe needs a name and a local identity; preserve
   designations and disambiguation. A provider ID is not a prerequisite.
+  Share a subject only by type, source, typed resource ID and universe
+  context. A GCD group-name ID is not the group ID. Resolve it only with
+  an unambiguous group reference on that issue. Keep exact aliases on the
+  originating rows. A story credit or character affiliation is evidence,
+  not an accepted issue membership. Never merge local rows by spelling.
+  Keep the saved identity through manual reordering and exact retained
+  names (including the designation for universes), not by list position.
 - A local variant needs an issue and an identifying label. Portraits and
   cover uploads are optional. Never discard user assets on a cache rebuild.
 

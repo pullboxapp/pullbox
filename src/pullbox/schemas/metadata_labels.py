@@ -93,12 +93,18 @@ LABEL_XML_PATHS = {
 
 
 def selectable_labels(
-    value: object, *, metron_titles: bool = False, characters: bool = False
+    value: object,
+    *,
+    metron_titles: bool = False,
+    characters: bool = False,
+    places_or_teams: bool = False,
 ) -> bool:
     if value is None:
         return True
     try:
         adapter = _METRON_TITLES if metron_titles else _CHARACTERS if characters else _LABELS
+        if places_or_teams:
+            adapter = _KEYWORDS
         adapter.validate_python(value)
     except ValidationError:
         return False

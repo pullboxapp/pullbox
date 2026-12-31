@@ -3,7 +3,7 @@
 import hashlib
 import json
 from datetime import UTC, date, datetime
-from typing import cast
+from typing import Literal, cast
 from xml.etree.ElementTree import Element
 
 from pydantic import ValidationError
@@ -264,7 +264,10 @@ def _selectable(field: str, value: object) -> bool:
         return value is None or shared_score(value) is not None
     if field in LABEL_XML_PATHS or field == "series_groups" or field in METRON_TITLE_LISTS:
         return selectable_labels(
-            value, metron_titles=field in METRON_TITLE_LISTS, characters=field == "characters"
+            value,
+            metron_titles=field in METRON_TITLE_LISTS,
+            characters=field == "characters",
+            places_or_teams=field in ("teams", "locations"),
         )
     if field in {"story_arcs", "universes", "prices"}:
         return not isinstance(value, str)
@@ -363,9 +366,11 @@ def _retained_cast(
         return None
     if edit.source in {"library", "reset"}:
         return previous.retained_cast
-    if not edit.cast or not original or not isinstance(current, tuple):
+    if edit.selection or edit.source != "custom" or not original or not isinstance(current, tuple):
         return None
-    if current == original:
+    if previous.field == "characters" and not edit.cast:
+        return None
+    if current == original and edit.cast:
         return previous.retained_cast
     old = previous.retained_cast
     source = old.source if old else retained_source(previous)
@@ -381,6 +386,26 @@ def _retained_cast(
     return RetainedCast.model_validate(
         dict(source=source, names=names, resource_ids=keys if any(keys) else ())
     )
+
+
+def _world_ids(
+    edit: IssueMetadataEdit, previous: FieldOrigin | None, original: object, current: object
+) -> tuple[ResourceIds, Literal["metron_api", "gcd_local"] | None]:
+    if edit.selection:
+        return edit.selection.resource_ids, None
+    if not previous or not previous.resource_ids:
+        return (), None
+    if edit.source in {"library", "reset"}:
+        return previous.resource_ids, previous.retained_world_source
+    if edit.source != "custom" or not isinstance(original, tuple) or not isinstance(current, tuple):
+        return (), None
+    # A designation is part of the key. A moved entry keeps its ID; a renamed one does not.
+    by_pair = dict(zip(original, previous.resource_ids, strict=True))
+    ids = tuple(by_pair.get(pair) for pair in current)
+    source = previous.retained_world_source or previous.copied_from
+    if not any(ids) or source not in ("metron_api", "gcd_local"):
+        return (), None
+    return ids, "metron_api" if source == "metron_api" else "gcd_local"
 
 
 def _selected_ids(
@@ -645,6 +670,12 @@ def custom_issue_value(field: str, text: str) -> object:
                     f"Enter up to {MAX_ISSUE_CHARACTERS} distinct character names, one per line, "
                     "with up to 255 characters each."
                 )
+        elif field in ("teams", "locations"):
+            if not selectable_labels(value, places_or_teams=True):
+                raise IssueMetadataEditError(
+                    f"Enter up to 128 distinct {field}, one per line, "
+                    "with up to 255 characters each."
+                )
         elif not selectable_labels(value):
             raise IssueMetadataEditError(
                 f"Enter up to 128 distinct {field.replace('_', ' ')}, one per line, with no commas "
@@ -776,6 +807,11 @@ def apply_library_field(
             values[key] = state.publisher_names.imprint(
                 state.series.values.publisher, str(values[key])
             )
+    world_ids, world_source = (
+        _world_ids(edit, previous, member.values.universes, values.get(key))
+        if key == "universes"
+        else ((), None)
+    )
     origins[key] = FieldOrigin(
         field=key,
         domain=field_domain(MetadataEntityKind.ISSUE, key),
@@ -785,13 +821,16 @@ def apply_library_field(
         copied_from=copied_from,
         pinned_from=pin.scope if pin else None,
         rating_count=_selected_votes(key, edit, origins.get(key)),
-        resource_ids=_selected_ids(
+        retained_world_source=world_source,
+        resource_ids=world_ids
+        if key == "universes"
+        else _selected_ids(
             edit,
             origins.get(key),
             same_cast=bool(edit.cast and values[key] == member.values.characters),
         ),
-        retained_cast=_retained_cast(edit, previous, member.values.characters, values.get(key))
-        if key == "characters"
+        retained_cast=_retained_cast(edit, previous, getattr(member.values, key), values.get(key))
+        if key in ("characters", "teams", "locations")
         else None,
     )
     if key == "black_and_white":
@@ -1124,7 +1163,9 @@ def prepare_issue_editor(
                         "Enter an imprint of up to 255 printable characters, or choose Clear value."
                     )
                 if field in LABEL_XML_PATHS and not selectable_labels(
-                    options[edit.source], characters=field == "characters"
+                    options[edit.source],
+                    characters=field == "characters",
+                    places_or_teams=field in ("teams", "locations"),
                 ):
                     raise IssueMetadataEditError(
                         f"These {field} cannot be written to both formats. "
@@ -1155,6 +1196,11 @@ def prepare_issue_editor(
                 copied_from = (
                     pin.source if pin else issue_edit_source(metadata, field, edit, previous)
                 )
+            world_ids, world_source = (
+                _world_ids(edit, previous, metadata.issues[0].values.universes, values.get(field))
+                if field == "universes"
+                else ((), None)
+            )
             origins[field] = FieldOrigin(
                 field=field,
                 domain=field_domain(issue.entity_kind, field),
@@ -1164,7 +1210,10 @@ def prepare_issue_editor(
                 pinned_from=pinned_from,
                 copied_from=copied_from,
                 rating_count=_selected_votes(field, edit, previous, file_votes),
-                resource_ids=_selected_ids(
+                retained_world_source=world_source,
+                resource_ids=world_ids
+                if field == "universes"
+                else _selected_ids(
                     edit,
                     previous,
                     same_cast=bool(
@@ -1172,9 +1221,9 @@ def prepare_issue_editor(
                     ),
                 ),
                 retained_cast=_retained_cast(
-                    edit, previous, metadata.issues[0].values.characters, values.get(field)
+                    edit, previous, getattr(metadata.issues[0].values, field), values.get(field)
                 )
-                if field == "characters"
+                if field in ("characters", "teams", "locations")
                 else None,
             )
             if (

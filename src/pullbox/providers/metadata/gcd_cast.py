@@ -144,7 +144,7 @@ def load_local_cast(db: sqlite3.Connection, issue_id: int, profile: ProviderIssu
             and labels
             and len(labels) == len(by_name)
             and all(selected)
-            and selectable_labels(labels)
+            and selectable_labels(labels, places_or_teams=kind == "team")
         ):
             profile.list_choices[kind + "s"] = labels
     profile.featured_names, profile.resource_ids = cast, ids
@@ -170,3 +170,7 @@ def load_local_cast(db: sqlite3.Connection, issue_id: int, profile: ProviderIssu
     profile.universe_choices = universe_choices(
         [dict(name=row[1], designation=row[2]) for row in found]
     )
+    if profile.universe_choices:
+        refs = tuple(resource_id(row[0]) for row in found)
+        if any(refs):
+            profile.resource_ids["universes"] = refs

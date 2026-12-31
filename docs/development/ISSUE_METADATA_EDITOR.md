@@ -694,7 +694,8 @@ or a stale link does not produce an issue shortcut.
 | Community rating | Exact score from 0 to 5, up to two decimal places | CommunityRating | CommunityRating/AverageRating | Zero is a score; clearing removes the rating. Metron's optional RatingCount stays only with the same numeric average. |
 | Tags | Preserved | Tags, comma-separated | Tags/Tag | The Issue editor leaves each document's tags and resource IDs unchanged. |
 | Characters | Up to 512 distinct names, maximum 255 characters each | Characters | Characters/Character | One row per name. A name can contain a comma. Profile choices are local to the issue. |
-| Genres, teams, locations | Up to 128 distinct labels per list, maximum 255 characters each | Genre, Teams, Locations | Genres/Genre, Teams/Team, Locations/Location | One label per line, without commas. |
+| Genres | Up to 128 distinct labels, maximum 255 characters each | Genre | Genres/Genre | One label per line, without commas. |
+| Teams, locations | Up to 128 distinct names per list, maximum 255 characters each | Teams, Locations | Teams/Team, Locations/Location | One name per line. Commas are part of a name. |
 | Issue number, native provider IDs | Identity | Number/Web | Number/IDs | Protected; use validated provider linking |
 | Reference links | Ordered public HTTP(S) URLs, at most one primary | Web | URLs/URL with optional primary flag | Preview, reorder, correct, select from an XML document or clear. Provider links stay in their own document. |
 | Edition barcodes | Check digit and format | GTIN | GTIN/ISBN, GTIN/UPC | Edit either native identifier independently; explicitly select which one to use in an empty ComicInfo field. Does not change any provider match. |
@@ -877,8 +878,11 @@ has no corresponding universe field.
 Genres, characters, teams and locations preserve the selected order.
 Characters, teams and locations are queryable library lists even without a
 comic. Selecting a provider list retains its unambiguous typed resource IDs;
-changing only the lock keeps them. Manual replacements and file choices do
-not inherit provider IDs. The file writer still treats XML IDs separately.
+changing only the lock keeps them. When editing Teams or Locations, an
+unchanged name keeps its association even if moved. Universes need an
+exact name and designation. Adding, renaming or re-entering a removed
+name does not claim a provider ID. Choosing a different source replaces
+the list; it does not transfer IDs by position. XML IDs remain separate.
 Within each field, an exact retained label keeps its Metron resource ID,
 a renamed label starts without one, and ambiguous duplicate IDs are never
 reassigned. A saved list override does not authorize overwriting later
@@ -924,8 +928,8 @@ Pullbox writes a name containing a comma in quotes in ComicInfo.xml:
 `Lois Lane, "Brainiac 419,732"` represents two characters. Without the
 quotes, the same text represents three entries. Pullbox does not guess
 which names to join. When the lists disagree, select the correct source
-or edit the names before saving. For genres, teams and locations, replace
-or clear a label containing a comma instead of copying it to ComicInfo.xml.
+or edit the names before saving. The same rule applies to teams and locations:
+`"Capes, Inc", Guardians` represents two teams. Genre labels still cannot contain commas.
 
 ## Safety Boundary
 

@@ -157,7 +157,7 @@ async def test_gcd_local_cast_only_uses_active_stories_for_the_requested_issue(t
     detail = (await adapter.issue("10")).data
     assert _values(detail)["characters"] == "Wolverine"
     assert _values(detail)["teams"] == "X-Men"
-    assert detail.resource_ids == {"characters": ("101",), "teams": ("111",)}
+    assert detail.resource_ids == {"characters": ("101",), "teams": ("111",), "universes": ("81",)}
     assert detail.list_choices == {"characters": ("Wolverine",), "teams": ("X-Men",)}
     assert [entry.label() for entry in detail.universe_choices] == ["Earth (designation: 001)"]
     assert detail.featured_names == (

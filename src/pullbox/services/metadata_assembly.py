@@ -286,7 +286,14 @@ def _candidate_values(
     if isinstance(candidate, ProviderIssueRead) and fields:
         for key in APPEARANCE_FIELDS:
             names = candidate.list_choices.get(key)
-            if key not in fields or not names or not selectable_labels(names):
+            if (
+                key not in fields
+                or not names
+                or not selectable_labels(
+                    names,
+                    places_or_teams=key in ("teams", "locations"),
+                )
+            ):
                 continue
             ids = candidate.resource_ids.get(key, ())
             known = [identifier for identifier in ids if identifier]
@@ -495,7 +502,13 @@ def assemble_metadata(
             if edited or not (
                 prior
                 and prior.user_override
-                and (prior.copied_from or prior.pinned_from or field == "community_rating")
+                and (
+                    prior.copied_from
+                    or prior.pinned_from
+                    or prior.retained_cast
+                    or prior.retained_world_source
+                    or field == "community_rating"
+                )
             ):
                 chosen = FieldOrigin(
                     field=field, domain=domain, observed_at=now, user_override=True
@@ -612,7 +625,7 @@ def assemble_metadata(
                         copied_from=source if managed_list else None,
                         provider_managed=managed_list,
                         resource_ids=candidate.resource_ids.get(field, ())
-                        if isinstance(candidate, ProviderIssueRead) and field in APPEARANCE_FIELDS
+                        if isinstance(candidate, ProviderIssueRead) and field in APPEARANCE_GROUP
                         else (),
                         source_updated_at=candidate.source_updated_at,
                         observed_at=now,

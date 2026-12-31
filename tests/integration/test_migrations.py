@@ -211,6 +211,45 @@ def test_intervention_decisions_upgrade_and_downgrade(alembic_cfg):
         engine.dispose()
 
 
+def test_subject_backfill_respects_types_and_does_not_claim_local_names(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "b93867ef8901")
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as conn:
+            _insert_download_history_issue(conn)
+            conn.execute(
+                text(
+                    "INSERT INTO issue_appearances(issue_id,kind,name,position,source,resource_id) "
+                    "VALUES "
+                    "(1,'teams','North',0,'metron_api','5'),"
+                    "(1,'locations','North',0,'metron_api','5'),"
+                    "(1,'teams','Other',1,'comicvine_api','5'),"
+                    "(1,'characters','North',0,NULL,NULL)"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO issue_universes(issue_id,position,name,designation) VALUES "
+                    "(1,0,'Earth','1'),(1,1,'Earth','2')"
+                )
+            )
+        command.upgrade(cfg, "head")
+        with engine.connect() as conn:
+            assert conn.scalar(text("SELECT count(*) FROM library_subjects")) == 5
+            assert (
+                conn.scalar(text("SELECT count(DISTINCT subject_id) FROM subject_memberships")) == 5
+            )
+            assert conn.scalar(text("SELECT count(*) FROM issue_appearances")) == 4
+            assert (
+                conn.scalar(text("SELECT count(*) FROM library_subjects WHERE source IS NULL")) == 2
+            )
+        with pytest.raises(RuntimeError, match="discard subject identities"):
+            command.downgrade(cfg, "b93867ef8901")
+    finally:
+        engine.dispose()
+
+
 def test_issue_character_decisions_upgrade_and_guarded_downgrade(alembic_cfg):
     cfg, sync_url = alembic_cfg
     command.upgrade(cfg, "b82756de7890")
@@ -954,7 +993,8 @@ def test_issue_universe_upgrade_keeps_only_accepted_ordered_pairs(alembic_cfg):
                     {"id": issue, "payload": payload},
                 )
                 snapshots.append((issue, 4, payload))
-        command.upgrade(cfg, "head")
+        # Exercise the original universe guard before the subject registry owns rows.
+        command.upgrade(cfg, "b93867ef8901")
         with engine.connect() as db:
             assert db.execute(
                 text(
@@ -1039,7 +1079,8 @@ def test_issue_appearances_upgrade_only_projects_accepted_names(alembic_cfg):
                 ),
                 {"id": issue, "payload": payload},
             )
-        command.upgrade(cfg, "head")
+        # Exercise the original appearance guard before the subject registry owns rows.
+        command.upgrade(cfg, "b93867ef8901")
         with engine.connect() as db:
             assert db.execute(
                 text(
@@ -4372,7 +4413,9 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["b93867ef8901"]
+        assert script.get_heads() == ["d15a890ba123"]
+        assert script.get_revision("d15a890ba123").down_revision == "c04978fa9012"
+        assert script.get_revision("c04978fa9012").down_revision == "b93867ef8901"
         assert script.get_revision("b93867ef8901").down_revision == "b82756de7890"
         assert script.get_revision("b82756de7890").down_revision == "b71645cd6789"
         assert script.get_revision("b71645cd6789").down_revision == "a60534bc5678"

@@ -218,8 +218,11 @@ def _parts(value: str | None) -> tuple[str, ...]:
     return tuple(part.strip() for part in value.split(",") if part.strip()) if value else ()
 
 
+_QUOTED_LISTS = {"Characters", "Teams", "Locations"}
+
+
 def comicinfo_labels(path: str, values: tuple[str, ...]) -> str:
-    if path != "Characters" or not any("," in name for name in values):
+    if path not in _QUOTED_LISTS or not any("," in name for name in values):
         return ", ".join(values)
     return ", ".join(
         '"' + name.replace('"', '""') + '"' if "," in name or '"' in name else name
@@ -230,7 +233,7 @@ def comicinfo_labels(path: str, values: tuple[str, ...]) -> str:
 def embedded_labels(root: ET.Element, path: str) -> tuple[str, ...]:
     if "/" not in path:
         text = root.findtext(path)
-        if path == "Characters" and text and '"' in text:
+        if path in _QUOTED_LISTS and text and '"' in text:
             # Interpret only our canonical quoted form. Never merge legacy unquoted names.
             try:
                 names = tuple(next(csv.reader([text], strict=True, skipinitialspace=True)))
@@ -854,7 +857,7 @@ def review_preserved_roots(
             continue
         left = embedded_labels(ci, field)
         right = tuple((n.text or "").strip() for n in mi.findall(path))
-        if any(not value or ("," in value and field != "Characters") for value in right):
+        if any(not value or ("," in value and field not in _QUOTED_LISTS) for value in right):
             key = cast("SharedXmlField", f"xml.{field}")
             if key not in choices:
                 label = SHARED_FIELD_LABELS[field]
@@ -984,7 +987,7 @@ def coordinate_preserved_fields(
             continue
         left = embedded_labels(ci, ci_tag)
         right = tuple((node.text or "").strip() for node in mi.findall(mi_path))
-        if any(not value or ("," in value and ci_tag != "Characters") for value in right):
+        if any(not value or ("," in value and ci_tag not in _QUOTED_LISTS) for value in right):
             raise ArchiveMetadataRenderError("unsupported_content", ci_tag)
         if left and right and left != right:
             raise ArchiveMetadataRenderError("unreconciled_field", ci_tag)

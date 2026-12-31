@@ -27,7 +27,7 @@ def accepted_appearances(snapshot: MetadataSnapshot | None) -> dict[str, list[Ap
             continue
         ids = origin.resource_ids or (None,) * len(names)
         source = origin.copied_from
-        if field == "characters" and (kept := origin.retained_cast) and kept.resource_ids:
+        if (kept := origin.retained_cast) and kept.resource_ids:
             by_name = dict(zip(kept.names, kept.resource_ids, strict=True))
             ids = tuple(by_name.get(name) for name in names)
             source = MetadataSource(kept.source)

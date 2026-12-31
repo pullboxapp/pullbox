@@ -8,7 +8,7 @@ from urllib.parse import unquote, urlsplit
 
 from pullbox.core.comicinfo_text import selectable_single_line
 from pullbox.core.edition_evidence import EditionPrinting, isbn_fact
-from pullbox.core.featured_names import cast_names, list_choices, resource_names
+from pullbox.core.featured_names import cast_names, list_choices, resource_id, resource_names
 from pullbox.core.genres import genre_name
 from pullbox.core.html_sanitizer import sanitize_rich_html
 from pullbox.core.issue_barcodes import exact_cover_code
@@ -359,7 +359,13 @@ def issue_detail(value: object) -> ProviderIssueRead:
     result.list_choices, result.resource_ids = list_choices(
         row.get("characters"), row.get("teams"), row.get("locations")
     )
-    result.universe_choices = universe_choices(row.get("universes"))
+    worlds = row.get("universes")
+    result.universe_choices = universe_choices(worlds)
+    if result.universe_choices and isinstance(worlds, list):
+        ids = tuple(resource_id(world.get("id")) for world in worlds)
+        known = [key for key in ids if key]
+        if known and len(known) == len(set(known)):
+            result.resource_ids["universes"] = ids
     result.featured_names = cast_names(
         resource_names(row.get("characters")), resource_names(row.get("teams"))
     )

@@ -294,8 +294,8 @@ class MetadataValues(BaseModel):
     scan_information: str | None = Field(default=None, exclude_if=lambda v: v is None)
     genres: IssueLabels | None = Field(default=None, exclude_if=lambda v: v is None)
     characters: CharacterList | None = Field(default=None, exclude_if=lambda v: v is None)
-    teams: IssueLabels | None = Field(default=None, exclude_if=lambda v: v is None)
-    locations: IssueLabels | None = Field(default=None, exclude_if=lambda v: v is None)
+    teams: IssueTextList | None = Field(default=None, exclude_if=lambda v: v is None)
+    locations: IssueTextList | None = Field(default=None, exclude_if=lambda v: v is None)
     image_url: str | None = Field(default=None, max_length=500)
     credits: MetadataCredits | None = None
 
@@ -509,6 +509,9 @@ class FieldOrigin(BaseModel):
     rating_count: RatingCount | None = Field(default=None, exclude_if=lambda v: v is None)
     resource_ids: AppearanceIds = Field(default=(), exclude_if=lambda v: not v)
     retained_cast: RetainedCast | None = Field(default=None, exclude_if=lambda v: v is None)
+    retained_world_source: Literal["metron_api", "gcd_local"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     derivation: Literal["classification", "lifecycle", "catalog", "normalization"] | None = None
     embedded_documents: tuple[EmbeddedDocument, ...] = ()
     passive_release: PassiveReleaseOrigin | None = None
@@ -561,19 +564,29 @@ class MetadataSnapshot(BaseModel):
                 raise ValueError("Votes must belong to the selected MetronInfo rating.")
             if origin.retained_cast and (
                 self.entity_kind != MetadataEntityKind.ISSUE
-                or origin.field != "characters"
+                or origin.field not in APPEARANCE_FIELDS
                 or origin.copied_from
                 or origin.source
                 or origin.resource_ids
-                or not set(origin.retained_cast.names) <= set(self.values.characters or ())
+                or not set(origin.retained_cast.names)
+                <= set(getattr(self.values, origin.field) or ())
             ):
-                raise ValueError("Retained cast evidence must belong to a custom character list.")
+                raise ValueError("Retained cast evidence must belong to a custom appearance list.")
+            if origin.retained_world_source and (
+                origin.field != "universes"
+                or origin.source
+                or origin.copied_from
+                or not origin.resource_ids
+            ):
+                raise ValueError("Retained universe IDs require a custom universe list.")
             if origin.resource_ids:
                 known = [key for key in origin.resource_ids if key]
+                provider = origin.retained_world_source or origin.copied_from
                 if (
                     self.entity_kind != MetadataEntityKind.ISSUE
-                    or origin.field not in APPEARANCE_FIELDS
-                    or origin.copied_from
+                    or origin.field not in (*APPEARANCE_FIELDS, "universes")
+                    or (origin.field == "universes" and provider == MetadataSource.COMICVINE_API)
+                    or provider
                     not in (
                         MetadataSource.COMICVINE_API,
                         MetadataSource.METRON_API,

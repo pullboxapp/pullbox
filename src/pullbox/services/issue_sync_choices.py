@@ -21,6 +21,7 @@ from pullbox.schemas.metadata_snapshot import (
     MetadataSnapshot,
     field_domain,
 )
+from pullbox.services.archive_metadata_preservation import embedded_labels
 from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReconciliation
 from pullbox.services.issue_metadata_editor import custom_issue_value, display_editor_value
 from pullbox.services.metadata_editor_origins import choice_proof
@@ -37,7 +38,9 @@ def repeated_labels(
     if not nodes:
         return None
     raw = nodes[0].text or ""
-    labels = tuple(part.strip() for part in raw.split(","))
+    labels = (
+        embedded_labels(ci, tag) if '"' in raw else tuple(part.strip() for part in raw.split(","))
+    )
     if len({name.casefold() for name in labels}) == len(labels):
         return None
     key = tag.lower()

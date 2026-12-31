@@ -270,6 +270,10 @@ async def project_unlink(
                     o.retained_cast.source in _sources(ref) for ref in removed
                 ):
                     o = o.model_copy(update={"retained_cast": None})
+                if o.retained_world_source and any(
+                    o.retained_world_source in _sources(ref) for ref in removed
+                ):
+                    o = o.model_copy(update={"retained_world_source": None, "resource_ids": ()})
                 origins.append(o)
                 continue
             key = o.field

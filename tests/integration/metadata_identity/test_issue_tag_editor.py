@@ -218,8 +218,8 @@ async def test_genre_edit_preserves_ids_by_field_and_requires_fresh_review(
     [
         ("genres", "Genre", "Genres", "Genre", False),
         ("characters", "Characters", "Characters", "Character", True),
-        ("teams", "Teams", "Teams", "Team", False),
-        ("locations", "Locations", "Locations", "Location", False),
+        ("teams", "Teams", "Teams", "Team", True),
+        ("locations", "Locations", "Locations", "Location", True),
     ],
 )
 async def test_list_selection_never_splits_or_guesses_an_id(
@@ -277,9 +277,13 @@ async def test_list_selection_never_splits_or_guesses_an_id(
             assert archive.read("page.jpg") == b"page bytes"
 
 
-async def test_character_with_comma_keeps_one_name_and_id_after_file_review(
-    identity_probe_db, tmp_path
+@pytest.mark.parametrize(
+    ("tag", "child"), [("Characters", "Character"), ("Teams", "Team"), ("Locations", "Location")]
+)
+async def test_name_with_comma_keeps_one_name_and_id_after_file_review(
+    identity_probe_db, tmp_path, tag, child
 ):
+    key = tag.lower()
     _, factory, _ = identity_probe_db
     async with prepared(factory, tmp_path) as (path, _, plan):
         issue = plan.target.binding.metadata.issues[0].local_id
@@ -289,29 +293,29 @@ async def test_character_with_comma_keeps_one_name_and_id_after_file_review(
             path,
             "",
             "",
-            ci_extra="<Characters>Lois Lane, Brainiac 419,732</Characters>",
-            mi_extra="<Characters><Character>Lois Lane</Character>"
-            '<Character id="3">Brainiac 419,732</Character></Characters>',
+            ci_extra=f"<{tag}>Lois Lane, Brainiac 419,732</{tag}>",
+            mi_extra=f"<{tag}><{child}>Lois Lane</{child}>"
+            f'<{child} id="3">Brainiac 419,732</{child}></{tag}>',
         )
         report = await preview(factory, issue)
-        row = next(f for f in report.editor_fields if f.key == "issue.characters")
+        row = next(f for f in report.editor_fields if f.key == f"issue.{key}")
         assert row.differs and not report.ready
         options = {o.source: o.value for o in row.options if o.selectable}
         assert options["ComicInfo.xml"] == "Lois Lane\nBrainiac 419\n732"
         assert options["MetronInfo.xml"] == "Lois Lane\nBrainiac 419,732"
 
-        assert await edit(factory, issue, {"characters": {"source": "MetronInfo.xml"}}) == "written"
+        assert await edit(factory, issue, {key: {"source": "MetronInfo.xml"}}) == "written"
         with ZipFile(path) as archive:
             ci = ET.fromstring(archive.read("ComicInfo.xml"))
             mi = ET.fromstring(archive.read("MetronInfo.xml"))
-            assert ci.findtext("Characters") == 'Lois Lane, "Brainiac 419,732"'
-            assert [(n.text, n.get("id")) for n in mi.findall("Characters/Character")] == [
+            assert ci.findtext(tag) == 'Lois Lane, "Brainiac 419,732"'
+            assert [(n.text, n.get("id")) for n in mi.findall(f"{tag}/{child}")] == [
                 ("Lois Lane", None),
                 ("Brainiac 419,732", "3"),
             ]
             assert archive.read("page.jpg") == b"page bytes"
         reopened = await preview(factory, issue)
-        row = next(f for f in reopened.editor_fields if f.key == "issue.characters")
+        row = next(f for f in reopened.editor_fields if f.key == f"issue.{key}")
         assert row.current == "Lois Lane\nBrainiac 419,732" and not row.differs
 
 

@@ -31,7 +31,11 @@ from pullbox.services import editor_observations as observations
 from pullbox.services import gcd_variants, locg_issue_editor
 from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, recheck_standalone_issue
 from pullbox.services.issue_library_editor import issue_editor_state
-from pullbox.services.issue_metadata_editor import custom_issue_value, display_editor_value
+from pullbox.services.issue_metadata_editor import (
+    custom_issue_value,
+    display_editor_value,
+    structured_rows,
+)
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_editions import EDITION_FIELDS
 from pullbox.services.metadata_editor_origins import featured_choices, sign_comparison
@@ -149,6 +153,11 @@ def _apply_choices(row: ComparisonSource, profile: ProviderIssueRead, issue_id: 
         and key in row.values
         and len(ids) == len(row.values[key].splitlines())
     }
+    if worlds := structured_rows(profile.universe_choices):
+        row.values["universes"] = display_editor_value(profile.universe_choices)
+        row.structured["universes"] = worlds
+        if (ids := profile.resource_ids.get("universes")) and len(ids) == len(worlds):
+            row.resource_ids["universes"] = ids
     row.featured_choices = featured_choices(
         profile.featured_names,
         issue_id,

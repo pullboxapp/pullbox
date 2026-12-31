@@ -13,6 +13,7 @@ from pullbox.services.creator_registry import index_credits, locg_stories
 from pullbox.services.metadata_content_appearances import save_content_appearances
 from pullbox.services.metadata_content_attribution import save_content_attribution
 from pullbox.services.metadata_content_references import save_content_references
+from pullbox.services.subject_registry import index_content
 
 
 async def save_issue_contents(
@@ -117,4 +118,6 @@ async def save_index(
             await save_content_references(session, by_id)
         if source in ("locg", "gcd_local"):
             await index_stories(session, issue_id, source, external_id, series_external_id, by_id)
+        if any(a.kind != "characters" or a.teams for e in entries for a in e.appearances):
+            await index_content(session, issue_id)
         await retire_unused(session, previous)
