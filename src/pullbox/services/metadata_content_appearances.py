@@ -41,7 +41,7 @@ def _complete(saved: list[ContentAppearance], wanted: list[IndexedAppearance]) -
 
 
 async def save_content_appearances(
-    session: AsyncSession, entries: dict[int, IndexedContent]
+    session: AsyncSession, entries: dict[int, IndexedContent], *, missing_only: bool = False
 ) -> set[int]:
     """Return prior profile IDs for a last-reference check after reindexing."""
     wanted: dict[tuple[int, str], list[IndexedAppearance]] = defaultdict(list)
@@ -71,7 +71,7 @@ async def save_content_appearances(
     rows: list[dict[str, object]] = []
     for key, appearances in wanted.items():
         prior = existing[key]
-        if not _complete(prior, appearances):
+        if (missing_only and prior) or not _complete(prior, appearances):
             continue
         if teams and key[1] == "characters":
             current = {a.external_id: a for a in appearances}

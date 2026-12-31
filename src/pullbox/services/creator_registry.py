@@ -181,6 +181,7 @@ async def index_credits(
     entries: tuple[CreatorEvidence, ...],
     *,
     cover_upc: str | None = None,
+    missing_content_only: bool = False,
 ) -> None:
     """Caller owns transaction and source revision recheck. Never replace a shortened list."""
     if not entries:
@@ -197,6 +198,8 @@ async def index_credits(
     # LOCG supplies story and issue billing independently. Never compare one
     # against the other, or let a truncated scope replace its saved evidence.
     for content in (True, False):
+        if missing_content_only and not content:
+            continue
         group = {k: c for k, c in by_key.items() if (c.content_external_id is not None) == content}
         if not group:
             continue
@@ -217,6 +220,17 @@ async def index_credits(
         if any(getattr(row, k) != v for row in existing.values() for k, v in binding.items()):
             continue
         missing = {k: row for k, row in existing.items() if k not in group}
+        start = 0
+        if missing_content_only:
+            # A recovered occurrence can supply new billing, not change the scope,
+            # name, position or cover association of any previously indexed credit.
+            if missing:
+                continue
+            known = {row.content_external_id for row in existing.values()}
+            group = {k: c for k, c in group.items() if c.content_external_id not in known}
+            if not group:
+                continue
+            start = max((row.position for row in existing.values()), default=-1) + 1
         if missing:
             # Reproduce the entire historic key, changing just the spelling.
             # Don't rekey rows until the whole response passes the truncation check.
@@ -235,7 +249,7 @@ async def index_credits(
                 await db.delete(row)
         people = await ensure_profiles(db, namespace, {c.person_id: c for c in group.values()})
         added = []
-        for position, (key, c) in enumerate(group.items()):
+        for position, (key, c) in enumerate(group.items(), start):
             values = c.model_dump(
                 exclude={"name", "person_id", "resource_url", "image_url", "page_assignment"}
             )

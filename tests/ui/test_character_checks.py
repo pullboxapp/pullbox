@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import select, update
 
 from pullbox.core.metadata_identity import IdentityNamespace
-from pullbox.models import Issue, LibraryCharacter
+from pullbox.models import Issue, IssueContent, LibraryCharacter
 from pullbox.models.metadata_identity import (
     IssueExternalIdentity,
     IssueProviderObservation,
@@ -91,6 +91,9 @@ async def test_catalog_check_requires_verified_evidence(sec_db, tmp_path, monkey
             assert await discovery.discover(db, plan.targets[0]) == (SourceStatus.NOT_QUERIED, 0)
         if case != "cast":
             assert not await db.scalar(select(LibraryCharacter))
+        assert set(await db.scalars(select(IssueContent.external_id))) == (
+            {"101", "102", "103"} if case in ("cast", "empty") else set()
+        )
 
 
 @pytest.mark.parametrize("change", ["dump", "issue", "parent", "number", "policy"])

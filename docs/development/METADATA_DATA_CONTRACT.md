@@ -139,6 +139,13 @@ must be explainable from persisted library state without contacting a provider.
   entries. Distinguish stories (including remastered stories) from text
   stories, previews, excerpts and other supplemental material. Preview-only
   appearances stay with that entry, not the main issue cast.
+- Creator and character discovery retain the complete verified content
+  index, including entries without the requested credits. A verified empty
+  roster is not an empty index. Complete missing entries and relationships
+  only; do not replace saved lists, reinterpret existing types, or change
+  accepted issue fields. Require the current issue and parent links and
+  reject a shortened, ambiguous or reordered index. Preserve uncertain
+  credits as evidence, not confirmed creator identities.
 - Count the same linked character in a sole LOCG and GCD Local comic story
   once when their titles agree (including two untitled entries) and at least
   three independent creator identities share matching roles, including a

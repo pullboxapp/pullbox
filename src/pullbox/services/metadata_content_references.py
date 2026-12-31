@@ -10,7 +10,9 @@ from pullbox.models import ContentArcReference, ContentReprint
 from pullbox.schemas.metadata_sources import IndexedContent, IndexedReprint
 
 
-async def _save_arcs(session: AsyncSession, entries: dict[int, IndexedContent]) -> None:
+async def _save_arcs(
+    session: AsyncSession, entries: dict[int, IndexedContent], *, missing_only: bool
+) -> None:
     wanted = {key: e.arc_references for key, e in entries.items() if e.arc_references}
     if not wanted:
         return
@@ -29,7 +31,7 @@ async def _save_arcs(session: AsyncSession, entries: dict[int, IndexedContent]) 
             current = prior.get(arc_id)
             if current is None:
                 additions.append(dict(content_id=key, **arc.model_dump()))
-            else:
+            elif not missing_only:
                 current.name = arc.name
                 if arc.disambiguation is not None:
                     current.disambiguation = arc.disambiguation
@@ -51,9 +53,9 @@ def _same_endpoint(saved: ContentReprint, link: IndexedReprint) -> bool:
 
 
 async def save_content_references(
-    session: AsyncSession, entries: dict[int, IndexedContent]
+    session: AsyncSession, entries: dict[int, IndexedContent], *, missing_only: bool = False
 ) -> None:
-    await _save_arcs(session, entries)
+    await _save_arcs(session, entries, missing_only=missing_only)
     wanted = {key: e.reprints for key, e in entries.items() if e.reprints}
     if not wanted:
         return
@@ -83,7 +85,7 @@ async def save_content_references(
                 current = prior.get(rid)
                 if current is None:
                     additions.append(dict(content_id=key, **link.model_dump()))
-                else:
+                elif not missing_only:
                     if link.notes is not None:
                         current.notes = link.notes
                     if link.related_story_external_id is not None:

@@ -44,7 +44,9 @@ def _complete_credits(saved: list[ContentCredit], new: tuple[ContentAttribution,
     return True
 
 
-async def _save_credits(session: AsyncSession, entries: dict[int, IndexedContent]) -> None:
+async def _save_credits(
+    session: AsyncSession, entries: dict[int, IndexedContent], *, missing_only: bool
+) -> None:
     wanted = {key: entry.credits for key, entry in entries.items() if entry.credits}
     if not wanted:
         return
@@ -59,7 +61,7 @@ async def _save_credits(session: AsyncSession, entries: dict[int, IndexedContent
     rows: list[dict[str, object]] = []
     for key, credits in wanted.items():
         prior = existing[key]
-        if not _complete_credits(prior, credits):
+        if (missing_only and prior) or not _complete_credits(prior, credits):
             continue
         # Profile URLs travel in the cached billing, not on individual story credit rows.
         values = [item.model_dump(exclude={"person_url", "portrait_url"}) for item in credits]
@@ -81,9 +83,9 @@ async def _save_credits(session: AsyncSession, entries: dict[int, IndexedContent
 
 
 async def save_content_attribution(
-    session: AsyncSession, entries: dict[int, IndexedContent]
+    session: AsyncSession, entries: dict[int, IndexedContent], *, missing_only: bool = False
 ) -> None:
-    await _save_credits(session, entries)
+    await _save_credits(session, entries, missing_only=missing_only)
     wanted: dict[tuple[int, str], list[tuple[str | None, str]]] = {}
     for key, entry in entries.items():
         if entry.genres:
@@ -108,7 +110,7 @@ async def save_content_attribution(
     changes = {}
     for key_kind, labels in wanted.items():
         prior = existing[key_kind]
-        if prior == labels or len(prior) > len(labels):
+        if (missing_only and prior) or prior == labels or len(prior) > len(labels):
             continue
         if not {i for i, _ in prior} <= {i for i, _ in labels}:
             continue

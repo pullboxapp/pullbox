@@ -394,6 +394,12 @@ def _locg_credits(detail: IssueDetails) -> tuple[CreatorEvidence, ...]:
     return detail.creator_credits + creator_registry.locg_stories(detail.contents)
 
 
+def _locg_creator_proof(detail: IssueDetails) -> str:
+    return _digest(
+        (_credit_proof(_locg_credits(detail), detail.upc), _story_proof(detail.contents))
+    )
+
+
 def _credit_proof(entries: tuple[CreatorEvidence, ...], upc: str | None = None) -> str:
     facts = [item.model_dump(mode="json") for item in entries]
     edition = creator_registry.exact_cover_code(upc)
@@ -484,11 +490,7 @@ async def _batch(
             targets.append(row.target("saved", saved[row.binding.id]))
         elif row.source == "locg":
             if info := locg.get(row.id):
-                proof = (
-                    _credit_proof(_locg_credits(info), info.upc)
-                    if creators
-                    else _story_proof(info.contents)
-                )
+                proof = _locg_creator_proof(info) if creators else _story_proof(info.contents)
                 targets.append(row.target("cache", proof))
         elif row.source == _GCD:
             if checked.get(row.binding.id) == SourceStatus.EMPTY:
@@ -664,6 +666,7 @@ async def _index_creators(
 ) -> int | None:
     source = link.source
     upc = None
+    entries: tuple[IndexedContent, ...] = ()
     if mode == "saved":
         if source == "comicvine_api":
             source = creator_registry.LEGACY_CV
@@ -671,16 +674,27 @@ async def _index_creators(
         items = (await _saved_creators(db, [link])).get(link.binding.id, ())
     elif mode == "cache" and source == "locg":
         hit = (await _locg(db, [link], creators=True)).get(link.id)
-        items = _locg_credits(hit) if hit else ()
-        upc = hit.upc if hit else None
+        if not hit or _locg_creator_proof(hit) != proof:
+            return None
+        items = _locg_credits(hit)
+        upc = hit.upc
+        entries = hit.contents
     elif detail:
         if is_gcd_unnumbered(detail):
             await recheck_standalone_issue(db, reader, link.series_id, link.id)
         items = detail.creator_credits
         upc = detail.edition_choices.upc if detail.edition_choices else None
+        if source == _GCD:
+            entries = detail.indexed_contents or ()
     else:
         return None
-    if not items or (mode in ("saved", "cache") and _credit_proof(items, upc) != proof):
+    if not items or (mode == "saved" and _credit_proof(items) != proof):
+        return None
+    if mode != "saved" and source in ("locg", "gcd_local"):
+        anchors = {e.external_id for e in entries}
+        if any(c.content_external_id and c.content_external_id not in anchors for c in items):
+            return None
+    if entries and not await _save_discovered_contents(db, link, entries):
         return None
     await creator_registry.index_credits(
         db, link.id, source, link.external_id, link.parent, items, cover_upc=upc
@@ -691,6 +705,14 @@ async def _index_creators(
             CreatorCredit.parent_id == link.binding.parent_id,
             CreatorCredit.source == source,
         )
+    )
+
+
+async def _save_discovered_contents(
+    db: AsyncSession, link: _Link, entries: tuple[IndexedContent, ...]
+) -> bool:
+    return await save_index(
+        db, link.id, link.source, link.external_id, link.parent, entries, missing_only=True
     )
 
 
@@ -785,6 +807,13 @@ async def discover(
         if miss:
             if detail and is_gcd_unnumbered(detail):
                 await recheck_standalone_issue(db, reader, link.series_id, link.id)
+            # A verified empty roster is not an empty table of contents.
+            if (
+                detail
+                and detail.indexed_contents
+                and not await _save_discovered_contents(db, link, detail.indexed_contents)
+            ):
+                return SourceStatus.NOT_QUERIED, 0
             await character_checks.remember(
                 db, link.binding.id, target["proof"], miss, creators=creators
             )
@@ -802,15 +831,8 @@ async def discover(
                     return SourceStatus.NOT_QUERIED, 0
             if detail and is_gcd_unnumbered(detail):
                 await recheck_standalone_issue(db, reader, link.series_id, link.id)
-            await save_index(
-                db,
-                link.id,
-                link.source,
-                link.external_id,
-                link.parent,
-                entries,
-                missing_cast_only=True,
-            )
+            if not await _save_discovered_contents(db, link, entries):
+                return SourceStatus.NOT_QUERIED, 0
         elif detail:
             await index_issue_cast(db, link.id, detail)
         if not creators:

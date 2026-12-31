@@ -265,7 +265,7 @@ async def test_creator_job_skips_drift(authenticated_client, sec_db, manager, mo
         assert not await db.scalar(select(CreatorCredit.id))
 
 
-async def test_locg_uses_bound_saved_billing_no_issue_or_story_edits(
+async def test_locg_discovery_keeps_the_content_behind_saved_billing(
     authenticated_client, sec_db, manager, monkeypatch
 ):
     from tests.unit.test_locg_contents import detail, story
@@ -294,7 +294,31 @@ async def test_locg_uses_bound_saved_billing_no_issue_or_story_edits(
             "production",
             "story",
         ]
+        assert list(
+            await db.scalars(
+                select(IssueContent.content_kind).order_by(IssueContent.sequence_number)
+            )
+        ) == ["story", "preview"]
+        assert not await db.scalar(select(IssueCreator.creator_id))
+
+
+async def test_locg_creator_approval_is_bound_to_story_evidence(sec_db, monkeypatch):
+    from pullbox.services import character_discovery as discovery
+    from tests.unit.test_locg_contents import detail, story
+
+    data = detail('<section id="stories">' + story(1, "Story", "Main") + "</section>")
+    sid, _ = await locg_case(sec_db, monkeypatch, data)
+    forbid_online(monkeypatch)
+    async with sec_db() as db:
+        plan = await discovery.preview(db, sid, 1, creators=True)
+        (target,) = plan.targets
+        changed = data.model_copy(
+            update={"contents": (data.contents[0].model_copy(update={"title": "Other"}),)}
+        )
+        monkeypatch.setattr(discovery, "_locg", AsyncMock(return_value={target["id"]: changed}))
+        assert await discovery.discover(db, target, creators=True) == (SourceStatus.NOT_QUERIED, 0)
         assert not await db.scalar(select(IssueContent.id))
+        assert not await db.scalar(select(CreatorCredit.id))
 
 
 async def people(factory):
@@ -520,7 +544,17 @@ async def test_local_catalog_creator_workflow(
             "First bio",
             "Second bio",
         }
-        assert not await db.scalar(select(IssueContent.id))
+        from pullbox.models import ContentCredit
+
+        assert set(await db.scalars(select(IssueContent.external_id))) == {"101", "102", "103"}
+        assert set(
+            await db.scalars(
+                select(ContentCredit.creator_external_id).where(
+                    ContentCredit.creator_external_id.is_not(None)
+                )
+            )
+        ) == {"73", "74"}
+        assert not await db.scalar(select(IssueCreator.creator_id))
     uri = PROFILES + "?scope=library&source=gcd_local&mode=refresh"
     token, body = await proof(authenticated_client, uri)
     assert "Estimated online lookups: 0" in body and "Refresh 2 profiles" in body
