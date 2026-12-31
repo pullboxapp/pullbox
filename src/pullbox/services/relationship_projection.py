@@ -234,10 +234,16 @@ async def _resolve_remaining(
                 continue
             for pid in profiles:
                 owners[label].add(groups[pid][0].id if pid in groups else pid)
+    bylines: dict[tuple[int, str], set[int]] = defaultdict(set)
+    for iid in {i for i, c, _ in pending if c.role.startswith("cover")}:
+        for pid, by, *_ in data[iid]:
+            if pid in groups:
+                bylines[iid, normalized(by)].add(groups[pid][0].id)
     for iid, credit, cid in pending:
         row = result[iid]
         name = normalized(credit.name)
-        candidates = variants.get((iid, name, credit.role), set())
+        cover = variants.get((iid, name, credit.role))
+        candidates = cover or set()
         if roster and credit.role in creator_resolution.RELATED and len(owners[name]) == 1:
             for pid, by, raw, scope, source, _ in data[iid]:
                 role = canonical_role(raw)
@@ -252,11 +258,18 @@ async def _resolve_remaining(
                     candidates.add(groups[pid][0].id)
         if not candidates:
             continue
-        if (
-            len(candidates) != 1
-            or candidates & (row.review | disputed)
-            or owners[name] - candidates
-        ):
+        rivals = owners[name] - candidates
+        conflict = len(candidates) != 1 or bool(candidates & (row.review | disputed))
+        if cover and roster and not conflict:
+            anchor = next(iter(cover))
+            conflict = bool(bylines[iid, name] - cover) or any(
+                other in row.evidence
+                or not creator_resolution.unrelated_cover_owner(roster, groups, anchor, other)
+                for other in rivals
+            )
+        elif rivals:
+            conflict = True
+        if conflict:
             row.local[row.local.index((credit, False))] = (credit, True)
             row.review.update(candidates)
             continue
@@ -325,7 +338,10 @@ async def creator_memberships(
     focus = {r[0] for rows in data.values() for r in rows}
     focus.update(person.id for _, person, _, _ in claims)
     if focus:
-        roster = await creator_links.evidence(db, focus, require_billing=True)
+        cover_names = {normalized(n) for _, p, by, _ in claims for n in (p.name, by)}
+        roster = await creator_links.evidence(
+            db, focus, require_billing=True, focus_names=cover_names
+        )
         edges = creator_links.links(roster)
         groups = creator_links.resolved_groups(roster, edges)
         pending = {

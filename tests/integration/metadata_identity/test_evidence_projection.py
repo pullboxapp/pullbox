@@ -8,6 +8,7 @@ from sqlalchemy import delete, select, update
 from pullbox.models import (
     Creator,
     CreatorCredit,
+    CreatorMatch,
     Issue,
     IssueAppearance,
     IssueContent,
@@ -372,6 +373,82 @@ async def test_variant_identity_is_independent_of_page_size(linked, shared):  # 
             await _check_profile(db, iid, people["locg"].id, "cover")
         else:
             assert not single[iid].linked and single[iid].local[0][1]
+
+
+@pytest.mark.parametrize("scope", ["cover", "preview"])
+async def test_variant_byline_ignores_unrelated_provider_elsewhere(linked, scope):  # noqa: F811
+    factory, _, iid, *_ = linked
+    async with factory.begin() as db:
+        sid, people = await credits(
+            db, count=1, providers=("locg",), names=("Test Artist",), roles=("Artist",), scope=scope
+        )
+        other = await db.scalar(select(Issue.id).where(Issue.series_id == sid))
+        await variant_registry.synchronize(db, [iid])
+        await variant_facts.record_gcd(
+            db,
+            iid,
+            "9000",
+            {"9001": billing(92, "Test Artist", "Penciller, Inker, Colorist", scope="cover")},
+        )
+        pid = await db.scalar(select(IssueVariantCredit.profile_id))
+        saved = await _saved(db, iid, "Test Artist", "cover")
+        for ids in ([iid], [other, iid]):
+            result, groups = await relationship_projection.creator_memberships(db, ids)
+            assert set(result[iid].linked) == {pid}
+            assert not result[iid].local and not result[iid].review
+            assert [p.id for p in groups[pid]] == [pid]
+        (card,) = await creator_presentation.issue_cards(db, iid)
+        assert (card.profile_id, card.role, card.review) == (pid, "cover", False)
+        await _check_profile(db, iid, pid, "cover")
+        rival = await creator_profiles.group(db, people["locg"].id)
+        assert [p.id for p in rival] == [people["locg"].id]
+        page, _ = await creator_issues.profile_page(
+            db, rival, limit=50, offset=0, role="", library=True
+        )
+        assert not page.items
+        assert saved.role == "cover" and not await db.scalar(select(CreatorMatch.id))
+
+
+@pytest.mark.parametrize("conflict", ["issue", "byline", "variants", "claim", "rejected", "undone"])
+async def test_variant_byline_still_checks_real_competitors(linked, conflict):  # noqa: F811
+    factory, _, iid, *_ = linked
+    async with factory.begin() as db:
+        provider = "metron" if conflict == "claim" else "locg"
+        if provider == "metron":
+            # The unrelated series seeded by credits() uses provider ID 42.
+            await db.execute(
+                update(Parent).where(Parent.identity_namespace == "metron").values(external_id="43")
+            )
+        _, people = await credits(db, count=1, providers=(provider,), names=("Test Artist",))
+        other = people[provider]
+        await variant_registry.synchronize(db, [iid])
+        entries = billing(92, "Test Artist", "Penciller", scope="cover")
+        if conflict == "variants":
+            entries += billing(93, "Test Artist", "Penciller", scope="cover")
+        await variant_facts.record_gcd(db, iid, "9000", {"9001": entries})
+        pid = await db.scalar(select(IssueVariantCredit.profile_id))
+        if conflict in ("issue", "byline"):
+            await index_credits(
+                db, iid, "locg", "4149670", "155686", billing(71, "Test Artist", "Writer")
+            )
+            if conflict == "byline":
+                other.name = "Another Profile Name"
+        elif conflict == "claim":
+            other.checked_at = datetime.now(UTC)
+            other.metron_gcd_id = "93"
+        elif conflict in ("rejected", "undone"):
+            db.add(
+                CreatorMatch(
+                    anchor_id=other.id,
+                    target_id=pid,
+                    decision=conflict,
+                    scope_key="old",
+                    revision=1,
+                )
+            )
+        await _saved(db, iid, "Test Artist", "cover")
+        result, _ = await relationship_projection.creator_memberships(db, [iid])
+        assert not result[iid].linked and result[iid].local[0][1]
 
 
 async def test_verified_variant_only_resolves_a_saved_cover(linked):  # noqa: F811

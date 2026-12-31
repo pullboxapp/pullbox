@@ -102,7 +102,11 @@ def _focus(roster: Roster, profiles: set[int]) -> set[int]:
 
 
 async def evidence(
-    db: AsyncSession, focus: int | set[int] | None = None, *, require_billing: bool = False
+    db: AsyncSession,
+    focus: int | set[int] | None = None,
+    *,
+    require_billing: bool = False,
+    focus_names: set[str] | None = None,
 ) -> Roster:
     profiles = creator_profiles.verified().with_only_columns(
         CreatorProfile.id,
@@ -158,7 +162,13 @@ async def evidence(
         )
     )
     if focus is not None:
-        ids = _focus(roster, {focus} if isinstance(focus, int) else focus)
+        profiles_in_scope = {focus} if isinstance(focus, int) else focus.copy()
+        # Variant-only artists have no main billing to seed the usual name lookup.
+        if focus_names:
+            for (_, name), owners in roster.owners.items():
+                if name in focus_names:
+                    profiles_in_scope.update(owners)
+        ids = _focus(roster, profiles_in_scope)
         roster.groups = {k: g for k, g in groups.items() if k in ids}
         roster.saved = {k: r for k, r in saved.items() if set(k) & ids}
         if len(roster.groups) < 2 and not require_billing:

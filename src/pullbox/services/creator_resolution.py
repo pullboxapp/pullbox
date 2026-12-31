@@ -97,3 +97,15 @@ def variant_candidates(
             for label in {"cover", f"cover {role}"}:
                 result[iid, normalized(name), label].add(anchor)
     return result
+
+
+def unrelated_cover_owner(
+    roster: Roster, groups: dict[int, Group], anchor: int, other: int
+) -> bool:
+    """A different feed's namesake elsewhere is not a claim on this cover."""
+    artist, rival = groups[anchor], groups.get(other)
+    if not rival or roster.blocker(artist, rival):
+        return False
+    return not any(
+        (a.id, b.id) in roster.saved or (b.id, a.id) in roster.saved for a in artist for b in rival
+    )

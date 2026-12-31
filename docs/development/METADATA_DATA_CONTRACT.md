@@ -177,7 +177,10 @@ must be explainable from persisted library state without contacting a provider.
   other distinct issues. Keep the saved roles. Never infer inks from art.
 - A verified alternate cover credit can resolve a saved cover byline on
   that issue. It cannot add an issue credit, identify a digital copy or
-  merge profiles. Check competing profiles even on single-issue views.
+  merge profiles. A same-name profile from another provider on other work
+  does not veto a unique cover credit. Check for competing credits and
+  bylines on the issue, duplicate IDs for that name within a provider,
+  conflicting provider claims and prior decisions even on single-issue views.
   Neither fallback overrides manual edits, explicit IDs or protected blanks.
 - Issue cards and library navigation use accepted relationships. A saved
   label lacking a reliable profile link is still visible as library text.
