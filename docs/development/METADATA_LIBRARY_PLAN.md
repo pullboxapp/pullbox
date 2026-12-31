@@ -775,6 +775,17 @@ Distinguish disabled or unconfigured providers, missing comparisons, expired
 responses and identity conflicts. A mismatch with the saved library identities
 still requires review before Apply.
 
+**Publication details** compares minor title variations only within the same
+verified year. A descriptive subtitle difference on a single-issue series
+requires independent local Comic Vine and GCD evidence for the same edition,
+including the publisher, issue identity and exact Store date. A shorter title
+requires the linked GCD issue and a matching Comic Vine issue subtitle. A
+repeated subject prefix can also be verified without a GCD issue link when
+both catalogs confirm the date and the entire book title is present. Ambiguous
+runs and conflicting evidence are not proof. Apply rechecks the evidence and
+fills only selected missing publication fields. It never changes a title,
+creates a provider link, removes a lock or rewrites a file.
+
 ### M5 indexed issue contents: GCD Local
 
 **Refresh metadata** on a single issue can now store GCD Local entries when

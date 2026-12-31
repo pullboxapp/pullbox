@@ -209,8 +209,15 @@ preview, saved metadata, locks or provider identities invalidate the selection.
 Publisher and imprint references and the corresponding series metadata are
 saved together. This does not rename publishers or change issue imprints,
 indicia publishers, cover brands, provider links or files.
-The separate publisher name preview can still correct capitalization in place
-when there is only one matching publisher and the publisher ID stays the same.
+
+The separate **Publisher names** preview handles built-in spelling rules.
+When a shared name change keeps the same publisher ID and the only obstacle
+is a publisher lock, the preview lists the locked records and the total
+affected series and Story Arcs. **Select all** never includes these changes.
+Confirm one spelling at a time to update the shared name and its saved
+comparisons while preserving every lock and source. A changed preview requires
+fresh confirmation. This cannot merge publishers, move a locked record to
+another publisher or override an identity or imprint conflict.
 
 The **Imprints** preview compares explicit series and issue imprints
 against the spelling rules for their publisher. It excludes inherited values

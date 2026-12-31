@@ -31,7 +31,7 @@
   {% call section_card(title="Publisher names", eyebrow="Library preview", title_style="plain",
       description="Only selected series and Story Arcs will change. Imprints and indicia publishers stay as they are.") %}
     <div class="flex flex-wrap items-center justify-between gap-3">
-      <p class="text-sm text-pb-text-sec">{{ plan.ready }} ready to update &middot; {{ plan.held|length }} held for review</p>
+      <p class="text-sm text-pb-text-sec">{{ plan.ready }} ready to update{% if plan.spellings %} &middot; {{ plan.requiring_confirmation }} need confirmation{% endif %} &middot; {{ plan.held|length }} held for review</p>
       <a class="btn-ghost btn-sm" href="{{ url }}">Refresh preview</a>
     </div>
     {% if plan.changes %}
@@ -73,9 +73,35 @@
           <button type="submit" class="btn-primary" disabled :disabled="!selected.length">Apply selected</button>
         </div>
       </form>
-    {% else %}
+    {% elif not plan.spellings %}
       <p class="text-sm text-pb-text-sec">No publisher changes are ready to apply.</p>
     {% endif %}
+    {% for change in plan.spellings %}
+      {% set series_count = change.records|selectattr("kind", "equalto", "series")|list|length %}
+      {% set arc_count = change.records|length - series_count %}
+      <form class="mt-3 space-y-3 border-t border-pb-border pt-3 text-sm"
+            method="post" action="{{ url }}" hx-post="{{ url }}" hx-target="#reconcile-metadata"
+            hx-select="#reconcile-metadata" hx-swap="outerHTML show:top" hx-sync="this:drop"
+            hx-disabled-elt="find button[type='submit']" x-data="{ approved: false }"
+            aria-labelledby="spelling-{{ change.source_id }}">
+        <input type="hidden" name="preview_token" value="{{ preview_token }}">
+        <input type="hidden" name="selected" value="{{ change.code }}">
+        <h3 id="spelling-{{ change.source_id }}" class="font-semibold text-pb-warning break-words">Standardize {{ change.source }} to {{ change.name }}?</h3>
+        <p>This changes the publisher spelling for {{ series_count }} series and {{ arc_count }} Story Arc{{ '' if arc_count == 1 else 's' }}, including {{ change.locked|length }} locked record{{ '' if change.locked|length == 1 else 's' }}. All locks stay in place.</p>
+        <ul class="space-y-1">
+          {% for record in change.locked %}
+            <li>Locked {{ 'series' if record.kind == 'series' else 'Story Arc' }}: {{ record_link(record) }}</li>
+          {% endfor %}
+        </ul>
+        <label class="flex items-center gap-3">
+          <input type="checkbox" required name="confirmed_spelling" value="{{ change.code }}" class="checkbox-pb" x-model="approved">
+          <span class="break-words">Update the spelling to {{ change.name }} on all these records, including locked ones.</span>
+        </label>
+        <div class="flex justify-end">
+          <button type="submit" class="btn-primary" disabled :disabled="!approved">Confirm spelling change</button>
+        </div>
+      </form>
+    {% endfor %}
   {% endcall %}
   {% if plan.held %}
     {% call section_card(title="Held for review", title_style="plain", description="These records will not change when you apply the preview.") %}

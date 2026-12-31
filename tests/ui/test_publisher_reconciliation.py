@@ -14,6 +14,37 @@ pytest_plugins = ["conftest_security"]
 URL = "/utilities/reconcile-metadata"
 
 
+async def test_shared_locked_publisher_separate_confirmation(authenticated_client, sec_db):
+    async with sec_db.begin() as db:
+        source = Publisher(name="Image")
+        db.add(source)
+        await db.flush()
+        await entry(db, source, "Protected <title>", locked=True)
+        await entry(db, source, "Shared arc", arc=True)
+        key = f"rename:{source.id}"
+    page = await authenticated_client.get(URL)
+    assert "Standardize Image to Image Comics?" in page.text
+    assert "Protected &lt;title&gt;" in page.text
+    assert "1 series and 1 Story Arc" in page.text
+    assert "1 locked" in page.text
+    assert 'name="confirmed_spelling"' in page.text
+    proof = re.search(r'name="preview_token" value="([^"]+)"', page.text).group(1)
+    headers = {
+        "HX-Request": "true",
+        "Origin": "http://testserver",
+        "X-CSRF-Token": AuthService.get_csrf_token_from_session(
+            authenticated_client.cookies.get(SESSION_COOKIE_NAME)
+        ),
+    }
+    data = {"preview_token": proof, "selected": key}
+    refused = await authenticated_client.post(URL, data=data, headers=headers)
+    assert "Nothing was changed" in refused.text
+    saved = await authenticated_client.post(
+        URL, data={**data, "confirmed_spelling": key}, headers=headers
+    )
+    assert "Updated 2 records." in saved.text
+
+
 async def test_held_imprints_are_read_only_and_link_to_explicit_records(
     authenticated_client, sec_db
 ):

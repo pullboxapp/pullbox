@@ -55,7 +55,8 @@ async def test_in_place_rename_is_indivisible(identity_probe_db):
         await entry(db, other, "Locked", locked=True)
         await entry(db, other, "Unlocked")
         plan = await reconcile.preview(db)
-        assert plan.ready == 2 and len(plan.held) == 2
+        assert plan.ready == 2 and not plan.held
+        assert [c.source for c in plan.spellings] == ["Zenescope"]
         key = f"rename:{source.id}"
         token = plan.confirmation(7)
         for user, selection in [(8, [key]), (7, []), (7, [key, key]), (7, [f"rename:{other.id}"])]:
@@ -69,6 +70,76 @@ async def test_in_place_rename_is_indivisible(identity_probe_db):
         assert saved.snapshot.values.publisher == "TKO Studios"
         assert other.name == "Zenescope"
         assert not (await reconcile.preview(db)).ready
+
+
+async def test_shared_spelling_requires_separate_consent_and_preserves_locks(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        owner = Publisher(name="Marvel", comicvine_id=31)
+        other = Publisher(name="Image")
+        db.add_all([owner, other])
+        await db.flush()
+        series = await entry(db, owner, "Locked series", locked=True)
+        arc = await entry(db, owner, "Locked arc", locked=True, arc=True)
+        await entry(db, owner, "Unlocked")
+        await entry(db, other, "Regular")
+        plan = await reconcile.preview(db)
+        assert plan.ready == 1 and not plan.held
+        (rename,) = plan.spellings
+        assert len(rename.records) == 3 and len(rename.locked) == 2
+        before = [await load_metadata_baseline(db, r.kind, r.id) for r in rename.records]
+        code, token = rename.code, plan.confirmation(4)
+        for selected, consent in [
+            ([code], None),
+            ([code], "another"),
+            ([plan.changes[0].code], code),
+            ([code, plan.changes[0].code], code),
+        ]:
+            with pytest.raises(ValueError):
+                await reconcile.apply(db, 4, token, selected, confirmed_spelling=consent)
+        assert await reconcile.apply(db, 4, token, [code], confirmed_spelling=code) == 3
+        await db.refresh(owner)
+        assert (owner.name, owner.comicvine_id) == ("Marvel Comics", 31)
+        assert series.publisher_id == arc.publisher_id == owner.id
+        for record, saved in zip(rename.records, before, strict=True):
+            after = await load_metadata_baseline(db, record.kind, record.id)
+            assert after.snapshot == saved.snapshot.model_copy(
+                update={
+                    "values": saved.snapshot.values.model_copy(update={"publisher": owner.name})
+                }
+            )
+        assert not (await reconcile.preview(db)).spellings
+        with pytest.raises(ValueError):
+            await reconcile.apply(db, 4, token, [code], confirmed_spelling=code)
+
+
+async def test_lock_cannot_hide_changed_identity_or_new_reference(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        owner = Publisher(name="Image")
+        db.add(owner)
+        await db.flush()
+        locked = await entry(db, owner, "Protected", locked=True)
+        plan = await reconcile.preview(db)
+        (rename,) = plan.spellings
+        await entry(db, owner, "Added after preview")
+        with pytest.raises(ValueError):
+            await reconcile.apply(
+                db, 1, plan.confirmation(1), [rename.code], confirmed_spelling=rename.code
+            )
+        db.add(
+            SeriesExternalIdentity(
+                series_id=locked.id,
+                external_id="13",
+                identity_namespace="comicvine",
+                verification_state="verified",
+                evidence_kind="user_selection",
+            )
+        )
+        await db.flush()
+        blocked = await reconcile.preview(db)
+        assert not blocked.spellings and not blocked.ready and len(blocked.held) == 2
+        assert any("provider links" in t.reason for t in blocked.held)
 
 
 async def test_changed_provider_link_requires_review(identity_probe_db):

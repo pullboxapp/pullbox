@@ -30,6 +30,7 @@ from pullbox.services.metadata_baselines import (
 from pullbox.services.metadata_sources import read_source_policies
 from pullbox.services.publication_classification import classification
 from pullbox.services.publication_evidence import Catalogs, ComparisonGap, Evidence, SeriesEvidence
+from pullbox.services.publication_title_proof import EditionProof
 
 PAGE_SIZE = 20
 _FIELDS = {
@@ -171,6 +172,7 @@ class Group:
     checked: int
     notices: tuple[ComparisonNotice, ...]
     unclassified: tuple[str, ...]
+    edition: EditionProof | None = None
 
     @property
     def unavailable(self) -> tuple[str, ...]:
@@ -274,6 +276,10 @@ def _compare(
         if not printing and key in _PRINT and proposed and proposed != present:
             reasons.append("No independent identifier confirms this printing.")
         evidence = [f"{', '.join(names)}: {value}" for value, names in values.items()]
+        if any(o.edition and _display(o.facts, key) for o in offers):
+            evidence.append(
+                "Edition verified despite a title difference. The library title stays unchanged."
+            )
         if present:
             source = current.sources.get(key, "library")
             origin = _SOURCES.get(source, source)
@@ -445,6 +451,7 @@ async def _group(db: AsyncSession, series: Series, catalogs: Catalogs) -> Group:
             .options(
                 load_only(
                     Issue.id,
+                    Issue.series_id,
                     Issue.issue_type,
                     Issue.issue_number,
                     Issue.issue_number_text,
@@ -458,6 +465,7 @@ async def _group(db: AsyncSession, series: Series, catalogs: Catalogs) -> Group:
             )
             .where(Issue.series_id == series.id)
             .order_by(Issue.issue_number, Issue.id)
+            .execution_options(populate_existing=True)
         )
     ).all()
     numbers = {issue.id: issue.effective_issue_number_text for issue, _, _ in rows}
@@ -512,6 +520,7 @@ async def _group(db: AsyncSession, series: Series, catalogs: Catalogs) -> Group:
             for n in sorted(data.links.keys() - available, key=_PROVIDERS.__getitem__)
         ),
         tuple(sorted(_PROVIDERS[n] for n in available - classified)),
+        next((o.edition for o in data.series if o.edition), None),
     )
 
 

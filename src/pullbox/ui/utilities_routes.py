@@ -911,7 +911,7 @@ async def _reconciliation_page(
             if relationships.ready_ids
             else "",
             applied_relationships=applied_relationships,
-            preview_token=plan.confirmation(user.id) if plan.ready else "",
+            preview_token=plan.confirmation(user.id) if plan.ready or plan.spellings else "",
             applied=applied,
             error=error,
         ),
@@ -974,11 +974,14 @@ async def apply_publisher_reconciliation(
     session: DbSession,
     preview_token: Annotated[str, Form(min_length=1, max_length=512)],
     selected: Annotated[list[str], Form()],
+    confirmed_spelling: Annotated[str | None, Form(max_length=64)] = None,
 ) -> Response:
     if user in session:
         session.expunge(user)
     try:
-        applied = await publisher_reconciliation.apply(session, user.id, preview_token, selected)
+        applied = await publisher_reconciliation.apply(
+            session, user.id, preview_token, selected, confirmed_spelling=confirmed_spelling
+        )
         await session.commit()
     except (ValueError, IntegrityError):
         await session.rollback()

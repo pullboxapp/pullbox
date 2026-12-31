@@ -1,7 +1,7 @@
 """Publication evidence for review. Only local catalogs and verified saved responses."""
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from itertools import batched
 from typing import Literal
@@ -25,6 +25,7 @@ from pullbox.models.metadata_identity import (
     SeriesProviderObservation,
 )
 from pullbox.models.series import SeriesType
+from pullbox.providers.base import IssueMetadata
 from pullbox.providers.metadata.gcd_local import GcdLocalSource
 from pullbox.providers.metadata.locg import IssueDetails
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
@@ -44,6 +45,7 @@ from pullbox.services import (
     locg_issue_editor,
     locg_series_editor,
     metadata_read_cache,
+    publication_title_proof,
     series_editor_sources,
 )
 from pullbox.services.catalog.reader import get_catalog_reader
@@ -67,6 +69,7 @@ class Evidence:
     source: PrioritySource
     facts: PublicationFacts
     reason: str = ""
+    edition: publication_title_proof.EditionProof | None = None
 
 
 @dataclass
@@ -107,9 +110,15 @@ class Catalogs:
         return catalogs
 
 
+_TITLE_MISMATCH = "The provider title is missing or differs from the library title."
+_YEAR_MISMATCH = "The series start year is missing, uncertain or different."
+
+
 def _alias(title: str, year: int) -> str:
     """Compare typography only, never strip an edition, volume or subtitle."""
     words = re.sub(r"(?<=[a-z])(?=[A-Z][a-z])", " ", title)
+    # A subtitle can omit its own article. Preserve words within the title.
+    words = re.sub(r"(?:\s+[-\u2013\u2014]\s+|:\s+)(?:a|an|the)\s+", " ", words, flags=re.I)
     key = title_key(words).removesuffix(f" ({year})")
     key = key.replace("[", "(").replace("]", ")").replace(" & ", " and ")
     key = re.sub(r"^(?:the|an|a) ", "", key)
@@ -125,21 +134,22 @@ async def _series_check(
     cover_year: int | None = None,
 ) -> str:
     if not year or not series.year_start or series.year_start_uncertain:
-        return "The series start year is missing, uncertain or different."
-    if title and title_key(title) == title_key(series.title):
-        if year == series.year_start or year == cover_year:
-            return ""
-        return "The series start year is missing, uncertain or different."
-    if not title or year != series.year_start or _alias(title, year) != _alias(series.title, year):
-        return "The provider title is missing or differs from the library title."
+        return _YEAR_MISMATCH
+    exact = bool(title and title_key(title) == title_key(series.title))
+    if exact and (year == series.year_start or year == cover_year):
+        return ""
+    if year != series.year_start:
+        return f"Start year differs: {year} from the provider, {series.year_start} in the library."
+    if not title:
+        return _TITLE_MISMATCH
     # Include other records outside the search results and the current page.
     others = await db.scalars(
         select(Series.title).where(Series.year_start == year, Series.id != series.id)
     )
-    key = _alias(title, year)
-    if not key or any(_alias(other, year) == key for other in others):
+    key, current = _alias(title, year), _alias(series.title, year)
+    if not key or not current or any(_alias(other, year) in {key, current} for other in others):
         return "More than one series could match this title and year."
-    return ""
+    return "" if key == current else _TITLE_MISMATCH
 
 
 async def _series_profile(
@@ -164,6 +174,7 @@ class SeriesEvidence:
     details: dict[int, IssueDetails] = field(default_factory=dict)
     edition: locg_editions.Edition | None = None
     sole_issue_id: int | None = None
+    sole_comic: IssueMetadata | None = None
     gaps: dict[Namespace, ComparisonGap] = field(default_factory=dict)
 
     def add_issue(self, iid: int, evidence: Evidence) -> None:
@@ -238,6 +249,8 @@ async def _series(
 ) -> None:
     links = data.links
     cover_year = None
+    peer = None
+    proof = None
     if (link := links.get(Namespace.COMICVINE)) and catalogs.cv:
         data.gaps[Namespace.COMICVINE] = "catalog"
         try:
@@ -246,11 +259,14 @@ async def _series(
             catalogs.notices.add("Comic Vine Local could not check some series.")
         else:
             if cv and cv.provider_id == link[1]:
+                reason = await _series_check(db, series, cv.title, cv.year_start)
+                if not reason:
+                    peer = cv
                 data.series.append(
                     Evidence(
                         Source.COMICVINE_LOCAL,
                         normalize(title=cv.title),
-                        await _series_check(db, series, cv.title, cv.year_start),
+                        reason,
                     )
                 )
     if (link := links.get(Namespace.GCD)) and catalogs.gcd:
@@ -267,7 +283,17 @@ async def _series(
                     and not gcd.publication_choices.get("year_start_uncertain")
                 ):
                     cover_year = await _gcd_cover_year(db, series, data, catalogs)
-                data.series.append(await _series_profile(db, series, gcd, cover_year))
+                local = await _series_profile(db, series, gcd, cover_year)
+                if local.reason == _TITLE_MISMATCH and peer and data.sole_comic:
+                    try:
+                        proof = await publication_title_proof.verify(
+                            db, series, data, catalogs.gcd, gcd, peer, data.sole_comic
+                        )
+                    except (ValueError, MetadataSourceError, OSError, TimeoutError):
+                        catalogs.notices.add("The standalone edition could not be verified.")
+                    if proof:
+                        local = replace(local, reason="", edition=proof)
+                data.series.append(local)
 
     saved = {
         r.identity_id: r
@@ -344,6 +370,16 @@ async def _series(
             )
             if comparison.uncertain_year:
                 reason = "The provider marks this start year as uncertain."
+            saved_proof = None
+            if (
+                namespace == Namespace.GCD
+                and proof
+                and reason == _TITLE_MISMATCH
+                and values.get("title") == proof.title
+            ):
+                reason = await proof.comparison_reason(db, values.get("publisher"))
+                if not reason:
+                    saved_proof = proof
             saved_offer = Evidence(
                 source,
                 comparison.publication
@@ -354,6 +390,7 @@ async def _series(
                     publishing=values.get("archive_format"),
                 ),
                 reason,
+                saved_proof,
             )
         if api:
             result = await metadata_read_cache.series_comparison(
@@ -365,7 +402,18 @@ async def _series(
                 if not series_editor_sources._matches(result.profile, api.source, external, links):
                     data.gaps[namespace] = "conflict"
                     continue
-                data.series.append(await _series_profile(db, series, result.profile, first_cover))
+                offer = await _series_profile(db, series, result.profile, first_cover)
+                if (
+                    namespace == Namespace.GCD
+                    and proof
+                    and offer.reason == _TITLE_MISMATCH
+                    and result.profile.title == proof.title
+                ):
+                    reason = await proof.comparison_reason(
+                        db, result.profile.publisher, result.profile.issue_count
+                    )
+                    offer = replace(offer, reason=reason, edition=None if reason else proof)
+                data.series.append(offer)
                 continue
             if result.reason:
                 data.gaps[namespace] = result.reason
@@ -405,6 +453,8 @@ async def _comicvine(
         else:
             for key, row in local.items():
                 if key in claims and row.series_provider_id == parent[1] and row.provider_id == key:
+                    if claims[key].issue_id == data.sole_issue_id:
+                        data.sole_comic = row
                     add(
                         claims[key].issue_id,
                         Source.COMICVINE_LOCAL,
@@ -552,6 +602,7 @@ async def collect(
             Issue.series_id == series.id,
             IssueExternalIdentity.verification_state == State.VERIFIED,
         )
+        .execution_options(populate_existing=True)
     ):
         data.claims.setdefault(claim.issue_id, {})[claim.identity_namespace] = claim
         if (
@@ -566,9 +617,9 @@ async def collect(
         and any(Namespace.LOCG in c for c in data.claims.values())
     ):
         data.edition = await locg_editions.linked_edition(db, series.id)
-    await _series(db, series, data, catalogs)
     if Namespace.COMICVINE in links:
         await _comicvine(db, numbers, data, catalogs)
+    await _series(db, series, data, catalogs)
     await _locg(db, series, numbers, data)
     return data
 

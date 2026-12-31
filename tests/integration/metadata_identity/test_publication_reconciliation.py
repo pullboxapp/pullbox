@@ -15,7 +15,7 @@ from pullbox.core.metadata_identity import (
 )
 from pullbox.core.metadata_identity import IdentityNamespace as Namespace
 from pullbox.core.metadata_identity_state import IdentityVerificationState as State
-from pullbox.models import Issue, Series
+from pullbox.models import Issue, Publisher, Series
 from pullbox.models.issue import IssueType
 from pullbox.models.issue_edition import IssueEdition
 from pullbox.models.metadata_identity import (
@@ -718,6 +718,8 @@ async def test_verified_title_variations_keep_edition_words_and_require_unique_r
             ("War (Collection)", "War [Collection]"),
             ("Hero 2020 Annual", "Hero Annual 2020"),
             ("Hero", "Hero (2020)"),
+            ("Hero: The Complete Collection", "Hero Complete Collection"),
+            ("Hero - The Complete Collection", "Hero Complete Collection"),
         ]:
             series.title = title
             volume.title = provider
@@ -731,6 +733,207 @@ async def test_verified_title_variations_keep_edition_words_and_require_unique_r
         await db.flush()
         (first, _) = (await preview(db)).groups
         assert first.series.status == "Needs review"
+
+
+async def test_article_and_year_difference_reports_the_year(identity_probe_db, catalog):
+    _, factory, _ = identity_probe_db
+    volume, _, _ = catalog
+    volume.title = "Hero"
+    volume.year_start = 2019
+    async with factory.begin() as db:
+        await linked_series(db)
+        field = (await preview(db)).groups[0].series.fields[0]
+        assert "year" in field.reason and "title" not in field.reason
+        assert "2019" in field.reason and "2020" in field.reason
+
+
+async def singleton(db, catalog, monkeypatch, *, linked):
+    volume, member, source = catalog
+    series, issue = await linked_series(db)
+    owner = Publisher(name="Marvel")
+    db.add(owner)
+    await db.flush()
+    series.publisher_id = owner.id
+    series.title = (
+        "Final Battle: Opening Shot Sketchbook"
+        if linked
+        else "Return of Hero - The Complete Collection"
+    )
+    volume.title = (
+        "Final Battle: Opening Shot" if linked else "Hero: Return of Hero - The Complete Collection"
+    )
+    volume.publisher = "Marvel Comics"
+    volume.issue_count = 1
+    volume.publishing_format = "one-shot" if linked else "collected edition"
+    member.issue_number_text = "[nn]"
+    if not linked:
+        await db.delete(await db.scalar(select(IssueExternalIdentity)))
+    db.add_all(
+        [
+            SeriesExternalIdentity(
+                series_id=series.id,
+                external_id="51",
+                identity_namespace=Namespace.COMICVINE,
+                verification_state=State.VERIFIED,
+                evidence_kind=IdentityEvidenceKind.PROVIDER_RESULT,
+            ),
+            IssueExternalIdentity(
+                issue_id=issue.id,
+                external_id="52",
+                identity_namespace=Namespace.COMICVINE,
+                verification_state=State.VERIFIED,
+                evidence_kind=IdentityEvidenceKind.PROVIDER_RESULT,
+            ),
+        ]
+    )
+    await db.flush()
+    identities = [ExternalIdentityRef(Namespace.COMICVINE, MetadataEntityKind.ISSUE, "52")]
+    if linked:
+        identities.append(ExternalIdentityRef(Namespace.GCD, MetadataEntityKind.ISSUE, "42"))
+    saved = MetadataSnapshot(
+        entity_kind=MetadataEntityKind.ISSUE,
+        identities=tuple(identities),
+        values=MetadataValues(issue_number_text="1", store_date=issue.store_date),
+    )
+    await save_metadata_baselines(db, [MetadataBaselineWrite(issue.id, saved)])
+    cv = SimpleNamespace(
+        provider_id="51",
+        title=series.title if linked else "Return of Hero Complete Collection",
+        publisher="Marvel",
+        year_start=2020,
+        issue_count=1,
+    )
+    comic = SimpleNamespace(
+        provider_id="52",
+        series_provider_id="51",
+        issue_number=1,
+        issue_number_text="1",
+        store_date=None if linked else "2020-11-04",
+        title="Opening Shot Sketchbook" if linked else "TPB",
+    )
+    reader = SimpleNamespace(
+        series=AsyncMock(return_value=cv), issue_batch=AsyncMock(return_value={"52": comic})
+    )
+    monkeypatch.setattr("pullbox.services.publication_evidence.get_catalog_reader", lambda: reader)
+
+    async def open_catalog(db, policies):
+        return Catalogs(policies, [], source, True)
+
+    monkeypatch.setattr(Catalogs, "open", open_catalog)
+    return series, issue, cv, comic
+
+
+@pytest.mark.parametrize("linked", [True, False])
+async def test_verified_singleton_only_supplies_missing_classification(
+    identity_probe_db, catalog, monkeypatch, linked
+):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        series, issue, _, comic = await singleton(db, catalog, monkeypatch, linked=linked)
+        title = series.title
+        sid, iid = series.id, issue.id
+    async with factory.begin() as db:
+        plan = await preview(db)
+        parent = plan.groups[0].series
+        assert parent.verified_fields and not any(f.reason for f in parent.fields)
+        assert any("edition" in e.lower() for f in parent.fields for e in f.evidence)
+        code = parent.verified_fields[0].change.code
+        token = publication_apply.confirmation(plan, 7)
+        comic.series_provider_id = "500"
+        with pytest.raises(ValueError):
+            await publication_apply.apply(db, 7, token, [code])
+        comic.series_provider_id = "51"
+        assert await publication_apply.apply(db, 7, token, [code]) == 1
+        assert await db.scalar(select(Series.title).where(Series.id == sid)) == title
+        assert (
+            bool(
+                await db.scalar(
+                    select(IssueExternalIdentity).where(
+                        IssueExternalIdentity.issue_id == iid,
+                        IssueExternalIdentity.identity_namespace == Namespace.GCD,
+                    )
+                )
+            )
+            == linked
+        )
+
+
+async def test_saved_title_difference_requires_the_same_publisher(
+    identity_probe_db, catalog, monkeypatch
+):
+    _, factory, _ = identity_probe_db
+    volume, _, _ = catalog
+    async with factory.begin() as db:
+        series, _, _, _ = await singleton(db, catalog, monkeypatch, linked=True)
+        link = await db.scalar(
+            select(SeriesExternalIdentity).where(
+                SeriesExternalIdentity.identity_namespace == Namespace.GCD
+            )
+        )
+        record = SeriesProviderObservation(
+            identity_id=link.id,
+            external_id=link.external_id,
+            checked_at=datetime.now(UTC),
+            values_json={
+                "series_id": series.id,
+                "source": MetadataSource.GCD_API_V2.value,
+                "revision": link.revision,
+                "cross_identities": [],
+                "values": {"title": volume.title, "year_start": "2020", "publisher": "Other"},
+                "publication": {"publishing_format": "one_shot"},
+            },
+        )
+        db.add(record)
+        await db.flush()
+        plan = await preview(db)
+        assert any("publisher" in f.reason.lower() for f in plan.groups[0].series.fields)
+        record.values_json = {
+            **record.values_json,
+            "values": {**record.values_json["values"], "publisher": "Marvel"},
+        }
+        await db.flush()
+        fields = (await preview(db)).groups[0].series.fields
+        assert not any(f.reason for f in fields)
+        assert any("GCD API" in source for f in fields for source in f.evidence)
+
+
+@pytest.mark.parametrize("linked", [True, False])
+async def test_singleton_does_not_override_conflicting_evidence(
+    identity_probe_db, catalog, monkeypatch, linked
+):
+    _, factory, _ = identity_probe_db
+    volume, member, source = catalog
+    async with factory.begin() as db:
+        _, _, cv, comic = await singleton(db, catalog, monkeypatch, linked=linked)
+
+        async def check():
+            await db.flush()
+            return (await preview(db)).groups[0].series.verified_fields
+
+        assert await check()
+        for obj, key, value in [
+            (volume, "year_start", 2019),
+            (volume, "publisher", "Other"),
+            (cv, "publisher", "Other"),
+            (volume, "title", "Final Battle: Opening Shot HC"),
+            (volume, "issue_count", 2),
+            (member, "series_external_id", "900"),
+            (member, "store_date", date(2020, 11, 5)),
+            (member, "gcd_store_date_unverified", True),
+            (comic, "series_provider_id", "53"),
+            (comic, "store_date", "2021-01-01"),
+            (source.unnumbered_issue_id, "return_value", "77"),
+        ]:
+            before = getattr(obj, key)
+            setattr(obj, key, value)
+            assert not await check(), key
+            setattr(obj, key, before)
+        if not linked:
+            comic.store_date = None
+            assert not await check()
+            comic.store_date = "2020-11-04"
+        db.add(Series(title=volume.title, sort_title=volume.title, year_start=2020))
+        assert not await check()
 
 
 async def test_cover_year_exception_requires_first_issue_exact_store_and_cover_evidence(

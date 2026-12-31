@@ -187,6 +187,47 @@ def test_reconcile_publishers(
     assert applied == [[10012]]
 
 
+@pytest.mark.parametrize(
+    "width,theme,source,name",
+    [
+        (1280, "light", "Ablaze", "Ablaze Publishing"),
+        (320, "dark", "Action Lab", "Action Lab Comics"),
+    ],
+)
+def test_confirm_locked_spelling_separately(authed_page, seeded_server, width, theme, source, name):
+    async def seed():
+        async with get_session_factory().begin() as db:
+            locked = Publisher(name=source)
+            ordinary = Publisher(name="Aspen" if width == 1280 else "AfterShock")
+            db.add_all([locked, ordinary])
+            await db.flush()
+            await entry(db, locked, "Locked example", locked=True)
+            await entry(db, locked, "Shared arc", arc=True)
+            await entry(db, ordinary, f"Independent {source}")
+
+    seeded_server.run_on_server(seed())
+    page = authed_page
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(f"{seeded_server}/utilities/reconcile-metadata")
+    page.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
+    panel = page.locator("#reconcile-metadata")
+    form = panel.get_by_role("form", name=f"Standardize {source} to {name}?")
+    expect(form.get_by_role("link", name="Locked example")).to_be_visible()
+    expect(form).to_contain_text("1 series and 1 Story Arc")
+    confirm = form.get_by_role("button", name="Confirm spelling change")
+    panel.get_by_role("button", name="Select all").click()
+    expect(panel.get_by_role("button", name="Apply selected", exact=True)).to_be_enabled()
+    expect(form.get_by_role("checkbox")).not_to_be_checked()
+    expect(confirm).to_be_disabled()
+    assert panel.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+    assert_no_axe_violations(page, name=f"spelling-{theme}", include=["#reconcile-metadata"])
+    form.get_by_role("checkbox").check()
+    confirm.click()
+    expect(panel.get_by_role("status")).to_contain_text("Updated 2 records.")
+    expect(form).to_have_count(0)
+    expect(panel.get_by_text(f"Independent {source}", exact=True)).to_be_visible()
+
+
 @pytest.mark.parametrize("width,theme", [(1280, "light"), (320, "dark")])
 def test_preview_publications(authed_page, seeded_server, imprint_records, width, theme):
     page = authed_page

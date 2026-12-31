@@ -72,11 +72,12 @@ async def apply(
             if not series:
                 raise ValueError("The selected series is no longer available.")
             if db.get_bind().dialect.name == "postgresql":
-                await _lock_evidence(
-                    db,
-                    sid,
-                    [c.local_id for c in changes if c.series_id == sid and c.kind == Kind.ISSUE],
-                )
+                issue_ids = {
+                    c.local_id for c in changes if c.series_id == sid and c.kind == Kind.ISSUE
+                }
+                if edition := groups[sid].edition:
+                    issue_ids.add(edition.issue_id)
+                await _lock_evidence(db, sid, sorted(issue_ids))
             if await review._group(db, series, catalogs) != groups[sid]:
                 raise ValueError("Publication evidence changed while saving.")
         if catalogs.notices.difference(plan.notices):

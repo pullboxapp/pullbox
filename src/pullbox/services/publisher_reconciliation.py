@@ -36,6 +36,7 @@ class Target:
     arc_revision: int | None
     snapshot_hash: str
     reason: str = ""
+    locked: bool = False
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,10 @@ class Change:
     target_cv: int | None
     records: tuple[Target, ...]
 
+    @property
+    def locked(self) -> tuple[Target, ...]:
+        return tuple(record for record in self.records if record.locked)
+
 
 def _signer() -> URLSafeTimedSerializer:
     return URLSafeTimedSerializer(get_application_secret(), salt="reconcile-publishers-v1")
@@ -58,10 +63,15 @@ def _signer() -> URLSafeTimedSerializer:
 class Preview:
     changes: tuple[Change, ...]
     held: tuple[Target, ...]
+    spellings: tuple[Change, ...] = ()
 
     @property
     def ready(self) -> int:
         return sum(len(change.records) for change in self.changes)
+
+    @property
+    def requiring_confirmation(self) -> int:
+        return sum(len(change.records) for change in self.spellings)
 
     def fingerprint(self) -> str:
         return hashlib.sha256(json.dumps(asdict(self), sort_keys=True).encode()).hexdigest()
@@ -125,6 +135,7 @@ async def _references(
                 revision, raw = row[-2:]
                 name = owners[owner_id].name
                 reason = ""
+                locked = False
                 if kind is Kind.STORY_ARC and row[4] != StoryArcLifecycle.ACTIVE:
                     reason = "Archived Story Arc."
                 elif kind is Kind.SERIES and row[3] and owner_id not in casing_only:
@@ -146,14 +157,12 @@ async def _references(
                             reason = (
                                 "Publisher differs from the saved metadata or has no source record."
                             )
-                        elif origin.user_override:
-                            reason = (
-                                "Publisher is locked. Unlock it in Edit metadata to include it."
-                            )
                         elif set(saved.identities) != verified[local_id]:
                             reason = "The provider links changed. Check the links before updating."
-                        elif snapshots is not None:
-                            snapshots[kind, local_id] = saved
+                        else:
+                            locked = origin.user_override
+                            if snapshots is not None:
+                                snapshots[kind, local_id] = saved
                 refs[owner_id].append(
                     Target(
                         kind,
@@ -164,6 +173,7 @@ async def _references(
                         row[3] if kind is Kind.STORY_ARC else None,
                         hashlib.sha256((raw or "").encode()).hexdigest(),
                         reason,
+                        locked,
                     )
                 )
     return refs
@@ -199,6 +209,7 @@ async def _plan(session: AsyncSession, snapshots: Snapshots | None) -> Preview:
     }
     targets = await _references(session, sources, snapshots, casing_only=casing_only)
     changes: list[Change] = []
+    spellings: list[Change] = []
     held: list[Target] = []
     for name, group in sorted(groups.items()):
         exact = [p for p in group if p.name == name]
@@ -215,7 +226,14 @@ async def _plan(session: AsyncSession, snapshots: Snapshots | None) -> Preview:
                 reason = "Another record using this publisher prevents a shared rename."
             ready = []
             for ref in refs:
-                if ref.reason or reason:
+                if exact and ref.locked:
+                    held.append(
+                        replace(
+                            ref,
+                            reason="Publisher is locked. Unlock it in Edit metadata to include it.",
+                        )
+                    )
+                elif ref.reason or reason:
                     held.append(replace(ref, reason=ref.reason or reason))
                 else:
                     ready.append(ref)
@@ -233,7 +251,10 @@ async def _plan(session: AsyncSession, snapshots: Snapshots | None) -> Preview:
                     code = f"series:{source.id}"
                 batches[code].append(ref)
             for code, records in batches.items():
-                changes.append(
+                # Only an indivisible built-in spelling change on the same publisher
+                # can include protected records. Never include it in Select all.
+                destination = spellings if any(r.locked for r in records) else changes
+                destination.append(
                     Change(
                         code,
                         source.id,
@@ -245,10 +266,17 @@ async def _plan(session: AsyncSession, snapshots: Snapshots | None) -> Preview:
                         tuple(records),
                     )
                 )
-    return Preview(tuple(changes), tuple(held))
+    return Preview(tuple(changes), tuple(held), tuple(spellings))
 
 
-async def apply(session: AsyncSession, user_id: int, token: str, selected: list[str]) -> int:
+async def apply(
+    session: AsyncSession,
+    user_id: int,
+    token: str,
+    selected: list[str],
+    *,
+    confirmed_spelling: str | None = None,
+) -> int:
     """Re-read under lock and publish only the reviewed targets in the caller's transaction."""
     try:
         proof = _signer().loads(token, max_age=900)
@@ -261,12 +289,17 @@ async def apply(session: AsyncSession, user_id: int, token: str, selected: list[
         await lock_registry(session)
         snapshots: Snapshots = {}
         plan = await _plan(session, snapshots)
-        if proof != [user_id, plan.fingerprint()] or not wanted.issubset(
-            c.code for c in plan.changes
-        ):
+        if proof != [user_id, plan.fingerprint()]:
+            raise ValueError("The preview changed.")
+        options = plan.changes
+        if confirmed_spelling is not None:
+            if selected != [confirmed_spelling]:
+                raise ValueError("Confirm one protected publisher spelling at a time.")
+            options = plan.spellings
+        if not wanted.issubset(c.code for c in options):
             raise ValueError("The preview changed.")
         writes = []
-        for change in plan.changes:
+        for change in options:
             if change.code not in wanted:
                 continue
             if change.source_id == change.target_id:
