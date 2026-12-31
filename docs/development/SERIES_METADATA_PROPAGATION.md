@@ -49,7 +49,18 @@ for a file that needs attention.
   ComicInfo's count and MetronInfo omits the count, advancing both also requires
   the original import checksum, the verified import record and exact verified
   Metron series and issue IDs. A present MetronInfo count cannot use this
-  exception. No file count changes the library catalog.
+  exception.
+- Without a writer receipt, an older count can also advance when the saved
+  registration identifies this series, issue and number, the file matches
+  its saved SHA-256, and the XML identifies the exact verified series and
+  issue from the same provider. The catalog must be complete, verified and
+  unlocked. ComicInfo must supply the smaller count; MetronInfo can omit it
+  or agree. Pullbox rechecks the registration and catalog before replacing
+  the file. This rule cannot lower counts, bypass a pack receipt or resolve
+  two different embedded counts. No file count changes the library catalog.
+- Publisher spelling checks use the same verified title punctuation as the
+  preview. A locked publisher, different imprint or conflicting publisher ID
+  is not a spelling correction.
 - A series refresh can catch up an older `series.json` count when its saved
   series identity, count and provenance match the earlier library snapshot
   in a finalized publication. Other metadata differences and pending file

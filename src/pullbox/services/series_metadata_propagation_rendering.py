@@ -44,7 +44,7 @@ from pullbox.services.archive_metadata_rendering import (
     project_file_pages,
     render_issue_pages,
 )
-from pullbox.services.archive_series_metadata import file_series_values, verified_metron_pair
+from pullbox.services.archive_series_metadata import file_series_values, verified_count_pair
 
 FIELDS = {
     "title": "Series name",
@@ -146,7 +146,7 @@ def render_series_propagation(
         if not previous or not current:
             raise ArchiveMetadataRenderError("catalog_count_review")
         if previous < current and other is None:
-            if not verified_metron_pair(series.identities, issue.identities, archive):
+            if not verified_count_pair(series.identities, issue.identities, archive):
                 raise ArchiveMetadataRenderError("catalog_count_review")
         elif other != (previous if previous <= current else None):
             raise ArchiveMetadataRenderError("catalog_count_review")

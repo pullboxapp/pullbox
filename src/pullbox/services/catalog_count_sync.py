@@ -1,4 +1,6 @@
-"""Evidence for correcting a previously published count, never for inferring one."""
+"""Verify catalog count corrections without ever deriving a library count from a file."""
+
+from dataclasses import dataclass
 
 from sqlalchemy import String, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,8 +21,11 @@ from pullbox.services.archive_metadata_publication import (
     _file_work,
     _receipt,
 )
-from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
-from pullbox.services.archive_series_metadata import verified_metron_pair
+from pullbox.services.archive_metadata_reconciliation import (
+    ArchiveMetadataReconciliation,
+    reconcile_archive_metadata,
+)
+from pullbox.services.archive_series_metadata import verified_count_pair, verified_metron_pair
 from pullbox.services.legacy_import_count import legacy_import_digest
 from pullbox.services.metadata_catalog_checkpoints import load_catalog_checkpoint
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState, SeriesRefreshState
@@ -376,19 +381,81 @@ async def earlier_series_snapshot(
     return old.baseline
 
 
+@dataclass(frozen=True)
+class CountInspection:
+    differs: bool
+    previous: int | None = None
+    registered_digest: str | None = None
+
+
+def _identified_member(
+    metadata: SeriesRefreshState, archive: ArchiveMetadataReconciliation
+) -> bool:
+    parent, issue = metadata.series, metadata.issues[0]
+    number = issue.values.issue_number_text
+    if (
+        not number
+        or not parent.baseline
+        or archive.files.comicinfo.diagnostics
+        or archive.files.metroninfo.diagnostics
+        or any(d.code != "unmapped_content" for d in archive.diagnostics)
+        or archive.comicinfo.issue.issue_number_text != number
+        or (
+            archive.files.metroninfo.payload
+            and archive.metroninfo.issue.issue_number_text != number
+        )
+    ):
+        return False
+    return verified_count_pair(parent.baseline.identities, issue.identities, archive)
+
+
+async def _registered_digest(
+    session: AsyncSession, target: ArchiveMetadataTarget, previous: int
+) -> str | None:
+    """Recheck the managed registration and catalog without any file I/O under the write lock."""
+    binding = target.binding
+    parent, issue = binding.metadata.series, binding.metadata.issues[0]
+    if not parent.values.issue_count or not 0 < previous < parent.values.issue_count:
+        return None
+    file = await session.get(LibraryFile, binding.library_file_id, populate_existing=True)
+    if (
+        not file
+        or file.issue_id != issue.local_id
+        or file.library_root_id != binding.library_root_id
+        or file.file_path != str(target.path)
+        or not file.file_hash
+        or not isinstance(file.naming_snapshot, dict)
+        # A damaged or mismatched pack receipt must stay in review.
+        or "direct_pack_output" in file.naming_snapshot
+    ):
+        return None
+    series = file.naming_snapshot.get("series")
+    member = file.naming_snapshot.get("issue")
+    if (
+        not isinstance(series, dict)
+        or not isinstance(member, dict)
+        or series.get("id") != parent.local_id
+        or member.get("id") != issue.local_id
+        or member.get("issue_number_text") != issue.values.issue_number_text
+        or not await complete_count(session, parent)
+    ):
+        return None
+    return file.file_hash
+
+
 async def inspect_count(
     session: AsyncSession, target: ArchiveMetadataTarget, files: ArchiveMetadataFiles
-) -> tuple[bool, int | None]:
-    """Return (disagrees, proven previous count). Never infer ownership from XML."""
+) -> CountInspection:
+    """Prefer an intact writer receipt. A registered file can independently prove growth."""
     import asyncio
 
     if not files.comicinfo.payload:
-        return False, None
+        return CountInspection(False)
     paired = bool(files.metroninfo.payload)
     if not paired and (
         files.comicinfo.diagnostics or files.metroninfo.entry_count or files.metroninfo.diagnostics
     ):
-        return False, None
+        return CountInspection(False)
     metadata = target.binding.metadata
     archive = await asyncio.to_thread(
         reconcile_archive_metadata, files, story_baseline=metadata.issues[0].baseline
@@ -397,41 +464,54 @@ async def inspect_count(
     mi = archive.metroninfo.series.issue_count
     current = metadata.series.values.issue_count
     if ci in (None, current) and mi in (None, current):
-        return False, None
+        return CountInspection(False)
     if not ci or not current or ci == current:
-        return True, None
+        return CountInspection(True)
     # The legacy importer wrote ComicInfo only. Never reduce a count supplied by MetronInfo.
     if ci > current and (
         mi is not None or files.comicinfo.diagnostics or files.metroninfo.diagnostics
     ):
-        return True, None
+        return CountInspection(True)
+    check_receipt = True
     if ci < current and paired and ci != mi:
         if (
             mi is not None
             or files.comicinfo.diagnostics
             or files.metroninfo.diagnostics
             or any(d.code != "unmapped_content" for d in archive.diagnostics)
-            or not verified_metron_pair(
-                metadata.series.identities, metadata.issues[0].identities, archive
-            )
         ):
-            return True, None
-        # Only ComicInfo supplied a count. Require the legacy import receipt,
-        # not an unrelated paired publication or pack receipt.
+            return CountInspection(True)
+        # A ComicInfo-only import receipt still requires an exact Metron pair.
+        check_receipt = verified_metron_pair(
+            metadata.series.identities, metadata.issues[0].identities, archive
+        )
         paired = False
-    digest = await previous_output(session, target, ci, paired=paired)
+    digest = await previous_output(session, target, ci, paired=paired) if check_receipt else None
+    registered = None
+    if not digest and ci < current and _identified_member(metadata, archive):
+        registered = await _registered_digest(session, target, ci)
+        digest = registered
     await session.commit()
     if (
         digest
         and await _file_work(lambda stop: _digest(target.path, target.fingerprint, stop)) == digest
     ):
-        return True, ci
-    return True, None
+        return CountInspection(True, ci, registered)
+    return CountInspection(True)
 
 
 async def require_count_proof(
-    session: AsyncSession, target: ArchiveMetadataTarget, previous: int, source_digest: str
+    session: AsyncSession,
+    target: ArchiveMetadataTarget,
+    previous: int,
+    source_digest: str,
+    *,
+    registered: bool = False,
 ) -> None:
-    digest = await previous_output(session, target, previous)
+    digest = (
+        await _registered_digest(session, target, previous)
+        if registered
+        else await previous_output(session, target, previous)
+    )
     if digest != source_digest:
         raise ArchivePublicationError("approval_changed")

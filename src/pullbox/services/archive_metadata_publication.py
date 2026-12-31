@@ -89,6 +89,7 @@ class ArchivePublicationPlan(BaseModel):
     genre_projection: GenreProjection | None = Field(default=None, exclude_if=lambda v: v is None)
     arc_projection: ArcProjection | None = Field(default=None, exclude_if=lambda v: v is None)
     previous_catalog_count: int | None = Field(default=None, gt=0, exclude_if=lambda v: v is None)
+    registered_count: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
     file_page_count: int | None = Field(
         default=None, gt=0, strict=True, exclude_if=lambda v: v is None
     )
@@ -188,6 +189,12 @@ class ArchivePublicationPlan(BaseModel):
             or self.issue.values.credits != self.target.binding.metadata.issues[0].values.credits
         ):
             raise ValueError("Invalid legacy artist projection")
+        if self.registered_count and (
+            not self.previous_catalog_count
+            or not self.series.values.issue_count
+            or self.previous_catalog_count >= self.series.values.issue_count
+        ):
+            raise ValueError("Invalid registered catalog growth")
         if self.previous_catalog_count is not None and (
             not self.series.values.issue_count
             or self.previous_catalog_count == self.series.values.issue_count
@@ -699,7 +706,11 @@ async def publish_archive_publication(
             from pullbox.services.catalog_count_sync import require_count_proof
 
             await require_count_proof(
-                session, plan.target, plan.previous_catalog_count, plan.source_digest
+                session,
+                plan.target,
+                plan.previous_catalog_count,
+                plan.source_digest,
+                registered=plan.registered_count,
             )
         if plan.genre_projection:
             from pullbox.services.genre_inheritance import require_genre_proof

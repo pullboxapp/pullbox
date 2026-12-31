@@ -5,7 +5,9 @@ dump is separate from Pullbox's application database: no attachment, migration,
 copy, index creation, or network request occurs during discovery or enrichment.
 Settings > Metadata validates a candidate before replacing the active snapshot.
 Reads retain signature checks, query-only connections, cancellation, and the
-existing five-second disk-operation budget.
+existing five-second disk-operation budget. Up to two reads run at once. During
+bursts, ordinary reads can wait up to one second of that budget for a slot
+before reporting the catalog as busy. A second validation still fails fast.
 
 Settings shows the last validated catalog and, when available, the previous
 catalog at a different path. Each entry includes its filename, byte size,

@@ -417,6 +417,36 @@ async def test_gcd_pages_are_complete_stable_and_search_input_is_bound(tmp_path)
     assert (await adapter.issue("10")).data.issue_number_text == "13a"
 
 
+async def test_busy_reads_wait_for_capacity_without_starting_a_third_reader():
+    started = [threading.Event(), threading.Event()]
+    release = threading.Event()
+    third_started = threading.Event()
+
+    def hold(index):
+        def run(stop, deadline):
+            started[index].set()
+            release.wait(5)
+
+        return run
+
+    readers = [asyncio.create_task(disk_read(hold(i))) for i in range(2)]
+    try:
+        for ready in started:
+            assert await asyncio.to_thread(ready.wait, 2)
+        queued = asyncio.create_task(disk_read(lambda *_: third_started.set()))
+        cancelled = asyncio.create_task(disk_read(lambda *_: pytest.fail("Cancelled read ran")))
+        await asyncio.sleep(0)
+        cancelled.cancel()
+        assert not third_started.is_set()
+    finally:
+        release.set()
+        await asyncio.gather(*readers)
+    await queued
+    assert third_started.is_set()
+    with pytest.raises(asyncio.CancelledError):
+        await cancelled
+
+
 async def test_disk_cancellation_stops_and_drains_owned_work():
     started = threading.Event()
     stopped = threading.Event()

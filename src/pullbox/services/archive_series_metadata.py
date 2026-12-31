@@ -8,6 +8,19 @@ from pullbox.services.archive_metadata_preservation import ArchiveMetadataRender
 from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReconciliation
 
 
+def verified_count_pair(
+    series: tuple[ExternalIdentityRef, ...],
+    issue: tuple[ExternalIdentityRef, ...],
+    archive: ArchiveMetadataReconciliation,
+) -> bool:
+    """Require a series and issue from the same provider, not a number or two unrelated IDs."""
+    embedded = {item.identity for item in archive.evidence}
+    if archive.identity_conflicts or not embedded.issubset((*series, *issue)):
+        return False
+    namespaces = {ref.namespace for ref in series if ref in embedded}
+    return any(ref in embedded and ref.namespace in namespaces for ref in issue)
+
+
 def verified_metron_pair(
     series: tuple[ExternalIdentityRef, ...],
     issue: tuple[ExternalIdentityRef, ...],

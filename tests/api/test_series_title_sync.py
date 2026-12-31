@@ -2,6 +2,7 @@
 
 import os
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from uuid import uuid4
 from zipfile import ZipFile
 
@@ -12,10 +13,14 @@ from sqlalchemy import select
 from pullbox.models import LibraryFile, Series
 from pullbox.models.import_job import ImportJobAction
 from pullbox.models.metadata_identity import IssueExternalIdentity
+from pullbox.models.publisher import Publisher
 from pullbox.schemas.metadata_credits import MetadataCredit
+from pullbox.schemas.metadata_snapshot import FieldOrigin, field_domain
 from pullbox.schemas.series_metadata_editor import SeriesMetadataEditorReview
 from pullbox.services import issue_file_metadata
 from pullbox.services.archive_metadata_publication import ArchivePublicationError
+from pullbox.services.issue_library_editor import issue_editor_state
+from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_sync import inspect_issue_sync, pair_review_reason
 from pullbox.services.series_metadata_editor import prepare_series_editor, save_series_editor
@@ -48,6 +53,56 @@ async def titled_copy(
             naming = file.naming_snapshot
             file.naming_snapshot = {**naming, "series": dict(naming["series"], title=old)}
         yield path, sid, iid
+
+
+@pytest.mark.parametrize("locked", [False, True])
+async def test_import_title_proof_also_verifies_publisher_alias(sec_db, tmp_path, refresh, locked):
+    async with titled_copy(sec_db, tmp_path, credits="<Publisher>Boom! Studios</Publisher>") as (
+        path,
+        sid,
+        iid,
+    ):
+        async with sec_db.begin() as session:
+            publisher = Publisher(name="BOOM! Studios")
+            session.add(publisher)
+            await session.flush()
+            (await session.get(Series, sid)).publisher_id = publisher.id
+            parent = (await issue_editor_state(session, iid)).series
+            baseline = parent.baseline
+            origin = FieldOrigin(
+                field="publisher",
+                domain=field_domain(baseline.entity_kind, "publisher"),
+                user_override=locked,
+                observed_at=datetime.now(UTC),
+            )
+            updated = baseline.model_copy(
+                update={
+                    "values": baseline.values.model_copy(update={"publisher": publisher.name}),
+                    "origins": (*baseline.origins, origin),
+                }
+            )
+            await save_metadata_baselines(
+                session, [MetadataBaselineWrite(sid, updated, parent.baseline_revision)]
+            )
+        before = path.read_bytes()
+        async with sec_db() as session:
+            result = await inspect_issue_sync(session, iid)
+            assert result.title_from_import
+            assert {c.key for c in result.preview.conflicts if not c.selected} == (
+                {"series.publisher"} if locked else set()
+            )
+        report = await refresh(sid)
+        if locked:
+            assert report["counts"] == {"attention": 1}
+            assert path.read_bytes() == before
+            return
+        assert report["counts"] == {"written": 1}, report
+        with ZipFile(path) as archive:
+            ci = fromstring(archive.read("ComicInfo.xml"))
+            assert ci.findtext("Series") == "Briar: Night's Terror"
+            assert ci.findtext("Publisher") == "BOOM! Studios"
+            assert archive.read("page.jpg") == b"page bytes"
+        assert (await refresh(sid))["counts"] == {"current": 1}
 
 
 @pytest.mark.parametrize(

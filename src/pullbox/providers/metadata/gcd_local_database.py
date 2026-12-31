@@ -91,6 +91,7 @@ PUBLISHER = table("gcd_publisher", *map(column, ("id", "name", "deleted")))
 LANGUAGE = table("stddata_language", *map(column, ("id", "code")))
 PROFILE_TABLES = (SERIES, ISSUE, PUBLISHER, LANGUAGE)
 _READ_SLOTS = threading.BoundedSemaphore(2)
+_READ_QUEUE_SECONDS = 1.0
 _VALIDATION_SLOT = threading.BoundedSemaphore(1)
 
 
@@ -266,11 +267,17 @@ async def disk_read[T](
 ) -> T:
     stop = threading.Event()
     slots = _VALIDATION_SLOT if validation else _READ_SLOTS
-    if not slots.acquire(blocking=False):
-        raise GcdDatabaseError(
-            "GCD is busy. Wait for the current operation, then retry.", SourceStatus.UNAVAILABLE
-        )
-    deadline = time.monotonic() + (300 if validation else 5)
+    # A short burst of file previews should queue, not lose local evidence.
+    # Never block the event loop or reserve a worker thread while waiting.
+    start = time.monotonic()
+    while not slots.acquire(blocking=False):
+        remaining = start + _READ_QUEUE_SECONDS - time.monotonic()
+        if validation or remaining <= 0:
+            raise GcdDatabaseError(
+                "GCD is busy. Wait for the current operation, then retry.", SourceStatus.UNAVAILABLE
+            )
+        await asyncio.sleep(min(0.02, remaining))
+    deadline = start + (300 if validation else 5)
 
     def run() -> T:
         try:

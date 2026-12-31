@@ -483,6 +483,7 @@ class PreparedFileMetadata:
     shared_choices: SharedXmlChoices | None = None
     effective_editor: IssueMetadataEditorReview | None = None
     previous_catalog_count: int | None = None
+    registered_count_digest: str | None = None
     legacy_artist_projection: bool = False
     file_credits: tuple[MetadataCredit, ...] = ()
     verified_series_title: str | None = None
@@ -684,6 +685,7 @@ async def prepare_file_metadata(
         ):
             files = replace(files, legacy_artist_projection=True)
         previous_count = None
+        registered_count_digest = None
         count_review = False
         managed = isinstance(editor, ManagedIssueReview) and editor.library_revision
         # An unpaired projection must fall back to full pair review. Hash only on that pass.
@@ -694,14 +696,16 @@ async def prepare_file_metadata(
         ):
             from pullbox.services.catalog_count_sync import inspect_count
 
-            differs, previous_count = await inspect_count(session, target, files)
+            inspection = await inspect_count(session, target, files)
+            previous_count = inspection.previous
+            registered_count_digest = inspection.registered_digest
             if propagation_fields is not None:
                 if previous_count is not None:
                     propagation_fields = propagation_fields | {"issue_count"}
                 elif "issue_count" in propagation_fields:
                     raise ArchiveMetadataRenderError("approval_changed")
                 else:
-                    count_review = differs
+                    count_review = inspection.differs
         archive = None
         # Resolve duplicate writers before inheritance validates the selected XML.
         if propagation_fields is None:
@@ -905,6 +909,19 @@ async def prepare_file_metadata(
                     )
                     if file_credits:
                         repairs = repairs | {"issue.credits"}
+        # A credit conflict can hide a title correction until the preview is rebuilt.
+        # Publisher aliases must see the same verified title as the final render.
+        if not title_selected and (
+            title_conflict
+            or additions
+            or file_credits
+            or any(c.before and c.field in TITLE_PATHS for c in prepared.preview.changes)
+        ):
+            verified_title, from_import = await inspect_title(session, target, files)
+            if verified_title:
+                files = replace(files, verified_series_title=verified_title)
+                if archive is not None:
+                    archive = replace(archive, files=files)
         if (
             (managed or automatic_pair or propagation_fields)
             and "series.publisher" not in (choices or {})
@@ -961,14 +978,6 @@ async def prepare_file_metadata(
 
                 replacements = await verified_replacements(session, target, files, candidates)
                 repairs = repairs.union(f"issue.{key}" for key in replacements)
-        # A credit conflict can hide a title correction until the preview is rebuilt.
-        if not title_selected and (
-            title_conflict
-            or additions
-            or file_credits
-            or any(c.before and c.field in TITLE_PATHS for c in prepared.preview.changes)
-        ):
-            verified_title, from_import = await inspect_title(session, target, files)
         # Rebuild a blocked preview once, with the independently checked corrections.
         if binding_proof and archive is not None:
             repairs = repairs | {"series.series_type"}
@@ -976,7 +985,7 @@ async def prepare_file_metadata(
             prepared = await asyncio.to_thread(
                 _prepare,
                 target,
-                replace(archive, files=replace(files, verified_series_title=verified_title)),
+                archive,
                 choices or {},
                 editor,
                 publisher_change=publisher_change,
@@ -1015,6 +1024,7 @@ async def prepare_file_metadata(
             arc_projection=arc_projection,
             approved_resource_limit=approved_resource_limit,
             previous_catalog_count=previous_count,
+            registered_count_digest=registered_count_digest,
             legacy_artist_projection=files.legacy_artist_projection,
             verified_series_title=verified_title,
             title_from_import=from_import,
@@ -2435,6 +2445,10 @@ async def write_file_metadata(
                 legacy_artist_projection=prepared.legacy_artist_projection,
                 identity_only=identity_only,
             )
+            if prepared.registered_count_digest:
+                if plan.source_digest != prepared.registered_count_digest:
+                    raise ArchivePublicationError("approval_changed")
+                plan = plan.model_copy(update={"registered_count": True})
             if prepared.binding_proof:
                 plan = plan.model_copy(update={"binding_proof": prepared.binding_proof})
             if prepared.title_from_import:

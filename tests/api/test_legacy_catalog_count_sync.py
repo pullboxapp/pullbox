@@ -1,5 +1,6 @@
 """A managed import can prove ownership of an older ComicInfo count."""
 
+import hashlib
 import os
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -197,6 +198,117 @@ async def legacy_copy(
             snapshot = _with_derived(baseline, "issue_count", 2, datetime.now(UTC))
             await save_metadata_baselines(session, [MetadataBaselineWrite(sid, snapshot)])
         yield path, sid, iid
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "paired",
+        "comicinfo",
+        "omitted",
+        "different_counts",
+        "decrease",
+        "wrong_hash",
+        "no_hash",
+        "series_only",
+        "issue_only",
+        "different_member",
+        "incomplete",
+    ],
+)
+async def test_registered_count_growth_requires_intact_identity_and_checksum(
+    sec_db, tmp_path, refresh, case
+):
+    old = 3 if case == "decrease" else 1
+    second = 3 if case == "different_counts" else old
+    metron = f"<IssueCount>{second}</IssueCount>"
+    markers = "[cv_vol_id:300] [cv_issue_id:400]"
+    if case == "series_only":
+        markers = "[cv_vol_id:300]"
+    if case == "issue_only":
+        markers = "[cv_issue_id:400]"
+    async with legacy_copy(
+        sec_db,
+        tmp_path,
+        count=old,
+        credits=f"<Series>Example</Series><Notes>{markers}</Notes>",
+        metron_series={"comicinfo": None, "omitted": ""}.get(case, metron),
+        metron_ids=False,
+    ) as (path, sid, iid):
+        before = path.read_bytes()
+        async with sec_db.begin() as session:
+            file = await session.scalar(select(LibraryFile).where(LibraryFile.issue_id == iid))
+            # No legacy import checksum or paired publication receipt.
+            file.source_signature = {}
+            file.file_hash = hashlib.sha256(before).hexdigest()
+            if case == "wrong_hash":
+                file.file_hash = "a" * 64
+            elif case == "no_hash":
+                file.file_hash = None
+            elif case == "different_member":
+                file.naming_snapshot = {**file.naming_snapshot, "issue": {"id": iid + 1}}
+            elif case == "incomplete":
+                (await session.get(Series, sid)).issue_catalog_state = IssueCatalogState.PARTIAL
+        accepted = case in {"paired", "comicinfo", "omitted"}
+        async with sec_db() as session:
+            preview = await inspect_issue_sync(session, iid)
+            assert preview.previous_catalog_count == (1 if accepted else None)
+        assert path.read_bytes() == before
+        report = await refresh(sid)
+        if not accepted:
+            assert report["counts"] == {"attention": 1}, report
+            assert path.read_bytes() == before
+            return
+        assert report["counts"] == {"written": 1}, report
+        with ZipFile(path) as archive:
+            assert fromstring(archive.read("ComicInfo.xml")).findtext("Count") == "2"
+            assert fromstring(archive.read("MetronInfo.xml")).findtext("Series/IssueCount") == "2"
+            assert archive.read("page.jpg") == b"page bytes"
+        assert (await refresh(sid))["counts"] == {"current": 1}
+
+
+async def test_registered_count_rechecks_checksum_before_publication(sec_db, tmp_path, monkeypatch):
+    async with legacy_copy(
+        sec_db,
+        tmp_path,
+        credits="<Series>Example</Series><Notes>[cv_vol_id:300] [cv_issue_id:400]</Notes>",
+    ) as (path, _, iid):
+        before = path.read_bytes()
+        async with sec_db.begin() as session:
+            file = await session.scalar(select(LibraryFile).where(LibraryFile.issue_id == iid))
+            file.source_signature = {}
+            file.file_hash = hashlib.sha256(before).hexdigest()
+        async with sec_db() as session:
+            opened = await issue_file_metadata.prepare_file_metadata(
+                session, iid, automatic_pair=True, check_catalog_count=True
+            )
+            assert opened.registered_count_digest == hashlib.sha256(before).hexdigest()
+            assert opened.preview.ready
+        publish = issue_file_metadata.publish_archive_publication
+        reached = False
+
+        async def invalidate(session, operation):
+            nonlocal reached
+            async with sec_db.begin() as writer:
+                registered = await writer.get(LibraryFile, opened.target.binding.library_file_id)
+                registered.file_hash = None
+            reached = True
+            return await publish(session, operation)
+
+        monkeypatch.setattr(issue_file_metadata, "publish_archive_publication", invalidate)
+        with pytest.raises(ArchivePublicationError, match="approval_changed"):
+            await issue_file_metadata.write_file_metadata(
+                sec_db,
+                iid,
+                opened.preview.review_key,
+                uuid4(),
+                limit=1000000,
+                automatic_pair=True,
+                check_control=no_control,
+                progress=no_progress,
+            )
+        assert reached
+        assert path.read_bytes() == before
 
 
 @pytest.mark.parametrize("provisional", [True, False])
