@@ -105,7 +105,12 @@ async def follow_verified_placement(db: AsyncSession, file: LibraryFile, previou
 
 
 async def _states(
-    db: AsyncSession, iid: int, *, lock_fid: int | None = None, refresh_files: bool = True
+    db: AsyncSession,
+    iid: int,
+    *,
+    lock_fid: int | None = None,
+    refresh_files: bool = True,
+    restore_variant_id: int | None = None,
 ) -> dict[int, _State]:
     # Additional copies never disambiguate conflicting primary registrations.
     file_query = (
@@ -153,11 +158,13 @@ async def _states(
         variants[variant.id] = variant
         if lid is not None:
             members[variant.id].add(lid)
-    if not members and not decisions:
+    if not members and not decisions and restore_variant_id is None:
         return {}
 
     groups = (await catalog(db, None, issue_ids=[iid])).get(iid, [])
-    return catalog_states(files, decisions, variants, members, groups)[1]
+    return catalog_states(
+        files, decisions, variants, members, groups, restore_variant_id=restore_variant_id
+    )[1]
 
 
 def catalog_states(
@@ -166,6 +173,8 @@ def catalog_states(
     variants: dict[int, IssueVariant],
     members: dict[int, set[int]],
     groups: list[Group],
+    *,
+    restore_variant_id: int | None = None,
 ) -> tuple[dict[int, Group], dict[int, _State]]:
     """Validate a single issue's registry and decisions against its current listings."""
     # Only accept complete, current groups. A reused registry ID after a
@@ -177,7 +186,17 @@ def catalog_states(
     listings: dict[int, str] = {}
     for vid, variant in variants.items():
         if variant.variant_key == "primary":
-            if not groups:
+            # Cover A belongs to the issue, not to a particular alternate listing.
+            if (
+                not groups
+                and restore_variant_id != vid
+                and not any(
+                    (d := decisions.get(f.id))
+                    and d.variant_id == vid
+                    and d.placement == placement(f)
+                    for f in files
+                )
+            ):
                 continue
             providers = ""
             keys: list[str] = []
@@ -308,7 +327,9 @@ async def recover_cover_choice(
     ):
         return
     # The just-flushed placement is authoritative. Reloading it expires original XML.
-    state = (await _states(db, file.issue_id, refresh_files=False)).get(file.id)
+    state = (
+        await _states(db, file.issue_id, refresh_files=False, restore_variant_id=saved.variant_id)
+    ).get(file.id)
     if not state or state.decision or state.evidence.get(saved.variant_id) != saved.evidence:
         return
     db.add(
@@ -324,6 +345,8 @@ async def recover_cover_choice(
 
 async def reading_cover_keys(db: AsyncSession, issue_ids: set[int]) -> dict[int, str]:
     """Only a current manual decision on a unique primary can override the issue cover."""
+    from pullbox.services.variant_artwork import reading_keys
+
     if not issue_ids:
         return {}
     unique = (
@@ -333,9 +356,9 @@ async def reading_cover_keys(db: AsyncSession, issue_ids: set[int]) -> dict[int,
         .having(func.count() == 1)
     )
     selected = {
-        file.issue_id: (file, decision)
-        for file, decision in await db.execute(
-            select(LibraryFile, LibraryFileVariant)
+        file.issue_id: (file, decision, sid)
+        for file, decision, sid in await db.execute(
+            select(LibraryFile, LibraryFileVariant, Issue.series_id)
             .join(LibraryFileVariant, LibraryFileVariant.library_file_id == LibraryFile.id)
             .join(Issue, Issue.id == LibraryFile.issue_id)
             .where(
@@ -359,15 +382,15 @@ async def reading_cover_keys(db: AsyncSession, issue_ids: set[int]) -> dict[int,
         if lid is not None:
             members[variant.id].add(lid)
     groups = await catalog(db, None, issue_ids=list(selected))
-    keys = {}
-    for iid, (file, decision) in selected.items():
+    covers = {}
+    for iid, (file, decision, sid) in selected.items():
         matched, states = catalog_states(
             [file], {file.id: decision}, variants[iid], members, groups.get(iid, [])
         )
         state = states.get(file.id)
         if state and (vid := state.view.variant_id) is not None and vid in matched:
-            keys[iid] = matched[vid].anchor.key
-    return keys
+            covers[iid] = (sid, variants[iid][vid], matched[vid])
+    return await reading_keys(db, covers)
 
 
 async def reviews(db: AsyncSession, iid: int) -> dict[int, Review]:
@@ -401,7 +424,7 @@ async def choose(db: AsyncSession, iid: int, fid: int, revision: str, choice: st
         decision.evidence = state.evidence[vid]
     await db.flush()
     result = await review(db, iid, fid)
-    # Removing the last decision after a provider unlink leaves no cover UI.
-    if not result and (choice != "unidentified" or state.view.options):
+    # Clearing the last decision hides the selector when no alternates remain.
+    if not result and (choice != "unidentified" or any(o.providers for o in state.view.options)):
         raise CoverChangedError
     return result

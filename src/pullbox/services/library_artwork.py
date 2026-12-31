@@ -310,7 +310,7 @@ async def _plan(
             extras.append(
                 Item(
                     -row.id,
-                    f"Issue #{numbers[target.iid]}: {row.name}",
+                    f"Issue #{numbers[target.iid]}: {target.name}",
                     target.path.parent,
                     target.path.stem,
                     target.reason,

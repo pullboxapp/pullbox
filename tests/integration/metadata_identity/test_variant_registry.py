@@ -199,6 +199,8 @@ async def test_variant_registry_retains_surviving_evidence_and_drops_orphans(lin
         assert len(remaining) == len(initial) - 3
         # GCD supplied the only bridge between Metron's UPC and LOCG's caption.
         assert len([r for r in remaining if r.id == shared.id]) == 1
+        split_key = next(r.variant_key for r in remaining if r.id == shared.id)
+        assert split_key != shared.variant_key
         assert len({r.id for r in remaining if r.listing_id}) == 3
         assert await db.scalar(
             select(IssueCoverListing.id).where(IssueCoverListing.id == shared.listing_id)
@@ -212,8 +214,10 @@ async def test_variant_registry_retains_surviving_evidence_and_drops_orphans(lin
         restored = await snapshot(db, iid)
         assert {r.id for r in restored} == {r.id for r in initial}
         assert len([r for r in restored if r.id == shared.id]) == 4
+        merged_key = next(r.variant_key for r in restored if r.id == shared.id)
+        assert merged_key not in {split_key, shared.variant_key}
         await db.execute(delete(Link).where(Link.identity_namespace == "locg"))
         await synchronize(db, [iid])
-        assert {r.variant_key for r in await snapshot(db, iid)} == {"primary", shared.variant_key}
+        assert {r.variant_key for r in await snapshot(db, iid)} == {"primary", merged_key}
         await db.execute(delete(Issue).where(Issue.id == iid))
         assert not await snapshot(db, iid)

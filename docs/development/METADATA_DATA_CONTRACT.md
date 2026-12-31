@@ -93,7 +93,13 @@ must be explainable from persisted library state without contacting a provider.
     Show each provider ID once per cover and collapse identical bylines only
     for the same provider, creator profile, credited name and role. Keep the
     individual observations and conflicting identifiers as evidence.
-    Display every accepted variant, even without artwork.
+    Display every accepted variant, even without artwork. An unavailable
+    image has no download link; it does not change the manual choice.
+    Retain the cover key and cache across one-to-one changes in corroboration.
+    For merges and splits, retire the previous keys, invalidate recovery
+    receipts and require review of affected digital selections. Never guess
+    an image's provider from its filename. Selecting Cover A is independent
+    of whether alternate listings remain.
     Prefer user artwork; otherwise use eligible artwork priority when obtaining
     a missing image. Cache on demand and reuse the local image. Catalog presence,
     a downloaded image and a file's manually assigned digital cover are distinct

@@ -15,6 +15,9 @@ from pullbox.services import metadata_sources
 from pullbox.services.metadata_assembly import FieldPriority, FieldRank
 from pullbox.services.variant_catalog import Group, catalog
 
+# Original keys are UUID hex strings. A regrouped cover cannot claim old listing-based artwork.
+REGROUPED_PREFIX = "r:"
+
 
 async def name_ranks(db: AsyncSession) -> dict[str, FieldRank]:
     policies = await metadata_sources.read_source_policies(db)

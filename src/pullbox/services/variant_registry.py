@@ -19,10 +19,15 @@ from pullbox.models import (
     LibraryFileVariant,
 )
 from pullbox.models.config import SystemConfig
-from pullbox.models.issue_variant import primary_cover
+from pullbox.models.issue_variant import IssueCoverRecovery, primary_cover
 from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.services.variant_catalog import Group, _evidence, catalog, needs_label_check
-from pullbox.services.variant_presentation import name_ranks, preferred_name, refresh_names
+from pullbox.services.variant_presentation import (
+    REGROUPED_PREFIX,
+    name_ranks,
+    preferred_name,
+    refresh_names,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -36,6 +41,10 @@ _NAMES_UPGRADED = "variant_cover_names_v1"
 def _unique(values: Iterable[str | None]) -> str | None:
     known = {v for v in values if v}
     return known.pop() if len(known) == 1 else None
+
+
+def _regrouped_key() -> str:
+    return (REGROUPED_PREFIX + uuid4().hex)[:32]
 
 
 def _details(group: Group) -> dict[str, object]:
@@ -121,7 +130,7 @@ async def _sync_batch(
 
     prior_sizes = Counter(owners.values()) if preserve_names else Counter()
     obsolete = set(old)
-    split: set[int] = set()
+    ambiguous: set[int] = set()
     desired: list[tuple[tuple[int, str], int | None, int | None]] = []
     new: list[dict[str, object]] = []
     keys = {(v.issue_id, v.variant_key): v.id for v in old.values()}
@@ -133,12 +142,12 @@ async def _sync_batch(
             obsolete.discard(primary.id)
         desired.extend(((iid, "primary"), lid, None) for lid in bases[iid])
         groups = grouped.get(iid, [])
-        # A registry ID can survive a split, but the file decision cannot
-        # pick a side. Losing or gaining corroboration alone is not a split.
-        reused = Counter(
-            vid for group in groups for vid in {owners[r.id] for r in group.rows if r.id in owners}
-        )
-        split.update(vid for vid, count in reused.items() if count > 1)
+        # Only one-to-one continuity can carry a file choice or cached image.
+        # Adding/removing corroboration alone is not a split or a merge.
+        origins = [{owners[r.id] for r in group.rows if r.id in owners} for group in groups]
+        reused = Counter(vid for group_ids in origins for vid in group_ids)
+        ambiguous.update(vid for vid, count in reused.items() if count > 1)
+        ambiguous.update(vid for group_ids in origins if len(group_ids) > 1 for vid in group_ids)
         assigned = _assign(groups, owners)
         for i, group in enumerate(groups):
             details = _details(group)
@@ -154,21 +163,28 @@ async def _sync_batch(
             else:
                 details["name"] = preferred_name(group, ranks, current.name if current else None)
             if current is not None:
+                if current.id in ambiguous:
+                    # Keep the relational ID but retire stale URLs, forms and recovery proofs.
+                    current.variant_key = _regrouped_key()
+                    keys[iid, current.variant_key] = current.id
                 key = current.variant_key
                 obsolete.discard(current.id)
                 for field, value in details.items():
                     if getattr(current, field) != value:
                         setattr(current, field, value)
             else:
-                key = uuid4().hex
+                key = _regrouped_key() if ambiguous.intersection(origins[i]) else uuid4().hex
                 new.append({"issue_id": iid, "variant_key": key, **details})
             desired.extend(((iid, key), None, row.id) for row in group.rows)
 
     await db.flush()
-    for divided in batched(sorted(split), _BATCH):
+    for changed in batched(sorted(ambiguous), _BATCH):
+        await db.execute(
+            delete(IssueCoverRecovery).where(IssueCoverRecovery.variant_id.in_(changed))
+        )
         await db.execute(
             update(LibraryFileVariant)
-            .where(LibraryFileVariant.variant_id.in_(divided))
+            .where(LibraryFileVariant.variant_id.in_(changed))
             .values(variant_id=None, revision=uuid4().hex)
         )
     if new:
