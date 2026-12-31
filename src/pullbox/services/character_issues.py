@@ -60,19 +60,24 @@ async def linked_issues(
         return (), None
     ids = {p.id for p in group}
     accepted: set[int] | None = None
+    inferred: frozenset[int] = frozenset()
     if library:
         candidates = await session.scalars(
-            appearances(include_supplemental=False)
+            appearances(include_supplemental=True)
             .where(LibraryCharacter.id.in_(ids))
             .with_only_columns(Issue.id)
             .distinct()
         )
         casts, _ = await character_memberships(session, candidates.all())
         accepted = {iid for iid, cast in casts.items() if ids & cast.linked}
+        inferred = frozenset(
+            c.inferred_content_id for c in casts.values() if c.inferred_content_id is not None
+        )
     result = await _for_ids(
         session,
         ids,
         accepted=accepted,
+        inferred=inferred,
         role=role,
         include_supplemental=include_supplemental,
         limit=limit,
@@ -90,8 +95,9 @@ async def _for_ids(
     limit: int,
     offset: int,
     accepted: set[int] | None = None,
+    inferred: frozenset[int] = frozenset(),
 ) -> PaginatedResponse[CharacterIssueRead] | None:
-    query = appearances(include_supplemental=include_supplemental).where(
+    query = appearances(include_supplemental=include_supplemental, inferred=inferred).where(
         LibraryCharacter.id.in_(ids)
     )
     if accepted is not None:
@@ -102,7 +108,7 @@ async def _for_ids(
         Issue.id.label("issue_id"),
         LibraryCharacter.id.label("character_id"),
         ContentAppearance.role,
-        supplemental().label("extra"),
+        supplemental(inferred).label("extra"),
         ContentAppearance.content_id,
     ).subquery()
     total = await session.scalar(select(func.count(credits.c.issue_id.distinct()))) or 0

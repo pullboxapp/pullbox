@@ -6,7 +6,7 @@ from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.models import CreatorCredit as Credit
-from pullbox.models import CreatorProfile, Issue
+from pullbox.models import CreatorProfile, Issue, IssueVariantCredit
 from pullbox.schemas.issue import CreatorIssueCredit, CreatorIssueRead
 from pullbox.schemas.pagination import PaginatedResponse
 from pullbox.services import creator_profiles
@@ -70,9 +70,13 @@ async def _saved_page(
     # person first would hide competitors and make an ambiguous name unique.
     candidates = await session.scalars(
         creator_profiles.verified_credits()
-        .where(Credit.profile_id.in_(ids), Credit.scope.not_in(("preview", "supplement")))
+        .where(Credit.profile_id.in_(ids), Credit.scope != "preview")
         .with_only_columns(Issue.id)
-        .distinct()
+        .union(
+            creator_profiles.verified_variant_credits()
+            .where(IssueVariantCredit.profile_id.in_(ids))
+            .with_only_columns(Issue.id)
+        )
     )
     billing, groups = await creator_memberships(session, candidates.all())
     anchors = {groups[p][0].id for p in ids if p in groups}

@@ -1,0 +1,336 @@
+"""Verified evidence can supply navigation, never change accepted metadata."""
+
+from datetime import UTC, datetime
+
+import pytest
+from sqlalchemy import delete, select, update
+
+from pullbox.models import (
+    Creator,
+    CreatorCredit,
+    Issue,
+    IssueAppearance,
+    IssueContent,
+    IssueCreator,
+    IssueVariantCredit,
+)
+from pullbox.models.metadata_baseline import IssueMetadataBaseline
+from pullbox.models.metadata_identity import IssueExternalIdentity as Link
+from pullbox.models.metadata_identity import SeriesExternalIdentity as Parent
+from pullbox.schemas.creator import billing
+from pullbox.schemas.metadata_catalog import LocgContent
+from pullbox.schemas.metadata_snapshot import FieldOrigin, MetadataSnapshot, MetadataValues
+from pullbox.schemas.metadata_sources import IndexedAppearance
+from pullbox.services import (
+    character_issues,
+    character_presentation,
+    creator_issues,
+    creator_presentation,
+    creator_profiles,
+    relationship_projection,
+    variant_facts,
+    variant_registry,
+)
+from pullbox.services.creator_registry import index_credits
+from pullbox.services.metadata_issue_contents import save_index
+from tests.integration.metadata_identity.test_series_adoption import (
+    configured_sources,  # noqa: F401
+)
+from tests.integration.metadata_identity.test_variant_artwork import linked  # noqa: F401
+from tests.ui.test_creator_matches import credits
+
+
+async def _saved(db, iid, name, role):
+    person = Creator(name=name)
+    db.add(person)
+    await db.flush()
+    row = IssueCreator(issue_id=iid, creator_id=person.id, role=role)
+    db.add(row)
+    await db.flush()
+    return row
+
+
+async def _check_profile(db, iid, pid, role):
+    people = await creator_profiles.group(db, pid)
+    assert people
+    page, _ = await creator_issues.profile_page(
+        db, people, limit=50, offset=0, role=role, library=True
+    )
+    assert [i.roles for i in page.items if i.id == iid] == [[role]]
+
+
+@pytest.mark.parametrize(
+    "saved,provider",
+    [("editor", "Assistant Editor"), ("penciller", "Artist"), ("inker, penciller", "Artist")],
+)
+async def test_related_roles_need_two_other_exact_saved_issues(identity_probe_db, saved, provider):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        _, profiles = await credits(db, count=3, providers=("metron",), roles=(provider,))
+        current = await _saved(db, 1, "Kurt Busiek", saved)
+        pid = profiles["metron"].id
+
+        async def card():
+            await db.flush()
+            return next(
+                c for c in await creator_presentation.issue_cards(db, 1) if not c.additional
+            )
+
+        for iid in (2, 3):
+            assert (await card()).profile_id is None
+            db.add(IssueCreator(issue_id=iid, creator_id=current.creator_id, role=provider.lower()))
+        assert (await card()).profile_id == pid
+        assert (await card()).role == current.role == saved
+        if saved == "editor":
+            await _check_profile(db, 1, pid, saved)
+        await db.execute(update(Link).where(Link.issue_id == 3).values(verification_state="stale"))
+        assert (await card()).profile_id is None
+
+
+async def test_roles_do_not_cross_profiles_families_or_cover_scope(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        await credits(db, count=3, providers=("metron",), roles=("artist",))
+        current = await _saved(db, 1, "Kurt Busiek", "editor")
+        for iid in (2, 3):
+            db.add(IssueCreator(issue_id=iid, creator_id=current.creator_id, role="artist"))
+        for role in ("editor", "cover", "inker", "artist, letterer"):
+            current.role = role
+            await db.flush()
+            result, _ = await relationship_projection.creator_memberships(db, [1])
+            if role == "artist, letterer":
+                assert result[1].linked  # Existing exact role evidence still wins.
+            else:
+                assert not result[1].linked
+        current.role = "penciller"
+        await db.flush()
+        await index_credits(
+            db,
+            1,
+            "metron_api",
+            "1",
+            "42",
+            (
+                *billing(71, "Kurt Busiek", "artist"),
+                *billing(81, "Kurt Busiek", "artist"),
+            ),
+        )
+        await db.flush()
+        result, _ = await relationship_projection.creator_memberships(db, [1])
+        assert not result[1].linked
+
+
+def _gcd_story(key="101"):
+    return IssueContent(
+        issue_id=1,
+        source="gcd_local",
+        external_id=key,
+        series_external_id="42",
+        issue_external_id="1",
+        content_type="comic story",
+        sequence_number=1,
+        content_kind="story",
+        title_inferred=False,
+        page_count_uncertain=False,
+    )
+
+
+async def _unclassified(db):
+    await credits(db, count=3, providers=("locg", "gcd"))
+    await db.execute(delete(CreatorCredit))
+    db.add(_gcd_story())
+    await db.flush()
+    entry = LocgContent(
+        external_id="201",
+        sequence_number=1,
+        content_type="Unknown",
+        content_kind="unclassified",
+        title_inferred=False,
+        page_count_uncertain=False,
+        appearances=(
+            IndexedAppearance(
+                kind="characters",
+                name="Hero",
+                external_id="99",
+                resource_external_id="99",
+                role="Main",
+            ),
+        ),
+    )
+    await save_index(db, 1, "locg", "1", "42", (entry,))
+    for iid in (1, 2, 3):
+        for source, base, content in (("gcd_local", 50, "101"), ("locg", 60, "201")):
+            scope = "supplement" if iid == 1 and source == "locg" else "story"
+            items = (
+                *billing(base, "Alex Writer", "Writer", scope=scope, content=content),
+                *billing(base + 1, "Blair Letter", "Letterer", scope=scope, content=content),
+            )
+            await index_credits(db, iid, source, str(iid), "42", items)
+    snapshot = MetadataSnapshot(
+        entity_kind="issue",
+        identities=(),
+        values=MetadataValues(characters=("Hero",)),
+        origins=(
+            FieldOrigin(
+                field="characters",
+                domain="core",
+                copied_from="locg",
+                provider_managed=True,
+                observed_at=datetime.now(UTC),
+            ),
+        ),
+    )
+    db.add(IssueMetadataBaseline(issue_id=1, revision=1, snapshot_json=snapshot.model_dump_json()))
+    db.add(IssueAppearance(issue_id=1, kind="characters", name="Hero", position=0))
+    await db.flush()
+    return await db.scalar(select(IssueContent).where(IssueContent.source == "locg"))
+
+
+async def test_story_proof_is_reversible_and_does_not_rewrite_the_index(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        entry = await _unclassified(db)
+        (chip,) = await character_presentation.library_cast(db, 1)
+        assert chip.id and not chip.additional
+        _, page = await character_issues.linked_issues(
+            db, chip.id, library=True, role="Main", limit=20, offset=0
+        )
+        assert [(r.id, r.appearance_count, r.supplemental_count) for r in page.items] == [(1, 1, 0)]
+        assert (entry.content_type, entry.content_kind, entry.title) == (
+            "Unknown",
+            "unclassified",
+            None,
+        )
+        assert not db.dirty and not db.new and not db.deleted
+        await db.execute(
+            update(Parent)
+            .where(Parent.identity_namespace == "gcd")
+            .values(verification_state="stale")
+        )
+        assert (await character_presentation.library_cast(db, 1))[0].id is None
+
+
+async def test_inferred_story_can_support_an_existing_byline_only(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        await _unclassified(db)
+        await index_credits(
+            db,
+            1,
+            "locg",
+            "1",
+            "42",
+            (
+                *billing(60, "Alex Writer", "Writer", scope="supplement", content="201"),
+                *billing(61, "Blair Letter", "Letterer", scope="supplement", content="201"),
+                *billing(62, "Casey Art", "Colorist", scope="supplement", content="201"),
+                *billing(63, "Other Work", "Artist", scope="supplement", content="202"),
+            ),
+        )
+        await _saved(db, 1, "Casey Art", "colorist")
+        await _saved(db, 1, "Other Work", "artist")
+        cards = {
+            c.name: c for c in await creator_presentation.issue_cards(db, 1) if not c.additional
+        }
+        assert set(cards) == {"Casey Art", "Other Work"}
+        assert cards["Other Work"].profile_id is None
+        pid = cards["Casey Art"].profile_id
+        assert pid
+        await _check_profile(db, 1, pid, "colorist")
+        await db.execute(delete(IssueContent).where(IssueContent.source == "gcd_local"))
+        result, _ = await relationship_projection.creator_memberships(db, [1])
+        assert not result[1].linked
+
+
+@pytest.mark.parametrize(
+    "reason", ["multiple", "preview", "related", "stale", "no_writer", "one_role", "one_shared"]
+)
+async def test_no_story_inference_without_independent_evidence(identity_probe_db, reason):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        entry = await _unclassified(db)
+        if reason == "multiple":
+            db.add(_gcd_story("102"))
+        elif reason == "preview":
+            entry.content_type = "Story Excerpt"
+            entry.content_kind = "preview"
+        elif reason == "related":
+            entry.related_issue_external_id = "88"
+        elif reason == "stale":
+            await db.execute(
+                update(IssueContent)
+                .where(IssueContent.source == "gcd_local")
+                .values(series_external_id="23")
+            )
+        elif reason == "one_shared":
+            await db.execute(
+                update(Link).where(Link.issue_id == 3).values(verification_state="stale")
+            )
+        else:
+            role = "letterer" if reason == "one_role" else "writer"
+            await db.execute(
+                delete(CreatorCredit).where(
+                    CreatorCredit.scope == "supplement", CreatorCredit.role == role
+                )
+            )
+        await db.flush()
+        assert (await character_presentation.library_cast(db, 1))[0].id is None
+
+
+@pytest.mark.parametrize("shared", [True, False])
+async def test_variant_identity_is_independent_of_page_size(linked, shared):  # noqa: F811
+    factory, _, iid, *_ = linked
+    async with factory.begin() as db:
+        sid, people = await credits(
+            db, providers=("locg", "gcd"), names=("Test Artist", "Test Artist")
+        )
+        others = list(await db.scalars(select(Issue.id).where(Issue.series_id == sid)))
+        await variant_registry.synchronize(db, [iid])
+        key = 72 if shared else 93
+        await variant_facts.record_gcd(
+            db,
+            iid,
+            "9000",
+            {"9001": billing(key, "Test Artist", "Penciller", scope="cover", content="110")},
+        )
+        await _saved(db, iid, "Test Artist", "cover")
+        single, _ = await relationship_projection.creator_memberships(db, [iid])
+        batch, _ = await relationship_projection.creator_memberships(db, [iid, *others])
+        assert single[iid].linked == batch[iid].linked
+        if shared:
+            assert set(single[iid].linked) == {people["locg"].id}
+            await _check_profile(db, iid, people["locg"].id, "cover")
+        else:
+            assert not single[iid].linked and single[iid].local[0][1]
+
+
+async def test_verified_variant_only_resolves_a_saved_cover(linked):  # noqa: F811
+    factory, _, iid, *_ = linked
+    async with factory.begin() as db:
+        await variant_registry.synchronize(db, [iid])
+        await variant_facts.record_gcd(
+            db,
+            iid,
+            "9000",
+            {"9001": billing(92, "Test Artist", "Penciller", scope="cover", content="110")},
+        )
+        pid = await db.scalar(select(IssueVariantCredit.profile_id))
+        assert pid and not await creator_presentation.issue_cards(db, iid)
+        saved = await _saved(db, iid, "Test Artist", "penciller")
+        assert not (await creator_presentation.issue_cards(db, iid))[0].profile_id
+        saved.role = "cover"
+        await db.flush()
+        for reason in ("cleared", "overridden", "unreadable"):
+            choice = relationship_projection.Policy(**{reason: True})
+            result, _ = await relationship_projection.creator_memberships(
+                db, [iid], choices={iid: choice}
+            )
+            assert not result[iid].linked
+        (card,) = await creator_presentation.issue_cards(db, iid)
+        assert (card.profile_id, card.role) == (pid, "cover")
+        await _check_profile(db, iid, pid, "cover")
+        assert not await db.scalar(select(CreatorCredit.id))
+        await db.execute(
+            update(Link).where(Link.identity_namespace == "gcd").values(verification_state="stale")
+        )
+        assert not (await creator_presentation.issue_cards(db, iid))[0].profile_id

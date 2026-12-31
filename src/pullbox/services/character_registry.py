@@ -286,14 +286,17 @@ def verified(*, require_series: bool = False) -> Select[Person]:
     )
 
 
-def supplemental() -> ColumnElement[bool]:
-    # An unclassified story is supplemental. A credit with no story is issue-wide.
-    return Occurrence.appearance_id.is_not(None) & IssueContent.content_kind.is_distinct_from(
+def supplemental(inferred: frozenset[int] = frozenset()) -> ColumnElement[bool]:
+    # Raw matching evidence never includes inferred stories.
+    extra = Occurrence.appearance_id.is_not(None) & IssueContent.content_kind.is_distinct_from(
         "story"
     )
+    return extra & IssueContent.id.not_in(inferred) if inferred else extra
 
 
-def appearances(*, include_supplemental: bool) -> Select[Person]:
+def appearances(
+    *, include_supplemental: bool, inferred: frozenset[int] = frozenset()
+) -> Select[Person]:
     """Both directions require the same verified parent, issue and story binding."""
     query = (
         verified()
@@ -314,7 +317,7 @@ def appearances(*, include_supplemental: bool) -> Select[Person]:
         )
     )
     if not include_supplemental:
-        query = query.where(~supplemental())
+        query = query.where(~supplemental(inferred))
     return query
 
 

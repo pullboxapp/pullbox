@@ -131,6 +131,12 @@ must be explainable from persisted library state without contacting a provider.
   entries. Distinguish stories (including remastered stories) from text
   stories, previews, excerpts and other supplemental material. Preview-only
   appearances stay with that entry, not the main issue cast.
+- A sole unclassified LOCG entry can support saved library relationships
+  when the linked GCD issue has one distinct comic story and the two entries
+  share at least two independently identified creators in matching roles,
+  including a writer. Do not infer from a related issue, an inferred title
+  or disputed billing. Retain the original type. Recheck on read and never
+  use inferred work to establish another identity.
 - A team, location or universe needs a name and a local identity; preserve
   designations and disambiguation. A provider ID is not a prerequisite.
 - A local variant needs an issue and an identifying label. Portraits and
@@ -160,6 +166,14 @@ must be explainable from persisted library state without contacting a provider.
   within the same scope. Keep Artist, Inker, Penciller, Editor and Assistant
   Editor distinct. Once identity is established, differences in roles do
   not create another person. Preserve every original role and credit target.
+- For an unresolved saved byline, Editor and Assistant Editor, or Artist and
+  Penciller (including saved pencils with inks), can support navigation only
+  when the same local creator and provider profile have exact billing on two
+  other distinct issues. Keep the saved roles. Never infer inks from art.
+- A verified alternate cover credit can resolve a saved cover byline on
+  that issue. It cannot add an issue credit, identify a digital copy or
+  merge profiles. Check competing profiles even on single-issue views.
+  Neither fallback overrides manual edits, explicit IDs or protected blanks.
 - Issue cards and library navigation use accepted relationships. A saved
   label lacking a reliable profile link is still visible as library text.
   Never invent a profile link from a name alone. Provider-only evidence

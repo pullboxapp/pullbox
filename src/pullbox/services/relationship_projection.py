@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from itertools import batched
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
@@ -25,13 +25,21 @@ from pullbox.models import (
 from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.schemas.metadata_credits import MAX_CREDITS, MetadataCredit, canonical_role
 from pullbox.schemas.metadata_sources import EditorSource
-from pullbox.services import character_links, character_registry, creator_links, creator_profiles
-from pullbox.services.creator_match_rules import Group
+from pullbox.services import (
+    character_links,
+    character_registry,
+    creator_links,
+    creator_profiles,
+    creator_resolution,
+)
+from pullbox.services.creator_match_rules import Group, Roster
+from pullbox.services.creator_registry import LEGACY_CV
 from pullbox.services.identity_names import normalized
 from pullbox.services.metadata_baselines import (
     MetadataBaselineConflictError,
     load_metadata_baselines,
 )
+from pullbox.services.story_evidence import inferred_stories
 
 
 @dataclass(frozen=True)
@@ -41,6 +49,7 @@ class Policy:
     unreadable: bool = False
     external_id: str | None = None
     credits: frozenset[MetadataCredit] = frozenset()
+    overridden: bool = False
 
     @property
     def has_provider(self) -> bool:
@@ -82,6 +91,7 @@ async def policies(db: AsyncSession, ids: Sequence[int], key: str) -> dict[int, 
                         cleared=not value,
                         external_id=external,
                         credits=frozenset(value or ()) if key == "credits" else frozenset(),
+                        overridden=origin.user_override,
                     )
                     break
             else:
@@ -185,24 +195,112 @@ def _billing(
     return result
 
 
+async def _resolve_remaining(
+    db: AsyncSession,
+    result: dict[int, Billing],
+    groups: dict[int, Group],
+    roster: Roster | None,
+    saved: dict[int, list[Saved]],
+    local_ids: dict[tuple[int, str], int],
+    data: dict[int, list[Claim]],
+    variants: dict[tuple[int, str, str], set[int]],
+) -> None:
+    pending: list[tuple[int, MetadataCredit, int]] = []
+    peers: set[int] = set()
+    for iid, row in result.items():
+        if not row.local or row.policy.unreadable or row.policy.cleared or row.policy.overridden:
+            continue
+        counts = Counter(normalized(s[0]) for s in saved[iid])
+        for credit, review in row.local:
+            cid = local_ids.get((iid, credit.name))
+            if review or cid is None or counts[normalized(credit.name)] != 1:
+                continue
+            if credit.role in creator_resolution.RELATED and roster:
+                peers.add(cid)
+            elif not (credit.role == "cover" or credit.role.startswith("cover ")):
+                continue
+            pending.append((iid, credit, cid))
+    if not pending:
+        return
+    history = await creator_resolution.peer_roles(db, peers)
+    owners: dict[str, set[int]] = defaultdict(set)
+    disputed: set[int] = set()
+    if roster:
+        disputed = {groups[p][0].id for p in roster.disputed if p in groups}
+        # Primary names and aliases are global; credited-as labels are page-scoped.
+        requested = {normalized(c.name) for _, c, _ in pending}
+        for (_, label), profiles in roster.owners.items():
+            if label not in requested:
+                continue
+            for pid in profiles:
+                owners[label].add(groups[pid][0].id if pid in groups else pid)
+    for iid, credit, cid in pending:
+        row = result[iid]
+        name = normalized(credit.name)
+        candidates = variants.get((iid, name, credit.role), set())
+        if roster and credit.role in creator_resolution.RELATED and len(owners[name]) == 1:
+            for pid, by, raw, scope, source, _ in data[iid]:
+                role = canonical_role(raw)
+                if (
+                    pid in groups
+                    and source != LEGACY_CV
+                    and scope in ("issue", "story")
+                    and role in creator_resolution.RELATED[credit.role]
+                    and normalized(by) == name
+                    and creator_resolution.supported(roster, pid, iid, name, role, history[cid])
+                ):
+                    candidates.add(groups[pid][0].id)
+        if not candidates:
+            continue
+        if (
+            len(candidates) != 1
+            or candidates & (row.review | disputed)
+            or owners[name] - candidates
+        ):
+            row.local[row.local.index((credit, False))] = (credit, True)
+            row.review.update(candidates)
+            continue
+        anchor = next(iter(candidates))
+        row.local.remove((credit, False))
+        row.linked.setdefault(anchor, []).append(credit)
+
+
 async def creator_memberships(
     db: AsyncSession, ids: Sequence[int], *, choices: dict[int, Policy] | None = None
 ) -> tuple[dict[int, Billing], dict[int, Group]]:
     data: dict[int, list[Claim]] = defaultdict(list)
     saved: dict[int, list[Saved]] = defaultdict(list)
+    local_ids: dict[tuple[int, str], int] = {}
+    proofs = await inferred_stories(db, ids)
     for batch in batched(ids, 200):
         query = (
-            select(IssueCreator.issue_id, Creator.name, Creator.comicvine_id, IssueCreator.role)
+            select(
+                IssueCreator.issue_id,
+                Creator.name,
+                Creator.comicvine_id,
+                IssueCreator.role,
+                Creator.id,
+            )
             .join(Creator, Creator.id == IssueCreator.creator_id)
             .where(IssueCreator.issue_id.in_(batch))
             .order_by(Creator.name, Creator.id)
             .limit(len(batch) * MAX_CREDITS + 1)
         )
-        for iid, name, ref, role in await db.execute(query):
+        for iid, name, ref, role, cid in await db.execute(query):
             saved[iid].append((name, ref, role))
+            if ref is None:
+                local_ids[iid, name] = cid
+        active: ColumnElement[bool] = CreatorCredit.scope.not_in(("preview", "supplement"))
+        stories = [(i, proofs[i].locg_id) for i in batch if i in proofs]
+        if stories:
+            active = active | (
+                (CreatorCredit.source == "locg")
+                & (CreatorCredit.scope == "supplement")
+                & tuple_(Issue.id, CreatorCredit.content_external_id).in_(stories)
+            )
         verified = (
             creator_profiles.verified_credits()
-            .where(Issue.id.in_(batch), CreatorCredit.scope.not_in(("preview", "supplement")))
+            .where(Issue.id.in_(batch), active)
             .with_only_columns(
                 Issue.id,
                 CreatorCredit.profile_id,
@@ -215,11 +313,19 @@ async def creator_memberships(
             .distinct()
         )
         for iid, pid, by, role, scope, source, external in await db.execute(verified):
-            data[iid].append((pid, by, role, scope, source, external))
+            data[iid].append(
+                (pid, by, role, "story" if scope == "supplement" else scope, source, external)
+            )
     groups: dict[int, Group] = {}
     pending: set[tuple[int, int]] = set()
-    if data:
-        roster = await creator_links.evidence(db, {r[0] for rows in data.values() for r in rows})
+    roster = None
+    # A variant artist may already belong to a group through work on other issues.
+    cover_ids = {i for i, rows in saved.items() if any("cover" in s[2].lower() for s in rows)}
+    claims = await creator_resolution.variant_claims(db, cover_ids)
+    focus = {r[0] for rows in data.values() for r in rows}
+    focus.update(person.id for _, person, _, _ in claims)
+    if focus:
+        roster = await creator_links.evidence(db, focus, require_billing=True)
         edges = creator_links.links(roster)
         groups = creator_links.resolved_groups(roster, edges)
         pending = {
@@ -229,7 +335,10 @@ async def creator_memberships(
         }
     if choices is None:
         choices = await policies(db, ids, "credits")
-    return {i: _billing(saved[i], data[i], groups, pending, choices[i]) for i in ids}, groups
+    result = {i: _billing(saved[i], data[i], groups, pending, choices[i]) for i in ids}
+    variants = creator_resolution.variant_candidates(claims, groups)
+    await _resolve_remaining(db, result, groups, roster, saved, local_ids, data, variants)
+    return result, groups
 
 
 @dataclass
@@ -237,6 +346,7 @@ class Cast:
     policy: Policy
     saved: list[tuple[str, int | None]] = field(default_factory=list)
     evidence: set[int] = field(default_factory=set)
+    inferred_content_id: int | None = None
 
     @property
     def linked(self) -> set[int]:
@@ -248,11 +358,17 @@ async def character_memberships(
 ) -> tuple[dict[int, Cast], dict[int, character_links.ProfileGroup]]:
     choices = await policies(db, ids, "characters")
     casts = {i: Cast(choices[i]) for i in ids}
+    proofs = await inferred_stories(db, ids)
+    for i, proof in proofs.items():
+        casts[i].inferred_content_id = proof.content_id
     matches: dict[tuple[int, str, str, str], set[int]] = defaultdict(set)
     ids_by_issue: dict[int, set[int]] = defaultdict(set)
     for batch in batched(ids, 200):
         query = (
-            character_registry.appearances(include_supplemental=False)
+            character_registry.appearances(
+                include_supplemental=False,
+                inferred=frozenset(proofs[i].content_id for i in batch if i in proofs),
+            )
             .where(Issue.id.in_(batch))
             .with_only_columns(
                 Issue.id,

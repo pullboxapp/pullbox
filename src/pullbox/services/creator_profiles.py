@@ -18,7 +18,11 @@ from pullbox.models import (
     CreatorProfile,
     Issue,
     IssueContent,
+    IssueCoverListing,
     IssueCreator,
+    IssueVariant,
+    IssueVariantCredit,
+    IssueVariantSource,
     Series,
 )
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
@@ -107,6 +111,37 @@ def _credits() -> Select[CreatorCredit]:
 
 def verified_credits() -> Select[CreatorCredit]:
     return _credits().join(CreatorProfile, CreatorProfile.id == CreatorCredit.profile_id)
+
+
+def verified_variant_credits() -> Select[IssueVariantCredit]:
+    """Only a linked alternate listing can attest cover work. Never use file ownership."""
+    link, parent = IssueExternalIdentity, SeriesExternalIdentity
+    credit, listing = IssueVariantCredit, IssueCoverListing
+    return (
+        select(credit)
+        .join(IssueVariantSource, IssueVariantSource.id == credit.source_id)
+        .join(IssueVariant, IssueVariant.id == IssueVariantSource.variant_id)
+        .join(listing, listing.id == IssueVariantSource.listing_id)
+        .join(link, link.id == listing.identity_id)
+        .join(Issue, Issue.id == link.issue_id)
+        .join(
+            parent,
+            (parent.series_id == Issue.series_id)
+            & (parent.identity_namespace == link.identity_namespace),
+        )
+        .join(CreatorProfile, CreatorProfile.id == credit.profile_id)
+        .where(
+            IssueVariant.issue_id == Issue.id,
+            IssueVariant.variant_key != "primary",
+            link.verification_state == "verified",
+            parent.verification_state == "verified",
+            CreatorProfile.namespace == link.identity_namespace,
+            listing.source == credit.source,
+            ((link.identity_namespace == "gcd") & credit.source.in_(("gcd_local", "gcd_api_v2")))
+            | ((link.identity_namespace == "locg") & (credit.source == "locg"))
+            | ((link.identity_namespace == "metron") & (credit.source == "metron_api")),
+        )
+    )
 
 
 def verified(series_id: int | None = None) -> Select[CreatorProfile]:

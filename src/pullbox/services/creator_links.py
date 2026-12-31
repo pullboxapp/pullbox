@@ -101,7 +101,9 @@ def _focus(roster: Roster, profiles: set[int]) -> set[int]:
     return ids
 
 
-async def evidence(db: AsyncSession, focus: int | set[int] | None = None) -> Roster:
+async def evidence(
+    db: AsyncSession, focus: int | set[int] | None = None, *, require_billing: bool = False
+) -> Roster:
     profiles = creator_profiles.verified().with_only_columns(
         CreatorProfile.id,
         CreatorProfile.namespace,
@@ -158,7 +160,7 @@ async def evidence(db: AsyncSession, focus: int | set[int] | None = None) -> Ros
         ids = _focus(roster, {focus} if isinstance(focus, int) else focus)
         roster.groups = {k: g for k, g in groups.items() if k in ids}
         roster.saved = {k: r for k, r in saved.items() if set(k) & ids}
-        if len(roster.groups) < 2:
+        if len(roster.groups) < 2 and not require_billing:
             return roster
         query = query.where(Credit.profile_id.in_(ids))
     async for (
@@ -286,7 +288,14 @@ async def resolve_group(db: AsyncSession, profile_id: int) -> tuple[CreatorProfi
     roster = await evidence(db, profile_id)
     group = resolved_groups(roster, links(roster)).get(profile_id)
     if not group:
-        return ()
+        # A variant-only artist can be navigated without making their cover a
+        # primary issue credit or using it to infer a cross-provider merger.
+        person = await db.scalar(
+            creator_profiles.verified_variant_credits()
+            .where(CreatorProfile.id == profile_id)
+            .with_only_columns(CreatorProfile)
+        )
+        return (person,) if person else ()
     ids = [p.id for p in group]
     people = {
         p.id: p
