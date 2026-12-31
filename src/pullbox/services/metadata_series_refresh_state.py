@@ -1,6 +1,7 @@
 """Bounded, immutable library read set for source-aware refresh."""
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
+from dataclasses import field as dataclass_field
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -114,17 +115,19 @@ class RefreshEntityState:
     overrides: frozenset[str] = frozenset()
     # Fetching a detail can populate its address cache during the identity recheck.
     # File approvals independently bind the rendered bytes and the complete read set.
-    provider_links: tuple[ProviderIssueLink, ...] = field(default=(), compare=False)
+    provider_links: tuple[ProviderIssueLink, ...] = dataclass_field(default=(), compare=False)
     issue_type: IssueType | None = None
     edition: locg_editions.Edition | None = None
-    edition_target: int | None = field(default=None, compare=False)
+    edition_target: int | None = dataclass_field(default=None, compare=False)
     witnesses: tuple[EditionWitness, ...] = ()
     linked_codes: tuple[EditionCode, ...] = ()
     gcd_edition: ReviewedEdition | None = None
     story_genres: tuple[str, ...] = ()
     tracked_chapters: tuple[TrackedChapter, ...] = ()
     # Library-only context must not invalidate existing file synchronization evidence.
-    story_keywords: tuple[str, ...] = field(default=(), compare=False, metadata={"exclude": True})
+    story_keywords: tuple[str, ...] = dataclass_field(
+        default=(), compare=False, metadata={"exclude": True}
+    )
 
     @property
     def identities(self) -> tuple[ExternalIdentityRef, ...]:
@@ -140,7 +143,7 @@ class SeriesRefreshState:
     policies: tuple[BoundSourcePolicy, ...]
     checkpoints: tuple[CatalogCheckpoint, ...] = ()
     catalog_exclusions: tuple[CatalogExcludedIssue, ...] = ()
-    publisher_names: PublisherNames = field(default_factory=PublisherNames)
+    publisher_names: PublisherNames = dataclass_field(default_factory=PublisherNames)
     # A display default only. Never project it into issue snapshots or file evidence.
     series_imprint: str | None = None
 
@@ -221,14 +224,15 @@ async def read_series_refresh_state(
     ).one_or_none()
     if row is None:
         raise NotFoundError("Series", series_id)
-    series, publisher, imprint, imprint_owner, revision, payload, alias_config = row
+    series, publisher, stored_imprint, imprint_owner, revision, payload, alias_config = row
     publishing = alias_rules(alias_config)
     if series.issue_catalog_state is IssueCatalogState.HYDRATING and not allow_partial_catalog:
         raise ValueError("Initial metadata sync is already in progress.")
     baseline = _baseline(payload, MetadataEntityKind.SERIES)
     series_imprint = None
-    if publisher and imprint and imprint_owner == series.publisher_id:
-        imprint = saved_imprint(publishing, publisher, imprint, baseline)
+    imprint: str | None = stored_imprint
+    if publisher and stored_imprint and imprint_owner == series.publisher_id:
+        imprint = saved_imprint(publishing, publisher, stored_imprint, baseline)
         if imprint:
             series_imprint = publishing.imprint(publisher, imprint)
     values = baseline.values.model_dump() if baseline else {}
@@ -440,10 +444,10 @@ async def read_series_refresh_state(
     )
     pages = await issue_pages(session, parent, issue_identities, policies)
     issues = []
-    for issue, issue_revision, issue_payload, imprint in members:
+    for issue, issue_revision, issue_payload, issue_imprint in members:
         previous = _baseline(issue_payload, MetadataEntityKind.ISSUE)
         issue_values = previous.values.model_dump() if previous else {}
-        imprint = saved_imprint(publishing, publisher, imprint, previous)
+        imprint = saved_imprint(publishing, publisher, issue_imprint, previous)
         links = tuple(references.get(issue.id, ()))
         if links != accepted_references(previous):
             raise ValueError("Reference links changed. Review the issue before saving.")

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, cast
+from typing import TYPE_CHECKING, Final
 
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from sqlalchemy import func, select
@@ -766,18 +766,15 @@ async def _load_registration_action(
     job_id: int,
     imported_file_id: int,
 ) -> ImportJobAction | None:
-    return cast(
-        "ImportJobAction | None",
-        await session.scalar(
-            select(ImportJobAction)
-            .where(
-                ImportJobAction.import_job_id == job_id,
-                ImportJobAction.action_type == "library_file_registered",
-                ImportJobAction.payload["imported_file_id"].as_integer() == imported_file_id,
-            )
-            .order_by(ImportJobAction.id.desc())
-            .limit(1)
-        ),
+    return await session.scalar(
+        select(ImportJobAction)
+        .where(
+            ImportJobAction.import_job_id == job_id,
+            ImportJobAction.action_type == "library_file_registered",
+            ImportJobAction.payload["imported_file_id"].as_integer() == imported_file_id,
+        )
+        .order_by(ImportJobAction.id.desc())
+        .limit(1)
     )
 
 

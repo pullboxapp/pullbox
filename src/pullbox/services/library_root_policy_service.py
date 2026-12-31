@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 
@@ -153,7 +153,7 @@ async def _load_explicit_policy(
     )
     if for_update:
         statement = statement.with_for_update()
-    return cast("LibraryRootPolicy | None", await session.scalar(statement))
+    return await session.scalar(statement)
 
 
 def _assert_revision(policy: LibraryRootPolicy | None, expected_revision: int) -> None:

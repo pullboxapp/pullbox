@@ -1176,7 +1176,7 @@ async def _load_adjacent_membership(
         if direction == "up"
         else (column.asc() for column in key)
     )
-    return cast("IssueStoryArc | None", await session.scalar(statement.limit(1)))
+    return await session.scalar(statement.limit(1))
 
 
 def _placement_plan_from_row(

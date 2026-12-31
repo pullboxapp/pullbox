@@ -87,7 +87,7 @@ async def shared_edition_digests(session: AsyncSession, series: Series) -> dict[
     rows = await session.execute(
         select(
             LibraryFile.file_path,
-            LibraryFile.issue_id,
+            Issue.id,
             LibraryFile.naming_snapshot,
             LibraryFile.file_hash,
             LibraryFile.source_signature,

@@ -259,9 +259,37 @@ async def _plan(
                 query = query.order_by(Issue.issue_number, Issue.id)
         rows = await session.stream(query.execution_options(yield_per=200))
         candidates = []
-        async for values in rows:
+        async for (
+            series_id,
+            title,
+            publisher,
+            series_imprint,
+            owner_name,
+            imprint,
+            publisher_id,
+            owner_id,
+            imprint_id,
+            series_imprint_id,
+            issue_id,
+            number,
+            designation,
+        ) in rows:
             compared += 1
-            row = _Reference(*tuple(values))
+            row = _Reference(
+                series_id,
+                title,
+                publisher,
+                series_imprint,
+                owner_name,
+                imprint,
+                publisher_id,
+                owner_id,
+                imprint_id,
+                series_imprint_id,
+                issue_id,
+                number,
+                designation,
+            )
             if item := _compare(row, names, pairs.get(row.series_id)):
                 candidates.append(item)
         records.extend(await _check_saved(session, kind, candidates, writes))

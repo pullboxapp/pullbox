@@ -60,7 +60,12 @@ async def load_import_review_summary(
     }
 
     block = ImportedFile.diagnostics["safety_block"]
-    safety_fields = [block[key].as_string() for key in ("category", "code", "kind", "reason")]
+    safety_fields = (
+        block["category"].as_string(),
+        block["code"].as_string(),
+        block["kind"].as_string(),
+        block["reason"].as_string(),
+    )
     # Selection checkboxes are not decisions. Only saved review outcomes count.
     reviewed = case(
         (

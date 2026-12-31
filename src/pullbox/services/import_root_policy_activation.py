@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 
@@ -230,17 +230,14 @@ async def _load_policy_action(
     session: AsyncSession,
     job_id: int,
 ) -> ImportJobAction | None:
-    return cast(
-        "ImportJobAction | None",
-        await session.scalar(
-            select(ImportJobAction)
-            .where(
-                ImportJobAction.import_job_id == job_id,
-                ImportJobAction.action_type == _POLICY_ACTION_TYPE,
-            )
-            .order_by(ImportJobAction.sequence_no.desc())
-            .limit(1)
-        ),
+    return await session.scalar(
+        select(ImportJobAction)
+        .where(
+            ImportJobAction.import_job_id == job_id,
+            ImportJobAction.action_type == _POLICY_ACTION_TYPE,
+        )
+        .order_by(ImportJobAction.sequence_no.desc())
+        .limit(1)
     )
 
 

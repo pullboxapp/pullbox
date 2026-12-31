@@ -198,13 +198,13 @@ async def load_edition_index(
                 LibraryFile.storage_mode == LibraryFileStorageMode.MANAGED,
             )
         )
-        for iid, path, snapshot in rows:
+        for file_issue_id, path, snapshot in rows:
             if (
-                iid is not None
+                file_issue_id is not None
                 and isinstance(snapshot, dict)
-                and _generated_title(snapshot, path, by_id[iid])
+                and _generated_title(snapshot, path, by_id[file_issue_id])
             ):
-                result.generated_names[iid] = path
+                result.generated_names[file_issue_id] = path
     return result
 
 

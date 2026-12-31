@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from sqlalchemy import column, func, literal, not_, select, table
 
@@ -65,7 +65,9 @@ def _role(value: str, custom: str, *, cover: bool) -> str:
     return ", ".join(dict.fromkeys(mapped))
 
 
-def credit_query(credit: TableClause, identifiers: list[int]) -> Select[Any]:
+def credit_query(
+    credit: TableClause, identifiers: list[int]
+) -> Select[int, str | None, bool | None, str | None, str | None, bool, bool]:
     joined = credit.outerjoin(NAME, NAME.c.id == credit.c.creator_id).outerjoin(
         ROLE, ROLE.c.id == credit.c.credit_type_id
     )

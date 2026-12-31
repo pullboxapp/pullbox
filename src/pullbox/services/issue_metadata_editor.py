@@ -489,7 +489,7 @@ def issue_library_revision(state: SeriesRefreshState) -> str:
     )
     genres = inherited_genres(state)
     keywords = inherited_keywords(state)
-    revision = (*payload, genres.source, genres.names) if genres else payload
+    revision: tuple[object, ...] = (*payload, genres.source, genres.names) if genres else payload
     if member.tracked_chapters:
         revision = (*revision, [c.model_dump() for c in member.tracked_chapters])
     if keywords:

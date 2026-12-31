@@ -244,11 +244,11 @@ async def load_review_rows(session: AsyncSession, job_id: int) -> dict[int, Revi
         ).where(ImportedSeries.import_job_id == job_id)
     )
     rows: dict[int, ReviewRow] = {}
-    for series_id, status, cv_id, chosen_id, library_id, kind, pending in series_rows:
+    for series_id, series_status, cv_id, chosen_id, library_id, kind, pending in series_rows:
         counts = status_counts[series_id]
         rows[series_id] = classify_review_row(
             ReviewFacts(
-                status=status.value,
+                status=series_status.value,
                 known_target=bool(cv_id or chosen_id or library_id),
                 kind=kind or "",
                 pending=bool(pending),

@@ -459,7 +459,7 @@ async def _load_job_arc_recovery_index(
                 state,
                 arc_id=int(arc_id),
                 source_kind=source_kind,
-                source_import_job_id=int(source_import_job_id),
+                source_import_job_id=source_import_job_id,
                 diagnostics=diagnostics,
             )
         last_id = int(rows[-1].id)
