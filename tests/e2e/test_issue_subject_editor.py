@@ -103,6 +103,16 @@ def test_subject_issue_confirmation_reorder_and_local_names(authed_page, seeded_
     assert_no_axe_violations(page, name="subject-issues", include=["#subject-issues"])
     related.get_by_role("button", name="Close", exact=True).click()
     expect(team).to_be_focused()
+    for kind, label in (("Location", "Denver, Colorado"), ("Universe", "Earth (01)")):
+        trigger = page.get_by_role("button", name=f"View issues for {label}", exact=True)
+        trigger.press("Enter")
+        expect(related).to_contain_text(f"{kind}: {label}")
+        expect(related).not_to_contain_text("Capes, Incorporated")
+        expect(related.get_by_role("link", name="Subject test #1")).to_have_attribute(
+            "href", f"/issues/{iid}"
+        )
+        page.keyboard.press("Escape")
+        expect(trigger).to_be_focused()
     edit.click()
     expect(second).to_have_value("Capes, Incorporated")
     trigger = dialog.get_by_label("Team identity 2", exact=True)
@@ -116,6 +126,8 @@ def test_subject_issue_confirmation_reorder_and_local_names(authed_page, seeded_
     page.reload()
     expect(page.locator("#issue-teams")).to_contain_text("Capes, Incorporated")
     expect(team).to_have_count(0)
+    expect(page.get_by_role("button", name="View issues for Denver, Colorado")).to_be_visible()
+    expect(page.get_by_role("button", name="View issues for Earth (01)")).to_be_visible()
     edit.click()
     expect(trigger).to_contain_text("Keep local")
     expect(second).to_have_value("Capes, Incorporated")
