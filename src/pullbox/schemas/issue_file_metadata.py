@@ -121,6 +121,12 @@ class ComicInfoCopies(BaseModel):
     conflicts: list[ComicInfoDifference] | list[ComicInfoWriterLists]
 
 
+class FileRatingResult(BaseModel):
+    comicinfo: str | None
+    metroninfo: str | None
+    protected: bool
+
+
 class FileMetadataPreview(BaseModel):
     comicinfo_copies: ComicInfoCopies | None = Field(default=None, exclude_if=lambda v: v is None)
     credit_additions: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
@@ -136,6 +142,7 @@ class FileMetadataPreview(BaseModel):
         default_factory=list, exclude_if=lambda v: not v
     )
     file_page_count: int | None = Field(default=None, gt=0, exclude_if=lambda v: v is None)
+    rating_result: FileRatingResult | None = Field(default=None, exclude_if=lambda v: v is None)
     rating_confirmation: (
         Literal["Adults Only", "Remove ComicInfo rating", "Clear ratings"] | None
     ) = Field(default=None, exclude_if=lambda v: v is None)

@@ -243,13 +243,13 @@
             <p class="{{ helper_type }}">The linked series and issue IDs will not change.</p>
           </fieldset>
         </template>
-        <template x-if="preview?.rating_confirmation">
+        <template x-if="preview?.rating_result || preview?.rating_confirmation">
           <div class="space-y-2 text-sm text-pb-text rounded-lg border border-pb-border p-4">
             <p class="text-pb-warning" x-show="preview.rating_confirmation === 'Adults Only'">MetronInfo uses Adult for sexual content, not just an age limit. Confirm that both ratings fit this issue, or go back and choose Keep changes in library only.</p>
             <p class="text-pb-warning" x-show="preview.rating_confirmation === 'Remove ComicInfo rating'">ComicInfo.xml has no equivalent for this rating. Its existing rating will be removed.</p>
             <p class="text-pb-warning" x-show="preview.rating_confirmation === 'Clear ratings'">This removes the content rating from the library and both XML files.</p>
-            <p x-text="'ComicInfo.xml: ' + (fileRatings()?.[0] ?? 'Not set')"></p>
-            <p x-text="'MetronInfo.xml: ' + (fileRatings()?.[1] ?? 'Not set')"></p>
+            <p x-text="reviewedRating(0)"></p>
+            <p x-text="reviewedRating(1)"></p>
           </div>
         </template>
         <p class="text-sm text-pb-warning" role="status" x-text="reviewReason()"></p>
@@ -264,7 +264,7 @@
         </template>
         <p class="{{ helper_type }}" x-show="preview?.unchanged && !preview?.editor_changed">Both metadata files already match. No file rewrite is needed.</p>
         <template x-for="field in changes()" :key="field.key">
-          <p class="text-sm text-pb-text break-words" x-text="field.label + ': ' + previewValue(field) + (locked(field) || (field.key === 'gtin' && projectingBarcode()) ? ' (protected)' : ' (unlocked)')"></p>
+          <p class="text-sm text-pb-text break-words" x-text="field.label + ': ' + previewValue(field) + (previewProtected(field) ? ' (protected)' : ' (unlocked)')"></p>
         </template>
         <template x-for="conflict in (preview?.conflicts || []).filter(row => !row.selected)" :key="conflict.key">
           <p class="{{ helper_type }}" x-text="conflictTitle(conflict) + (conflict.note ? ': ' + conflict.note : '')"></p>

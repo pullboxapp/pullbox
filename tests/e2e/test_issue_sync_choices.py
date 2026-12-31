@@ -608,9 +608,10 @@ def test_summary_paragraphs_are_suggested_only_for_the_untouched_file_draft(
 
 
 @pytest.fixture
-def rating_issue(seeded_server, credit_issue):
+def rating_issue(seeded_server, credit_issue, request):
     path, plan = credit_issue
     issue = plan.target.binding.metadata.issues[0].local_id
+    saved, left, right = getattr(request, "param", ("Teen Plus", "Mature 17+", "Unknown"))
 
     async def set_rating(value):
         async with get_session_factory().begin() as session:
@@ -625,15 +626,117 @@ def rating_issue(seeded_server, credit_issue):
             path,
             "",
             "",
-            ci_extra="<AgeRating>Mature 17+</AgeRating>",
-            mi_extra="<AgeRating>Unknown</AgeRating>",
+            ci_extra=f"<AgeRating>{left}</AgeRating>",
+            mi_extra=f"<AgeRating>{right}</AgeRating>",
         )
     )
-    previous = seeded_server.run_on_server(set_rating("Teen Plus"))
+    previous = seeded_server.run_on_server(set_rating(saved))
     try:
         yield path, issue
     finally:
         seeded_server.run_on_server(set_rating(previous))
+
+
+@pytest.mark.parametrize("rating_issue", [("Rated T+ / Teen Plus", "Teen", "Teen")], indirect=True)
+def test_rating_groups_keep_signed_sources_and_preview_both_files(
+    authed_page, seeded_server, rating_issue
+):
+    path, issue = rating_issue
+    original = path.read_bytes()
+    page = authed_page
+    page.route(
+        f"**/issues/{issue}/metadata-editor/sources",
+        lambda route: route.fulfill(
+            json={
+                "can_fetch": False,
+                "sources": [
+                    {
+                        "source": "gcd_local",
+                        "label": "GCD Local",
+                        "values": {"content_rating": "Rated Teen+"},
+                        "proofs": {"content_rating": "b" * 64},
+                    }
+                ],
+            }
+        ),
+    )
+    page.goto(f"{seeded_server}/issues/{issue}")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    group = dialog.get_by_role("group", name="Resolve metadata differences").get_by_role(
+        "group", name="Content rating"
+    )
+    expect(group.get_by_text("GCD Local", exact=False)).to_be_visible()
+    expect(group.get_by_role("radio")).to_have_count(2)
+    expect(group.locator("input:checked")).to_have_count(0)
+    plus = group.get_by_role("radio", name=re.compile(r"^Teen Plus .*Library.*GCD Local"))
+    teen = group.get_by_role("radio", name=re.compile(r"^Teen .*ComicInfo.xml.*MetronInfo.xml"))
+    expect(plus).to_be_visible()
+    teen.check()
+    expect(group.get_by_text("ComicInfo.xml: Teen", exact=True)).to_be_visible()
+    expect(group.get_by_text("MetronInfo.xml: Teen", exact=True)).to_be_visible()
+    plus.check()
+    expect(group.get_by_text("ComicInfo.xml: Remove Teen", exact=True)).to_be_visible()
+    expect(group.get_by_text("MetronInfo.xml: Teen Plus", exact=True)).to_be_visible()
+    expect(group.get_by_role("radio", checked=True)).to_have_count(1)
+    with page.expect_request("**/metadata-editor/preview") as request:
+        dialog.get_by_role("button", name="Save changes", exact=True).click()
+    assert request.value.post_data_json["edits"]["content_rating"] == {
+        "source": "library",
+        "protect": False,
+    }
+    dialog.get_by_role("button", name="Back", exact=True).click()
+    expect(plus).to_be_checked()
+    dialog.get_by_role("button", name="Compare Content rating sources").click()
+    dialog.get_by_role("menuitem", name="MetronInfo.xml: Teen", exact=True).click()
+    expect(teen).to_be_checked()
+    with page.expect_request("**/metadata-editor/preview") as request:
+        dialog.get_by_role("button", name="Save changes", exact=True).click()
+    edit = request.value.post_data_json["edits"]["content_rating"]
+    assert edit["value"] == "Teen" and edit["selection"]["source"] == "MetronInfo.xml"
+    assert edit["selection"]["proof"]
+    expect(dialog.get_by_text("ComicInfo.xml: Teen", exact=True)).to_be_visible()
+    expect(dialog.get_by_text("MetronInfo.xml: Teen", exact=True)).to_be_visible()
+    assert original == path.read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("rating_issue", "choices"),
+    [
+        (
+            ("Rated Teen+", "Teen", "Teen Plus"),
+            [r"Teen Plus Library.*MetronInfo.xml", "Teen ComicInfo.xml"],
+        ),
+        ((None, "Teen", "Teen Plus"), ["Teen ComicInfo.xml", "Teen Plus MetronInfo.xml"]),
+        (
+            ("Teen Plus", "Adults Only 18+", "Adult"),
+            ["Teen Plus Library", r"Adults Only ComicInfo.xml.*MetronInfo.xml"],
+        ),
+    ],
+    indirect=["rating_issue"],
+)
+def test_rating_groups_distinguish_thresholds_without_defaulting_to_a_source(
+    authed_page, seeded_server, rating_issue, choices
+):
+    path, issue = rating_issue
+    original = path.read_bytes()
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/{issue}")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    group = dialog.get_by_role("group", name="Resolve metadata differences").get_by_role(
+        "group", name="Content rating"
+    )
+    expect(group.get_by_role("radio")).to_have_count(len(choices))
+    for label in choices:
+        expect(group.get_by_role("radio", name=re.compile("^" + label))).not_to_be_checked()
+    if "Adults Only" in choices[-1]:
+        group.get_by_role("radio", name=re.compile("^Adults Only")).check()
+        dialog.get_by_role("button", name="Save changes", exact=True).click()
+        expect(dialog.get_by_role("button", name="Confirm adult ratings and apply")).to_be_enabled()
+        expect(dialog.get_by_text("ComicInfo.xml: Adults Only 18+", exact=True)).to_be_visible()
+        expect(dialog.get_by_text("MetronInfo.xml: Adult", exact=True)).to_be_visible()
+    assert original == path.read_bytes()
 
 
 def test_single_rating_conflict_requires_explicit_removal(authed_page, seeded_server, rating_issue):
@@ -652,12 +755,12 @@ def test_single_rating_conflict_requires_explicit_removal(authed_page, seeded_se
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     rating = dialog.get_by_label("New Content rating", exact=True)
     save = dialog.get_by_role("button", name="Save changes", exact=True)
-    library = dialog.get_by_role("radio", name="Library Teen Plus")
+    library = dialog.get_by_role("radio", name=re.compile("^Teen Plus Library"))
     expect(library).to_be_visible()
     expect(dialog.get_by_text("Age classification", exact=True)).to_have_count(0)
     expect(dialog.get_by_text("File rating", exact=True)).to_have_count(0)
     expect(dialog.get_by_role("button", name="Preview file changes")).to_be_disabled()
-    dialog.get_by_role("radio", name="ComicInfo.xml Mature 17+").check()
+    dialog.get_by_role("radio", name=re.compile(r"^Mature ComicInfo.xml.*Mature 17\+")).check()
     expect(rating).to_have_value("Mature")
     library.check()
     expect(rating).to_have_value("Teen Plus")

@@ -209,6 +209,11 @@ async def test_legacy_rating_lock_is_reviewed_and_retained_when_kept(
             assert plan.preview.rating_confirmation == (
                 "Remove ComicInfo rating" if source == "library" else "Adults Only"
             )
+            result = plan.preview.rating_result
+            assert result.protected == (source != "library")
+            assert (result.comicinfo, result.metroninfo) == (
+                (None, "Teen Plus") if source == "library" else ("Adults Only 18+", "Adult")
+            )
 
         async def write():
             await write_file_metadata(

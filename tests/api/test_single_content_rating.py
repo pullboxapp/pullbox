@@ -145,6 +145,9 @@ async def test_resolve_rating_once(
             )
             preview = (await prepare_file_metadata(session, iid, editor=review)).preview
             assert preview.ready and not preview.conflicts
+            result = preview.rating_result
+            assert (result.comicinfo, result.metroninfo) == (left, right)
+            assert not result.protected
 
         async def write(draft):
             await write_file_metadata(

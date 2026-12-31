@@ -41,6 +41,7 @@ from pullbox.schemas.issue_file_metadata import (
     FileMetadataConflict,
     FileMetadataPreview,
     FileMetadataSource,
+    FileRatingResult,
     PublisherIdRemoval,
     SharedXmlChoices,
 )
@@ -1674,8 +1675,9 @@ def equivalent_comicinfo_alias_changes(old: dict[str, str], new: dict[str, str])
 
 def _xml_changes(
     files: ArchiveMetadataFiles, rendered: RenderedArchiveMetadata
-) -> tuple[list[FileMetadataChange], frozenset[str]]:
+) -> tuple[list[FileMetadataChange], frozenset[str], dict[str, str | None]]:
     changes = []
+    ratings = {}
     equivalent: frozenset[str] = frozenset()
     pairs = (
         ("ComicInfo.xml", files.comicinfo.payload, rendered.comicinfo),
@@ -1683,6 +1685,8 @@ def _xml_changes(
     )
     for name, previous, output in pairs:
         old, new = _fields(previous), _fields(output)
+        # A review needs both final values, even if one was unchanged or the diff is capped.
+        ratings[name] = new.get(name.removesuffix(".xml") + "/AgeRating[1]")
         if name == "ComicInfo.xml":
             equivalent = equivalent_comicinfo_alias_changes(old, new)
         for field in sorted(old.keys() | new.keys()):
@@ -1702,13 +1706,13 @@ def _xml_changes(
                     document=name, field="Document", before=None, after="Add reconciled metadata"
                 ),
             )
-    return changes, equivalent
+    return changes, equivalent, ratings
 
 
 def preview_xml_changes(
     files: ArchiveMetadataFiles, rendered: RenderedArchiveMetadata
 ) -> list[FileMetadataChange]:
-    changes, _ = _xml_changes(files, rendered)
+    changes, _, _ = _xml_changes(files, rendered)
     return changes[:200]
 
 
@@ -2239,7 +2243,14 @@ def _prepare(
             comicinfo_corrections=corrections,
             effective_editor=effective,
         )
-    changes, equivalent_alias_changes = _xml_changes(files, rendered)
+    changes, equivalent_alias_changes, ratings = _xml_changes(files, rendered)
+    rating_result = None
+    if managed and effective and "content_rating" in effective.edits:
+        rating_result = FileRatingResult(
+            comicinfo=ratings["ComicInfo.xml"],
+            metroninfo=ratings["MetronInfo.xml"],
+            protected=any(o.field == "content_rating" and o.user_override for o in issue.origins),
+        )
     verified_urls = verified_reference_fields(files, issue, rendered)
     verified_stories: frozenset[str] = frozenset()
     saved_titles = binding.metadata.issues[0].values.story_titles
@@ -2324,6 +2335,7 @@ def _prepare(
             changes=changes[:200],
             editor_file_revision=revision,
             credit_removals=credit_removals,
+            rating_result=rating_result,
             rating_confirmation=(
                 "Adults Only"
                 if confirm_adult

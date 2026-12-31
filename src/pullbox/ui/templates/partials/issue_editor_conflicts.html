@@ -6,10 +6,10 @@
       <span class="ml-2 text-xs text-pb-success" x-show="resolved(row)">Resolved</span>
     </legend>
     <p class="{{ helper_type }}" x-show="row.note" x-text="row.note"></p>
-    <div class="grid gap-2 md:grid-cols-3">
+    <div class="grid gap-2" :class="row.key === 'xml.AgeRating' && conflictOptions(row).length === 2 ? 'md:grid-cols-2' : 'md:grid-cols-3'">
       <template x-for="option in conflictOptions(row)" :key="option.source">
-        <label class="flex items-start gap-2 rounded-lg border p-3 min-w-0 text-sm text-pb-text" :class="[selectableConflict(row, option) ? 'cursor-pointer' : 'opacity-60', selectedConflict(row) === option.source ? 'border-pb-interactive bg-pb-interactive-dim' : 'border-pb-border']">
-          <input class="checkbox-pb !rounded-full shrink-0 mt-1" type="radio" :name="'resolve-' + row.key" :value="option.source" :disabled="!selectableConflict(row, option)" :checked="selectedConflict(row) === option.source" @change="selectConflict(row, option)">
+        <label class="flex items-start gap-2 rounded-lg border p-3 min-w-0 text-sm text-pb-text" :class="[selectableConflict(row, option) ? 'cursor-pointer' : 'opacity-60', conflictChecked(row, option) ? 'border-pb-interactive bg-pb-interactive-dim' : 'border-pb-border']">
+          <input class="checkbox-pb !rounded-full shrink-0 mt-1" type="radio" :name="'resolve-' + row.key" :value="option.source" :disabled="!selectableConflict(row, option)" :checked="conflictChecked(row, option)" @change="selectConflict(row, option)">
           <span class="min-w-0">
             <span class="{{ label_type }} block" x-text="conflictLabel(row, option)"></span>
             <span class="block whitespace-pre-wrap break-words max-h-32 overflow-y-auto {{ helper_type }}" x-text="conflictValue(row, option)"></span>
@@ -27,6 +27,12 @@
       </template>
     </div>
     {% if issue %}
+    <template x-if="row.key === 'xml.AgeRating' && resolved(row) && screen === 'editor'">
+      <div class="{{ helper_type }} space-y-1" role="status">
+        <p :class="fileRatings() && !fileRatings()[0] && row.options.some(o => o.source === 'ComicInfo.xml') ? 'text-pb-warning' : ''" x-text="ratingOutcome(row, 0)"></p>
+        <p x-text="ratingOutcome(row, 1)"></p>
+      </div>
+    </template>
     <p class="{{ helper_type }}" x-show="row.suggest_combine">Combine keeps the editor from ComicInfo.xml and preserves the library and file roles.</p>
     <p class="text-sm text-pb-warning break-words" role="status" x-show="row.key === 'issue.credits'" x-text="row.key === 'issue.credits' && screen === 'editor' ? creditWarning(row) : ''"></p>
     <p class="{{ helper_type }}" x-show="extraField(conflictField(row)) && !row.options?.some(o => selectableConflict(row, o))">Review this value under Additional file fields below.</p>

@@ -525,8 +525,40 @@ function issueLibraryEditor(id, managed, sync = {}) {
     },
     ratingLabel(text) {
       const key = text?.trim().toLowerCase();
+      if (key === "unknown") return "Unknown";
       const aliases = this.original?.rating_aliases;
       return aliases && Object.hasOwn(aliases, key) ? aliases[key] : text;
+    },
+    ratingClass(value) {
+      // The server retains an explicit classification while the saved wording is unchanged.
+      return (value === this.original.values.content_rating && this.original.confirmed_classification)
+        || this.ratingLabel(value);
+    },
+    ratingGroups(row) {
+      const groups = new Map();
+      const providers = this.providerChoices("content_rating").map(o => ({
+        source: o.key, label: o.label, value: o.value,
+      }));
+      // Keep the library wording first, then a signed file choice, then provider evidence.
+      for (const option of [...row.options, ...providers]) {
+        const rating = this.ratingClass(option.value);
+        const existing = groups.get(rating);
+        let label = this.conflictLabel(row, option);
+        if (option.source === "library") {
+          const origin = this.savedSourceLabel("content_rating");
+          if (origin && origin !== "None" && origin !== label) label += " (" + origin + ")";
+        }
+        if (option.value !== rating) label += ": " + option.value;
+        if (!existing) {
+          groups.set(rating, {...option, rating, supporters: [label], sources: [option.source]});
+        } else {
+          existing.supporters.push(label);
+          existing.sources.push(option.source);
+          if (existing.selectable === false && option.selectable !== false)
+            Object.assign(existing, option, {selectable: true});
+        }
+      }
+      return Array.from(groups.values());
     },
     showRatingChoice(option) {
       // A source proof covers the literal label, not its normalized display text.
@@ -536,11 +568,29 @@ function issueLibraryEditor(id, managed, sync = {}) {
     },
     fileRatings() {
       const draft = this.drafts.content_rating;
-      if (this.mode !== "file" || !draft?.value || draft.source === "unchanged") return null;
-      const key = draft.source === "library" && this.original.confirmed_classification
-        || this.ratingLabel(draft.value);
+      if (this.mode !== "file" || !draft || ["unchanged", "reset"].includes(draft.source)) return null;
+      if (draft.source === "clear") return [null, null];
+      const key = this.ratingClass(draft.originalLabel ?? (draft.source === "library"
+        ? this.original.values.content_rating : draft.value));
       const labels = this.original?.classification_labels?.[key];
       return Array.isArray(labels) ? labels : null;
+    },
+    ratingOutcome(row, index) {
+      const name = index ? "MetronInfo.xml" : "ComicInfo.xml";
+      const before = row.options.find(o => o.source === name)?.value;
+      const pair = this.fileRatings();
+      if (!pair) return name + ": Unchanged";
+      return name + ": " + (pair[index] ?? (before ? "Remove " + before : "Not set"));
+    },
+    reviewedRating(index) {
+      const result = this.preview?.rating_result;
+      const label = result ? (index ? result.metroninfo : result.comicinfo) : this.fileRatings()?.[index];
+      return (index ? "MetronInfo.xml: " : "ComicInfo.xml: ") + (label ?? "Not set");
+    },
+    previewProtected(field) {
+      if (field.key === "content_rating" && this.preview?.rating_result)
+        return this.preview.rating_result.protected;
+      return this.locked(field) || (field.key === "gtin" && this.projectingBarcode());
     },
     original: null, saving: false, stale: false, mode: "library", file: null,
     numberChoice: "",
@@ -656,12 +706,12 @@ function issueLibraryEditor(id, managed, sync = {}) {
     },
     conflictOptions(row) {
       const options = row.options || [];
-      if (row.key === "xml.AgeRating") return options.concat(
-        this.providerChoices("content_rating").map(o => ({source: o.key, label: o.label, value: o.value})));
+      if (row.key === "xml.AgeRating") return this.ratingGroups(row);
       if (row.summary_cleanup) return [...options, {source: "cleanup", value: row.summary_cleanup.summary}];
       return row.combined_value ? [...options, {source: "combine", value: row.combined_value}] : options;
     },
     conflictLabel(row, option) {
+      if (option.rating) return option.rating;
       if (option.label) return option.label;
       if (option.source === "library") return "Library";
       if (option.source === "cleanup") return "Cleaned-up Summary";
@@ -722,6 +772,10 @@ function issueLibraryEditor(id, managed, sync = {}) {
       if (row.key === "xml.Stories" && draft?.source === "clear" && !this.original.values.story_titles?.length)
         return "library";
       return draft?.selection?.source || draft?.source;
+    },
+    conflictChecked(row, option) {
+      const source = this.selectedConflict(row);
+      return option.sources ? option.sources.includes(source) : source === option.source;
     },
     selectConflict(row, option) {
       if (this.busy || option.selectable === false) return;
@@ -793,6 +847,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
         : this.original.comicinfo_colors?.[option.value];
     },
     conflictValue(row, option) {
+      if (option.supporters) return option.supporters.join("\n");
       if (row.key === "xml.Stories" && option.source === "library" && !option.value)
         return "Keep this list empty and remove the file's story titles.";
       if (this.conflictField(row) === "interior_color")
