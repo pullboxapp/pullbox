@@ -86,6 +86,20 @@ def test_saved_text_story_is_still_indexed_but_not_flattened(include_story):
     assert IssueDetails.model_validate_json(restored.model_dump_json()) == restored
 
 
+@pytest.mark.parametrize("flattened", [None, ["Part 1", "Part 2"]])
+def test_current_index_beats_stale_flattened_story_choices(flattened):
+    from pullbox.services.locg_issue_editor import locg_choices
+    from pullbox.services.locg_refresh import detail_values
+
+    panels = story(1, "Text Story", "Guest") + story(2, "Story", "Hero")
+    data = detail(f'<section id="stories">{panels}</section>')
+    raw = data.model_dump(mode="json", exclude_none=True)
+    raw["story_titles"] = flattened
+    cached = IssueDetails.model_validate(raw)
+    assert locg_choices(cached)["story_titles"] == "Part 2"
+    assert detail_values(cached)["story_titles"] == ("Part 2",)
+
+
 def test_same_name_preserves_distinct_character_ids_in_fresh_and_cached_stories():
     first = story(18987, "Story", "Comet Twin").replace("Secret", "Ed Malone")
     second = story(18989, "Story", "Comet Twin").replace("Secret", "Marshall Winslow")

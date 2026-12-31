@@ -47,14 +47,14 @@ from pullbox.services.metadata_issue_collection import (
 from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.metadata_sources import load_source_runtime
-from pullbox.services.metadata_story_titles import eligible_story_title, single_story_title
+from pullbox.services.metadata_story_titles import Inferences, gcd_inferences, profile_story_title
 from pullbox.services.series_metadata_links import SOURCE_LABELS
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable
 
 
-def _values(profile: ProviderIssueRead) -> dict[str, str]:
+def _values(profile: ProviderIssueRead, inferred: Inferences = frozenset()) -> dict[str, str]:
     label = (
         comicvine_label(profile.title)
         if profile.source.identity_namespace == IdentityNamespace.COMICVINE
@@ -132,18 +132,19 @@ def _values(profile: ProviderIssueRead) -> dict[str, str]:
         except ValueError:
             continue
     if "title" not in values:
-        title = (
-            single_story_title(profile.indexed_contents)
-            if profile.indexed_contents is not None
-            else eligible_story_title(profile.story_title_choice)
-        )
+        title = profile_story_title(profile, inferred)
         if title:
             values["title"] = title
     return values
 
 
-def _apply_choices(row: ComparisonSource, profile: ProviderIssueRead, issue_id: int) -> None:
-    row.values = _values(profile)
+def _apply_choices(
+    row: ComparisonSource,
+    profile: ProviderIssueRead,
+    issue_id: int,
+    inferred: Inferences = frozenset(),
+) -> None:
+    row.values = _values(profile, inferred)
     if "title" in row.values and not (profile.title or "").strip():
         row.field_labels["title"] = f"{row.label} (story title)"
     row.resource_ids = {
@@ -241,6 +242,7 @@ async def compare_issue_sources(
 
     started = datetime.now(UTC)
     fetched: list[tuple[ProviderIssueRead, datetime]] = []
+    choices: dict[MetadataSource, ProviderIssueRead] = {}
 
     async def compare(source: MetadataSource) -> ComparisonSource:
         external_id = links[source.identity_namespace]
@@ -267,27 +269,20 @@ async def compare_issue_sources(
                     and (not previous or saved[0] >= previous[0])
                     and await matches(source, saved[1])
                 ):
-                    _apply_choices(row, saved[1], issue_id)
+                    choices[source] = saved[1]
                     row.status, row.checked_at, row.notice = (
                         SourceStatus.OK,
                         saved[0],
                         "Using cached issue details.",
                     )
                     fetched.append((saved[1], saved[0]))
-                    sign_comparison(
-                        row,
-                        MetadataEntityKind.ISSUE,
-                        issue_id,
-                        external_id,
-                        parents[source.identity_namespace],
-                    )
                     return row
             result = await reader.issue(source, external_id)
             row.status = result.status
             retry = result.retry_after_seconds
             if row.status == SourceStatus.OK:
                 if result.data and await matches(source, result.data):
-                    _apply_choices(row, result.data, issue_id)
+                    choices[source] = result.data
                     row.checked_at = started
                     if source not in local:
                         fetched.append((result.data, started))
@@ -307,7 +302,7 @@ async def compare_issue_sources(
                 row.checked_at = last[0]
                 if row.status == SourceStatus.NOT_QUERIED:
                     row.status = SourceStatus.OK
-                _apply_choices(row, last[1], issue_id)
+                choices[source] = last[1]
         if row.status not in {SourceStatus.OK, SourceStatus.NOT_QUERIED}:
             row.notice = (
                 source_access_detail(
@@ -317,9 +312,6 @@ async def compare_issue_sources(
             )
             if row.checked_at:
                 row.notice += " Showing the last successful comparison."
-        sign_comparison(
-            row, MetadataEntityKind.ISSUE, issue_id, external_id, parents[source.identity_namespace]
-        )
         return row
 
     lookups: list[Awaitable[ComparisonSource | LocgComparisonSource]] = [
@@ -341,6 +333,15 @@ async def compare_issue_sources(
         if is_gcd_unnumbered(catalog):
             await recheck_standalone_issue(
                 session, reader, before.series.local_id, issue_id, catalog
+            )
+    inferred = await gcd_inferences(session, issue_id, [*choices.values(), *catalogs])
+    for row in rows:
+        if isinstance(row, ComparisonSource):
+            if profile := choices.get(row.source):
+                _apply_choices(row, profile, issue_id, inferred)
+            namespace = row.source.identity_namespace
+            sign_comparison(
+                row, MetadataEntityKind.ISSUE, issue_id, links[namespace], parents[namespace]
             )
     from pullbox.services.issue_reference_pages import remember_metron_pages
 

@@ -45,6 +45,7 @@ from pullbox.services.metadata_refresh_snapshot import fetch_metadata_snapshot
 from pullbox.services.metadata_series_refresh_state import ISSUE_FIELDS, read_series_refresh_state
 from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.metadata_sources import load_source_runtime
+from pullbox.services.metadata_story_titles import gcd_inferences
 from pullbox.services.metadata_writer_identity import metadata_write_scope
 from pullbox.services.metron_crosslinks import (
     IssueCrossReferenceConflictError,
@@ -400,6 +401,7 @@ async def refresh_issue_from_sources(
             current.policies,
             locg_title=detail.story_title if detail else None,
             locg_checked=detail.checked if detail else None,
+            inferred=await gcd_inferences(session, issue_id, catalogs),
         )
         snapshot = apply_verified_editions(snapshot, offers, current.policies)
         if PRICE_REVIEW in snapshot.diagnostics:

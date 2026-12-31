@@ -146,6 +146,15 @@ must be explainable from persisted library state without contacting a provider.
   accepted issue fields. Require the current issue and parent links and
   reject a shortened, ambiguous or reordered index. Preserve uncertain
   credits as evidence, not confirmed creator identities.
+- Build Story titles from the classified LOCG index, in sequence, retaining
+  literal untitled labels. Never use a text story as a comic title or main
+  credit. Reconcile only an unprotected gap or the exact provider-managed
+  list previously projected with text stories. Correct credit scope in place
+  only on an exact verified occurrence, creator and role; never edit selected
+  issue credits, original attributions or comic files during reconciliation.
+- For issue-title fallback, a positive GCD inferred-title flag outweighs
+  a missing or negative flag on the same parent, issue, entry and title.
+  Preserve both source reports. Never suppress an explicit issue title.
 - Count the same linked character in a sole LOCG and GCD Local comic story
   once when their titles agree (including two untitled entries) and at least
   three independent creator identities share matching roles, including a

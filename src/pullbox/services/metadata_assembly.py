@@ -41,7 +41,11 @@ from pullbox.schemas.metadata_sources import (
 )
 from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReconciliation
 from pullbox.services.metadata_publication_refresh import publication_values
-from pullbox.services.metadata_story_titles import single_story_title
+from pullbox.services.metadata_story_titles import (
+    Inferences,
+    profile_story_title,
+    reported_inferences,
+)
 from pullbox.services.provider_artwork import allowed_artwork_url
 
 type MetadataCandidate = ProviderSeriesRead | ProviderIssueRead | ProviderStoryArcRead
@@ -209,14 +213,16 @@ def fill_issue_title(
     *,
     locg_title: str | None = None,
     locg_checked: datetime | None = None,
+    inferred: Inferences = frozenset(),
 ) -> MetadataSnapshot:
     """Only fill a gap after all explicit issue title candidates have been considered."""
     if not eligible(snapshot, "title"):
         return snapshot
+    inferred = inferred | reported_inferences(profiles)
     choices: dict[PrioritySource, str] = {
         profile.source: title
         for profile in profiles
-        if (title := single_story_title(profile.indexed_contents))
+        if profile.indexed_contents and (title := profile_story_title(profile, inferred))
     }
     if locg_title:
         choices["locg"] = locg_title

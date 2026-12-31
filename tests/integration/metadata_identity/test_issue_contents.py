@@ -328,9 +328,9 @@ async def test_gcd_api_stories_survive_cache_and_coexist_with_the_local_index(
         )
 
 
-@pytest.mark.parametrize("has_issue_title", [True, False])
+@pytest.mark.parametrize("has_issue_title,disputed", [(True, False), (False, False), (True, True)])
 async def test_explicit_fetch_indexes_both_gcd_sources_but_opening_does_not(
-    identity_probe_db, tmp_path, monkeypatch, has_issue_title
+    identity_probe_db, tmp_path, monkeypatch, has_issue_title, disputed
 ):
     from pydantic import SecretStr
 
@@ -349,7 +349,8 @@ async def test_explicit_fetch_indexes_both_gcd_sources_but_opening_does_not(
             db.execute("UPDATE gcd_issue SET title='' WHERE id=9000")
             db.execute("UPDATE gcd_story SET title_inferred=0 WHERE id=101")
     local, api = Source.GCD_LOCAL, Source.GCD_API_V2
-    adapter = IssueAdapter(api_profile([api_story()]))
+    story = {**api_story(), "title": "Interlude"} if disputed else api_story()
+    adapter = IssueAdapter(api_profile([story]))
     cache = MetadataReadCache(factory)
     snapshot = await validate_candidate(str(path))
 
@@ -391,8 +392,12 @@ async def test_explicit_fetch_indexes_both_gcd_sources_but_opening_does_not(
     for _ in range(2):
         result = await compare(True)
         assert [row.source for row in result.sources] == [api]
-        assert result.sources[0].values["title"] == "An interlude"
-        assert result.sources[0].field_labels["title"].endswith("(story title)")
+        if disputed:
+            assert "title" not in result.sources[0].values
+            assert "title" not in result.sources[0].field_labels
+        else:
+            assert result.sources[0].values["title"] == "An interlude"
+            assert result.sources[0].field_labels["title"].endswith("(story title)")
         assert "Inside the story" not in result.model_dump_json()
         assert sorted((r.source, r.external_id) for r in await records(factory)) == [
             (api.value, "101"),
@@ -405,7 +410,7 @@ async def test_explicit_fetch_indexes_both_gcd_sources_but_opening_does_not(
             assert not await db.scalar(select(IssueEdition.id))
     monkeypatch.setattr(cache, "peek_issue", AsyncMock(return_value=None))
     retained = next(row for row in (await compare(False)).sources if row.source == api)
-    assert retained.values["title"] == "An interlude"
+    assert retained.values.get("title") == (None if disputed else "An interlude")
     assert adapter.calls == [("issue", "9000")]
 
 

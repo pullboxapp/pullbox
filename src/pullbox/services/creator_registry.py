@@ -53,7 +53,7 @@ def locg_stories(entries: tuple[IndexedContent, ...]) -> tuple[CreatorEvidence, 
     return tuple(result)
 
 
-def _key(item: CreatorEvidence) -> str:
+def credit_key(item: CreatorEvidence) -> str:
     # Stable across reordering; distinguish multiple jobs by one person on the same page.
     identity = (
         item.content_external_id,
@@ -67,7 +67,7 @@ def _key(item: CreatorEvidence) -> str:
 
 
 def keyed(entries: tuple[CreatorEvidence, ...]) -> dict[str, CreatorEvidence]:
-    return {_key(c): c for c in entries}
+    return {credit_key(c): c for c in entries}
 
 
 async def ensure_profiles(
@@ -238,7 +238,7 @@ async def index_credits(
                 if key in existing:
                     continue
                 for old in previous_roles(item.role):
-                    legacy = _key(item.model_copy(update={"role": old}))
+                    legacy = credit_key(item.model_copy(update={"role": old}))
                     if legacy in missing and missing[legacy].role == old:
                         existing[key] = missing.pop(legacy)
                         break

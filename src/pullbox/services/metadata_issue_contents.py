@@ -118,6 +118,10 @@ async def save_index(
         await session.flush()
         by_id = {saved[e.external_id].id: e for e in entries}
         await save_content_attribution(session, by_id, missing_only=missing_only)
+        if not missing_only:
+            await creator_index.reconcile_text_credits(
+                session, issue_id, source, external_id, series_external_id, list(saved.values())
+            )
         if missing_only and any(e.credits for e in entries):
             # Use the accepted credits, never a conflicting incoming group.
             credits = await creator_index.saved_credits(

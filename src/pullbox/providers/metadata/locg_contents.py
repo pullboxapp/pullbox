@@ -3,7 +3,7 @@
 import hashlib
 import re
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any, Literal
 
 from pullbox.core.archive_metadata_fields import xml_credit_role
@@ -269,11 +269,15 @@ def contents(tree: Any, exceeded: LimitCheck) -> tuple[LocgContent, ...] | None:
 def issue_titles(
     entries: tuple[LocgContent, ...], exceeded: LimitCheck = _cached_limit
 ) -> tuple[str, ...] | None:
-    titles = {
-        e.title.casefold(): e.title
-        for e in entries
-        if e.content_kind == "story" and e.title and not e.title_inferred and e.title.isprintable()
-    }
+    return title_list(
+        (e.title for e in entries if e.content_kind == "story" and not e.title_inferred), exceeded
+    )
+
+
+def title_list(
+    candidates: Iterable[str | None], exceeded: LimitCheck = _cached_limit
+) -> tuple[str, ...] | None:
+    titles = {title.casefold(): title for title in candidates if title and title.isprintable()}
     return (
         tuple(titles.values())
         if titles and not exceeded("story_titles", len(titles), 128)
@@ -293,13 +297,15 @@ def restore_story_choices(value: object) -> object:
         and row.get("content_kind") != locg_kind(label)
         for row in raw
     )
-    recover_billing = not value.get("credits") and bool(value.get("creator_credits"))
-    if not reclassify and value.get("characters") is not None and not recover_billing:
-        return value
+    billing_rows = value.get("creator_credits") or ()
+    recover_billing = not value.get("credits") and bool(billing_rows)
     entries = tuple(
         e.model_copy(update={"content_kind": locg_kind(e.content_type)}) if reclassify else e
         for e in map(LocgContent.model_validate, raw)
     )
+    value = {**value, "contents": entries, "story_titles": issue_titles(entries)}
+    if not reclassify and value.get("characters") is not None and not recover_billing:
+        return value
     stories = [e for e in entries if e.content_kind == "story"]
     # Old detail responses contain the full story index even when the flattened
     # issue exceeded the former limits. A story-only index lacks cover evidence.
@@ -310,7 +316,7 @@ def restore_story_choices(value: object) -> object:
     if (reclassify and had_billing) or (
         recover_billing and stories and all(e.credits for e in stories)
     ):
-        evidence = tuple(map(CreatorEvidence.model_validate, value.get("creator_credits", ())))
+        evidence = tuple(map(CreatorEvidence.model_validate, billing_rows))
         if all(c.scope in {"cover", "production"} for c in evidence) and (
             # This is the old cache writer's cutoff, not today's validation limit.
             reclassify
@@ -368,7 +374,6 @@ def restore_story_choices(value: object) -> object:
         "contents": entries,
         "characters": characters,
         "universes": universes,
-        "story_titles": issue_titles(entries),
     }
 
 
