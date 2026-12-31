@@ -738,7 +738,11 @@ series/browser/bulk deletion behavior is activated by this housekeeping boundary
 The existing import/cache consumers have not yet migrated to this registry.
 Metron has token settings, bounded transport and
 series/issue/arc adapter operations. GCD Local validates and reads an official
-SQLite dump in query-only mode for bounded series/issue discovery and refresh;
+SQLite dump in query-only mode for bounded series/issue discovery and refresh.
+If only the filesystem device number changes, readers share a fresh validation
+of the mounted dump and require the saved SHA-256. The measured digest is
+cached in memory for that path and exact file signature. Verification never
+rotates the saved catalog, changes its revision or starts under a settings write lock.
 GCD API v2 execution remains disabled by the release feature flag. Capability
 lists describe implemented adapter operations, not planned features.
 

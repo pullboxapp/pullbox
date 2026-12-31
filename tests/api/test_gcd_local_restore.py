@@ -150,13 +150,13 @@ async def test_mount_check_cannot_overwrite_a_more_recent_replacement(
     check = gcd_local_activation._bounded_mounted_state
     replaced = False
 
-    async def concurrent_replacement(snapshot):
+    async def concurrent_replacement(snapshot, *, allow_validation=True):
         nonlocal replaced
         if not replaced and snapshot.path == str(second):
             replaced = True
             newer = await activate(client, fourth, body["revision"])
             assert newer.status_code == 200, newer.text
-        return await check(snapshot)
+        return await check(snapshot, allow_validation=allow_validation)
 
     monkeypatch.setattr(gcd_local_activation, "_bounded_mounted_state", concurrent_replacement)
     stale = await activate(client, third, body["revision"])
@@ -229,7 +229,11 @@ async def test_restore_preflight_is_not_authority_to_overwrite_later_changes(
         release = asyncio.Event()
         checked = asyncio.Event()
 
-        async def wait_for_mount(_snapshot):
+        mounted_state = gcd_local_activation._mounted_state
+
+        async def wait_for_mount(snapshot, *, allow_validation=True):
+            if allow_validation:
+                return await mounted_state(snapshot)
             await release.wait()
             checked.set()
             return "matches"

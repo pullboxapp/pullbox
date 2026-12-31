@@ -44,7 +44,7 @@ from pullbox.providers.metadata.gcd_local_database import (
     GcdDatabaseError,
     GcdSnapshot,
     assert_current,
-    disk_read,
+    mounted_read,
     open_readonly,
     rows,
     with_page_certainty,
@@ -297,14 +297,14 @@ class GcdLocalSource:
 
     async def _read[T](self, operation: Callable[[sqlite3.Connection], T]) -> T:
         def read(stop: threading.Event, deadline: float) -> T:
-            assert_current(self.snapshot)
+            observed = assert_current(self.snapshot)
             with open_readonly(Path(self.snapshot.path), stop, deadline) as db:
                 result = operation(db)
-            assert_current(self.snapshot)
+            assert_current(self.snapshot, expected=observed)
             return result
 
         try:
-            return await disk_read(read)
+            return await mounted_read(read)
         except GcdDatabaseError as exc:
             raise MetadataSourceError(exc.status) from exc
 

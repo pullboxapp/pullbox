@@ -763,8 +763,10 @@ the issue independently; if both point to the same comic, its page is shared.
 If you use GCD Local, mount the external GCD dump separately from your
 application database. Open a saved Story Arc and choose **Check for updates**.
 Its source, reading order and skipped issues should match your SQLite library.
-If you restored a copy of the dump, even identical bytes can have a new file
-identity. Choose **Review GCD Local settings**, check the mounted path, then
+If a remount only changes the device number, Pullbox automatically verifies
+the dump against its saved checksum. Health can show **Waiting** during this check.
+If you restored a copy with a different file identity, even identical bytes
+can require revalidation. Choose **Review GCD Local settings**, check the mounted path, then
 **Validate and enable GCD** and **Return to update check**. You do not need to
 re-add the arc. Reviewing the comparison does not save changes or rewrite comics.
 

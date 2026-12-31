@@ -8,6 +8,7 @@ import sqlite3
 import stat
 import threading
 import time
+from collections import OrderedDict
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,12 +35,15 @@ class GcdDatabaseError(ValueError):
         super().__init__(message)
 
 
+type FileSignature = tuple[int, int, int, int, int]
+
+
 class GcdSnapshot(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     profile: Literal["gcd-sqlite-2026-09"] = "gcd-sqlite-2026-09"
     path: str
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    signature: tuple[int, int, int, int, int]
+    signature: FileSignature
     validated_at: datetime
 
 
@@ -123,7 +127,7 @@ def optional_profile(db: sqlite3.Connection, tables: tuple[TableClause, ...]) ->
     return all(kind is not None for kind in found)
 
 
-def signature(path: Path) -> tuple[int, int, int, int, int]:
+def signature(path: Path) -> FileSignature:
     if not path.is_absolute() or ".." in path.parts or any(ord(c) < 32 for c in str(path)):
         raise GcdDatabaseError("Enter an absolute path to a GCD SQLite dump.")
     if any(parent.is_symlink() for parent in (path, *path.parents)):
@@ -138,11 +142,99 @@ def signature(path: Path) -> tuple[int, int, int, int, int]:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def assert_current(snapshot: GcdSnapshot) -> None:
-    if signature(Path(snapshot.path)) != snapshot.signature:
+class _RemountError(Exception):
+    """Release the short read slot before starting a full catalog validation."""
+
+    def __init__(self, path: str, observed: FileSignature) -> None:
+        self.key = (path, observed)
+
+
+type MountKey = tuple[str, FileSignature]
+
+# Keep the operator's saved snapshot immutable. Reuse only the measured digest
+# for this exact path and mount, never a previous caller's approval decision.
+_verified_mounts: OrderedDict[MountKey, str] = OrderedDict()
+_mount_lock = threading.Lock()
+_validating: dict[tuple[asyncio.AbstractEventLoop, MountKey], asyncio.Task[None]] = {}
+
+
+def matching_signature(snapshot: GcdSnapshot) -> FileSignature | None:
+    observed = signature(Path(snapshot.path))
+    if observed == snapshot.signature:
+        return observed
+    if observed[1:] != snapshot.signature[1:]:
+        return None
+    with _mount_lock:
+        digest = _verified_mounts.get((snapshot.path, observed))
+    if digest is None:
+        raise _RemountError(snapshot.path, observed)
+    return observed if digest == snapshot.sha256 else None
+
+
+def assert_current(
+    snapshot: GcdSnapshot, *, expected: FileSignature | None = None
+) -> FileSignature:
+    observed = matching_signature(snapshot) if expected is None else signature(Path(snapshot.path))
+    if observed is None or (expected is not None and observed != expected):
         raise GcdDatabaseError(
             "The GCD database changed. Validate and enable it again in Metadata settings."
         )
+    return observed
+
+
+async def _validate_mount(key: MountKey) -> None:
+    with _mount_lock:
+        if key in _verified_mounts:
+            return
+    path, observed = key
+    candidate = await validate_candidate(path)
+    if candidate.signature != observed:
+        raise GcdDatabaseError("The GCD mount changed during verification. Retry the lookup.")
+    with _mount_lock:
+        _verified_mounts[key] = candidate.sha256
+        if len(_verified_mounts) > 8:
+            _verified_mounts.popitem(last=False)
+
+
+def verifying_mount(snapshot: GcdSnapshot) -> bool:
+    """Distinguish an in-progress digest check from a stalled file stat."""
+    loop = asyncio.get_running_loop()
+    return any(
+        owner is loop and path == snapshot.path and not task.done()
+        for (owner, (path, _)), task in _validating.copy().items()
+    )
+
+
+async def mounted_read[T](
+    operation: Callable[[threading.Event, float], T], *, allow_validation: bool = True
+) -> T:
+    """Retry once after an independently validated device-only change."""
+    try:
+        return await disk_read(operation)
+    except _RemountError as remount:
+        if not allow_validation:
+            raise GcdDatabaseError("The GCD mount changed while saving settings.") from None
+        key = remount.key
+
+    # Concurrent lookups share the same validation. A cancelled waiter must
+    # neither cancel its peers' work nor leave an unobserved task exception.
+    task_key = (asyncio.get_running_loop(), key)
+    task = _validating.get(task_key)
+    if task is None:
+        task = asyncio.create_task(_validate_mount(key))
+        _validating[task_key] = task
+
+        def finished(done: asyncio.Task[None]) -> None:
+            _validating.pop(task_key, None)
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(finished)
+    await asyncio.shield(task)
+    try:
+        return await disk_read(operation)
+    except _RemountError:
+        raise GcdDatabaseError("The GCD mount changed again. Retry the lookup.") from None
 
 
 @contextmanager
@@ -191,7 +283,7 @@ async def disk_read[T](
         return await asyncio.shield(task)
     except asyncio.CancelledError:
         stop.set()
-        with suppress(sqlite3.Error, GcdDatabaseError, OSError):
+        with suppress(sqlite3.Error, GcdDatabaseError, OSError, _RemountError):
             await task
         raise
     except (sqlite3.Error, OSError) as exc:

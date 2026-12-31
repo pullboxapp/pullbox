@@ -15,8 +15,8 @@ from pullbox.providers.metadata.gcd_local import GcdLocalSource
 from pullbox.providers.metadata.gcd_local_database import (
     GcdDatabaseError,
     GcdSnapshot,
-    disk_read,
-    signature,
+    matching_signature,
+    mounted_read,
     validate_candidate,
 )
 from pullbox.schemas.metadata_sources import (
@@ -67,22 +67,28 @@ def _saved_snapshot(value: str | None) -> GcdSnapshot | None:
 
 def _file_state(snapshot: GcdSnapshot) -> GcdCatalogFileState:
     try:
-        return "matches" if signature(Path(snapshot.path)) == snapshot.signature else "changed"
+        return "matches" if matching_signature(snapshot) is not None else "changed"
     except FileNotFoundError:
         return "missing"
     except (GcdDatabaseError, OSError):
         return "unavailable"
 
 
-async def _mounted_state(snapshot: GcdSnapshot) -> GcdCatalogFileState:
+async def _mounted_state(
+    snapshot: GcdSnapshot, *, allow_validation: bool = True
+) -> GcdCatalogFileState:
     try:
-        return await disk_read(lambda _stop, _deadline: _file_state(snapshot))
+        return await mounted_read(
+            lambda _stop, _deadline: _file_state(snapshot), allow_validation=allow_validation
+        )
     except GcdDatabaseError:
         return "unavailable"
 
 
-async def _bounded_mounted_state(snapshot: GcdSnapshot) -> GcdCatalogFileState:
-    check = asyncio.create_task(_mounted_state(snapshot))
+async def _bounded_mounted_state(
+    snapshot: GcdSnapshot, *, allow_validation: bool = True
+) -> GcdCatalogFileState:
+    check = asyncio.create_task(_mounted_state(snapshot, allow_validation=allow_validation))
     done, _ = await asyncio.wait({check}, timeout=1)
     return check.result() if done else "unavailable"
 
@@ -193,7 +199,7 @@ async def restore_previous_catalog(
     )
     # A file can change while waiting for the policy lock. Check only its attributes
     # here and never hold the writer waiting indefinitely for a stalled mount.
-    if await _bounded_mounted_state(previous) != "matches":
+    if await _bounded_mounted_state(previous, allow_validation=False) != "matches":
         raise SourceConfigurationConflictError(unavailable)
     await activate_snapshot(session, previous)
     return result
@@ -207,7 +213,7 @@ async def activate_validated_candidate(
     disconnect: asyncio.Future[None],
 ) -> None:
     """Recheck after the settings lock; the caller rolls back the policy on failure."""
-    if await _bounded_mounted_state(candidate) != "matches":
+    if await _bounded_mounted_state(candidate, allow_validation=False) != "matches":
         raise GcdDatabaseError(
             "The candidate file changed or could not be checked. "
             "Check its mount and permissions. Validate the candidate again. "

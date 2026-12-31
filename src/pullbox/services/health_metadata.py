@@ -15,6 +15,7 @@ from pullbox.core.metadata_identity import MetadataSource
 from pullbox.core.metadata_proxy import locg_enabled
 from pullbox.models.health import HealthCurrentStatus, HealthStatus
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
+from pullbox.providers.metadata.gcd_local_database import verifying_mount
 from pullbox.schemas.metadata_sources import SourceStatus
 from pullbox.services.catalog.reader import get_catalog_reader
 from pullbox.services.gcd_local_activation import _bounded_mounted_state, active_snapshot
@@ -188,6 +189,8 @@ async def source_health(
         state = await _bounded_mounted_state(snapshot)
         if state == "matches":
             return _check(key, Signal.HEALTHY, "Mounted catalog matches the validated file.", now)
+        if state == "unavailable" and verifying_mount(snapshot):
+            return _check(key, Signal.WAITING, "Verifying the remounted GCD catalog.", now)
         return _check(
             key,
             Signal.UNAVAILABLE,
