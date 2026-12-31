@@ -179,8 +179,9 @@ FIELD_HELP = {
         for key in NATIVE_BARCODES
     },
     "prices": "MetronInfo.xml stores the country and amount. A country can appear more than once.",
-    "story_titles": "MetronInfo.xml only. Enter the stories in reading order, one title per line. "
-    "This does not rename the issue. Retained titles keep their IDs; new titles get no ID.",
+    "story_titles": "One title per line in reading order. This list syncs to MetronInfo.xml "
+    "without changing the issue title, indexed stories, credits or appearances. "
+    "Only unchanged titles keep their XML IDs.",
     "universes": "MetronInfo.xml only. A name can appear with different designations. "
     "Reordering keeps IDs; new or changed name/designation pairs get no ID.",
     "reprints": "MetronInfo.xml only. Enter one reprint per line; commas belong to the title. "

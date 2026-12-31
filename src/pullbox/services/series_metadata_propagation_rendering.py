@@ -11,20 +11,24 @@ from pullbox.core.archive_metadata_fields import (
     archive_format_label,
     archive_language_code,
 )
-from pullbox.core.featured_names import APPEARANCE_GROUP
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_xml import MetadataXmlError, parse_metadata_xml
 from pullbox.core.metroninfo_schema import validate_metroninfo_xml
 from pullbox.schemas.metadata_issue_arcs import ArcProjection
-from pullbox.schemas.metadata_labels import LABEL_XML_PATHS, GenreProjection
+from pullbox.schemas.metadata_labels import (
+    LABEL_XML_PATHS,
+    MANAGED_LIST_FIELDS,
+    METRON_TITLE_LISTS,
+    GenreProjection,
+)
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.schemas.series_publication_titles import MAX_PUBLICATION_TITLES, SeriesPublicationTitle
 from pullbox.services.archive_metadata_preservation import (
-    appearance_sync_states,
     apply_issue_labels,
     apply_metron_labels,
     apply_universes,
     comicinfo_labels,
+    managed_list_sync_states,
     preserved_roots,
     project_genres,
     rating_sync_state,
@@ -55,9 +59,9 @@ FIELDS = {
     "publication_titles": "Alternate publication titles",
 }
 # Full refresh may fill gaps or advance proven provider lists. Manual projections must not.
-REFRESH_ISSUE_FIELDS = frozenset({"content_rating", "story_arcs", *APPEARANCE_GROUP})
+REFRESH_ISSUE_FIELDS = frozenset({"content_rating", "story_arcs", *MANAGED_LIST_FIELDS})
 REFRESH_FIELDS = frozenset(FIELDS).union(REFRESH_ISSUE_FIELDS)
-REPLACEMENTS = {key: f"replace_{key}" for key in APPEARANCE_GROUP}
+REPLACEMENTS = {key: f"replace_{key}" for key in MANAGED_LIST_FIELDS}
 INTERNAL_FIELDS = frozenset({"issue_count", *REFRESH_ISSUE_FIELDS, *REPLACEMENTS.values()})
 
 
@@ -184,15 +188,17 @@ def render_series_propagation(
             for root, label in zip((ci, mi), rating.labels, strict=True):
                 if label and root.findtext("AgeRating") != label:
                     set_text(root, "AgeRating", label)
-    if not fields.isdisjoint(APPEARANCE_GROUP):
+    if not fields.isdisjoint(MANAGED_LIST_FIELDS):
         render_issue_pages(ci, mi, issue)
-        for key, state in appearance_sync_states(ci, mi, issue.values, issue.origins).items():
+        for key, state in managed_list_sync_states(ci, mi, issue.values, issue).items():
             if key not in fields:
                 continue
             if state == "conflict" and REPLACEMENTS[key] not in fields:
-                raise ArchiveMetadataRenderError(
-                    "library_value_conflict", f"xml.{key.capitalize()}"
-                )
+                tag = "Stories" if key == "story_titles" else key.capitalize()
+                raise ArchiveMetadataRenderError("library_value_conflict", f"xml.{tag}")
+            if key == "story_titles":
+                apply_metron_labels(mi, METRON_TITLE_LISTS[key], issue.values.story_titles or ())
+                continue
             if key == "universes":
                 apply_universes(mi, issue.values.universes or ())
                 continue

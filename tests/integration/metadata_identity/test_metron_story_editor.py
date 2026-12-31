@@ -3,13 +3,18 @@
 from zipfile import ZipFile
 
 import pytest
+from sqlalchemy import select
 
-from pullbox.models import Issue
+from pullbox.models import ContentAppearance, ContentCredit, Issue, IssueContent
+from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+from pullbox.schemas.metadata_sources import IndexedAppearance
 from pullbox.services.archive_metadata_binding import ArchiveMetadataBindingError
 from pullbox.services.archive_metadata_preservation import ArchiveMetadataRenderError
 from pullbox.services.issue_metadata_editor import IssueMetadataEditError
+from pullbox.services.metadata_issue_contents import save_index
 from tests.integration.metadata_identity.test_archive_metadata_publication import prepared
 from tests.integration.metadata_identity.test_comicinfo_text_editor import documents
+from tests.integration.metadata_identity.test_content_completeness import contents as gcd_contents
 from tests.integration.metadata_identity.test_issue_additional_library import stored_titles
 from tests.integration.metadata_identity.test_issue_metadata_editor import edit
 from tests.integration.metadata_identity.test_issue_tag_editor import preview, source
@@ -79,6 +84,47 @@ async def test_anthology_contents_and_issue_title_remain_independent(identity_pr
         assert (await preview(factory, issue)).ready
         async with factory() as session:
             assert (await session.get(Issue, issue)).title == "Annual"
+
+
+async def test_story_edits_preserve_indexed_content_and_relationships(identity_probe_db, tmp_path):
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path) as (path, _, plan):
+        iid = plan.target.binding.metadata.issues[0].local_id
+        sid = plan.target.binding.metadata.series.local_id
+        claim = dict(
+            identity_namespace="gcd", verification_state="verified", evidence_kind="provider_result"
+        )
+        cast = IndexedAppearance(
+            kind="characters", external_id="3", resource_external_id="19", name="Lee"
+        )
+        entries = list(gcd_contents(tmp_path / "gcd.db"))
+        entries[1] = entries[1].model_copy(update={"appearances": (cast,)})
+        async with factory.begin() as db:
+            db.add(SeriesExternalIdentity(series_id=sid, external_id="2999", **claim))
+            db.add(IssueExternalIdentity(issue_id=iid, external_id="9000", **claim))
+            await db.flush()
+            await save_index(
+                db, iid, "gcd_local", "9000", "2999", tuple(entries), missing_only=True
+            )
+
+        async def evidence():
+            async with factory() as db:
+                return [
+                    (await db.execute(select(model.__table__).order_by(model.id))).all()
+                    for model in (IssueContent, ContentCredit, ContentAppearance)
+                ]
+
+        original = await evidence()
+        assert all(original)
+        for titles in [("Second", "First, Part I"), ("First, Part I", "Second"), ()]:
+            change = (
+                {"source": "custom", "value": "\n".join(titles)} if titles else {"source": "clear"}
+            )
+            await edit(factory, iid, {"story_titles": change})
+            ci, mi = documents(path)
+            assert ci.find("Title") is None
+            assert tuple(node.text for node in mi.findall("Stories/Story")) == titles
+            assert await evidence() == original
 
 
 async def test_legacy_single_story_still_needs_title_review_and_extracts_stay_blocked(

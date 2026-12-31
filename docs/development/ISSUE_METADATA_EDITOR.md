@@ -771,6 +771,17 @@ distinction for this issue even if only one story remains or the list is
 cleared. It does not approve a different ComicInfo issue title, change the
 pages, or qualify a story-only extract as complete.
 
+When comic file synchronization is enabled, issue and series refreshes
+fill a missing MetronInfo.xml **Stories** list from the saved **Story
+titles**, in reading order. They never copy that list to ComicInfo.xml.
+A different list needs review unless the unchanged comic still contains
+the exact unprotected provider list Pullbox last wrote. In **Resolve
+metadata differences**, choose the library or file list, or edit the
+titles. A protected blank stays empty. Pullbox keeps IDs on retained
+titles, never assigns them by position, and does not overwrite annotated
+lists. This does not edit the provider's content entries or their credits
+and appearances.
+
 **Story arcs** are descriptive tags on this issue, not tracked
 reading lists. For example, an issue can be chapter 14 of one arc and have
 no known position in another. The library retains the order of the names

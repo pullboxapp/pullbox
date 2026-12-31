@@ -19,7 +19,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.archive_metadata import read_archive_metadata
-from pullbox.core.featured_names import APPEARANCE_GROUP
 from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.core.operation_logging import trace_fields
 from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication, PublicationState
@@ -29,7 +28,7 @@ from pullbox.schemas.issue_subjects import SubjectAssignments
 from pullbox.schemas.issue_unlink import UnlinkIntent
 from pullbox.schemas.metadata_credits import CreatorAssignments
 from pullbox.schemas.metadata_issue_arcs import ArcProjection
-from pullbox.schemas.metadata_labels import GenreProjection
+from pullbox.schemas.metadata_labels import MANAGED_LIST_FIELDS, GenreProjection
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.services.archive_metadata_binding import (
     ArchiveMetadataTarget,
@@ -145,7 +144,7 @@ class ArchivePublicationPlan(BaseModel):
             or self.identity_only
             or self.unlink
             or self.propagation_fields is not None
-            or not self.issue_roster_updates.issubset(APPEARANCE_GROUP)
+            or not self.issue_roster_updates.issubset(MANAGED_LIST_FIELDS)
         ):
             raise ValueError("Invalid provider roster update")
         if self.unlink is not None:

@@ -368,7 +368,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
     {key: "scan_information", label: "Scan information", input_type: "textarea"},
     {key: "community_rating", label: "Community rating", input_type: "text", decimal: true,
       reason: "Enter a score from 0 to 5 with up to two decimal places."},
-    lineList("story_titles", "Story titles"),
+    {...lineList("story_titles", "Story titles"),
+      reason: "One title per line in reading order. Editing this list does not rename the issue or change indexed stories, credits or appearances."},
     lineList("reprints", "Reprints"),
   ];
   const appearanceKeys = new Set(appearances.map(field => field.key));
@@ -711,6 +712,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
       const draft = this.drafts[key];
       if (draft?.cleanup) return "cleanup";
       if (draft?.combined) return "combine";
+      if (row.key === "xml.Stories" && draft?.source === "clear" && !this.original.values.story_titles?.length)
+        return "library";
       return draft?.selection?.source || draft?.source;
     },
     selectConflict(row, option) {
@@ -779,6 +782,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
         : this.original.comicinfo_colors?.[option.value];
     },
     conflictValue(row, option) {
+      if (row.key === "xml.Stories" && option.source === "library" && !option.value)
+        return "Keep this list empty and remove the file's story titles.";
       if (this.conflictField(row) === "interior_color")
         return this.original.publication_options.interior_color[this.interiorChoice(option)] || option.value;
       return row.key === "series.series_type" && option.value === "standard" ? "Single Issue" : option.value;

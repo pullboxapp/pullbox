@@ -262,6 +262,17 @@ def suggest_sync_choices(
             continue
         key = field.key.removeprefix("issue.")
         row.label = field.label
+        if key == "story_titles" and row.key == "xml.Stories":
+            if not field.editable:
+                row.note = field.reason
+                continue
+            row.note = "Choose the reading order to keep. This does not rename the issue."
+            row.options = [
+                FileMetadataOption(source=o.source, value=o.value, selectable=o.selectable)
+                for o in field.options
+                if o.source in ("library", "MetronInfo.xml")
+            ]
+            continue
         if key == "description" and (field.overridden or key in protected) and not row.note:
             texts = {o.source: o.value for o in field.options}
             if longer := collection_summary_source(

@@ -152,6 +152,12 @@ must be explainable from persisted library state without contacting a provider.
   list previously projected with text stories. Correct credit scope in place
   only on an exact verified occurrence, creator and role; never edit selected
   issue credits, original attributions or comic files during reconciliation.
+- Edit the ordered Story titles list independently of the issue title,
+  indexed content and its relationships. Synchronize that saved list to
+  MetronInfo.xml only. Fill gaps, but require review to replace a different
+  list unless the last finalized write, file checksum, issue identity and
+  unprotected provider values still agree. Never silently discard embedded
+  story IDs or annotations. A series-only edit is not a Story titles edit.
 - For issue-title fallback, a positive GCD inferred-title flag outweighs
   a missing or negative flag on the same parent, issue, entry and title.
   Preserve both source reports. Never suppress an explicit issue title.

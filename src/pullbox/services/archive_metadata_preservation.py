@@ -31,10 +31,14 @@ from pullbox.schemas.metadata_issue_prices import (
     xml_price_keys,
 )
 from pullbox.schemas.metadata_issue_universes import UNIVERSE_LIST, IssueUniverseEntry
-from pullbox.schemas.metadata_labels import LABEL_XML_PATHS, GenreProjection, selectable_labels
+from pullbox.schemas.metadata_labels import (
+    LABEL_XML_PATHS,
+    METRON_TITLE_LISTS,
+    GenreProjection,
+    selectable_labels,
+)
 from pullbox.schemas.metadata_snapshot import (
     ContentRating,
-    FieldOrigin,
     MetadataSnapshot,
     MetadataValues,
     SharedAgeRating,
@@ -245,11 +249,20 @@ def embedded_labels(root: ET.Element, path: str) -> tuple[str, ...]:
     return tuple((n.text or "").strip() for n in root.findall(path))
 
 
-def appearance_sync_states(
-    ci: ET.Element, mi: ET.Element, saved: MetadataValues, origins: tuple[FieldOrigin, ...]
+def managed_list_sync_states(
+    ci: ET.Element, mi: ET.Element, saved: MetadataValues, baseline: MetadataSnapshot | None
 ) -> dict[str, Literal["fill", "conflict"]]:
     """Only fill missing lists. Never merge rosters or infer resource IDs from names."""
     states: dict[str, Literal["fill", "conflict"]] = {}
+    origins = baseline.origins if baseline else ()
+    if baseline and baseline.independent_story_titles:
+        try:
+            stories = embedded_metron_titles(mi, METRON_TITLE_LISTS["story_titles"])
+        except ValueError:
+            states["story_titles"] = "conflict"
+        else:
+            if stories != (saved.story_titles or ()):
+                states["story_titles"] = "conflict" if stories else "fill"
     for field in APPEARANCE_FIELDS:
         names = getattr(saved, field)
         if not names:
@@ -334,6 +347,8 @@ def apply_metron_labels(mi: ET.Element, mi_path: str, values: tuple[str, ...]) -
 
 def embedded_metron_titles(mi: ET.Element, path: str) -> tuple[str, ...]:
     group, entry = path.split("/")
+    if len(mi.findall(group)) > 1:
+        raise ValueError(f"{group} have multiple XML containers.")
     parent = mi.find(group)
     if parent is not None and (
         parent.attrib

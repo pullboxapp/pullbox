@@ -299,6 +299,7 @@ def repair_fields(corrections: frozenset[str]) -> frozenset[EditorXmlField]:
     fields: tuple[EditorXmlField, ...] = (
         "notes",
         "prices",
+        "story_titles",
         "age_rating",
         "characters",
         "teams",

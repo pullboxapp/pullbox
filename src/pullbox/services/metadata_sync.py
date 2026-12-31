@@ -14,7 +14,6 @@ from pullbox.core.archive_metadata_fields import (
     cover_import_credits,
     distinct_penciller_billing,
 )
-from pullbox.core.featured_names import APPEARANCE_GROUP
 from pullbox.core.log_sanitizer import sanitize_log_string
 from pullbox.models import Issue, LibraryFile
 from pullbox.models.config import SystemConfig
@@ -25,6 +24,7 @@ from pullbox.schemas.issue_metadata_editor import (
     ManagedIssueReview,
     RefreshedIssueReview,
 )
+from pullbox.schemas.metadata_labels import MANAGED_LIST_FIELDS
 from pullbox.schemas.metadata_snapshot import MetadataValues, SharedAgeRating
 from pullbox.schemas.series_metadata_propagation import (
     PropagationField,
@@ -331,7 +331,7 @@ def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataCha
             getattr(saved, field)
             and getattr(saved, field) == getattr(prepared.issue.values, field)
             and xml_changes_match({field}, [change])
-            for field in APPEARANCE_GROUP
+            for field in MANAGED_LIST_FIELDS
         ):
             return True
     if "issue.characters" in prepared.comicinfo_corrections:
@@ -561,7 +561,7 @@ async def queue_issue_refresh(
     old = before.target.binding.metadata.issues[0].values
     fields = {
         key
-        for key in (*LIBRARY_ISSUE_FIELDS, *APPEARANCE_GROUP)
+        for key in (*LIBRARY_ISSUE_FIELDS, *MANAGED_LIST_FIELDS)
         if getattr(old, key) != getattr(current.issues[0].values, key)
     }
     if not await enabled(session):

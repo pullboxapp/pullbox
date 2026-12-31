@@ -1,18 +1,18 @@
-"""Prove ownership of a previously published roster before replacing it on refresh."""
+"""Prove ownership of a previously published list before replacing it on refresh."""
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.archive_metadata import ArchiveMetadataFiles
-from pullbox.core.featured_names import APPEARANCE_GROUP
 from pullbox.core.metadata_identity import IdentityNamespace
 from pullbox.models import LibraryFile
 from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication, PublicationState
-from pullbox.schemas.metadata_labels import LABEL_XML_PATHS
+from pullbox.schemas.metadata_labels import LABEL_XML_PATHS, MANAGED_LIST_FIELDS, METRON_TITLE_LISTS
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.services.archive_metadata_binding import ArchiveMetadataTarget
 from pullbox.services.archive_metadata_preservation import (
     embedded_labels,
+    embedded_metron_titles,
     embedded_universes,
     preserved_roots,
 )
@@ -92,7 +92,7 @@ def _eligible(
     current = target.binding.metadata.issues[0]
     return frozenset(
         key
-        for key in APPEARANCE_GROUP
+        for key in MANAGED_LIST_FIELDS
         if key in fields
         and (previous.propagation_fields is None or key in previous.propagation_fields)
         and current.baseline
@@ -108,12 +108,21 @@ def _matches_original(
     ci, mi = preserved_roots(files)
     verified = set()
     for key in fields:
-        tag = key.capitalize()
+        tag = "Stories" if key == "story_titles" else key.capitalize()
         parent = mi.find(tag)
         # An embedded resource ID or annotation can carry information absent from the roster.
         if parent is None or any(node.attrib for node in parent.iter()):
             continue
-        if key == "universes":
+        if key == "story_titles":
+            try:
+                if (
+                    embedded_metron_titles(mi, METRON_TITLE_LISTS[key])
+                    == previous.values.story_titles
+                ):
+                    verified.add(key)
+            except ValueError:
+                continue
+        elif key == "universes":
             try:
                 if embedded_universes(mi) == previous.values.universes:
                     verified.add(key)

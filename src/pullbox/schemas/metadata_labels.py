@@ -5,6 +5,7 @@ from unicodedata import normalize
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
+from pullbox.core.featured_names import APPEARANCE_GROUP
 from pullbox.core.metroninfo import MAX_METRONINFO_FIELD_LENGTH
 
 
@@ -81,6 +82,8 @@ type MetronTitleList = Annotated[
 ]
 _METRON_TITLES: TypeAdapter[tuple[str, ...]] = TypeAdapter(MetronTitleList)
 METRON_TITLE_LISTS = {"reprints": "Reprints/Reprint", "story_titles": "Stories/Story"}
+# Lists that require last-write proof before refresh may replace nonempty XML.
+MANAGED_LIST_FIELDS = (*APPEARANCE_GROUP, "story_titles")
 
 # ComicInfo stores a single CSV element; MetronInfo stores individual resources.
 LABEL_XML_PATHS = {

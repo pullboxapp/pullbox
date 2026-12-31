@@ -32,7 +32,6 @@ from pullbox.core.archive_metadata_fields import (
     xml_credit_role,
 )
 from pullbox.core.comicinfo_text import SINGLE_DOCUMENT
-from pullbox.core.featured_names import APPEARANCE_GROUP
 from pullbox.models import LibraryFile
 from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication, PublicationState
 from pullbox.models.library_conversion import LibraryConversion
@@ -52,6 +51,7 @@ from pullbox.schemas.issue_metadata_editor import (
     ManagedIssueReview,
     RefreshedIssueReview,
 )
+from pullbox.schemas.metadata_labels import MANAGED_LIST_FIELDS
 from pullbox.schemas.metadata_snapshot import (
     FieldOrigin,
     SharedAgeRating,
@@ -74,8 +74,8 @@ from pullbox.services.archive_metadata_binding import (
 from pullbox.services.archive_metadata_finalization import finalize_archive_publication
 from pullbox.services.archive_metadata_preservation import (
     SHARED_FIELD_LABELS,
-    appearance_sync_states,
     comicinfo_only_rating,
+    managed_list_sync_states,
     preserved_roots,
     price_sync_state,
     rating_sync_state,
@@ -946,7 +946,7 @@ async def prepare_file_metadata(
             candidates = frozenset(
                 key
                 for key, xml_field in EDITOR_XML_FIELDS.items()
-                if key in APPEARANCE_GROUP
+                if key in MANAGED_LIST_FIELDS
                 and xml_field in unresolved
                 and (
                     automatic_pair
@@ -1114,9 +1114,8 @@ def _for_render(
             and edit.source != "reset"
         )
         if isinstance(editor, RefreshedIssueReview):
-            # A refreshed roster is not authority to replace one. Only the
-            # checked gap corrections above may authorize appearance writes.
-            unlocked.update(set(editor.refreshed_fields).difference(APPEARANCE_GROUP))
+            # A refresh alone cannot authorize replacement of an existing list.
+            unlocked.update(set(editor.refreshed_fields).difference(MANAGED_LIST_FIELDS))
     if not unlocked:
         return snapshot
     origins = tuple(
@@ -1280,7 +1279,9 @@ def review_metadata_pair(
             shared_conflicts.append(
                 FileMetadataConflict(
                     key=xml_key,
-                    label="Cover prices" if field == "prices" else field.capitalize(),
+                    label="Cover prices"
+                    if field == "prices"
+                    else field.replace("_", " ").capitalize(),
                     options=[],
                 )
             )
@@ -1342,7 +1343,10 @@ def review_metadata_pair(
             metadata.issues[0], issue, link_edit.primary_provider if link_edit else None
         )
     conflicts.extend(shared_conflicts)
-    if any(item.key == "xml.Prices" and item.selected is None for item in shared_conflicts):
+    if any(
+        item.key in {"xml.Prices", "xml.Stories"} and item.selected is None
+        for item in shared_conflicts
+    ):
         return series, issue, editor_fields, conflicts, shared_choices, None, editor
     ready = all(item.selected is not None for item in conflicts)
     try:
@@ -1535,6 +1539,10 @@ def _only_requested_changes(
 def xml_changes_match(requested: set[str], changes: list[FileMetadataChange]) -> bool:
     for change in changes:
         field = _EDITOR_XML_PATHS.get(change.field)
+        if "story_titles" in requested and re.fullmatch(
+            r"MetronInfo/Stories\[1\]/Story\[\d+\]", change.field
+        ):
+            field = "story_titles"
         if re.fullmatch(r"MetronInfo/Arcs\[1\]/Arc\[\d+\]/(?:Name|Number)\[1\]", change.field):
             field = "story_arcs"
         if re.fullmatch(r"MetronInfo/Genres\[1\]/Genre\[\d+\]", change.field):
@@ -1884,8 +1892,8 @@ def resolve_metadata_pair(
                 corrections = corrections | {"issue.content_rating"}
             elif rating_state == "conflict":
                 sync_conflicts.add("age_rating")
-        origins = saved_issue.baseline.origins if saved_issue.baseline else ()
-        for name, status in appearance_sync_states(*roots, saved_issue.values, origins).items():
+        lists = managed_list_sync_states(*roots, saved_issue.values, saved_issue.baseline)
+        for name, status in lists.items():
             if editor and name in editor.edits:
                 continue
             if f"issue.{name}" in repairs:
