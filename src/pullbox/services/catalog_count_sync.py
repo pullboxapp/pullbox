@@ -386,6 +386,7 @@ class CountInspection:
     differs: bool
     previous: int | None = None
     registered_digest: str | None = None
+    missing_checksum: bool = False
 
 
 def _identified_member(
@@ -409,26 +410,31 @@ def _identified_member(
     return verified_count_pair(parent.baseline.identities, issue.identities, archive)
 
 
-async def _registered_digest(
-    session: AsyncSession, target: ArchiveMetadataTarget, previous: int
-) -> str | None:
+async def _registered_count(
+    session: AsyncSession,
+    target: ArchiveMetadataTarget,
+    previous: int,
+    *,
+    pending_id: int | None = None,
+) -> CountInspection:
     """Recheck the managed registration and catalog without any file I/O under the write lock."""
+    from pullbox.services.rescan_checksums import registered_file_digest
+
     binding = target.binding
     parent, issue = binding.metadata.series, binding.metadata.issues[0]
     if not parent.values.issue_count or not 0 < previous < parent.values.issue_count:
-        return None
+        return CountInspection(True)
     file = await session.get(LibraryFile, binding.library_file_id, populate_existing=True)
     if (
         not file
         or file.issue_id != issue.local_id
         or file.library_root_id != binding.library_root_id
         or file.file_path != str(target.path)
-        or not file.file_hash
         or not isinstance(file.naming_snapshot, dict)
         # A damaged or mismatched pack receipt must stay in review.
         or "direct_pack_output" in file.naming_snapshot
     ):
-        return None
+        return CountInspection(True)
     series = file.naming_snapshot.get("series")
     member = file.naming_snapshot.get("issue")
     if (
@@ -439,8 +445,13 @@ async def _registered_digest(
         or member.get("issue_number_text") != issue.values.issue_number_text
         or not await complete_count(session, parent)
     ):
-        return None
-    return file.file_hash
+        return CountInspection(True)
+    digest = await registered_file_digest(session, file, pending_id=pending_id)
+    return CountInspection(
+        True,
+        registered_digest=digest,
+        missing_checksum=not digest and not (file.source_signature or {}).get("content_digest"),
+    )
 
 
 async def inspect_count(
@@ -487,17 +498,17 @@ async def inspect_count(
         )
         paired = False
     digest = await previous_output(session, target, ci, paired=paired) if check_receipt else None
-    registered = None
+    registration = CountInspection(True)
     if not digest and ci < current and _identified_member(metadata, archive):
-        registered = await _registered_digest(session, target, ci)
-        digest = registered
+        registration = await _registered_count(session, target, ci)
+        digest = registration.registered_digest
     await session.commit()
     if (
         digest
         and await _file_work(lambda stop: _digest(target.path, target.fingerprint, stop)) == digest
     ):
-        return CountInspection(True, ci, registered)
-    return CountInspection(True)
+        return CountInspection(True, ci, registration.registered_digest)
+    return CountInspection(True, missing_checksum=registration.missing_checksum)
 
 
 async def require_count_proof(
@@ -507,9 +518,12 @@ async def require_count_proof(
     source_digest: str,
     *,
     registered: bool = False,
+    pending_id: int,
 ) -> None:
     digest = (
-        await _registered_digest(session, target, previous)
+        (
+            await _registered_count(session, target, previous, pending_id=pending_id)
+        ).registered_digest
         if registered
         else await previous_output(session, target, previous)
     )

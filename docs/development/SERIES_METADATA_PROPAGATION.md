@@ -58,6 +58,12 @@ for a file that needs attention.
   or agree. Pullbox rechecks the registration and catalog before replacing
   the file. This rule cannot lower counts, bypass a pack receipt or resolve
   two different embedded counts. No file count changes the library catalog.
+- A standalone registration can use the original SHA-256 from its saved
+  path and size signature when there is no later file checksum. That fallback
+  is not valid for imports, conversions or metadata publications. With no
+  saved checksum, review the count in Edit metadata or check eligible copies
+  under **Utilities > Reconcile metadata > Legacy file checksums > Review
+  current copies**. Confirm only a copy you trust, then synchronize again.
 - A provisional ComicInfo import can regain a missing publisher prefix in the
   series title, or drop a trailing " - Volume" on a volume run. Both Comic Vine
   IDs, the issue number, start year, publisher and original import title must

@@ -51,6 +51,7 @@ async def legacy_copy(
     number="50-X",
     metron_series=None,
     metron_ids=True,
+    registered_only=False,
 ):
     async with prepared(factory, tmp_path) as (path, _, plan):
         sid = plan.target.binding.metadata.series.local_id
@@ -171,27 +172,28 @@ async def legacy_copy(
                     }
                 },
             )
-            session.add(imported)
-            await session.flush()
-            session.add(
-                ImportJobAction(
-                    import_job_id=job.id,
-                    sequence_no=1,
-                    phase="import",
-                    action_type="library_file_registered",
-                    payload={
-                        "library_file_id": fid,
-                        "imported_file_id": imported.id,
-                        "destination_signature": signature,
-                        "destination_path": str(path),
-                        "storage_mode": "managed",
-                        "transfer_method": "copy",
-                        "converted": False,
-                        "embedded_comicinfo_updated": True,
-                        "embedded_comicinfo_enrichment_deferred": not provisional,
-                    },
+            if not registered_only:
+                session.add(imported)
+                await session.flush()
+                session.add(
+                    ImportJobAction(
+                        import_job_id=job.id,
+                        sequence_no=1,
+                        phase="import",
+                        action_type="library_file_registered",
+                        payload={
+                            "library_file_id": fid,
+                            "imported_file_id": imported.id,
+                            "destination_signature": signature,
+                            "destination_path": str(path),
+                            "storage_mode": "managed",
+                            "transfer_method": "copy",
+                            "converted": False,
+                            "embedded_comicinfo_updated": True,
+                            "embedded_comicinfo_enrichment_deferred": not provisional,
+                        },
+                    )
                 )
-            )
             await session.flush()
             parent = (await issue_editor_state(session, iid)).series
             baseline = plan.series.model_copy(update={"identities": parent.identities})
@@ -210,6 +212,8 @@ async def legacy_copy(
         "decrease",
         "wrong_hash",
         "no_hash",
+        "registered_signature",
+        "different_path",
         "series_only",
         "issue_only",
         "different_member",
@@ -234,6 +238,7 @@ async def test_registered_count_growth_requires_intact_identity_and_checksum(
         credits=f"<Series>Example</Series><Notes>{markers}</Notes>",
         metron_series={"comicinfo": None, "omitted": ""}.get(case, metron),
         metron_ids=False,
+        registered_only=case in {"registered_signature", "different_path", "no_hash"},
     ) as (path, sid, iid):
         before = path.read_bytes()
         async with sec_db.begin() as session:
@@ -245,14 +250,33 @@ async def test_registered_count_growth_requires_intact_identity_and_checksum(
                 file.file_hash = "a" * 64
             elif case == "no_hash":
                 file.file_hash = None
+            elif case in {"registered_signature", "different_path"}:
+                file.source_signature = {
+                    "schema_version": 1,
+                    "resolved_path": str(
+                        path if case == "registered_signature" else tmp_path / "other.cbz"
+                    ),
+                    "size": path.stat().st_size,
+                    "mtime_ns": path.stat().st_mtime_ns,
+                    "content_digest_algorithm": "sha256",
+                    "content_digest": file.file_hash,
+                }
+                file.file_hash = None
             elif case == "different_member":
                 file.naming_snapshot = {**file.naming_snapshot, "issue": {"id": iid + 1}}
             elif case == "incomplete":
                 (await session.get(Series, sid)).issue_catalog_state = IssueCatalogState.PARTIAL
-        accepted = case in {"paired", "comicinfo", "omitted"}
+        accepted = case in {"paired", "comicinfo", "omitted", "registered_signature"}
         async with sec_db() as session:
             preview = await inspect_issue_sync(session, iid)
             assert preview.previous_catalog_count == (1 if accepted else None)
+            if case in {"no_hash", "wrong_hash", "incomplete"}:
+                conflict = next(
+                    c for c in preview.preview.conflicts if c.key == "series.issue_count"
+                )
+                assert ("checksum" in conflict.note) == (case == "no_hash")
+                assert not conflict.selected
+                assert [o.source for o in conflict.options if o.selectable] == ["library"]
         assert path.read_bytes() == before
         report = await refresh(sid)
         if not accepted:

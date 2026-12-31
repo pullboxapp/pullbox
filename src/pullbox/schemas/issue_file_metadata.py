@@ -126,7 +126,7 @@ class FileMetadataPreview(BaseModel):
     credit_additions: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     verified_credit_additions: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     credit_removals: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
-    verified_repair: Literal["summary_note", "mature_rating"] | None = Field(
+    verified_repair: Literal["summary_note", "mature_rating", "embedded_rating"] | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
     publisher_id_removal: PublisherIdRemoval | None = Field(

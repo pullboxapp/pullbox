@@ -723,6 +723,7 @@ async def publish_archive_publication(
                 plan.previous_catalog_count,
                 plan.source_digest,
                 registered=plan.registered_count,
+                pending_id=row.id,
             )
         if plan.genre_projection:
             from pullbox.services.genre_inheritance import require_genre_proof

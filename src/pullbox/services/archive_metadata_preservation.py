@@ -602,7 +602,7 @@ def comicinfo_only_rating(ci: ET.Element, mi: ET.Element) -> ContentRating | Non
     label = ci.findtext("AgeRating")
     if (
         label
-        and label.casefold() in {"parental advisory", "ma15+"}
+        and label.casefold() in {"parental advisory", "ma15+", "teen 13+"}
         and mi.find("AgeRating") is None
     ):
         return ContentRating(label=label)

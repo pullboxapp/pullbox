@@ -44,6 +44,43 @@ def test_primary_metadata_opens_editor_without_copy_comparison(authed_page, seed
     assert len(previews) == 1 and "comicinfo_merge" not in previews[0]
 
 
+def test_verified_embedded_rating_is_explained_without_another_decision(authed_page, seeded_server):
+    page = authed_page
+    page.route(
+        "**/issues/1/metadata-editor/preview",
+        lambda route: route.fulfill(
+            json={
+                "file_id": 1,
+                "file_name": "Issue.cbz",
+                "changes": [],
+                "review_key": "a" * 64,
+                "unchanged": False,
+                "verified_repair": "embedded_rating",
+                "editor_fields": [
+                    {
+                        "key": "issue.content_rating",
+                        "label": "Content rating",
+                        "current": "Unknown",
+                        "proposed": "Teen 13+",
+                        "editable": True,
+                        "options": [],
+                    }
+                ],
+                "conflicts": [],
+                "ready": True,
+                "editor_file_revision": "b" * 64,
+            }
+        ),
+    )
+    page.goto(f"{seeded_server}/issues/1")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    expect(
+        dialog.get_by_text("Content rating: Teen 13+ from ComicInfo.xml.", exact=True)
+    ).to_be_visible()
+    expect(dialog.get_by_label("New Title", exact=True)).to_be_editable()
+
+
 def test_compare_writer_lists_requires_explicit_choice_and_allows_manual_edits(
     authed_page, seeded_server
 ):

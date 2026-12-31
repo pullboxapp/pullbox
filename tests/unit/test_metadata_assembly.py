@@ -243,6 +243,29 @@ def test_disabled_and_unconfigured_candidate_policies_cannot_supply_values():
             assemble([row(METRON)], policies=policies)
 
 
+def test_unknown_provider_rating_does_not_fill_a_gap_or_change_the_raw_offer():
+    member = ProviderIssueRead(
+        source=METRON,
+        identity_namespace=METRON.identity_namespace,
+        external_id="7",
+        series_external_id="42",
+        issue_number_text="1",
+        content_rating="Unknown",
+    )
+    result = assemble_metadata(
+        Kind.ISSUE,
+        [identity(METRON, Kind.ISSUE, "7")],
+        [member],
+        [runtime(METRON).policy],
+        now=NOW,
+        parent_identities=[identity(METRON)],
+        fields=frozenset({"content_rating"}),
+    )
+    assert result.values.content_rating is None
+    assert not any(o.field == "content_rating" for o in result.origins)
+    assert member.content_rating == "Unknown"
+
+
 def test_issue_requires_independent_parent_proof_and_preserves_lettered_number():
     member = ProviderIssueRead(
         source=METRON,

@@ -260,8 +260,10 @@ async def _project(
                         check_catalog_count=plan.refresh_paths is not None,
                         automatic_pair=pair,
                     )
-                    if rating_conflict and not prepared.comicinfo_corrections.intersection(
-                        {"issue.age_rating", "issue.content_rating"}
+                    if (
+                        rating_conflict
+                        and not prepared.recovered_rating
+                        and "issue.content_rating" not in prepared.comicinfo_corrections
                     ):
                         raise rating_conflict
                     break
@@ -326,6 +328,7 @@ async def _project(
                 pair
                 and prepared.preview.ready
                 and prepared.preview.unchanged
+                and not prepared.rating_only
                 and not prepared.preview.changes
                 and not prepared.preview.conflicts
                 and not prepared.preview.rating_confirmation
@@ -362,7 +365,7 @@ async def _project(
                 ):
                     write_fields = write_fields - {"format"}
                     changes = [row for row in changes if row.field not in {ci, mi}]
-            if not changes:
+            if not changes and not prepared.rating_only:
                 return ProcessedItem(
                     item_data["id"], ItemResult.COMPLETED, after_state={"outcome": "current"}
                 )

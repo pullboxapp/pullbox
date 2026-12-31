@@ -30,6 +30,7 @@ from pullbox.models.import_job import (
 )
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import FileFormat, LibraryFile, LibraryFileStorageMode
+from pullbox.models.library_conversion import LibraryConversion
 from pullbox.models.series import Series
 from pullbox.services.conversion_history import ConversionReceipt, conversion_records
 
@@ -78,6 +79,34 @@ def _digest(signature: Any, path: str) -> str | None:
         return None
     digest = signature.get("content_digest")
     return digest if isinstance(digest, str) and re.fullmatch("[a-f0-9]{64}", digest) else None
+
+
+async def registered_file_digest(
+    session: AsyncSession, file: LibraryFile, *, pending_id: int | None
+) -> str | None:
+    """Never use an original placement signature to bypass a writer's own receipt."""
+    if file.file_hash:
+        return file.file_hash
+    signature = file.source_signature
+    digest = _digest(signature, file.file_path)
+    if not digest or not signature or signature["size"] != file.file_size:
+        return None
+    published = select(ArchiveMetadataPublication.id).where(
+        ArchiveMetadataPublication.library_file_id == file.id
+    )
+    if pending_id is not None:
+        # The final check runs after the current write reserved its own intent.
+        published = published.where(ArchiveMetadataPublication.id != pending_id)
+    writers = await session.execute(
+        select(
+            select(ImportedFile.id).where(ImportedFile.library_file_id == file.id).exists(),
+            select(LibraryConversion.id)
+            .where(LibraryConversion.library_file_id == file.id)
+            .exists(),
+            published.exists(),
+        )
+    )
+    return None if any(writers.one()) else digest
 
 
 async def shared_edition_digests(session: AsyncSession, series: Series) -> dict[str, str]:

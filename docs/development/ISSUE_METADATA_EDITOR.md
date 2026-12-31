@@ -225,11 +225,21 @@ or enter a label. The field displays known equivalents such as **Rated T+**
 as **Teen Plus**. Choosing a source preserves its original wording and attribution
 in the library. A community score is a different field.
 
-If only ComicInfo.xml has **Parental Advisory** or **MA15+**, synchronization
+If only ComicInfo.xml has **Parental Advisory**, **MA15+** or **Teen 13+**, synchronization
 can fill an empty, unprotected Content rating from that document. The editor
 shows this under **Auto reconciled**. Pullbox preserves the original spelling,
 does not infer an age threshold and does not invent a MetronInfo.xml rating.
 Conflicting labels and protected blanks still need review.
+
+A provider's **Unknown** is comparison evidence, not a rating to apply during
+automatic refresh. A person can still select **Unknown**. To recover an older
+provider placeholder, Pullbox checks the verified series and issue IDs, both
+issue numbers, the saved source and any protected choices. Matching native
+ratings for Everyone, Teen or Mature can supply the library value. Everyone
+or Teen in ComicInfo can also fill **Unknown** in MetronInfo. An approved
+file rating must match both documents already. When only the library needs
+the recovered value, automatic sync saves its source without rewriting the comic.
+Teen and Teen Plus are different ratings, not spelling variants.
 
 For a verified Metron pair with **Mature 17+** in ComicInfo.xml and **Unknown**
 in MetronInfo.xml, sync can fill an empty, unprotected library rating and

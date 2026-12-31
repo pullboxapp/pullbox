@@ -276,7 +276,12 @@ def _candidate_values(
         if key in MetadataValues.model_fields and key not in PUBLICATION_FIELDS
     }
     if isinstance(candidate, ProviderIssueRead) and candidate.content_rating:
-        values["content_rating"] = ContentRating(label=candidate.content_rating)
+        # A provider placeholder is not a rating. Keep the raw offer for comparison.
+        values["content_rating"] = (
+            None
+            if candidate.content_rating.casefold() == "unknown"
+            else ContentRating(label=candidate.content_rating)
+        )
     if isinstance(candidate, ProviderIssueRead) and candidate.publication_frequency:
         values["publication_frequency"] = normalize_frequency(candidate.publication_frequency)
     if fields and isinstance(candidate, (ProviderSeriesRead, ProviderIssueRead)):

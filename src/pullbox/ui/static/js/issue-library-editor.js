@@ -639,6 +639,10 @@ function issueLibraryEditor(id, managed, sync = {}) {
         fills.push("Library Summary kept; on-sale citation preserved in Notes.");
       if (repair === "mature_rating" && !this.changes().some(f => f.key === "content_rating"))
         fills.push("Mature 17+ from ComicInfo.xml; Mature in MetronInfo.xml.");
+      if (repair === "embedded_rating" && !this.changes().some(f => f.key === "content_rating")) {
+        const rating = this.file.editor_fields.find(row => row.key === "issue.content_rating");
+        if (rating?.proposed) fills.push("Content rating: " + rating.proposed + " from ComicInfo.xml.");
+      }
       if (this.mode === "file" && this.file?.credit_additions?.length && !this.changes().some(f => f.key === "credits"))
         fills.push("Creator credits from the library: " + this.file.credit_additions.join("; ") + ".");
       if (this.mode === "file" && this.file?.verified_credit_additions?.length && !this.changes().some(f => f.key === "credits"))

@@ -168,6 +168,7 @@ def content_rating_choices(
     member: RefreshEntityState,
     fields: list[IssueMetadataEditorField],
     conflicts: list[FileMetadataConflict],
+    recovered: ContentRating | None = None,
 ) -> None:
     """Expose file evidence as signed content-rating choices, not raw XML edits."""
     if any(f.key == "issue.content_rating" for f in fields):
@@ -211,7 +212,7 @@ def content_rating_choices(
             label="Content rating",
             xml_conflict_key="xml.AgeRating",
             current=current,
-            proposed=current,
+            proposed=recovered.label if recovered else current,
             editable=True,
             options=options,
             differs=bool(conflict) or xml.differs,

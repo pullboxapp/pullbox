@@ -286,6 +286,15 @@ def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataCha
     if change.field in prepared.verified_reference_fields:
         return True
     if change.field in {"ComicInfo/AgeRating[1]", "MetronInfo/AgeRating[1]"}:
+        if "issue.age_rating" in prepared.comicinfo_corrections:
+            recovered = prepared.issue.values.age_rating
+            return (
+                change.field == "MetronInfo/AgeRating[1]"
+                and change.before == "Unknown"
+                and recovered
+                in (SharedAgeRating.MATURE, SharedAgeRating.TEEN, SharedAgeRating.EVERYONE)
+                and change.after == recovered.labels[1]
+            )
         saved_rating = prepared.target.binding.metadata.issues[0].values.content_rating
         if saved_rating and (rating := saved_rating.file_rating):
             expected = rating.labels[0 if change.document == "ComicInfo.xml" else 1]
@@ -339,11 +348,6 @@ def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataCha
             return change.before is not None and change.after is not None
         if re.fullmatch(r"MetronInfo/Characters\[1\]/Character\[\d+\]", change.field):
             return change.before is None and change.after is not None
-    if (
-        "issue.age_rating" in prepared.comicinfo_corrections
-        and change.field == "MetronInfo/AgeRating[1]"
-    ):
-        return change.before == "Unknown" and change.after == "Mature"
     if "issue.notes" in prepared.comicinfo_corrections and change.field == "ComicInfo/Notes[1]":
         note = prepared.issue.values.notes
         bound = prepared.target.binding.metadata.issues[0]
@@ -458,7 +462,7 @@ def pair_review_reason(
         expected = expected.model_copy(
             update={"credits": parse_credits((*(expected.credits or ()), *prepared.file_credits))}
         )
-    if "issue.age_rating" in prepared.comicinfo_corrections:
+    if prepared.recovered_rating:
         expected = expected.model_copy(
             update={
                 "age_rating": prepared.issue.values.age_rating,
@@ -471,7 +475,7 @@ def pair_review_reason(
     ):
         expected = expected.model_copy(update={"description": prepared.issue.values.description})
     safe_corrections = (
-        bool(preview.changes)
+        (bool(preview.changes) or prepared.rating_only)
         and (
             prepared.verified_id_additions_only
             or all(safe_sync_correction(prepared, change) for change in preview.changes)
@@ -573,7 +577,12 @@ async def queue_issue_refresh(
     }
     if not await enabled(session):
         return None
-    if not before.preview.ready or before.preview.conflicts or before.preview.changes:
+    if (
+        not before.preview.ready
+        or before.preview.conflicts
+        or before.preview.changes
+        or before.rating_only
+    ):
         # The editor treats existing file-only data as a choice. Plain reconciliation
         # can preserve it when the other document and library fields are empty.
         candidate = await prepare_file_metadata(

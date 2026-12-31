@@ -1,5 +1,6 @@
 """Bound, offline evidence for automatic issue XML repairs."""
 
+import asyncio
 import re
 from collections.abc import Container
 from datetime import UTC, datetime
@@ -25,9 +26,16 @@ from pullbox.schemas.metadata_snapshot import (
 )
 from pullbox.schemas.metadata_sources import ProviderIssueRead, SourceStatus
 from pullbox.services import editor_observations
-from pullbox.services.archive_metadata_preservation import preserved_roots
+from pullbox.services.archive_metadata_binding import (
+    ArchiveMetadataBindingError,
+    ArchiveMetadataTarget,
+    lock_archive_metadata_binding,
+    require_unowned_metadata_file,
+    revalidate_archive_metadata_target,
+)
+from pullbox.services.archive_metadata_preservation import comicinfo_only_rating, preserved_roots
 from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReconciliation
-from pullbox.services.archive_series_metadata import verified_metron_pair
+from pullbox.services.archive_series_metadata import verified_count_pair, verified_metron_pair
 from pullbox.services.gcd_local_activation import active_snapshot
 from pullbox.services.metadata_discovery import MetadataSourceError
 from pullbox.services.metadata_read_cache import source_read_cache
@@ -92,6 +100,54 @@ def _candidate(
     return frozenset({"issue.notes", "issue.description"})
 
 
+RATING_REPAIRS = frozenset({"issue.age_rating", "issue.rating_label"})
+
+
+def _provider_rating_gap(
+    state: SeriesRefreshState,
+    archive: ArchiveMetadataReconciliation,
+    edits: Container[str],
+) -> frozenset[str]:
+    """Only recover an attributed placeholder, never a user selection or age threshold."""
+    from pullbox.services.managed_appearance_sync import provider_managed
+
+    member = state.issues[0]
+    saved = member.values.content_rating
+    number = member.values.issue_number_text
+    if (
+        not saved
+        or saved.file_rating != SharedAgeRating.UNKNOWN
+        or saved.xml_choice is not None
+        or not member.baseline
+        or not provider_managed(member.baseline, member, "content_rating")
+        or "content_rating" in edits
+        or "age_rating" in edits
+        or not number
+        or archive.comicinfo.issue.issue_number_text != number
+        or archive.metroninfo.issue.issue_number_text != number
+        or archive.files.comicinfo.diagnostics
+        or archive.files.metroninfo.diagnostics
+        or any(d.code != "unmapped_content" for d in archive.diagnostics)
+        or not verified_count_pair(state.series.identities, member.identities, archive)
+    ):
+        return frozenset()
+    ci, mi = preserved_roots(archive.files)
+    pair = ci.findtext("AgeRating"), mi.findtext("AgeRating")
+    approved = member.values.age_rating
+    protected = "age_rating" in member.overrides or any(
+        o.field == "age_rating" and o.user_override for o in member.baseline.origins
+    )
+    if (protected and not approved) or (approved and pair != approved.labels):
+        return frozenset()
+    if comicinfo_only_rating(ci, mi):
+        return frozenset({"issue.rating_label"})
+    if pair == SharedAgeRating.MATURE.labels or (
+        pair[0] in ("Everyone", "Teen") and pair[1] in (pair[0], "Unknown")
+    ):
+        return frozenset({"issue.age_rating"})
+    return frozenset()
+
+
 async def verified_repairs(
     session: AsyncSession,
     state: SeriesRefreshState,
@@ -105,6 +161,8 @@ async def verified_repairs(
     parents = {r.namespace: r.external_id for r in state.series.identities}
     if len(links) != len(member.identities) or len(parents) != len(state.series.identities):
         return frozenset()
+    if "xml.AgeRating" in conflicts and (gap := _provider_rating_gap(state, archive, edits)):
+        return gap
     issue_id = links.get(IdentityNamespace.GCD)
     policy = next((p for p in state.policies if p.source == MetadataSource.GCD_LOCAL), None)
     if not (issue_id and policy and policy.enabled and not policy.configuration_status):
@@ -163,6 +221,50 @@ async def verified_repairs(
         return repair if detail.content_rating in _MATURE_OR_UNSPECIFIED else frozenset()
     except (ValueError, MetadataSourceError):
         return frozenset()
+
+
+async def save_verified_rating(
+    session: AsyncSession, target: ArchiveMetadataTarget, issue: MetadataSnapshot
+) -> None:
+    """Persist only the verified rating when there is no XML change to publish."""
+    from pullbox.services.import_file_edit_history import lock_import_file_history
+    from pullbox.services.library_mutation_coordination import (
+        lock_file_mutation_admission,
+        require_no_archive_publication,
+    )
+    from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
+    from pullbox.utilities.import_guards import ensure_no_active_import_file_mutation
+
+    binding = target.binding
+    member = binding.metadata.issues[0]
+    baseline = member.baseline
+    rating = issue.values.content_rating
+    if not baseline or not rating:
+        raise ArchiveMetadataBindingError("approval_changed")
+    await lock_file_mutation_admission(session)
+    await ensure_no_active_import_file_mutation(session)
+    await require_no_archive_publication(session, target.path, include_descendants=False)
+    await lock_import_file_history(session, binding.library_file_id)
+    await lock_archive_metadata_binding(session, binding)
+    await require_unowned_metadata_file(session, binding.library_file_id)
+    await revalidate_archive_metadata_target(session, target)
+    row = await session.get(Issue, member.local_id)
+    if not row:
+        raise ArchiveMetadataBindingError("approval_changed")
+    keys = {"content_rating", "age_rating"}
+    origins = tuple(o for o in baseline.origins if o.field not in keys) + tuple(
+        o for o in issue.origins if o.field in keys
+    )
+    values = baseline.values.model_copy(update={key: getattr(issue.values, key) for key in keys})
+    updated = baseline.model_copy(update={"values": values, "origins": origins})
+    row.content_rating = rating.label
+    row.age_classification = rating.normalized
+    await save_metadata_baselines(
+        session,
+        [MetadataBaselineWrite(member.local_id, updated, member.baseline_revision)],
+        workflow="synchronize",
+    )
+    await asyncio.to_thread(target.check_unchanged)
 
 
 async def verified_file_credits(
@@ -274,21 +376,36 @@ def apply_repairs(
                 observed_at=now,
                 source=MetadataSource.GCD_LOCAL,
             )
-    elif "issue.age_rating" in corrections:
-        values = values.model_copy(
-            update={
-                "content_rating": ContentRating(
-                    label="Mature 17+", classification=AgeClassification.MATURE
-                ),
-                "age_rating": SharedAgeRating.MATURE,
-            }
+    elif RATING_REPAIRS.intersection(corrections):
+        ci, mi = preserved_roots(archive.files)
+        label = ci.findtext("AgeRating")
+        assert label
+        rating = ContentRating(label=label)
+        keys = ["content_rating"]
+        if "issue.age_rating" in corrections:
+            classification = rating.normalized
+            assert classification in (
+                AgeClassification.MATURE,
+                AgeClassification.TEEN,
+                AgeClassification.EVERYONE,
+            )
+            rating = ContentRating(label=label, classification=classification)
+            values = values.model_copy(update={"age_rating": classification.file_rating})
+            keys.append("age_rating")
+        values = values.model_copy(update={"content_rating": rating})
+        documents = (
+            ("ComicInfo.xml",)
+            if mi.findtext("AgeRating") in (None, "Unknown")
+            else ("ComicInfo.xml", "MetronInfo.xml")
         )
-        for key in ("age_rating", "content_rating"):
+        for key in keys:
+            if key in origins and origins[key].user_override:
+                continue
             origins[key] = FieldOrigin(
                 field=key,
                 domain=field_domain(issue.entity_kind, key),
                 observed_at=now,
-                embedded_documents=("ComicInfo.xml",),
+                embedded_documents=documents,
             )
     elif not file_credits:
         return issue

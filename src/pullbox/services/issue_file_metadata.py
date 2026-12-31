@@ -121,6 +121,7 @@ from pullbox.services.issue_sync_choices import (
 from pullbox.services.library_mutation_coordination import lock_file_mutation_admission
 from pullbox.services.summary_sync import reconcile_summary, restores_summary
 from pullbox.services.verified_issue_sync import (
+    RATING_REPAIRS,
     apply_repairs,
     repair_fields,
     verified_file_credits,
@@ -161,6 +162,12 @@ def repairable_metadata_field_error(exc: ArchiveMetadataRenderError) -> bool:
         "publisher_required",
     } or (exc.code == "unsupported_content" and exc.field in {"StoryArc", "StoryArcNumber"})
 
+
+COUNT_CHECKSUM_REVIEW = (
+    "The verified catalog has grown, but this file has no saved checksum. "
+    "Review the library count in Edit metadata, or use Review current copies under "
+    "Legacy file checksums in Utilities before synchronizing again."
+)
 
 PROPAGATION_REVIEW_MESSAGE = (
     "Pullbox could not verify this comic after an interrupted metadata update. "
@@ -264,6 +271,8 @@ def file_metadata_error(exc: BaseException) -> str:
             "then preview again. No file was changed."
         )
     if code == "catalog_count_review":
+        if getattr(exc, "field", "") == "missing_checksum":
+            return COUNT_CHECKSUM_REVIEW
         return (
             "The embedded issue count differs from the library catalog. "
             "Pullbox could not confirm an earlier count it wrote. "
@@ -501,6 +510,25 @@ class PreparedFileMetadata:
     verified_reference_fields: frozenset[str] = frozenset()
     managed_replacements: frozenset[str] = frozenset()
 
+    @property
+    def recovered_rating(self) -> bool:
+        return not RATING_REPAIRS.isdisjoint(self.comicinfo_corrections)
+
+    @property
+    def rating_only(self) -> bool:
+        """The verified XML already agrees; only the library placeholder needs repair."""
+        return (
+            self.recovered_rating
+            and self.preview.ready
+            and not self.preview.changes
+            and not self.preview.provider_ids
+            and not self.preview.conflicts
+            and not self.preview.rating_confirmation
+            and not self.preview.converts_to_cbz
+            and self.target.binding.metadata.issues[0].values.content_rating is not None
+            and self.issue.values.content_rating is not None
+        )
+
 
 async def prepare_acquired_metadata(
     session: AsyncSession, issue_id: int, *, limit: int, choices: FileMetadataChoices | None = None
@@ -689,6 +717,7 @@ async def prepare_file_metadata(
         previous_count = None
         registered_count_digest = None
         count_review = False
+        count_needs_checksum = False
         managed = isinstance(editor, ManagedIssueReview) and editor.library_revision
         # An unpaired projection must fall back to full pair review. Hash only on that pass.
         if (propagation_fields is None or files.metroninfo.payload) and (
@@ -701,6 +730,7 @@ async def prepare_file_metadata(
             inspection = await inspect_count(session, target, files)
             previous_count = inspection.previous
             registered_count_digest = inspection.registered_digest
+            count_needs_checksum = inspection.missing_checksum
             if propagation_fields is not None:
                 if previous_count is not None:
                     propagation_fields = propagation_fields | {"issue_count"}
@@ -811,7 +841,9 @@ async def prepare_file_metadata(
                     prepared = replace(prepared, managed_replacements=proven)
                 # Let identity verification and unsafe XML take precedence over count review.
                 if count_review:
-                    raise ArchiveMetadataRenderError("catalog_count_review")
+                    raise ArchiveMetadataRenderError(
+                        "catalog_count_review", "missing_checksum" if count_needs_checksum else ""
+                    )
             except ProtectedPublicationTitlesError:
                 # Evidence returned for a blocked preview must belong to the same file and issue.
                 await asyncio.to_thread(target.check_unchanged)
@@ -1029,8 +1061,16 @@ async def prepare_file_metadata(
                 prepared = replace(prepared, managed_replacements=replacements)
             if "issue.notes" in repairs:
                 prepared.preview.verified_repair = "summary_note"
-            elif "issue.age_rating" in repairs:
-                prepared.preview.verified_repair = "mature_rating"
+            elif RATING_REPAIRS.intersection(repairs):
+                prepared.preview.verified_repair = (
+                    "mature_rating"
+                    if prepared.issue.values.age_rating == SharedAgeRating.MATURE
+                    else "embedded_rating"
+                )
+        if count_needs_checksum:
+            for conflict in prepared.preview.conflicts:
+                if conflict.key == "series.issue_count" and not conflict.selected:
+                    conflict.note = COUNT_CHECKSUM_REVIEW
         if binding_proof and prepared.preview.ready:
             # A new file, changed provider link or lost proof requires a new preview.
             key = hashlib.sha256((prepared.preview.review_key + binding_proof).encode()).hexdigest()
@@ -1377,7 +1417,7 @@ def review_metadata_pair(
         )
     conflicts.extend(shared_conflicts)
     if any(
-        item.key in {"xml.Prices", "xml.Stories"} and item.selected is None
+        item.key in {"xml.Prices", "xml.Stories", "xml.AgeRating"} and item.selected is None
         for item in shared_conflicts
     ):
         return series, issue, editor_fields, conflicts, shared_choices, None, editor
@@ -1939,6 +1979,7 @@ def resolve_metadata_pair(
                 sync_conflicts.add("prices")
         if (
             not (editor and {"age_rating", "content_rating"}.intersection(editor.edits))
+            and RATING_REPAIRS.isdisjoint(repairs)
             and saved_issue.values.content_rating == issue.values.content_rating
             and saved_issue.values.content_rating
         ):
@@ -2019,7 +2060,10 @@ def resolve_metadata_pair(
         conflicts = [row for row in conflicts if row.key != "series.series_type"]
     if suggest:
         member = state.issues[0]
-        content_rating_choices(member, editor_fields, conflicts)
+        recovered = (
+            issue.values.content_rating if RATING_REPAIRS.intersection(corrections) else None
+        )
+        content_rating_choices(member, editor_fields, conflicts, recovered)
         suggest_sync_choices(
             conflicts,
             editor_fields,
@@ -2407,6 +2451,13 @@ async def write_file_metadata(
         or (isinstance(editor, ManagedIssueReview) and editor.sync_file)
     )
     editor = prepared.effective_editor
+    if automatic_pair and prepared.rating_only:
+        from pullbox.services.verified_issue_sync import save_verified_rating
+
+        await check_control()
+        async with factory.begin() as session:
+            await save_verified_rating(session, prepared.target, prepared.issue)
+        return "unchanged"
     if prepared.preview.unchanged:
         if editor and editor.edits:
             from pullbox.services.issue_metadata_override_release import release_issue_overrides
