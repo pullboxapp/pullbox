@@ -884,6 +884,13 @@ a renamed label starts without one, and ambiguous duplicate IDs are never
 reassigned. A saved list override does not authorize overwriting later
 external changes.
 
+**Utilities > Reconcile metadata > Character memberships** compares the
+saved issue list with the same provider's verified story and supplemental
+credits. The read-only preview groups names by issue and shows the original
+entry type and title. Check possible main-story names and aliases before
+deciding whether a character belongs in the cast. Previewing never edits
+memberships, story records or comic files.
+
 MetronInfo.xml stores each character in a separate `Character` element.
 Pullbox writes a name containing a comma in quotes in ComicInfo.xml:
 `Lois Lane, "Brainiac 419,732"` represents two characters. Without the

@@ -12,6 +12,7 @@ from pullbox.services.character_links import ProfileGroup, profile_groups
 from pullbox.services.character_registry import appearances, supplemental
 from pullbox.services.credited_issues import issue_page
 from pullbox.services.relationship_projection import character_memberships
+from pullbox.services.story_evidence import shared_character_stories
 
 
 async def list_issues(
@@ -140,11 +141,17 @@ async def _for_ids(
                 stories[iid].add(content_id)
             if label:
                 roles[iid].add(label)
+        shared = await shared_character_stories(
+            session,
+            {i: ids for i, ids in stories.items() if len(ids) == 2 and len(matched[i]) > 1},
+        )
         items = [
             CharacterIssueRead(
                 **row.model_dump(),
                 # Issue-wide provider credits corroborate a story, not a second appearance.
-                appearance_count=max(len(stories[row.id]), int(row.id in issue_wide))
+                appearance_count=max(
+                    len(stories[row.id]) - int(row.id in shared), int(row.id in issue_wide)
+                )
                 + len(extras[row.id]),
                 supplemental_count=len(extras[row.id]),
                 roles=sorted(roles[row.id]),

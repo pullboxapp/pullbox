@@ -1,0 +1,57 @@
+{% from "components/comicvine_search_loading.html" import comicvine_search_loading %}
+{% from "components/pagination.html" import pagination %}
+<section id="character-preview" aria-label="Character memberships" class="scroll-mt-20">
+  {% call section_card(title="Character memberships", eyebrow="Read-only preview", title_style="plain",
+      description="Find saved issue characters that their source lists only in previews or supplemental material. This check does not change the cast, story credits or comic files.") %}
+    <div class="flex flex-wrap items-center gap-3">
+      <button type="button" class="btn-ghost btn-sm" hx-get="{{ url }}?character_page=1"
+              hx-select="#character-preview" hx-target="#character-preview" hx-swap="outerHTML"
+              hx-sync="this:drop" hx-indicator="#checking-characters" hx-disabled-elt="this">
+        Preview character memberships
+      </button>
+      {% if characters %}
+        <p class="text-sm" role="status">
+          {% if characters.total %}
+            {{ characters.total }} character membership{{ "" if characters.total == 1 else "s" }}
+            across {{ characters.issue_count }} issue{{ "" if characters.issue_count == 1 else "s" }}
+          {% else %}
+            No supplemental character memberships found.
+          {% endif %}
+        </p>
+      {% endif %}
+    </div>
+    {{ comicvine_search_loading("checking-characters", "checking-characters", label="Checking character memberships", detail="Comparing saved names with local story credits.") }}
+    {% if character_error %}
+      {% call inline_alert(attrs='role="alert"') %}{{ character_error }}{% endcall %}
+    {% elif characters and characters.total %}
+      <p class="mt-3 text-sm text-pb-text-sec">Open an issue to compare its saved cast with the entries below. Characters may also appear under another name.</p>
+      <ul class="divide-y divide-pb-border text-sm">
+        {% for group in characters.issues %}
+          <li class="min-w-0 space-y-2 break-words py-3">
+            <a href="/issues/{{ group.id }}" class="font-medium text-pb-accent underline">{{ group.title }}</a>
+            <dl class="space-y-2">
+              {% for member in group.members %}
+                <div class="grid min-w-0 gap-1 sm:grid-cols-3">
+                  <dt class="min-w-0 font-medium">{{ member.name }}</dt>
+                  <dd class="min-w-0 text-pb-text-sec sm:col-span-2">
+                    {% for entry in member.entries %}
+                      <p>{{ group.source }} &middot; {{ entry.kind }}{% if entry.title %}: {{ entry.title }}{% endif %}</p>
+                    {% endfor %}
+                    {% if member.other_evidence %}
+                      <p class="text-pb-warning">This name also appears in an issue or main story credit. Check the character's identity before changing the cast.</p>
+                    {% endif %}
+                  </dd>
+                </div>
+              {% endfor %}
+            </dl>
+          </li>
+        {% else %}
+          <li class="py-3">No results on this page. Run the preview again to see the first page.</li>
+        {% endfor %}
+      </ul>
+      {{ pagination(characters.page, characters.pages, url, hx_target="#character-preview",
+          page_param="character_page", hx_swap="outerHTML show:top", hx_push_url="false",
+          hx_indicator="#checking-characters", id_prefix="character-") }}
+    {% endif %}
+  {% endcall %}
+</section>

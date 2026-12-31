@@ -26,6 +26,7 @@ from pullbox.services import (
     character_discovery,
     character_enrichment,
     character_matches,
+    character_reconciliation,
     checksum_reconciliation,
     creator_matches,
     enrichment_jobs,
@@ -38,6 +39,7 @@ from pullbox.services import (
     publisher_relationships,
 )
 from pullbox.services.library_artwork import CoverQueue
+from pullbox.services.metadata_baselines import MetadataBaselineConflictError
 from pullbox.services.metadata_enrichment import (
     FIELD_GROUPS,
     PAGE_SIZE,
@@ -853,6 +855,7 @@ async def _reconciliation_page(
     applied_relationships: int | None = None,
     applied_imprints: int | None = None,
     applied_languages: int | None = None,
+    character_page: int | None = None,
     checksums: bool = False,
     baselines: bool = False,
     checksum_error: str = "",
@@ -867,6 +870,15 @@ async def _reconciliation_page(
     relationships = await publisher_relationships.preview(session)
     imprints = await imprint_reconciliation.preview(session, relationships)
     languages = await language_reconciliation.preview(session)
+    characters = None
+    character_error = ""
+    if character_page:
+        try:
+            characters = await character_reconciliation.preview(session, page=character_page)
+        except MetadataBaselineConflictError:
+            character_error = (
+                "Pullbox could not verify saved character metadata. No changes were made."
+            )
     checksum_items = None
     if checksums:
         try:
@@ -901,6 +913,8 @@ async def _reconciliation_page(
             imprint_token=imprints.confirmation(user.id) if imprints.ready_codes else "",
             applied_imprints=applied_imprints,
             languages=languages,
+            characters=characters,
+            character_error=character_error,
             language_token=languages.confirmation(user.id) if languages.ready_ids else "",
             applied_languages=applied_languages,
             checksum_items=checksum_items,
@@ -926,6 +940,7 @@ async def reconcile_metadata(
     session: DbSession,
     publication_page: int | None = Query(None, ge=1, lt=2**31),
     publication_q: str = Query("", max_length=500),
+    character_page: int | None = Query(None, ge=1, lt=2**31),
     checksums: bool = False,
     baselines: bool = False,
 ) -> Response:
@@ -935,6 +950,7 @@ async def reconcile_metadata(
         session,
         publication_page=publication_page,
         publication_q=publication_q,
+        character_page=character_page,
         checksums=checksums,
         baselines=baselines,
     )

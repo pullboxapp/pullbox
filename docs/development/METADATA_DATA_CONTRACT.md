@@ -131,6 +131,12 @@ must be explainable from persisted library state without contacting a provider.
   entries. Distinguish stories (including remastered stories) from text
   stories, previews, excerpts and other supplemental material. Preview-only
   appearances stay with that entry, not the main issue cast.
+- Count the same linked character in a sole LOCG and GCD Local comic story
+  once when their titles agree (including two untitled entries) and at least
+  three independent creator identities share matching roles, including a
+  writer. Keep separate counts for competing stories, inferred titles,
+  related issues or conflicting classifications. Preserve each provider's
+  story, appearance, role and identity. Recompute counts from current evidence.
 - A sole unclassified LOCG entry can support saved library relationships
   when the linked GCD issue has one distinct comic story and the two entries
   share at least two independently identified creators in matching roles,

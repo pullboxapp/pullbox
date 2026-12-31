@@ -11,6 +11,42 @@ from tests.fixtures.publisher_reconciliation import entry, imprint_snapshot
 pytestmark = pytest.mark.e2e
 
 
+@pytest.mark.parametrize("width,theme", [(1280, "light"), (320, "dark")])
+def test_character_preview(authed_page, seeded_server, monkeypatch, width, theme):
+    from pullbox.services import character_reconciliation as review
+
+    async def preview(session, *, page):
+        group = review.IssueGroup(
+            page,
+            f"Example Annual (2026) #{page}",
+            "LOCG",
+            (
+                review.Member("Guest", (review.Entry("Story Excerpt", "The Last Chapter"),), False),
+                review.Member(
+                    "Robin", (review.Entry("Text Story", "A Letter to the Editor"),), True
+                ),
+            ),
+        )
+        return review.Preview((group,), 42, 21, page)
+
+    monkeypatch.setattr(review, "preview", preview)
+    page = authed_page
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(f"{seeded_server}/utilities/reconcile-metadata")
+    page.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
+    panel = page.locator("#character-preview")
+    panel.get_by_role("button", name="Preview character memberships").click()
+    expect(panel.get_by_role("link")).to_have_attribute("href", "/issues/1")
+    expect(panel).to_contain_text("Check the character's identity")
+    expect(panel.locator("form[method=post],input[type=checkbox]")).to_have_count(0)
+    assert panel.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+    assert_no_axe_violations(
+        page, name=f"character-preview-{theme}", include=["#character-preview"]
+    )
+    panel.get_by_test_id("series-pagination-next").click()
+    expect(panel.get_by_role("link")).to_have_attribute("href", "/issues/2")
+
+
 @pytest.fixture(scope="module")
 def imprint_records(seeded_server):
     async def seed():
