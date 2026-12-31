@@ -243,12 +243,15 @@ async def _resolve_remaining(
     bylines: dict[tuple[int, str], set[int]] = defaultdict(set)
     folded_bylines: dict[tuple[int, str], set[int]] = defaultdict(set)
     cover_counts: Counter[tuple[int, str]] = Counter()
-    for iid in {i for i, c, _ in pending if c.role.startswith("cover")}:
-        cover_counts.update((iid, cover_key(s[0])) for s in saved[iid])
+    cover_issues = {i for i, c, _ in pending if c.role.startswith("cover")}
+    for iid in {i for i, _, _ in pending}:
+        if iid in cover_issues:
+            cover_counts.update((iid, cover_key(s[0])) for s in saved[iid])
         for pid, by, *_ in data[iid]:
             if pid in groups:
                 bylines[iid, normalized(by)].add(groups[pid][0].id)
-                folded_bylines[iid, cover_key(by)].add(groups[pid][0].id)
+                if iid in cover_issues:
+                    folded_bylines[iid, cover_key(by)].add(groups[pid][0].id)
     for iid, credit, cid in pending:
         row = result[iid]
         name = normalized(credit.name)
@@ -263,8 +266,20 @@ async def _resolve_remaining(
                 and not (folded_bylines[iid, plain] - fallback)
             ):
                 cover = fallback
-        candidates = cover or set()
-        if roster and credit.role in creator_resolution.RELATED and len(owners[name]) == 1:
+        scoped = cover
+        if roster and credit.role in ("penciller", "inker, penciller"):
+            scoped = {
+                anchor
+                for anchor in owners[name] & row.evidence.keys()
+                if creator_resolution.corroborated_artist(roster, groups[anchor], iid, name)
+            }
+        candidates = scoped or set()
+        if (
+            not candidates
+            and roster
+            and credit.role in creator_resolution.RELATED
+            and len(owners[name]) == 1
+        ):
             for pid, by, raw, scope, source, _ in data[iid]:
                 role = canonical_role(raw)
                 if (
@@ -280,11 +295,11 @@ async def _resolve_remaining(
             continue
         rivals = owners[name] - candidates
         conflict = len(candidates) != 1 or bool(candidates & (row.review | disputed))
-        if cover and roster and not conflict:
-            anchor = next(iter(cover))
-            conflict = bool(bylines[iid, name] - cover) or any(
+        if scoped and roster and not conflict:
+            anchor = next(iter(scoped))
+            conflict = bool(bylines[iid, name] - scoped) or any(
                 other in row.evidence
-                or not creator_resolution.unrelated_cover_owner(roster, groups, anchor, other)
+                or not creator_resolution.unrelated_owner(roster, groups, anchor, other)
                 for other in rivals
             )
         elif rivals:
@@ -294,6 +309,8 @@ async def _resolve_remaining(
             row.review.update(candidates)
             continue
         anchor = next(iter(candidates))
+        if roster and creator_resolution.declined_pair(roster, groups[anchor]):
+            continue
         row.local.remove((credit, False))
         row.linked.setdefault(anchor, []).append(credit)
 

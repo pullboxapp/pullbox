@@ -176,9 +176,17 @@ must be explainable from persisted library state without contacting a provider.
   Editor distinct. Once identity is established, differences in roles do
   not create another person. Preserve every original role and credit target.
 - For an unresolved saved byline, Editor and Assistant Editor, or Artist and
-  Penciller (including saved pencils with inks), can support navigation only
-  when the same local creator and provider profile have exact billing on two
-  other distinct issues. Keep the saved roles. Never infer inks from art.
+  Penciller (including saved pencils with inks), can support navigation when
+  the same local creator and provider profile have exact billing on two
+  other distinct issues.
+- A saved Penciller or Penciller with Inker can also link to an already
+  confirmed creator group when two distinct providers directly credit that
+  name as an interior Artist on this issue. Count GCD Local and API once.
+  Exclude previews, inferred stories and covers. A namesake elsewhere is
+  not a rival unless IDs or review decisions conflict. Respect overrides
+  and ambiguity on this issue. Show one library card and use only the saved
+  roles in both directions. Never infer inks from art or merge identities
+  from this rule.
 - Check discovery coverage per saved byline. Partial billing does not close
   discovery for file or legacy credits. For a known source, check only the
   verified provider issue from which the credits were accepted.

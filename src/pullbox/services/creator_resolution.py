@@ -5,7 +5,7 @@ import unicodedata
 from collections import defaultdict
 from collections.abc import Collection
 from dataclasses import dataclass, field
-from itertools import batched
+from itertools import batched, permutations
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -67,6 +67,28 @@ def supported(
             votes.add(key)
             if len(votes) >= MIN_SHARED_ISSUES:
                 return True
+    return False
+
+
+def corroborated_artist(roster: Roster, group: Group, iid: int, name: str) -> bool:
+    """Require direct interior billing by two providers in an already resolved group."""
+    if len(group) < 2:
+        return False
+    sources = {
+        person.namespace
+        for person in group
+        for credit in roster.credits[person.id].get(iid, ())
+        if credit.signal == ("artist", "main") and normalized(credit.credited_as) == name
+    }
+    return len(sources) >= 2
+
+
+def declined_pair(roster: Roster, group: Group) -> bool:
+    """An explicit ID can group profiles after a rejection or undo."""
+    for left, right in permutations(group, 2):
+        decision = roster.saved.get((left.id, right.id))
+        if decision and decision.decision != "confirmed":
+            return True
     return False
 
 
@@ -157,10 +179,8 @@ def variant_candidates(
     return result
 
 
-def unrelated_cover_owner(
-    roster: Roster, groups: dict[int, Group], anchor: int, other: int
-) -> bool:
-    """A different feed's namesake elsewhere is not a claim on this cover."""
+def unrelated_owner(roster: Roster, groups: dict[int, Group], anchor: int, other: int) -> bool:
+    """A different feed's namesake elsewhere is not a claim on this work."""
     artist, rival = groups[anchor], groups.get(other)
     if not rival or roster.blocker(artist, rival):
         return False

@@ -159,6 +159,134 @@ async def test_related_roles_need_two_other_exact_saved_issues(identity_probe_db
         assert (await card()).profile_id is None
 
 
+@pytest.mark.parametrize("explicit", [True, False])
+async def test_corroborated_artist_links_cards_and_library_roles_only(identity_probe_db, explicit):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        _, people = await credits(
+            db,
+            providers=("metron", "comicvine", "locg"),
+            roles=("artist, cover", "artist", "writer"),
+        )
+        # A namesake on a different issue must not veto the current artist.
+        await db.execute(
+            delete(CreatorCredit).where(
+                CreatorCredit.source == "locg",
+                CreatorCredit.identity_id.in_(select(Link.id).where(Link.issue_id == 1)),
+            )
+        )
+        if explicit:
+            people["metron"].checked_at = datetime.now(UTC)
+            people["metron"].metron_cv_id = people["comicvine"].external_id
+            await db.execute(
+                update(Link)
+                .where(Link.issue_id == 2, Link.identity_namespace == "comicvine")
+                .values(verification_state="stale")
+            )
+        role = "inker, penciller" if explicit else "penciller"
+        saved = await _saved(db, 1, "Kurt Busiek", role)
+        for setting in ("overridden", "cleared", "unreadable"):
+            policy = relationship_projection.Policy(**{setting: True})
+            protected, _ = await relationship_projection.creator_memberships(
+                db, [1], choices={1: policy}
+            )
+            assert not protected[1].linked
+        cards = await creator_presentation.issue_cards(db, 1)
+        assert len(cards) == 1
+        card = cards[0]
+        assert card.profile_id and not card.review and not card.additional
+        assert card.name == "Kurt Busiek" and card.role == saved.role == role
+        batch, _ = await relationship_projection.creator_memberships(db, [1, 2])
+        assert batch[1].evidence[card.profile_id] == {"artist", "cover"}
+        assert batch[1].roles(card.profile_id) == set(role.split(", "))
+        for provider in ("comicvine", "metron"):
+            group = await creator_profiles.group(db, people[provider].id)
+            assert len(group) == 2
+            page, _ = await creator_issues.profile_page(
+                db, group, limit=50, offset=0, role="penciller", library=True
+            )
+            assert [(i.id, i.roles) for i in page.items] == [(1, role.split(", "))]
+        assert not await db.scalar(select(CreatorMatch.id))
+        await db.execute(
+            update(Link)
+            .where(Link.issue_id == 1, Link.identity_namespace == "comicvine")
+            .values(verification_state="stale")
+        )
+        assert not (await creator_presentation.issue_cards(db, 1))[0].profile_id
+        assert saved.role == role
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "unconfirmed",
+        "cover",
+        "preview",
+        "supplement",
+        "production",
+        "byline",
+        "inker",
+        "duplicate",
+        "explicit ID",
+        "competitor",
+        "undone",
+        "rejected",
+    ],
+)
+async def test_corroborated_artist_never_borrows_identity_or_scope(identity_probe_db, case):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        _, people = await credits(
+            db, count=1, providers=("metron", "comicvine"), roles=("artist", "artist")
+        )
+        metron, cv = people["metron"], people["comicvine"]
+        if case != "unconfirmed":
+            metron.checked_at = datetime.now(UTC)
+            metron.metron_cv_id = cv.external_id
+        if case in ("undone", "rejected"):
+            # New explicit provider evidence must not supersede a prior manual decision.
+            db.add(
+                CreatorMatch(
+                    anchor_id=metron.id, target_id=cv.id, decision=case, scope_key="old", revision=1
+                )
+            )
+        if case in ("cover", "preview", "supplement", "production", "byline"):
+            changes = {"credited_as": "Other Artist"} if case == "byline" else {"scope": case}
+            await db.execute(
+                update(CreatorCredit).where(CreatorCredit.profile_id == cv.id).values(**changes)
+            )
+        if case == "competitor":
+            await index_credits(
+                db,
+                1,
+                "comicvine_api",
+                "1",
+                "42",
+                billing(72, "Kurt Busiek", "artist") + billing(73, "Kurt Busiek", "artist"),
+            )
+        role = "inker" if case == "inker" else "penciller"
+        saved = await _saved(db, 1, "Kurt Busiek", role)
+        if case == "duplicate":
+            await _saved(db, 1, "Kurt Busiek", role)
+        if case == "explicit ID":
+            person = await db.get(Creator, saved.creator_id)
+            person.comicvine_id = 999
+            await db.flush()
+        result, _ = await relationship_projection.creator_memberships(db, [1])
+        assert not result[1].linked and result[1].local
+
+
+async def test_corroborated_artist_counts_gcd_feeds_once(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        await credits(db, count=1, providers=("gcd",), roles=("artist",))
+        await index_credits(db, 1, "gcd_api_v2", "1", "42", billing(71, "Kurt Busiek", "artist"))
+        await _saved(db, 1, "Kurt Busiek", "penciller")
+        assert len((await db.scalars(select(CreatorCredit))).all()) == 2
+        result, _ = await relationship_projection.creator_memberships(db, [1])
+        assert not result[1].linked
+
+
 async def test_roles_do_not_cross_profiles_families_or_cover_scope(identity_probe_db):
     _, factory, _ = identity_probe_db
     async with factory.begin() as db:
