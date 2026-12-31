@@ -80,6 +80,7 @@ if TYPE_CHECKING:
 
     from sqlalchemy.sql import Select
 
+    from pullbox.core.publisher_names import PublisherNames
     from pullbox.core.publisher_relationships import CatalogPublisher
     from pullbox.schemas.metadata_credits import MetadataCredit
 
@@ -345,12 +346,12 @@ class GcdLocalSource:
         return await self._read(lambda db: series_publishers(db, ids))
 
     async def verified_cover_brand(
-        self, series_id: str, issue_id: str, brand: str, publisher: str
+        self, series_id: str, issue_id: str, brand: str, publisher: str, names: PublisherNames
     ) -> bool:
         from pullbox.providers.metadata.gcd_publication_details import verified_cover_brand
 
         return await self._read(
-            lambda db: verified_cover_brand(db, series_id, issue_id, brand, publisher)
+            lambda db: verified_cover_brand(db, series_id, issue_id, brand, publisher, names)
         )
 
     async def one_shot_issue(self, series_id: str, year: int) -> tuple[str, str] | None:

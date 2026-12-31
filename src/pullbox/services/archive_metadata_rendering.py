@@ -214,7 +214,7 @@ def render_archive_metadata(
         or bool(native.metron and native.metron.stories and native.issue.title is None)
     )
     if publisher_id_removal is not None:
-        from pullbox.services.archive_series_metadata import verified_metron_pair
+        from pullbox.services.archive_series_metadata import verified_publisher_pair
 
         publisher = mi.find("Publisher")
         if (
@@ -224,7 +224,7 @@ def render_archive_metadata(
             or series.values.publisher != publisher_id_removal.publisher
             or series.values.publisher == publisher_id_removal.brand
             or not any(o.field == "publisher" and o.user_override for o in series.origins)
-            or not verified_metron_pair(series.identities, issue.identities, archive)
+            or not verified_publisher_pair(series, issue, archive)
         ):
             raise ArchiveMetadataRenderError("approval_changed")
         del publisher.attrib["id"]

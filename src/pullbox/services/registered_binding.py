@@ -19,7 +19,7 @@ from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind
 from pullbox.core.metadata_xml import parse_metadata_xml
 from pullbox.core.publication import normalize
 from pullbox.models import Issue, LibraryFile, Series
-from pullbox.models.issue import IssueStatus
+from pullbox.models.issue import IssueStatus, IssueType
 from pullbox.models.library import FileFormat, LibraryFileStorageMode
 from pullbox.services.manual_import_identity import verified_identities
 from pullbox.services.metadata_baselines import load_metadata_baselines
@@ -75,14 +75,17 @@ async def verified_edition_source(
     kind = parent.values.series_type
     ci = archive.comicinfo.series.series_type
     mi = archive.metroninfo.series.series_type
-    if not ci or not mi or parent.values.archive_format or target.binding.publication_format:
+    if not ci or parent.values.archive_format or target.binding.publication_format:
         return None
     label = COMICINFO_FORMAT_ALIASES.get(ci, canonical_archive_format(ci))
-    pair = kind, label, canonical_archive_format(mi)
+    pair = kind, label, canonical_archive_format(mi) if mi else None
     if pair not in {
         ("standard", "one_shot", "one_shot"),
         ("standard", "Limited Series", "standard"),
         ("volume", "tpb", "tpb"),
+        ("volume", "tpb", None),
+        ("volume", "hardcover", "hardcover"),
+        ("volume", "hardcover", None),
     }:
         return None
     for entity in (parent, member):
@@ -113,11 +116,22 @@ async def verified_edition_source(
     ):
         return None
     if kind == "volume":
-        if facts.publication_type == "collected_edition" and facts.binding in {
-            "softcover",
-            "trade_paperback",
-        }:
+        if (
+            mi
+            and label == "tpb"
+            and facts.publication_type == "collected_edition"
+            and facts.binding in {"softcover", "trade_paperback"}
+        ):
             return "MetronInfo.xml"
+        # Volume describes numbering, not a binding. Preserve a specific existing
+        # file label without treating it as a verified library classification.
+        if (
+            facts.publication_type in (None, "collected_edition")
+            and facts.publishing_format in (None, "collected_edition")
+            and facts.binding in (None, _BINDINGS[label])
+            and await _registered_format(session, target, archive, _BINDINGS[label])
+        ):
+            return "MetronInfo.xml" if mi else "ComicInfo.xml"
     elif facts.publication_type == "single_issue":
         if (
             label == "one_shot"
@@ -130,24 +144,82 @@ async def verified_edition_source(
     return None
 
 
+async def _registered_format(
+    session: AsyncSession,
+    target: ArchiveMetadataTarget,
+    archive: ArchiveMetadataReconciliation,
+    binding: str,
+) -> bool:
+    from pullbox.services.archive_metadata_publication import verified_source_digest
+
+    bound = target.binding
+    iid = bound.metadata.issues[0].local_id
+    file = await session.get(LibraryFile, bound.library_file_id)
+    if (
+        not file
+        or file.issue_id != iid
+        or file.storage_mode != LibraryFileStorageMode.MANAGED
+        or file.file_format != FileFormat.CBZ
+        or (file.naming_snapshot or {}).get("publication")
+        or not (digest := await current_digest(session, file))
+    ):
+        return False
+    book = await load_issue_search_target(session, iid)
+    if (
+        not book
+        or book.publication.conflicts
+        or book.publication.binding not in (None, binding)
+        or book.issue_type
+        not in (
+            IssueType.VOLUME,
+            IssueType.ISSUE,
+            IssueType.HC if binding == "hardcover" else IssueType.TPB,
+        )
+    ):
+        return False
+    index = await verified_identities(session, book.series_id)
+    await session.commit()
+    return (
+        await asyncio.to_thread(_file_binding, target.path, book, archive, index, binding)
+        == binding
+        and await verified_source_digest(target) == digest
+    )
+
+
 async def binding_proofs(
     session: AsyncSession,
     series: Series,
     targets: Iterable[IssueSearchTarget],
     index: VerifiedIdentities,
+    *,
+    sync_edition: bool = False,
 ) -> dict[int, str]:
-    """Batch the extra evidence only for provider-backed HC/TPB candidates."""
+    """Require a verified binding. An omnibus label alone proves no binding."""
     kind = series.series_type
-    wanted = _BINDINGS.get(kind)
-    if not wanted:
+    omnibus = sync_edition and kind == "omnibus"
+    if kind not in _BINDINGS and not omnibus:
         return {}
-    candidates = {
-        t.issue_id: t
-        for t in targets
-        if t.publication.binding == wanted
-        and "binding" not in t.publication.conflicts
-        and t.publication.sources.get("binding") not in {None, "legacy", "library", "import"}
-    }
+    candidates = {}
+    for t in targets:
+        facts = t.publication
+        if "binding" in facts.conflicts or facts.sources.get("binding") in {
+            None,
+            "legacy",
+            "library",
+            "import",
+        }:
+            continue
+        if omnibus:
+            if (
+                facts.binding not in _BINDINGS.values()
+                or facts.publication_type != "collected_edition"
+                or facts.edition_types != ("omnibus",)
+                or facts.conflicts
+            ):
+                continue
+        elif facts.binding != _BINDINGS[kind]:
+            continue
+        candidates[t.issue_id] = t
     if not candidates:
         return {}
     run = MetadataEntityKind.SERIES
@@ -157,6 +229,12 @@ async def binding_proofs(
     observations = await import_publications(session, set(candidates))
     proofs = {}
     for iid, target in candidates.items():
+        wanted = target.publication.binding
+        if omnibus and not any(
+            row.get("edition_types") == ["omnibus"] and row.get("binding") == wanted
+            for row in observations.get(iid, {}).values()
+        ):
+            continue
         values = {
             row["binding"] for row in observations.get(iid, {}).values() if row.get("binding")
         }
@@ -168,7 +246,7 @@ async def binding_proofs(
             if snap.values.archive_format:
                 locked = True
             for origin in snap.origins:
-                if origin.field not in _PROTECTED:
+                if origin.field not in (FORMAT_EVIDENCE if omnibus else _PROTECTED):
                     continue
                 if origin.user_override:
                     locked = True
@@ -200,7 +278,9 @@ async def binding_proofs(
             for entity, local in ((run, series.id), (member, iid))
             for ns in IdentityNamespace
         ]
-        evidence = (series.id, iid, kind, target.isbn, target.upc, ids)
+        evidence = [series.id, iid, kind, target.isbn, target.upc, ids]
+        if omnibus:
+            evidence.append(wanted)
         proofs[iid] = hashlib.sha256(json.dumps(evidence).encode()).hexdigest()
     return proofs
 
@@ -213,17 +293,28 @@ def stale_binding(
 ) -> bool:
     """Only plain, mutually consistent format labels may be corrected."""
     wanted = target.publication.binding
+    found = _file_binding(path, target, archive, index, wanted)
+    return found is not None and found != wanted
+
+
+def _file_binding(
+    path: Path,
+    target: IssueSearchTarget,
+    archive: ArchiveMetadataReconciliation,
+    index: VerifiedIdentities,
+    wanted: str | None,
+) -> str | None:
     if path.suffix.lower() != ".cbz" or archive.identity_conflicts:
-        return False
+        return None
     refs = {e.identity for e in archive.evidence}
     if not any(ref.entity_kind == MetadataEntityKind.ISSUE for ref in refs):
-        return False
+        return None
     for ref in refs:
         owner = target.issue_id if ref.entity_kind == MetadataEntityKind.ISSUE else target.series_id
         if index.owners.get(ref) != owner:
-            return False
+            return None
     if publication_hint(path.stem).facts.binding not in (None, wanted):
-        return False
+        return None
     # The matching engine normally ignores codes with no library counterpart.
     # Here even an unverified printed identifier needs review.
     markers = re.findall(r"\b(?:ISBN|UPC|GTIN)\b", path.stem.upper())
@@ -231,20 +322,20 @@ def stale_binding(
     if len(markers) != len(codes) or any(
         not code or code != expected for _, expected, _, code in codes
     ):
-        return False
+        return None
     labels = set()
     for doc, location in (
         (archive.files.comicinfo, "Format"),
         (archive.files.metroninfo, "Series/Format"),
     ):
         if doc.diagnostics or doc.entry_count > 1:
-            return False
+            return None
         if not doc.payload:
             continue
         root = parse_metadata_xml(doc.payload, root_name=doc.name.removesuffix(".xml"))
         nodes = root.findall(location)
         if len(nodes) > 1:
-            return False
+            return None
         if nodes:
             raw = (nodes[0].text or "").strip()
             kind = COMICINFO_FORMAT_ALIASES.get(raw, raw)
@@ -256,8 +347,8 @@ def stale_binding(
                     (target.isbn and barcode_gtin("isbn", literal) == target.isbn)
                     or (target.upc and exact_cover_code(literal) == target.upc)
                 ):
-                    return False
-    return len(labels) == 1 and None not in labels and wanted not in labels
+                    return None
+    return labels.pop() if len(labels) == 1 else None
 
 
 async def _current(
@@ -278,7 +369,9 @@ async def _current(
     if not series or not target:
         return None
     index = await verified_identities(session, series.id)
-    proof = (await binding_proofs(session, series, [target], index)).get(issue_id)
+    proof = (await binding_proofs(session, series, [target], index, sync_edition=True)).get(
+        issue_id
+    )
     return (target, index, proof) if proof else None
 
 
@@ -302,7 +395,7 @@ async def inspect_binding(
     bound = target.binding
     kind = bound.metadata.series.values.series_type
     if (
-        kind not in _BINDINGS
+        (kind not in _BINDINGS and kind != "omnibus")
         or bound.publication_format
         or bound.metadata.series.values.archive_format
     ):
@@ -314,7 +407,7 @@ async def inspect_binding(
     if not evidence:
         return None
     book, index, proof = evidence
-    if book.publication.binding != _BINDINGS[kind]:
+    if kind != "omnibus" and book.publication.binding != _BINDINGS[kind]:
         return None
     await session.commit()
     archive = await asyncio.to_thread(reconcile_archive_metadata, files)

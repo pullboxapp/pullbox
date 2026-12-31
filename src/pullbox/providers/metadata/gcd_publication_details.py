@@ -24,6 +24,7 @@ from pullbox.providers.metadata.gcd_local_database import (
 if TYPE_CHECKING:
     import sqlite3
 
+    from pullbox.core.publisher_names import PublisherNames
     from pullbox.schemas.metadata_sources import ProviderIssueRead, ProviderSeriesRead
 
 _PUBLISHER = table("gcd_indicia_publisher", column("id"), column("name"), column("deleted"))
@@ -152,7 +153,12 @@ def series_publishers(db: sqlite3.Connection, ids: set[int]) -> dict[int, Catalo
 
 
 def verified_cover_brand(
-    db: sqlite3.Connection, series_id: str, issue_id: str, brand: str, publisher: str
+    db: sqlite3.Connection,
+    series_id: str,
+    issue_id: str,
+    brand: str,
+    publisher: str,
+    names: PublisherNames,
 ) -> bool:
     """Require the exact issue's emblem group, not a substring of its artwork label."""
     if not optional_profile(db, (_EMBLEM, _BRAND, _GROUP_LINK, _GROUP)):
@@ -162,7 +168,7 @@ def verified_cover_brand(
     columns = {r[0] for r in db.execute("SELECT name FROM pragma_table_info('gcd_issue')")}
     found = rows(
         db,
-        select(group.parent_id, p.id)
+        select(group.parent_id, p.id, p.name)
         .select_from(
             ISSUE.join(SERIES, s.id == i.series_id)
             .join(PUBLISHER, p.id == s.publisher_id)
@@ -174,7 +180,6 @@ def verified_cover_brand(
         .where(
             i.id == issue_id,
             s.id == series_id,
-            p.name == publisher,
             group.name == brand,
             i.deleted == 0,
             s.deleted == 0,
@@ -185,7 +190,18 @@ def verified_cover_brand(
         )
         .limit(2),
     )
-    return len(found) == 1 and found[0][0] == found[0][1]
+    if len(found) != 1:
+        return False
+    parent_id, publisher_id, catalog_name = found[0]
+    # Only the spelling can vary. An imprint is not a second name for its parent.
+    return bool(
+        parent_id == publisher_id
+        and isinstance(catalog_name, str)
+        and catalog_name.strip()
+        and not names.split(catalog_name)[1]
+        and not names.split(publisher)[1]
+        and names.same(catalog_name, publisher)
+    )
 
 
 def _name(value: object) -> str | None:

@@ -7,10 +7,11 @@ from pullbox.core.metadata_identity import IdentityNamespace, MetadataSource
 from pullbox.providers.metadata.gcd_local import GcdLocalSource
 from pullbox.schemas.issue_file_metadata import FileMetadataConflict, PublisherIdRemoval
 from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReconciliation
-from pullbox.services.archive_series_metadata import verified_metron_pair
+from pullbox.services.archive_series_metadata import verified_publisher_pair
 from pullbox.services.gcd_local_activation import active_snapshot
 from pullbox.services.metadata_discovery import MetadataSourceError
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState, SeriesRefreshState
+from pullbox.services.publisher_registry import publisher_names
 
 
 def _gcd_id(entity: RefreshEntityState) -> str | None:
@@ -29,7 +30,7 @@ async def verified_publisher_change(
         or not metron.publisher
         or not publisher
         or metron.publisher == publisher
-        or not verified_metron_pair(state.series.identities, state.issues[0].identities, archive)
+        or not verified_publisher_pair(state.series, state.issues[0], archive)
     ):
         return None
     series_id, issue_id = _gcd_id(state.series), _gcd_id(state.issues[0])
@@ -42,9 +43,10 @@ async def verified_publisher_change(
         snapshot = await active_snapshot(session)
         if not snapshot or snapshot.path != policy.settings.database_path:
             return None
+        names = await publisher_names(session)
         await session.commit()
         if await GcdLocalSource(snapshot).verified_cover_brand(
-            series_id, issue_id, metron.publisher, publisher
+            series_id, issue_id, metron.publisher, publisher, names
         ):
             return PublisherIdRemoval(
                 id=metron.publisher_id, brand=metron.publisher, publisher=publisher

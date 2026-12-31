@@ -124,10 +124,15 @@ For a library publisher of Image, synchronization can use Image Comics in
 both documents when that exact name and publisher ID 4 are already present
 in the verified Metron document. This does not rename the library publisher.
 
-**Publisher IDs.** Skybound is not an alias for Image. If the embedded Metron
-series and issue match their verified links and GCD Local confirms the exact
-linked issue's Skybound cover brand belongs to Image, the Issue editor offers
-Image as the publisher for both XML files. Review the preview and explicitly
+**Publisher IDs.** Skybound is a cover brand, not an alias for Image Comics.
+GCD Local must confirm the brand and its parent on this exact issue.
+The parent can use an accepted spelling such as Image for Image Comics.
+The file must identify the verified Metron series and issue. If Comic Vine
+is primary instead, both documents must match the series ID, title and
+issue number, and MetronInfo.xml must also contain the verified Comic Vine
+and GCD issue IDs. This does not add a Metron link.
+
+Choose the library publisher for both XML files, review the preview and explicitly
 confirm removal of Skybound's publisher ID from MetronInfo.xml. Back clears
 the confirmation. Keeping Skybound retains its ID. Neither choice changes
 the shared series, provider links or other comics. A cover brand does not
@@ -454,8 +459,15 @@ If both XML files say **Limited Series** or both say **Digital Chapter**,
 the editor and automatic sync keep that edition label on a standard series.
 Pullbox also recognizes **TPB** and **Trade Paper Back** as **Trade Paperback**,
 and **One Shot** as **One-Shot**. It corrects those ComicInfo.xml spellings
-automatically only when MetronInfo.xml and the library confirm the same format.
-Neither rule overrides a locked field or an explicit library archive format.
+when MetronInfo.xml and the library confirm the same format.
+For a **Volume**, the volume number does not determine the binding.
+On an identified, checksum-verified managed comic, Pullbox can retain a
+specific ComicInfo.xml paperback or hardcover label in both documents when
+there is no conflicting evidence. It does not set the library binding.
+For an **Omnibus**, a stale binding can be corrected to **Omnibus** only
+when verified publication evidence identifies both the edition and its
+binding and the registered file still matches its checksum.
+These rules do not override a locked field or an explicit library archive format.
 If the library says **Hardcover** but the comic says **TPB**, you can choose
 ComicInfo.xml to write **Trade Paperback** to this comic without changing
 the shared series classification.

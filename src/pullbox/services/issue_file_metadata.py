@@ -1257,6 +1257,7 @@ def review_metadata_pair(
     editor: IssueMetadataEditorReview | None,
     *,
     managed_editor: bool = False,
+    verified_file_format: bool = False,
     publication: PublicationRead | None = None,
     preserve_genre_variants: bool = False,
     genre_projection: GenreProjection | None = None,
@@ -1323,7 +1324,9 @@ def review_metadata_pair(
         }
         conflicts = [conflict for conflict in conflicts if conflict.key not in chosen_values]
     else:
-        series, issue, conflicts = review_metadata_fields(metadata, archive, series, issue, choices)
+        series, issue, conflicts = review_metadata_fields(
+            metadata, archive, series, issue, choices, managed_format_choice=verified_file_format
+        )
     if corrections:
         issue = apply_repairs(issue, archive, corrections, file_credits)
         conflicts = [c for c in conflicts if c.key not in corrections]
@@ -1893,8 +1896,12 @@ def resolve_metadata_pair(
         choices = {**choices, "series.series_type": "library"}
     elif edition_source:
         choices = {**choices, "series.series_type": edition_source}
-        if edition_source == "ComicInfo.xml":
+        if edition_source == "ComicInfo.xml" and formats[0] == "Limited Series":
             normalize_format = ("Single Issue", "Limited Series")
+        elif edition_source == "ComicInfo.xml" and formats[0]:
+            raw = formats[0]
+            if label := archive_format_label(COMICINFO_FORMAT_ALIASES.get(raw, raw)):
+                normalize_format = (raw, label)
         elif formats[0] and (label := archive_format_label(formats[1])):
             normalize_format = (formats[0], label)
     elif keep_format:
@@ -2041,6 +2048,7 @@ def resolve_metadata_pair(
             choices,
             editor,
             managed_editor=True,
+            verified_file_format=edition_source is not None,
             publication=publication,
             preserve_genre_variants=preserve_genre_variants,
             genre_projection=genre_projection,

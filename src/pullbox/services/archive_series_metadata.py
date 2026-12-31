@@ -1,11 +1,18 @@
 """Project embedded publication formats without changing library classification."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from pullbox.core.archive_metadata_fields import canonical_archive_format
 from pullbox.core.metadata_identity import ExternalIdentityRef, IdentityNamespace
 from pullbox.models.series import SeriesStatus, SeriesType
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
 from pullbox.services.archive_metadata_preservation import ArchiveMetadataRenderError
-from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReconciliation
+
+if TYPE_CHECKING:
+    from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReconciliation
+    from pullbox.services.metadata_series_refresh_state import RefreshEntityState
 
 
 def verified_count_pair(
@@ -38,6 +45,36 @@ def verified_metron_pair(
         any(ref.namespace == IdentityNamespace.METRON and ref in embedded for ref in links)
         for links in (series, issue)
     )
+
+
+def verified_publisher_pair(
+    series: RefreshEntityState | MetadataSnapshot,
+    issue: RefreshEntityState | MetadataSnapshot,
+    archive: ArchiveMetadataReconciliation,
+) -> bool:
+    """Check the document holding the publisher ID, not just an ID elsewhere in the file."""
+    if verified_metron_pair(series.identities, issue.identities, archive):
+        return True
+    ci, mi = archive.comicinfo, archive.metroninfo
+    cv = IdentityNamespace.COMICVINE
+    if (
+        not mi.metron
+        or mi.metron.primary_source != cv
+        or not verified_count_pair(series.identities, issue.identities, archive)
+        or not series.values.title
+        or not issue.values.issue_number_text
+        or any(
+            doc.series.title != series.values.title
+            or doc.issue.issue_number_text != issue.values.issue_number_text
+            for doc in (ci, mi)
+        )
+    ):
+        return False
+    left = {item.identity for item in ci.evidence}
+    right = {item.identity for item in mi.evidence}
+    return any(
+        ref.namespace == cv and ref in left and ref in right for ref in series.identities
+    ) and {cv, IdentityNamespace.GCD} <= {ref.namespace for ref in issue.identities if ref in right}
 
 
 def file_series_values(

@@ -553,8 +553,8 @@ def review_metadata_fields(
                     note="Issue count comes from the library catalog; file counts cannot change it."
                     if field == "issue_count"
                     else (
-                        "Limited Series and Digital Chapter are embedded formats; "
-                        "choosing them keeps the library classification unchanged."
+                        "Choose the format for this comic file. This does not change "
+                        "the library's publication type or binding."
                     )
                     if field == "series_type"
                     else "",
