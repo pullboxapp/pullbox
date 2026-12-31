@@ -23,6 +23,7 @@ from tests.ui.test_enrichment_jobs import forbid_online, headers, post, seed_cac
 from tests.ui.test_utilities_enrichment import URL
 
 pytest_plugins = ["conftest_security"]
+sec_db = test_enrichment_jobs.sec_db
 manager = test_enrichment_jobs.manager
 PATH = URL + "/appearances"
 

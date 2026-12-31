@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from pullbox.config import get_settings
 from pullbox.core.encryption import encrypt_secret
@@ -34,10 +35,24 @@ from pullbox.services.metadata_read_cache import MetadataReadCache
 from pullbox.utilities import router
 from pullbox.utilities.job_queue import JobQueueManager
 from pullbox.utilities.models import ItemState, JobState, UtilityJob, UtilityJobItem
+from tests.sqlite_schema import create_test_schema
 from tests.ui.test_utilities_enrichment import LINK, LOCAL, URL, catalog, seed  # noqa: F401
 
 pytest_plugins = ["conftest_security"]
 pytestmark = pytest.mark.usefixtures("catalog")
+
+
+@pytest.fixture
+async def sec_db(tmp_path_factory):
+    # A cancellation poll must not share the worker's in-memory SQLite connection.
+    path = tmp_path_factory.mktemp("enrichment-db") / "queue.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{path}")
+    try:
+        async with engine.begin() as connection:
+            await create_test_schema(connection)
+        yield async_sessionmaker(engine, expire_on_commit=False)
+    finally:
+        await engine.dispose()
 
 
 @pytest.fixture

@@ -23,6 +23,7 @@ from tests.ui.test_enrichment_jobs import headers, post
 from tests.ui.test_utilities_enrichment import LINK, URL
 
 pytest_plugins = ["conftest_security"]
+sec_db = test_enrichment_jobs.sec_db
 manager = test_enrichment_jobs.manager
 PROFILES = URL + "/characters"
 

@@ -25,6 +25,7 @@ from tests.ui.test_enrichment_jobs import forbid_online, headers, post, seed_cac
 from tests.ui.test_utilities_enrichment import URL
 
 pytest_plugins = ["conftest_security"]
+sec_db = test_enrichment_jobs.sec_db
 manager = test_enrichment_jobs.manager
 CREDITS = URL + "/creator-credits"
 PROFILES = URL + "/creators"
@@ -526,6 +527,35 @@ async def test_local_catalog_creator_workflow(
     job = await post(authenticated_client, PROFILES, preview_token=token)
     await manager.dispatch_next()
     assert "Refreshed 2 creator profiles" in (await authenticated_client.get(job)).text
+
+
+async def test_job_poll_cannot_read_or_rollback_pending_creator_credits(
+    authenticated_client, sec_db, manager, monkeypatch
+):
+    from pullbox.services import creator_registry
+    from pullbox.utilities.models import JobState, UtilityJob
+
+    sid, _ = await seed_credit(sec_db, MetadataSource.COMICVINE_API)
+    forbid_online(monkeypatch)
+    token, _ = await proof(authenticated_client, CREDITS + f"?series_id={sid}")
+    await post(authenticated_client, CREDITS, preview_token=token)
+    observations = []
+
+    async def index_with_poll(db, *args, **kwargs):
+        await index_credits(db, *args, **kwargs)
+        # Close the cancellation reader while discovery still owns its savepoint.
+        pending = await db.scalar(select(CreatorProfile.external_id))
+        async with sec_db() as reader:
+            state = await reader.scalar(select(UtilityJob.state))
+            visible = await reader.scalar(select(CreatorProfile.external_id))
+            observations.append((pending, state, visible))
+
+    monkeypatch.setattr(creator_registry, "index_credits", index_with_poll)
+    await manager.dispatch_next()
+    assert observations == [("45", JobState.RUNNING, None)]
+    async with sec_db() as db:
+        assert await db.scalar(select(UtilityJob.state)) == JobState.COMPLETED
+        assert await db.scalar(select(CreatorProfile.external_id)) == "45"
 
 
 @pytest.mark.parametrize("case", ["saved", "changed", "cache"])
