@@ -27,9 +27,16 @@ class CreatorOption(BaseModel):
     roles: tuple[str, ...]
 
 
+class CreditRoleSuggestion(BaseModel):
+    role: str
+    source: str
+
+
 class CreatorOptions(BaseModel):
     revision: str
     roles: dict[str, dict[str, str]]
+    xml_aliases: dict[str, str]
+    role_suggestions: dict[str, CreditRoleSuggestion]
     profiles: tuple[CreatorOption, ...]
     assigned: dict[str, int | None]
     identified: tuple[str, ...]

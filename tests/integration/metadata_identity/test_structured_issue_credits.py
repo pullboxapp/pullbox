@@ -6,7 +6,13 @@ from zipfile import ZipFile
 import pytest
 from sqlalchemy import select, update
 
-from pullbox.models import Creator, CreatorCredit, IssueCreator, IssueCreatorDecision
+from pullbox.models import (
+    Creator,
+    CreatorCredit,
+    IssueCreator,
+    IssueCreatorDecision,
+    IssueExternalIdentity,
+)
 from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview, ManagedIssueReview
 from pullbox.services import creator_presentation
 from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
@@ -188,3 +194,42 @@ async def test_unlisted_manual_role_cannot_bypass_the_picker(identity_probe_db):
         view = await read_issue_library(db, 1)
         with pytest.raises(ValueError, match="supported role"):
             await save_issue_library(db, 1, edit(view, "Extra | invented", {}))
+
+
+@pytest.mark.parametrize("scope", ["story", "cover"])
+async def test_assist_suggestion_requires_same_issue_evidence_and_never_links(
+    identity_probe_db, scope
+):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        await credits(db, 2, ("gcd",), names=("Inês Amaro",), roles=("color assists",), scope=scope)
+        creator = Creator(name="Ines Amaro")
+        db.add(creator)
+        await db.flush()
+        for iid in (1, 2):
+            db.add(IssueCreator(issue_id=iid, creator_id=creator.id, role="assistant, colorist"))
+        await db.flush()
+        await db.execute(
+            update(CreatorCredit)
+            .where(
+                CreatorCredit.identity_id.in_(
+                    select(IssueExternalIdentity.id).where(IssueExternalIdentity.issue_id == 2)
+                )
+            )
+            .values(role="colorist")
+        )
+        view = await read_issue_library(db, 1)
+        assert view.creator_options.assigned == {}
+        assert view.values["credits"] == "Ines Amaro | assistant, colorist"
+        hints = view.creator_options.role_suggestions
+        if scope == "story":
+            assert hints["Ines Amaro"].role == "color assists"
+            assert "GCD" in hints["Ines Amaro"].source
+        else:
+            assert not hints
+        assert not (await read_issue_library(db, 2)).creator_options.role_suggestions
+        saved = await save_issue_library(
+            db, 1, edit(view, "Ines Amaro | assistant, colorist, writer", {"Ines Amaro": "auto"})
+        )
+        assert saved.values["credits"] == "Ines Amaro | assistant, colorist, writer"
+        assert not saved.creator_options.assigned

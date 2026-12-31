@@ -4,6 +4,7 @@ from xml.etree import ElementTree as ET
 
 from pullbox.core.languages import language_code
 from pullbox.core.metadata_identity import ExternalIdentityRef, IdentityNamespace
+from pullbox.core.metroninfo_schema import metron_credit_roles
 from pullbox.schemas.metadata_credits import MetadataCredit, parse_credits
 
 COMICINFO_ALIASES = {"Issue": "Number", "writer": "Writer"}
@@ -109,6 +110,7 @@ _COVER_ART_ROLES = frozenset(
 RETAINED_EDITOR_ROLES = frozenset({"assistant editor", "associate editor", "group editor"})
 
 _XML_ROLE_ALIASES = {
+    "design": "designer",
     "editor-in-chief": "editor in chief",
     "editorial assistant": "assistant editor",
     "senior group editor": "group editor",
@@ -121,12 +123,23 @@ def xml_credit_role(role: str) -> str:
     return "cover" if role in _COVER_ART_ROLES else _XML_ROLE_ALIASES.get(role, role)
 
 
+def xml_role_labels() -> dict[str, str]:
+    """Use the same vocabulary for the editor and the file writer."""
+    return {role: xml_credit_role(role).title() for role in (*_XML_ROLE_ALIASES, *_COVER_ART_ROLES)}
+
+
 def xml_credits(credits: tuple[MetadataCredit, ...]) -> tuple[MetadataCredit, ...]:
-    """Project only for file comparisons and writes, never for the library or journal."""
+    """MetronInfo allows a byline without roles. Never invent a fallback role."""
     result = []
+    supported = metron_credit_roles()
     for credit in credits:
         roles = credit.role.split(", ")
-        projected = [xml_credit_role(role) for role in roles]
+        projected = [
+            label
+            for role in roles
+            for label in xml_credit_role(role).split(", ")
+            if label.title() in supported
+        ]
         if roles == projected:
             result.append(credit)
         else:

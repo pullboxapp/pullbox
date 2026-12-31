@@ -40,6 +40,15 @@
             </span>
           </template>
         </div>
+        <p class="{{ helper_type }}" x-text="creditFileNote(entry)"></p>
+        <template x-if="assistSuggestion(entry)">
+          <div class="space-y-1">
+            <p class="{{ helper_type }}" x-text="assistSuggestion(entry)?.source + ' lists ' + assistSuggestion(entry)?.label + ' on this issue.'"></p>
+            <button type="button" class="btn-secondary btn-sm" @click="useAssistRole()"
+                    x-text="'Replace assistant with ' + assistSuggestion(entry)?.label"></button>
+            <p class="{{ helper_type }}">Keeps the other role and credited name. Does not link profiles.</p>
+          </div>
+        </template>
         <p class="{{ helper_type }}" role="status" x-text="creditProblem()"></p>
         <div class="flex flex-wrap gap-2">
           <button type="button" class="btn-primary btn-sm" :disabled="!!creditProblem()" @click="updateCredits(field)">Apply credit</button>
@@ -53,6 +62,9 @@
           <div class="min-w-0 flex-1 break-words">
             <span class="font-medium" x-text="row.name"></span>
             <p class="{{ helper_type }}" x-text="row.roles.join(', ') || 'Unspecified role'"></p>
+            <p class="{{ helper_type }}" x-show="creditFileNote(row)" x-text="creditFileNote(row)"></p>
+            <p class="{{ helper_type }}" x-show="assistSuggestion(row)"
+               x-text="assistSuggestion(row) ? 'Edit to review ' + assistSuggestion(row).label + ' from ' + assistSuggestion(row).source + '.' : ''"></p>
             <p class="{{ helper_type }}" x-show="row.profile !== 'auto'"
                x-text="row.profile === 'local' ? 'Kept local' : creditProfile(row.profile)?.label || 'Review profile'"></p>
           </div>

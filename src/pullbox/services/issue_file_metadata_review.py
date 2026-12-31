@@ -15,7 +15,6 @@ from pullbox.core.archive_metadata_fields import (
 from pullbox.core.languages import language_label
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.core.metadata_plain_text import plain_description
-from pullbox.core.metroninfo_schema import metron_credit_roles
 from pullbox.core.publisher_names import PublisherNames
 from pullbox.core.publisher_relationships import is_brand_label, is_imprint_label
 from pullbox.schemas.issue_file_metadata import (
@@ -216,7 +215,6 @@ def comicinfo_credit_additions(
         or not current - existing
         or len({c.name.casefold() for c in saved}) != len(saved)
         or any(not c.role or "," in c.name for c in (*saved, *embedded))
-        or not {role.title() for _, role in current} <= set(metron_credit_roles())
     ):
         return []
     return _credit_labels(current - existing)
@@ -245,7 +243,6 @@ def additive_credits(
         or not comicinfo_credits_match(ci, mi, legacy_artist=False)
         or len({c.name.casefold() for c in saved}) != len(saved)
         or not previous < current
-        or not {role.title() for _, role in current} <= set(metron_credit_roles())
     ):
         return []
     evidence = {e.identity for e in archive.metroninfo.evidence}

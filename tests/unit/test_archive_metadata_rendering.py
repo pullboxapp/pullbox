@@ -922,10 +922,36 @@ def test_old_schema_version_is_read_but_new_output_is_schema_11():
     assert "version" not in ET.fromstring(result.metroninfo).attrib
 
 
-def test_unknown_role_is_reviewable_not_silently_changed_to_other():
-    series, issue = snapshots(credits=({"name": "Creator", "role": "invented role"},))
-    with pytest.raises(ArchiveMetadataRenderError, match="invalid_output"):
-        render_archive_metadata(series, issue, files())
+def test_file_credits_project_supported_roles_without_changing_the_library():
+    series, issue = snapshots(
+        credits=(
+            {"name": "Amaro", "role": "assistant, colorist"},
+            {"name": "Bea", "role": "collection assistant editor"},
+            {"name": "Cam", "role": "cover, pages 4-5, writer"},
+            {"name": "Dev", "role": "design"},
+            {"name": "Eli", "role": "editorial consultant"},
+        )
+    )
+    pair = render_archive_metadata(series, issue, files())
+    validate_metroninfo_xml(pair.metroninfo)
+    ci = ET.fromstring(pair.comicinfo)
+    assert ci.findtext("Colorist") == "Amaro"
+    assert ci.findtext("Writer") == ci.findtext("CoverArtist") == "Cam"
+    assert ci.find("Editor") is None
+    assert {
+        node.findtext("Creator"): [role.text for role in node.findall("Roles/Role")]
+        for node in ET.fromstring(pair.metroninfo).findall("Credits/Credit")
+    } == {
+        "Amaro": ["Colorist"],
+        "Bea": [],
+        "Cam": ["Cover", "Writer"],
+        "Dev": ["Designer"],
+        "Eli": [],
+    }
+    assert issue.values.credits[0].role == "assistant, colorist"
+    incoming = files(pair.comicinfo.decode(), pair.metroninfo.decode())
+    assert not reconcile_archive_metadata(incoming).requires_review
+    assert render_archive_metadata(series, issue, incoming) == pair
 
 
 @pytest.mark.parametrize("billing", ["Tom Brevoort,Noah Sharma", "Tom Brevoort"])

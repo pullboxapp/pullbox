@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 
+from pullbox.core.archive_metadata_fields import xml_role_labels
 from pullbox.core.metroninfo_schema import metron_credit_roles
 from pullbox.models import (
     Creator,
@@ -21,6 +22,7 @@ from pullbox.schemas.metadata_credits import (
     CreatorAssignments,
     CreatorOption,
     CreatorOptions,
+    CreditRoleSuggestion,
     MetadataCredit,
     canonical_role,
     parse_credits,
@@ -28,6 +30,7 @@ from pullbox.schemas.metadata_credits import (
 from pullbox.services import creator_profiles
 from pullbox.services.creator_match_rules import LABELS, Person
 from pullbox.services.creator_registry import LEGACY_CV
+from pullbox.services.creator_resolution import cover_key
 from pullbox.services.identity_names import normalized
 from pullbox.services.issue_creator_links import candidates, editor_evidence, fingerprint, target
 from pullbox.services.metadata_credits import write_issue_credits
@@ -44,6 +47,39 @@ def roles() -> dict[str, dict[str, str]]:
     for role in ("Artist", "Penciller", "Inker", "Colorist"):
         cover["cover " + canonical_role(role)] = role
     return {"issue": issue, "cover": cover}
+
+
+def _role_suggestions(
+    saved: tuple[MetadataCredit, ...],
+    claims: dict[int, list[Claim]],
+    people: dict[int, tuple[str, str]],
+    excluded: set[str],
+) -> dict[str, CreditRoleSuggestion]:
+    """Same-issue byline evidence may suggest a role, never a profile link."""
+    assists = {"assistant, colorist": "color assists", "assistant, inker": "ink assists"}
+    counts = Counter(cover_key(c.name) for c in saved)
+    proposed = {
+        cover_key(c.name): (c.name, assists[c.role])
+        for c in saved
+        if c.role in assists and c.name not in excluded and counts[cover_key(c.name)] == 1
+    }
+    if not proposed:
+        return {}
+    evidence: dict[str, set[tuple[int, str]]] = defaultdict(set)
+    for entries in claims.values():
+        for pid, byline, role, scope, _, _ in entries:
+            if scope not in ("story", "issue"):
+                continue
+            candidate = proposed.get(cover_key(byline))
+            if candidate and canonical_role(role) == candidate[1]:
+                evidence[candidate[0]].add((pid, byline))
+    result = {}
+    for name, role in proposed.values():
+        if len(evidence[name]) == 1:
+            pid, byline = next(iter(evidence[name]))
+            ns, eid = people[pid]
+            result[name] = CreditRoleSuggestion(role=role, source=f"{LABELS[ns]} #{eid}: {byline}")
+    return result
 
 
 async def _options(
@@ -150,18 +186,21 @@ async def _options(
         for row in saved
         if row.comicvine_id is not None or counts[normalized(row.name)] > 1
     )
+    current = parse_credits([MetadataCredit(name=row.name, role=row.role) for row in saved])
     return (
         CreatorOptions(
             revision=revision,
             profiles=profiles,
             roles=roles(),
+            xml_aliases=xml_role_labels(),
+            role_suggestions=_role_suggestions(current, claims, people, {*assigned, *stale}),
             assigned=assigned,
             identified=identified,
             stale=tuple(stale),
         ),
         claims,
         people,
-        parse_credits([MetadataCredit(name=row.name, role=row.role) for row in saved]),
+        current,
     )
 
 
@@ -180,11 +219,15 @@ async def validate(
     if view.revision != billing.revision:
         raise ValueError("Creator evidence changed. Reopen the issue editor before saving.")
     by_name = {c.name: c for c in credits}
+    original = {c.name: set(c.role.split(", ")) for c in saved}
     counts = Counter(normalized(c.name) for c in credits)
     for credit in credits:
         if credit in saved and credit.name not in billing.profiles:
             continue
-        if any(r not in view.roles[target(r)] for r in credit.role.split(", ")):
+        if not credit.role or any(
+            r not in view.roles[target(r)] and r not in original.get(credit.name, set())
+            for r in credit.role.split(", ")
+        ):
             raise ValueError("Select a supported role for each creator.")
     keys: dict[str, str | None] = {}
     for name, pid in billing.profiles.items():

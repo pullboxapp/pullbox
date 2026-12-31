@@ -103,7 +103,7 @@ class VariantClaim:
 
 
 def cover_key(name: str) -> str:
-    """Only for alternate cover evidence, never for merging creator identities."""
+    """Compare cover evidence or suggest a role, never merge creator identities."""
     label = normalized(name)
     if label.isascii():
         return label

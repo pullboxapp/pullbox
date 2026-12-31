@@ -194,7 +194,7 @@ async def test_identified_credit_projection_preserves_editor_billing(sec_db, tmp
         if case == "extra_id":
             assert auto.preview.credit_additions and pair_review_reason(auto)
             return
-        if case not in {"single", "empty"}:
+        if case not in {"single", "empty", "unknown_role"}:
             assert pair_review_reason(auto)
             assert not auto.preview.credit_additions and not opened.preview.credit_additions
             return
@@ -226,7 +226,7 @@ async def test_identified_credit_projection_preserves_editor_billing(sec_db, tmp
                 "Bea": ["Group Editor"],
                 "Cam": ["Assistant Editor"],
                 "Dev": ["Associate Editor"],
-                "Eli": ["Designer", "Production"],
+                "Eli": [] if case == "unknown_role" else ["Designer", "Production"],
             }
         async with sec_db() as db:
             assert (await read_issue_credits(db, [iid]))[iid] == roster

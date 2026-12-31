@@ -429,6 +429,20 @@ field for this role. Pullbox preserves assistants already listed in **Editor**
 without adding them to files that credit them only in MetronInfo. A standalone
 **Assistant** or a different combination of roles is not this correction.
 
+The library keeps the original roles when writing a comic. **Library only**
+beside a creator identifies roles with no XML equivalent. ComicInfo writes
+only the roles it can represent. MetronInfo keeps the credited name even
+when none of that person's roles can be written. It uses **Designer** for
+**Design**. Pullbox does not substitute **Other** or assign a different job.
+An existing role can stay with its original name when you edit another
+role. Unknown roles found only in the file are not automatic gap fills.
+
+For **Assistant, Colorist** or **Assistant, Inker**, choose **Edit** to
+review a suggested **Color Assists** or **Ink Assists** when a verified
+issue or story credit on this issue supports it. Replacing **Assistant**
+keeps the other role. Remove that role separately only if it is wrong.
+This does not merge names, link profiles or change provider records.
+
 Older managed imports used ComicInfo's **Penciller** field for **Artist**.
 Pullbox keeps that field without adding a second library role when the
 import record, issue identity, checksum and complete credit list agree.

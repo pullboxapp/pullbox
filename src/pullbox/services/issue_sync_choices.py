@@ -4,7 +4,7 @@ from collections.abc import Container
 from datetime import UTC, datetime
 from xml.etree.ElementTree import Element
 
-from pullbox.core.archive_metadata_fields import xml_credits
+from pullbox.core.archive_metadata_fields import xml_credit_role
 from pullbox.core.genres import normalize_genres
 from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.core.metroninfo_schema import metron_credit_roles
@@ -222,10 +222,13 @@ def content_rating_choices(
 
 def _validated(key: str, text: str) -> str:
     value = custom_issue_value(key, text)
+    # Validate inputs before projection: a library-only role must not silently
+    # authorize a gap fill or combination from an unrecognized file role.
     if key == "credits" and any(
-        role and role.title() not in metron_credit_roles()
-        for credit in xml_credits(parse_credits(value))
+        label and label.title() not in metron_credit_roles()
+        for credit in parse_credits(value)
         for role in credit.role.split(", ")
+        for label in xml_credit_role(role).split(", ")
     ):
         raise ValueError("Unsupported creator role")
     return display_editor_value(value)

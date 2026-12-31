@@ -3,9 +3,9 @@ function issueBylines() {
   const scope = role => role === "cover" || role.startsWith("cover ") ? "cover" : "issue";
   return {
     byline: null,
-    creditRows() {
+    creditRows(value = this.drafts.credits?.value) {
       const draft = this.drafts.credits;
-      return (draft?.value || "").split("\n").filter(line => line.trim()).map(line => {
+      return (value || "").split("\n").filter(line => line.trim()).map(line => {
         const at = line.lastIndexOf("|");
         const name = (at < 0 ? line : line.slice(0, at)).trim();
         const roles = at < 0 ? [] : line.slice(at + 1).split(",").map(r => r.trim().toLowerCase()).filter(Boolean);
@@ -31,6 +31,30 @@ function issueBylines() {
     },
     bylineRoleLabels() {
       return this.original?.creator_options?.roles || {};
+    },
+    creditFileNote(row) {
+      const aliases = this.original.creator_options?.xml_aliases || {};
+      const library = [], mapped = [];
+      for (const role of row.roles) {
+        if (Object.hasOwn(aliases, role)) mapped.push(role + " as " + aliases[role]);
+        else if (!Object.hasOwn(this.bylineRoleLabels()[scope(role)] || {}, role)) library.push(role);
+      }
+      return [library.length ? "Library only: " + library.join(", ") + "." : "",
+        mapped.length ? "MetronInfo: " + mapped.join("; ") + "." : ""].filter(Boolean).join(" ");
+    },
+    assistSuggestion(entry) {
+      const hints = this.original?.creator_options?.role_suggestions || {};
+      if (!entry || entry.profile !== "auto" || !Object.hasOwn(hints, entry.name)) return null;
+      const hint = hints[entry.name];
+      const partner = hint.role === "color assists" ? "colorist" : "inker";
+      return entry.roles.length === 2 && entry.roles.includes("assistant") && entry.roles.includes(partner)
+        ? {label: this.bylineRoleLabels().issue[hint.role], ...hint} : null;
+    },
+    useAssistRole() {
+      const hint = this.assistSuggestion(this.byline);
+      if (!hint) return;
+      this.byline.roles = this.byline.roles.map(role => role === "assistant" ? hint.role : role);
+      this.$nextTick(() => document.getElementById("credit-role")?.focus());
     },
     roleChoices(entry) {
       const roles = this.bylineRoleLabels()[entry.target] || {};
@@ -66,8 +90,9 @@ function issueBylines() {
         return "That name is already credited. Edit its roles or use a distinct name.";
       if (!entry.roles.length) return "Add at least one role.";
       if (entry.roles.join(", ").length > 100) return "These roles exceed the 100-character limit.";
-      if (entry.roles.some(r => !Object.hasOwn(this.bylineRoleLabels()[scope(r)], r)))
-        return "Remove or replace the unlisted role to change this credit.";
+      const original = this.creditRows(this.original.values.credits || "").find(row => row.name === name);
+      if (entry.roles.some(r => !Object.hasOwn(this.bylineRoleLabels()[scope(r)], r) && !original?.roles.includes(r)))
+        return "An unlisted role can only stay with its original credited name.";
       const p = this.creditProfile(entry.profile);
       if (entry.profile !== "auto" && this.original.creator_options?.identified?.includes(name))
         return "This name already identifies a creator. Keep automatic matching or use a distinct byline.";
@@ -944,9 +969,6 @@ function issueLibraryEditor(id, managed, sync = {}) {
     },
     projectingBarcode() {
       return ["isbn", "upc"].includes(this.drafts.gtin?.source);
-    },
-    creditHelp() {
-      return this.file?.editor_fields?.find(row => row.key === "issue.credits" && row.supported_credit_roles?.length);
     },
     canApply() {
       if (this.busy || this.choicesDirty || !this.preview?.ready || !this.preview.editor_changed || !this.review) return false;

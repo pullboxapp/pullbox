@@ -29,7 +29,6 @@ from pullbox.core.archive_metadata_fields import (
     archive_format_label,
     archive_issue_identities,
     archive_language_code,
-    xml_credit_role,
 )
 from pullbox.core.comicinfo_text import SINGLE_DOCUMENT
 from pullbox.models import LibraryFile
@@ -1505,41 +1504,6 @@ def review_metadata_pair(
             publisher_id_removal=publisher_id_removal,
         )
     except ArchiveMetadataRenderError as exc:
-        # A proposed credit can be corrected; never admit unsafe or invalid source XML.
-        if editor is not None and exc.code == "invalid_output" and exc.field == "credits":
-            from pullbox.core.metroninfo_schema import metron_credit_roles
-
-            credit_field = next(
-                (r for r in editor_fields if r.key == "issue.credits" and r.editable), None
-            )
-            invalid = next(
-                (
-                    role
-                    for credit in issue.values.credits or ()
-                    for role in credit.role.split(", ")
-                    if role
-                    and any(
-                        label.title() not in metron_credit_roles()
-                        for label in xml_credit_role(role).split(", ")
-                    )
-                ),
-                None,
-            )
-            if credit_field is not None and invalid is not None:
-                note = (
-                    f"MetronInfo.xml does not support the creator role '{invalid}'. "
-                    "Select Creator credits to enter a supported role, or close without changes."
-                )
-                credit_field.differs = True
-                credit_field.supported_credit_roles = metron_credit_roles()
-                credit_field.reason = f"{note} {credit_field.reason}".strip()
-                conflicts = [c for c in conflicts if c.key != credit_field.key]
-                conflicts.append(
-                    FileMetadataConflict(
-                        key=credit_field.key, label=credit_field.label, options=[], note=note
-                    )
-                )
-                return series, issue, editor_fields, conflicts, shared_choices, None, editor
         if (
             editor is not None
             and exc.code == "invalid_price"

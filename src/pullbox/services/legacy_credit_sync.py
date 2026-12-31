@@ -159,7 +159,12 @@ async def verified_credit_output(
     """Only the latest matching output can establish the old, complete credit list."""
     row = await _latest_publication(session, target.binding.library_file_id)
     plan = _matching_plan(target, row) if row else None
-    if not plan or plan.identity_only or plan.issue.values.credits != previous:
+    if (
+        not plan
+        or plan.identity_only
+        or not plan.issue.values.credits
+        or xml_credits(plan.issue.values.credits) != previous
+    ):
         return False
     await session.commit()
     return (

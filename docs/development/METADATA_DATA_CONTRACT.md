@@ -234,6 +234,11 @@ must be explainable from persisted library state without contacting a provider.
   verified explicit cross-references and scoped confirmations first. Keep
   rejections and undo decisions. A new provider claim or a competing ID
   must not silently extend a reviewed group.
+- Project accepted creator roles separately for each XML format. Preserve
+  the library byline and exact roles, including roles neither format can
+  represent. Compare files to their projections, not the full library
+  role list. A matching byline on a verified issue or story may suggest a
+  more specific assist role, but never assigns it or links two identities.
 - Inferred links require unique compatible primary identities and at least
   two distinct verified issues from the same provider pair. Count a series
   and issue designation once, not each file, role, story or feed. Require

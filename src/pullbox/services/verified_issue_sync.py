@@ -11,7 +11,6 @@ from pullbox.core.archive_metadata_fields import comicinfo_credits, xml_credits
 from pullbox.core.issue_notes import UneditableNotesError, document_notes
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataSource
-from pullbox.core.metroninfo_schema import metron_credit_roles
 from pullbox.models import CreatorCredit, CreatorProfile, Issue
 from pullbox.providers.metadata.gcd_local import GcdLocalSource
 from pullbox.schemas.issue_metadata_editor import EditorXmlField
@@ -366,7 +365,6 @@ async def verified_file_credits(
     rendered = xml_credits(merged)
     if (
         len({c.name.casefold() for c in merged}) != len(merged)
-        or not {r.title() for _, r in _billing(rendered)} <= set(metron_credit_roles())
         or _billing(comicinfo_credits(merged, existing=embedded)) != actual | projected
     ):
         return ()

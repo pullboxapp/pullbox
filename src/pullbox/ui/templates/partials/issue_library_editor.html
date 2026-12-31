@@ -140,12 +140,6 @@
             </div>
           </template>
           {% include "partials/issue_credit_editor.html" %}
-          <template x-if="field.key === 'credits' && mode === 'file' && creditHelp()">
-            <details class="{{ helper_type }}">
-              <summary class="cursor-pointer {{ label_type }}">Supported creator roles</summary>
-              <p class="mt-1" x-text="creditHelp()?.supported_credit_roles.join(', ')"></p>
-            </details>
-          </template>
           {% if issue.library_file %}
           <template x-if="field.key === 'page_count'">
             <p class="{{ helper_type }}" x-text="'File page count: ' + ((file && !file.converts_to_cbz ? file.file_page_count : {{ issue.library_file.page_count|default(none)|tojson }}) ?? 'Not verified')">File page count: {{ issue.library_file.page_count or 'Not verified' }}</p>
