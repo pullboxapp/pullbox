@@ -12,7 +12,7 @@ from itertools import batched
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from pullbox.core.metadata_identity import MetadataEntityKind
+from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.models import (
     ContentAppearance,
     Creator,
@@ -22,7 +22,9 @@ from pullbox.models import (
     IssueCreator,
     LibraryCharacter,
 )
+from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.schemas.metadata_credits import MAX_CREDITS, MetadataCredit, canonical_role
+from pullbox.schemas.metadata_sources import EditorSource
 from pullbox.services import character_links, character_registry, creator_links, creator_profiles
 from pullbox.services.creator_match_rules import Group
 from pullbox.services.identity_names import normalized
@@ -34,9 +36,15 @@ from pullbox.services.metadata_baselines import (
 
 @dataclass(frozen=True)
 class Policy:
-    source: str | None = None
+    source: EditorSource | None = None
     cleared: bool = False
     unreadable: bool = False
+    external_id: str | None = None
+    credits: frozenset[MetadataCredit] = frozenset()
+
+    @property
+    def has_provider(self) -> bool:
+        return isinstance(self.source, MetadataSource) or self.source == "locg"
 
 
 async def policies(db: AsyncSession, ids: Sequence[int], key: str) -> dict[int, Policy]:
@@ -58,7 +66,23 @@ async def policies(db: AsyncSession, ids: Sequence[int], key: str) -> dict[int, 
             for origin in row.snapshot.origins:
                 if origin.field == key:
                     source = origin.copied_from or origin.source
-                    result[iid] = Policy(str(source) if source else None, not value)
+                    namespace = (
+                        source.identity_namespace if isinstance(source, MetadataSource) else source
+                    )
+                    external = next(
+                        (
+                            ref.external_id
+                            for ref in row.snapshot.identities
+                            if ref.namespace == namespace
+                        ),
+                        None,
+                    )
+                    result[iid] = Policy(
+                        source,
+                        cleared=not value,
+                        external_id=external,
+                        credits=frozenset(value or ()) if key == "credits" else frozenset(),
+                    )
                     break
             else:
                 result[iid] = Policy(cleared=value == ())
@@ -78,7 +102,7 @@ class Billing:
         return {role for c in self.linked.get(profile, ()) for role in c.role.split(", ") if role}
 
 
-type Claim = tuple[int, str, str, str, str]
+type Claim = tuple[int, str, str, str, str, str]
 type Saved = tuple[str, int | None, str]
 
 
@@ -95,7 +119,9 @@ def _billing(
     cv: dict[str, int] = {}
     billing: dict[tuple[str, str], set[int]] = defaultdict(set)
     preferred: dict[tuple[str, str], set[int]] = defaultdict(set)
-    for pid, by, raw, scope, source in rows:
+    owners: dict[str, set[int]] = defaultdict(set)
+    bylines: dict[MetadataCredit, int] = {}
+    for pid, by, raw, scope, source, external in rows:
         if pid not in groups or policy.unreadable:
             continue
         group = groups[pid]
@@ -108,10 +134,16 @@ def _billing(
         if scope == "cover" and not role.startswith("cover"):
             role = f"cover {role}".strip()
         result.evidence[anchor].add(role)
+        names = (person.name, by, *person.aliases)
+        if source == policy.source and external == policy.external_id:
+            for name in names:
+                owners[normalized(name)].add(pid)
+            if scope == "issue" and role in ("", "other") and by:
+                bylines[MetadataCredit(name=by, role=role)] = anchor
         if not raw or raw == "other":
             continue
         for label in {"cover", role} if scope == "cover" else {role}:
-            for name in (person.name, by, *person.aliases):
+            for name in names:
                 token = normalized(name), label
                 billing[token].add(anchor)
                 if source == policy.source:
@@ -127,9 +159,19 @@ def _billing(
             if str(external_id) in cv:
                 candidates.add(cv[str(external_id)])
         elif counts[normalized(credit.name)] == 1:
-            for role in credit.role.split(", "):
-                token = normalized(credit.name), role
-                candidates.update(preferred[token] or billing[token])
+            if credit.role in ("", "other"):
+                # An unspecified role is never a match signal. Only replay an exact
+                # accepted byline from a single person on the original provider issue.
+                if (
+                    credit in policy.credits
+                    and credit in bylines
+                    and len(owners[normalized(credit.name)]) == 1
+                ):
+                    candidates.add(bylines[credit])
+            else:
+                for role in credit.role.split(", "):
+                    token = normalized(credit.name), role
+                    candidates.update(preferred[token] or billing[token])
         if len(candidates) == 1:
             result.linked.setdefault(next(iter(candidates)), []).append(credit)
         else:
@@ -144,7 +186,7 @@ def _billing(
 
 
 async def creator_memberships(
-    db: AsyncSession, ids: Sequence[int]
+    db: AsyncSession, ids: Sequence[int], *, choices: dict[int, Policy] | None = None
 ) -> tuple[dict[int, Billing], dict[int, Group]]:
     data: dict[int, list[Claim]] = defaultdict(list)
     saved: dict[int, list[Saved]] = defaultdict(list)
@@ -168,11 +210,12 @@ async def creator_memberships(
                 CreatorCredit.role,
                 CreatorCredit.scope,
                 CreatorCredit.source,
+                IssueExternalIdentity.external_id,
             )
             .distinct()
         )
-        for iid, pid, by, role, scope, source in await db.execute(verified):
-            data[iid].append((pid, by, role, scope, source))
+        for iid, pid, by, role, scope, source, external in await db.execute(verified):
+            data[iid].append((pid, by, role, scope, source, external))
     groups: dict[int, Group] = {}
     pending: set[tuple[int, int]] = set()
     if data:
@@ -184,7 +227,8 @@ async def creator_memberships(
             for e in edges
             if e.state == "suggested" and not e.blocked
         }
-    choices = await policies(db, ids, "credits")
+    if choices is None:
+        choices = await policies(db, ids, "credits")
     return {i: _billing(saved[i], data[i], groups, pending, choices[i]) for i in ids}, groups
 
 

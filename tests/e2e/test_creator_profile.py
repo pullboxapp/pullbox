@@ -61,6 +61,8 @@ def test_creator_profile_navigation(authed_page, seeded_server):
     dialog.get_by_role("button", name="Next").click()
     expect(dialog.get_by_role("link", name="The Secret #51", exact=True)).to_be_visible()
     expect(dialog.get_by_role("link")).to_have_count(1)
+    # The replacement controls are visible before HTMX binds their click handlers.
+    expect(dialog.locator("#creator-issue-list.htmx-settling")).to_have_count(0)
     dialog.get_by_role("button", name="Editor", exact=True).click()
     expect(dialog.get_by_role("link", name="The Secret #52", exact=True)).to_be_visible()
     expect(dialog.get_by_role("button", name="Previous")).to_have_count(0)

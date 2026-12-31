@@ -42,9 +42,9 @@ from pullbox.schemas.metadata_sources import (
 from pullbox.services import (
     character_checks,
     creator_index,
-    creator_profiles,
     creator_registry,
     locg_cache,
+    relationship_projection,
 )
 from pullbox.services.character_registry import index_issue_cast, index_stories, issue_credits
 from pullbox.services.editor_observations import Binding
@@ -226,19 +226,47 @@ def _query(
     if issue_id is not None:
         query = query.where(Issue.id == issue_id)
     if missing_coverage:
-        # Use the same verified, non-supplemental coverage as the creator cards.
-        billed = select(IssueCreator.issue_id)
-        covered = (
-            creator_profiles.verified_credits()
-            .where(CreatorCredit.scope.not_in(("preview", "supplement")))
-            .with_only_columns(Issue.id)
-            .correlate(None)
-        )
-        if issue_id is not None:
-            billed = billed.where(IssueCreator.issue_id == issue_id)
-            covered = covered.where(Issue.id == issue_id)
-        query = query.where(Issue.id.in_(billed), Issue.id.not_in(covered))
+        # These are candidates only. A different provider's roster does not
+        # establish that the saved bylines have navigation targets.
+        query = query.where(Issue.id.in_(select(IssueCreator.issue_id)))
     return query
+
+
+async def _coverage_proofs(db: AsyncSession, rows: list[_Link]) -> dict[int, str]:
+    """Bind the preview to unresolved library credits, not just the issue link."""
+    choices = await relationship_projection.policies(db, list({r.id for r in rows}), "credits")
+    eligible = []
+    for row in rows:
+        policy = choices[row.id]
+        if policy.unreadable or policy.cleared:
+            continue
+        if policy.has_provider and (
+            row.source != policy.source or row.external_id != policy.external_id
+        ):
+            continue
+        eligible.append(row)
+    if not eligible:
+        return {}
+
+    billing, _ = await relationship_projection.creator_memberships(
+        db, sorted({r.id for r in eligible}), choices=choices
+    )
+    proofs = {}
+    for row in eligible:
+        saved = billing[row.id]
+        policy = saved.policy
+        # For legacy or file-only names keep the original no-main-credits
+        # rule. There is no accepted provider to prefer over another.
+        if not policy.has_provider and saved.evidence:
+            continue
+        missing = [
+            (credit.name, credit.role, review)
+            for credit, review in saved.local
+            if not policy.credits or credit in policy.credits
+        ]
+        if missing:
+            proofs[row.binding.id] = _digest((policy.source, policy.external_id, missing))
+    return proofs
 
 
 def _link(row: Any, sources: dict[str, tuple[int, int]]) -> _Link | None:
@@ -524,9 +552,15 @@ async def preview(
     stream = await db.stream(query.execution_options(yield_per=200))
     async for batch in stream.partitions(200):
         rows = [r for row in batch if (r := _link(row, sources))]
+        if missing_coverage:
+            proofs = await _coverage_proofs(db, rows)
+            rows = [row for row in rows if row.binding.id in proofs]
+            if not rows:
+                continue
         for target in await _batch(db, rows, plan, checksum or "", creators):
             if missing_coverage:
                 target["missing_coverage"] = True
+                target["coverage_proof"] = proofs[target["binding"]["id"]]
             digest.update(_digest(target).encode())
             if page is None or plan.missing // PAGE_SIZE == page - 1:
                 plan.targets.append(target)
@@ -602,7 +636,11 @@ async def _current(
             return None
         current = member.target(target["mode"], target["proof"])
         if missing:
+            proofs = await _coverage_proofs(db, [member])
+            if member.binding.id not in proofs:
+                return None
             current["missing_coverage"] = True
+            current["coverage_proof"] = proofs[member.binding.id]
         if current != target:
             return None
         if target["mode"] == "local":

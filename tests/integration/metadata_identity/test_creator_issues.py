@@ -126,30 +126,41 @@ async def evidence(factory):
     return sid, iid
 
 
-async def test_creator_coverage_across_providers(lookup):
+async def test_creator_coverage_across_providers(lookup, monkeypatch):
     from pullbox.schemas.creator import billing
-    from pullbox.services.character_discovery import _query
+    from pullbox.services import character_discovery
     from pullbox.services.creator_registry import index_credits
 
     factory, _ = lookup
-    _, iid = await evidence(factory)
-    # A different provider's main credit covers this issue, but a preview alone does not.
-    query = _query(creators=True, missing_coverage=True).where(
-        Issue.id == iid, Link.identity_namespace == "gcd"
+    sid, iid = await evidence(factory)
+    monkeypatch.setattr(
+        character_discovery, "_sources", AsyncMock(return_value={"gcd_local": (1, 1)})
     )
+
+    # With no accepted source, a different provider's main credit covers
+    # this issue. Check the final saved-credit preview, not the SQL shortlist.
     async with factory.begin() as db:
-        assert await db.scalar(query) == iid
+
+        async def targets():
+            plan = await character_discovery.preview(
+                db, sid, 1, page=None, creators=True, missing_coverage=True
+            )
+            assert not plan.online
+            return [(t["id"], t["source"], t["mode"]) for t in plan.targets]
+
+        expected = [(iid, "gcd_local", "saved")]
+        assert await targets() == expected
         entries = ()
         for scope in ("preview", "supplement", "story"):
             entries += billing("71", "Writer", "Writer", scope=scope)
             await index_credits(db, iid, "locg", "100", "42", entries)
-            assert await db.scalar(query) == (None if scope == "story" else iid)
+            assert await targets() == ([] if scope == "story" else expected)
         await db.execute(
             update(Link)
             .where(Link.issue_id == iid, Link.identity_namespace == "locg")
             .values(verification_state="stale")
         )
-        assert await db.scalar(query) == iid
+        assert await targets() == expected
 
 
 async def test_index_uses_explicit_people_and_bound_parents_only(lookup, monkeypatch):
