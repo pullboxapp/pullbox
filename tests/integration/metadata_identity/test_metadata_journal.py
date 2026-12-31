@@ -47,7 +47,15 @@ def test_manual_sources_and_pinned_inheritance_are_not_provider_refreshes():
 
 
 @pytest.mark.parametrize("kind", list(Kind))
-async def test_journal_tracks_only_committed_deltas_and_protection(identity_probe_db, kind):
+async def test_journal_tracks_only_committed_deltas_and_protection(
+    identity_probe_db, kind, monkeypatch
+):
+    from pullbox.services import metadata_journal
+
+    # A previous API fixture can have cached a processor chain before capture_logs.
+    monkeypatch.setattr(
+        metadata_journal, "logger", structlog.wrap_logger(None, cache_logger_on_first_use=False)
+    )
     _, factory, _ = identity_probe_db
     iid = await seed(factory, kind)
     initial = snapshot(kind, "secret-title-canary")

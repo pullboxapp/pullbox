@@ -76,6 +76,7 @@ from pullbox.services.metadata_identity_attachment import (
     confirm_locg_catalog,
 )
 from pullbox.services.metadata_imprints import ensure_imprints
+from pullbox.services.metadata_series_adoption import persist_adoption_series_baseline
 from pullbox.services.metadata_service import MetadataService, classify_issue_metadata
 from pullbox.services.publication_classification import record_locg_issue
 from pullbox.services.publisher_registry import resolve_publisher
@@ -451,22 +452,18 @@ async def _adopt(
             require_current_ownership=True,
         )
     await _save_date_origins(session, issues, selection, now)
-    if selection.series.overview:
-        values = profile_values(selection.series)
-        if owner:
-            values["publisher"] = owner.name
-            if owner.imprint:
-                values["imprint"] = owner.imprint
-        snapshot = MetadataSnapshot(
-            entity_kind=MetadataEntityKind.SERIES, identities=(parent,), values=MetadataValues()
-        )
-        baseline = supplement(snapshot, values, now)
-        series.description = baseline.values.description
-        series.year_end = baseline.values.year_end
-        series.language = baseline.values.language
-        await save_metadata_baselines(
-            session, [MetadataBaselineWrite(series.id, baseline)], workflow="add"
-        )
+    values = profile_values(selection.series)
+    if owner:
+        values["publisher"] = owner.name
+        if owner.imprint:
+            values["imprint"] = owner.imprint
+    snapshot = MetadataSnapshot(
+        entity_kind=MetadataEntityKind.SERIES, identities=(parent,), values=MetadataValues()
+    )
+    baseline = supplement(snapshot, values, now)
+    series.description = baseline.values.description
+    series.year_end = baseline.values.year_end
+    series.language = baseline.values.language
     await remember_selection(session, series.id, selection.series)
     await remember_addresses(
         session,
@@ -487,6 +484,7 @@ async def _adopt(
     await MetadataService.classify_and_link_series(
         session, series, preserve_provider_type=bool(selection.volume_format)
     )
+    await persist_adoption_series_baseline(session, series, baseline)
     await _associate_editions(session, series, selection)
     return series, parent
 

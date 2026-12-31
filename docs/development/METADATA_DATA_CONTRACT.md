@@ -39,7 +39,11 @@ must be explainable from persisted library state without contacting a provider.
    eligible field, take the best usable value, falling through independent
    gaps. A lower source cannot downgrade an accepted higher-priority value
    just because a request failed. No rank can override an identity, printing,
-   ownership or safety conflict. Changing order alone does not rewrite data.
+   ownership or safety conflict. Changing order alone does not rewrite data
+   or change which publication facts and sources appear on read. Record
+   the order when accepting competing verified observations. Where older
+   observations agree but no selection was recorded, show **Verified providers**
+   rather than attributing the choice to today's highest-ranked provider.
 5. **Inheritance and derivation.** An explicit accepted value wins. An
    intentional protected blank stops fallback. Otherwise use only a documented,
    unambiguous inherited value, then a permitted derivation, else empty. Resolve
@@ -54,6 +58,11 @@ must be explainable from persisted library state without contacting a provider.
    user-added and excluded relationships individually until reset; keep
    unrelated relationships eligible for discovery. Confirm any shared spelling
    correction affecting locked records separately and preserve the locks.
+   Show **Library** for a populated value with no matching source history.
+   Use **Custom** for a recorded manual edit, including an unlocked one.
+   Preserve the actual source of a copied or pinned choice, and distinguish
+   Pullbox-derived values from provider data. A blank has no source value;
+   report its protection separately.
 7. **Consistent consumers.** Reopening the editor, details, lists, search,
    filtering, reports, exports and supported file fields must agree on the
    effective library value for the same scope and revision. Formatting, masking,

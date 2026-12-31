@@ -31,7 +31,7 @@ from pullbox.services.metadata_baselines import (
     save_metadata_baselines,
 )
 from pullbox.services.metadata_editor_origins import (
-    origin_label,
+    accepted_label,
     retained_source,
     verified_selection,
 )
@@ -215,16 +215,9 @@ async def arc_metadata_editor(
         origin = origins.get(key)
         if not current[key]:
             labels[key] = None
-        elif (
-            origin
-            and origin.copied_from
-            and (key in edited or (previous and getattr(previous.values, key) == current[key]))
-        ):
-            labels[key] = origin_label(origin)
-        elif key in protected or (origin and origin.provider_managed):
-            labels[key] = "Custom"
         else:
-            labels[key] = origin_label(origin) if origin else None
+            matches = key in edited or (previous and getattr(previous.values, key) == current[key])
+            labels[key] = accepted_label(origin if matches else None)
     return ArcEditorState(
         revision=arc.revision,
         title=arc.name,

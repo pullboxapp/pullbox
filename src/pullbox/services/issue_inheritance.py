@@ -27,9 +27,12 @@ class IssueDefault(NamedTuple):
     scope: Literal["series", "stories"]
     source: EditorSource | None
     derived: bool = False
+    corroborated: bool = False
 
     @property
     def label(self) -> str:
+        if self.corroborated:
+            return "Series (verified providers)"
         if self.derived:
             return "Series (derived from library classification)"
         return inherited_source_label(self.scope, self.source)
@@ -94,7 +97,9 @@ def issue_defaults(
                 source = MetadataSource(raw)
             elif raw == "library":
                 source = series_sources.get(key)
-            result[key] = IssueDefault(value, "series", source, derived=raw == "legacy")
+            result[key] = IssueDefault(
+                value, "series", source, derived=raw == "legacy", corroborated=raw == "corroborated"
+            )
     defaults = {
         key: default
         for key, default in result.items()

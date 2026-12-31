@@ -630,7 +630,16 @@ async def test_issue_comparison_survives_cache_loss_but_not_link_revision(
     assert failed["status"] == "rate_limited" and failed["notice"]
     assert failed["values"] == first["values"] and failed["checked_at"] == first["checked_at"]
     assert failed["proofs"] == first["proofs"]
-    assert (await client.get(editor + "/library")).json() == before
+    after = (await client.get(editor + "/library")).json()
+    # Discovery adds an option, not a saved cast member or an accepted field.
+    options = after.pop("character_options")
+    original = before.pop("character_options")
+    assert after == before
+    assert options.pop("revision") != original.pop("revision")
+    assert original.pop("profiles") == []
+    (logan,) = options.pop("profiles")
+    assert (logan["name"], logan["label"]) == ("Logan", "Metron #32")
+    assert options == original
     async with sec_db.begin() as db:
         saved = (await db.scalars(select(IssueProviderObservation))).one()
         assert not {"image_url", "resource_url", "proofs"} & saved.values_json.keys()

@@ -41,7 +41,7 @@ async def test_series_publication_choices_survive_refresh_and_do_not_leak_to_iss
                         "protect_from_refresh": False,
                     },
                     "country": {"action": "set", "value": "CA", "protect_from_refresh": False},
-                    "publication_frequency": {"action": "set", "value": "Weekly"},
+                    "publication_frequency": {"action": "set", "value": "every week"},
                     "binding": {"action": "clear"},
                 },
             }
@@ -60,6 +60,7 @@ async def test_series_publication_choices_survive_refresh_and_do_not_leak_to_iss
     assert state.issues[0].values.genres is None and state.issues[0].values.keywords is None
     assert state.series.values.country == "CA"
     assert state.series.values.publication_frequency == "Weekly"
+    assert state.series.baseline.values.publication_frequency == "Weekly"
     assert state.issues[0].values.publication_frequency is None
     assert any(o.field == "binding" and o.user_override for o in state.series.baseline.origins)
 
@@ -84,7 +85,8 @@ async def test_review_shows_the_saved_field_source_not_the_linked_provider(ident
         assert fields["series.title"].current == data.series.title
         assert fields["series.title"].proposed == "Proposed title"
         assert fields["series.description"].overridden
-        assert fields["series.description"].current_source_label == "Custom"
+        # Drift is protected, but doesn't prove that the user made the correction.
+        assert fields["series.description"].current_source_label == "Library"
         assert fields["series.issue_count"].current_source_label == "Pullbox (issue catalog)"
         assert not fields["series.issue_count"].editable
         assert fields["series.language"].current_source_label is None

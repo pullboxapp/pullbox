@@ -271,7 +271,7 @@ async def _link_gcd(db, sid):
     await db.flush()
 
 
-async def test_source_priority_is_dynamic_and_conflicts_are_not_silently_combined(
+async def test_priority_is_applied_on_acceptance_not_on_reads(
     identity_probe_db,
 ):
     _, factory, _ = identity_probe_db
@@ -304,10 +304,37 @@ async def test_source_priority_is_dynamic_and_conflicts_are_not_silently_combine
         )
         metron.priority = 99
         await db.flush()
+        assert (await _load_series_response(db, sid)).classification == result
+        assert (await registry_publications(db, targets))[sid] == first
+        assert not db.dirty
+        await record_series(db, sid, [gcd])
         result = (await _load_series_response(db, sid)).classification
         assert result.binding == "trade_paperback" and result.sources["binding"] == "gcd_api_v2"
         second = (await registry_publications(db, targets))[sid]
         assert second.label == "Graphic Novel" and "Trade Paperback" in second.description
+        assert not db.dirty
+
+
+async def test_legacy_agreement_does_not_invent_a_preferred_provider(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    data = bundle(numbers=("1",))
+    data.series.series_type = "hardcover"
+    async with factory.begin() as db:
+        sid = (await adopt_source_series_bundle(db, data)).series.id
+        await _link_gcd(db, sid)
+        gcd = gcd_series({"id": 999, "name": "Example", "binding": "hardcover"})
+        await record_series(db, sid, [gcd])
+        iid = await db.scalar(select(Issue.id).where(Issue.series_id == sid))
+        assert (await read_issue_library(db, iid)).source_labels[
+            "publication_binding"
+        ] == "Series (Metron)"
+        for row in await db.scalars(select(PublicationClassification)):
+            row.raw_labels = {k: v for k, v in row.raw_labels.items() if k != "accepted_order"}
+        await db.flush()
+        facts = (await _load_series_response(db, sid)).classification
+        assert facts.binding == "hardcover" and facts.sources["binding"] == "corroborated"
+        form = await read_issue_library(db, iid)
+        assert form.source_labels["publication_binding"] == "Series (verified providers)"
         assert not db.dirty
 
 

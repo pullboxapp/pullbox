@@ -210,7 +210,7 @@ async def compare_issue_sources(
             before, remote=True, cursor=locg_cursor, force=locg_refresh
         )
         await recheck()
-        await experimental.remember(session)
+        await experimental.remember(session, accept_publication=False)
         return Comparison(sources=[page], can_fetch=True)
 
     retained = await observations.retained(session, bindings, ProviderIssueRead)
@@ -348,10 +348,10 @@ async def compare_issue_sources(
     await remember_metron_pages(session, ((issue_id, profile) for profile, _ in fetched))
     for profile, checked in fetched:
         await observations.remember(session, bindings, profile, checked)
-    await save_issue_catalog(session, issue_id, catalogs)
+    await save_issue_catalog(session, issue_id, catalogs, accept_publication=False)
     await gcd_variants.save_variants(session, issue_id, variants)
     if experimental:
-        await experimental.remember(session)
+        await experimental.remember(session, accept_publication=False)
     return Comparison(
         sources=list(rows),
         can_fetch=experimental is not None

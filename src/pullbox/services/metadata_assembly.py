@@ -172,6 +172,8 @@ def supplement(
     values = snapshot.values.model_dump()
     origins = {o.field: o for o in snapshot.origins}
     for field, value in fields.items():
+        if field == "publication_frequency" and isinstance(value, str):
+            value = normalize_frequency(value)
         if field in SERIES_CODES and snapshot.entity_kind == MetadataEntityKind.SERIES:
             normalize = SERIES_CODES[field]
             saved = getattr(snapshot.values, field)

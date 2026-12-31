@@ -45,6 +45,22 @@ def origin(snapshot, field):
     return next(item for item in snapshot.origins if item.field == field)
 
 
+@pytest.mark.parametrize("raw, expected", [("monthly", "Monthly"), ("bimonthly", "bimonthly")])
+def test_supplement_accepts_standard_frequency_without_rewriting_the_offer(raw, expected):
+    from pullbox.services.metadata_assembly import supplement
+
+    base = MetadataSnapshot(
+        entity_kind=Kind.ISSUE,
+        identities=(identity(Source.GCD_LOCAL, Kind.ISSUE),),
+        values=MetadataValues(),
+    )
+    offer = {"publication_frequency": raw}
+    result = supplement(base, offer, NOW, source=Source.GCD_LOCAL)
+    assert result.values.publication_frequency == expected
+    assert origin(result, "publication_frequency").managed_source == Source.GCD_LOCAL
+    assert offer["publication_frequency"] == raw and base.values.publication_frequency is None
+
+
 @pytest.mark.parametrize("count", [-1, 1000001, 1000000000])
 def test_out_of_range_series_count_is_advisory_and_raw_evidence_is_preserved(count):
     candidate = row(METRON).model_copy(update={"issue_count": count})

@@ -12,7 +12,7 @@ from pullbox.core.metadata_identity import (
     MetadataSource,
 )
 from pullbox.core.publication import PUBLICATION_FIELDS
-from pullbox.schemas.metadata_snapshot import FieldOrigin
+from pullbox.schemas.metadata_snapshot import FieldOrigin, MetadataValues
 from pullbox.schemas.metadata_sources import (
     ComparisonSource,
     EditorSelection,
@@ -269,6 +269,8 @@ def origin_label(origin: FieldOrigin) -> str | None:
 
 def publication_source(facts: PublicationRead, field: str) -> str | None:
     source = facts.sources.get(PUBLICATION_FIELDS[field])
+    if source == "corroborated":
+        return "Verified providers"
     if source == "legacy":
         return "Derived from library classification"
     if source in {"import", "locg"}:
@@ -278,23 +280,27 @@ def publication_source(facts: PublicationRead, field: str) -> str | None:
     return None
 
 
+def accepted_label(origin: FieldOrigin | None) -> str:
+    """A lock controls replacement, not attribution. Unknown history is not a manual edit."""
+    if origin:
+        if label := origin_label(origin):
+            return label
+        if origin.user_override or origin.provider_managed:
+            return "Custom"
+    return "Library"
+
+
 def saved_field_sources(state: RefreshEntityState) -> dict[str, str]:
     baseline = state.baseline
+    origins = {o.field: o for o in baseline.origins} if baseline else {}
     labels: dict[str, str] = {}
-    if baseline is None:
-        return labels
-    for origin in baseline.origins:
-        current = getattr(state.values, origin.field)
-        if (
-            missing_metadata_value(current)
-            or current != getattr(baseline.values, origin.field)
-            or (
-                origin.field in state.overrides
-                and not origin.copied_from
-                and not origin.pinned_from
-            )
-        ):
+    for key in MetadataValues.model_fields:
+        current = getattr(state.values, key)
+        if missing_metadata_value(current):
             continue
-        if label := origin_label(origin):
-            labels[origin.field] = label
+        origin = origins.get(key) if baseline and current == getattr(baseline.values, key) else None
+        if key in state.overrides and not origin:
+            labels[key] = "Custom"
+        else:
+            labels[key] = accepted_label(origin)
     return labels

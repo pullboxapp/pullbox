@@ -148,6 +148,16 @@ async def test_locg_explicit_fetch_and_saved_origin(linked, authenticated_client
     assert (await client.get(editor + "/library")).json()["source_labels"]["page_count"] == "LOCG"
 
 
+async def test_fetch_offers_a_binding_without_accepting_it(linked, authenticated_client):
+    reader, editor = linked
+    reader.issue_details.return_value = IssueDetails(edition_format="Hardcover")
+    before = (await authenticated_client.get(editor + "/library")).json()
+    row = await fetch(authenticated_client, editor)
+    assert row["values"]["publication_binding"] == "hardcover"
+    after = (await authenticated_client.get(editor + "/library")).json()
+    assert_only_verified_page_added(before, after)
+
+
 @pytest.mark.parametrize("market, expected", [("US", "4.99 USD"), ("CA", None), (None, None)])
 async def test_locg_dollar_price_for_verified_us_printing(
     linked, authenticated_client, sec_db, market, expected

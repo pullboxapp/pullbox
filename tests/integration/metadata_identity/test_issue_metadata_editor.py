@@ -110,8 +110,8 @@ async def test_editor_refresh_respects_only_explicit_field_actions(
             summary = next(
                 field for field in preview.editor_fields if field.key == "issue.description"
             )
-            assert summary.current_source_label == (
-                None if action in {"custom", "clear"} else "Metron"
+            assert summary.current_source_label == {"custom": "Custom", "clear": None}.get(
+                action, "Metron"
             )
             assert summary.overridden is (action in {"custom", "clear"})
         assert path.read_bytes() == after_edit

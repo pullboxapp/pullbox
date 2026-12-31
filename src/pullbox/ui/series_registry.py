@@ -8,9 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.publication import publication_label
 from pullbox.schemas.publication import PublicationRead
-from pullbox.services.metadata_assembly import FieldPriority
 from pullbox.services.metadata_baselines import MetadataBaselineConflictError
-from pullbox.services.metadata_sources import read_source_policies
 from pullbox.services.publication_classification import PublicationTarget, classifications
 from pullbox.ui.detail_metadata import publication_labels
 
@@ -38,12 +36,11 @@ async def registry_publications(
 ) -> dict[int, RegistryPublication]:
     if not targets:
         return {}
-    priority = FieldPriority(await read_source_policies(session))
     labels: dict[int, RegistryPublication] = {}
 
     async def resolve(batch: tuple[PublicationTarget, ...]) -> None:
         try:
-            values = await classifications(session, batch, editor=True, priority=priority)
+            values = await classifications(session, batch, editor=True)
         except MetadataBaselineConflictError:
             # Isolate bad evidence without guessing through a possible protected blank.
             if len(batch) > 1:

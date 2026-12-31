@@ -169,7 +169,7 @@ def _issue_data(
     defaults = issue_defaults(state, facts)
     inherited = inherited_arcs(member)
     if inherited:
-        labels["story_arcs"] = "Story arcs"
+        labels["story_arcs"] = "Tracked story arcs"
     data: Data = {
         "creators": creators,
         "universes": [u.model_dump() for u in v.universes or ()],

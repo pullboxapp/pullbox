@@ -1436,13 +1436,7 @@ def prepare_issue_editor(
                     and len(options) < (2 if field in SINGLE_DOCUMENT else 3)
                 ),
                 selected=key in effective,
-                origin=(
-                    "Manual correction"
-                    if previous and previous.user_override
-                    else previous.source.value
-                    if previous and previous.source
-                    else "Library"
-                ),
+                origin=issue_sources.get(field, "None"),
                 reason=locked_reason
                 or (
                     "Set the publisher in the series editor before adding or keeping an imprint. "

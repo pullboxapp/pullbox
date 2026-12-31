@@ -1,4 +1,4 @@
-"""Verified observations follow their links. Resolve defaults only on detail reads."""
+"""Accept verified publication evidence on writes. Resolve inheritance on reads."""
 
 from __future__ import annotations
 
@@ -105,6 +105,37 @@ def _refresh_reconciled(row: Record, labels: dict[str, str], fresh: PublicationF
             setattr(row, key, value)
 
 
+async def _accept_order(
+    session: AsyncSession, link: Link, source: PrioritySource, *, can_refresh: bool
+) -> str:
+    """Keep the decision with the active observations, separate from their provider labels."""
+    issue = isinstance(link, IssueExternalIdentity)
+    local_id = link.issue_id if isinstance(link, IssueExternalIdentity) else link.series_id
+    rows = (await _observations(session, {local_id}, issue=issue, lock=True)).get(local_id, [])
+    if not can_refresh and any(row.source == source for row in rows):
+        return ""
+    contenders = {row.source for row in rows} | {str(source)}
+    if len(contenders) == 1:
+        return ""
+    priority = FieldPriority(await read_source_policies(session))
+
+    def rank(name: str) -> tuple[int, bool, str]:
+        return priority.rank(
+            "locg" if name == "locg" else MetadataSource(name), MetadataDomain.CORE
+        )
+
+    order = ",".join(sorted(contenders, key=rank))
+    # Each surviving link must retain the decision if another is unlinked.
+    changed = []
+    for row in rows:
+        if row.source != source and row.raw_labels.get("accepted_order") != order:
+            row.raw_labels = {**row.raw_labels, "accepted_order": order}
+            changed.append(row)
+    if changed:
+        await session.flush(changed)
+    return order
+
+
 async def _record(
     session: AsyncSession, link: Link, source: PrioritySource, **labels: str | None
 ) -> None:
@@ -121,6 +152,15 @@ async def _record(
     facts = _facts(values)
     if not any(facts.model_dump().values()) and not values.get("publication"):
         return
+    # Listing a volume again must not replace the full detail from the same link.
+    can_refresh = bool(
+        source != "locg"
+        or not isinstance(link, IssueExternalIdentity)
+        or labels.get("label")
+        or labels.get("construction")
+    )
+    if order := await _accept_order(session, link, source, can_refresh=can_refresh):
+        values["accepted_order"] = order
     payload = {
         **facts.model_dump(mode="json", exclude={"distribution"}),
         "external_id": link.external_id,
@@ -130,13 +170,6 @@ async def _record(
     insert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
     statement = insert(Record).values({owner.key: link.id, "source": source, **payload})
     changed = (Record.external_id != link.external_id) | (Record.identity_revision != link.revision)
-    # Listing a volume again must not replace the full detail from the same link.
-    can_refresh = (
-        source != "locg"
-        or not isinstance(link, IssueExternalIdentity)
-        or labels.get("label")
-        or labels.get("construction")
-    )
     reconciled = Record.raw_labels["reconciled"].as_string().is_not(None)
     if can_refresh:
         changed = changed | (
@@ -266,13 +299,13 @@ async def record_locg_issue(
 
 
 async def _observations(
-    session: AsyncSession, local_ids: set[int], *, issue: bool
+    session: AsyncSession, local_ids: set[int], *, issue: bool, lock: bool = False
 ) -> dict[int, list[Record]]:
     if not local_ids:
         return {}
     owner = IssueExternalIdentity if issue else SeriesExternalIdentity
     key = IssueExternalIdentity.issue_id if issue else SeriesExternalIdentity.series_id
-    rows = await session.execute(
+    query = (
         select(key, Record)
         .select_from(Record)
         .join(owner)
@@ -283,6 +316,14 @@ async def _observations(
             owner.revision == Record.identity_revision,
         )
     )
+    if lock:
+        # A sibling may have gained reconciled fields since the last read.
+        query = (
+            query.order_by(Record.id)
+            .with_for_update(of=Record)
+            .execution_options(populate_existing=True)
+        )
+    rows = await session.execute(query)
     result: dict[int, list[Record]] = {}
     for local_id, record in rows:
         result.setdefault(local_id, []).append(record)
@@ -324,8 +365,7 @@ async def import_publications(
 
 
 class _Resolved:
-    def __init__(self, priority: FieldPriority):
-        self.priority = priority
+    def __init__(self) -> None:
         self.values: dict[str, object] = {}
         self.sources: dict[str, str] = {}
         self.conflicts: set[str] = set()
@@ -333,11 +373,11 @@ class _Resolved:
         self.series_distribution: tuple[object, str] | None = None
 
     def apply(self, rows: list[Record], *, issue: bool) -> None:
-        def rank(row: Record) -> tuple[int, bool, str]:
-            source: PrioritySource = "locg" if row.source == "locg" else MetadataSource(row.source)
-            return self.priority.rank(source, MetadataDomain.CORE)
-
-        rows.sort(key=rank)
+        # Older observations predate recorded priority. Never infer their decision
+        # from today's settings or the database's incidental result ordering.
+        orders = {r.raw_labels["accepted_order"] for r in rows if "accepted_order" in r.raw_labels}
+        order = next(iter(orders)).split(",") if len(orders) == 1 else []
+        rows.sort(key=lambda r: (order.index(r.source) if r.source in order else len(order), r.id))
         observations = [(row.source, _facts(row.raw_labels)) for row in rows]
         for key in PublicationFacts.model_fields:
             evidence = [(source, getattr(r, key)) for source, r in observations if getattr(r, key)]
@@ -348,6 +388,8 @@ class _Resolved:
                 value = tuple(dict.fromkeys(t for _, types in evidence for t in types))
             elif any(item != value for _, item in evidence[1:]):
                 self.conflicts.add(key)
+            if not order and len(evidence) > 1 and all(v == value for _, v in evidence):
+                source = "corroborated"
             self.values[key] = value
             self.sources[key] = source
             if issue:
@@ -507,12 +549,10 @@ async def classifications(
     editor: bool,
     issue_values: dict[int, SavedMetadataBaseline] | None = None,
     include_registered_file: bool = True,
-    priority: FieldPriority | None = None,
 ) -> list[PublicationRead]:
     """Resolve a page in input order, with no per-issue queries or provider requests."""
     if not targets:
         return []
-    priority = priority or FieldPriority(await read_source_policies(session))
     series_ids = {t.series_id for t in targets}
     issue_ids = {t.issue_id for t in targets if t.issue_id is not None}
     series_rows = await _observations(session, series_ids, issue=False)
@@ -543,7 +583,7 @@ async def classifications(
     for target in targets:
         sid, issue_id = target.series_id, target.issue_id
         if sid not in runs:
-            run = _Resolved(priority)
+            run = _Resolved()
             run.apply(series_rows.get(sid, []), issue=False)
             run.physical(series_values.get(sid), "binding", target.binding)
             if editor:
@@ -553,7 +593,7 @@ async def classifications(
         if issue_id is None:
             results.append(run.read())
             continue
-        result = _Resolved(priority)
+        result = _Resolved()
         result.values = run.values.copy()
         result.sources = run.sources.copy()
         # A run's volume is not the sequence number of an individual book.

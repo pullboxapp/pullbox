@@ -30,6 +30,7 @@ from pullbox.core.publication import (
     publication_choices,
     publication_label,
 )
+from pullbox.core.publication_frequency import normalize_frequency
 from pullbox.core.series_codes import SERIES_CODES
 from pullbox.core.series_sidecar import read_series_sidecar, render_series_sidecar
 from pullbox.core.source_sidecars import parse_source_sidecar
@@ -262,6 +263,8 @@ def _validated(field: str, value: object) -> object:
             raise ValueError(f"Enter a valid {label.lower()}.")
         if field not in {"description", "publication_notes"}:
             value = value.strip()
+        if field == "publication_frequency":
+            value = normalize_frequency(value)
     if value is None and field in REQUIRED:
         raise ValueError(f"{label} cannot be cleared.")
     if field in SERIES_CODES and value is not None:
@@ -530,11 +533,8 @@ async def prepare_series_editor(
                 source_label = publication_source(facts, field)
         if missing_metadata_value(current):
             source_label = None
-        elif (
-            not source_label and previous and (previous.user_override or previous.provider_managed)
-        ):
-            # Unlocked editor values remain custom until a provider replaces them.
-            source_label = "Custom"
+        elif not source_label:
+            source_label = "Library"
         edit = review.edits.get(type_cast("EditableSeriesField", field))
         if edit is not None and field in edited_fields:
             if edit.action == "reset":

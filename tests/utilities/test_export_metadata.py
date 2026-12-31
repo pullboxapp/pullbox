@@ -191,7 +191,50 @@ async def test_export_inheritance_protection_edition_and_exact_counts(
     assert two["issue_number_text"] == "2A"
     assert two["issue_title_source"] == "Library"
     assert two["issue_description_source"] == "LOCG"
+    from pullbox.services.issue_library_editor import read_issue_library
+
+    reopened = await read_issue_library(db_session, other.id)
+    assert reopened.source_labels["title"] == two["issue_title_source"]
+    assert reopened.source_labels["description"] == two["issue_description_source"]
     assert not db_session.dirty
+
+
+@pytest.mark.asyncio
+async def test_unlocked_custom_issue_attribution_survives_export(db_session: AsyncSession) -> None:
+    from pullbox.services.issue_library_editor import read_issue_library
+
+    series = Series(title="Test", sort_title="Test")
+    db_session.add(series)
+    await db_session.flush()
+    issue = Issue(series_id=series.id, issue_number=1, title="My title")
+    db_session.add(issue)
+    await db_session.flush()
+    kind = MetadataEntityKind.ISSUE
+    snapshot = MetadataSnapshot(
+        entity_kind=kind,
+        identities=(),
+        values=MetadataValues(title=issue.title),
+        origins=(
+            FieldOrigin(
+                field="title",
+                domain=field_domain(kind, "title"),
+                observed_at=datetime.now(UTC),
+                provider_managed=True,
+            ),
+        ),
+    )
+    db_session.add(
+        IssueMetadataBaseline(
+            issue_id=issue.id,
+            revision=1,
+            snapshot_json=snapshot.model_dump_json(),
+        )
+    )
+    await db_session.flush()
+    editor = await read_issue_library(db_session, issue.id)
+    (record,) = await export_records(db_session, ["issue_title", "issue_title_source"], "issues")
+    assert "title" not in editor.protected_fields
+    assert editor.source_labels["title"] == record["issue_title_source"] == "Custom"
 
 
 @pytest.mark.asyncio

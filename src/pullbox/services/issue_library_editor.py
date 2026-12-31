@@ -256,7 +256,7 @@ def library_read(
         source_labels={
             key: inherited[key].label
             if key in inherited
-            else sources.get(key, "Custom")
+            else sources.get(key, "Library")
             if value
             else "None"
             for key, value in values.items()

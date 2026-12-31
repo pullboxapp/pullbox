@@ -839,6 +839,19 @@ async def persist_adoption_series_baseline(
     series.volume = snapshot.values.volume
     series.volume_count = snapshot.values.volume_count
     series.language = snapshot.values.language
+    snapshot = with_series_defaults(series, snapshot)
+    saved = await load_metadata_baseline(session, MetadataEntityKind.SERIES, series.id)
+    if saved is None or saved.snapshot != snapshot:
+        await save_metadata_baselines(
+            session,
+            [MetadataBaselineWrite(series.id, snapshot, saved.revision if saved else 0)],
+            workflow="add",
+        )
+    return snapshot
+
+
+def with_series_defaults(series: Series, snapshot: MetadataSnapshot) -> MetadataSnapshot:
+    """Use the finalized catalog, classification and lifecycle, not a provider guess."""
     values = snapshot.values.model_dump()
     origins = {origin.field: origin for origin in snapshot.origins}
     now = datetime.now(UTC)
@@ -885,18 +898,10 @@ async def persist_adoption_series_baseline(
         if values[field] != value:
             values[field] = value
             origins[field] = derived[field]
-    snapshot = MetadataSnapshot.model_validate(
+    return MetadataSnapshot.model_validate(
         {
             **snapshot.model_dump(),
             "values": MetadataValues.model_validate(values),
             "origins": tuple(origins.values()),
         }
     )
-    saved = await load_metadata_baseline(session, MetadataEntityKind.SERIES, series.id)
-    if saved is None or saved.snapshot != snapshot:
-        await save_metadata_baselines(
-            session,
-            [MetadataBaselineWrite(series.id, snapshot, saved.revision if saved else 0)],
-            workflow="add",
-        )
-    return snapshot

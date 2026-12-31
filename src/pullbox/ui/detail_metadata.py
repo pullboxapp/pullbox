@@ -216,9 +216,7 @@ async def _resolve(session: AsyncSession, series: Series, issue: Issue | None) -
         issue.id if issue else None,
         issue.issue_type if issue else None,
     )
-    (facts,) = await classifications(
-        session, [target], editor=True, issue_values=values, priority=priority
-    )
+    (facts,) = await classifications(session, [target], editor=True, issue_values=values)
     return DetailMetadata(
         _page(priority, pages, preferred, series, issue, legacy=not has_claims),
         publication_labels(facts),

@@ -416,7 +416,7 @@ class LocgEditor:
         )
         return row
 
-    async def remember(self, session: AsyncSession) -> None:
+    async def remember(self, session: AsyncSession, *, accept_publication: bool = True) -> None:
         if not self.fresh:
             return
         if self.edition and (row := self.located or self.edition.publication):
@@ -464,14 +464,15 @@ class LocgEditor:
                             self.parent.model_copy(update={"slug": detail.parent_slug}),
                             missing_only=True,
                         )
-                await record_locg_issue(
-                    session,
-                    link,
-                    self.located
-                    or self.linked
-                    or (self.edition.publication if self.edition else None),
-                    detail,
-                )
+                if accept_publication:
+                    await record_locg_issue(
+                        session,
+                        link,
+                        self.located
+                        or self.linked
+                        or (self.edition.publication if self.edition else None),
+                        detail,
+                    )
             await index_credits(
                 session,
                 self.local_id,

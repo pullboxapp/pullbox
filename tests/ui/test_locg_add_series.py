@@ -96,6 +96,11 @@ async def test_add_collected_volumes_under_one_parent(
         issues = (await db.scalars(select(Issue).order_by(Issue.issue_number))).all()
         assert [i.issue_number_text for i in issues] == ["1", "2"]
         state = await read_series_refresh_state(db, series.id, issue_ids=(issues[1].id,))
+        baseline = state.series.baseline
+        assert baseline and baseline.values.issue_count == 2
+        assert baseline.values.series_type == kind
+        assert baseline.values.title == series.title
+        assert not baseline.values.description
         editor = await locg_refresh.prepare_issue(db, LocgDiscovery(reader), state)
         assert editor and isinstance(editor.linked, EditionDetail)
         assert editor.linked.id == 62 and editor.linked.title == f"Thor Vol. 2 {suffix}"
@@ -143,6 +148,17 @@ async def test_add_verified_profile_once_after_confirmation(
     async with sec_db() as db:
         state = await read_series_refresh_state(db, response.json()["id"])
         values = state.series.values
+        baseline = state.series.baseline
+        assert baseline and state.series.baseline_revision == 1
+        expected = {
+            "sort_title": "normalization",
+            "series_type": "classification",
+            "status": "lifecycle",
+            "issue_count": "catalog",
+        }
+        assert {o.field: o.derivation for o in baseline.origins if o.field in expected} == expected
+        for key in expected:
+            assert getattr(baseline.values, key) == getattr(values, key) is not None
         assert (values.year_end, values.language, values.description) == (
             2009,
             "en",
