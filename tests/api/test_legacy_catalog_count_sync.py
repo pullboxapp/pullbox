@@ -50,6 +50,7 @@ async def legacy_copy(
     credits="",
     number="50-X",
     metron_series=None,
+    metron_xml=None,
     metron_ids=True,
     registered_only=False,
 ):
@@ -64,7 +65,9 @@ async def legacy_copy(
                 "ComicInfo.xml",
                 f"<ComicInfo><Number>{number}</Number><Count>{count}</Count>{credits}</ComicInfo>",
             )
-            if metron_series is not None:
+            if metron_xml is not None:
+                archive.writestr("MetronInfo.xml", metron_xml)
+            elif metron_series is not None:
                 ids = '<IDS><ID source="Metron" primary="true">42</ID></IDS>' if metron_ids else ""
                 parent = ' id="12"' if metron_ids else ""
                 archive.writestr(

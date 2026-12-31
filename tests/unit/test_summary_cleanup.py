@@ -80,7 +80,33 @@ def test_cover_list_reserves_room_for_new_but_not_existing_comicvine_ids():
     assert full.summary_cleanup is None
 
 
-def cleanup_offer(library, ci, mi, *, verified=True, note="My note.", markers=()):
+def test_repeated_title_is_only_an_optional_move_to_notes():
+    title = "The Forgotten"
+    body = "Old legends-always.\n\nWho knows?"
+    row = cleanup_offer(
+        title + "\n\n" + body, "Old legends\u2014always. Who knows?", None, title=title
+    )
+    assert not row.fill_source and row.summary_cleanup
+    assert row.summary_cleanup.summary == body
+    assert row.summary_cleanup.notes == "My note.\n\n" + title
+
+
+@pytest.mark.parametrize(
+    ("library", "other", "verified"),
+    [
+        ("The Forgotten\n\nOld legends.", "Old tales.", True),
+        ("The Forgotten\n\nOld legends.", "Old legends.", False),
+        ("The Forgotten. Old legends.", "Old legends.", True),
+        ("The forgotten\n\nOld legends.", "Old legends.", True),
+        ("The Forgotten\n\nThe Forgotten\n\nOld legends.", "The Forgotten\n\nOld legends.", True),
+    ],
+)
+def test_repeated_title_requires_exact_standalone_heading_and_body(library, other, verified):
+    row = cleanup_offer(library, other, None, title="The Forgotten", verified=verified)
+    assert row.summary_cleanup is None and not row.fill_source
+
+
+def cleanup_offer(library, ci, mi, *, verified=True, note="My note.", markers=(), title=None):
     a = f"<ComicInfo><Summary>{ci}</Summary><Notes>{note} [cv_vol_id:300]</Notes></ComicInfo>"
     b = (
         "<MetronInfo><Series><Name>Example</Name></Series><Number>1</Number>"
@@ -116,7 +142,13 @@ def cleanup_offer(library, ci, mi, *, verified=True, note="My note.", markers=()
     )
     suggest_sync_choices(
         [row],
-        [summary, notes],
+        [
+            summary,
+            notes,
+            IssueMetadataEditorField(
+                key="issue.title", label="Title", editable=True, current=title or "", proposed=""
+            ),
+        ],
         set(),
         archive=archive,
         verified_summary=verified,

@@ -17,6 +17,8 @@ _APOSTROPHE = re.compile(r"(?<=[^\W\d_])\u2019(?=[^\W\d_])")
 _ELLIPSIS = re.compile(r"(?<![.\u2026])\.\.\.(?![.\u2026])")
 _QUOTES = str.maketrans({"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'"})
 _WORD_DASH = re.compile(r"(?<=[^\W\d_])\u2013(?=[^\W\d_]| )")
+_STRAY_SEMICOLON = re.compile(r"(?<=[^\W\d_])';(?=s\b)")
+_SPACED_DASH = re.compile(r"(?<=[^\W\d_]) \u2014 (?=[^\W\d_])")
 _LEGACY = re.compile(r"\n\nLEGACY #([1-9][0-9]{0,8})\Z", re.IGNORECASE | re.ASCII)
 _SEPARATOR = re.compile(
     r"(?:(?<=[!?\u2026])|(?<=[a-z]{2}\.))(?: (?=[A-Z])|\n\n(?=[^\W\d_]))"
@@ -31,6 +33,9 @@ _LIBRARY_GAP = re.compile(
 )
 
 
+_PROVIDER_GAP = re.compile(r"(?<=[^\W\d_]\u2026)\n\n\u2026(?=[^\W\d_])|" + _LIBRARY_GAP.pattern)
+
+
 def _typography(text: str) -> str:
     # Comparison only. Never write a reconstructed or punctuation-stripped summary.
     plain = _APOSTROPHE.sub("'", text).replace("\u00a0", " ")
@@ -41,7 +46,7 @@ def _preference(text: str) -> tuple[int, int]:
     return -text.count("\u00a0"), text.count("\u2019") + text.count("\u2026")
 
 
-def restores_summary(candidate: str, *others: str | None) -> bool:
+def restores_summary(candidate: str, *others: str | None, from_library: bool = False) -> bool:
     """Compare each complete text, including a verified provider's library synopsis."""
 
     def normalized(value: str) -> str:
@@ -56,7 +61,13 @@ def restores_summary(candidate: str, *others: str | None) -> bool:
         if not doc:
             continue
         flat = normalized(doc)
-        if rich != flat and not _restores_formatting(rich, flat, verified=True):
+        if from_library:
+            # A verified original can repair file defects, never the reverse.
+            flat = _STRAY_SEMICOLON.sub("'", flat)
+            flat = _SPACED_DASH.sub("\u2014", flat)
+        if rich != flat and not _restores_formatting(
+            rich, flat, verified=True, from_library=from_library
+        ):
             return False
     return True
 
@@ -98,7 +109,7 @@ def restores_library_summary(
     text = member.values.description
     if not text:
         return False
-    if restores_summary(text, comicinfo, metroninfo):
+    if restores_summary(text, comicinfo, metroninfo, from_library=True):
         return True
     number = summary_legacy_number(member)
     if not number or embedded_number not in (None, number):
@@ -120,19 +131,26 @@ def restores_library_summary(
     )
 
 
-def _restores_formatting(rich: str, flat: str, *, verified: bool = False) -> bool:
+def _restores_formatting(
+    rich: str, flat: str, *, verified: bool = False, from_library: bool = False
+) -> bool:
     if len(rich) <= len(flat):
         return False
     # Only a verified library/file pair may restore a flattened paragraph
     # from a single space. Never remove or move an existing line break.
     start = cursor = 0
-    for gap in (_LIBRARY_GAP if verified else _SEPARATOR).finditer(rich):
+    gaps = _PROVIDER_GAP if from_library else _LIBRARY_GAP if verified else _SEPARATOR
+    for gap in gaps.finditer(rich):
         part = rich[start : gap.start()]
         if not flat.startswith(part, cursor):
             return False
         cursor += len(part)
         if flat.startswith(gap[0], cursor):
             cursor += len(gap[0])
+        elif gap[0] == "\n\n\u2026":
+            if not flat.startswith(" ", cursor):
+                return False
+            cursor += 1
         elif verified and gap[0] == "\n\n" and flat.startswith(" ", cursor):
             cursor += 1
         start = gap.end()
@@ -162,7 +180,7 @@ def summary_source(
     if source := collection_summary_source(library, comicinfo, metroninfo):
         return source
     if verified and library:
-        if restores_summary(library, comicinfo, metroninfo):
+        if restores_summary(library, comicinfo, metroninfo, from_library=True):
             return None
         if comicinfo and restores_summary(comicinfo, library, metroninfo):
             return "ComicInfo.xml"

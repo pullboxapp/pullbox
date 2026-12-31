@@ -329,6 +329,7 @@ def suggest_sync_choices(
                     and "issue.notes" in by_key
                     and not any(c.key == "xml.Notes" for c in conflicts)
                 ):
+                    title = by_key.get("issue.title")
                     row.summary_cleanup = suggest_summary_cleanup(
                         field.current,
                         by_key["issue.notes"],
@@ -336,6 +337,7 @@ def suggest_sync_choices(
                         comicvine_id,
                         comicvine_markers=comicvine_markers,
                         verified=verified_summary,
+                        issue_title=title.current if title and not title.differs else None,
                     )
             elif not field.current or any(o.source == "library" for o in row.options):
                 row.combined_value = _combine(

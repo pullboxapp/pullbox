@@ -27,6 +27,7 @@ _COVERS = re.compile(
     r"List of covers and their creators:\s*Cover\s*Cover Names\s*Creator\(s\)\s*Sidebar Location"
 )
 _COVER_CREDIT = re.compile(r"Cover ([A-Z])\s+[-\u2013\u2014]\s+")
+_TITLE_BODY_DASH = re.compile(r"(?<=[^\W\d_])\u2014(?=[^\W\d_])")
 _TAGGER = re.compile(
     r"(Tagged with [^\n]{0,100}ComicTagger [\d.]+ using info from Comic Vine on "
     r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\. +\[(?:Issue ID |CVDB)([1-9]\d{0,18})\])\n\n"
@@ -94,6 +95,7 @@ def suggest_summary_cleanup(
     *,
     comicvine_markers: tuple[str, ...] = (),
     verified: bool = False,
+    issue_title: str | None = None,
 ) -> SummaryCleanup | None:
     left = archive.comicinfo.issue.description
     right = archive.metroninfo.issue.description
@@ -120,11 +122,32 @@ def suggest_summary_cleanup(
             # Keep the attribution without adding a second machine-readable ID.
             extra = extra.replace(f"[CVDB{issue_id}]", f"[Issue ID {issue_id}]")
             body = body.rstrip()
+        elif (
+            verified
+            and text == library
+            and issue_title
+            and "\n" not in issue_title
+            and text.startswith(issue_title + "\n\n")
+        ):
+            body = text[len(issue_title) + 2 :]
+            if not body.strip() or issue_title in body.split("\n\n"):
+                return None
+            # Allow a word dash substitution only in this optional comparison.
+            # Keep the saved body verbatim, including all its paragraph breaks.
+            compare = _TITLE_BODY_DASH.sub("-", body)
+            if not all(
+                compare == other or restores_summary(compare, other)
+                for other in (_TITLE_BODY_DASH.sub("-", t) for t in texts if t != text)
+            ):
+                return None
+            summary, extra = body, issue_title
+            break
         elif split := _supplement(text):
             body, extra = split
         else:
             continue
-        if summary := _agreeing_summary(body, [t for t in texts if t != text], verified):
+        if agreed := _agreeing_summary(body, [t for t in texts if t != text], verified):
+            summary = agreed
             break
     else:
         return None

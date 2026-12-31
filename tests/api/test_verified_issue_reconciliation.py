@@ -8,6 +8,7 @@ import pytest
 from defusedxml.ElementTree import fromstring
 from sqlalchemy import delete, select
 
+from pullbox.core.archive_metadata import ArchiveMetadataFiles, MetadataFile
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.models import CreatorCredit, CreatorProfile, Issue
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
@@ -15,11 +16,17 @@ from pullbox.schemas.issue_metadata_editor import ManagedIssueReview
 from pullbox.schemas.metadata_credits import parse_credits
 from pullbox.schemas.metadata_snapshot import FieldOrigin, MetadataSnapshot, field_domain
 from pullbox.services.archive_metadata_publication import ArchivePublicationError
+from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
 from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
+from pullbox.services.issue_file_metadata_review import identified_paired_summary
 from pullbox.services.issue_library_editor import issue_editor_state, library_read
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_credits import read_issue_credits, write_issue_credits
-from pullbox.services.metadata_sync import inspect_issue_sync, pair_review_reason
+from pullbox.services.metadata_sync import (
+    inspect_issue_sync,
+    pair_review_reason,
+    safe_sync_correction,
+)
 from pullbox.services.summary_sync import restores_library_summary, restores_summary
 from tests.api.test_issue_archive_metadata import sec_db as sec_db
 from tests.api.test_legacy_catalog_count_sync import legacy_copy
@@ -125,6 +132,201 @@ async def test_verified_summary_typography(sec_db, tmp_path, case, embedded, saf
             with ZipFile(path) as archive:
                 for name in ("ComicInfo.xml", "MetronInfo.xml"):
                     assert fromstring(archive.read(name)).findtext("Summary") == summary
+
+
+@pytest.mark.parametrize(
+    ("case", "summary", "embedded", "safe"),
+    [
+        ("apostrophe", "There\u2019s another.", "There';s another.", True),
+        ("ellipsis", "One...\n\n...and two.\n\nThree.", "One\u2026 and two. Three.", True),
+        ("word", "One...\n\n...and two.", "One\u2026 or two.", False),
+        ("reverse", "There';s another.", "There's another.", False),
+        ("semicolon", "There's another.", "There's; another.", False),
+        ("locked", "There\u2019s another.", "There';s another.", False),
+        ("unidentified", "One...\n\n...and two.", "One\u2026 and two.", False),
+        ("break", "One...\n\n...and two.", "One\u2026\n\nand two.", False),
+        ("missing", "One...\n\n...and two.", "One and two.", False),
+    ],
+)
+async def test_restore_only_verified_summary_defects(
+    sec_db, tmp_path, case, summary, embedded, safe
+):
+    header = HEADER if case != "unidentified" else "<Series>Example</Series>"
+    async with legacy_copy(
+        sec_db,
+        tmp_path,
+        count=2,
+        provisional=False,
+        credits=f"{header}<Summary>{embedded}</Summary>",
+    ) as (path, _, iid):
+        async with sec_db.begin() as db:
+            (await db.get(Issue, iid)).description = summary
+            await db.flush()
+            await baseline(db, iid, locked=case == "locked", locg=case != "locked")
+        async with sec_db() as db:
+            auto = await prepare_file_metadata(db, iid, automatic_pair=True)
+            editor = await inspect_issue_sync(db, iid)
+        assert (pair_review_reason(auto) is None) == safe
+        assert any(c.key == "issue.description" for c in editor.preview.conflicts) != safe
+        if safe:
+            await sync(sec_db, iid, auto)
+            with ZipFile(path) as archive:
+                for name in ("ComicInfo.xml", "MetronInfo.xml"):
+                    assert fromstring(archive.read(name)).findtext("Summary") == summary
+
+
+@pytest.mark.parametrize(
+    "case", ["paired", "missing_parent", "different", "locked", "changed_word"]
+)
+async def test_summary_requires_agreeing_files_and_verified_pair(sec_db, tmp_path, case):
+    summary = "The crew\u2019s leader\u2014alone\u2014returns."
+    embedded = "The crew's leader \u2014 alone \u2014 returns."
+    if case == "changed_word":
+        embedded = embedded.replace("leader", "captain")
+    parent = "" if case == "missing_parent" else "<Notes>[cv_vol_id:300]</Notes>"
+    mi_summary = "A different sentence." if case == "different" else embedded
+    mi = (
+        '<MetronInfo><IDS><ID source="Comic Vine" primary="true">400</ID>'
+        '<ID source="Metron">42</ID></IDS>'
+        '<Series id="300"><Name>Example</Name><IssueCount>2</IssueCount>'
+        "<StartYear>1992</StartYear></Series>"
+        f"<Number>50-X</Number><Summary>{mi_summary}</Summary></MetronInfo>"
+    )
+    async with legacy_copy(
+        sec_db,
+        tmp_path,
+        count=2,
+        provisional=False,
+        metron_xml=mi,
+        credits=(
+            f"<Series>Example</Series><Format>Single Issue</Format>{parent}"
+            f"<Summary>{embedded}</Summary>"
+        ),
+    ) as (path, _, iid):
+        async with sec_db.begin() as db:
+            (await db.get(Issue, iid)).description = summary
+            await db.flush()
+            await baseline(db, iid, locked=case == "locked")
+        async with sec_db() as db:
+            auto = await prepare_file_metadata(db, iid, automatic_pair=True)
+            editor = await inspect_issue_sync(db, iid)
+        for plan in (auto, editor):
+            assert any(c.key == "issue.description" for c in plan.preview.conflicts) == (
+                case != "paired"
+            )
+        if case == "paired":
+            # The separate addition of an issue ID in Notes still needs approval.
+            assert pair_review_reason(auto)
+            summaries = [c for c in auto.preview.changes if c.field.endswith("/Summary[1]")]
+            assert len(summaries) == 2 and all(safe_sync_correction(auto, c) for c in summaries)
+            review = ManagedIssueReview(
+                library_revision=library_read(editor.target.binding.metadata).revision,
+                edits={},
+            )
+            await write_file_metadata(
+                sec_db,
+                iid,
+                editor.preview.review_key,
+                uuid4(),
+                limit=1000000,
+                check_control=no_control,
+                progress=no_progress,
+                editor=review,
+            )
+            with ZipFile(path) as archive:
+                for name in ("ComicInfo.xml", "MetronInfo.xml"):
+                    assert fromstring(archive.read(name)).findtext("Summary") == summary
+
+
+async def test_paired_summary_rejects_unverified_or_inconsistent_identity(sec_db, tmp_path):
+    async with legacy_copy(sec_db, tmp_path, count=2, provisional=False) as (_, _, iid):
+        async with sec_db() as db:
+            plan = await prepare_file_metadata(db, iid, automatic_pair=True)
+        ci = (
+            "<ComicInfo><Series>Example</Series><Number>50-X</Number>"
+            "<Notes>[cv_vol_id:300]</Notes><Summary>Synopsis</Summary></ComicInfo>"
+        )
+        mi = (
+            '<MetronInfo><IDS><ID source="Comic Vine" primary="true">400</ID></IDS>'
+            '<Series id="300"><Name>Example</Name></Series><Number>50-X</Number>'
+            "<Summary>Synopsis</Summary></MetronInfo>"
+        )
+
+        def identified(left, right):
+            archive = reconcile_archive_metadata(
+                ArchiveMetadataFiles(
+                    MetadataFile("ComicInfo.xml", 1, left.encode()),
+                    MetadataFile("MetronInfo.xml", 1, right.encode()),
+                )
+            )
+            return identified_paired_summary(plan.target.binding.metadata, archive, plan.issue)
+
+        assert identified(ci, mi)
+        assert not identified(ci, mi.replace("400", "401"))
+        assert not identified(ci.replace("300", "301"), mi)
+        assert not identified(ci.replace("50-X", "51"), mi)
+        assert not identified(ci, mi.replace("Example", "Other"))
+        assert not identified(ci.replace("</Notes>", " [cv_issue_id:401]</Notes>"), mi)
+
+
+async def test_issue_title_cleanup_requires_review_and_retains_title(sec_db, tmp_path):
+    title = "The Forgotten"
+    body = "Old legends-always.\n\nWho knows?"
+    xml = HEADER + "<Summary>Old legends\u2014always. Who knows?</Summary>"
+    async with legacy_copy(sec_db, tmp_path, count=2, provisional=False, credits=xml) as (
+        path,
+        _,
+        iid,
+    ):
+        async with sec_db.begin() as db:
+            issue = await db.get(Issue, iid)
+            issue.title = title
+            issue.description = title + "\n\n" + body
+            await db.flush()
+            await baseline(db, iid, locg=True)
+        original = path.read_bytes()
+        async with sec_db() as db:
+            auto = await prepare_file_metadata(db, iid, automatic_pair=True)
+            assert any(c.key == "issue.description" for c in auto.preview.conflicts)
+            opened = await inspect_issue_sync(db, iid)
+            row = next(c for c in opened.preview.conflicts if c.key == "issue.description")
+            assert not row.fill_source and not row.selected
+            suggestion = row.summary_cleanup
+            assert suggestion and suggestion.summary == body and suggestion.notes == title
+            review = ManagedIssueReview.model_validate(
+                dict(
+                    library_revision=library_read(opened.target.binding.metadata).revision,
+                    file_revision=opened.preview.editor_file_revision,
+                    edits={
+                        "description": dict(
+                            source="custom", value=suggestion.summary, protect=False
+                        ),
+                        "notes": dict(source="custom", value=suggestion.notes, protect=False),
+                    },
+                )
+            )
+            plan = await prepare_file_metadata(db, iid, editor=review)
+            assert plan.preview.ready
+        assert path.read_bytes() == original
+        await write_file_metadata(
+            sec_db,
+            iid,
+            plan.preview.review_key,
+            uuid4(),
+            limit=1000000,
+            check_control=no_control,
+            progress=no_progress,
+            editor=review,
+        )
+        with ZipFile(path) as archive:
+            for name in ("ComicInfo.xml", "MetronInfo.xml"):
+                doc = fromstring(archive.read(name))
+                assert doc.findtext("Summary") == body
+                assert doc.findtext("Notes").startswith(title)
+        async with sec_db() as db:
+            saved = await db.get(Issue, iid)
+            assert (saved.title, saved.description, saved.notes) == (title, body, title)
+            assert (await inspect_issue_sync(db, iid)).preview.unchanged
 
 
 @pytest.mark.parametrize(

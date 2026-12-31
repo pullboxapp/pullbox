@@ -34,7 +34,7 @@ from pullbox.services.archive_metadata_preservation import (
 )
 from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReconciliation
 from pullbox.services.archive_metadata_rendering import series_title_matches
-from pullbox.services.archive_series_metadata import project_archive_series
+from pullbox.services.archive_series_metadata import project_archive_series, verified_count_pair
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState, SeriesRefreshState
 
 _FIELDS = {
@@ -143,6 +143,38 @@ def identified_comicinfo(
         ):
             return False
     return True
+
+
+def identified_paired_summary(
+    metadata: SeriesRefreshState, archive: ArchiveMetadataReconciliation, issue: MetadataSnapshot
+) -> bool:
+    """Allow matching summaries to share an issue ID only under the same verified parent."""
+    member = metadata.issues[0]
+    title = metadata.series.values.title
+    ci, mi = archive.comicinfo, archive.metroninfo
+    if (
+        not ci.issue.description
+        or ci.issue.description != mi.issue.description
+        or not title
+        or not member.values.issue_number_text
+        or not verified_count_pair(metadata.series.identities, member.identities, archive)
+    ):
+        return False
+    for document in (ci, mi):
+        if (
+            document.issue.issue_number_text != member.values.issue_number_text
+            or not document.series.title
+            or not series_title_matches(document.series.title, title, issue, archive)
+        ):
+            return False
+    left = {item.identity for item in ci.evidence}
+    right = {item.identity for item in mi.evidence}
+    return any(
+        parent in left and parent in right and parent.namespace == ref.namespace
+        for parent in metadata.series.identities
+        for ref in member.identities
+        if ref in left or ref in right
+    )
 
 
 def comicinfo_credit_additions(

@@ -592,17 +592,32 @@ the verified series and issue, an unlocked provider-managed library Summary
 can also supply or receive missing sentence breaks, paragraph breaks and
 spaces around an em dash, even when there is only one XML file. This comparison
 also recognizes straight and curly quotes, equivalent word and separator dashes,
-and missing paragraph breaks after quoted sentences. A verified library Summary
-can restore a single trailing legacy label when all available prose agrees and
-no saved or embedded number conflicts. It never drops the label from a file or
-assigns the number automatically. Pullbox takes
-one complete text, never a blend. A different word, moved paragraph break or changed sentence punctuation
-still requires review. Switching to library-only editing leaves automatic
+and missing paragraph breaks after quoted sentences. An unchanged, verified
+provider Summary can also restore a malformed apostrophe in a file (for
+example, "There';s") or a paragraph ending and restarting with ellipses
+that the file flattened to a single ellipsis and space. The complete text
+must otherwise agree. Pullbox uses the original Summary, not reconstructed text.
+
+For formatting repairs only, both XML documents can share identity evidence
+if their Summaries agree exactly. Each must identify the same verified series
+ID, match its title and issue number, and one must also supply that provider's
+verified issue ID. An unverified or conflicting ID prevents this fallback.
+This does not authorize edits to IDs, credits or other fields.
+
+A verified library Summary can restore a single trailing legacy label when
+all available prose agrees and no saved or embedded number conflicts. It
+never drops the label from a file or assigns the number automatically.
+Pullbox takes one complete text, never a blend. A different word, moved
+paragraph break or changed sentence punctuation still requires review.
+Switching to library-only editing leaves automatic
 suggestions out.
 
 **Cleaned-up Summary** is an optional choice, not an automatic edit. Pullbox
 can separate a cover table or list of cover credits, a creator byline, a
 recognized promotional heading or closing line, or a ComicTagger footer.
+If a verified library Summary starts with the exact saved issue Title as
+its own paragraph, the same choice can move that heading into Notes.
+The Title stays in place and the remaining paragraphs are kept verbatim.
 The remaining story text must agree with another complete copy. A verified
 provider Summary and one identified XML copy can be enough. Otherwise both
 XML copies are required, and a saved Summary must match one of them. Different

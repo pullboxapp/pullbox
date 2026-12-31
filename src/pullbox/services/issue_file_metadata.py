@@ -106,6 +106,7 @@ from pullbox.services.issue_file_metadata_review import (
     additive_credits,
     comicinfo_credit_additions,
     identified_comicinfo,
+    identified_paired_summary,
     review_credit_losses,
     review_metadata_fields,
     verified_comicinfo_corrections,
@@ -120,7 +121,11 @@ from pullbox.services.issue_sync_choices import (
     suggest_sync_choices,
 )
 from pullbox.services.library_mutation_coordination import lock_file_mutation_admission
-from pullbox.services.summary_sync import reconcile_summary, restores_library_summary
+from pullbox.services.summary_sync import (
+    reconcile_summary,
+    restores_library_summary,
+    restores_summary,
+)
 from pullbox.services.verified_issue_sync import (
     RATING_REPAIRS,
     apply_repairs,
@@ -1945,7 +1950,13 @@ def resolve_metadata_pair(
                 and not (editor and "description" in editor.edits)
                 and not isinstance(editor, RefreshedIssueReview)
                 and provider_managed(member.baseline, member, "description")
-                and identified_comicinfo(state, archive, issue)
+                and (
+                    identified_comicinfo(state, archive, issue)
+                    or (
+                        identified_paired_summary(state, archive, issue)
+                        and restores_summary(description, ci_text, mi_text, from_library=True)
+                    )
+                )
             )
             if automatic_pair:
                 series = projected
