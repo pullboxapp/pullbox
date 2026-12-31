@@ -29,7 +29,7 @@ from pullbox.core.comicinfo_text import (
 )
 from pullbox.core.issue_barcodes import NATIVE_BARCODES
 from pullbox.core.issue_community_rating import annotated_rating, embedded_score
-from pullbox.core.issue_notes import UneditableNotesError, document_notes
+from pullbox.core.issue_notes import UneditableNotesError, document_notes, with_note_markers
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import (
     ExternalIdentityRef,
@@ -826,15 +826,20 @@ def _render_ids(
         for identity in series.identities:
             if identity.namespace == primary.namespace:
                 parent.set("id", identity.external_id)
-    notes = ci.findtext("Notes") or ""
+    notes = with_note_markers(ci.findtext("Notes") or "", comicvine_note_markers(series, issue_ids))
+    if notes:
+        set_text(ci, "Notes", notes)
+
+
+def comicvine_note_markers(
+    series: MetadataSnapshot, issue_ids: tuple[ExternalIdentityRef, ...]
+) -> tuple[str, ...]:
+    markers = []
     for identities, marker in ((series.identities, "cv_vol_id"), (issue_ids, "cv_issue_id")):
         for identity in identities:
             if identity.namespace is IdentityNamespace.COMICVINE:
-                token = f"[{marker}:{identity.external_id}]"
-                if token not in notes:
-                    notes = f"{notes} {token}".strip()
-    if notes:
-        set_text(ci, "Notes", notes)
+                markers.append(f"[{marker}:{identity.external_id}]")
+    return tuple(markers)
 
 
 def render_issue_pages(ci: ET.Element, mi: ET.Element, issue: MetadataSnapshot) -> None:

@@ -507,6 +507,61 @@ def test_cleaned_summary_is_an_explicit_paired_edit(authed_page, seeded_server, 
     assert path.read_bytes() == before
 
 
+def test_cleaned_summary_preserves_the_saved_source_when_only_notes_change(
+    authed_page, seeded_server, credit_issue
+):
+    path, plan = credit_issue
+    issue = plan.target.binding.metadata.issues[0].local_id
+    factory = get_session_factory()
+    body = "The ending."
+    covers = "Cover A - Alex RayCover B - Jo King"
+
+    async def set_summary(text):
+        async with factory.begin() as session:
+            row = await session.get(Issue, issue)
+            previous, row.description = row.description, text
+            return previous
+
+    _run_async_blocking(
+        source(
+            factory,
+            plan,
+            path,
+            "",
+            "",
+            ci_extra=f"<Summary>{body}{covers}</Summary>",
+            mi_extra=f"<Summary>{body}</Summary><Notes>My note.</Notes>",
+        )
+    )
+    before = path.read_bytes()
+    previous = _run_async_blocking(set_summary(body))
+    try:
+        page = authed_page
+        page.goto(f"{seeded_server}/issues/{issue}")
+        page.get_by_role("button", name="Edit metadata", exact=True).click()
+        dialog = page.get_by_role("dialog", name="Edit issue metadata")
+        cleanup = dialog.get_by_role("radio", name=re.compile("^Cleaned-up Summary"))
+        expect(cleanup).to_be_visible()
+        expect(cleanup).not_to_be_checked()
+        cleanup.check()
+        notes = dialog.get_by_label("New Notes", exact=True)
+        expect(notes).to_have_value("My note.\n\n" + covers)
+        dialog.get_by_role("button", name="Undo Notes value change").click()
+        expect(cleanup).not_to_be_checked()
+        cleanup.check()
+        with page.expect_response("**/metadata-editor/preview") as preview:
+            dialog.get_by_role(
+                "button", name=re.compile("^(Preview file changes|Save changes)$")
+            ).click()
+        edits = preview.value.request.post_data_json["edits"]
+        assert edits["description"] == {"source": "library", "protect": False}
+        assert edits["notes"]["value"] == "My note.\n\n" + covers
+        expect(dialog.get_by_role("button", name="Apply selected changes")).to_be_enabled()
+        assert path.read_bytes() == before
+    finally:
+        _run_async_blocking(set_summary(previous))
+
+
 def test_summary_paragraphs_are_suggested_only_for_the_untouched_file_draft(
     authed_page, seeded_server, credit_issue
 ):

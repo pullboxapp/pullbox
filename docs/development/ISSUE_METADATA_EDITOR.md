@@ -600,14 +600,22 @@ one complete text, never a blend. A different word, moved paragraph break or cha
 still requires review. Switching to library-only editing leaves automatic
 suggestions out.
 
-**Cleaned-up Summary** is an optional choice, not an automatic edit. It appears
-when removing a recognized miniseries heading, cover table or ComicTagger footer
-leaves matching story text. Check **Notes after cleanup** to see the existing
-note and the extra information together. The footer's Comic Vine URL must
+**Cleaned-up Summary** is an optional choice, not an automatic edit. Pullbox
+can separate a cover table or list of cover credits, a creator byline, a
+recognized promotional heading or closing line, or a ComicTagger footer.
+The remaining story text must agree with another complete copy. A verified
+provider Summary and one identified XML copy can be enough. Otherwise both
+XML copies are required, and a saved Summary must match one of them. Different
+wording, competing supplements and legacy numbering are not cleaned up.
+
+Check **Notes after cleanup** to see the existing note and the supplementary
+text together. If the library Summary is already correct, it keeps its saved
+source. Cleanup does not add creator credits or cover records. The ComicTagger
+footer's Comic Vine URL must
 already be in both XML link fields and match the verified issue. A ComicTagger
 `[CVDB123]` marker becomes `[Issue ID 123]` in the suggested Notes, preserving
 the attribution without adding a new machine-readable provider link. Protected
-values, differing notes or insufficient room for file-specific ID markers
+values, differing notes or insufficient room for existing and new verified IDs
 prevent the suggestion. Choosing it fills both drafts. Undoing either untouched
 draft undoes the pair. Review the proposed changes before applying them.
 

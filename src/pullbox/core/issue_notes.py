@@ -19,6 +19,13 @@ class UneditableNotesError(ValueError):
     """The requested change would lose or reinterpret protected content."""
 
 
+def with_note_markers(text: str, markers: tuple[str, ...]) -> str:
+    for marker in markers:
+        if marker not in text:
+            text = f"{text} {marker}".strip()
+    return text
+
+
 def safe_notes_prose(value: str) -> bool:
     return (
         len(value) <= NOTES_LIMIT

@@ -2,18 +2,31 @@
 
 import re
 
-from pullbox.core.issue_notes import document_notes, safe_notes_prose
+from pullbox.core.issue_notes import (
+    NOTES_LIMIT,
+    document_notes,
+    safe_notes_prose,
+    with_note_markers,
+)
 from pullbox.schemas.issue_file_metadata import SummaryCleanup
 from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorField
 from pullbox.services.archive_metadata_links import DocumentLinks
 from pullbox.services.archive_metadata_preservation import preserved_roots
 from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReconciliation
-from pullbox.services.summary_sync import summary_source
+from pullbox.services.summary_sync import restores_summary, summary_source
 
-_HEADING = re.compile(r"MINISERIES (?:PREMIERE|FINALE)(?=\s|[A-Z][a-z])")
+_HEADING = re.compile(
+    r"(?:MINISERIES (?:PREMIERE|FINALE)!?|ENTER: [A-Z][A-Z0-9 '&.-]{1,80}!)(?=\s|[A-Z][a-z])"
+)
+_FINALE = re.compile(r"(?<=[.!?\u2026\s])(?:Mini)?Series (?:premiere|finale)!\Z", re.I)
+_PROMO = re.compile(r"Don't miss (?:the |this )[^.!?\n]{0,80}final chapter of [^!\n]{1,100}!\s+")
+_BYLINE = re.compile(
+    r"(?:Writer/artist|Written by|Art by|Illustrated by|Cover by|Colors by|Letters by) [A-Z]\w"
+)
 _COVERS = re.compile(
     r"List of covers and their creators:\s*Cover\s*Cover Names\s*Creator\(s\)\s*Sidebar Location"
 )
+_COVER_CREDIT = re.compile(r"Cover ([A-Z])\s+[-\u2013\u2014]\s+")
 _TAGGER = re.compile(
     r"(Tagged with [^\n]{0,100}ComicTagger [\d.]+ using info from Comic Vine on "
     r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\. +\[(?:Issue ID |CVDB)([1-9]\d{0,18})\])\n\n"
@@ -21,18 +34,71 @@ _TAGGER = re.compile(
 )
 
 
+def _supplement(text: str) -> tuple[str, str] | None:
+    """Return a candidate boundary, not permission to discard the separated text."""
+    if (covers := _COVERS.search(text)) and text[covers.end() :].strip():
+        return text[: covers.start()].rstrip(), text[covers.start() :]
+    if (first := _COVER_CREDIT.search(text)) and text[: first.start()].endswith(
+        (".", "!", "?", "\u2026", "\n", " ")
+    ):
+        # Scraped lists can run the credits and the next cover label together.
+        tail = text[first.start() :]
+        entries = _COVER_CREDIT.split(tail)
+        letters, names = entries[1::2], entries[2::2]
+        if letters[:2] == ["A", "B"] and all(
+            name.strip() and re.fullmatch(r"[\w ,&'\u2019/\-\n]+", re.sub(r"\b[A-Z]\.", "", name))
+            for name in names
+        ):
+            return text[: first.start()].rstrip(), tail
+    if heading := _HEADING.match(text):
+        return text[heading.end() :].lstrip(), heading[0]
+    if finale := _FINALE.search(text):
+        return text[: finale.start()].rstrip(), finale[0]
+    body, sep, last = text.rpartition("\n\n")
+    if sep and _BYLINE.match(last):
+        return body, last
+    if (
+        sep
+        and re.match(r"The (?:exciting |thrilling )?conclusion to ", last)
+        and (intro := _PROMO.match(body))
+    ):
+        return body[intro.end() :], f"{intro[0].rstrip()}\n\n{last}"
+    return None
+
+
+def _agreeing_summary(body: str, others: list[str], verified: bool) -> str | None:
+    # Every available version must agree. Prefer an intact library or XML value
+    # over a derived substring, but never lose the only complete paragraph layout.
+    if not body or not others:
+        return None
+    if not verified:
+        other = others[0]
+        if body == other:
+            return other
+        source = summary_source(None, body, other)
+        if not source:
+            return None
+        return other if source == "MetronInfo.xml" else body
+    versions = [*others, body]
+    for candidate in versions:
+        if all(candidate == text or restores_summary(candidate, text) for text in versions):
+            return candidate
+    return None
+
+
 def suggest_summary_cleanup(
     library: str,
     notes: IssueMetadataEditorField,
     archive: ArchiveMetadataReconciliation,
     comicvine_id: int | None,
+    *,
+    comicvine_markers: tuple[str, ...] = (),
+    verified: bool = False,
 ) -> SummaryCleanup | None:
     left = archive.comicinfo.issue.description
     right = archive.metroninfo.issue.description
     if (
-        not left
-        or not right
-        or (library and library not in (left, right))
+        (not verified and (not left or not right or (library and library not in (left, right))))
         or not notes.editable
         or notes.overridden
         or notes.reset_only
@@ -40,33 +106,28 @@ def suggest_summary_cleanup(
     ):
         return None
 
-    url = None
-    if heading := _HEADING.match(left):
-        extra = heading[0]
-        left = left[heading.end() :].lstrip()
-    elif covers := _COVERS.search(left):
-        extra = left[covers.start() :]
-        left = left[: covers.start()].rstrip()
-    else:
-        body, sep, tail = right.rpartition("\n\nTagged with ")
-        if not sep or not (match := _TAGGER.fullmatch("Tagged with " + tail)):
-            return None
-        extra, issue_id, url = match.groups()
-        if str(comicvine_id) != issue_id:
-            return None
-        # CVDB is a machine-readable link in Notes. Keep the attribution and
-        # number as prose, never introduce a second identity marker.
-        marker = f"[CVDB{issue_id}]"
-        if extra.endswith(marker):
-            extra = extra.removesuffix(marker) + f"[Issue ID {issue_id}]"
-        right = body.rstrip()
-
-    # Removing the known supplement must leave agreeing story text, never
-    # two competing versions of it. Keep the best complete paragraph layout.
-    source = summary_source(None, left, right)
-    if not left or not right or (left != right and not source):
+    texts = list(dict.fromkeys(t for t in (library, left, right) if t))
+    if len(texts) < 2:
         return None
-    summary = right if source == "MetronInfo.xml" else left
+    for text in texts:
+        url = None
+        body, sep, tail = text.rpartition("\n\nTagged with ")
+        if sep:
+            match = _TAGGER.fullmatch("Tagged with " + tail)
+            if not match or str(comicvine_id) != match[2]:
+                return None
+            extra, issue_id, url = match.groups()
+            # Keep the attribution without adding a second machine-readable ID.
+            extra = extra.replace(f"[CVDB{issue_id}]", f"[Issue ID {issue_id}]")
+            body = body.rstrip()
+        elif split := _supplement(text):
+            body, extra = split
+        else:
+            continue
+        if summary := _agreeing_summary(body, [t for t in texts if t != text], verified):
+            break
+    else:
+        return None
     ci, mi = preserved_roots(archive.files)
     if url and (
         url not in DocumentLinks.read(ci, mi).pinned_ci
@@ -78,11 +139,16 @@ def suggest_summary_cleanup(
     if len(existing) > 1:
         return None
     previous = next(iter(existing), "")
-    if extra in previous.split("\n\n"):
+    if re.search(r"\blegacy\s*#", extra, re.I) or set(previous.split("\n\n")).intersection(
+        extra.split("\n\n")
+    ):
         return None
     proposed = f"{previous}\n\n{extra}" if previous else extra
     if not safe_notes_prose(proposed):
         return None
-    for doc in documents:
-        doc.replace(proposed)  # Reserve space for this document's protected ID suffix.
+    # The XML writer may also append verified IDs that are not in the file yet.
+    ci_notes = documents[0].replace(proposed) or ""
+    if len(with_note_markers(ci_notes, comicvine_markers)) > NOTES_LIMIT:
+        return None
+    documents[1].replace(proposed)
     return SummaryCleanup(summary=summary, notes=proposed, retained_url=url)

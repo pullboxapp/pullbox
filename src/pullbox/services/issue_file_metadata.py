@@ -97,6 +97,7 @@ from pullbox.services.archive_metadata_reconciliation import reconcile_archive_m
 from pullbox.services.archive_metadata_rendering import (
     _SOURCES,
     ArchiveMetadataRenderError,
+    comicvine_note_markers,
     render_archive_metadata,
 )
 from pullbox.services.archive_series_metadata import file_series_values
@@ -2077,6 +2078,9 @@ def resolve_metadata_pair(
             member.overrides,
             archive=archive,
             comicvine_id=member.comicvine_id,
+            comicvine_markers=comicvine_note_markers(
+                series, archive_issue_identities(issue.identities)
+            ),
             verified_summary=verified_summary,
         )
     return _ResolvedPair(

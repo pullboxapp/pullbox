@@ -737,7 +737,11 @@ function issueLibraryEditor(id, managed, sync = {}) {
         const notes = this.fields().find(f => f.key === "notes");
         const original = this.choices(field).find(item => ["ComicInfo.xml", "MetronInfo.xml"].includes(item.key)
           && item.selection?.proof && item.value === option.value);
-        this.directEditFromSource(field, original || {value: option.value, label: "Cleaned-up Summary", selection: null});
+        if (field.current === option.value) {
+          this.drafts[key] = {...this.initialDraft(field), protection: this.drafts[key].protection, source: "library"};
+        } else {
+          this.directEditFromSource(field, original || {value: option.value, label: "Cleaned-up Summary", selection: null});
+        }
         this.directEditFromSource(notes, {value: row.summary_cleanup.notes, label: "Notes after cleanup", selection: null});
         this.drafts.description.cleanup = true;
         this.drafts.notes.cleanup = true;

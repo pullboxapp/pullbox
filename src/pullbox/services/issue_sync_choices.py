@@ -252,6 +252,7 @@ def suggest_sync_choices(
     *,
     archive: ArchiveMetadataReconciliation | None = None,
     comicvine_id: int | None = None,
+    comicvine_markers: tuple[str, ...] = (),
     verified_summary: bool = False,
 ) -> None:
     """Offer only lossless edits backed by the same file options as the editor."""
@@ -329,7 +330,12 @@ def suggest_sync_choices(
                     and not any(c.key == "xml.Notes" for c in conflicts)
                 ):
                     row.summary_cleanup = suggest_summary_cleanup(
-                        field.current, by_key["issue.notes"], archive, comicvine_id
+                        field.current,
+                        by_key["issue.notes"],
+                        archive,
+                        comicvine_id,
+                        comicvine_markers=comicvine_markers,
+                        verified=verified_summary,
                     )
             elif not field.current or any(o.source == "library" for o in row.options):
                 row.combined_value = _combine(
