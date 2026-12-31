@@ -5,7 +5,13 @@
           class="m-auto bg-transparent p-0 text-pb-text" style="width: min(92vw, 48rem); max-width: none"
           x-data="{ loading: false, failed: false }" x-ref="profileDialog"
           @click.self="$el.close()"
-          @htmx:before-request.window="if ($event.detail.target === $refs.list) { failed = false; loading = true; if (!$el.open) $el.showModal() }"
+          @htmx:before-request.window="if ($event.detail.target === $refs.list) {
+            failed = false; loading = true;
+            if (!$el.open) {
+              $event.detail.elt.focus({ preventScroll: true });
+              $el.showModal()
+            }
+          }"
           @htmx:after-request.window="if ($event.detail.target === $refs.list) { loading = false; failed = !$event.detail.successful; $refs.list.scrollTop = 0 }">
     {% call dialog_panel(kind ~ "-issues-title", title, "$refs.profileDialog.close()", "false", close_label="Close " ~ title|lower) %}
       <div class="modal-body min-h-0 p-5 text-sm" x-show="loading || failed">
@@ -14,7 +20,7 @@
       </div>
       <div id="{{ kind }}-issue-list" x-ref="list" class="modal-body min-h-0 space-y-4 p-5 text-sm"
            x-show="!loading && !failed" hx-target="this" hx-push-url="false" hx-boost="false"
-           {% if kind == "creator" %}hx-swap="innerHTML settle:0ms"{% endif %}></div>
+           hx-swap="innerHTML settle:0ms"></div>
       <footer class="modal-footer">
         <button type="button" class="btn-ghost btn-sm" @click="$refs.profileDialog.close()">Close</button>
       </footer>

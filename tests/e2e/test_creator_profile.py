@@ -228,4 +228,5 @@ def test_creator_profile_navigation(authed_page, seeded_server, profile_issue):
     expect(dialog.get_by_role("link")).to_have_count(1)
     dialog.get_by_role("button", name="Close", exact=True).click()
     expect(dialog).not_to_be_visible()
+    expect(trigger).to_be_focused()
     expect(page).to_have_url(f"{seeded_server}/issues/{profile_issue}")

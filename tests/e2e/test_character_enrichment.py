@@ -10,9 +10,32 @@ from pullbox.database import get_session_factory
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.schemas.metadata_sources import MetadataFetch, SourceStatus
 from tests.e2e.accessibility import assert_no_axe_violations
+from tests.e2e.conftest import _running_live_server
 from tests.e2e.test_utilities_enrichment import _seed
 
 pytestmark = pytest.mark.e2e
+
+
+@pytest.fixture(scope="module")
+def live_server(browser_name):
+    # The roster uses the same provider and universe IDs for every browser.
+    with _running_live_server() as url:
+        yield url
+
+
+def open_provider_character(page, name):
+    # roster() seeds provider evidence, not saved issue memberships.
+    cast = page.locator("#issue-characters")
+    extra = cast.locator("details")
+    expect(extra.locator("summary")).to_contain_text("Additional provider characters")
+    if extra.get_attribute("open") is None:
+        extra.locator("summary").click()
+    extra.get_by_role("button", name=f"View issues for {name}", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Character appearances", exact=True)
+    expect(dialog.get_by_role("button", name="Provider evidence")).to_have_attribute(
+        "aria-pressed", "true"
+    )
+    return dialog
 
 
 def test_character_review_actions(authed_page, seeded_server):
@@ -116,6 +139,7 @@ def test_grouped_character_review(authed_page, seeded_server):
     assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
     dialog.get_by_role("button", name="Close", exact=True).click()
     expect(dialog).not_to_be_visible()
+    expect(button("View issues for Bolt, Comic Vine #1395")).to_be_focused()
     expect(cv_row.get_by_role("link", name="Group test #8", exact=True)).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     button("Confirm match for " + gcd).click()
@@ -132,7 +156,7 @@ def test_grouped_character_review(authed_page, seeded_server):
     expect(button("Undo decision for " + gcd)).to_be_visible()
 
     page.goto(f"{seeded_server}/issues/{issues[-1]}")
-    page.get_by_role("button", name="View issues for Bolt", exact=True).click()
+    open_provider_character(page, "Bolt")
     dialog.get_by_role("link", name="Group test #1", exact=True).click()
     expect(page).to_have_url(f"{seeded_server}/issues/{issues[0]}")
 
@@ -170,9 +194,7 @@ def test_character_profile_on_mobile(authed_page, seeded_server, monkeypatch):
     portrait = f"{seeded_server}/api/v1/characters/{cid}/portrait"
     page.route(portrait, lambda r: r.fulfill(content_type="image/png", body=_TEST_COVER_PNG))
     page.goto(f"{seeded_server}/issues/{iid}")
-    trigger = page.get_by_role("button", name="View issues for Ray", exact=True)
-    trigger.click()
-    dialog = page.get_by_role("dialog", name="Character appearances", exact=True)
+    dialog = open_provider_character(page, "Ray")
     photo = dialog.locator("img")
     expect(photo).to_have_js_property("naturalWidth", 8)
     expect(photo).to_be_visible()
@@ -191,7 +213,7 @@ def test_character_profile_on_mobile(authed_page, seeded_server, monkeypatch):
     page.route(portrait, lambda r: r.fulfill(status=503))
     page.reload()
     with page.expect_response(portrait) as unavailable:
-        trigger.click()
+        open_provider_character(page, "Ray")
     assert unavailable.value.status == 503
     expect(photo).to_be_hidden()
     expect(dialog.get_by_role("link")).to_have_count(3)
@@ -216,14 +238,23 @@ def test_character_dialog_pages_by_issue(authed_page, seeded_server):
     iid = seeded_server.run_on_server(prepare())
     page = authed_page
     page.goto(f"{seeded_server}/issues/{iid}")
-    page.get_by_role("button", name="View issues for Star", exact=True).click()
-    dialog = page.get_by_role("dialog", name="Character appearances", exact=True)
+    # The dialog reveals each page at afterRequest. Its new buttons must work immediately.
+    page.evaluate("""() => {
+        window.characterPagesReady = [];
+        document.addEventListener('htmx:afterRequest', ({detail: {target}}) => {
+            if (target?.id === 'character-issue-list') {
+                window.characterPagesReady.push(!target.classList.contains('htmx-settling'));
+            }
+        });
+    }""")
+    dialog = open_provider_character(page, "Star")
     expect(dialog.get_by_role("link")).to_have_count(50)
     dialog.get_by_role("button", name="Next", exact=True).click()
     expect(dialog.get_by_role("link", name="Long run #51", exact=True)).to_be_visible()
     expect(dialog.get_by_role("link")).to_have_count(1)
     dialog.get_by_role("button", name="Previous", exact=True).click()
     expect(dialog.get_by_role("link", name="Long run #1", exact=True)).to_be_visible()
+    assert page.evaluate("window.characterPagesReady") == [True, True, True]
     expect(page).to_have_url(f"{seeded_server}/issues/{iid}")
 
 

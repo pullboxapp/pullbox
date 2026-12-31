@@ -3,7 +3,7 @@
 {% macro character_button(id, name, context="", chip=false, library=false) %}
   <button type="button" class="{{ 'chip-btn chip-btn-sm' if chip else 'text-left underline hover:text-pb-text-link' }} min-w-0 break-words"
           aria-haspopup="dialog" aria-label="View issues for {{ name }}{% if context %}, {{ context }}{% endif %}"
-          hx-get="/htmx/characters/{{ id }}/issues" hx-target="#character-issue-list"
+          hx-get="/htmx/characters/{{ id }}/issues" hx-target="#character-issue-list" hx-swap="innerHTML settle:0ms"
           {% if library %}hx-vals='{"library":true}'{% endif %}
           hx-sync="#character-issue-list:replace" hx-push-url="false">{{ name }}</button>
 {% endmacro %}
