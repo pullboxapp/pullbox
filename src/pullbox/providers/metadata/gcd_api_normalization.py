@@ -159,6 +159,9 @@ def issue(value: object, *, detail: bool = False) -> ProviderIssueRead:
         issue_number_text=number,
         title=_text(row.get("title")),
         cover_date=_date(row.get("key_date")),
+        publication_date_choice=gcd_publication_date(
+            row.get("publication_date"), row.get("key_date")
+        ),
         page_count=page_count,
         page_count_choice=choice,
         resource_url=f"https://www.comics.org/issue/{identifier}/",
@@ -243,9 +246,6 @@ def issue_detail(value: object) -> ProviderIssueRead:
         else api_cast(row.get("stories"))
     )
     api_publication_details(result, row)
-    result.publication_date_choice = gcd_publication_date(
-        row.get("publication_date"), row.get("key_date")
-    )
     return result
 
 

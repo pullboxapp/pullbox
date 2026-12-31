@@ -371,6 +371,17 @@ def test_partial_store_date_survives_catalog_cache_without_inventing_a_day(
     assert cached.gcd_store_date_unverified is unverified
 
 
+@pytest.mark.parametrize("label,expected", [("March 1995", None), ("1995-03-01", "1995-03-01")])
+def test_gcd_api_catalog_and_detail_share_cover_date_precision(label, expected):
+    from pullbox.providers.metadata.gcd_api_normalization import issue, issue_detail
+    from pullbox.services.issue_editor_sources import _values
+
+    raw = {**issue_row(), "key_date": "1995-03-01", "publication_date": label}
+    for row in (issue(raw), issue_detail(raw)):
+        assert row.publication_date_choice == label
+        assert _values(row).get("cover_date") == expected
+
+
 async def test_full_dates_are_distinct_and_fractional_page_counts_stay_unknown():
     row = {
         **issue_row(),

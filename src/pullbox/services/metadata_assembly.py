@@ -275,6 +275,8 @@ def _candidate_values(
         for key, value in candidate.model_dump().items()
         if key in MetadataValues.model_fields and key not in PUBLICATION_FIELDS
     }
+    if isinstance(candidate, ProviderIssueRead):
+        values["cover_date"] = candidate.confirmed_cover_date
     if isinstance(candidate, ProviderIssueRead) and candidate.content_rating:
         # A provider placeholder is not a rating. Keep the raw offer for comparison.
         values["content_rating"] = (

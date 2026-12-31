@@ -36,6 +36,7 @@ from pullbox.providers.metadata.gcd_local_database import (
     HAS_BARCODE,
     HAS_NO_BARCODE_FLAG,
     HAS_PAGE_CERTAINTY,
+    HAS_PUBLICATION_DATE,
     HAS_SALE_CERTAINTY,
     ISSUE,
     LANGUAGE,
@@ -48,6 +49,7 @@ from pullbox.providers.metadata.gcd_local_database import (
     open_readonly,
     rows,
     with_page_certainty,
+    with_publication_date,
 )
 from pullbox.providers.metadata.gcd_numbers import cover_label, normalize_gcd_issue
 from pullbox.providers.metadata.gcd_publication_details import (
@@ -245,10 +247,10 @@ def _issue(
     *,
     detail: bool = False,
 ) -> ProviderIssueRead:
-    pages, choice = gcd_catalog_pages(row["page_count"], dict(row).get("page_count_uncertain"))
-    rating = row["rating"] if "rating" in row.keys() else None  # noqa: SIM118 - Row tests values
+    fields = dict(row)
+    pages, choice = gcd_catalog_pages(row["page_count"], fields.get("page_count_uncertain"))
     result = ProviderIssueRead(
-        content_rating=provider_content_rating(rating),
+        content_rating=provider_content_rating(fields.get("rating")),
         credits=credits,
         source=SOURCE,
         identity_namespace=SOURCE.identity_namespace,
@@ -257,14 +259,17 @@ def _issue(
         issue_number_text=row["number"],
         title=row["title"] or None,
         cover_date=_date(row["key_date"]),
+        publication_date_choice=gcd_publication_date(
+            fields.get("publication_date"), row["key_date"]
+        ),
         page_count=pages,
         page_count_choice=choice,
         resource_url=f"https://www.comics.org/issue/{row['id']}/",
         source_updated_at=snapshot.validated_at,
     )
-    set_store_date(result, row["on_sale_date"], dict(row).get("on_sale_date_uncertain"))
+    set_store_date(result, row["on_sale_date"], fields.get("on_sale_date_uncertain"))
     if detail:
-        result.edition_choices = gcd_choices(dict(row))
+        result.edition_choices = gcd_choices(fields)
     return normalize_gcd_issue(result, detail=detail)
 
 
@@ -692,6 +697,7 @@ class GcdLocalSource:
                 series_query()
                 .add_columns(
                     HAS_PAGE_CERTAINTY.label("has_certainty"),
+                    HAS_PUBLICATION_DATE.label("has_publication_date"),
                     HAS_SALE_CERTAINTY.label("has_sale_certainty"),
                     HAS_BARCODE.label("has_barcode"),
                     HAS_NO_BARCODE_FLAG.label("has_no_barcode_flag"),
@@ -702,6 +708,7 @@ class GcdLocalSource:
                 return MetadataFetch(status=SourceStatus.NOT_FOUND)
             total = profile[0]["issue_count"]
             query = with_page_certainty(issue_query(), profile[0]["has_certainty"])
+            query = with_publication_date(query, profile[0]["has_publication_date"])
             if profile[0]["has_sale_certainty"]:
                 query = query.add_columns(literal_column("gcd_issue.on_sale_date_uncertain"))
             found = rows(
@@ -736,12 +743,10 @@ class GcdLocalSource:
         identifier = int(source_id(SOURCE, MetadataEntityKind.ISSUE, external_id))
 
         def read(db: sqlite3.Connection) -> ProviderIssueRead | None:
-            query = issue_query()
-            # Only the exact issue lookup needs these optional columns from newer dumps.
             columns = {r[0] for r in db.execute("SELECT name FROM pragma_table_info('gcd_issue')")}
+            query = with_publication_date(issue_query(), "publication_date" in columns)
             for name, limit in (
                 ("rating", 128),
-                ("publication_date", 255),
                 ("indicia_frequency", 255),
                 ("variant_name", 120),
                 ("price", 512),
@@ -793,9 +798,6 @@ class GcdLocalSource:
                 profile.creator_credits = read_creator_credits(
                     db, identifier, profile.indexed_contents
                 )
-            profile.publication_date_choice = gcd_publication_date(
-                row.get("publication_date"), row.get("key_date")
-            )
             return profile
 
         result = await self._read(read)

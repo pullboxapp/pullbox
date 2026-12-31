@@ -16,6 +16,7 @@ from pydantic import (
 
 from pullbox.core.edition_evidence import EditionPrinting, GcdEditionSeries
 from pullbox.core.featured_names import MAX_NAMES, CastKind, FeaturedNames
+from pullbox.core.issue_publication_date import parse_publication_date
 from pullbox.core.metadata_identity import (
     ExternalIdentityRef,
     IdentityNamespace,
@@ -637,6 +638,32 @@ class ProviderIssueRead(BaseModel):
     image_url: str | None = None
     cross_identities: list[ExternalIdentityRef] = Field(default_factory=list)
     source_updated_at: datetime | None = None
+
+    @property
+    def cover_date_precision(self) -> Literal["day", "month", "year", "index"] | None:
+        """Keep GCD's raw sorting key for corroboration, not as a manufactured day."""
+        if not self.cover_date:
+            return None
+        if self.source.identity_namespace != IdentityNamespace.GCD:
+            return "day"
+        if not self.publication_date_choice:
+            return "index"
+        try:
+            printed = parse_publication_date(self.publication_date_choice)
+        except ValueError:
+            return None
+        if (
+            printed.uncertain
+            or printed.precision == "text"
+            or not printed.iso
+            or not self.cover_date.isoformat().startswith(printed.iso)
+        ):
+            return None
+        return printed.precision
+
+    @property
+    def confirmed_cover_date(self) -> date | None:
+        return self.cover_date if self.cover_date_precision == "day" else None
 
 
 class ProviderStoryArcRead(BaseModel):

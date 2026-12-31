@@ -7,15 +7,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pullbox.core.archive_metadata import ArchiveMetadataFiles
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
+from pullbox.models import LibraryFile
 from pullbox.providers.metadata.gcd_local import GcdLocalSource
 from pullbox.providers.metadata.sources import ComicVineLocalSource
 from pullbox.schemas.metadata_snapshot import MetadataValues, field_domain
 from pullbox.schemas.metadata_sources import ProviderIssueRead, SourceStatus
 from pullbox.services import editor_observations, legacy_import_count
 from pullbox.services.archive_metadata_binding import ArchiveMetadataTarget
-from pullbox.services.archive_metadata_publication import _digest, _file_work
-from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
-from pullbox.services.archive_series_metadata import verified_metron_pair
+from pullbox.services.archive_metadata_publication import verified_source_digest
+from pullbox.services.archive_metadata_reconciliation import (
+    ArchiveMetadataReconciliation,
+    reconcile_archive_metadata,
+)
+from pullbox.services.archive_series_metadata import verified_comicvine_pair, verified_metron_pair
 from pullbox.services.catalog.reader import get_catalog_reader
 from pullbox.services.gcd_local_activation import active_snapshot
 from pullbox.services.issue_file_metadata_review import identified_comicinfo
@@ -55,12 +59,37 @@ def _matches(
     )
 
 
+async def _registered_pair(
+    session: AsyncSession, target: ArchiveMetadataTarget, archive: ArchiveMetadataReconciliation
+) -> bool:
+    """Only let an unchanged registered file borrow the issue IDs from its companion XML."""
+    binding = target.binding
+    state = binding.metadata
+    member = state.issues[0]
+    if not verified_comicvine_pair(state.series, member, archive):
+        return False
+    file = await session.get(LibraryFile, binding.library_file_id, populate_existing=True)
+    if (
+        not file
+        or file.issue_id != member.local_id
+        or file.library_root_id != binding.library_root_id
+        or file.file_path != binding.file_path
+        or not file.file_hash
+    ):
+        return False
+    expected = file.file_hash
+    await session.commit()
+    return await verified_source_digest(target) == expected
+
+
 async def _catalogs_agree(
     session: AsyncSession,
     gcd: BoundSourcePolicy,
     links: dict[IdentityNamespace, str],
     parents: dict[IdentityNamespace, str],
     values: MetadataValues,
+    *,
+    shared: bool,
 ) -> bool:
     """A first-of-month value alone never proves that the day is a placeholder."""
     try:
@@ -82,6 +111,11 @@ async def _catalogs_agree(
                 or not _matches(result.data, source, links, parents, values)
                 or result.data.cover_date != values.cover_date
             ):
+                return False
+            # A bare index can corroborate an already identified ComicInfo issue,
+            # but borrowing an issue ID also needs at least a verified printed month.
+            precision = result.data.cover_date_precision
+            if precision not in ("day", "month") and (shared or precision != "index"):
                 return False
     except (ValueError, MetadataSourceError):
         return False
@@ -143,22 +177,26 @@ async def verified_cover_date(
         leading.setdefault(policy.identity_namespace, policy)
     pair = list(leading.values())[:2]
     if {p.source for p in pair} == {MetadataSource.GCD_LOCAL, MetadataSource.COMICVINE_LOCAL}:
+        shared = cv_issue not in cv_ids
         return (
             values.cover_date.day != 1
             and ci.issue.cover_date == values.cover_date
             and mi.issue.cover_date == values.cover_date.replace(day=1)
-            and cv_issue in cv_ids
             and not any(p.configuration_status for p in pair)
             and any(
                 item.identity.namespace == IdentityNamespace.GCD
                 and item.identity in member.identities
                 for item in mi.evidence
             )
-            and identified_comicinfo(
-                state, archive, canonical_snapshot(member, MetadataEntityKind.ISSUE)
+            and (
+                await _registered_pair(session, target, archive)
+                if shared
+                else identified_comicinfo(
+                    state, archive, canonical_snapshot(member, MetadataEntityKind.ISSUE)
+                )
             )
             and await _catalogs_agree(
-                session, leading[IdentityNamespace.GCD], links, parents, values
+                session, leading[IdentityNamespace.GCD], links, parents, values, shared=shared
             )
         )
     first = store.replace(day=1)
@@ -182,11 +220,7 @@ async def verified_cover_date(
             return False
         expected = await legacy_import_count.legacy_import_digest(session, target)
         await session.commit()
-        if (
-            not expected
-            or await _file_work(lambda stop: _digest(target.path, target.fingerprint, stop))
-            != expected
-        ):
+        if not expected or await verified_source_digest(target) != expected:
             return False
     bindings = await editor_observations.issue_bindings(
         session, member.local_id, state.series.local_id

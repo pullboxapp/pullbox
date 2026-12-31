@@ -262,13 +262,14 @@ def project_source_arc_catalog(
         source_record_identities(issue, MetadataEntityKind.ISSUE)
         if issue.source is not arc.source:
             raise StoryArcCatalogError("identity_conflict", "Arc members belong to another source")
+        cover = issue.confirmed_cover_date
         if arc.identity_namespace is IdentityNamespace.GCD and issue.issue_number_text == "[nn]":
             issues.append(
                 UnnumberedGcdChapter(
                     issue.external_id,
                     issue.series_external_id,
                     issue.title,
-                    issue.cover_date.isoformat() if issue.cover_date else None,
+                    cover.isoformat() if cover else None,
                 )
             )
             continue
@@ -291,7 +292,7 @@ def project_source_arc_catalog(
                 number,
                 issue.title,
                 issue.description,
-                issue.cover_date.isoformat() if issue.cover_date else None,
+                cover.isoformat() if cover else None,
                 issue.store_date.isoformat() if issue.store_date else None,
                 issue.image_url,
                 issue.page_count,

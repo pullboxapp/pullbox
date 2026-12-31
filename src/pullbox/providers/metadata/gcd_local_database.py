@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import column, func, literal_column, select, table
+from sqlalchemy import String, case, column, func, literal_column, select, table
 from sqlalchemy.dialects.sqlite import dialect
 
 from pullbox.schemas.metadata_sources import SourceStatus
@@ -98,9 +98,17 @@ _VALIDATION_SLOT = threading.BoundedSemaphore(1)
 # Probe optional schema in the existing page-count query, not once per issue.
 _ISSUE_COLUMNS = func.pragma_table_info("gcd_issue").table_valued("name")
 HAS_PAGE_CERTAINTY = select(1).where(_ISSUE_COLUMNS.c.name == "page_count_uncertain").exists()
+HAS_PUBLICATION_DATE = select(1).where(_ISSUE_COLUMNS.c.name == "publication_date").exists()
 HAS_SALE_CERTAINTY = select(1).where(_ISSUE_COLUMNS.c.name == "on_sale_date_uncertain").exists()
 HAS_BARCODE = select(1).where(_ISSUE_COLUMNS.c.name == "barcode").exists()
 HAS_NO_BARCODE_FLAG = select(1).where(_ISSUE_COLUMNS.c.name == "no_barcode").exists()
+
+
+def with_publication_date(query: Select[Any], available: bool) -> Select[Any]:
+    if not available:
+        return query
+    label = literal_column("gcd_issue.publication_date", type_=String())
+    return query.add_columns(case((func.length(label) <= 255, label)).label("publication_date"))
 
 
 def with_page_certainty(query: Select[Any], available: bool) -> Select[Any]:

@@ -266,6 +266,61 @@ def test_unknown_provider_rating_does_not_fill_a_gap_or_change_the_raw_offer():
     assert member.content_rating == "Unknown"
 
 
+@pytest.mark.parametrize("gcd", [Source.GCD_LOCAL, Source.GCD_API_V2])
+@pytest.mark.parametrize(
+    "label,exact",
+    [
+        (None, False),
+        ("2026", False),
+        ("July 2026", False),
+        ("Summer 2026", False),
+        ("July 22, 2026?", False),
+        ("July 23, 2026", False),
+        ("July 22, 2026", True),
+    ],
+)
+def test_cover_date_priority_uses_only_confirmed_days(gcd, label, exact):
+    from pullbox.services.issue_editor_sources import _values
+
+    key = date(2026, 7, 22)
+    first = date(2026, 7, 1)
+    sources = [gcd, CV, METRON]
+    candidates = [
+        ProviderIssueRead(
+            source=source,
+            identity_namespace=source.identity_namespace,
+            external_id="7",
+            series_external_id="42",
+            issue_number_text="9",
+            cover_date=day,
+            store_date=key,
+            publication_date_choice=label if source == gcd else None,
+        )
+        for source, day in zip(sources, (key, first, date(2026, 7, 25)), strict=True)
+    ]
+    offers = {}
+    result = assemble_metadata(
+        Kind.ISSUE,
+        [identity(s, Kind.ISSUE, "7") for s in sources],
+        candidates,
+        [runtime(s, priority=i).policy for i, s in enumerate(sources, 1)],
+        now=NOW,
+        parent_identities=[identity(s) for s in sources],
+        offers=offers,
+    )
+    assert result.values.cover_date == (key if exact else first)
+    assert origin(result, "cover_date").source == (gcd if exact else CV)
+    assert (gcd.value in offers["cover_date"]) == exact
+    assert result.values.store_date == key
+    assert origin(result, "store_date").source == gcd
+    cached = ProviderIssueRead.model_validate_json(candidates[0].model_dump_json())
+    assert cached.cover_date == key
+    choices = _values(cached)
+    assert choices.get("cover_date") == (key.isoformat() if exact else None)
+    assert choices.get("publication_date") == label
+    assert _values(candidates[1])["cover_date"] == first.isoformat()
+
+
 def test_issue_requires_independent_parent_proof_and_preserves_lettered_number():
     member = ProviderIssueRead(
         source=METRON,

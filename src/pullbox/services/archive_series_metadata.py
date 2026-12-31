@@ -53,8 +53,17 @@ def verified_publisher_pair(
     archive: ArchiveMetadataReconciliation,
 ) -> bool:
     """Check the document holding the publisher ID, not just an ID elsewhere in the file."""
-    if verified_metron_pair(series.identities, issue.identities, archive):
-        return True
+    return verified_metron_pair(
+        series.identities, issue.identities, archive
+    ) or verified_comicvine_pair(series, issue, archive)
+
+
+def verified_comicvine_pair(
+    series: RefreshEntityState | MetadataSnapshot,
+    issue: RefreshEntityState | MetadataSnapshot,
+    archive: ArchiveMetadataReconciliation,
+) -> bool:
+    """Require the same Comic Vine parent in both files and both issue IDs in MetronInfo."""
     ci, mi = archive.comicinfo, archive.metroninfo
     cv = IdentityNamespace.COMICVINE
     if (

@@ -11,6 +11,7 @@ from sqlalchemy import Integer, case, column, func, not_, or_, select, table
 from pullbox.core.metadata_identity import MetadataSource
 from pullbox.providers.metadata.gcd_local_database import (
     HAS_PAGE_CERTAINTY,
+    HAS_PUBLICATION_DATE,
     ISSUE,
     LANGUAGE,
     SERIES,
@@ -19,6 +20,7 @@ from pullbox.providers.metadata.gcd_local_database import (
     optional_profile,
     rows,
     with_page_certainty,
+    with_publication_date,
 )
 from pullbox.schemas.metadata_sources import MetadataPage, ProviderStoryArcRead, SourceStatus
 
@@ -216,13 +218,17 @@ def read_members(
         return None
     validate_members(db, identifier)
     query = members_query(identifier)
-    total, certainty = rows(
-        db, select(func.count(), HAS_PAGE_CERTAINTY).select_from(query.order_by(None).subquery())
+    total, certainty, has_date = rows(
+        db,
+        select(func.count(), HAS_PAGE_CERTAINTY, HAS_PUBLICATION_DATE).select_from(
+            query.order_by(None).subquery()
+        ),
     )[0]
     if total > MAX_MEMBERS:
         raise GcdDatabaseError(
             "The GCD arc exceeds the membership limit.", SourceStatus.INCOMPATIBLE_RESPONSE
         )
+    query = with_publication_date(query, has_date)
     return rows(
         db, with_page_certainty(query, certainty).limit(100).offset((page - 1) * 100)
     ), total

@@ -139,6 +139,24 @@ async def test_arc_publication_older_dump_has_no_inferred_date(tmp_path):
     assert arc.language == "en" and arc.arc_notes is None
 
 
+async def test_arc_cover_dates_keep_catalog_order_but_not_an_index_day(tmp_path):
+    path = arc_dump(tmp_path / "gcd.db")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("ALTER TABLE gcd_issue ADD COLUMN publication_date TEXT")
+        db.execute(
+            "UPDATE gcd_issue SET key_date='1985-08-07', publication_date='August 1985' WHERE id=10"
+        )
+        db.execute("UPDATE gcd_issue SET publication_date='1985-09-01' WHERE id=11")
+    preview = await fetch_source_arc_catalog(
+        await registry(path), Source.GCD_LOCAL, "4", source_revision=1
+    )
+    assert [i.provider_id for i in preview.issues] == ["15", "10", "11"]
+    assert preview.issues[1].release_date is None
+    assert preview.issues[1].store_date == "1985-04-30"
+    assert preview.issues[2].release_date == "1985-09-01"
+    assert preview.source_evidence.issues[1].cover_date.isoformat() == "1985-08-07"
+
+
 async def test_unknown_gcd_designation_still_requires_review(tmp_path):
     path = arc_dump(tmp_path / "gcd.db")
     with closing(sqlite3.connect(path)) as db, db:

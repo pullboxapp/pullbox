@@ -143,13 +143,25 @@ write endpoint and queued job both recheck the approved preview, the exact
 ID and the local catalog evidence. Missing or conflicting evidence blocks
 removal. Pullbox does not guess a replacement ID.
 
-For **Cover date**, Pullbox checks existing evidence without a network request.
+For **Cover date**, the editor and automatic cascade use provider priority
+among providers that supply a complete date. An explicit first of the month
+from Comic Vine or Metron is valid. GCD's index key is not a Cover date
+choice unless a definite printed day agrees with it. Partial and uncertain
+labels remain available as Publication date. LOCG release dates supply Store
+date, not Cover date.
+
+File synchronization checks existing evidence without a network request.
 The first day of a month is not automatically a placeholder. When GCD Local
 and Comic Vine Local lead the linked providers under **Core** priority, both
 catalogs must independently confirm the saved Cover date and Store date for
 the exact issue and series. The two dates can differ. ComicInfo must match the
 saved Cover date, and MetronInfo must have the first of that cover month,
 the same Store date and the verified GCD issue ID. Only the file date changes.
+If ComicInfo identifies only the Comic Vine series, both documents must
+identify that same parent, title and number. MetronInfo must use Comic Vine
+as primary and identify both the Comic Vine and GCD issues. The registered
+checksum must match the file, and GCD's printed date must agree to at least
+the month. The index key can corroborate the saved day, not supply it.
 
 The Comic Vine and Metron comparison still requires a shared Store date and
 confirmation of their respective embedded dates: the Store date in ComicInfo

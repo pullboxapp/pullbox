@@ -2173,6 +2173,13 @@ def refresh_issue(authenticated_client, queue, monkeypatch):
         "local_pair_wrong_day",
         "local_pair_wrong_parent",
         "local_pair_no_marker",
+        "local_pair_shared",
+        "local_pair_shared_missing_hash",
+        "local_pair_shared_changed",
+        "local_pair_shared_wrong_month",
+        "local_pair_shared_wrong_day",
+        "local_pair_shared_wrong_title",
+        "local_pair_shared_no_gcd",
         "local_pair_locked",
         "local_pair_priority",
         "local_pair_api_first",
@@ -2201,6 +2208,7 @@ async def test_cover_date_requires_verified_priority_and_same_store_date(
 
     client = authenticated_client
     local_pair = case.startswith("local_pair")
+    shared = case.startswith("local_pair_shared")
     if local_pair:
         import sqlite3
         from contextlib import closing
@@ -2209,6 +2217,13 @@ async def test_cover_date_requires_verified_priority_and_same_store_date(
 
         catalog = gcd_dump(tmp_path / "local.db")
         with closing(sqlite3.connect(catalog)) as db, db:
+            if shared:
+                db.execute("ALTER TABLE gcd_issue ADD COLUMN publication_date TEXT")
+                label = {
+                    "local_pair_shared_wrong_month": "May 2026",
+                    "local_pair_shared_wrong_day": "April 23, 2026",
+                }.get(case, "April 2026")
+                db.execute("UPDATE gcd_issue SET publication_date=? WHERE id=12", (label,))
             db.execute(
                 "UPDATE gcd_issue SET key_date=?, on_sale_date=? WHERE id=12",
                 (
@@ -2285,7 +2300,9 @@ async def test_cover_date_requires_verified_priority_and_same_store_date(
     async with prepared(sec_db, tmp_path) as (path, staged, plan):
         sid = plan.target.binding.metadata.series.local_id
         iid = plan.target.binding.metadata.issues[0].local_id
-        marker = "" if backfilled or case == "local_pair_no_marker" else " [cv_issue_id:12345]"
+        marker = (
+            "" if shared or backfilled or case == "local_pair_no_marker" else " [cv_issue_id:12345]"
+        )
         extra = b'<ID source="Grand Comics Database">12</ID>' if local_pair else b""
         with ZipFile(staged.path) as source, ZipFile(path, "w") as output:
             output.writestr("page.jpg", source.read("page.jpg"))
@@ -2297,11 +2314,20 @@ async def test_cover_date_requires_verified_priority_and_same_store_date(
                     f"<Notes>[cv_vol_id:1234]{marker}</Notes></ComicInfo>".encode(),
                 ),
             )
+            mi = source.read("MetronInfo.xml").replace(
+                b"</IDS>", b'<ID source="Comic Vine">12345</ID>' + extra + b"</IDS>"
+            )
+            if shared:
+                title = "Other" if case == "local_pair_shared_wrong_title" else "Example"
+                gcd_id = "" if case == "local_pair_shared_no_gcd" else extra.decode()
+                mi = (
+                    '<MetronInfo><IDS><ID source="Comic Vine" primary="true">12345</ID>'
+                    f'{gcd_id}</IDS><Series id="1234"><Name>{title}</Name>'
+                    "<StartYear>1992</StartYear></Series><Number>50-X</Number></MetronInfo>"
+                ).encode()
             output.writestr(
                 "MetronInfo.xml",
-                source.read("MetronInfo.xml")
-                .replace(b"</IDS>", b'<ID source="Comic Vine">12345</ID>' + extra + b"</IDS>")
-                .replace(
+                mi.replace(
                     b"</MetronInfo>",
                     b"<CoverDate>2026-04-01</CoverDate><StoreDate>2026-04-22</StoreDate></MetronInfo>",
                 ),
@@ -2341,6 +2367,16 @@ async def test_cover_date_requires_verified_priority_and_same_store_date(
                     )
                 )
             f = await s.get(LibraryFile, plan.target.binding.library_file_id)
+            if shared:
+                import hashlib
+
+                f.file_hash = (
+                    None
+                    if case == "local_pair_shared_missing_hash"
+                    else hashlib.sha256(
+                        b"old" if case == "local_pair_shared_changed" else path.read_bytes()
+                    ).hexdigest()
+                )
             f.file_size = path.stat().st_size
             f.file_modified_at = datetime.fromtimestamp(path.stat().st_mtime, UTC)
             await s.flush()
@@ -2388,6 +2424,25 @@ async def test_cover_date_requires_verified_priority_and_same_store_date(
         }
         async with sec_db() as s:
             opened = await inspect_issue_sync(s, iid)
+            if shared:
+                from pullbox.services.issue_file_metadata import prepare_file_metadata
+                from pullbox.services.metadata_sync import safe_sync_correction
+
+                automatic = await prepare_file_metadata(s, iid, automatic_pair=True)
+                for preview in (opened, automatic):
+                    assert any(c.key == "issue.cover_date" for c in preview.preview.conflicts) == (
+                        case != "local_pair_shared"
+                    )
+                    if case == "local_pair_shared":
+                        dates = [
+                            c
+                            for c in preview.preview.changes
+                            if c.field == "MetronInfo/CoverDate[1]"
+                        ]
+                        assert len(dates) == 1 and safe_sync_correction(preview, dates[0])
+                        assert dates[0].after == current.isoformat()
+                assert path.read_bytes() == before
+                return
             assert {c.key for c in opened.preview.conflicts} == (
                 set() if safe else {"issue.cover_date"}
             )

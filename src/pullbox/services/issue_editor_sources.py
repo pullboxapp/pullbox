@@ -97,6 +97,8 @@ def _values(profile: ProviderIssueRead, inferred: Inferences = frozenset()) -> d
             if profile.source not in (MetadataSource.GCD_LOCAL, MetadataSource.GCD_API_V2):
                 continue
             value = profile.edition_choices.label if profile.edition_choices else None
+        elif field == "cover_date":
+            value = profile.confirmed_cover_date
         elif field == "publication_date":
             value = profile.publication_date_choice
         elif field == "alternative_number":

@@ -356,6 +356,24 @@ async def test_gcd_local_publication_date_preserves_printed_wording(tmp_path):
     assert "cover_date" not in values and values["store_date"] == "2009-10-21"
 
 
+async def test_gcd_catalog_and_detail_share_printed_date_precision(tmp_path):
+    from pullbox.services.issue_editor_sources import _values
+
+    path = gcd_dump(tmp_path / "gcd.db")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("ALTER TABLE gcd_issue ADD COLUMN publication_date TEXT")
+        db.execute(
+            "UPDATE gcd_issue SET publication_date='August 1985', key_date='1985-08-07' WHERE id=10"
+        )
+        db.execute("UPDATE gcd_issue SET publication_date='September 1, 1985' WHERE id=11")
+    adapter = GcdLocalSource(await validate_candidate(str(path)))
+    catalog = (await adapter.issues("2999")).data.results
+    for row, day in zip(catalog[:2], (None, "1985-09-01"), strict=True):
+        detail = (await adapter.issue(row.external_id)).data
+        assert row.publication_date_choice == detail.publication_date_choice
+        assert _values(row).get("cover_date") == _values(detail).get("cover_date") == day
+
+
 async def test_gcd_edition_choices_use_only_the_linked_wolverine_printing(tmp_path):
     from pullbox.services.issue_editor_sources import _values
 
