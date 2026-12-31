@@ -774,6 +774,8 @@ pages, or qualify a story-only extract as complete.
 When comic file synchronization is enabled, issue and series refreshes
 fill a missing MetronInfo.xml **Stories** list from the saved **Story
 titles**, in reading order. They never copy that list to ComicInfo.xml.
+Pullbox can fill an empty list and append verified provider IDs in the
+same refresh. It checks the full ordered list and the IDs separately.
 A different list needs review unless the unchanged comic still contains
 the exact unprotected provider list Pullbox last wrote. In **Resolve
 metadata differences**, choose the library or file list, or edit the

@@ -4,7 +4,10 @@ from zipfile import ZipFile
 
 import pytest
 from defusedxml.ElementTree import fromstring
+from sqlalchemy import select
 
+from pullbox.models import Issue
+from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.schemas.issue_metadata_editor import ManagedIssueReview
 from pullbox.services.issue_file_metadata import prepare_file_metadata
 from pullbox.services.issue_library_editor import issue_editor_state, save_issue_library
@@ -12,6 +15,7 @@ from pullbox.services.issue_metadata_editor import issue_library_revision
 from pullbox.services.metadata_sync import inspect_issue_sync, queue_issue_refresh
 from tests.api.test_automatic_metadata_sync import refresh as refresh
 from tests.api.test_automatic_metadata_sync import refresh_issue as refresh_issue
+from tests.api.test_automatic_metadata_sync import seed_languages
 from tests.api.test_character_sync import add_provider, save_roster
 from tests.api.test_issue_archive_metadata import sec_db as sec_db
 from tests.api.test_series_metadata_propagation import queue as queue
@@ -92,6 +96,80 @@ async def test_verified_story_list_advances_only_from_last_published_copy(
             await queue.dispatch_next()
         assert_stories(path, updated)
         assert await refresh_issue(iid) == "current"
+
+
+@pytest.mark.parametrize("case", ["fill", "locked", "changed_id", "changed_list", "unrelated"])
+async def test_verified_id_and_missing_story_titles_share_one_checked_write(
+    sec_db, tmp_path, refresh_issue, queue, case
+):
+    async with prepared(sec_db, tmp_path) as (path, staged, plan):
+        await seed_languages(sec_db, path, staged, plan, None, None)
+        await add_provider(sec_db, plan, "gcd_local")
+        titles = TITLES if case != "locked" else ("A" * 550, "Finale")
+        iid, origin = await save_roster(
+            sec_db, plan, "locg", "story_titles", names=titles, protected=case == "locked"
+        )
+        before = path.read_bytes()
+        with ZipFile(path) as archive:
+            primary = fromstring(archive.read("MetronInfo.xml")).find("IDS/ID")
+            assert primary.get("primary") == "true"
+        if case == "unrelated":
+            async with sec_db.begin() as db:
+                (await db.get(Issue, iid)).title = "Another change"
+            assert await refresh_issue(iid) == "review"
+            assert path.read_bytes() == before
+            return
+
+        assert await refresh_issue(iid) == "queued"
+        assert path.read_bytes() == before
+        if case == "changed_id":
+            async with sec_db.begin() as db:
+                link = await db.scalar(
+                    select(IssueExternalIdentity).where(
+                        IssueExternalIdentity.issue_id == iid,
+                        IssueExternalIdentity.identity_namespace == "gcd",
+                    )
+                )
+                link.external_id = "789"
+        elif case == "changed_list":
+            await save_roster(sec_db, plan, "locg", "story_titles", names=("Replacement",))
+        await queue.dispatch_next()
+        if case in {"changed_id", "changed_list"}:
+            assert path.read_bytes() == before
+            return
+
+        assert_stories(path, titles)
+        with ZipFile(path) as archive:
+            mi = fromstring(archive.read("MetronInfo.xml"))
+            assert [(n.text, n.attrib) for n in mi.findall("IDS/ID")] == [
+                (primary.text, primary.attrib),
+                ("456", {"source": "Grand Comics Database"}),
+            ]
+            assert mi.findtext("URLs/URL") == "https://www.comics.org/issue/456/"
+        async with sec_db() as db:
+            assert origin in (await issue_editor_state(db, iid)).issues[0].baseline.origins
+        assert await refresh_issue(iid) == "current"
+
+
+async def test_verified_id_does_not_authorize_extending_an_existing_story_list(
+    sec_db, tmp_path, refresh_issue, queue
+):
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        await add_provider(sec_db, plan, "locg")
+        iid, _ = await save_roster(sec_db, plan, "locg", "story_titles", names=TITLES[:1])
+        assert await refresh_issue(iid) == "queued"
+        await queue.dispatch_next()
+        assert_stories(path, TITLES[:1])
+        before = path.read_bytes()
+
+        await add_provider(sec_db, plan, "gcd_local")
+        await save_roster(sec_db, plan, "locg", "story_titles", names=TITLES)
+        async with sec_db() as db:
+            pair = await prepare_file_metadata(db, iid, automatic_pair=True)
+            assert "story_titles" in pair.managed_replacements
+            assert not pair.verified_id_additions_only
+        assert await refresh_issue(iid) == "review"
+        assert path.read_bytes() == before
 
 
 @pytest.mark.parametrize("case", ["different", "id", "annotation", "clear", "changed"])

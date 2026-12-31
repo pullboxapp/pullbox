@@ -51,7 +51,7 @@ from pullbox.schemas.issue_metadata_editor import (
     ManagedIssueReview,
     RefreshedIssueReview,
 )
-from pullbox.schemas.metadata_labels import MANAGED_LIST_FIELDS
+from pullbox.schemas.metadata_labels import MANAGED_LIST_FIELDS, METRON_TITLE_LISTS
 from pullbox.schemas.metadata_snapshot import (
     FieldOrigin,
     SharedAgeRating,
@@ -75,6 +75,7 @@ from pullbox.services.archive_metadata_finalization import finalize_archive_publ
 from pullbox.services.archive_metadata_preservation import (
     SHARED_FIELD_LABELS,
     comicinfo_only_rating,
+    embedded_metron_titles,
     managed_list_sync_states,
     preserved_roots,
     price_sync_state,
@@ -1671,6 +1672,21 @@ def verified_reference_fields(
     return frozenset(fields)
 
 
+def _verified_story_fill(
+    original: ET.Element, rendered: RenderedArchiveMetadata, titles: tuple[str, ...]
+) -> frozenset[str]:
+    """Prove an empty list was filled from the saved titles, not a truncated preview."""
+    path = METRON_TITLE_LISTS["story_titles"]
+    try:
+        if embedded_metron_titles(original, path):
+            return frozenset()
+        if embedded_metron_titles(ET.fromstring(rendered.metroninfo), path) != titles:
+            return frozenset()
+    except ValueError:
+        return frozenset()
+    return frozenset(f"MetronInfo/Stories[1]/Story[{i}]" for i in range(1, len(titles) + 1))
+
+
 def _only_verified_id_additions(
     mi: ET.Element, verified: tuple[ExternalIdentityRef, ...], changes: list[FileMetadataChange]
 ) -> bool:
@@ -2096,10 +2112,21 @@ def _prepare(
         )
     changes, equivalent_alias_changes = _xml_changes(files, rendered)
     verified_urls = verified_reference_fields(files, issue, rendered)
+    verified_stories: frozenset[str] = frozenset()
+    saved_titles = binding.metadata.issues[0].values.story_titles
+    if (
+        automatic_pair
+        and "issue.story_titles" in corrections
+        and saved_titles
+        and issue.values.story_titles == saved_titles
+    ):
+        verified_stories = _verified_story_fill(pair.metron_root, rendered, saved_titles)
     other_changes = [
         c
         for c in changes
-        if c.field not in verified_urls and not measured_page_change(c, files.file_page_count)
+        if c.field not in verified_urls
+        and c.field not in verified_stories
+        and not measured_page_change(c, files.file_page_count)
     ]
     confirm_adult = bool(
         effective
