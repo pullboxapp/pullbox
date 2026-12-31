@@ -153,6 +153,11 @@ must be explainable from persisted library state without contacting a provider.
   and issue designation once, not each file, role, story or feed. Require
   compatible creator billing on both issues, including evidence of the exact
   printing for a cover. Never infer a third link by transitivity.
+- For creator identity only, Artist is compatible with both Penciller
+  and Inker credited to one profile on the same identified interior story
+  in one provider feed. Neither role alone qualifies. Count at most one
+  vote per issue designation, never combine stories, and do not generate
+  an Artist credit or infer pencils and inks from the Artist label.
 - Compare case, spacing and typographic equivalents without rewriting
   original names. Kal-El and Kal El are equivalent aliases. A trailing
   parenthetical can be an independently attested alias, an incarnation

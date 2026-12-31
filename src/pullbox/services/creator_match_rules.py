@@ -92,6 +92,7 @@ class Evidence:
     parent: int
     identity_revision: int
     parent_revision: int
+    content_id: str = ""
 
     @property
     def signal(self) -> tuple[str, str] | None:
@@ -113,6 +114,29 @@ class Evidence:
             if self.scope == "cover" and not self.role.startswith("cover")
             else role
         )
+
+
+def _identity_signals(credits: set[Evidence]) -> set[tuple[str, str]]:
+    """Compare one profile on one issue without changing its credited roles."""
+    signals: set[tuple[str, str]] = set()
+    story_art: dict[tuple[str, int, str], str] = {}
+    for credit in credits:
+        signal = credit.signal
+        if signal is None:
+            continue
+        signals.add(signal)
+        role, scope = signal
+        if (
+            scope == "main"
+            and credit.scope == "story"
+            and credit.content_id
+            and role in {"penciller", "inker"}
+        ):
+            # Never combine separate stories or stitch GCD Local and API together.
+            story = (credit.source, credit.identity, credit.content_id)
+            if story_art.setdefault(story, role) != role:
+                signals.add(("artist", "main"))
+    return signals
 
 
 def key(left: Group, right: Group) -> str:
@@ -222,20 +246,18 @@ class Roster:
                 shared.add(iid)
                 one, two = self.credits[a.id][iid], self.credits[b.id][iid]
                 cover |= any(c.scope == "cover" for c in one | two)
-                common = {c.signal for c in one} & {c.signal for c in two}
+                common = _identity_signals(one) & _identity_signals(two)
                 issue = self.issues[iid]
-                for signal in common:
-                    if signal:
-                        role, kind = signal
-                        bucket = "cover" if kind != "main" else "main"
-                        votes = support[f"{bucket}:{role}"]
-                        votes.add((issue.series_id, issue.number))
-                        if len(votes) >= MIN_SHARED_ISSUES:
-                            return ""
+                for role, kind in common:
+                    bucket = "cover" if kind != "main" else "main"
+                    votes = support[f"{bucket}:{role}"]
+                    votes.add((issue.series_id, issue.number))
+                    if len(votes) >= MIN_SHARED_ISSUES:
+                        return ""
         if not shared and name_reason:
             return name_reason
         if len(shared) < MIN_SHARED_ISSUES:
             return "Fewer than two shared issues."
         if cover:
             return "Cover credits need the same role and exact edition on two issues."
-        return "No single provider pair verifies the same eligible role on two issues."
+        return "No single provider pair verifies compatible roles on two issues."

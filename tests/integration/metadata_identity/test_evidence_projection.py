@@ -25,6 +25,7 @@ from pullbox.services import (
     character_issues,
     character_presentation,
     creator_issues,
+    creator_links,
     creator_presentation,
     creator_profiles,
     relationship_projection,
@@ -57,6 +58,75 @@ async def _check_profile(db, iid, pid, role):
         db, people, limit=50, offset=0, role=role, library=True
     )
     assert [i.roles for i in page.items if i.id == iid] == [[role]]
+
+
+@pytest.mark.parametrize("artist_source", ["locg", "metron", "comicvine"])
+async def test_combined_story_art_supports_identity_without_rewriting_roles(
+    identity_probe_db, artist_source
+):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        _, profiles = await credits(
+            db, providers=(artist_source, "gcd"), roles=("artist", "penciller")
+        )
+        artist, gcd = profiles[artist_source].id, profiles["gcd"].id
+        await db.execute(delete(CreatorCredit).where(CreatorCredit.profile_id == gcd))
+        await _saved(db, 1, "Kurt Busiek", "artist, inker, penciller")
+        for iid in (1, 2):
+            assert len(await creator_profiles.group(db, artist)) == 1
+            await index_credits(
+                db,
+                iid,
+                "gcd_local",
+                str(iid),
+                "42",
+                billing(
+                    72, "Kurt Busiek", "Penciler, Inker", scope="story", content=str(iid + 100)
+                ),
+            )
+            await db.flush()
+        for pid in (artist, gcd):
+            assert {p.id for p in await creator_profiles.group(db, pid)} == {artist, gcd}
+        roster = await creator_links.evidence(db)
+        assert {c.role for c in roster.credits[gcd][1]} == {"penciller", "inker"}
+        assert {c.role for c in roster.credits[artist][1]} == {"artist"}
+        (card,) = await creator_presentation.issue_cards(db, 1)
+        assert card.profile_id and card.role == "artist, inker, penciller"
+        await db.execute(
+            update(Link)
+            .where(Link.issue_id == 2, Link.identity_namespace == "gcd")
+            .values(verification_state="stale")
+        )
+        assert len(await creator_profiles.group(db, artist)) == 1
+
+
+@pytest.mark.parametrize(
+    "split", ["story", "feed", "profile", "unscoped", "cover", "supplement", "preview", "one_issue"]
+)
+async def test_combined_story_art_never_borrows_evidence(identity_probe_db, split):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        _, profiles = await credits(db, providers=("locg", "gcd"), roles=("artist", "penciller"))
+        await db.execute(delete(CreatorCredit).where(CreatorCredit.source == "gcd_local"))
+        for iid in (1,) if split == "one_issue" else (1, 2):
+            story = None if split == "unscoped" else str(iid + 100)
+            scope = split if split in {"cover", "supplement", "preview"} else "story"
+            pencils = billing(72, "Kurt Busiek", "Penciller", scope=scope, content=story)
+            inks = billing(
+                73 if split == "profile" else 72,
+                "Kurt Busiek",
+                "Inker",
+                scope=scope,
+                content="999" if split == "story" else story,
+            )
+            if split == "feed":
+                await index_credits(db, iid, "gcd_api_v2", str(iid), "42", inks)
+                inks = ()
+            if split == "one_issue":
+                inks += billing(72, "Kurt Busiek", "Penciller, Inker", scope="story", content="999")
+            await index_credits(db, iid, "gcd_local", str(iid), "42", pencils + inks)
+        await db.flush()
+        assert len(await creator_profiles.group(db, profiles["locg"].id)) == 1
 
 
 @pytest.mark.parametrize(

@@ -154,6 +154,7 @@ async def evidence(
             func.coalesce(Credit.parent_id, -Credit.edition_event_id),
             IssueExternalIdentity.revision,
             func.coalesce(SeriesExternalIdentity.revision, Credit.edition_revision),
+            Credit.content_external_id,
         )
     )
     if focus is not None:
@@ -179,13 +180,23 @@ async def evidence(
         parent,
         revision,
         parent_revision,
+        content_id,
     ) in await db.stream(query.execution_options(yield_per=500)):
         if pid not in people:
             continue
         roster.issues[iid] = IssueRef(iid, sid, title, number or format_issue_number(num))
         roster.credits[pid][iid].add(
             Evidence(
-                role, scope, source, upc or "", by, identity, parent, revision, parent_revision
+                role,
+                scope,
+                source,
+                upc or "",
+                by,
+                identity,
+                parent,
+                revision,
+                parent_revision,
+                content_id or "",
             )
         )
         if by:
