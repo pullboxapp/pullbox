@@ -419,6 +419,12 @@ def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataCha
             change.field == "ComicInfo/Format[1]"
             and prepared.equivalent_format_change == (change.before, change.after)
         )
+        or (
+            change.field == "MetronInfo/Series[1]/Format[1]"
+            and prepared.equivalent_format_change
+            == (change.before, change.after)
+            == ("Single Issue", "Limited Series")
+        )
     )
 
 

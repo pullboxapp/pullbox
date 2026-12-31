@@ -40,6 +40,7 @@ from pullbox.schemas.issue_file_metadata import (
     FileMetadataChoices,
     FileMetadataConflict,
     FileMetadataPreview,
+    FileMetadataSource,
     PublisherIdRemoval,
     SharedXmlChoices,
 )
@@ -837,7 +838,12 @@ async def prepare_file_metadata(
                 previous_count=previous_count,
                 automatic_pair=automatic_pair,
             )
-        from pullbox.services.registered_binding import FORMAT_PATHS, inspect_binding
+        from pullbox.services.registered_binding import (
+            FORMAT_EVIDENCE,
+            FORMAT_PATHS,
+            inspect_binding,
+            verified_edition_source,
+        )
         from pullbox.services.series_title_sync import TITLE_PATHS, inspect_title
 
         paired_date = False
@@ -861,6 +867,7 @@ async def prepare_file_metadata(
         reviewable = (managed or automatic_pair) and not isinstance(editor, RefreshedIssueReview)
         unresolved: set[str] = {c.key for c in prepared.preview.conflicts if not c.fill_source}
         binding_proof = None
+        edition_source = None
         if (
             (managed or automatic_pair or propagation_fields)
             and "series.series_type" not in (choices or {})
@@ -868,15 +875,25 @@ async def prepare_file_metadata(
                 isinstance(editor, ManagedIssueReview)
                 and "series.series_type" in editor.series_choices
             )
-            and not (
-                editor and {"publication_binding", "edition_format"}.intersection(editor.edits)
-            )
+            and not (editor and FORMAT_EVIDENCE.intersection(editor.edits))
             and (
                 "series.series_type" in unresolved
                 or any(c.field in FORMAT_PATHS and c.before for c in prepared.preview.changes)
             )
         ):
             binding_proof = await inspect_binding(session, target, files)
+            if (
+                not binding_proof
+                and kind == "cbz"
+                and (reviewable or (propagation_fields and check_catalog_count))
+            ):
+                evidence = archive
+                if evidence is None:
+                    evidence = await asyncio.to_thread(reconcile_archive_metadata, files)
+                edition_source = await verified_edition_source(session, target, evidence)
+                if edition_source and propagation_fields:
+                    # The series projection cannot represent a file-only format.
+                    raise ArchiveMetadataRenderError("propagation_pair_required")
         if (
             archive is not None
             and kind in {"cbz", "zip"}
@@ -982,7 +999,9 @@ async def prepare_file_metadata(
         # Rebuild a blocked preview once, with the independently checked corrections.
         if binding_proof and archive is not None:
             repairs = repairs | {"series.series_type"}
-        if archive is not None and (paired_date or repairs or (verified_title and title_conflict)):
+        if archive is not None and (
+            edition_source or paired_date or repairs or (verified_title and title_conflict)
+        ):
             prepared = await asyncio.to_thread(
                 _prepare,
                 target,
@@ -996,6 +1015,7 @@ async def prepare_file_metadata(
                 previous_count=previous_count,
                 automatic_pair=automatic_pair,
                 paired_date=paired_date,
+                edition_source=edition_source,
                 repairs=repairs,
                 file_credits=file_credits,
             )
@@ -1136,6 +1156,7 @@ def _for_render(
                 "user_override": True,
                 "provider_managed": False,
                 "source": None,
+                "publisher_brands": (),
                 "source_updated_at": None,
                 "embedded_documents": (),
             }
@@ -1784,6 +1805,7 @@ def resolve_metadata_pair(
     previous_count: int | None = None,
     automatic_pair: bool = False,
     paired_date: bool = False,
+    edition_source: FileMetadataSource | None = None,
     genre_projection: GenreProjection | None = None,
     arc_projection: ArcProjection | None = None,
     repairs: frozenset[str] = frozenset(),
@@ -1823,6 +1845,12 @@ def resolve_metadata_pair(
     correct_binding = "series.series_type" in repairs
     if normalize_format or correct_binding:
         choices = {**choices, "series.series_type": "library"}
+    elif edition_source:
+        choices = {**choices, "series.series_type": edition_source}
+        if edition_source == "ComicInfo.xml":
+            normalize_format = ("Single Issue", "Limited Series")
+        elif formats[0] and (label := archive_format_label(formats[1])):
+            normalize_format = (formats[0], label)
     elif keep_format:
         choices = {**choices, "series.series_type": "ComicInfo.xml"}
     roots = preserved_roots(files, allow_price_review=editor is not None)
@@ -2027,6 +2055,7 @@ def _prepare(
     previous_count: int | None = None,
     automatic_pair: bool = False,
     paired_date: bool = False,
+    edition_source: FileMetadataSource | None = None,
     genre_projection: GenreProjection | None = None,
     arc_projection: ArcProjection | None = None,
     repairs: frozenset[str] = frozenset(),
@@ -2048,6 +2077,7 @@ def _prepare(
         previous_count=previous_count,
         automatic_pair=automatic_pair,
         paired_date=paired_date,
+        edition_source=edition_source,
         genre_projection=genre_projection,
         arc_projection=arc_projection,
         repairs=repairs,

@@ -320,14 +320,21 @@ async def _project(
                         "The registered comic changed after Rescan. "
                         "Check the file and rescan the folder before syncing.",
                     )
-                if (
-                    prepared.preview.ready
-                    and prepared.preview.unchanged
-                    and not prepared.preview.conflicts
-                ):
-                    return ProcessedItem(
-                        item_data["id"], ItemResult.COMPLETED, after_state={"outcome": "current"}
-                    )
+            # A full refresh can fall back to paired review solely to preserve
+            # a verified file format. No write needs approval if it already matches.
+            if (
+                pair
+                and prepared.preview.ready
+                and prepared.preview.unchanged
+                and not prepared.preview.changes
+                and not prepared.preview.conflicts
+                and not prepared.preview.rating_confirmation
+                and not prepared.preview.converts_to_cbz
+                and not prepared.preview.provider_ids
+            ):
+                return ProcessedItem(
+                    item_data["id"], ItemResult.COMPLETED, after_state={"outcome": "current"}
+                )
             if pair and (reason := pair_review_reason(prepared)):
                 return ProcessedItem(
                     item_data["id"],

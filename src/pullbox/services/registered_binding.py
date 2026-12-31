@@ -8,7 +8,11 @@ import json
 import re
 from typing import TYPE_CHECKING
 
-from pullbox.core.archive_metadata_fields import ARCHIVE_FORMATS, COMICINFO_FORMAT_ALIASES
+from pullbox.core.archive_metadata_fields import (
+    ARCHIVE_FORMATS,
+    COMICINFO_FORMAT_ALIASES,
+    canonical_archive_format,
+)
 from pullbox.core.import_publication import publication_hint
 from pullbox.core.issue_barcodes import barcode_gtin, exact_cover_code
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind
@@ -19,7 +23,7 @@ from pullbox.models.issue import IssueStatus
 from pullbox.models.library import FileFormat, LibraryFileStorageMode
 from pullbox.services.manual_import_identity import verified_identities
 from pullbox.services.metadata_baselines import load_metadata_baselines
-from pullbox.services.publication_classification import import_publications
+from pullbox.services.publication_classification import classification, import_publications
 from pullbox.services.rescan_checksums import current_digest
 from pullbox.services.search_matching import release_identifiers
 from pullbox.services.search_targets import load_issue_search_target
@@ -31,6 +35,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from pullbox.core.archive_metadata import ArchiveMetadataFiles
+    from pullbox.schemas.issue_file_metadata import FileMetadataSource
     from pullbox.services.archive_metadata_binding import ArchiveMetadataTarget
     from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReconciliation
     from pullbox.services.manual_import_identity import VerifiedIdentities
@@ -49,6 +54,80 @@ _PROTECTED = {
     "issue_type",
     "archive_format",
 }
+FORMAT_EVIDENCE = _PROTECTED | {
+    "publication_type",
+    "publishing_format",
+    "publication_edition",
+    "issue_designation",
+}
+
+
+async def verified_edition_source(
+    session: AsyncSession, target: ArchiveMetadataTarget, archive: ArchiveMetadataReconciliation
+) -> FileMetadataSource | None:
+    """Keep a more specific format in the file only when the saved evidence agrees."""
+    from pullbox.services.archive_series_metadata import verified_count_pair
+    from pullbox.services.issue_file_metadata_review import identified_comicinfo
+    from pullbox.services.series_metadata_propagation_preview import canonical_snapshot
+
+    state = target.binding.metadata
+    parent, member = state.series, state.issues[0]
+    kind = parent.values.series_type
+    ci = archive.comicinfo.series.series_type
+    mi = archive.metroninfo.series.series_type
+    if not ci or not mi or parent.values.archive_format or target.binding.publication_format:
+        return None
+    label = COMICINFO_FORMAT_ALIASES.get(ci, canonical_archive_format(ci))
+    pair = kind, label, canonical_archive_format(mi)
+    if pair not in {
+        ("standard", "one_shot", "one_shot"),
+        ("standard", "Limited Series", "standard"),
+        ("volume", "tpb", "tpb"),
+    }:
+        return None
+    for entity in (parent, member):
+        if FORMAT_EVIDENCE.intersection(entity.overrides) or (
+            entity.baseline
+            and any(o.user_override and o.field in FORMAT_EVIDENCE for o in entity.baseline.origins)
+        ):
+            return None
+    if not verified_count_pair(
+        parent.identities, member.identities, archive
+    ) or not identified_comicinfo(
+        state, archive, canonical_snapshot(member, MetadataEntityKind.ISSUE)
+    ):
+        return None
+    series = await session.get(Series, parent.local_id)
+    if not series:
+        return None
+    # No legacy defaults: Standard/Volume is not proof of a format or binding.
+    facts = await classification(session, series, member.local_id, issue_type=member.issue_type)
+    if (
+        facts.conflicts
+        or facts.issue_designation not in (None, "regular")
+        or facts.edition_types
+        or any(
+            facts.sources.get(k) == "import"
+            for k in ("binding", "publication_type", "publishing_format")
+        )
+    ):
+        return None
+    if kind == "volume":
+        if facts.publication_type == "collected_edition" and facts.binding in {
+            "softcover",
+            "trade_paperback",
+        }:
+            return "MetronInfo.xml"
+    elif facts.publication_type == "single_issue":
+        if (
+            label == "one_shot"
+            and facts.publishing_format == "one_shot"
+            and parent.values.issue_count == 1
+        ):
+            return "MetronInfo.xml"
+        if label == "Limited Series" and facts.publishing_format == "limited_series":
+            return "ComicInfo.xml"
+    return None
 
 
 async def binding_proofs(

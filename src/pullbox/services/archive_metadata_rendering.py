@@ -678,10 +678,33 @@ def series_title_variant(old: str, new: str) -> bool:
     )
 
 
+def import_title_label(old: str, new: str, publisher: str | None, kind: str | None) -> bool:
+    """Check the label shape only. The registered import must prove the original title."""
+    from pullbox.core.publisher_names import PublisherNames
+
+    if kind == "volume" and old == f"{new} - Volume":
+        return True
+    prefix, separator, title = new.partition(": ")
+    return bool(
+        publisher
+        and prefix
+        and separator
+        and title == old
+        and PublisherNames().split(prefix) == (publisher, None)
+    )
+
+
 def series_title_matches(
     old: str, new: str, issue: MetadataSnapshot, archive: ArchiveMetadataReconciliation
 ) -> bool:
-    if archive.files.verified_series_title == old and series_title_variant(old, new):
+    if archive.files.verified_series_title == old and (
+        series_title_variant(old, new)
+        or old == f"{new} - Volume"
+        or (
+            archive.comicinfo.series.publisher
+            and new == f"{archive.comicinfo.series.publisher}: {old}"
+        )
+    ):
         return True
     # Unmanaged operations still require the original exact issue anchor.
     return _series_separator_key(old).casefold() == _series_separator_key(new).casefold() and any(

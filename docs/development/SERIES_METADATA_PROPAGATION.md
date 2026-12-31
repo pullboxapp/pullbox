@@ -58,9 +58,21 @@ for a file that needs attention.
   or agree. Pullbox rechecks the registration and catalog before replacing
   the file. This rule cannot lower counts, bypass a pack receipt or resolve
   two different embedded counts. No file count changes the library catalog.
-- Publisher spelling checks use the same verified title punctuation as the
-  preview. A locked publisher, different imprint or conflicting publisher ID
-  is not a spelling correction.
+- A provisional ComicInfo import can regain a missing publisher prefix in the
+  series title, or drop a trailing " - Volume" on a volume run. Both Comic Vine
+  IDs, the issue number, start year, publisher and original import title must
+  match. Pullbox checks the registered checksum and original link history.
+  This is not a general title alias or a change to the library title.
+- Publisher spelling checks use the same verified title as the preview.
+  On an identified issue, a saved GCD Local parent and its reviewed imprint
+  or cover brand can also explain an old publisher label. This does not make
+  the label a global alias. A locked publisher, different imprint or conflicting
+  publisher ID still needs review. Sync does not reassign the ID.
+- A verified one-shot or limited series may keep its specific format even
+  when tracked as Standard. For a volume, both XML files must identify a trade
+  paperback and the publication details must confirm a compatible collected
+  edition and binding. A missing binding or conflicting hardcover stays in
+  review. These file corrections do not reclassify the series.
 - A series refresh can catch up an older `series.json` count when its saved
   series identity, count and provenance match the earlier library snapshot
   in a finalized publication. Other metadata differences and pending file

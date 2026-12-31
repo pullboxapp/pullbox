@@ -1,4 +1,4 @@
-"""Limit punctuation corrections to an identified issue and its bound series."""
+"""Verify title punctuation and registered import labels for a bound issue."""
 
 import asyncio
 
@@ -6,10 +6,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.archive_metadata import ArchiveMetadataFiles
 from pullbox.core.metadata_identity import IdentityNamespace
+from pullbox.core.publisher_names import PublisherNames
 from pullbox.services.archive_metadata_binding import ArchiveMetadataTarget
+from pullbox.services.archive_metadata_preservation import preserved_roots
 from pullbox.services.archive_metadata_publication import _digest, _file_work
 from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
-from pullbox.services.archive_metadata_rendering import series_title_variant
+from pullbox.services.archive_metadata_rendering import import_title_label, series_title_variant
 from pullbox.services.legacy_import_count import legacy_import_digest
 
 TITLE_PATHS = {"ComicInfo/Series[1]", "MetronInfo/Series[1]/Name[1]"}
@@ -45,11 +47,44 @@ async def inspect_title(
     ):
         return None, False
     old = titles.pop()
-    if not series_title_variant(old, current):
-        return None, False
-    if any(item.identity in issue.identities for item in archive.evidence):
+    punctuation = series_title_variant(old, current)
+    if punctuation and any(item.identity in issue.identities for item in archive.evidence):
         return old, False
 
+    # Non-punctuation changes require both exact markers AND the original
+    # provisional import. A shared issue ID by itself cannot rename a series.
+    embedded = {item.identity for item in archive.evidence}
+    expected = {
+        ref
+        for ref in series.identities
+        if ref.namespace == IdentityNamespace.COMICVINE
+        and ref.external_id == str(series.comicvine_id)
+    }
+    if not punctuation:
+        publisher = series.values.publisher
+        label = archive.comicinfo.series.publisher
+        if (
+            not import_title_label(old, current, publisher, series.values.series_type)
+            or not publisher
+            or not label
+            or PublisherNames().split(label) != (publisher, None)
+            or (old != f"{current} - Volume" and current != f"{label}: {old}")
+            or not series.baseline
+            or series.baseline.values.title != current
+            or series.baseline.values.publisher != publisher
+            or series.baseline.values.series_type != series.values.series_type
+            or not series.values.year_start
+            or preserved_roots(files)[0].findtext("Volume") != str(series.values.year_start)
+        ):
+            return None, False
+        expected.update(
+            ref
+            for ref in issue.identities
+            if ref.namespace == IdentityNamespace.COMICVINE
+            and ref.external_id == str(issue.comicvine_id)
+        )
+        if len(expected) != 2:
+            return None, False
     # A series marker plus the number is not proof of an issue. Only accept the
     # unchanged single-document import and its original verified issue backfill.
     if (
@@ -57,21 +92,15 @@ async def inspect_title(
         or files.metroninfo.diagnostics
         or files.comicinfo.entry_count != 1
         or archive.comicinfo.issue.issue_number_text != issue.values.issue_number_text
-        or not archive.evidence
-        or not all(
-            item.identity in series.identities
-            and item.identity.namespace == IdentityNamespace.COMICVINE
-            and item.identity.external_id == str(series.comicvine_id)
-            for item in archive.evidence
-        )
+        or not embedded
+        or embedded != expected
     ):
         return None, False
-    expected = await legacy_import_digest(session, target, original_title=old)
+    digest = await legacy_import_digest(session, target, original_title=old)
     await session.commit()
     if (
-        expected
-        and await _file_work(lambda stop: _digest(target.path, target.fingerprint, stop))
-        == expected
+        digest
+        and await _file_work(lambda stop: _digest(target.path, target.fingerprint, stop)) == digest
     ):
         return old, True
     return None, False

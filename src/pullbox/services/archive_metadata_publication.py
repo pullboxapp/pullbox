@@ -173,14 +173,25 @@ class ArchivePublicationPlan(BaseModel):
         ):
             raise ValueError("An ID correction cannot include other metadata changes")
         if self.legacy_series_title is not None:
-            from pullbox.services.archive_metadata_rendering import series_title_variant
+            from pullbox.services.archive_metadata_rendering import (
+                import_title_label,
+                series_title_variant,
+            )
 
             if (
                 self.import_owner is not None
                 or self.propagation_fields is not None
                 or not self.series.values.title
                 or self.series.values.title != self.target.binding.metadata.series.values.title
-                or not series_title_variant(self.legacy_series_title, self.series.values.title)
+                or not (
+                    series_title_variant(self.legacy_series_title, self.series.values.title)
+                    or import_title_label(
+                        self.legacy_series_title,
+                        self.series.values.title,
+                        self.target.binding.metadata.series.values.publisher,
+                        self.target.binding.metadata.series.values.series_type,
+                    )
+                )
             ):
                 raise ValueError("Invalid legacy series title")
         if self.legacy_artist_projection and (

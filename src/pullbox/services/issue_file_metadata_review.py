@@ -17,6 +17,7 @@ from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.core.metadata_plain_text import plain_description
 from pullbox.core.metroninfo_schema import metron_credit_roles
 from pullbox.core.publisher_names import PublisherNames
+from pullbox.core.publisher_relationships import is_brand_label, is_imprint_label
 from pullbox.schemas.issue_file_metadata import (
     FileMetadataChoices,
     FileMetadataConflict,
@@ -286,7 +287,7 @@ def verified_publisher_alias(
     issue: MetadataSnapshot,
     names: PublisherNames,
 ) -> bool:
-    """Only normalize spellings of the saved publisher on this identified comic."""
+    """Normalize verified spellings and previously accepted publisher relationships."""
     parent, member = metadata.series, metadata.issues[0]
     value = parent.values.publisher
     baseline = parent.baseline
@@ -317,11 +318,33 @@ def verified_publisher_alias(
         return False
     # A compound label can carry imprint information even when the parent matches.
     labels = {label for label in (ci.series.publisher, mi.series.publisher) if label}
-    if not labels - {value} or any(
-        names.split(label)[1] or not names.same(label, value) for label in labels | {value}
-    ):
+    if not labels - {value} or any(names.split(label)[1] for label in labels | {value}):
         return False
-    root, _ = preserved_roots(archive.files)
+    root, metron = preserved_roots(archive.files)
+    # An accepted parent/label relationship applies only to this identified
+    # comic. Never make an imprint or a cover brand a global publisher alias.
+    different = {label for label in labels if not names.same(label, value)}
+    if different:
+        if _verified_source(
+            parent, proposed, "publisher"
+        ) != MetadataSource.GCD_LOCAL or not identified_comicinfo(metadata, archive, issue):
+            return False
+        brands = next((o.publisher_brands for o in baseline.origins if o.field == "publisher"), ())
+        if not all(is_brand_label(value, brands, label) for label in different):
+            imprint = parent.values.imprint
+            if (
+                not imprint
+                or imprint != baseline.values.imprint
+                or not all(is_imprint_label(names, value, imprint, label) for label in different)
+            ):
+                return False
+            for existing in (
+                member.values.imprint,
+                root.findtext("Imprint"),
+                metron.findtext("Publisher/Imprint"),
+            ):
+                if existing and existing != imprint and names.split(existing) != (value, imprint):
+                    return False
     volume = root.findtext("Volume")
     return volume is None or volume.strip() in {
         str(v) for v in (parent.values.volume, parent.values.year_start) if v
