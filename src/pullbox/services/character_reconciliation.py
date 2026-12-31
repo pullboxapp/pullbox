@@ -14,6 +14,7 @@ from pullbox.models import (
     ContentAppearance,
     Issue,
     IssueAppearance,
+    IssueCharacterDecision,
     IssueContent,
     LibraryCharacter,
     Series,
@@ -22,6 +23,7 @@ from pullbox.services.character_registry import appearances
 from pullbox.services.identity_names import normalized
 from pullbox.services.metadata_baselines import load_metadata_baselines
 from pullbox.services.metadata_issue_appearances import accepted_appearances, read_appearances
+from pullbox.services.relationship_projection import character_memberships
 
 PAGE_SIZE = 20
 _SOURCES = {"locg": "LOCG", "gcd_local": "GCD Local"}
@@ -136,10 +138,22 @@ async def _batch(db: AsyncSession, ids: list[int]) -> dict[int, tuple[str, tuple
                 for token in keys:
                     extras[token].append(Entry(label, title))
 
+    # Only recompute reviewed issues. A stale or undone decision needs review again.
+    reviewed = await db.scalars(
+        select(IssueAppearance.issue_id)
+        .join(IssueCharacterDecision)
+        .where(
+            IssueAppearance.issue_id.in_(owners.keys()), IssueCharacterDecision.decision != "undone"
+        )
+        .distinct()
+    )
+    casts, _ = await character_memberships(db, reviewed.all())
     result = {}
     for iid, (provider, _) in owners.items():
         members = []
         for _, name, _, resource in current[iid, "characters"]:
+            if iid in casts and casts[iid].members[name].state in ("confirmed", "local"):
+                continue
             token = (iid, "id", resource) if resource else (iid, "name", normalized(name))
             if token not in main and token in extras:
                 members.append(

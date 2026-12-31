@@ -1,34 +1,6 @@
-{% from "components/character_issues.html" import character_button %}
 <div id="issue-metadata-content" class="space-y-4">
   {% include "partials/issue_detail_hero.html" %}
   {% include "partials/issue_detail_description.html" %}
   {% include "partials/issue_detail_creators.html" %}
-  {% if issue_cast %}
-    <section aria-labelledby="issue-characters-title" class="series-domain-section-card">
-      <h2 id="issue-characters-title" class="series-domain-section-title">Characters</h2>
-      <div class="flex flex-wrap gap-2">
-        {% for entry in issue_cast if not entry.additional %}
-          {% if entry.id %}
-            {{ character_button(entry.id, entry.name, chip=true, library=true) }}
-          {% else %}
-            <span class="badge-neutral max-w-full break-words">{{ entry.name }}</span>
-          {% endif %}
-        {% endfor %}
-      </div>
-      {% set other = issue_cast|selectattr("additional")|list %}
-      {% if other %}
-        <details class="mt-2">
-          <summary class="cursor-pointer text-sm font-semibold">Additional provider characters ({{ other|length }})</summary>
-          <p class="my-2 text-xs text-pb-text-sec">Provider evidence only. These appearances are not saved to this issue.</p>
-          <div class="flex flex-wrap gap-2">
-            {% for name, entries in other|groupby("name") %}
-              {% for entry in entries %}
-                {{ character_button(entry.id, entry.name ~ (" (" ~ entry.context ~ ")" if entries|length > 1 else ""), chip=true) }}
-              {% endfor %}
-            {% endfor %}
-          </div>
-        </details>
-      {% endif %}
-    </section>
-  {% endif %}
+  {% include "partials/issue_detail_characters.html" %}
 </div>

@@ -24,6 +24,7 @@ from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.core.operation_logging import trace_fields
 from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication, PublicationState
 from pullbox.schemas.archive_publication_owner import ImportArchiveOwner
+from pullbox.schemas.issue_characters import CharacterAssignments
 from pullbox.schemas.issue_unlink import UnlinkIntent
 from pullbox.schemas.metadata_credits import CreatorAssignments
 from pullbox.schemas.metadata_issue_arcs import ArcProjection
@@ -75,6 +76,9 @@ class ArchivePublicationPlan(BaseModel):
     include_rescan: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
     issue_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     creator_assignments: CreatorAssignments | None = Field(default=None, exclude_if=lambda v: not v)
+    character_assignments: CharacterAssignments | None = Field(
+        default=None, exclude_if=lambda v: not v
+    )
     issue_roster_updates: frozenset[str] = Field(default=frozenset(), exclude_if=lambda v: not v)
     identity_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     unlink: UnlinkIntent | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -95,6 +99,15 @@ class ArchivePublicationPlan(BaseModel):
 
     @model_validator(mode="after")
     def validate_projection(self) -> "ArchivePublicationPlan":
+        if self.character_assignments is not None and (
+            not self.issue_only
+            or self.import_owner
+            or self.identity_only
+            or self.unlink
+            or self.propagation_fields is not None
+            or not self.issue.values.characters
+        ):
+            raise ValueError("Invalid issue character assignments")
         if self.creator_assignments is not None and (
             not self.issue_only
             or self.import_owner

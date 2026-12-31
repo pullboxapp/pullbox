@@ -14,17 +14,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.models import (
+    CharacterOccurrence,
     ContentAppearance,
     Creator,
     CreatorCredit,
     Issue,
     IssueAppearance,
+    IssueCharacterDecision,
     IssueCreator,
     IssueCreatorDecision,
     LibraryCharacter,
 )
 from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.schemas.metadata_credits import MAX_CREDITS, MetadataCredit, canonical_role
+from pullbox.schemas.metadata_snapshot import RetainedCast
 from pullbox.schemas.metadata_sources import EditorSource
 from pullbox.services import (
     character_links,
@@ -53,6 +56,7 @@ class Policy:
     external_id: str | None = None
     credits: frozenset[MetadataCredit] = frozenset()
     overridden: bool = False
+    retained: RetainedCast | None = None
 
     @property
     def has_provider(self) -> bool:
@@ -95,6 +99,7 @@ async def policies(db: AsyncSession, ids: Sequence[int], key: str) -> dict[int, 
                         external_id=external,
                         credits=frozenset(value or ()) if key == "credits" else frozenset(),
                         overridden=origin.user_override,
+                        retained=origin.retained_cast,
                     )
                     break
             else:
@@ -466,12 +471,25 @@ async def creator_memberships(
     return result, groups
 
 
+@dataclass(frozen=True)
+class Membership:
+    id: int
+    name: str
+    resource: str | None
+    automatic: int | None
+    state: str
+    profile: int | None
+    revision: int
+
+
 @dataclass
 class Cast:
     policy: Policy
     saved: list[tuple[str, int | None]] = field(default_factory=list)
     evidence: set[int] = field(default_factory=set)
     inferred_content_id: int | None = None
+    members: dict[str, Membership] = field(default_factory=dict)
+    direct: dict[int, str] = field(default_factory=dict)
 
     @property
     def linked(self) -> set[int]:
@@ -504,15 +522,39 @@ async def character_memberships(
                 ContentAppearance.name,
                 ContentAppearance.alternate_name,
                 ContentAppearance.name_external_id,
+                ContentAppearance.content_id,
+                LibraryCharacter.universe_id,
+                IssueExternalIdentity.external_id,
+                CharacterOccurrence.identity_id,
+                CharacterOccurrence.parent_id,
+                CharacterOccurrence.edition_parent_external_id,
             )
             .distinct()
         )
-        for iid, pid, source, external, primary, credited, alias, name_id in await db.execute(
-            query
-        ):
+        for (
+            iid,
+            pid,
+            source,
+            external,
+            primary,
+            credited,
+            alias,
+            name_id,
+            content,
+            universe,
+            issue_key,
+            link,
+            parent,
+            edition,
+        ) in await db.execute(query):
             if choices[iid].unreadable:
                 continue
             ids_by_issue[iid].add(pid)
+            # Inferred entries can explain existing labels, but never authorize a new choice.
+            if content is None or content != casts[iid].inferred_content_id:
+                casts[iid].direct[pid] = issue_creator_links.fingerprint(
+                    (iid, pid, source, external, universe, issue_key, link, parent, edition)
+                )
             # GCD exports a name-detail key. It is not in the character ID namespace.
             resource_id = name_id if source == "gcd_local" else external
             if resource_id:
@@ -535,21 +577,49 @@ async def character_memberships(
     for iid, people in ids_by_issue.items():
         casts[iid].evidence = {groups[p][0].id for p in people if p in groups}
     a = IssueAppearance
+    d = IssueCharacterDecision
     for batch in batched(ids, 200):
         rows = (
-            select(a.issue_id, a.name, a.source, a.resource_id)
+            select(
+                a.issue_id,
+                a.name,
+                a.source,
+                a.resource_id,
+                a.id,
+                d.decision,
+                d.profile_id,
+                d.evidence_key,
+                d.revision,
+            )
+            .outerjoin(d, d.appearance_id == a.id)
             .where(a.issue_id.in_(batch), a.kind == "characters")
             .order_by(a.issue_id, a.position)
         )
-        for iid, name, src, resource in await db.execute(rows):
+        for iid, name, src, resource, aid, decision, profile, proof_key, rev in await db.execute(
+            rows
+        ):
             selected = src or choices[iid].source
+            if not selected and (kept := choices[iid].retained) and name in kept.names:
+                selected = kept.source
             candidates: set[int] = set()
             if selected:
                 kind, value = ("id", resource) if resource else ("credit", normalized(name))
                 candidates = {
                     groups[p][0].id for p in matches[iid, selected, kind, value] if p in groups
                 }
-            casts[iid].saved.append(
-                (name, next(iter(candidates)) if len(candidates) == 1 else None)
+            cast = casts[iid]
+            automatic = next(iter(candidates)) if len(candidates) == 1 else None
+            resolved = automatic
+            state = "pending"
+            if decision == "local":
+                state, resolved = "local", None
+            elif decision == "confirmed":
+                if profile in groups and proof_key and cast.direct.get(profile) == proof_key:
+                    state, resolved = "confirmed", groups[profile][0].id
+                else:
+                    state, resolved = "stale", None
+            cast.members[name] = Membership(
+                aid, name, resource, automatic, state, profile, rev or 0
             )
+            cast.saved.append((name, resolved))
     return casts, groups

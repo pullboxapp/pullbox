@@ -1,0 +1,39 @@
+{% from "components/character_issues.html" import character_button %}
+{% if issue_cast %}
+  <section id="issue-characters" aria-labelledby="issue-characters-title" class="series-domain-section-card">
+    <h2 tabindex="-1" id="issue-characters-title" class="series-domain-section-title">Characters</h2>
+    <div class="flex flex-wrap gap-2">
+      {% for entry in issue_cast if not entry.additional %}
+        <div class="min-w-0 max-w-full">
+        {% if entry.id %}
+          {{ character_button(entry.id, entry.name, chip=true, library=true) }}
+        {% else %}
+          <span class="badge-neutral max-w-full break-words">{{ entry.name }}</span>
+        {% endif %}
+        {% if entry.review_id %}
+          {% set label = {"confirmed": "Linked", "local": "Kept local", "pending": "Review character", "stale": "Review lost link"}[entry.state] %}
+          <button id="character-credit-{{ entry.review_id }}" type="button" class="block text-left text-xs text-pb-text-link underline"
+                  aria-haspopup="dialog" aria-label="{{ label }}: {{ entry.name }}"
+                  hx-get="/htmx/issues/{{ issue.id }}/character-memberships/{{ entry.review_id }}"
+                  hx-target="#character-credit-body" hx-swap="innerHTML settle:0ms"
+                  hx-sync="#character-credit-body:replace" hx-push-url="false">{{ label }}</button>
+        {% endif %}
+        </div>
+      {% endfor %}
+    </div>
+    {% set other = issue_cast|selectattr("additional")|list %}
+    {% if other %}
+      <details class="mt-2">
+        <summary class="cursor-pointer text-sm font-semibold">Additional provider characters ({{ other|length }})</summary>
+        <p class="my-2 text-xs text-pb-text-sec">Provider evidence only. These appearances are not saved to this issue.</p>
+        <div class="flex flex-wrap gap-2">
+          {% for name, entries in other|groupby("name") %}
+            {% for entry in entries %}
+              {{ character_button(entry.id, entry.name ~ (" (" ~ entry.context ~ ")" if entries|length > 1 else ""), chip=true) }}
+            {% endfor %}
+          {% endfor %}
+        </div>
+      </details>
+    {% endif %}
+  </section>
+{% endif %}

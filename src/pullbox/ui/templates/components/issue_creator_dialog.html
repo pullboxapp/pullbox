@@ -1,24 +1,29 @@
+{% macro review_dialog(kind, heading, item) %}
 {% from "components/provider_link_dialog.html" import dialog_panel %}
-<dialog id="creator-credit-dialog" aria-labelledby="creator-credit-heading"
+<dialog id="{{ kind }}-credit-dialog" aria-labelledby="{{ kind }}-credit-heading"
         class="m-auto bg-transparent p-0 text-pb-text" style="width: min(92vw, 40rem); max-width: none"
         x-data="{ loading: false, saving: false, failed: false, trigger: '' }" x-ref="creditDialog"
         @click.self="if (!saving) $el.close()" @cancel="if (saving) $event.preventDefault()"
         @htmx:before-request.window="if ($event.detail.target === $refs.creditBody) {
           trigger = $event.detail.elt.id; failed = false; loading = true; if (!$el.open) $el.showModal()
         }"
-        @htmx:before-request="if ($event.detail.target.id === 'issue-creators') saving = true"
+        @htmx:before-request="if ($event.detail.target.id === 'issue-{{ kind }}s') saving = true"
         @htmx:after-request.window="if ($event.detail.target === $refs.creditBody) {
           loading = false; failed = !$event.detail.successful
-        } else if (saving && $event.detail.target?.id === 'issue-creators') {
+        } else if (saving && $event.detail.target?.id === 'issue-{{ kind }}s') {
           saving = false; failed = !$event.detail.successful
-          if (!failed) { $el.close(); (document.getElementById(trigger) || document.getElementById('issue-creators-title'))?.focus() }
+          if (!failed) { $el.close(); (document.getElementById(trigger) || document.getElementById('issue-{{ kind }}s-title'))?.focus() }
         }">
-  {% call dialog_panel("creator-credit-heading", "Review creator credit", "$refs.creditDialog.close()", "saving") %}
+  {% call dialog_panel(kind ~ "-credit-heading", heading, "$refs.creditDialog.close()", "saving") %}
     <div class="modal-body min-h-0 p-5 text-sm" x-show="loading || failed">
-      <p role="status" x-show="loading">Checking saved credits...</p>
-      <p role="alert" x-show="failed">Could not verify this credit. Close this dialog and reopen it to review the latest information.</p>
+      <p role="status" x-show="loading">Checking saved {{ item }}s...</p>
+      <p role="alert" x-show="failed">Could not verify this {{ item }}. Close this dialog and reopen it to review the latest information.</p>
     </div>
-    <div id="creator-credit-body" x-ref="creditBody" x-show="!loading && !failed"
+    <div id="{{ kind }}-credit-body" x-ref="creditBody" x-show="!loading && !failed"
          class="flex min-h-0 flex-1 flex-col" hx-push-url="false" hx-boost="false"></div>
   {% endcall %}
 </dialog>
+{% endmacro %}
+
+{{ review_dialog("creator", "Review creator credit", "credit") }}
+{{ review_dialog("character", "Review character", "character") }}

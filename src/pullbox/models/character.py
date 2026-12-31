@@ -42,6 +42,27 @@ class LibraryCharacter(Base, IdentityMixin, TimestampMixin):
     checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
 
+class IssueCharacterDecision(Base, IdentityMixin, TimestampMixin):
+    """The occurrence is provider evidence. This choice belongs to the saved name."""
+
+    __tablename__ = "issue_character_decisions"
+    __table_args__ = (
+        UniqueConstraint("appearance_id", name="uq_issue_character_decision"),
+        CheckConstraint(
+            "decision IN ('confirmed','local','undone')", name="ck_issue_character_decision"
+        ),
+    )
+    appearance_id: Mapped[int] = mapped_column(
+        ForeignKey("issue_appearances.id", ondelete="CASCADE")
+    )
+    profile_id: Mapped[int | None] = mapped_column(
+        ForeignKey("library_characters.id", ondelete="SET NULL"), index=True
+    )
+    decision: Mapped[str] = mapped_column(String(12))
+    evidence_key: Mapped[str | None] = mapped_column(String(64))
+    revision: Mapped[int]
+
+
 class CharacterMatch(Base, IdentityMixin, TimestampMixin):
     """Operator decisions are independent of provider claims and original credits."""
 

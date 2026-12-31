@@ -693,7 +693,7 @@ or a stale link does not produce an issue shortcut.
 | Content rating | Selected or entered label | AgeRating | AgeRating | Use each format's native spelling as described above. |
 | Community rating | Exact score from 0 to 5, up to two decimal places | CommunityRating | CommunityRating/AverageRating | Zero is a score; clearing removes the rating. Metron's optional RatingCount stays only with the same numeric average. |
 | Tags | Preserved | Tags, comma-separated | Tags/Tag | The Issue editor leaves each document's tags and resource IDs unchanged. |
-| Characters | Up to 512 distinct names, maximum 255 characters each | Characters | Characters/Character | One name per line in the editor. A name can contain a comma. |
+| Characters | Up to 512 distinct names, maximum 255 characters each | Characters | Characters/Character | One row per name. A name can contain a comma. Profile choices are local to the issue. |
 | Genres, teams, locations | Up to 128 distinct labels per list, maximum 255 characters each | Genre, Teams, Locations | Genres/Genre, Teams/Team, Locations/Location | One label per line, without commas. |
 | Issue number, native provider IDs | Identity | Number/Web | Number/IDs | Protected; use validated provider linking |
 | Reference links | Ordered public HTTP(S) URLs, at most one primary | Web | URLs/URL with optional primary flag | Preview, reorder, correct, select from an XML document or clear. Provider links stay in their own document. |
@@ -884,12 +884,28 @@ a renamed label starts without one, and ambiguous duplicate IDs are never
 reassigned. A saved list override does not authorize overwriting later
 external changes.
 
+Under **Appearances > Characters**, use **Add character** or **Edit** to
+choose a verified character on this issue or **Keep local**. Set the name
+to display on the issue, then choose **Apply character** and save the
+editor. Removing a row removes only that saved membership. Names, not
+Pullbox profile IDs, go to the comic. Provider roles and story credits
+are not editable here. A structured list edit retains the original
+matching evidence for unchanged names only. It does not assign an
+existing resource ID to a new or renamed character.
+
+On Issue Details, choose **Review character** beside an unresolved name.
+Compare provider IDs, universes, aliases and roles. **Link profile** keeps
+the saved name, **Keep local** suppresses automatic linking for that row,
+and **Undo** restores automatic matching. These decisions never write XML.
+
 **Utilities > Reconcile metadata > Character memberships** compares the
 saved issue list with the same provider's verified story and supplemental
 credits. The read-only preview groups names by issue and shows the original
 entry type and title. Check possible main-story names and aliases before
 deciding whether a character belongs in the cast. Previewing never edits
-memberships, story records or comic files.
+memberships, story records or comic files. A confirmed link or explicit
+local decision resolves the suggestion; undoing it reopens the review
+if the supplemental evidence still applies.
 
 MetronInfo.xml stores each character in a separate `Character` element.
 Pullbox writes a name containing a comma in quotes in ComicInfo.xml:

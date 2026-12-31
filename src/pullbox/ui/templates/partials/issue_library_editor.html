@@ -1,7 +1,8 @@
 {% from "components/metadata_editor.html" import editor_dialog, editor_fields, provider_comparison, helper_type, label_type %}
-{% macro issue_field_group(collection) %}
+{% macro issue_field_group(collection, appearances=false) %}
   {% call(place) editor_fields("issue", collection, structured=true) %}
     {% if place == "extras" %}
+    {% if appearances %}{% include "partials/issue_character_editor.html" %}{% endif %}
     <template x-for="option in unavailableOptions(field.key)" :key="option.source">
       <p class="{{ helper_type }}" x-text="option.source + ': ' + option.value + ' (no exact equivalent)'"></p>
     </template>
@@ -181,7 +182,7 @@
         {% endfor %}
         <section aria-labelledby="issue-appearances-heading" class="space-y-3">
           <h3 id="issue-appearances-heading" class="{{ label_type }}">Appearances</h3>
-          {{ issue_field_group("fields().filter(f => f.appearance)") }}
+          {{ issue_field_group("fields().filter(f => f.appearance)", appearances=true) }}
         </section>
         <section aria-label="Story arcs" class="space-y-3">
           {{ issue_field_group("fields().filter(f => f.row === 'arc')") }}

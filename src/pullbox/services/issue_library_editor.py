@@ -39,7 +39,7 @@ from pullbox.schemas.metadata_snapshot import (
     MetadataValues,
 )
 from pullbox.schemas.publication import PublicationRead
-from pullbox.services import issue_credit_editor
+from pullbox.services import issue_character_editor, issue_credit_editor
 from pullbox.services.arc_inheritance import inherited_arcs
 from pullbox.services.issue_inheritance import issue_defaults
 from pullbox.services.issue_metadata_editor import (
@@ -95,6 +95,7 @@ async def read_issue_library(session: AsyncSession, issue_id: int) -> IssueLibra
     state = await issue_editor_state(session, issue_id)
     result = library_read(state, await _publication(session, state))
     result.creator_options = await issue_credit_editor.options(session, issue_id)
+    result.character_options = await issue_character_editor.options(session, issue_id)
     return result
 
 
@@ -336,6 +337,11 @@ async def save_issue_library(
             updated = updated.model_copy(update={"primary_provider": preferred.primary_provider})
         issue = await session.get(Issue, issue_id)
         assert issue is not None
+        changes = {}
+        if (characters := review.edits.get("characters")) and characters.cast:
+            changes = await issue_character_editor.validate(
+                session, issue_id, updated.values.characters or (), characters.cast
+            )
         apply_issue_metadata_values(issue, updated.values)
         if "credits" in review.edits:
             await issue_credit_editor.save(
@@ -346,5 +352,6 @@ async def save_issue_library(
             [MetadataBaselineWrite(issue_id, updated, member.baseline_revision)],
             workflow="editor",
         )
+        await issue_character_editor.save(session, issue_id, changes)
         await session.flush()
         return await read_issue_library(session, issue_id)

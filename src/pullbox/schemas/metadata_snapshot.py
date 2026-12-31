@@ -467,6 +467,27 @@ class PassiveReleaseOrigin(BaseModel):
         return self
 
 
+class RetainedCast(BaseModel):
+    """Exact surviving provider rows, not the origin of the new custom list."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    source: Literal["comicvine_api", "gcd_local", "metron_api", "locg"]
+    names: CharacterList
+    resource_ids: AppearanceIds = ()
+
+    @model_validator(mode="after")
+    def validate_ids(self) -> Self:
+        known = [key for key in self.resource_ids if key]
+        if self.resource_ids and (
+            self.source == "locg"
+            or len(self.resource_ids) != len(self.names)
+            or not known
+            or len(set(known)) != len(known)
+        ):
+            raise ValueError("Retained character IDs must match the surviving names.")
+        return self
+
+
 class FieldOrigin(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -487,6 +508,7 @@ class FieldOrigin(BaseModel):
     )
     rating_count: RatingCount | None = Field(default=None, exclude_if=lambda v: v is None)
     resource_ids: AppearanceIds = Field(default=(), exclude_if=lambda v: not v)
+    retained_cast: RetainedCast | None = Field(default=None, exclude_if=lambda v: v is None)
     derivation: Literal["classification", "lifecycle", "catalog", "normalization"] | None = None
     embedded_documents: tuple[EmbeddedDocument, ...] = ()
     passive_release: PassiveReleaseOrigin | None = None
@@ -537,6 +559,15 @@ class MetadataSnapshot(BaseModel):
                 or self.values.community_rating is None
             ):
                 raise ValueError("Votes must belong to the selected MetronInfo rating.")
+            if origin.retained_cast and (
+                self.entity_kind != MetadataEntityKind.ISSUE
+                or origin.field != "characters"
+                or origin.copied_from
+                or origin.source
+                or origin.resource_ids
+                or not set(origin.retained_cast.names) <= set(self.values.characters or ())
+            ):
+                raise ValueError("Retained cast evidence must belong to a custom character list.")
             if origin.resource_ids:
                 known = [key for key in origin.resource_ids if key]
                 if (

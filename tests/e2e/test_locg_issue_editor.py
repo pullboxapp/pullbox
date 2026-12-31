@@ -231,7 +231,9 @@ def test_cached_locg_appearances_and_credits_save_and_reopen(
         expect_credits(
             dialog, ("Jo", "writer"), ("Kai", "artist, cover"), ("Rae", "cover colorist")
         )
-        expect(dialog.get_by_label("New Characters", exact=True)).to_have_value("Batman\nRobin")
+        cast = dialog.get_by_role("list", name="Issue characters")
+        expect(cast.get_by_role("listitem")).to_have_count(2)
+        expect(cast.locator("li > div > span")).to_have_text(["Batman", "Robin"])
         expect(dialog.get_by_label("Universe name 1", exact=True)).to_have_value("Earth")
         expect(dialog.get_by_label("Universe designation 1", exact=True)).to_have_value("001")
         expect(dialog.get_by_label("Universe name 2", exact=True)).to_have_value("Earth-Prime")

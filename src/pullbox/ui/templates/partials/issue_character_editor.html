@@ -1,0 +1,45 @@
+{% from "components/dropdown_select.html" import dropdown_select %}
+<template x-if="field.castEditor">
+  <fieldset class="min-w-0 space-y-2" :disabled="busy || locked(field) || field.read_only === true">
+    <template x-if="castEdit">
+      <div x-data="{ entry: castEdit }" class="min-w-0 rounded-lg border border-pb-border p-3 space-y-3"
+           @keydown.escape.stop.prevent="finishCharacter()">
+        <div class="grid min-w-0 gap-3 md:grid-cols-2">
+          <div class="min-w-0 space-y-1">
+            <label class="{{ label_type }}" for="cast-profile">Character profile</label>
+            {{ dropdown_select(name="cast-profile-choice", trigger_id="cast-profile",
+                options_expression="characterChoices()", local_model="entry.profile",
+                local_on_change="pickCharacter()", search_label="Search verified characters",
+                wrap_options=true, disabled_expression="busy") }}
+          </div>
+          <div class="min-w-0 space-y-1">
+            <label class="{{ label_type }}" for="cast-name">Name on this issue</label>
+            <input class="input-pb w-full" type="text" id="cast-name" x-model="entry.name"
+                   maxlength="255" autocomplete="off" @keydown.enter.prevent>
+          </div>
+        </div>
+        <p class="{{ helper_type }}" role="status" x-text="characterProblem()"></p>
+        <div class="flex flex-wrap gap-2">
+          <button type="button" class="btn-primary btn-sm" :disabled="!!characterProblem()" @click="updateCast(field)">Apply character</button>
+          <button type="button" class="btn-ghost btn-sm" @click="finishCharacter()">Cancel character</button>
+        </div>
+      </div>
+    </template>
+    <ul class="divide-y divide-pb-border" aria-label="Issue characters">
+      <template x-for="(row, index) in castRows()" :key="index">
+        <li class="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+          <div class="min-w-0 flex-1 break-words">
+            <span class="font-medium" x-text="row.name"></span>
+            <p class="{{ helper_type }}" x-show="row.label" x-text="row.label"></p>
+          </div>
+          <div class="flex flex-wrap gap-1">
+            <button type="button" class="btn-ghost btn-sm" :id="'edit-character-' + index"
+                    :aria-label="'Edit character: ' + row.name" :disabled="!!castEdit" @click="startCharacter(index)">Edit</button>
+            <button type="button" class="btn-ghost btn-sm" :aria-label="'Remove character: ' + row.name"
+                    :disabled="!!castEdit" @click="updateCast(field,index)">Remove</button>
+          </div>
+        </li>
+      </template>
+    </ul>
+  </fieldset>
+</template>

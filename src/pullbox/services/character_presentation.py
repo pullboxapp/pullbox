@@ -45,7 +45,7 @@ def _labels(values: Iterable[str], *exclude: str | None) -> list[str]:
     return labels
 
 
-async def _universes(db: AsyncSession, people: list[LibraryCharacter]) -> list[str]:
+async def universe_names(db: AsyncSession, people: list[LibraryCharacter]) -> dict[int, list[str]]:
     # An issue may span several universes. Only use one attributed to this incarnation.
     names: dict[int, list[str]] = defaultdict(list)
     scoped = [p.id for p in people if p.universe_id]
@@ -70,6 +70,11 @@ async def _universes(db: AsyncSession, people: list[LibraryCharacter]) -> list[s
             names[cid].append(name)
     for person in people:
         names[person.id].extend(name for _, name in profile_universes(person))
+    return names
+
+
+async def _universes(db: AsyncSession, people: list[LibraryCharacter]) -> list[str]:
+    names = await universe_names(db, people)
     return _labels(name for person in people for name in names[person.id])
 
 
@@ -152,12 +157,24 @@ class CharacterChip:
     id: int | None
     additional: bool = False
     context: str = ""
+    review_id: int | None = None
+    state: str = ""
 
 
 async def library_cast(db: AsyncSession, iid: int) -> list[CharacterChip]:
     casts, groups = await character_memberships(db, [iid])
     cast = casts[iid]
-    entries = [CharacterChip(name, pid) for name, pid in cast.saved]
+    entries = []
+    for name, pid in cast.saved:
+        member = cast.members[name]
+        review = (
+            not member.resource
+            and not cast.policy.unreadable
+            and (pid is None or member.state != "pending")
+        )
+        entries.append(
+            CharacterChip(name, pid, review_id=member.id if review else None, state=member.state)
+        )
     pending = cast.evidence - cast.linked
     if pending:
         prefs = Preferences(await read_source_policies(db))

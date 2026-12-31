@@ -211,6 +211,41 @@ def test_intervention_decisions_upgrade_and_downgrade(alembic_cfg):
         engine.dispose()
 
 
+def test_issue_character_decisions_upgrade_and_guarded_downgrade(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "b82756de7890")
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as conn:
+            _insert_download_history_issue(conn)
+            conn.execute(
+                text(
+                    "INSERT INTO issue_appearances(id, issue_id, kind, name, position)"
+                    " VALUES (1, 1, 'characters', 'Saved character', 0)"
+                )
+            )
+        command.upgrade(cfg, "b93867ef8901")
+        with engine.begin() as conn:
+            assert not conn.scalar(text("SELECT count(*) FROM issue_character_decisions"))
+            conn.execute(
+                text(
+                    "INSERT INTO issue_character_decisions (appearance_id, decision, revision)"
+                    " VALUES (1, 'local', 1)"
+                )
+            )
+        with pytest.raises(RuntimeError, match="discard issue character decisions"):
+            command.downgrade(cfg, "b82756de7890")
+        with engine.begin() as conn:
+            assert conn.scalar(text("SELECT decision FROM issue_character_decisions")) == "local"
+            conn.execute(text("DELETE FROM issue_character_decisions"))
+        command.downgrade(cfg, "b82756de7890")
+        with engine.connect() as conn:
+            assert "issue_character_decisions" not in inspect(conn).get_table_names()
+            assert conn.scalar(text("SELECT name FROM issue_appearances")) == "Saved character"
+    finally:
+        engine.dispose()
+
+
 def test_issue_creator_decisions_upgrade_and_guarded_downgrade(alembic_cfg):
     cfg, sync_url = alembic_cfg
     command.upgrade(cfg, "b71645cd6789")
@@ -4337,7 +4372,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["b82756de7890"]
+        assert script.get_heads() == ["b93867ef8901"]
+        assert script.get_revision("b93867ef8901").down_revision == "b82756de7890"
         assert script.get_revision("b82756de7890").down_revision == "b71645cd6789"
         assert script.get_revision("b71645cd6789").down_revision == "a60534bc5678"
         assert script.get_revision("a60534bc5678").down_revision == "z59423ab4567"

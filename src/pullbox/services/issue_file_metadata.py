@@ -561,6 +561,14 @@ async def prepare_file_metadata(
         from pullbox.services.issue_library_editor import publication_for_locks
 
         publication = await publication_for_locks(session, binding.metadata, editor)
+        if (characters := editor.edits.get("characters")) and characters.cast:
+            from pullbox.services import issue_character_editor
+            from pullbox.services.issue_metadata_editor import custom_issue_value
+
+            assert isinstance(characters.value, str)
+            names = custom_issue_value("characters", characters.value)
+            assert isinstance(names, tuple)
+            await issue_character_editor.validate(session, issue_id, names, characters.cast)
         if (credit := editor.edits.get("credits")) and credit.billing:
             from pullbox.schemas.metadata_credits import parse_credits
             from pullbox.services import issue_credit_editor
@@ -2392,6 +2400,11 @@ async def write_file_metadata(
                     update={
                         "issue_only": True,
                         "issue_roster_updates": prepared.managed_replacements,
+                        "character_assignments": (
+                            editor.edits["characters"].cast
+                            if editor and "characters" in editor.edits
+                            else None
+                        ),
                         "creator_assignments": (
                             editor.edits["credits"].billing
                             if editor and "credits" in editor.edits

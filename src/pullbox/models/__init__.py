@@ -14,6 +14,7 @@ from pullbox.models.character import (
     CharacterOccurrence,
     CharacterRelation,
     CharacterTeam,
+    IssueCharacterDecision,
     LibraryCharacter,
 )
 from pullbox.models.client import DownloadClientConfig
@@ -253,6 +254,7 @@ __all__ = [
     "IssueAppearance",
     "IssueArcReference",
     "IssueCatalogState",
+    "IssueCharacterDecision",
     "IssueContent",
     "IssueCoverBrand",
     "IssueCoverListing",

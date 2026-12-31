@@ -51,6 +51,7 @@ from pullbox.services import (
     creator_profiles,
     digital_copies,
     file_variants,
+    issue_character_editor,
     issue_creator_links,
 )
 from pullbox.services.airdcpp_route_tokens import (
@@ -671,6 +672,65 @@ async def htmx_issue_metadata(
             reader_enabled=reader_enabled,
             issue_reading=reading,
         ),
+    )
+
+
+_CHARACTER_PATH = "/htmx/issues/{issue_id}/character-memberships/{appearance_id}"
+
+
+@issue_router.get(_CHARACTER_PATH, response_class=HTMLResponse, include_in_schema=False)
+async def review_issue_character(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    issue_id: int,
+    appearance_id: int,
+) -> Response:
+    try:
+        review = await issue_character_editor.preview(session, user.id, issue_id, appearance_id)
+    except ValueError as exc:
+        raise HTTPException(404, "This character is no longer available for review.") from exc
+    return _templates().TemplateResponse(
+        request,
+        "partials/issue_character_review.html",
+        _ctx(request, user, review=review, issue_id=issue_id),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@issue_router.post(_CHARACTER_PATH, response_class=HTMLResponse, include_in_schema=False)
+async def decide_issue_character(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    issue_id: int,
+    appearance_id: int,
+    review_token: Annotated[str, Form(max_length=512)],
+    choice: Annotated[str, Form(pattern=r"^(local|undo|[1-9][0-9]{0,18})$")],
+) -> Response:
+    if request.query_params or len((await request.form()).multi_items()) != 2:
+        raise HTTPException(422, "Submit only the reviewed character and decision.")
+    try:
+        await issue_character_editor.decide(
+            session, user.id, issue_id, appearance_id, review_token, choice
+        )
+        cast = await character_presentation.library_cast(session, issue_id)
+        await session.commit()
+    except (ValueError, IntegrityError) as exc:
+        await session.rollback()
+        raise HTTPException(409, "Character or evidence changed. Reopen the review.") from exc
+    logger.info(
+        "issue_character_decision",
+        issue_id=issue_id,
+        appearance_id=appearance_id,
+        decision="confirmed" if choice.isdigit() else choice,
+        user_id=user.id,
+    )
+    return _templates().TemplateResponse(
+        request,
+        "partials/issue_detail_characters.html",
+        _ctx(request, user, issue={"id": issue_id}, issue_cast=cast),
+        headers={"Cache-Control": "no-store"},
     )
 
 

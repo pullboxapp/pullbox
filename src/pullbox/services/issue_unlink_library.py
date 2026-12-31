@@ -266,6 +266,10 @@ async def project_unlink(
     if previous:
         for o in previous.origins:
             if not _owned(o, removed):
+                if o.retained_cast and any(
+                    o.retained_cast.source in _sources(ref) for ref in removed
+                ):
+                    o = o.model_copy(update={"retained_cast": None})
                 origins.append(o)
                 continue
             key = o.field

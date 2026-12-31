@@ -144,7 +144,17 @@
                 </div>
               </template>
               {% endif %}
-              <template x-if="!field.options.length && field.input_type === 'textarea' && !['genres', 'series.genres', 'credits'].includes(field.key)">
+              {% if prefix == "issue" and structured %}
+              <template x-if="field.castEditor">
+                <div class="flex flex-wrap items-center gap-2">
+                  <button type="button" class="btn-ghost btn-sm" id="issue-editor-value-characters"
+                          aria-label="Add character" :disabled="!!castEdit || castRows().length >= 512"
+                          @click="startCharacter(-1)">Add character</button>
+                  <span class="{{ helper_type }} hidden sm:inline" x-text="castRows().length + ' characters'"></span>
+                </div>
+              </template>
+              {% endif %}
+              <template x-if="!field.castEditor && !field.options.length && field.input_type === 'textarea' && !['genres', 'series.genres', 'credits'].includes(field.key)">
                 <textarea class="input-pb w-full min-h-32" :id="'{{ prefix }}-editor-value-' + field.key" rows="5" x-model="drafts[field.key].value" :maxlength="field.max_length || null" :disabled="busy"></textarea>
               </template>
               <template x-if="!field.row && !field.options.length && !['textarea', 'titles'].includes(field.input_type)">
@@ -154,13 +164,13 @@
             <button type="button" class="icon-btn shrink-0" x-show="choices(field).length" :id="'compare-' + field.key"
                     :aria-label="'Compare ' + field.label + ' sources'" :aria-expanded="expandedField === field.key ? 'true' : 'false'"
                     :aria-controls="'source-choices-' + field.key" aria-haspopup="menu" data-tip="Compare source values" data-editor-source-trigger
-                    :disabled="field.key === 'credits' && !!byline" @click="toggleSources(field)" @keydown.arrow-down.prevent="toggleSources(field)" @keydown.arrow-up.prevent="toggleSources(field, true)">
+                    :disabled="(field.key === 'credits' && !!byline) || (!!field.castEditor && !!castEdit)" @click="toggleSources(field)" @keydown.arrow-down.prevent="toggleSources(field)" @keydown.arrow-up.prevent="toggleSources(field, true)">
               <svg class="h-4 w-4" :class="expandedField === field.key && 'rotate-180'" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
             </button>
             <button type="button" class="icon-btn ml-auto shrink-0 aria-pressed:text-pb-interactive"
                     :aria-label="'Protect ' + field.label + ' from refresh'" :aria-pressed="locked(field) ? 'true' : 'false'"
                     :data-tip="locked(field) ? 'Locked: unlock to allow provider updates' : 'Unlocked: lock to keep this value on refresh'" data-tip-pos="left"
-                    :disabled="busy || (field.key === 'credits' && !!byline) || (field.read_only && !field.reset_only) || (!field.can_clear && !field.current && !drafts[field.key].value && !locked(field))" @click="toggleProtection(field)">
+                    :disabled="busy || (field.key === 'credits' && !!byline) || (!!field.castEditor && !!castEdit) || (field.read_only && !field.reset_only) || (!field.can_clear && !field.current && !drafts[field.key].value && !locked(field))" @click="toggleProtection(field)">
               <svg aria-hidden="true" focusable="false" class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="4" y="10" width="16" height="11" rx="2"/>
                 <path :d="locked(field) ? 'M8 10V7a4 4 0 0 1 8 0v3' : 'M14 10V6a4 4 0 0 1 8 0v1'"/>
@@ -168,7 +178,7 @@
             </button>
             <button type="button" class="icon-btn shrink-0"
                     :aria-label="'Undo ' + field.label + ' value change'" data-tip="Restore the saved value without changing the lock" data-tip-pos="left"
-                    :disabled="busy || (field.key === 'credits' && !!byline) || drafts[field.key].source === 'unchanged'" @click="undoValue(field)">
+                    :disabled="busy || (field.key === 'credits' && !!byline) || (!!field.castEditor && !!castEdit) || drafts[field.key].source === 'unchanged'" @click="undoValue(field)">
               <svg aria-hidden="true" focusable="false" class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M3 4v6h6M3 10l3-3a8 8 0 1 1 0 11"/>
               </svg>

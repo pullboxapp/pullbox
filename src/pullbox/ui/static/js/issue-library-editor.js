@@ -105,6 +105,90 @@ function issueBylines() {
   };
 }
 
+function issueCastEditor() {
+  const key = text => text.trim().normalize("NFKC").toLowerCase().replace(/\s+/g, " ");
+  return {
+    castEdit: null,
+    castRows() {
+      const draft = this.drafts.characters;
+      const view = this.original?.character_options;
+      const options = new Map((view?.profiles || []).map(p => [String(p.id), p]));
+      return (draft?.value || "").split("\n").filter(name => name.trim()).map(name => {
+        const original = Object.hasOwn(view?.assigned || {}, name) ? view.assigned[name]
+          : view?.stale.includes(name) ? "stale" : "auto";
+        const selected = Object.hasOwn(draft.profiles || {}, name) ? draft.profiles[name] : original;
+        const profile = selected === null ? "local" : String(selected);
+        const automatic = Object.hasOwn(view?.automatic || {}, name) ? view.automatic[name] : null;
+        const person = options.get(profile);
+        const label = person?.label || (profile === "local" ? "Kept local"
+          : profile === "stale" ? "Review lost link" : automatic ? "Matched automatically" : "");
+        return {name, profile, label, group: person?.group || (profile === "auto" ? automatic : null)};
+      });
+    },
+    characterChoices() {
+      const options = [{value:"local", label:"Keep local"}];
+      if (this.castEdit?.profile === "stale") options.push({value:"stale", label:"Review lost link", disabled:true});
+      if (this.castEdit?.index >= 0) options.push({value:"auto", label:"Automatic matching"});
+      for (const p of this.original.character_options?.profiles || []) {
+        const aliases = p.aliases.length ? " (" + p.aliases.join(", ") + ")" : "";
+        options.push({value:String(p.id), label:[p.name + aliases, p.label, p.roles.join(", ")].filter(Boolean).join(" · ")});
+      }
+      return options;
+    },
+    startCharacter(index) {
+      const row = this.castRows()[index];
+      this.castEdit = {index, name:row?.name || "", profile:row?.profile || "local"};
+      this.$nextTick(() => document.getElementById(index < 0 ? "cast-profile" : "cast-name")?.focus());
+    },
+    selectedCharacter() {
+      return this.original.character_options?.profiles.find(p => String(p.id) === this.castEdit?.profile);
+    },
+    pickCharacter() {
+      const p = this.selectedCharacter(), entry = this.castEdit;
+      if (p && (!entry.name.trim() || entry.name === entry.suggested)) {
+        entry.name = entry.suggested = p.name;
+      }
+    },
+    characterProblem() {
+      const entry = this.castEdit;
+      if (!entry) return "";
+      const name = entry.name.trim();
+      if (!name) return "Enter the name to show on this issue.";
+      if (entry.profile === "stale") return "Choose a verified profile or keep the name local.";
+      const others = this.castRows().filter((_, i) => i !== entry.index);
+      if (others.some(r => key(r.name) === key(name))) return "Use a distinct name for each character.";
+      if (entry.profile !== "auto" && this.original.character_options?.identified.includes(name))
+        return "This name already has a provider ID. Keep automatic matching or use a distinct name.";
+      const person = this.selectedCharacter();
+      if (person && others.some(r => r.group === person.group)) return "This profile already belongs to another name on this issue.";
+      return "";
+    },
+    finishCharacter(index = this.castEdit?.index) {
+      this.castEdit = null;
+      this.$nextTick(() => (document.getElementById("edit-character-" + index) || document.getElementById("issue-editor-value-characters"))?.focus());
+    },
+    updateCast(field, remove = null) {
+      if (this.busy || this.locked(field) || (remove === null && this.characterProblem())) return;
+      const draft = this.drafts.characters, names = this.castRows().map(row => row.name);
+      const profiles = new Map(Object.entries(draft.profiles || {}));
+      const index = remove ?? this.castEdit.index;
+      if (index >= 0) profiles.delete(names[index]);
+      if (remove !== null) names.splice(index, 1);
+      else {
+        const name = this.castEdit.name.trim(), id = this.castEdit.profile;
+        if (index < 0) names.push(name);
+        else names[index] = name;
+        profiles.set(name, id === "local" ? null : id === "auto" ? "auto" : Number(id));
+      }
+      draft.value = names.join("\n");
+      this.directEdit(field);
+      draft.profiles = Object.fromEntries(profiles);
+      if (profiles.size) draft.source = "custom";
+      this.finishCharacter(index);
+    },
+  };
+}
+
 /* Both destinations use Save. Only a verified, expected XML plan can skip manual review. */
 function issueLibraryEditor(id, managed, sync = {}) {
   const endpoint = "/api/v1/issues/" + id + "/metadata-editor";
@@ -172,7 +256,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
   ];
   const lineList = (key, label) => ({key, label, input_type: "textarea", reason: "One entry per line."});
   const appearances = [
-    lineList("characters", "Characters"),
+    {...lineList("characters", "Characters"), castEditor: true,
+      reason: "Names apply to this issue only. Provider profiles and story roles stay unchanged."},
     lineList("teams", "Teams"),
     lineList("locations", "Locations"),
     {key: "universes", label: "Universes", input_type: "universes", row: "universe"},
@@ -198,6 +283,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
     ...xml,
     ...controls,
     ...issueBylines(),
+    ...issueCastEditor(),
     rowsFor(field, rows) {
       const entries = rows?.length ? rows : [{}];
       return entries.map(row => this[field.row + "Row"](row));
@@ -304,6 +390,10 @@ function issueLibraryEditor(id, managed, sync = {}) {
     },
     directEdit(field, badNumber = false) {
       const draft = this.drafts[field.key];
+      if (field.castEditor) {
+        delete draft.profiles;
+        this.castEdit = null;
+      }
       if (field.key === "credits") {
         draft.profiles = {};
         this.byline = null;
@@ -356,6 +446,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
     fileBusy: false, fileError: "", preview: null, review: null, choicesDirty: false,
     destroy() { this.disposed = true; this.generation++; this.sourceGeneration++; },
     resetDraft() {
+      this.castEdit = null;
       this.byline = null;
       this.numberChoice = "";
       this.original = null; this.drafts = {}; this.error = ""; this.stale = false;
@@ -749,13 +840,13 @@ function issueLibraryEditor(id, managed, sync = {}) {
       return !!Object.keys(this.copyChoices).length || this.editorDirty();
     },
     editorDirty() {
-      if (this.byline) return true;
+      if (this.byline || this.castEdit) return true;
       if (this.original?.number_conflict) return !!this.numberChoice;
       return !!this.fileChoiceCount() || this.changes().some(field =>
         !this.drafts[field.key].autoFilled || this.locked(field) !== field.overridden);
     },
     canSave() {
-      if (this.byline) return false;
+      if (this.byline || this.castEdit) return false;
       if (this.original?.number_conflict)
         return !!this.numberChoice && !this.busy && !this.stale && !this.confirmingDiscard;
       if (this.comparingCopies()) return !this.busy && !this.confirmingDiscard && !this.missingCopies().length;
@@ -788,6 +879,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
           if (draft.selection) edits[field.key].selection = draft.selection;
           if (field.key === "credits" && draft.profiles && this.original.creator_options && !draft.selection)
             edits.credits.billing = {revision: this.original.creator_options.revision, profiles: draft.profiles};
+          if (field.castEditor && draft.profiles && this.original.character_options && !draft.selection)
+            edits.characters.cast = {revision: this.original.character_options.revision, profiles: draft.profiles};
         }
       }
       // Bind an unchanged partner to the saved book, never to the parent series volume.

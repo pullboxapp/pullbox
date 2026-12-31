@@ -25,7 +25,14 @@ def test_extra_and_regular_fields_one_approval(
     dialog.get_by_label("New Title", exact=True).fill(title)
     extra = dialog.get_by_role("button", name="Additional file fields", exact=True)
     expect(extra).to_have_attribute("aria-expanded", "false")
-    characters = dialog.get_by_label("New Characters", exact=True)
+    characters = dialog.get_by_role("button", name="Add character", exact=True)
+    cast = dialog.get_by_role("list", name="Issue characters")
+
+    def add_character(name):
+        characters.click()
+        dialog.get_by_label("Name on this issue").fill(name)
+        dialog.get_by_role("button", name="Apply character").click()
+
     lock = dialog.get_by_role("button", name="Protect Characters from refresh")
     undo = dialog.get_by_role("button", name="Undo Characters value change")
     # This module's managed issue is shared by both browsers. Exercise unlocking
@@ -33,17 +40,21 @@ def test_extra_and_regular_fields_one_approval(
     if lock.get_attribute("aria-pressed") == "true":
         expect(characters).to_be_disabled()
         lock.click()
-    expect(characters).to_be_editable()
-    original = characters.input_value()
+    expect(characters).to_be_enabled()
+    original = cast.inner_text()
     lock.click()
     expect(characters).to_be_disabled()
     expect(undo).to_be_disabled()
     lock.click()
-    characters.fill("Alex")
+    add_character("Temporary")
     undo.click()
-    expect(characters).to_have_value(original)
+    expect(cast).to_have_text(original)
     names = ["Alex", f"Jo {browser_name}"]
-    characters.fill("\n".join(names))
+    remove = cast.get_by_role("button", name="Remove character:", exact=False)
+    for _ in range(remove.count()):
+        remove.first.click()
+    for name in names:
+        add_character(name)
     lock.click()
     with page.expect_response("**/metadata-editor/preview") as result:
         dialog.get_by_role("button", name="Save changes", exact=True).click()
@@ -63,7 +74,9 @@ def test_extra_and_regular_fields_one_approval(
     page.get_by_role("button", name="Edit metadata", exact=True).click()
     expect(extra).to_have_attribute("aria-expanded", "false")
     expect(characters).to_be_disabled()
-    expect(characters).to_have_value("\n".join(names))
+    expect(cast.get_by_role("listitem")).to_have_count(2)
+    for name in names:
+        expect(cast.get_by_role("button", name=f"Edit character: {name}")).to_be_disabled()
     with ZipFile(path) as archive:
         assert archive.read("page.jpg") == b"page bytes"
         ci = ElementTree.fromstring(archive.read("ComicInfo.xml"))

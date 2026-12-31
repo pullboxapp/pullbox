@@ -164,7 +164,7 @@ def test_hidden_featured_name_does_not_replace_character_choices(authed_page, se
     page.get_by_role("button", name="Edit metadata", exact=True).click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     field = dialog.get_by_label("New Main character or team", exact=True)
-    expect(dialog.get_by_label("New Characters", exact=True)).to_be_visible()
+    expect(dialog.get_by_role("button", name="Add character", exact=True)).to_be_visible()
     expect(field).to_have_count(0)
     assert not remote
     dialog.get_by_role("button", name="Fetch provider values").click()
@@ -175,7 +175,9 @@ def test_hidden_featured_name_does_not_replace_character_choices(authed_page, se
     ).to_have_count(0)
     dialog.get_by_role("button", name="Compare Characters sources").click()
     dialog.get_by_role("menuitem", name="Metron: Logan Storm").click()
-    expect(dialog.get_by_label("New Characters", exact=True)).to_have_value("Logan\nStorm")
+    cast = dialog.get_by_role("list", name="Issue characters")
+    expect(cast.get_by_role("listitem")).to_have_count(2)
+    expect(cast.locator("li > div > span")).to_have_text(["Logan", "Storm"])
     expect(field).to_have_count(0)
     with page.expect_request(
         lambda req: req.method == "PATCH" and req.url.endswith("/metadata-editor/library")

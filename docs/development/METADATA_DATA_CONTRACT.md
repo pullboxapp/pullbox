@@ -127,6 +127,14 @@ must be explainable from persisted library state without contacting a provider.
 - A character appearance needs an identified incarnation, classification
   and scope. Unknown is valid when the evidence does not specify a role.
   An absent universe does not establish sameness or a conflict.
+- Issue cast decisions bind an exact saved name to one directly verified
+  issue or main-story profile, or keep it local. Never use an inferred
+  story, a preview or a supplement to authorize an assignment. Spelling
+  suggestions are not confirmations. Recheck the provider, issue, parent
+  and incarnation before navigation. Lost evidence leaves the saved name
+  local for review. Undo restores automatic matching. A list edit keeps
+  unchanged names' evidence without transferring it by position. Never
+  edit a global profile or write a local decision into an archive.
 - Keep ordered content type, original label and sequence even for untitled
   entries. Distinguish stories (including remastered stories) from text
   stories, previews, excerpts and other supplemental material. Preview-only

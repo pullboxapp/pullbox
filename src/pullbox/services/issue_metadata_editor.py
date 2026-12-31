@@ -98,6 +98,7 @@ from pullbox.schemas.metadata_snapshot import (
     FieldOrigin,
     MetadataSnapshot,
     MetadataValues,
+    RetainedCast,
     SharedAgeRating,
     field_domain,
     selectable_imprint,
@@ -352,10 +353,42 @@ def _selected_votes(
     return None
 
 
-def _selected_ids(edit: IssueMetadataEdit, previous: FieldOrigin | None) -> ResourceIds:
+def _retained_cast(
+    edit: IssueMetadataEdit,
+    previous: FieldOrigin | None,
+    original: tuple[str, ...] | None,
+    current: object,
+) -> RetainedCast | None:
+    if not previous:
+        return None
+    if edit.source in {"library", "reset"}:
+        return previous.retained_cast
+    if not edit.cast or not original or not isinstance(current, tuple):
+        return None
+    if current == original:
+        return previous.retained_cast
+    old = previous.retained_cast
+    source = old.source if old else retained_source(previous)
+    if source not in ("locg", "comicvine_api", "metron_api", "gcd_local"):
+        return None
+    labels = old.names if old else original
+    refs = old.resource_ids if old else previous.resource_ids
+    by_name = dict(zip(labels, refs or (None,) * len(labels), strict=True))
+    names = tuple(n for n in current if n in by_name)
+    if not names:
+        return None
+    keys = tuple(by_name[n] for n in names)
+    return RetainedCast.model_validate(
+        dict(source=source, names=names, resource_ids=keys if any(keys) else ())
+    )
+
+
+def _selected_ids(
+    edit: IssueMetadataEdit, previous: FieldOrigin | None, *, same_cast: bool = False
+) -> ResourceIds:
     if edit.selection:
         return edit.selection.resource_ids
-    if previous and edit.source in {"library", "reset"}:
+    if previous and (edit.source in {"library", "reset"} or same_cast):
         return previous.resource_ids
     return ()
 
@@ -385,6 +418,13 @@ def issue_edit_source(
             )
         except ValueError as exc:
             raise IssueMetadataEditError(str(exc)) from exc
+    if (
+        field == "characters"
+        and edit.cast
+        and isinstance(edit.value, str)
+        and custom_issue_value(field, edit.value) == state.issues[0].values.characters
+    ):
+        return retained_source(previous)
     if field == "credits" and edit.billing and isinstance(edit.value, str):
         member = state.issues[0]
         if (
@@ -745,7 +785,14 @@ def apply_library_field(
         copied_from=copied_from,
         pinned_from=pin.scope if pin else None,
         rating_count=_selected_votes(key, edit, origins.get(key)),
-        resource_ids=_selected_ids(edit, origins.get(key)),
+        resource_ids=_selected_ids(
+            edit,
+            origins.get(key),
+            same_cast=bool(edit.cast and values[key] == member.values.characters),
+        ),
+        retained_cast=_retained_cast(edit, previous, member.values.characters, values.get(key))
+        if key == "characters"
+        else None,
     )
     if key == "black_and_white":
         values.pop("interior_color", None)
@@ -1117,7 +1164,18 @@ def prepare_issue_editor(
                 pinned_from=pinned_from,
                 copied_from=copied_from,
                 rating_count=_selected_votes(field, edit, previous, file_votes),
-                resource_ids=_selected_ids(edit, previous),
+                resource_ids=_selected_ids(
+                    edit,
+                    previous,
+                    same_cast=bool(
+                        edit.cast and values[field] == metadata.issues[0].values.characters
+                    ),
+                ),
+                retained_cast=_retained_cast(
+                    edit, previous, metadata.issues[0].values.characters, values.get(field)
+                )
+                if field == "characters"
+                else None,
             )
             if (
                 field == "black_and_white"
