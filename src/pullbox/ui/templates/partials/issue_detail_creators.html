@@ -16,16 +16,24 @@
       <div class="min-w-0 break-words">
         {% if creator.profile_id %}
           <button type="button" class="issue-domain-creator-name max-w-full text-left" aria-haspopup="dialog"
-                  aria-label="View profile for {{ creator.name }}{% if creator.provider %} ({{ creator.provider }}){% endif %}"
+                  {% if creator.bylines|length <= 1 %}aria-label="View profile for {{ creator.name }}{% if creator.provider %} ({{ creator.provider }}){% endif %}"{% endif %}
                   hx-get="/htmx/creators/{{ creator.profile_id }}/issues"
                   {% if not creator.additional %}hx-vals='{"library":true}'{% endif %}
                   hx-target="#creator-issue-list" hx-swap="innerHTML settle:0ms"
-                  hx-sync="#creator-issue-list:replace" hx-push-url="false">{{ creator.name }}</button>
+                  hx-sync="#creator-issue-list:replace" hx-push-url="false">
+            {% if creator.bylines|length > 1 %}
+              <span class="sr-only">View profile for</span>
+              {% for credit in creator.bylines %}
+                <span class="block">{{ credit.name }}</span>
+                {% if credit.role %}<span class="issue-domain-creator-role block">{{ credit.role }}</span>{% endif %}
+              {% endfor %}
+            {% else %}{{ creator.name }}{% endif %}
+          </button>
         {% else %}
           <p class="issue-domain-creator-name">{{ creator.name }}</p>
         {% endif %}
         {% if creator.provider %}<p class="issue-domain-creator-role">{{ creator.provider }}</p>{% endif %}
-        {% if creator.role %}<p class="issue-domain-creator-role">{{ creator.role }}</p>{% endif %}
+        {% if creator.role and creator.bylines|length <= 1 %}<p class="issue-domain-creator-role">{{ creator.role }}</p>{% endif %}
         {% for decision in creator.decisions %}
           {% set label = {"confirmed": "Linked", "local": "Kept local", "pending": "Review credit", "stale": "Review lost link"}[decision.state] %}
           <button id="creator-credit-{{ decision.creator_id }}" type="button" class="block text-left text-xs text-pb-text-link underline"

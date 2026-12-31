@@ -160,7 +160,9 @@ async def _parents(
     return parents, result
 
 
-def _issue_data(state: SeriesRefreshState, facts: PublicationRead, sources: set[str]) -> Data:
+def _issue_data(
+    state: SeriesRefreshState, facts: PublicationRead, sources: set[str], creators: list[Data]
+) -> Data:
     member = state.issues[0]
     v = member.values
     labels = saved_field_sources(member)
@@ -169,9 +171,7 @@ def _issue_data(state: SeriesRefreshState, facts: PublicationRead, sources: set[
     if inherited:
         labels["story_arcs"] = "Story arcs"
     data: Data = {
-        "creators": [
-            {"name": c.name, "roles": c.role.split(", ") if c.role else []} for c in v.credits or ()
-        ],
+        "creators": creators,
         "universes": [u.model_dump() for u in v.universes or ()],
         "story_arcs": [arc.model_dump() for arc in inherited or v.story_arcs or ()],
         "arc_memberships": [
@@ -367,7 +367,9 @@ async def metadata_rows(
             state = SeriesRefreshState(
                 parent.series, (member,), (), series_imprint=parent.series_imprint
             )
-            issues[row.id] = _issue_data(state, publication, issue_sources)
+            issues[row.id] = _issue_data(
+                state, publication, issue_sources, related.get(row.id, {}).get("creators", [])
+            )
             if "stories" in fields:
                 issues[row.id]["stories"] = entries.get(row.id, [])
     return series_data, issues

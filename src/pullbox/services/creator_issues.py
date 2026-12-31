@@ -8,9 +8,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pullbox.models import CreatorCredit as Credit
 from pullbox.models import CreatorProfile, Issue, IssueVariantCredit
 from pullbox.schemas.issue import CreatorIssueCredit, CreatorIssueRead
+from pullbox.schemas.metadata_credits import canonical_role
 from pullbox.schemas.pagination import PaginatedResponse
 from pullbox.services import creator_profiles
 from pullbox.services.credited_issues import issue_page
+from pullbox.services.issue_creator_links import target
 from pullbox.services.relationship_projection import creator_memberships
 
 
@@ -23,11 +25,14 @@ async def list_issues(
     include_linked: bool = True,
     include_supplemental: bool = False,
     role: str | None = None,
+    library: bool = False,
 ) -> PaginatedResponse[CreatorIssueRead] | None:
     people = await creator_profiles.group(session, profile_id)
     if not people:
         return None
     ids = [p.id for p in people] if include_linked else [profile_id]
+    if library:
+        return (await _saved_page(session, ids, limit, offset, role or ""))[0]
     return await _page(session, ids, limit, offset, include_supplemental, role)
 
 
@@ -80,6 +85,7 @@ async def _saved_page(
     )
     billing, groups = await creator_memberships(session, candidates.all())
     anchors = {groups[p][0].id for p in ids if p in groups}
+    role = canonical_role(role)
     accepted: dict[int, list[str]] = {}
     roles: set[str] = set()
     for iid, row in billing.items():
@@ -96,7 +102,21 @@ async def _saved_page(
         page = await issue_page(session, query, limit, offset)
         items = [
             CreatorIssueRead(
-                **item.model_dump(), roles=accepted[item.id], creator_ids=ids, credits=[]
+                **item.model_dump(),
+                roles=accepted[item.id],
+                creator_ids=ids,
+                credits=[
+                    CreatorIssueCredit(
+                        profile_id=anchor,
+                        source="library",
+                        scope=target(label),
+                        role=label,
+                        credited_as=credit.name,
+                    )
+                    for anchor in sorted(anchors)
+                    for credit in billing[item.id].linked.get(anchor, ())
+                    for label in credit.role.split(", ")
+                ],
             )
             for item in page
         ]

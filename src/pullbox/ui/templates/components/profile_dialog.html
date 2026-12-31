@@ -47,9 +47,20 @@
           {% if row.title %}<p class="text-pb-text-sec">{{ row.title }}</p>{% endif %}
         </div>
         <div class="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-          {% for role in row.roles|map("trim")|select|unique %}
-            <span class="badge-neutral max-w-full break-words">{{ role|title if kind == 'creator' else role[0]|upper ~ role[1:] }}</span>
-          {% endfor %}
+          {% if library and kind == "creator" %}
+            {% for name, credits in row.credits|groupby("credited_as", case_sensitive=true) %}
+              <div class="flex w-full flex-wrap items-center gap-2">
+                <span class="max-w-full break-words">{{ name }}</span>
+                {% for credit in credits if credit.role %}
+                  <span class="badge-neutral max-w-full break-words">{{ credit.role|title }}</span>
+                {% endfor %}
+              </div>
+            {% endfor %}
+          {% else %}
+            {% for role in row.roles|map("trim")|select|unique %}
+              <span class="badge-neutral max-w-full break-words">{{ role|title if kind == 'creator' else role[0]|upper ~ role[1:] }}</span>
+            {% endfor %}
+          {% endif %}
           {% if kind == 'character' %}
             <span class="text-pb-text-sec">{{ row.appearance_count }} appearance{{ "" if row.appearance_count == 1 else "s" }}</span>
           {% endif %}

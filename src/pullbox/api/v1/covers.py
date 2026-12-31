@@ -260,9 +260,13 @@ async def get_creator_issues(
     role: Annotated[str | None, Query(max_length=100, pattern=r"^\s*[^\s\x00][^\x00]*$")] = None,
     include_supplemental: bool = False,
     include_linked: bool = True,
+    library: bool = False,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     offset: Annotated[int, Query(ge=0, le=2**31 - 1)] = 0,
 ) -> PaginatedResponse[CreatorIssueRead]:
+    """List provider credits, or accepted bylines for the linked profile with library=true."""
+    if library and (include_supplemental or not include_linked):
+        raise HTTPException(422, "Saved billing uses linked profiles without supplemental credits.")
     result = await creator_issues.list_issues(
         session,
         profile_id,
@@ -271,6 +275,7 @@ async def get_creator_issues(
         role=role,
         include_linked=include_linked,
         include_supplemental=include_supplemental,
+        library=library,
     )
     if result is None:
         raise HTTPException(404, "Creator details unavailable.")

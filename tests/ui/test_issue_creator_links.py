@@ -59,10 +59,20 @@ async def test_credit_choice_is_reversible_and_preserves_saved_billing(
     profile = (await client.get(library)).text
     assert 'href="/issues/1"' in profile and 'href="/issues/2"' not in profile
     assert ">Penciller<" in profile
+    api = f"/api/v1/creators/{pid}/issues"
+    saved = await client.get(api, params={"library": True, "role": "Penciler"})
+    assert saved.status_code == 200
+    (row,) = saved.json()["items"]
+    assert row["id"] == 1 and row["credits"][0]["credited_as"] == "Xermanico"
+    assert row["roles"] == ["penciller"]
+    assert (await client.get(api)).json()["total"] == 2
+    for flag in ("include_linked=false", "include_supplemental=true"):
+        assert (await client.get(f"{api}?library=true&{flag}")).status_code == 422
     undo, body = await preview(client)
     assert "Undo" in body
     await decide(client, undo, "undo")
     assert 'href="/issues/1"' not in (await client.get(library)).text
+    assert (await client.get(api + "?library=true")).json()["total"] == 0
     await decide(client, token, pid, 409)
 
 

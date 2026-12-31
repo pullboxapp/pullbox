@@ -1,13 +1,10 @@
 """Batched library relations shared by issue, owned issue and file exports."""
 
 from collections import defaultdict
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from pullbox.models.creator import Creator, IssueCreator
-from pullbox.schemas.metadata_credits import MetadataCredit
 from pullbox.schemas.metadata_issue_arcs import TrackedChapter
 from pullbox.services.metadata_issue_appearances import read_appearances
 from pullbox.services.metadata_issue_arc_references import (
@@ -16,6 +13,10 @@ from pullbox.services.metadata_issue_arc_references import (
 )
 from pullbox.services.metadata_issue_labels import read_labels, read_title_entries
 from pullbox.services.metadata_issue_universes import read_universes
+from pullbox.services.relationship_projection import creator_memberships
+
+if TYPE_CHECKING:
+    from pullbox.schemas.metadata_credits import MetadataCredit
 
 
 async def issue_lists(
@@ -36,17 +37,23 @@ async def issue_lists(
         for iid, universes in (await read_universes(session, ids)).items():
             selected[iid]["universes"] = tuple(universes)
     if "creators" in fields:
-        credits: dict[int, list[MetadataCredit]] = defaultdict(list)
-        for iid, name, role in await session.execute(
-            select(IssueCreator.issue_id, Creator.name, IssueCreator.role)
-            .join(Creator, Creator.id == IssueCreator.creator_id)
-            .where(IssueCreator.issue_id.in_(ids))
-            .order_by(IssueCreator.issue_id, Creator.name, Creator.id)
-        ):
-            credits[iid].append(MetadataCredit(name=name, role=role))
-        for iid, people in credits.items():
-            # Keep separate people who share the same display name.
-            selected[iid]["credits"] = tuple(people)
+        memberships, _ = await creator_memberships(session, ids)
+        for iid, saved in memberships.items():
+            # Don't key by name: two people can share a byline, or one can have several.
+            bylines: list[tuple[MetadataCredit, int | None]] = [
+                (c, pid) for pid, lines in saved.linked.items() for c in lines
+            ]
+            bylines.extend((c, None) for c, _ in saved.local)
+            bylines.sort(key=lambda pair: pair[0].name)
+            selected[iid]["credits"] = tuple(c for c, _ in bylines) or None
+            selected[iid]["creators"] = [
+                {
+                    "name": c.name,
+                    "roles": c.role.split(", ") if c.role else [],
+                    **({"profile_id": pid} if pid is not None else {}),
+                }
+                for c, pid in bylines
+            ]
     if "story_arcs" in fields:
         for iid, arcs in (await read_arc_references(session, ids)).items():
             selected[iid]["story_arcs"] = tuple(arcs)

@@ -225,6 +225,14 @@ must be explainable from persisted library state without contacting a provider.
   belongs in a separately labeled view, not in the accepted set. Distinguish
   unpopulated history from intentional clears. Preview changes per issue
   before migrating any legacy associations; never bulk-merge on read.
+- For creator issue lookups, `GET /api/v1/creators/{profile_id}/issues?library=true`
+  returns saved credits for the linked profile group. Each credit retains
+  its byline, role and issue or cover scope. Its source is `library`, not a
+  claim that the provider supplied that spelling or role. The navigation
+  key is the same local `profile_id` used by cards and Creator Credits exports.
+  The default endpoint continues to report provider observations. Only that
+  view supports supplemental credits or narrowing to a single provider.
+  Never write the library navigation key to either XML file.
 
 ## Acceptance checks
 

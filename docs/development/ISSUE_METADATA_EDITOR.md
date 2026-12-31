@@ -711,6 +711,17 @@ the same byline. Remove a role to replace it. **Apply credit** updates the
 draft; **Save changes** saves the issue. Undo restores the saved credit list.
 Story, supplemental and alternate cover records are not edited here.
 
+If two bylines on one issue link to the same profile, the issue shows one
+card with the roles under each saved name. Open that card to see **Saved in
+library**. Filtering by role selects issues, not individual credits: each
+matching issue still shows all the saved bylines and roles for that profile.
+**Provider evidence** shows the original observations separately.
+
+The **Creator Credits** export keeps one entry per saved byline in both JSON
+and CSV. A verified link adds `profile_id`, the local navigation target for
+that profile group. This is not a provider ID. Local, unresolved and stale
+credits keep their names and roles without a link.
+
 To add someone to a book with identified Metron credits, keep the original
 names and roles intact and choose **Add creator**.
 Existing credit nodes keep their IDs; the new creator and role receive none.

@@ -75,7 +75,7 @@ def byline_issues(seeded_server):
     async def seed():
         async with get_session_factory().begin() as db:
             sid, _ = await credits(
-                db, 3, providers=("gcd",), names=("Profile Name",), roles=("artist",)
+                db, 3, providers=("gcd",), names=("Profile Name",), roles=("artist, cover artist",)
             )
             return (
                 await db.scalars(select(Issue.id).where(Issue.series_id == sid).order_by(Issue.id))
@@ -122,10 +122,43 @@ def test_structured_byline(authed_page, seeded_server, byline_issues, browser_na
     )
     apply.click()
     expect(editor.get_by_role("button", name="Edit credit: A. Byline")).to_be_visible()
+    editor.get_by_role("button", name="Add creator", exact=True).click()
+    editor.get_by_label("Creator profile", exact=True).click()
+    page.get_by_role("option", name="Profile Name").click()
+    byline.fill("J. Cover")
+    editor.get_by_label("Credit target", exact=True).click()
+    page.get_by_role("option", name="Cover", exact=True).click()
+    editor.get_by_label("Add role", exact=True).click()
+    page.get_by_role("option", name="Colorist", exact=True).click()
+    apply.click()
     editor.get_by_role("button", name="Save changes").click()
     expect(editor).to_be_hidden()
-    expect(page.get_by_role("button", name="View profile for A. Byline")).to_be_visible()
+    profile = page.get_by_role("button", name="View profile for A. Byline")
+    expect(profile).to_be_visible()
+    expect(profile).to_contain_text("J. Cover")
+    expect(profile.locator(".issue-domain-creator-role")).to_have_text(
+        ["inker, penciller", "cover colorist"]
+    )
     expect(page.get_by_role("button", name="Kept local: Cover Artist")).to_be_visible()
+    profile.click()
+    dialog = page.get_by_role("dialog", name="Creator profile", exact=True)
+    expect(dialog.get_by_role("heading", name="Profile Name")).to_be_visible()
+    issues = dialog.get_by_role("list", name="Library issues")
+    row = issues.get_by_role("listitem").filter(has=page.locator(f'a[href="/issues/{iid}"]'))
+    expect(row.get_by_text("A. Byline", exact=True)).to_be_visible()
+    expect(row.get_by_text("J. Cover", exact=True)).to_be_visible()
+    dialog.get_by_role("button", name="Inker", exact=True).click()
+    expect(dialog.get_by_role("button", name="Inker", exact=True)).to_have_attribute(
+        "aria-pressed", "true"
+    )
+    expect(row).to_contain_text("Penciller")
+    expect(row).to_contain_text("Cover Colorist")
+    expect(row).not_to_contain_text("Cover Artist")
+    dialog.get_by_role("button", name="Provider evidence").click()
+    expect(dialog.get_by_role("button", name="Provider evidence")).to_have_attribute(
+        "aria-pressed", "true"
+    )
+    expect(issues).not_to_contain_text("A. Byline")
 
 
 @pytest.fixture(scope="module")

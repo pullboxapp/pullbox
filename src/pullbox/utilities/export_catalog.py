@@ -183,7 +183,7 @@ def _available(scope: str, key: str) -> bool:
 
 def _description(key: str, column: Any) -> str:
     descriptions = {
-        "creators": "Saved names and roles",
+        "creators": "Saved names, roles and linked library profile IDs",
         "story_arcs": "Descriptive or inherited",
         "arc_memberships": "Confirmed chapters only",
         "stories": "Verified provider entries",

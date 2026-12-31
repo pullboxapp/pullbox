@@ -27,6 +27,7 @@ class Card:
     provider: str | None = None
     additional: bool = False
     decisions: tuple[Review, ...] = ()
+    bylines: tuple[MetadataCredit, ...] = ()
 
 
 def initials(name: str) -> str:
@@ -83,6 +84,7 @@ def _provider_card(
         portrait.id if portrait else None,
         review,
         LABELS[primary.namespace],
+        bylines=tuple(saved),
     )
 
 
