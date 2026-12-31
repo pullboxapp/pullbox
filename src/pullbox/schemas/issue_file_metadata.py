@@ -50,6 +50,7 @@ class FileMetadataReview(BaseModel):
 class FileMetadataOption(BaseModel):
     source: FileMetadataSource
     value: str
+    equivalent_to: FileMetadataSource | None = Field(default=None, exclude_if=lambda v: v is None)
     selectable: bool = True
     credit_removals: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
 
@@ -72,6 +73,9 @@ class FileMetadataConflict(BaseModel):
     combined_value: str | None = Field(default=None, exclude_if=lambda v: v is None)
     suggest_combine: bool = Field(default=False, exclude_if=lambda v: not v)
     summary_cleanup: SummaryCleanup | None = Field(default=None, exclude_if=lambda v: v is None)
+    recommended_source: FileMetadataSource | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
 
 
 class FileMetadataChange(BaseModel):
@@ -127,7 +131,19 @@ class FileRatingResult(BaseModel):
     protected: bool
 
 
+class FileScalarResult(BaseModel):
+    library: str | None
+    comicinfo: str | None
+    metroninfo: str | None
+
+
 class FileMetadataPreview(BaseModel):
+    optional_summary: FileMetadataConflict | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    scalar_results: dict[str, FileScalarResult] = Field(
+        default_factory=dict, exclude_if=lambda v: not v
+    )
     comicinfo_copies: ComicInfoCopies | None = Field(default=None, exclude_if=lambda v: v is None)
     credit_additions: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     verified_credit_additions: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)

@@ -475,14 +475,16 @@ def test_cleaned_summary_is_an_explicit_paired_edit(authed_page, seeded_server, 
     notes = dialog.get_by_label("New Notes", exact=True)
     expect(cleanup).to_be_visible()
     expect(cleanup).not_to_be_checked()
-    expect(save).to_be_disabled()
+    expect(dialog.get_by_text("Optional Summary cleanup", exact=True)).to_be_visible()
+    expect(dialog.locator("footer")).not_to_contain_text("resolution: Summary")
+    expect(save).to_be_enabled()
     expect(dialog.get_by_text("Notes after cleanup", exact=True)).to_be_visible()
     cleanup.check()
     expect(summary).to_have_value("The ending.")
     expect(notes).to_have_value("Existing note.\n\nMINISERIES FINALE")
     dialog.get_by_role("button", name="Undo Summary value change").click()
     expect(notes).to_have_value("")
-    expect(save).to_be_disabled()
+    expect(save).to_be_enabled()
     cleanup.check()
     dialog.locator('input[name="resolve-issue.description"][value="ComicInfo.xml"]').check()
     expect(notes).to_have_value("")
@@ -503,6 +505,9 @@ def test_cleaned_summary_is_an_explicit_paired_edit(authed_page, seeded_server, 
     assert body["file_revision"]
     assert body["edits"]["description"]["selection"]["source"] == "MetronInfo.xml"
     assert body["edits"]["notes"]["value"] == "Existing note.\n\nMINISERIES FINALE"
+    expect(
+        dialog.get_by_text("Summary: Library, ComicInfo.xml and MetronInfo.xml", exact=True)
+    ).to_be_visible()
     expect(dialog.get_by_role("button", name="Apply selected changes")).to_be_enabled()
     assert path.read_bytes() == before
 
@@ -543,6 +548,9 @@ def test_cleaned_summary_preserves_the_saved_source_when_only_notes_change(
         cleanup = dialog.get_by_role("radio", name=re.compile("^Cleaned-up Summary"))
         expect(cleanup).to_be_visible()
         expect(cleanup).not_to_be_checked()
+        expect(
+            dialog.get_by_role("radio", name="Library, MetronInfo.xml The ending.")
+        ).to_be_visible()
         cleanup.check()
         notes = dialog.get_by_label("New Notes", exact=True)
         expect(notes).to_have_value("My note.\n\n" + covers)

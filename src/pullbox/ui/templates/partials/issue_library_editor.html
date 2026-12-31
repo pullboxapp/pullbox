@@ -232,6 +232,13 @@
             </label>
           </fieldset>
         </template>
+        <p class="{{ helper_type }}" x-show="preview?.optional_summary">Cleanup skipped. Each Summary will stay as it is.</p>
+        <template x-for="result in scalarResults()" :key="result.label">
+          <div class="rounded-lg border border-pb-border p-3 space-y-2">
+            <p class="{{ label_type }}" x-text="result.label"></p>
+            <p class="text-sm text-pb-text whitespace-pre-wrap break-words" x-text="result.value"></p>
+          </div>
+        </template>
         <template x-if="preview?.publisher_id_removal">
           <fieldset class="min-w-0 rounded-lg border border-pb-warning px-4 pb-4 pt-2 space-y-2">
             <legend class="px-1 text-sm font-medium text-pb-warning">Confirm publisher ID removal</legend>
@@ -256,13 +263,13 @@
         <template x-if="review?.series_choices">
           <div class="rounded-lg border border-pb-border p-3 space-y-2">
             <p class="{{ label_type }}" >Shared series will stay unchanged.</p>
-            <template x-for="row in seriesConflicts().filter(row => review.series_choices[row.key])" :key="row.key">
+            <template x-for="row in seriesConflicts().filter(row => review.series_choices[row.key] && !preview?.scalar_results?.[row.key])" :key="row.key">
               <p class="{{ helper_type }}" x-text="row.label + ': ' + conflictValue(row, row.options.find(o => o.source === review.series_choices[row.key]))"></p>
             </template>
             <p class="{{ helper_type }}">Other comics and series.json stay unchanged.</p>
           </div>
         </template>
-        <p class="{{ helper_type }}" x-show="preview?.unchanged && !preview?.editor_changed">Both metadata files already match. No file rewrite is needed.</p>
+        <p class="{{ helper_type }}" x-show="preview?.unchanged && !preview?.editor_changed">No file rewrite is needed.</p>
         <template x-for="field in changes()" :key="field.key">
           <p class="text-sm text-pb-text break-words" x-text="field.label + ': ' + previewValue(field) + (previewProtected(field) ? ' (protected)' : ' (unlocked)')"></p>
         </template>

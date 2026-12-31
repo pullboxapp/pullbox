@@ -112,6 +112,7 @@ def render_archive_metadata(
     replace_managed: bool = False,
     shared_choices: SharedXmlChoices | None = None,
     preserve_genre_variants: bool = False,
+    preserved_summaries: tuple[str | None, str | None] | None = None,
     preserve_hidden_fields: bool = False,
     genre_projection: GenreProjection | None = None,
     arc_projection: ArcProjection | None = None,
@@ -190,7 +191,21 @@ def render_archive_metadata(
     issue_ids = archive_issue_identities(issue.identities)
     primary = _primary(issue_ids, archive, primary_identity)
     _namespace_guard(mi, archive, primary)
-    _guard_values(series, issue, archive, previous_series, previous_issue, replace_managed)
+    keep_summary = preserved_summaries is not None
+    if keep_summary and (
+        preserved_summaries != (ci.findtext("Summary"), mi.findtext("Summary"))
+        or any(o.field == "description" and o.user_override for o in issue.origins)
+    ):
+        raise ArchiveMetadataRenderError("approval_changed", "Summary")
+    _guard_values(
+        series,
+        issue,
+        archive,
+        previous_series,
+        previous_issue,
+        replace_managed,
+        keep_summary=keep_summary,
+    )
     for field, tag in (("series_type", "Format"), ("issue_count", "Count")):
         text = ci.findtext(tag)
         old_value: str | int | None = text
@@ -228,7 +243,7 @@ def render_archive_metadata(
         ):
             raise ArchiveMetadataRenderError("approval_changed")
         del publisher.attrib["id"]
-    _render_core(series, issue, ci, mi, keep_stories=keep_stories)
+    _render_core(series, issue, ci, mi, keep_stories=keep_stories, keep_summary=keep_summary)
     project_file_pages(ci, mi, files.file_page_count)
     _render_ids(series, issue_ids, ci, mi, primary)
     protected = {o.field for o in issue.origins if o.user_override}
@@ -412,6 +427,7 @@ def render_archive_metadata(
         legacy_artist_projection=files.legacy_artist_projection,
         verified_collection=files.verified_collection,
         reviewed_summary=issue.values.description if "description" in protected else None,
+        preserved_summaries=preserved_summaries,
     )
 
 
@@ -560,6 +576,8 @@ def _guard_values(
     previous_series: MetadataSnapshot | None,
     previous_issue: MetadataSnapshot | None,
     replace_managed: bool,
+    *,
+    keep_summary: bool = False,
 ) -> None:
     for document, values in (("ComicInfo", archive.comicinfo), ("MetronInfo", archive.metroninfo)):
         for snapshot, existing, previous in (
@@ -567,6 +585,8 @@ def _guard_values(
             (issue, values.issue, previous_issue),
         ):
             for field in MetadataValues.model_fields:
+                if keep_summary and snapshot is issue and field == "description":
+                    continue
                 old, new = getattr(existing, field), getattr(snapshot.values, field)
                 if field == "page_count":
                     continue
@@ -719,6 +739,7 @@ def _render_core(
     mi: ET.Element,
     *,
     keep_stories: bool,
+    keep_summary: bool = False,
 ) -> None:
     if not series.values.title or not series.values.title.strip():
         raise ArchiveMetadataRenderError("missing_series_title")
@@ -759,6 +780,8 @@ def _render_core(
         mi.remove(publisher)
     set_text(ci, "Publisher", series.values.publisher)
     for field, (ci_tag, mi_tag) in _ISSUE_PATHS.items():
+        if keep_summary and field == "description":
+            continue
         value = getattr(issue.values, field)
         if ci_tag is not None:
             set_text(ci, ci_tag, value)
@@ -981,6 +1004,7 @@ def _validated_pair(
     verified_collection: bool = False,
     original_comicinfo: bytes | None = None,
     reviewed_summary: str | None = None,
+    preserved_summaries: tuple[str | None, str | None] | None = None,
 ) -> RenderedArchiveMetadata:
     result = RenderedArchiveMetadata(
         original_comicinfo
@@ -1007,14 +1031,22 @@ def _validated_pair(
         expected = reviewed_summary.replace("\r\n", "\n").replace("\r", "\n").strip() or None
         if any(doc.issue.description != expected for doc in (check.comicinfo, check.metroninfo)):
             raise ArchiveMetadataRenderError("output_disagreement", "Summary")
+    differences = check.differences
+    if preserved_summaries is not None:
+        # Only this exact pair may remain different. Never waive another disagreement.
+        if preserved_summaries != (ci.findtext("Summary"), mi.findtext("Summary")):
+            raise ArchiveMetadataRenderError("output_disagreement", "Summary")
+        differences = tuple(
+            d for d in differences if (d.entity, d.field) != ("issue", "description")
+        )
     if (
-        check.differences
+        differences
         or check.identity_conflicts
         or any(item.code != "unmapped_content" for item in check.diagnostics)
     ):
         locator = next(
             (item.locator for item in check.diagnostics if item.code != "unmapped_content"),
-            check.differences[0].field if check.differences else "",
+            differences[0].field if differences else "",
         )
         raise ArchiveMetadataRenderError("output_disagreement", locator)
     return result

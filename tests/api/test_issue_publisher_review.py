@@ -194,7 +194,16 @@ async def test_confirm_publisher_id_removal(
             return
         assert result.status_code == 200, result.text
         assert "Skybound" in row["note"] and "Image" in row["note"] and "GCD" in row["note"]
+        assert row["recommended_source"] == "library"
+        if case == "canonical_parent":
+            comic = next(o for o in row["options"] if o["source"] == "ComicInfo.xml")
+            assert comic["equivalent_to"] == "library" and not comic["selectable"]
         report = result.json()
+        assert report["scalar_results"]["series.publisher"] == {
+            "library": publisher,
+            "comicinfo": "Skybound" if case == "keep" else publisher,
+            "metroninfo": "Skybound" if case == "keep" else publisher,
+        }
         assert report["ready"] and not report["editor_direct_save"]
         if case == "keep":
             assert "publisher_id_removal" not in report

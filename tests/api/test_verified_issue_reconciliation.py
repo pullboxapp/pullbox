@@ -287,9 +287,9 @@ async def test_issue_title_cleanup_requires_review_and_retains_title(sec_db, tmp
         original = path.read_bytes()
         async with sec_db() as db:
             auto = await prepare_file_metadata(db, iid, automatic_pair=True)
-            assert any(c.key == "issue.description" for c in auto.preview.conflicts)
+            assert auto.preview.optional_summary
             opened = await inspect_issue_sync(db, iid)
-            row = next(c for c in opened.preview.conflicts if c.key == "issue.description")
+            row = opened.preview.optional_summary
             assert not row.fill_source and not row.selected
             suggestion = row.summary_cleanup
             assert suggestion and suggestion.summary == body and suggestion.notes == title

@@ -342,6 +342,7 @@ async def prepare_archive_publication(
     unlink: UnlinkIntent | None = None,
     genre_projection: GenreProjection | None = None,
     arc_projection: ArcProjection | None = None,
+    preserved_summaries: tuple[str | None, str | None] | None = None,
 ) -> ArchivePublicationPlan:
     """Hash verified evidence outside DB sessions; change only the private stage mode."""
     return await _file_work(
@@ -360,6 +361,7 @@ async def prepare_archive_publication(
             unlink,
             genre_projection,
             arc_projection,
+            preserved_summaries,
         )
     )
 
@@ -379,6 +381,7 @@ def _prepare(
     unlink: UnlinkIntent | None = None,
     genre_projection: GenreProjection | None = None,
     arc_projection: ArcProjection | None = None,
+    preserved_summaries: tuple[str | None, str | None] | None = None,
 ) -> ArchivePublicationPlan:
     _check_cancelled(stop)
     bound = target.binding.metadata
@@ -435,6 +438,7 @@ def _prepare(
                 genre_projection=genre_projection,
                 arc_projection=arc_projection,
                 preserve_genre_variants=preserve_genre_variants,
+                preserved_summaries=preserved_summaries,
                 preserve_hidden_fields=preserve_hidden_fields,
             )
         if pair.comicinfo != files.comicinfo.payload or pair.metroninfo != files.metroninfo.payload:

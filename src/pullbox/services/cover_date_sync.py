@@ -10,6 +10,7 @@ from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind
 from pullbox.models import LibraryFile
 from pullbox.providers.metadata.gcd_local import GcdLocalSource
 from pullbox.providers.metadata.sources import ComicVineLocalSource
+from pullbox.schemas.issue_file_metadata import FileMetadataConflict
 from pullbox.schemas.metadata_snapshot import MetadataValues, field_domain
 from pullbox.schemas.metadata_sources import ProviderIssueRead, SourceStatus
 from pullbox.services import editor_observations, legacy_import_count
@@ -90,6 +91,7 @@ async def _catalogs_agree(
     values: MetadataValues,
     *,
     shared: bool,
+    review: FileMetadataConflict | None,
 ) -> bool:
     """A first-of-month value alone never proves that the day is a placeholder."""
     try:
@@ -97,6 +99,8 @@ async def _catalogs_agree(
         if not snapshot or snapshot.path != gcd.settings.database_path:
             return False
         await session.commit()
+        exact_alignment = True
+        printed_month = None
         for source, reader in (
             (MetadataSource.GCD_LOCAL, GcdLocalSource(snapshot)),
             (
@@ -109,21 +113,43 @@ async def _catalogs_agree(
                 result.status != SourceStatus.OK
                 or not result.data
                 or not _matches(result.data, source, links, parents, values)
-                or result.data.cover_date != values.cover_date
+                or not result.data.cover_date
+                or not values.cover_date
             ):
                 return False
             # A bare index can corroborate an already identified ComicInfo issue,
             # but borrowing an issue ID also needs at least a verified printed month.
             precision = result.data.cover_date_precision
+            if precision == "month":
+                printed_month = result.data.cover_date.isoformat()[:7]
+                if not values.cover_date.isoformat().startswith(printed_month):
+                    return False
+                # A printed month can support a suggestion but cannot decide a new day.
+                if result.data.cover_date != values.cover_date:
+                    exact_alignment = False
+                    if review is None:
+                        return False
+            elif result.data.cover_date != values.cover_date:
+                return False
             if precision not in ("day", "month") and (shared or precision != "index"):
                 return False
+        if review and printed_month:
+            review.recommended_source = "library"
+            review.note = (
+                f"Comic Vine Local confirms {values.cover_date}. GCD Local confirms "
+                f"{printed_month} (month only), not a specific day. Check the day before syncing."
+            )
     except (ValueError, MetadataSourceError):
         return False
-    return True
+    return exact_alignment
 
 
 async def verified_cover_date(
-    session: AsyncSession, target: ArchiveMetadataTarget, files: ArchiveMetadataFiles
+    session: AsyncSession,
+    target: ArchiveMetadataTarget,
+    files: ArchiveMetadataFiles,
+    *,
+    review: FileMetadataConflict | None = None,
 ) -> bool:
     """Only align XML with an unchanged library date already backed by the winning source."""
     state = target.binding.metadata
@@ -131,6 +157,16 @@ async def verified_cover_date(
     values, baseline = member.values, member.baseline
     store = values.store_date
     fields = {"store_date", "cover_date"}
+    if review and not review.note:
+        dates = {o.value for o in review.options if o.value}
+        if len(dates) > 1 and len({d[:7] for d in dates}) == 1:
+            review.note = (
+                "The month matches, but the days differ. A first-of-month date can be exact."
+                if any(d.endswith("-01") for d in dates)
+                else "The month matches, but the days differ. Check the printed Cover date."
+            )
+            if store and store.isoformat() in dates:
+                review.note += f" {store} is also the Store date."
     if (
         not store
         or not values.cover_date
@@ -138,12 +174,16 @@ async def verified_cover_date(
         or baseline.values.cover_date != values.cover_date
         or baseline.values.store_date != store
         or fields.intersection(member.overrides)
-        or any(
-            o.field in fields
-            and (o.user_override or o.provider_managed or o.copied_from or o.embedded_documents)
-            for o in baseline.origins
-        )
+        or any(o.field in fields and o.user_override for o in baseline.origins)
     ):
+        return False
+    # A managed Store date still blocks automatic repair, not read-only comparison.
+    managed_fields = {
+        o.field
+        for o in baseline.origins
+        if o.field in fields and (o.provider_managed or o.copied_from or o.embedded_documents)
+    }
+    if managed_fields and (not review or "cover_date" in managed_fields):
         return False
     archive = await asyncio.to_thread(reconcile_archive_metadata, files, story_baseline=baseline)
     ci, mi = archive.comicinfo, archive.metroninfo
@@ -154,7 +194,7 @@ async def verified_cover_date(
         (r for r in member.identities if r.namespace == IdentityNamespace.COMICVINE), None
     )
     if (
-        mi.issue.store_date != store
+        (mi.issue.store_date != store and (not review or mi.issue.store_date is not None))
         or not cv_ids.intersection(state.series.identities)
         or not cv_issue
     ):
@@ -178,10 +218,21 @@ async def verified_cover_date(
     pair = list(leading.values())[:2]
     if {p.source for p in pair} == {MetadataSource.GCD_LOCAL, MetadataSource.COMICVINE_LOCAL}:
         shared = cv_issue not in cv_ids
-        return (
-            values.cover_date.day != 1
+        automatic = (
+            not managed_fields
+            and mi.issue.store_date == store
+            and values.cover_date.day != 1
             and ci.issue.cover_date == values.cover_date
             and mi.issue.cover_date == values.cover_date.replace(day=1)
+        )
+        compare = (
+            review is not None
+            and ci.issue.cover_date == values.cover_date
+            and mi.issue.cover_date is not None
+            and mi.issue.cover_date.replace(day=1) == values.cover_date.replace(day=1)
+        )
+        return (
+            (automatic or compare)
             and not any(p.configuration_status for p in pair)
             and any(
                 item.identity.namespace == IdentityNamespace.GCD
@@ -196,9 +247,18 @@ async def verified_cover_date(
                 )
             )
             and await _catalogs_agree(
-                session, leading[IdentityNamespace.GCD], links, parents, values, shared=shared
+                session,
+                leading[IdentityNamespace.GCD],
+                links,
+                parents,
+                values,
+                shared=shared,
+                review=review if compare else None,
             )
+            and automatic
         )
+    if managed_fields or mi.issue.store_date != store:
+        return False
     first = store.replace(day=1)
     if (
         store.day == 1

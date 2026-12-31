@@ -577,7 +577,7 @@ async def test_refresh_projects_cover_colors_without_changing_library_or_interio
         ("His power.NEXT", "His power.NEXT", "His power.\n\nNEXT", "MetronInfo.xml"),
         (None, "She's here.", "She\u2019s here.", "MetronInfo.xml"),
         (None, "He's gone...Next!", "He\u2019s gone\u2026\n\nNext!", "MetronInfo.xml"),
-        (None, "MINISERIES FINALESunset.", "Sunset.", None),
+        (None, "MINISERIES FINALESunset.", "Sunset.", "optional"),
         ("My wording.", "His power.NEXT", "His power.\n\nNEXT", None),
         (None, "His power?NEXT", "His power.\n\nNEXT", None),
         (None, "Story " * 90 + "End!Next", "Story " * 90 + "End! Last", None),
@@ -614,7 +614,16 @@ async def test_summary_sync_preserves_an_existing_text_and_its_paragraphs(
             pair = await prepare_file_metadata(
                 session, iid, automatic_pair=True, check_catalog_count=True
             )
+            if expected == "optional":
+                for preview in (editor.preview, pair.preview):
+                    assert preview.optional_summary.summary_cleanup.notes == "MINISERIES FINALE"
+                    assert not preview.conflicts and preview.ready
+                    assert not any("Summary" in c.field for c in preview.changes)
+                assert pair.issue.values.description == library
+                assert path.read_bytes() == original_bytes
+                return
             conflict = next(c for c in editor.preview.conflicts if c.key == "issue.description")
+            assert not editor.preview.optional_summary and not pair.preview.optional_summary
             assert conflict.fill_source == expected
             if not expected:
                 assert pair_review_reason(pair)
@@ -1159,13 +1168,17 @@ async def test_summary_cleanup_requires_review_and_keeps_supplements(sec_db, tmp
         async with sec_db() as session:
             opened = await inspect_issue_sync(session, iid)
             auto = await prepare_file_metadata(session, iid, automatic_pair=True)
-            assert any(c.key == "issue.description" for c in auto.preview.conflicts)
-            row = next(c for c in opened.preview.conflicts if c.key == "issue.description")
+            for preview in (opened.preview, auto.preview):
+                assert not any(c.key == "issue.description" for c in preview.conflicts)
+                assert preview.optional_summary
+                assert not any("Summary" in change.field for change in preview.changes)
+            row = opened.preview.optional_summary
             assert not row.selected and not row.fill_source
             suggestion = row.summary_cleanup
             assert suggestion and suggestion.summary == summary
             assert suggestion.notes == "Existing note.\n\n" + extra
             assert suggestion.retained_url == (url if kind in {"tagger", "cvdb"} else None)
+            assert auto.preview.optional_summary.summary_cleanup == suggestion
             draft = ManagedIssueReview.model_validate(
                 dict(
                     library_revision=issue_library_revision(opened.target.binding.metadata),
@@ -1203,6 +1216,82 @@ async def test_summary_cleanup_requires_review_and_keeps_supplements(sec_db, tmp
             issue = await session.get(Issue, iid)
             assert issue.description == summary and issue.notes == suggestion.notes
             assert not (await inspect_issue_sync(session, iid)).preview.conflicts
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+async def test_unrelated_edit_preserves_both_summaries_until_cleanup(sec_db, tmp_path, automatic):
+    from pullbox.schemas.issue_metadata_editor import ManagedIssueReview
+    from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
+    from pullbox.services.issue_metadata_editor import issue_library_revision
+    from pullbox.services.metadata_sync import pair_review_reason
+
+    async with prepared(sec_db, tmp_path) as (path, staged, plan):
+        iid = plan.target.binding.metadata.issues[0].local_id
+        left, right = "MINISERIES FINALEThe ending.", "The ending."
+        with ZipFile(staged.path) as source, ZipFile(path, "w") as output:
+            output.writestr("page.jpg", source.read("page.jpg"))
+            for tag, text in (("ComicInfo", left), ("MetronInfo", right)):
+                name = f"{tag}.xml"
+                end = f"</{tag}>".encode()
+                xml = source.read(name).replace(b"<PageCount>1</PageCount>", b"")
+                output.writestr(
+                    name,
+                    xml.replace(
+                        end, f"<Summary>{text}</Summary><PageCount>2</PageCount>".encode() + end
+                    ),
+                )
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+            file = await session.get(LibraryFile, plan.target.binding.library_file_id)
+            file.file_size = path.stat().st_size
+            file.file_modified_at = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+        async with sec_db() as session:
+            opened = await inspect_issue_sync(session, iid)
+            before = (await session.get(Issue, iid)).description
+            review = ManagedIssueReview.model_validate(
+                dict(
+                    library_revision=issue_library_revision(opened.target.binding.metadata),
+                    file_revision=opened.preview.editor_file_revision,
+                    edits={"title": dict(source="custom", value="A separate edit", protect=False)},
+                )
+            )
+            if automatic:
+                review = None
+            result = await prepare_file_metadata(
+                session, iid, editor=review, automatic_pair=automatic
+            )
+            assert result.preview.ready and result.preview.optional_summary
+            assert result.issue.values.description == before
+            assert result.preserved_summaries == (left, right)
+            if automatic:
+                assert pair_review_reason(result) is None, result.preview.changes
+            else:
+                assert any(
+                    change.field == "ComicInfo/Title[1]" for change in result.preview.changes
+                )
+        await write_file_metadata(
+            sec_db,
+            iid,
+            result.preview.review_key,
+            uuid4(),
+            limit=1000000,
+            editor=review,
+            automatic_pair=automatic,
+            check_control=no_control,
+            progress=no_progress,
+        )
+        with ZipFile(path) as output:
+            ci = fromstring(output.read("ComicInfo.xml"))
+            mi = fromstring(output.read("MetronInfo.xml"))
+            if not automatic:
+                assert ci.findtext("Title") == "A separate edit"
+            assert ci.findtext("PageCount") == mi.findtext("PageCount") == "1"
+            assert (ci.findtext("Summary"), mi.findtext("Summary")) == (left, right)
+            assert "FINALE" not in (ci.findtext("Notes") or "") + (mi.findtext("Notes") or "")
+        async with sec_db() as session:
+            assert (await session.get(Issue, iid)).description == before
+            again = await inspect_issue_sync(session, iid)
+            assert again.preview.ready and again.preview.optional_summary
 
 
 @pytest.mark.parametrize("value", [None, "His power.NEXT"])
@@ -2168,6 +2257,7 @@ def refresh_issue(authenticated_client, queue, monkeypatch):
         "local_pair",
         "local_pair_store_origin",
         "local_pair_distinct",
+        "local_pair_month_only",
         "local_pair_stale",
         "local_pair_wrong_store",
         "local_pair_wrong_day",
@@ -2217,7 +2307,7 @@ async def test_cover_date_requires_verified_priority_and_same_store_date(
 
         catalog = gcd_dump(tmp_path / "local.db")
         with closing(sqlite3.connect(catalog)) as db, db:
-            if shared:
+            if shared or case == "local_pair_month_only":
                 db.execute("ALTER TABLE gcd_issue ADD COLUMN publication_date TEXT")
                 label = {
                     "local_pair_shared_wrong_month": "May 2026",
@@ -2258,7 +2348,11 @@ async def test_cover_date_requires_verified_priority_and_same_store_date(
         assert response.status_code == 200, response.text
     first = date(2026, 4, 1)
     store = date(2026, 4, 22)
-    cv_date = date(2026, 4, 23) if case in {"different_day", "local_pair_distinct"} else store
+    cv_date = (
+        date(2026, 4, 23)
+        if case in {"different_day", "local_pair_distinct", "local_pair_month_only"}
+        else store
+    )
     current = first if case == "metron" else cv_date
     cv = issue_row(
         source=Source.COMICVINE_LOCAL,
@@ -2424,6 +2518,19 @@ async def test_cover_date_requires_verified_priority_and_same_store_date(
         }
         async with sec_db() as s:
             opened = await inspect_issue_sync(s, iid)
+            if case == "local_pair_month_only":
+                row = next(c for c in opened.preview.conflicts if c.key == "issue.cover_date")
+                assert not row.selected and not row.fill_source
+                assert row.recommended_source == "library"
+                assert "2026-04-23" in row.note and "month only" in row.note
+            if case in {
+                "local_pair_locked",
+                "local_pair_wrong_day",
+                "local_pair_wrong_store",
+                "local_pair_wrong_parent",
+                "local_pair_priority",
+            }:
+                assert not any(c.recommended_source for c in opened.preview.conflicts)
             if shared:
                 from pullbox.services.issue_file_metadata import prepare_file_metadata
                 from pullbox.services.metadata_sync import safe_sync_correction

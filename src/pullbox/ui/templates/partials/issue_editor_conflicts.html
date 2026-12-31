@@ -6,12 +6,13 @@
       <span class="ml-2 text-xs text-pb-success" x-show="resolved(row)">Resolved</span>
     </legend>
     <p class="{{ helper_type }}" x-show="row.note" x-text="row.note"></p>
-    <div class="grid gap-2" :class="row.key === 'xml.AgeRating' && conflictOptions(row).length === 2 ? 'md:grid-cols-2' : 'md:grid-cols-3'">
+    <div class="grid gap-2" :class="conflictOptions(row).length === 2 ? 'md:grid-cols-2' : 'md:grid-cols-3'">
       <template x-for="option in conflictOptions(row)" :key="option.source">
         <label class="flex items-start gap-2 rounded-lg border p-3 min-w-0 text-sm text-pb-text" :class="[selectableConflict(row, option) ? 'cursor-pointer' : 'opacity-60', conflictChecked(row, option) ? 'border-pb-interactive bg-pb-interactive-dim' : 'border-pb-border']">
           <input class="checkbox-pb !rounded-full shrink-0 mt-1" type="radio" :name="'resolve-' + row.key" :value="option.source" :disabled="!selectableConflict(row, option)" :checked="conflictChecked(row, option)" @change="selectConflict(row, option)">
           <span class="min-w-0">
             <span class="{{ label_type }} block" x-text="conflictLabel(row, option)"></span>
+            <span class="block text-xs text-pb-success" x-show="row.recommended_source && (option.sources || [option.source]).includes(row.recommended_source)">Recommended</span>
             <span class="block whitespace-pre-wrap break-words max-h-32 overflow-y-auto {{ helper_type }}" x-text="conflictValue(row, option)"></span>
             {% if issue %}
             <template x-if="option.source === 'cleanup'">
@@ -26,6 +27,7 @@
         </label>
       </template>
     </div>
+    <p class="{{ helper_type }}" role="status" x-show="scalarImpact(row)" x-text="scalarImpact(row)"></p>
     {% if issue %}
     <template x-if="row.key === 'xml.AgeRating' && resolved(row) && screen === 'editor'">
       <div class="{{ helper_type }} space-y-1" role="status">
@@ -68,4 +70,12 @@
     <p class="{{ helper_type }}">These values differ from the library. Your choices apply only to this comic. To change the series, edit its metadata on the Series page.</p>
     {{ conflict_rows("seriesConflicts()") }}
   </details>
+</template>
+
+<template x-if="file?.optional_summary">
+  <fieldset class="min-w-0 rounded-lg border border-pb-border px-4 pb-4 pt-2 space-y-3">
+    <legend class="px-1 {{ label_type }}">Optional Summary cleanup</legend>
+    <p class="{{ helper_type }}">Leave this unselected to keep each Summary as it is. Choose Cleaned-up Summary to move the extra text into Notes.</p>
+    {{ conflict_rows("[file.optional_summary]", issue=true) }}
+  </fieldset>
 </template>

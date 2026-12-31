@@ -132,6 +132,20 @@ must be explainable from persisted library state without contacting a provider.
 | Synchronize | Project approved values to eligible destinations. Respect file identity, safety, locks and conflicts. Preserve unsupported information and nested XML. Retry independently of provider access. |
 | Remove, unlink or delete | Distinguish removing a relationship, unlinking its provider, deleting a file and deleting an entity. Show affected dependents and never resurrect excluded associations on refresh. |
 
+### Issue file reconciliation
+
+- Group identical choices and verified publisher aliases, keeping the original
+  sources visible. A recommendation is not a selection. Show the resulting
+  library and XML values before applying a decision. A file-specific publisher
+  choice cannot rename the series or transfer an embedded publisher ID.
+- A printed month can corroborate an exact Cover date's month, not its day.
+  Never assume the first is a placeholder or use a Store date to settle a tie.
+- When the synopsis agrees and the extra text can be safely retained, offer
+  Summary cleanup separately. Skipping it preserves each document's original
+  Summary during unrelated changes. Only explicit cleanup moves the extra
+  text into Notes. Different wording, uncertain attribution and protected
+  fields still require review.
+
 ## Display matrix
 
 | Page | Primary source | Context and limits |

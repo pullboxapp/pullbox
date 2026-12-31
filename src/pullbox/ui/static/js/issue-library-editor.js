@@ -704,10 +704,61 @@ function issueLibraryEditor(id, managed, sync = {}) {
       this.error = "";
       this.syncFills();
     },
+    scalarGroups(row) {
+      const groups = new Map();
+      for (const option of row.options) {
+        const canonical = row.options.find(o => o.source === option.equivalent_to) || option;
+        const label = this.conflictLabel(row, option)
+          + (option.value !== canonical.value ? " (" + option.value + ")" : "");
+        let group = groups.get(canonical.value);
+        if (!group) {
+          group = {...canonical, sources: [], labels: []};
+          groups.set(canonical.value, group);
+        }
+        // Keep the actual selectable source and signed value, not the displayed alias.
+        if (group.selectable === false && canonical.selectable !== false)
+          Object.assign(group, canonical, {selectable: true});
+        group.sources.push(option.source);
+        group.labels.push(label);
+        group.label = group.labels.join(", ");
+      }
+      return Array.from(groups.values());
+    },
+    scalarResults() {
+      const labels = {"issue.description": "Summary", "issue.cover_date": "Cover date", "series.publisher": "Publisher"};
+      const results = [];
+      for (const [key, values] of Object.entries(this.preview?.scalar_results || {})) {
+        const groups = new Map();
+        for (const [name, value] of [["Library", values.library], ["ComicInfo.xml", values.comicinfo], ["MetronInfo.xml", values.metroninfo]]) {
+          if (!groups.has(value)) groups.set(value, []);
+          groups.get(value).push(name);
+        }
+        for (const [value, names] of groups) {
+          const sources = names.length > 1 ? names.slice(0, -1).join(", ") + " and " + names.at(-1) : names[0];
+          results.push({label: labels[key] + ": " + sources, value: value ?? "Not set"});
+        }
+      }
+      return results;
+    },
+    scalarImpact(row) {
+      if (!this.resolved(row) || this.screen !== "editor") return "";
+      if (row.key === "series.publisher") return "Both XML files will use this publisher. The shared series will not change.";
+      if (row.key === "issue.description" && this.selectedConflict(row) === "cleanup")
+        return "The library and both XML files will use the cleaned-up Summary and Notes.";
+      if (row.summary_cleanup)
+        return "The library and both XML files will use this Summary. Extra text from other versions will not move into Notes.";
+      if (["issue.description", "issue.cover_date"].includes(row.key))
+        return "The library and both XML files will use this " + row.label + ".";
+      return "";
+    },
     conflictOptions(row) {
-      const options = row.options || [];
+      const options = ["issue.description", "issue.cover_date", "series.publisher"].includes(row.key)
+        ? this.scalarGroups(row) : (row.options || []);
       if (row.key === "xml.AgeRating") return this.ratingGroups(row);
-      if (row.summary_cleanup) return [...options, {source: "cleanup", value: row.summary_cleanup.summary}];
+      if (row.summary_cleanup) {
+        const existing = options.filter(o => o.source !== "library" || this.original?.values?.description);
+        return [...existing, {source: "cleanup", value: row.summary_cleanup.summary}];
+      }
       return row.combined_value ? [...options, {source: "combine", value: row.combined_value}] : options;
     },
     conflictLabel(row, option) {
@@ -728,8 +779,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
     },
     pendingChoices() {
       if (this.mode !== "file" || this.screen !== "editor") return [];
-      return this.issueConflicts().filter(row => !this.resolved(row)
-        && this.drafts[this.conflictField(row)] && this.conflictOptions(row).length);
+      return [...this.issueConflicts(), ...this.seriesConflicts()].filter(row => !this.resolved(row)
+        && (row.key.startsWith("series.") || this.drafts[this.conflictField(row)]) && this.conflictOptions(row).length);
     },
     changeStatus() {
       if (this.original?.number_conflict)
@@ -1082,7 +1133,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
         }
         if (!Object.keys(edits).length) body.sync_file = true;
         if (this.copyPreview) body.comicinfo_merge = this.mergeSelection();
-        if (body.comicinfo_merge || body.sync_file || body.series_choices || this.projectingBarcode() || this.hasExtraChanges()
+        if (body.comicinfo_merge || body.sync_file || body.series_choices || this.file?.optional_summary || this.projectingBarcode() || this.hasExtraChanges()
             || this.drafts.content_rating?.source !== "unchanged"
             || Object.values(this.drafts).some(d => d.autoFilled || d.combined || d.cleanup))
           body.file_revision = this.file.editor_file_revision;
@@ -1221,7 +1272,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
         this.preview = data; this.review = body; this.choicesDirty = false;
         if (!body.sync_file && !body.series_choices && !this.projectingBarcode() && !this.hasExtraChanges() && !data.rating_confirmation && !data.publisher_id_removal && data.editor_direct_save === true && data.ready && data.editor_changed
             && this.file?.ready && !data.converts_to_cbz && this.sameFile(data)
-            && !this.file.conflicts?.length && !data.conflicts?.length) {
+            && !this.file.optional_summary && !this.file.conflicts?.length && !data.conflicts?.length) {
           this.submitFile();
           return;
         }

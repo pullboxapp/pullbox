@@ -1823,9 +1823,16 @@ def test_publisher_id_removal_requires_a_fresh_confirmation(authed_page, seeded_
                     {
                         "key": "series.publisher",
                         "label": "Series publisher",
+                        "recommended_source": "library",
                         "selected": selected,
                         "options": [
                             {"source": "library", "value": "Image"},
+                            {
+                                "source": "ComicInfo.xml",
+                                "value": "Image Comics",
+                                "equivalent_to": "library",
+                                "selectable": False,
+                            },
                             {"source": "MetronInfo.xml", "value": "Skybound"},
                         ],
                     }
@@ -1842,7 +1849,13 @@ def test_publisher_id_removal_requires_a_fresh_confirmation(authed_page, seeded_
     page.goto(f"{seeded_server}/issues/1")
     page.get_by_role("button", name="Edit metadata", exact=True).click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
-    dialog.get_by_role("radio", name="Library Image").check()
+    choices = dialog.locator('input[name="resolve-series.publisher"]')
+    expect(choices).to_have_count(2)
+    recommended = dialog.get_by_role(
+        "radio", name="Library, ComicInfo.xml (Image Comics) Recommended Image"
+    )
+    expect(recommended).not_to_be_checked()
+    recommended.check()
     save = dialog.get_by_role("button", name="Preview file changes")
     save.click()
     apply = dialog.get_by_role("button", name="Apply selected changes")
@@ -1885,8 +1898,10 @@ def test_issue_editor_reviews_series_and_issue_together(authed_page, seeded_serv
             {
                 "key": "issue.cover_date",
                 "label": "Issue cover date",
+                "recommended_source": "library",
                 "options": [
                     {"source": "library", "value": "2026-02-11", "selectable": True},
+                    {"source": "ComicInfo.xml", "value": "2026-02-11", "selectable": True},
                     {"source": "MetronInfo.xml", "value": "2026-02-01", "selectable": True},
                 ],
             },
@@ -1933,6 +1948,10 @@ def test_issue_editor_reviews_series_and_issue_together(authed_page, seeded_serv
     expect(dialog.get_by_role("radio", name="Library and comic file")).to_have_count(0)
     expect(dialog.get_by_role("radio", name="This comic only", exact=True)).to_have_count(0)
     dialog.get_by_role("radio", name="ComicInfo.xml Limited Series").check()
+    expect(dialog.locator('input[name="resolve-issue.cover_date"]')).to_have_count(2)
+    expect(
+        dialog.get_by_role("radio", name="Library, ComicInfo.xml Recommended 2026-02-11")
+    ).not_to_be_checked()
     dialog.get_by_role("radio", name="MetronInfo.xml 2026-02-01").check()
     expect(dialog.get_by_label("New Cover date", exact=True)).to_have_value("2026-02-01")
     expect(dialog.get_by_role("radio", name="Also update the series")).to_have_count(0)

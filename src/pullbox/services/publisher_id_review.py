@@ -4,6 +4,7 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataSource
+from pullbox.core.publisher_names import PublisherNames
 from pullbox.providers.metadata.gcd_local import GcdLocalSource
 from pullbox.schemas.issue_file_metadata import FileMetadataConflict, PublisherIdRemoval
 from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReconciliation
@@ -60,15 +61,31 @@ def describe_publisher_choices(
     conflicts: list[FileMetadataConflict],
     archive: ArchiveMetadataReconciliation,
     change: PublisherIdRemoval | None,
+    names: PublisherNames,
 ) -> None:
     metron = archive.metroninfo.metron
     row = next((c for c in conflicts if c.key == "series.publisher"), None)
-    if not row or not metron or not metron.publisher_id or not metron.publisher:
+    if not row:
+        return
+    row.label = "Publisher"
+    library = next((o.value for o in row.options if o.source == "library"), "")
+    if library and (change or not metron or not metron.publisher_id):
+        for option in row.options:
+            if (
+                option.source != "library"
+                and option.value
+                and names.same(library, option.value)
+                and names.split(library)[1] == names.split(option.value)[1]
+                and not (change and option.value == change.brand)
+            ):
+                option.equivalent_to = "library"
+    if not metron or not metron.publisher_id or not metron.publisher:
         return
     for option in row.options:
         if option.value != metron.publisher and not (change and option.value == change.publisher):
             option.selectable = False
     if change:
+        row.recommended_source = "library"
         row.note = (
             f"GCD Local lists {change.brand} as a cover brand of {change.publisher}. "
             f"Choosing {change.publisher} requires confirmation to remove {change.brand} "

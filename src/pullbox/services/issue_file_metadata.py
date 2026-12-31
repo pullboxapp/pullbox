@@ -42,6 +42,7 @@ from pullbox.schemas.issue_file_metadata import (
     FileMetadataPreview,
     FileMetadataSource,
     FileRatingResult,
+    FileScalarResult,
     PublisherIdRemoval,
     SharedXmlChoices,
 )
@@ -50,6 +51,7 @@ from pullbox.schemas.issue_metadata_editor import (
     HIDDEN_ISSUE_XML_FIELDS,
     ISSUE_EDITOR_FIELDS,
     LIBRARY_ISSUE_FIELDS,
+    IssueMetadataEditorReview,
     ManagedIssueReview,
     RefreshedIssueReview,
 )
@@ -145,10 +147,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from pullbox.core.metadata_identity import ExternalIdentityRef
-    from pullbox.schemas.issue_metadata_editor import (
-        IssueMetadataEditorField,
-        IssueMetadataEditorReview,
-    )
+    from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorField
     from pullbox.schemas.metadata_credits import MetadataCredit
     from pullbox.schemas.metadata_issue_arcs import ArcProjection
     from pullbox.schemas.metadata_labels import GenreProjection
@@ -510,6 +509,7 @@ class PreparedFileMetadata:
     equivalent_format_change: tuple[str, str] | None = None
     binding_proof: str | None = None
     preserve_genre_variants: bool = False
+    preserved_summaries: tuple[str | None, str | None] | None = None
     genre_projection: GenreProjection | None = None
     arc_projection: ArcProjection | None = None
     comicinfo_corrections: frozenset[str] = frozenset()
@@ -887,15 +887,20 @@ async def prepare_file_metadata(
         from pullbox.services.series_title_sync import TITLE_PATHS, inspect_title
 
         paired_date = False
+        date_review = next(
+            (c for c in prepared.preview.conflicts if c.key == "issue.cover_date"), None
+        )
         if (
             (managed or automatic_pair)
             and not propagation_fields
             and not (editor and {"cover_date", "store_date"}.intersection(editor.edits))
-            and any(c.key == "issue.cover_date" for c in prepared.preview.conflicts)
+            and date_review
         ):
             from pullbox.services.cover_date_sync import verified_cover_date
 
-            paired_date = await verified_cover_date(session, target, files)
+            paired_date = await verified_cover_date(
+                session, target, files, review=date_review if managed else None
+            )
         title_conflict = any(c.key == "series.title" for c in prepared.preview.conflicts)
         verified_title, from_import = None, False
         title_selected = (choices and "series.title" in choices) or (
@@ -1060,6 +1065,11 @@ async def prepare_file_metadata(
                 file_credits=file_credits,
             )
             prepared.preview.credit_additions = additions
+            if date_review and date_review.note:
+                for row in prepared.preview.conflicts:
+                    if row.key == date_review.key:
+                        row.note = date_review.note
+                        row.recommended_source = date_review.recommended_source
             if file_credits:
                 prepared = replace(prepared, file_credits=file_credits)
                 prepared.preview.verified_credit_additions = [
@@ -1259,6 +1269,8 @@ def review_metadata_pair(
     editor: IssueMetadataEditorReview | None,
     *,
     managed_editor: bool = False,
+    allow_cleanup: bool = False,
+    verified_summary: bool = False,
     verified_file_format: bool = False,
     publication: PublicationRead | None = None,
     preserve_genre_variants: bool = False,
@@ -1427,12 +1439,54 @@ def review_metadata_pair(
             metadata.issues[0], issue, link_edit.primary_provider if link_edit else None
         )
     conflicts.extend(shared_conflicts)
+    preserved_summaries = None
+    summary = next((c for c in conflicts if c.key == "issue.description"), None)
+    if (
+        allow_cleanup
+        and summary
+        and not summary.selected
+        and not any(c.key == "xml.Notes" for c in shared_conflicts)
+        and issue.values.description == metadata.issues[0].values.description
+    ):
+        # Run the same protected-field and source checks for automatic sync and the editor.
+        from pullbox.services.issue_metadata_editor import (
+            issue_library_revision,
+            prepare_issue_editor,
+        )
+
+        fields = editor_fields
+        if not fields:
+            _, _, fields, _ = prepare_issue_editor(
+                metadata,
+                archive,
+                series,
+                issue,
+                files,
+                ManagedIssueReview(library_revision=issue_library_revision(metadata)),
+                publication=publication,
+            )
+        member = metadata.issues[0]
+        suggest_sync_choices(
+            [summary],
+            fields,
+            member.overrides,
+            archive=archive,
+            comicvine_id=member.comicvine_id,
+            comicvine_markers=comicvine_note_markers(
+                series, archive_issue_identities(issue.identities)
+            ),
+            verified_summary=verified_summary,
+        )
+        if summary.summary_cleanup:
+            preserved_summaries = (ci.findtext("Summary"), mi.findtext("Summary"))
+        elif not editor:
+            summary.fill_source = None
     if any(
         item.key in {"xml.Prices", "xml.Stories", "xml.AgeRating"} and item.selected is None
         for item in shared_conflicts
     ):
         return series, issue, editor_fields, conflicts, shared_choices, None, editor
-    ready = all(item.selected is not None for item in conflicts)
+    ready = all(item.selected is not None or item.summary_cleanup is not None for item in conflicts)
     try:
         rendered = render_archive_metadata(
             _for_render(series, corrections),
@@ -1443,6 +1497,7 @@ def review_metadata_pair(
             previous_issue=metadata.issues[0].baseline,
             shared_choices=shared_choices,
             preserve_genre_variants=preserve_genre_variants,
+            preserved_summaries=preserved_summaries,
             preserve_hidden_fields=preserve_hidden_fields,
             genre_projection=genre_projection,
             arc_projection=arc_projection,
@@ -1675,9 +1730,9 @@ def equivalent_comicinfo_alias_changes(old: dict[str, str], new: dict[str, str])
 
 def _xml_changes(
     files: ArchiveMetadataFiles, rendered: RenderedArchiveMetadata
-) -> tuple[list[FileMetadataChange], frozenset[str], dict[str, str | None]]:
+) -> tuple[list[FileMetadataChange], frozenset[str], dict[str, dict[str, str]]]:
     changes = []
-    ratings = {}
+    outputs = {}
     equivalent: frozenset[str] = frozenset()
     pairs = (
         ("ComicInfo.xml", files.comicinfo.payload, rendered.comicinfo),
@@ -1686,7 +1741,7 @@ def _xml_changes(
     for name, previous, output in pairs:
         old, new = _fields(previous), _fields(output)
         # A review needs both final values, even if one was unchanged or the diff is capped.
-        ratings[name] = new.get(name.removesuffix(".xml") + "/AgeRating[1]")
+        outputs[name] = new
         if name == "ComicInfo.xml":
             equivalent = equivalent_comicinfo_alias_changes(old, new)
         for field in sorted(old.keys() | new.keys()):
@@ -1706,7 +1761,7 @@ def _xml_changes(
                     document=name, field="Document", before=None, after="Add reconciled metadata"
                 ),
             )
-    return changes, equivalent, ratings
+    return changes, equivalent, outputs
 
 
 def preview_xml_changes(
@@ -2053,6 +2108,14 @@ def resolve_metadata_pair(
             choices,
             editor,
             managed_editor=True,
+            allow_cleanup=bool(
+                binding
+                and managed_sync
+                and binding.file_path.casefold().endswith(".cbz")
+                and not isinstance(editor, RefreshedIssueReview)
+                and not (editor and "description" in editor.edits)
+            ),
+            verified_summary=verified_summary,
             verified_file_format=edition_source is not None,
             publication=publication,
             preserve_genre_variants=preserve_genre_variants,
@@ -2100,11 +2163,6 @@ def resolve_metadata_pair(
             conflicts,
             editor_fields,
             member.overrides,
-            archive=archive,
-            comicvine_id=member.comicvine_id,
-            comicvine_markers=comicvine_note_markers(
-                series, archive_issue_identities(issue.identities)
-            ),
             verified_summary=verified_summary,
         )
     if fill_gaps:
@@ -2179,6 +2237,12 @@ def _prepare(
     )
     series, issue, primary = pair.series, pair.issue, pair.primary
     rendered, conflicts = pair.rendered, pair.conflicts
+    optional = next((c for c in conflicts if c.summary_cleanup), None)
+    preserved_summaries = None
+    if optional:
+        conflicts = [c for c in conflicts if c is not optional]
+        ci, mi = preserved_roots(files, allow_price_review=editor is not None)
+        preserved_summaries = (ci.findtext("Summary"), mi.findtext("Summary"))
     editor_fields, effective = pair.editor_fields, pair.effective
     choices, shared_choices = pair.choices, pair.shared_choices
     corrections, removal = pair.corrections, pair.removal
@@ -2195,7 +2259,9 @@ def _prepare(
     if managed and managed.library_revision:
         from pullbox.services.publisher_id_review import describe_publisher_choices
 
-        describe_publisher_choices(conflicts, archive, publisher_change)
+        describe_publisher_choices(
+            conflicts, archive, publisher_change, binding.metadata.publisher_names
+        )
     evidence = TypeAdapter(ArchiveMetadataTarget).dump_json(target)
     # Compare the same input at open and save, independently of the edited output.
     revision = None
@@ -2234,6 +2300,7 @@ def _prepare(
                 editor_file_revision=revision,
                 credit_removals=credit_removals,
                 editor_direct_save=False if revision else None,
+                optional_summary=optional,
                 conflicts=conflicts,
                 converts_to_cbz=converts,
                 editor_fields=editor_fields,
@@ -2243,12 +2310,34 @@ def _prepare(
             comicinfo_corrections=corrections,
             effective_editor=effective,
         )
-    changes, equivalent_alias_changes, ratings = _xml_changes(files, rendered)
+    changes, equivalent_alias_changes, outputs = _xml_changes(files, rendered)
+    ci_values, mi_values = outputs["ComicInfo.xml"], outputs["MetronInfo.xml"]
+    scalar_results = {}
+    if managed and effective:
+        if "description" in effective.edits:
+            scalar_results["issue.description"] = FileScalarResult(
+                library=issue.values.description,
+                comicinfo=ci_values.get("ComicInfo/Summary[1]"),
+                metroninfo=mi_values.get("MetronInfo/Summary[1]"),
+            )
+        if "cover_date" in effective.edits:
+            parts = [ci_values.get(f"ComicInfo/{key}[1]") for key in ("Year", "Month", "Day")]
+            scalar_results["issue.cover_date"] = FileScalarResult(
+                library=issue.values.cover_date.isoformat() if issue.values.cover_date else None,
+                comicinfo="-".join(p.zfill(2) if p else "?" for p in parts) if any(parts) else None,
+                metroninfo=mi_values.get("MetronInfo/CoverDate[1]"),
+            )
+        if "series.publisher" in managed.series_choices:
+            scalar_results["series.publisher"] = FileScalarResult(
+                library=binding.metadata.series.values.publisher,
+                comicinfo=ci_values.get("ComicInfo/Publisher[1]"),
+                metroninfo=mi_values.get("MetronInfo/Publisher[1]/Name[1]"),
+            )
     rating_result = None
     if managed and effective and "content_rating" in effective.edits:
         rating_result = FileRatingResult(
-            comicinfo=ratings["ComicInfo.xml"],
-            metroninfo=ratings["MetronInfo.xml"],
+            comicinfo=ci_values.get("ComicInfo/AgeRating[1]"),
+            metroninfo=mi_values.get("MetronInfo/AgeRating[1]"),
             protected=any(o.field == "content_rating" and o.user_override for o in issue.origins),
         )
     verified_urls = verified_reference_fields(files, issue, rendered)
@@ -2336,6 +2425,8 @@ def _prepare(
             editor_file_revision=revision,
             credit_removals=credit_removals,
             rating_result=rating_result,
+            scalar_results=scalar_results,
+            optional_summary=optional,
             rating_confirmation=(
                 "Adults Only"
                 if confirm_adult
@@ -2378,6 +2469,7 @@ def _prepare(
         effective_editor=effective,
         equivalent_format_change=normalize_format,
         verified_paired_date=paired_date,
+        preserved_summaries=preserved_summaries,
         preserve_genre_variants=preserve_genre_variants,
         comicinfo_corrections=corrections,
         equivalent_alias_changes=equivalent_alias_changes,
@@ -2562,6 +2654,7 @@ async def write_file_metadata(
             progress_callback=progress,
             shared_choices=prepared.shared_choices,
             preserve_genre_variants=prepared.preserve_genre_variants,
+            preserved_summaries=prepared.preserved_summaries,
             preserve_hidden_fields=isinstance(editor, ManagedIssueReview),
             genre_projection=prepared.genre_projection,
             arc_projection=prepared.arc_projection,
@@ -2584,6 +2677,7 @@ async def write_file_metadata(
                 series,
                 issue,
                 preserve_genre_variants=prepared.preserve_genre_variants,
+                preserved_summaries=prepared.preserved_summaries,
                 preserve_hidden_fields=isinstance(editor, ManagedIssueReview),
                 genre_projection=prepared.genre_projection,
                 arc_projection=prepared.arc_projection,
