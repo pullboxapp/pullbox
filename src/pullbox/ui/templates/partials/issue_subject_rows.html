@@ -1,0 +1,52 @@
+{% from "components/dropdown_select.html" import dropdown_select %}
+<template x-if="field.subject">
+  <div class="min-w-0 space-y-2" @input.stop>
+    <p class="{{ helper_type }}" x-text="original.subject_options?.[field.key]?.profiles.length
+        ? 'Names apply to this issue only. Choose a verified identity or keep the name local.'
+        : 'No verified choices to add on this issue. New names stay local.'"></p>
+    <template x-for="(entry, index) in drafts[field.key].subjectRows" :key="entry.key">
+      <div class="space-y-2 min-w-0 border-b border-pb-border pb-2">
+        <div class="grid min-w-0 gap-2 md:grid-cols-2">
+          <label class="field-label min-w-0">
+            <span x-text="field.subject + ' name'"></span>
+            <input type="text" autocomplete="off" class="input-pb w-full" :maxlength="field.row ? 4096 : 255"
+              :id="'subject-' + field.key + '-' + index" :aria-label="field.subject + ' name ' + (index + 1)"
+              :value="entry.name" @input="renameSubject(field, entry, 'name', $event.target.value)" @keydown.enter.prevent>
+          </label>
+          <template x-if="field.row">
+            <label class="field-label min-w-0">Designation (optional)
+              <input type="text" autocomplete="off" class="input-pb w-full" maxlength="4096"
+                :aria-label="'Universe designation ' + (index + 1)" :value="entry.designation"
+                @input="renameSubject(field, entry, 'designation', $event.target.value)" @keydown.enter.prevent>
+            </label>
+          </template>
+          <template x-if="!savedSubject(field, entry)?.native && (original.subject_options?.[field.key]?.profiles.length || entry.profile !== 'local')">
+            <div class="min-w-0">
+              <label class="field-label" :for="'subject-profile-' + entry.key">
+                <span x-text="field.subject + ' identity'"></span><span class="sr-only" x-text="' ' + (index + 1)"></span>
+              </label>
+              {{ dropdown_select(name="subject-profile", trigger_id_expression="'subject-profile-' + entry.key",
+                  local_model="entry.profile", options_expression="subjectOptions(field, entry)",
+                  local_on_change="pickSubject(field, entry)", search_label="Search verified identities",
+                  wrap_options=true, disabled_expression="busy || locked(field) || field.read_only === true") }}
+            </div>
+          </template>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="{{ helper_type }} break-words" x-show="savedSubject(field, entry)?.native"
+                x-text="savedSubject(field, entry)?.identity_label"></span>
+          <button type="button" class="btn-ghost btn-sm" :disabled="index === 0"
+            :aria-label="'Move ' + field.subject.toLowerCase() + ' ' + (index + 1) + ' up'" @click="moveSubject(field, index, -1)">Up</button>
+          <button type="button" class="btn-ghost btn-sm" :disabled="index === drafts[field.key].subjectRows.length - 1"
+            :aria-label="'Move ' + field.subject.toLowerCase() + ' ' + (index + 1) + ' down'" @click="moveSubject(field, index, 1)">Down</button>
+          <button type="button" class="btn-ghost btn-sm" :aria-label="'Remove ' + field.subject.toLowerCase() + ' ' + (index + 1)"
+            @click="moveSubject(field, index, 0)">Remove</button>
+        </div>
+      </div>
+    </template>
+    <p class="{{ helper_type }}" role="status" x-text="subjectProblem(field)"></p>
+    <button type="button" class="btn-ghost btn-sm" :id="'subject-' + field.key + '--1'"
+        :disabled="drafts[field.key].subjectRows.length >= 128 || !!subjectProblem(field)"
+        @click="addSubject(field)" x-text="'Add ' + field.subject.toLowerCase() + ' entry'"></button>
+  </div>
+</template>

@@ -1,6 +1,7 @@
 {% set entries = 'drafts[field.key].value' if unified else 'editorDrafts[field.key].value' %}
 {% set change = 'updateRows(field)' if unified else 'choicesDirty = true' %}
-{% for kind, entry_name in [('universes', 'universe'), ('prices', 'price'), ('links', 'link')] if not unified or kind != 'prices' %}
+{% if unified %}{% include "partials/issue_subject_rows.html" %}{% endif %}
+{% for kind, entry_name in [('universes', 'universe'), ('prices', 'price'), ('links', 'link')] if not unified or kind == 'links' %}
 <template x-if="field.input_type === '{{ kind }}'">
   <div class="space-y-2">
     {% if unified and kind == 'links' %}

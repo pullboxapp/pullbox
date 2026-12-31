@@ -325,6 +325,7 @@ async def _save_group(
     rating_changes: dict[int, SavedRating | None] = {}
     appearance_changes: AppearanceLists = {}
     universe_changes: dict[int, UniversePairs] = {}
+    native_worlds: set[tuple[int, int]] = set()
     worlds: dict[tuple[int, int], tuple[str, str]] = {}
     arc_changes: dict[int, ArcReferences] = {}
     reference_changes: dict[int, References] = {}
@@ -406,6 +407,9 @@ async def _save_group(
                 previous
             ):
                 universe_changes[item.local_id] = universes
+                native_worlds.update(
+                    (item.local_id, p) for p in subject_registry.world_refs(previous)
+                )
                 worlds.update({(item.local_id, p): ref for p, ref in refs.items()})
             arcs = accepted_arc_references(item.snapshot)
             if arcs != accepted_arc_references(previous):
@@ -443,7 +447,7 @@ async def _save_group(
     subjects = set(universe_changes) | {
         i for i, k in appearance_changes if k in ("teams", "locations")
     }
-    retained = await subject_registry.local_subjects(session, subjects)
+    retained = await subject_registry.local_subjects(session, subjects, native_worlds)
     await write_appearances(session, appearance_changes)
     await write_universes(session, universe_changes)
     await subject_registry.index_issues(session, subjects, retained, worlds)

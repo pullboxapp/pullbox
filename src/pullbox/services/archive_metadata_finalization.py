@@ -9,9 +9,10 @@ from pullbox.core.operation_logging import committed_event
 from pullbox.models import Issue, LibraryFile, Series
 from pullbox.models.archive_metadata_publication import PublicationState
 from pullbox.schemas.issue_characters import CharacterAssignments
+from pullbox.schemas.issue_subjects import SubjectAssignments
 from pullbox.schemas.metadata_credits import CreatorAssignments
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
-from pullbox.services import issue_character_editor, issue_credit_editor
+from pullbox.services import issue_character_editor, issue_credit_editor, issue_subject_editor
 from pullbox.services.archive_metadata_binding import (
     ArchiveMetadataBinding,
     revalidate_archive_metadata_target,
@@ -54,6 +55,7 @@ async def apply_bound_archive_metadata(
     issue_only: bool = False,
     creator_assignments: CreatorAssignments | None = None,
     character_assignments: CharacterAssignments | None = None,
+    subject_assignments: dict[str, SubjectAssignments] | None = None,
 ) -> None:
     """Apply a proven publication's descriptive values without changing identities/counts."""
     bound = binding.metadata
@@ -95,6 +97,12 @@ async def apply_bound_archive_metadata(
             changes = await issue_character_editor.validate(
                 session, issue.id, issue_snapshot.values.characters or (), character_assignments
             )
+        subjects = await issue_subject_editor.validate(
+            session,
+            bound,
+            {k: getattr(issue_snapshot.values, k) for k in subject_assignments or {}},
+            subject_assignments or {},
+        )
         apply_issue_metadata_values(issue, issue_snapshot.values)
         await issue_credit_editor.save(
             session, issue.id, issue_snapshot.values.credits, creator_assignments
@@ -109,6 +117,7 @@ async def apply_bound_archive_metadata(
             workflow="synchronize",
         )
         await issue_character_editor.save(session, issue.id, changes)
+        await issue_subject_editor.save(session, issue.id, subjects)
 
 
 def _check_output(
@@ -182,6 +191,7 @@ async def finalize_archive_publication(
                 issue_only=plan.issue_only,
                 creator_assignments=plan.creator_assignments,
                 character_assignments=plan.character_assignments,
+                subject_assignments=plan.subject_assignments,
             )
         assert inspection.fingerprint is not None
         await record_verified_archive_file(session, receipt, modified_at)

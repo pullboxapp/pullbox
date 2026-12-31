@@ -68,7 +68,7 @@
             {% if caller is defined %}{{ caller("toggle") }}{% endif %}
             <fieldset x-show="field.input_type !== 'titles'" :disabled="busy || locked(field) || field.read_only === true" :class="(locked(field) || field.read_only === true) && 'opacity-60'" class="min-w-0 flex-1 space-y-2" @input="if ($event.target.matches('textarea,input:not([type=hidden])')) directEdit(field, $event.target.validity.badInput)">
               {% if structured %}{% with unified=true %}{% include "partials/issue_metadata_rows.html" %}{% endwith %}{% endif %}
-              <label x-show="!field.row" class="sr-only" :for="'{{ prefix }}-editor-value-' + field.key" x-text="'New ' + field.label"></label>
+              <label x-show="!field.row && !field.subject" class="sr-only" :for="'{{ prefix }}-editor-value-' + field.key" x-text="'New ' + field.label"></label>
               {% if prefix == "series" %}
               <template x-if="field.key === 'series.language' && field.options.length">
                 <div>{{ dropdown_select(name="series-editor-language", trigger_id_expression="'series-editor-value-' + field.key",
@@ -154,7 +154,7 @@
                 </div>
               </template>
               {% endif %}
-              <template x-if="!field.castEditor && !field.options.length && field.input_type === 'textarea' && !['genres', 'series.genres', 'credits'].includes(field.key)">
+              <template x-if="!field.castEditor && !field.subject && !field.options.length && field.input_type === 'textarea' && !['genres', 'series.genres', 'credits'].includes(field.key)">
                 <textarea class="input-pb w-full min-h-32" :id="'{{ prefix }}-editor-value-' + field.key" rows="5" x-model="drafts[field.key].value" :maxlength="field.max_length || null" :disabled="busy"></textarea>
               </template>
               <template x-if="!field.row && !field.options.length && !['textarea', 'titles'].includes(field.input_type)">

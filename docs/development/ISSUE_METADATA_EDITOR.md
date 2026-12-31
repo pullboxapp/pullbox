@@ -695,7 +695,7 @@ or a stale link does not produce an issue shortcut.
 | Tags | Preserved | Tags, comma-separated | Tags/Tag | The Issue editor leaves each document's tags and resource IDs unchanged. |
 | Characters | Up to 512 distinct names, maximum 255 characters each | Characters | Characters/Character | One row per name. A name can contain a comma. Profile choices are local to the issue. |
 | Genres | Up to 128 distinct labels, maximum 255 characters each | Genre | Genres/Genre | One label per line, without commas. |
-| Teams, locations | Up to 128 distinct names per list, maximum 255 characters each | Teams, Locations | Teams/Team, Locations/Location | One name per line. Commas are part of a name. |
+| Teams, locations | Up to 128 distinct names per list, maximum 255 characters each | Teams, Locations | Teams/Team, Locations/Location | One name per row. Commas are part of a name. |
 | Issue number, native provider IDs | Identity | Number/Web | Number/IDs | Protected; use validated provider linking |
 | Reference links | Ordered public HTTP(S) URLs, at most one primary | Web | URLs/URL with optional primary flag | Preview, reorder, correct, select from an XML document or clear. Provider links stay in their own document. |
 | Edition barcodes | Check digit and format | GTIN | GTIN/ISBN, GTIN/UPC | Edit either native identifier independently; explicitly select which one to use in an empty ComicInfo field. Does not change any provider match. |
@@ -887,6 +887,21 @@ Within each field, an exact retained label keeps its Metron resource ID,
 a renamed label starts without one, and ambiguous duplicate IDs are never
 reassigned. A saved list override does not authorize overwriting later
 external changes.
+
+Under **Appearances > Teams, Locations or Universes**, add one row per
+entry. Use **Up**, **Down** or **Remove** to change the order or membership.
+If there is verified evidence on this issue, search the identity dropdown
+by name or provider ID. Choosing a match fills a blank row, but never
+replaces an existing name or designation. Choose **Keep local** to remove
+a manual link without removing the name. Save the editor to confirm.
+
+An identity selected here applies only to this issue. It does not rename
+the shared entry, add a provider ID to the XML or change any story.
+The saved source describes the field value, not the identity choice.
+An existing ID supplied with a provider list is shown as a label, not a
+reassignable choice. If the evidence behind a manual link disappears,
+**Review lost link** lets you select another verified match or keep the
+name local. Removing the provider detaches its manual links.
 
 Under **Appearances > Characters**, use **Add character** or **Edit** to
 choose a verified character on this issue or **Keep local**. Set the name

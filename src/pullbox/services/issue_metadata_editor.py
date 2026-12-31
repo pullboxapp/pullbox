@@ -370,7 +370,7 @@ def _retained_cast(
         return None
     if previous.field == "characters" and not edit.cast:
         return None
-    if current == original and edit.cast:
+    if current == original and (edit.cast or edit.subjects):
         return previous.retained_cast
     old = previous.retained_cast
     source = old.source if old else retained_source(previous)
@@ -395,7 +395,7 @@ def _world_ids(
         return edit.selection.resource_ids, None
     if not previous or not previous.resource_ids:
         return (), None
-    if edit.source in {"library", "reset"}:
+    if edit.source in {"library", "reset"} or (edit.subjects and current == original):
         return previous.resource_ids, previous.retained_world_source
     if edit.source != "custom" or not isinstance(original, tuple) or not isinstance(current, tuple):
         return (), None
@@ -443,6 +443,10 @@ def issue_edit_source(
             )
         except ValueError as exc:
             raise IssueMetadataEditError(str(exc)) from exc
+    if edit.subjects:
+        names = custom_issue_value(field, edit.value) if isinstance(edit.value, str) else edit.value
+        if names == getattr(state.issues[0].values, field):
+            return retained_source(previous)
     if (
         field == "characters"
         and edit.cast
@@ -827,7 +831,9 @@ def apply_library_field(
         else _selected_ids(
             edit,
             origins.get(key),
-            same_cast=bool(edit.cast and values[key] == member.values.characters),
+            same_cast=bool(
+                (edit.cast or edit.subjects) and values[key] == getattr(member.values, key)
+            ),
         ),
         retained_cast=_retained_cast(edit, previous, getattr(member.values, key), values.get(key))
         if key in ("characters", "teams", "locations")
@@ -1217,7 +1223,8 @@ def prepare_issue_editor(
                     edit,
                     previous,
                     same_cast=bool(
-                        edit.cast and values[field] == metadata.issues[0].values.characters
+                        (edit.cast or edit.subjects)
+                        and values[field] == getattr(metadata.issues[0].values, field)
                     ),
                 ),
                 retained_cast=_retained_cast(

@@ -160,6 +160,14 @@ must be explainable from persisted library state without contacting a provider.
   not an accepted issue membership. Never merge local rows by spelling.
   Keep the saved identity through manual reordering and exact retained
   names (including the designation for universes), not by list position.
+  An operator can confirm a local row against a verified comparison or
+  direct story on that same issue. Bind the decision to the current issue,
+  provider links, subject type, evidence and saved rows. Revalidate before
+  publishing and during finalization. Do not offer characters' affiliations,
+  inferred stories, previews or supplements as issue-level identities.
+  An identity-only choice does not replace the field's source, transfer a
+  provider's native ID or edit shared data. Detach manual links independently
+  of their labels on provider unlink.
 - A local variant needs an issue and an identifying label. Portraits and
   cover uploads are optional. Never discard user assets on a cache rebuild.
 

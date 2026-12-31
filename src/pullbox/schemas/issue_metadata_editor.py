@@ -11,6 +11,7 @@ from pullbox.core.publication import INHERITABLE_PUBLICATION_FIELDS
 from pullbox.core.publication_colors import COLOR_OPTIONS
 from pullbox.core.publication_stock import STOCK_OPTIONS
 from pullbox.schemas.issue_characters import CharacterAssignments, CharacterOptions
+from pullbox.schemas.issue_subjects import SubjectAssignments, SubjectOptions
 from pullbox.schemas.metadata_credits import CreatorAssignments, CreatorOptions
 from pullbox.schemas.metadata_issue_arcs import IssueArcEntry, IssueArcList
 from pullbox.schemas.metadata_issue_links import IssueWebLink, IssueWebLinks, ProviderIssueLink
@@ -288,6 +289,9 @@ class IssueNumberResolution(BaseModel):
 
 
 class IssueLibraryRead(BaseModel):
+    subject_options: dict[str, SubjectOptions] = Field(
+        default_factory=dict, exclude_if=lambda v: not v
+    )
     creator_options: CreatorOptions | None = Field(default=None, exclude_if=lambda v: v is None)
     character_options: CharacterOptions | None = Field(default=None, exclude_if=lambda v: v is None)
     arc_totals: dict[str, int] = Field(default_factory=dict)
@@ -326,6 +330,7 @@ class IssueMetadataEdit(BaseModel):
     model_config = ConfigDict(extra="forbid")
     billing: CreatorAssignments | None = Field(default=None, exclude_if=lambda v: v is None)
     cast: CharacterAssignments | None = Field(default=None, exclude_if=lambda v: v is None)
+    subjects: SubjectAssignments | None = Field(default=None, exclude_if=lambda v: v is None)
 
     primary_provider: IdentityNamespace | Literal["auto"] | None = Field(
         default=None, exclude_if=lambda v: v is None
@@ -421,6 +426,15 @@ class IssueMetadataEditorReview(BaseModel):
         if self.confirmed_rating and "content_rating" not in self.edits:
             raise ValueError("Confirm the mapping only with a content rating edit.")
         for field, edit in self.edits.items():
+            if edit.subjects and (
+                field not in ("teams", "locations", "universes")
+                or edit.source != "custom"
+                or edit.protect is None
+                or not self.library_revision
+                or edit.selection
+                or edit.pin_inherited
+            ):
+                raise ValueError("Confirm identities only on manually edited issue appearances.")
             if edit.cast is not None and (
                 field != "characters"
                 or edit.source != "custom"
@@ -495,6 +509,10 @@ class IssueMetadataEditorReview(BaseModel):
             elif isinstance(edit.value, tuple):
                 raise ValueError("This field accepts a text correction, not a list of entries")
         return self
+
+    @property
+    def subject_assignments(self) -> dict[str, SubjectAssignments]:
+        return {k: e.subjects for k, e in self.edits.items() if e.subjects}
 
     @property
     def reviewed_xml_fields(self) -> frozenset[EditorXmlField]:

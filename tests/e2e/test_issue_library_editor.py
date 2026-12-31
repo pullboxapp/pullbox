@@ -68,7 +68,7 @@ def test_unowned_issue_edits_use_the_shared_controls_without_file_access(
     expect(title).to_have_value("Saved title")
     dialog.get_by_role("button", name="Protect Title from refresh").click()
     title.fill("Saved without a comic")
-    teams = dialog.get_by_label("New Teams", exact=True)
+    teams = dialog.get_by_label("Team name 1", exact=True)
     teams.fill("Titans")
     dialog.get_by_role("button", name="Protect Teams from refresh").click()
     dialog.get_by_role("button", name="Undo Teams value change").click()

@@ -366,6 +366,11 @@ async def apply_unlink(
     await guard_issue_unlink(db, state.series.local_id, iid, removed=intent.removed)
     if not intent.removed:
         return
+    from pullbox.services import issue_subject_editor
+
+    await issue_subject_editor.detach(
+        db, state, {s for ref in intent.removed for s in _sources(ref)}
+    )
     for ref in intent.removed:
         await reject_verified_link(db, iid, ref, intent.actor_id, intent.evidence)
         if issue.metadata_source in _sources(ref):

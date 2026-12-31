@@ -189,6 +189,105 @@ function issueCastEditor() {
   };
 }
 
+function issueSubjectEditor() {
+  const normalize = value => value.trim().normalize("NFKC").toLowerCase().replace(/\s+/g, " ");
+  const pair = row => [row.name.trim(), (row.designation || "").trim() || null];
+  return {
+    savedSubject(field, row) {
+      const [name, designation] = pair(row);
+      return this.original.subject_options?.[field.key]?.members.find(m =>
+        m.name === name && m.designation === designation);
+    },
+    resetSubjects(field, draft) {
+      const rows = field.row ? draft.value : (draft.value || "").split("\n").map(name => ({name}));
+      draft.subjectRows = rows.map(entry => {
+        const row = this.universeRow(entry);
+        row.profile = this.savedSubject(field, row)?.profile || "local";
+        return row;
+      });
+    },
+    subjectOptions(field, row) {
+      const options = [{value:"local", label:"Keep local"}];
+      for (const p of this.original.subject_options?.[field.key]?.profiles || []) {
+        const name = p.designation ? p.name + " (" + p.designation + ")" : p.name;
+        options.push({value:p.key, label:name + " · " + p.label});
+      }
+      if (row.profile !== "local" && !options.some(o => o.value === row.profile))
+        options.push({value:row.profile, label:"Review lost link", disabled:true});
+      return options;
+    },
+    pickSubject(field, row) {
+      const selected = this.original.subject_options[field.key].profiles.find(p => p.key === row.profile);
+      if (selected && !row.name.trim()) {
+        row.name = selected.name;
+        if (!row.designation) row.designation = selected.designation || "";
+      }
+      this.changeSubjects(field);
+    },
+    renameSubject(field, row, property, value) {
+      const original = this.savedSubject(field, row);
+      row[property] = value;
+      const saved = this.savedSubject(field, row);
+      // A typed provider ID belongs to the exact name and designation, not its slot.
+      if (original?.native || original?.identity_label === "Review lost link") row.profile = "local";
+      if (saved?.native) row.profile = saved.profile;
+      this.changeSubjects(field);
+    },
+    subjectProblem(field) {
+      const draft = this.drafts[field.key];
+      if (!draft?.subjectRows || draft.selection) return "";
+      const names = new Set(), profiles = new Set();
+      for (const row of draft.subjectRows) {
+        const [name, designation] = pair(row);
+        if (!name) {
+          if (draft.subjectRows.length === 1 && !designation && row.profile === "local") continue;
+          return "Enter a name for each row or remove the empty row.";
+        }
+        const key = JSON.stringify([normalize(name), normalize(designation || "")]);
+        if (names.has(key)) return field.row ? "Use each name and designation only once." : "Use each name only once.";
+        names.add(key);
+        if (row.profile !== "local") {
+          if (profiles.has(row.profile)) return "Use each identity only once on this issue.";
+          profiles.add(row.profile);
+        }
+      }
+      return "";
+    },
+    subjectChoices(field) {
+      const choices = [];
+      for (const row of this.drafts[field.key].subjectRows) {
+        const [name, designation] = pair(row);
+        const profile = row.profile === "local" ? null : row.profile;
+        if (name && profile !== (this.savedSubject(field,row)?.profile ?? null))
+          choices.push({name, designation, profile});
+      }
+      return choices;
+    },
+    changeSubjects(field) {
+      const draft = this.drafts[field.key], rows = draft.subjectRows;
+      draft.value = field.row ? rows.map(r => this.universeRow(r)) : rows.map(r => r.name.trim()).join("\n");
+      draft.autoFilled = draft.combined = false;
+      this.directEdit(field, false, true);
+      if (this.subjectChoices(field).length) draft.source = "custom";
+    },
+    moveSubject(field, index, offset) {
+      const rows = this.drafts[field.key].subjectRows;
+      if (offset) this.moveEditorRow(rows, index, offset);
+      else rows.splice(index, 1);
+      this.changeSubjects(field);
+      this.focusSubject(field, Math.min(index + offset, rows.length - 1));
+    },
+    addSubject(field) {
+      const rows = this.drafts[field.key].subjectRows;
+      rows.push({...this.universeRow(), profile:"local"});
+      this.focusSubject(field, rows.length - 1);
+    },
+    focusSubject(field, index) {
+      this.$nextTick(() => document.getElementById("subject-" + field.key + "-" + index)?.focus());
+    },
+  };
+}
+
 /* Both destinations use Save. Only a verified, expected XML plan can skip manual review. */
 function issueLibraryEditor(id, managed, sync = {}) {
   const endpoint = "/api/v1/issues/" + id + "/metadata-editor";
@@ -258,9 +357,9 @@ function issueLibraryEditor(id, managed, sync = {}) {
   const appearances = [
     {...lineList("characters", "Characters"), castEditor: true,
       reason: "Names apply to this issue only. Provider profiles and story roles stay unchanged."},
-    lineList("teams", "Teams"),
-    lineList("locations", "Locations"),
-    {key: "universes", label: "Universes", input_type: "universes", row: "universe"},
+    {key:"teams", label:"Teams", input_type:"textarea", subject:"Team"},
+    {key:"locations", label:"Locations", input_type:"textarea", subject:"Location"},
+    {key:"universes", label:"Universes", input_type:"universes", row:"universe", subject:"Universe"},
   ];
   const arcs = {key: "story_arcs", label: "Story arcs", input_type: "arcs", row: "arc",
     reason: "Editing these labels does not change tracked chapters or reading order."};
@@ -284,6 +383,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
     ...controls,
     ...issueBylines(),
     ...issueCastEditor(),
+    ...issueSubjectEditor(),
     rowsFor(field, rows) {
       const entries = rows?.length ? rows : [{}];
       return entries.map(row => this[field.row + "Row"](row));
@@ -365,6 +465,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       const draft = controls.initialDraft.call(this, field);
       if (field.input_type === "preset") this.syncPreset(field, draft);
       if (field.row) draft.value = this.rowsFor(field, this.original.structured?.[field.key]);
+      if (field.subject) this.resetSubjects(field, draft);
       if (field.row === "link") draft.provider = this.original.primary_provider || null;
       return draft;
     },
@@ -388,8 +489,9 @@ function issueLibraryEditor(id, managed, sync = {}) {
       if (missing(this.drafts.publication_frequency)) return "Enter the printed frequency in Physical publication details, or choose a schedule.";
       return "";
     },
-    directEdit(field, badNumber = false) {
+    directEdit(field, badNumber = false, fromRows = false) {
       const draft = this.drafts[field.key];
+      if (field.subject && !fromRows) this.resetSubjects(field, draft);
       if (field.castEditor) {
         delete draft.profiles;
         this.castEdit = null;
@@ -850,6 +952,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       if (this.original?.number_conflict)
         return !!this.numberChoice && !this.busy && !this.stale && !this.confirmingDiscard;
       if (this.comparingCopies()) return !this.busy && !this.confirmingDiscard && !this.missingCopies().length;
+      if (appearances.some(f => f.subject && this.subjectProblem(f))) return false;
       if (this.mode === "file" && this.file?.provider_ids?.length) return false;
       return !this.busy && !this.stale && !this.confirmingDiscard && !this.drafts.prices?.pricePrompt
         && !this.bookNumberError() && !this.presetError() && !this.hiddenSelections().length && !this.pendingChoices().length
@@ -877,6 +980,10 @@ function issueLibraryEditor(id, managed, sync = {}) {
           if (pin) edits[field.key].pin_inherited = true;
           edits[field.key].value = field.row ? this.rowValues(field, draft.value) : String(draft.originalLabel ?? draft.value);
           if (draft.selection) edits[field.key].selection = draft.selection;
+          if (field.subject && !draft.selection && this.original.subject_options?.[field.key]) {
+            const choices = this.subjectChoices(field);
+            if (choices.length) edits[field.key].subjects = {revision:this.original.subject_options[field.key].revision, choices};
+          }
           if (field.key === "credits" && draft.profiles && this.original.creator_options && !draft.selection)
             edits.credits.billing = {revision: this.original.creator_options.revision, profiles: draft.profiles};
           if (field.castEditor && draft.profiles && this.original.character_options && !draft.selection)

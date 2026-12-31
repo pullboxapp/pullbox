@@ -21,9 +21,11 @@ def world_refs(snapshot: MetadataSnapshot | None) -> dict[int, tuple[str, str]]:
     return {}
 
 
-async def local_subjects(session: AsyncSession, issues: set[int]) -> Saved:
-    # List rewrites replace row IDs. Carry an existing local identity across
-    # that rewrite only on the same issue and the exact same name / designation.
+async def local_subjects(
+    session: AsyncSession, issues: set[int], native_worlds: set[tuple[int, int]]
+) -> Saved:
+    # Carry local and manually confirmed links by exact issue label, not position.
+    # Native IDs must instead be supplied by the new baseline.
     result: Saved = {}
     a, u, s, m = IssueAppearance, IssueUniverse, LibrarySubject, SubjectMembership
     for ids in batched(issues, 400):
@@ -31,16 +33,17 @@ async def local_subjects(session: AsyncSession, issues: set[int]) -> Saved:
             select(a.issue_id, a.kind, a.name, m.subject_id)
             .join(m, m.appearance_id == a.id)
             .join(s, s.id == m.subject_id)
-            .where(a.issue_id.in_(ids), s.source.is_(None))
+            .where(a.issue_id.in_(ids), a.resource_id.is_(None), s.kind == a.kind)
         ):
             result[i, k, n, None] = sid
-        for i, n, z, sid in await session.execute(
-            select(u.issue_id, u.name, u.designation, m.subject_id)
+        for i, n, z, pos, sid in await session.execute(
+            select(u.issue_id, u.name, u.designation, u.position, m.subject_id)
             .join(m, m.universe_id == u.id)
             .join(s, s.id == m.subject_id)
-            .where(u.issue_id.in_(ids), s.source.is_(None))
+            .where(u.issue_id.in_(ids), s.kind == "universes")
         ):
-            result[i, "universes", n, z] = sid
+            if (i, pos) not in native_worlds:
+                result[i, "universes", n, z] = sid
     return result
 
 
