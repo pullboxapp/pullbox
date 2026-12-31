@@ -5,10 +5,10 @@
   <div data-testid="issue-creators-grid" class="issue-domain-creators-grid">
     {% for creator in creator_cards %}
     {% if creator.additional and (loop.first or not loop.previtem.additional) %}
-    <div class="col-span-full">
-      <h3 class="text-sm font-semibold text-pb-text">Additional verified contributors</h3>
-      <p class="text-xs text-pb-text-sec">From linked providers. Your locked creator credits are unchanged.</p>
-    </div>
+    <details class="col-span-full">
+      <summary class="cursor-pointer text-sm font-semibold text-pb-text">Additional verified contributors</summary>
+      <p class="my-2 text-xs text-pb-text-sec">Provider evidence only. These credits are not saved to this issue.</p>
+      <div class="issue-domain-creators-grid">
     {% endif %}
     <div class="issue-domain-creator-card">
       {% set image = "/api/v1/creators/" ~ creator.portrait_id ~ "/portrait?thumbnail=true&cached_only=true" if creator.portrait_id else none %}
@@ -18,6 +18,7 @@
           <button type="button" class="issue-domain-creator-name max-w-full text-left" aria-haspopup="dialog"
                   aria-label="View profile for {{ creator.name }}{% if creator.provider %} ({{ creator.provider }}){% endif %}"
                   hx-get="/htmx/creators/{{ creator.profile_id }}/issues"
+                  {% if not creator.additional %}hx-vals='{"library":true}'{% endif %}
                   hx-target="#creator-issue-list" hx-sync="#creator-issue-list:replace" hx-push-url="false">{{ creator.name }}</button>
         {% else %}
           <p class="issue-domain-creator-name">{{ creator.name }}</p>
@@ -30,6 +31,7 @@
         {% endif %}
       </div>
     </div>
+    {% if loop.last and creator.additional %}</div></details>{% endif %}
     {% endfor %}
   </div>
 </section>

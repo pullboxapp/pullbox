@@ -6,7 +6,25 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, 
 
 MAX_CREDITS = 512
 # Equivalent provider spellings for MetronInfo roles; keep unknown roles intact.
-_ROLE_ALIASES = {"penciler": "penciller", "illustrations": "illustrator"}
+_ROLE_ALIASES = {
+    "penciler": "penciller",
+    "illustrations": "illustrator",
+    "colourist": "colorist",
+    "lettering": "letterer",
+}
+
+
+def canonical_role(value: str) -> str:
+    label = value.strip().casefold()
+    prefix = "cover " if label.startswith("cover ") else ""
+    role = label.removeprefix(prefix)
+    return prefix + _ROLE_ALIASES.get(role, role)
+
+
+def previous_roles(role: str) -> list[str]:
+    """Spellings that could have been part of an older provider credit key."""
+    prefix = "cover " if role.startswith("cover ") else ""
+    return [prefix + old for old, current in _ROLE_ALIASES.items() if prefix + current == role]
 
 
 class MetadataCredit(BaseModel):
@@ -36,7 +54,7 @@ class MetadataCredit(BaseModel):
         # Comic Vine and older snapshots can split this single role in either order.
         if len(roles) == 2 and set(roles) == {"assistant", "editor"}:
             return "assistant editor"
-        roles = [_ROLE_ALIASES.get(role, role) for role in roles]
+        roles = [canonical_role(role) for role in roles]
         return ", ".join(sorted(set(roles)))
 
 

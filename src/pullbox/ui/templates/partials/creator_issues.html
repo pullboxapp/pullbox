@@ -1,5 +1,5 @@
 {% from "components/creator_portrait.html" import portrait %}
-{% from "components/profile_dialog.html" import issue_list %}
+{% from "components/profile_dialog.html" import issue_list, membership_filter %}
 {% set path = "/htmx/creators/" ~ profile_id ~ "/issues" %}
 <section class="space-y-3 break-words" aria-labelledby="creator-profile-name">
   <div class="flex items-start gap-4">
@@ -33,13 +33,15 @@
     {% endif %}
   {% endif %}
 </section>
+{{ membership_filter(path, library) }}
 {% if roles|length > 1 or role %}
   <div class="flex flex-wrap gap-2" role="group" aria-label="Filter by role">
     {% for item in [""] + roles %}
       <button type="button" class="chip-btn chip-btn-sm {{ 'chip-btn-selected' if role == item else 'chip-btn-neutral' }}"
               hx-get="{{ path }}{% if item %}?role={{ item|urlencode }}{% endif %}"
+              {% if library %}hx-vals='{"library":true}'{% endif %}
               aria-pressed="{{ 'true' if role == item else 'false' }}">{{ item|title if item else 'All roles' }}</button>
     {% endfor %}
   </div>
 {% endif %}
-{{ issue_list("creator", result, page, path, "&role=" ~ (role|urlencode) if role else "") }}
+{{ issue_list("creator", result, page, path, "&role=" ~ (role|urlencode) if role else "", library) }}

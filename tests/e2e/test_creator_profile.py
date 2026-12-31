@@ -45,6 +45,12 @@ def test_creator_profile_navigation(authed_page, seeded_server):
     )
     trigger.press("Enter")
     dialog = page.get_by_role("dialog", name="Creator profile", exact=True)
+    expect(dialog.get_by_role("button", name="Saved in library")).to_have_attribute(
+        "aria-pressed", "true"
+    )
+    expect(dialog).to_contain_text("1 library issue")
+    expect(dialog.get_by_role("link")).to_have_count(1)
+    dialog.get_by_role("button", name="Provider evidence").click()
     expect(dialog).to_contain_text("52 library issues")
     dialog.get_by_text("Biography", exact=True).click()
     expect(dialog.get_by_text("A long biography.", exact=False)).to_be_visible()
@@ -61,7 +67,10 @@ def test_creator_profile_navigation(authed_page, seeded_server):
     page.keyboard.press("Escape")
     expect(trigger).to_be_focused()
     trigger.click()
-    expect(dialog).to_contain_text("52 library issues")
+    expect(dialog.get_by_role("button", name="Saved in library")).to_have_attribute(
+        "aria-pressed", "true"
+    )
+    expect(dialog.get_by_role("link")).to_have_count(1)
     dialog.get_by_role("button", name="Close", exact=True).click()
     expect(dialog).not_to_be_visible()
     expect(page).to_have_url(f"{seeded_server}/issues/{iid}")

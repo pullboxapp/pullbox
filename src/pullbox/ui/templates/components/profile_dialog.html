@@ -21,7 +21,21 @@
   </dialog>
 {% endmacro %}
 
-{% macro issue_list(kind, result, page, path, suffix="") %}
+{% macro membership_filter(path, library) %}
+<div class="flex flex-wrap gap-2" role="group" aria-label="Issue relationships">
+  {% for saved, label in [(true, "Saved in library"), (false, "Provider evidence")] %}
+    <button type="button" class="chip-btn chip-btn-sm {{ 'chip-btn-selected' if library == saved else 'chip-btn-neutral' }}"
+            hx-get="{{ path }}{{ '?library=true' if saved else '' }}"
+            aria-pressed="{{ 'true' if library == saved else 'false' }}">{{ label }}</button>
+  {% endfor %}
+</div>
+{% if not library %}
+<p class="text-xs text-pb-text-sec">From linked providers. These relationships may differ from your saved metadata.</p>
+{% endif %}
+{% endmacro %}
+
+{% macro issue_list(kind, result, page, path, suffix="", library=false) %}
+{% if library %}{% set suffix = suffix ~ "&library=true" %}{% endif %}
 <p class="border-t border-pb-border pt-4 font-medium" role="status">{{ result.total }} library issue{{ "" if result.total == 1 else "s" }}</p>
 {% if result.items %}
   <ul aria-label="Library issues" class="divide-y divide-pb-border">
@@ -43,7 +57,7 @@
     {% endfor %}
   </ul>
 {% elif not result.total %}
-  <p class="text-pb-text-sec">No main-story or issue-wide credits in your library.</p>
+  <p class="text-pb-text-sec">{{ "No matching saved relationships." if library else "No main-story or issue-wide credits in your library." }}</p>
 {% endif %}
 {% if page > 1 or result.has_more %}
   <nav aria-label="{{ kind|title }} issue pages" class="flex items-center justify-between gap-3">

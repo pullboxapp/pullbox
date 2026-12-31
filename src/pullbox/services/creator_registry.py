@@ -19,6 +19,7 @@ from pullbox.models import CreatorCredit as Credit
 from pullbox.models import CreatorProfile as Person
 from pullbox.providers.metadata.gcd_local_credits import page_assignment
 from pullbox.schemas.creator import CreatorEvidence, billing
+from pullbox.schemas.metadata_credits import previous_roles
 from pullbox.services import registry_owner
 
 if TYPE_CHECKING:
@@ -217,6 +218,17 @@ async def index_credits(
             continue
         missing = {k: row for k, row in existing.items() if k not in group}
         if missing:
+            # Reproduce the entire historic key, changing just the spelling.
+            # Don't rekey rows until the whole response passes the truncation check.
+            for key, item in group.items():
+                if key in existing:
+                    continue
+                for old in previous_roles(item.role):
+                    legacy = _key(item.model_copy(update={"role": old}))
+                    if legacy in missing and missing[legacy].role == old:
+                        existing[key] = missing.pop(legacy)
+                        break
+        if missing:
             if source != "gcd_local" or not await _exact_page_splits(db, missing, group):
                 continue
             for row in missing.values():
@@ -231,6 +243,9 @@ async def index_credits(
             edition = exact_cover_code(cover_upc) if c.scope == "cover" else None
             if key in existing:
                 row = existing[key]
+                if row.credit_key != key:
+                    row.credit_key = key
+                    row.role = c.role
                 row.cover_upc = edition
                 row.position = position
                 row.credited_as = c.credited_as

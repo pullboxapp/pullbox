@@ -7,17 +7,28 @@
     <section aria-labelledby="issue-characters-title" class="series-domain-section-card">
       <h2 id="issue-characters-title" class="series-domain-section-title">Characters</h2>
       <div class="flex flex-wrap gap-2">
-        {% for name, entries in issue_cast|groupby("name") %}
-          {% for entry in entries %}
-            {% set label = entry.name %}
-            {% if entries|length > 1 %}
-              {% set detail = entry.alternate_name or (character_labels[entry.source] ~ " #" ~ entry.external_id ~ (", universe #" ~ entry.universe_id if entry.universe_id else "")) %}
-              {% set label = label ~ " (" ~ detail ~ ")" %}
-            {% endif %}
-            {{ character_button(entry.id, label, chip=true) }}
-          {% endfor %}
+        {% for entry in issue_cast if not entry.additional %}
+          {% if entry.id %}
+            {{ character_button(entry.id, entry.name, chip=true, library=true) }}
+          {% else %}
+            <span class="badge-neutral max-w-full break-words">{{ entry.name }}</span>
+          {% endif %}
         {% endfor %}
       </div>
+      {% set other = issue_cast|selectattr("additional")|list %}
+      {% if other %}
+        <details class="mt-2">
+          <summary class="cursor-pointer text-sm font-semibold">Additional provider characters ({{ other|length }})</summary>
+          <p class="my-2 text-xs text-pb-text-sec">Provider evidence only. These appearances are not saved to this issue.</p>
+          <div class="flex flex-wrap gap-2">
+            {% for name, entries in other|groupby("name") %}
+              {% for entry in entries %}
+                {{ character_button(entry.id, entry.name ~ (" (" ~ entry.context ~ ")" if entries|length > 1 else ""), chip=true) }}
+              {% endfor %}
+            {% endfor %}
+          </div>
+        </details>
+      {% endif %}
     </section>
   {% endif %}
 </div>

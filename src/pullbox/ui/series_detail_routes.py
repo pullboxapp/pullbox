@@ -56,7 +56,6 @@ from pullbox.services.airdcpp_route_tokens import (
     get_airdcpp_route_token_store,
 )
 from pullbox.services.airdcpp_search_types import AirDcppSearchProgress
-from pullbox.services.character_matches import LABELS as CHARACTER_LABELS
 from pullbox.services.deletion_preview import DeleteScope
 from pullbox.services.detail_acquisition import (
     DetailState,
@@ -623,8 +622,7 @@ async def issue_detail(
             metadata_sync=await sync_settings(session),
             paired_import_metadata_enabled=paired_import_metadata_enabled,
             creator_cards=await creator_presentation.issue_cards(session, issue.id),
-            issue_cast=await character_presentation.issue_cast(session, issue.id),
-            character_labels=CHARACTER_LABELS,
+            issue_cast=await character_presentation.library_cast(session, issue.id),
             issue_story_arc_origin=story_arc_origin,
             issue_arc_chapter=arc_chapter,
             issue_arc_copy_paths=arc_copy_paths,
@@ -667,8 +665,7 @@ async def htmx_issue_metadata(
             action=await detail_state(session, issue.id),
             detail=await load_detail_metadata(session, issue.series, issue),
             creator_cards=await creator_presentation.issue_cards(session, issue.id),
-            issue_cast=await character_presentation.issue_cast(session, issue.id),
-            character_labels=CHARACTER_LABELS,
+            issue_cast=await character_presentation.library_cast(session, issue.id),
             reader_enabled=reader_enabled,
             issue_reading=reading,
         ),
@@ -684,11 +681,12 @@ async def htmx_character_issues(
     user: AuthenticatedUser,
     session: DbSession,
     page: Annotated[int, Query(ge=1, le=2**31 - 1)] = 1,
+    library: bool = False,
 ) -> Response:
     """Character navigation always uses confirmed links and saved main-story credits."""
     limit = 50
     group, result = await character_issues.linked_issues(
-        session, character_id, limit=limit, offset=(page - 1) * limit
+        session, character_id, limit=limit, offset=(page - 1) * limit, library=library
     )
     if result is None:
         return Response(status_code=404)
@@ -701,6 +699,7 @@ async def htmx_character_issues(
             user,
             character=await prefs.modal_profile(session, group),
             character_id=character_id,
+            library=library,
             result=result,
             page=page,
         ),
@@ -718,6 +717,7 @@ async def htmx_creator_issues(
     session: DbSession,
     page: Annotated[int, Query(ge=1, le=2**31 - 1)] = 1,
     role: Annotated[str, Query(max_length=107)] = "",
+    library: bool = False,
 ) -> Response:
     """Render saved creator details; a missing portrait never delays navigation."""
     people = await creator_profiles.group(session, profile_id)
@@ -725,7 +725,7 @@ async def htmx_creator_issues(
         return Response(status_code=404)
     limit = 50
     result, roles = await creator_issues.profile_page(
-        session, people, limit=limit, offset=(page - 1) * limit, role=role
+        session, people, limit=limit, offset=(page - 1) * limit, role=role, library=library
     )
     profile = creator_profiles.presentation(people, await read_source_policies(session))
     cached = await creator_artwork.cached_ids(session, people)
@@ -742,6 +742,7 @@ async def htmx_creator_issues(
             request,
             user,
             creator=profile,
+            library=library,
             profile_id=profile_id,
             initials=creator_presentation.initials(str(profile["name"])),
             portrait_url=portrait_url,

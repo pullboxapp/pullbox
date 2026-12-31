@@ -14,6 +14,7 @@ from pullbox.core.issue_numbers import format_issue_number
 from pullbox.models import CharacterMatch, ContentAppearance, Issue, Series
 from pullbox.models import LibraryCharacter as Person
 from pullbox.services.character_registry import appearances
+from pullbox.services.identity_names import close_spelling, parts, spelling_pairs
 
 type ProfileGroup = tuple[Person, ...]
 type Pair = tuple[int, int]
@@ -44,8 +45,13 @@ def normalize(name: str) -> str:
     return " ".join(re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", name).casefold()))
 
 
+def primary(name: str) -> str:
+    return normalize(parts(name)[0])
+
+
 @dataclass
 class Roster:
+    focused: bool = False
     groups: dict[int, ProfileGroup] = field(default_factory=dict)
     issues: dict[int, SharedIssue] = field(default_factory=dict)
     credits: dict[int, set[int]] = field(default_factory=lambda: defaultdict(set))
@@ -76,7 +82,7 @@ class Roster:
 
 async def load_roster(db: AsyncSession, focus: set[str] | None = None) -> Roster:
     """Check rivals across the library; for a cast, load only relevant detailed credits."""
-    roster = Roster()
+    roster = Roster(focused=focus is not None)
     main = appearances(include_supplemental=False)
     issues = main.with_only_columns(Issue.id).where(Person.source == "locg")
     if focus is not None and (not focus or not await db.scalar(issues.limit(1))):
@@ -102,7 +108,7 @@ async def load_roster(db: AsyncSession, focus: set[str] | None = None) -> Roster
         profiles
     ):
         if source == "locg":
-            locg_names.add(normalize(primary))
+            locg_names.add(normalize(parts(primary)[0]))
         for raw in {primary, alternate, name_on_story, alt_on_story, *(aliases or [])}:
             if not raw:
                 continue
@@ -166,15 +172,36 @@ class Candidate:
         return not self.reason
 
 
+def _compatible(roster: Roster, a: Person, b: Person) -> bool:
+    if normalize(a.name) == normalize(b.name):
+        return True
+    left, x = parts(a.name)
+    right, y = parts(b.name)
+    if not primary(left) or normalize(left) != normalize(right) or bool(x) == bool(y):
+        return False
+    # A qualifier must be independently attested by the opposite profile.
+    qualifier = normalize(x or y)
+    if not qualifier or re.search(r"\b(?:earth|world|universe|reality|timeline)\b|\d", qualifier):
+        return False
+    other = b if x else a
+    return qualifier in {
+        normalize(n) for n in roster.alternates[other.id] | roster.aliases[other.id]
+    }
+
+
 def _reason(roster: Roster, locg: Person, group: ProfileGroup, manual_only: set[int]) -> str:
     key = locg.id
     label = normalize(locg.name)
     ids = {key, *(p.id for p in group)}
     if key in manual_only:
         return "This character has a prior decision. Confirm this match separately."
-    if not label or any(normalize(p.name) != label for p in group):
+    if not label or any(not _compatible(roster, locg, p) for p in group):
+        if any(close_spelling(label, normalize(p.name)) for p in group):
+            return "Similar spelling. Check the character and incarnation before linking."
         return "Primary names differ. Check the credited names and aliases."
-    if any(roster.owners[n] - ids for i in ids for n in roster.labels(i)):
+    if roster.owners[primary(locg.name)] - ids or any(
+        roster.owners[n] - ids for i in ids for n in roster.labels(i)
+    ):
         return "Another character has a matching name or alias."
     alternates = {normalize(a) for i in ids for a in roster.alternates[i] if normalize(a)}
     if len(alternates) > 1:
@@ -184,7 +211,16 @@ def _reason(roster: Roster, locg: Person, group: ProfileGroup, manual_only: set[
     ]
     if worlds and not set.intersection(*worlds):
         return "The reported universes differ. Check the incarnation."
-    if not any(len(roster.credits[key] & roster.credits[p.id]) >= MIN_SHARED_ISSUES for p in group):
+    if not any(
+        len(
+            {
+                (roster.issues[i].series_id, roster.issues[i].number)
+                for i in roster.credits[key] & roster.credits[p.id]
+            }
+        )
+        >= MIN_SHARED_ISSUES
+        for p in group
+    ):
         return "Fewer than two shared issues with the same provider."
     return ""
 
@@ -204,23 +240,41 @@ def candidates(roster: Roster, saved: Decisions) -> dict[Pair, Candidate]:
     # changes the anchor of the group the operator reviewed.
     manual_only = {left for left, _ in saved}
     by_credit: dict[tuple[int, str], set[int]] = defaultdict(set)
+    by_issue: dict[int, list[tuple[int, str]]] = defaultdict(list)
+    nearby: dict[int, set[int]] = defaultdict(set)
     for cid, group in roster.groups.items():
+        member = next(p for p in group if p.id == cid)
+        if not roster.focused:
+            for iid in roster.credits[cid]:
+                by_issue[iid].append((cid, normalize(member.name)))
         if group[0].source != "locg":
-            for label in roster.labels(cid):
+            for label in roster.labels(cid) | {primary(member.name)}:
                 for iid in roster.credits[cid]:
                     by_credit[iid, label].add(cid)
+    for profiles in by_issue.values():
+        for a, b in spelling_pairs(profiles):
+            if roster.groups[a][0].source == "locg" and roster.groups[b][0].source != "locg":
+                nearby[a].add(b)
+            if roster.groups[b][0].source == "locg" and roster.groups[a][0].source != "locg":
+                nearby[b].add(a)
     result = {}
     for cid, (locg, *_) in roster.groups.items():
         if locg.source != "locg":
             continue
         peers = {
             peer
-            for label in roster.labels(cid)
+            for label in roster.labels(cid) | {primary(locg.name)}
             for iid in roster.credits[cid]
             for peer in by_credit.get((iid, label), ())
         }
-        for peer in sorted(peers):
+        for peer in sorted(peers | nearby[cid]):
             group = roster.groups[peer]
+            if (
+                peer not in nearby[cid]
+                and not roster.labels(cid) & roster.labels(peer)
+                and len(roster.shared(cid, group)) < MIN_SHARED_ISSUES
+            ):
+                continue
             pair = (cid, group[0].id)
             if pair in result or any(
                 p.id in confirmed or p.source in occupied[cid] or (cid, p.id) in rejected

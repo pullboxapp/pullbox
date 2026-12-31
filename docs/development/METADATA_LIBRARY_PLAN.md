@@ -1,5 +1,8 @@
 # Relational library metadata: v2.0 delivery plan
 
+For the agreed cross-workflow requirements, see the
+[Metadata Data Contract](METADATA_DATA_CONTRACT.md).
+
 Decision date: 2026-12-11. **Design, not a description of shipped behavior.**
 M0 records scope. M1 checkpoints the existing editor. Stop for review before
 the first migration. Names below describe logical tables, not final DDL.

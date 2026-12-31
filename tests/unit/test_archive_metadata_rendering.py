@@ -687,11 +687,20 @@ def test_rich_roles_do_not_create_false_cross_document_credit_conflicts():
 
 
 @pytest.mark.parametrize(
-    "role", ["cover colorist", "cover colourist", "cover inker", "cover penciller"]
+    "role, accepted",
+    [
+        ("cover colorist", "cover colorist"),
+        ("cover colourist", "cover colorist"),
+        ("cover inker", "cover inker"),
+        ("cover penciller", "cover penciller"),
+    ],
 )
-def test_specific_cover_roles_are_only_generalized_for_xml(role):
+def test_specific_cover_roles_are_only_generalized_for_xml(role, accepted):
+    from pullbox.schemas.creator import billing
     from pullbox.utilities.comicinfo_creators import creator_roles_to_comicinfo_fields
 
+    (observation,) = billing("71", "Cover Only", role)
+    assert (observation.raw_role, observation.role, observation.scope) == (role, accepted, "cover")
     credits = (
         {"name": "Cover Only", "role": role},
         {"name": "Both", "role": f"colorist, cover, {role}"},
@@ -714,7 +723,7 @@ def test_specific_cover_roles_are_only_generalized_for_xml(role):
     assert not reconcile_archive_metadata(saved).differences
     assert render_archive_metadata(series, issue, saved) == rendered
     assert issue.values.credits == original
-    assert original[1].role == role
+    assert original[1].role == accepted
 
 
 def test_cover_credit_does_not_authorize_replacing_an_existing_interior_credit():

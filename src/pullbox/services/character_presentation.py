@@ -18,6 +18,7 @@ from pullbox.services.character_match_rules import profile_universes
 from pullbox.services.character_registry import CastMember
 from pullbox.services.cover_sources import ordered
 from pullbox.services.metadata_sources import read_source_policies
+from pullbox.services.relationship_projection import character_memberships
 
 
 class Presentation(TypedDict):
@@ -143,6 +144,28 @@ class Preferences:
             portrait_url=portrait,
             field_sources=sources,
         )
+
+
+@dataclass(frozen=True)
+class CharacterChip:
+    name: str
+    id: int | None
+    additional: bool = False
+    context: str = ""
+
+
+async def library_cast(db: AsyncSession, iid: int) -> list[CharacterChip]:
+    casts, groups = await character_memberships(db, [iid])
+    cast = casts[iid]
+    entries = [CharacterChip(name, pid) for name, pid in cast.saved]
+    pending = cast.evidence - cast.linked
+    if pending:
+        prefs = Preferences(await read_source_policies(db))
+        for pid in sorted(pending):
+            primary = min(groups[pid], key=prefs.rank)
+            context = primary.alternate_name or f"{primary.source} #{primary.external_id}"
+            entries.append(CharacterChip(primary.name, pid, True, context))
+    return entries
 
 
 async def issue_cast(

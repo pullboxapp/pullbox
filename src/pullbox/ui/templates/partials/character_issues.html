@@ -27,5 +27,7 @@
     {% endif %}
   {% endif %}
 </section>
-{% from "components/profile_dialog.html" import issue_list %}
-{{ issue_list("character", result, page, "/htmx/characters/" ~ character_id ~ "/issues") }}
+{% from "components/profile_dialog.html" import issue_list, membership_filter %}
+{% set path = "/htmx/characters/" ~ character_id ~ "/issues" %}
+{{ membership_filter(path, library) }}
+{{ issue_list("character", result, page, path, library=library) }}

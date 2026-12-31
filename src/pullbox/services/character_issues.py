@@ -11,6 +11,7 @@ from pullbox.schemas.pagination import PaginatedResponse
 from pullbox.services.character_links import ProfileGroup, profile_groups
 from pullbox.services.character_registry import appearances, supplemental
 from pullbox.services.credited_issues import issue_page
+from pullbox.services.relationship_projection import character_memberships
 
 
 async def list_issues(
@@ -51,14 +52,27 @@ async def linked_issues(
     offset: int,
     role: str | None = None,
     include_supplemental: bool = False,
+    library: bool = False,
 ) -> tuple[ProfileGroup, PaginatedResponse[CharacterIssueRead] | None]:
     """Use one verified group for both the navigation header and its issue list."""
     group = (await profile_groups(session, {character_id})).get(character_id, ())
     if not group:
         return (), None
+    ids = {p.id for p in group}
+    accepted: set[int] | None = None
+    if library:
+        candidates = await session.scalars(
+            appearances(include_supplemental=False)
+            .where(LibraryCharacter.id.in_(ids))
+            .with_only_columns(Issue.id)
+            .distinct()
+        )
+        casts, _ = await character_memberships(session, candidates.all())
+        accepted = {iid for iid, cast in casts.items() if ids & cast.linked}
     result = await _for_ids(
         session,
-        {p.id for p in group},
+        ids,
+        accepted=accepted,
         role=role,
         include_supplemental=include_supplemental,
         limit=limit,
@@ -75,10 +89,13 @@ async def _for_ids(
     include_supplemental: bool,
     limit: int,
     offset: int,
+    accepted: set[int] | None = None,
 ) -> PaginatedResponse[CharacterIssueRead] | None:
     query = appearances(include_supplemental=include_supplemental).where(
         LibraryCharacter.id.in_(ids)
     )
+    if accepted is not None:
+        query = query.where(Issue.id.in_(accepted))
     if role is not None:
         query = query.where(func.lower(func.trim(ContentAppearance.role)) == role.strip().lower())
     credits = query.with_only_columns(

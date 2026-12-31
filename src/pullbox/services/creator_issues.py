@@ -11,6 +11,7 @@ from pullbox.schemas.issue import CreatorIssueCredit, CreatorIssueRead
 from pullbox.schemas.pagination import PaginatedResponse
 from pullbox.services import creator_profiles
 from pullbox.services.credited_issues import issue_page
+from pullbox.services.relationship_projection import creator_memberships
 
 
 async def list_issues(
@@ -47,8 +48,11 @@ async def profile_page(
     limit: int,
     offset: int,
     role: str,
+    library: bool = False,
 ) -> tuple[PaginatedResponse[CreatorIssueRead], list[str]]:
     ids = [p.id for p in people]
+    if library:
+        return await _saved_page(session, ids, limit, offset, role)
     roles = await session.scalars(
         creator_profiles.verified_credits()
         .where(Credit.profile_id.in_(ids), Credit.scope.not_in(("preview", "supplement")))
@@ -57,6 +61,44 @@ async def profile_page(
     )
     result = await _page(session, ids, limit, offset, False, role or None, scoped=True)
     return result, sorted(r for r in roles if r)
+
+
+async def _saved_page(
+    session: AsyncSession, ids: list[int], limit: int, offset: int, role: str
+) -> tuple[PaginatedResponse[CreatorIssueRead], list[str]]:
+    # Select from the same complete issue billing as the cards. Filtering by
+    # person first would hide competitors and make an ambiguous name unique.
+    candidates = await session.scalars(
+        creator_profiles.verified_credits()
+        .where(Credit.profile_id.in_(ids), Credit.scope.not_in(("preview", "supplement")))
+        .with_only_columns(Issue.id)
+        .distinct()
+    )
+    billing, groups = await creator_memberships(session, candidates.all())
+    anchors = {groups[p][0].id for p in ids if p in groups}
+    accepted: dict[int, list[str]] = {}
+    roles: set[str] = set()
+    for iid, row in billing.items():
+        if not (anchors & row.linked.keys()):
+            continue
+        labels = {r for key in anchors for r in row.roles(key)}
+        roles.update(labels)
+        if not role or role in labels:
+            accepted[iid] = sorted(labels)
+    total = len(accepted)
+    items: list[CreatorIssueRead] = []
+    if offset < total:
+        query = select(Issue.id).where(Issue.id.in_(accepted.keys()))
+        page = await issue_page(session, query, limit, offset)
+        items = [
+            CreatorIssueRead(
+                **item.model_dump(), roles=accepted[item.id], creator_ids=ids, credits=[]
+            )
+            for item in page
+        ]
+    return PaginatedResponse[CreatorIssueRead](
+        items=items, total=total, limit=limit, offset=offset, has_more=offset + limit < total
+    ), sorted(roles)
 
 
 async def _page(

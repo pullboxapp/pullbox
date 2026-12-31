@@ -5,13 +5,15 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass, field
 from itertools import combinations, product
 from typing import TYPE_CHECKING
 
+from pullbox.schemas.metadata_credits import canonical_role
 from pullbox.services.creator_registry import LEGACY_CV, exact_cover_code
+from pullbox.services.identity_names import close_spelling, spelling_pairs
+from pullbox.services.identity_names import normalized as normalized
 
 if TYPE_CHECKING:
     from pullbox.models import CreatorMatch
@@ -44,10 +46,6 @@ _ROLES = frozenset(
 
 type Pair = tuple[int, int]
 type Group = tuple[Person, ...]
-
-
-def normalized(value: str) -> str:
-    return " ".join(unicodedata.normalize("NFC", value).casefold().split())
 
 
 def _abbreviated(name: str) -> str:
@@ -97,14 +95,15 @@ class Evidence:
 
     @property
     def signal(self) -> tuple[str, str] | None:
-        if self.source == LEGACY_CV or self.role not in _ROLES:
+        role = canonical_role(self.role)
+        if self.source == LEGACY_CV or role not in _ROLES:
             return None
         if self.scope == "cover":
             code = exact_cover_code(self.upc)
-            return (self.role, code) if code else None
-        if self.scope not in ("issue", "story") or self.role.startswith("cover"):
+            return (role.removeprefix("cover "), code) if code else None
+        if self.scope not in ("issue", "story") or role.startswith("cover"):
             return None
-        return (self.role, "main")
+        return (role, "main")
 
     @property
     def label(self) -> str:
@@ -151,6 +150,7 @@ class Roster:
         index: dict[tuple[int, str], set[int]] = defaultdict(set)
         initials: dict[tuple[int, str], set[int]] = defaultdict(set)
         short: set[int] = set()
+        primary: dict[int, set[tuple[int, str]]] = defaultdict(set)
         for anchor, people in self.groups.items():
             for p in people:
                 label = normalized(p.name)
@@ -158,11 +158,14 @@ class Roster:
                 if abbreviation and any(len(t.rstrip(".")) == 1 for t in label.split()[:-1]):
                     short.add(anchor)
                 for iid in self.credits[p.id]:
+                    primary[iid].add((anchor, label))
                     for name in self.names[p.id]:
                         index[iid, name].add(anchor)
                     if abbreviation:
                         initials[iid, abbreviation].add(anchor)
         pairs = {pair for ids in index.values() for pair in combinations(sorted(ids), 2)}
+        for names in primary.values():
+            pairs.update(spelling_pairs(names))
         pairs.update(
             (a, b)
             for ids in initials.values()
@@ -191,6 +194,8 @@ class Roster:
     def _name_reason(self, a: Person, b: Person) -> str:
         name = normalized(a.name)
         if normalized(b.name) != name:
+            if close_spelling(name, normalized(b.name)):
+                return "Similar spelling. Verify these are the same person before linking."
             return "Primary names differ. Check aliases, initials and credited names."
         words = re.findall(r"[^\W\d_]+", name)
         if (

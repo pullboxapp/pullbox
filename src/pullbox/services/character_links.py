@@ -98,7 +98,7 @@ async def resolve_profiles(
 ) -> tuple[dict[int, ProfileGroup], set[int]]:
     """Derive automatic matches from current evidence; only operator decisions persist."""
     groups = await manual_groups(db, ids)
-    focus = {rules.normalize(p.name) for group in groups.values() for p in group}
+    focus = {rules.primary(p.name) for group in groups.values() for p in group}
     _, _, candidates = await match_evidence(db, focus)
     automatic = set()
     for item in candidates.values():

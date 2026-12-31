@@ -202,15 +202,13 @@ async def test_saved_creator_card_and_profile(authenticated_client, sec_db, monk
 
 async def test_multiple_candidates_review_instead_of_guess(authenticated_client, sec_db):
     async with sec_db.begin() as db:
-        sid, people = await credits(db, 1, names=("Jason Aaron",) * 2)
+        sid, _ = await credits(db, 1, names=("Jason Aaron",) * 2)
         await save_credit(db, "Jason Aaron")
     page = (await authenticated_client.get("/issues/1")).text
     assert "Jason Aaron" in page
-    for person in people.values():
-        assert page.count(f'hx-get="/htmx/creators/{person.id}/issues"') == 1
-    assert "View profile for Jason Aaron (Metron)" in page
-    assert "View profile for Jason Aaron (LOCG)" in page
-    assert page.count('class="issue-domain-creator-card"') == 2
+    assert 'hx-get="/htmx/creators/' not in page
+    assert '<p class="issue-domain-creator-name">Jason Aaron</p>' in page
+    assert page.count('class="issue-domain-creator-card"') == 1
     assert f'href="/utilities/enrich-metadata/creator-matches?series_id={sid}"' in page
     async with sec_db.begin() as db:
         await protect(db, (dict(name="Jason Aaron", role="writer"),))
@@ -281,3 +279,54 @@ async def test_explicit_id_and_distinct_cover_role(authenticated_client, sec_db)
     assert 'href="/issues/1"' in interior and 'href="/issues/2"' not in interior
     cover = (await authenticated_client.get(path + "?role=cover%3A%20artist")).text
     assert 'href="/issues/1"' not in cover and 'href="/issues/2"' in cover
+
+
+async def test_saved_issue_navigation_filters_before_paging(authenticated_client, sec_db):
+    async with sec_db.begin() as db:
+        _, people = await credits(db, roles=("writer, editor", "writer"))
+        await save_credit(db, "Kurt Busiek", "Writer")
+        pid = people["metron"].id
+    path = f"/htmx/creators/{pid}/issues"
+    saved = (await authenticated_client.get(path + "?library=true")).text
+    assert 'href="/issues/1"' in saved and 'href="/issues/2"' not in saved
+    assert ">Writer<" in saved and ">Editor<" not in saved
+    assert "Provider evidence" in saved
+    assert 'href="/issues/2"' in (await authenticated_client.get(path)).text
+    assert (
+        'href="/issues/1"'
+        not in (await authenticated_client.get(path + "?library=true&role=editor")).text
+    )
+
+
+async def test_character_navigation_keeps_suggestions_out_of_saved_issues(
+    authenticated_client, sec_db
+):
+    from pullbox.models import IssueAppearance
+    from tests.integration.metadata_identity.test_character_matches import roster
+
+    async with sec_db.begin() as db:
+        _, issues, lid, cid = await roster(db)
+        db.add(
+            IssueAppearance(
+                issue_id=issues[0],
+                kind="characters",
+                position=0,
+                name="Hero",
+                source="comicvine_api",
+                resource_id="1394",
+            )
+        )
+        db.add(
+            IssueAppearance(issue_id=issues[0], kind="characters", position=1, name="Manual name")
+        )
+    for pid in (lid, cid):
+        path = f"/htmx/characters/{pid}/issues"
+        saved = (await authenticated_client.get(path + "?library=true")).text
+        assert f'href="/issues/{issues[0]}"' in saved
+        assert f'href="/issues/{issues[1]}"' not in saved
+        assert f'href="/issues/{issues[1]}"' in (await authenticated_client.get(path)).text
+    for path in (f"/issues/{issues[0]}", f"/htmx/issues/{issues[0]}/metadata"):
+        page = (await authenticated_client.get(path)).text
+        assert "Hero" in page and "Manual name" in page
+        assert "View issues for Manual name" not in page
+        assert "library" in page and "View issues for Hero" in page
