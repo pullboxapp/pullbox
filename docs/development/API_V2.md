@@ -164,6 +164,50 @@ Use the corresponding structured rows, resource IDs or rating count when
 required by the field's schema. The editor verifies the source and value.
 Do not reuse the proof for a different field or record.
 
+## Provider links
+
+Use a Pullbox record ID, not a provider ID. The base paths are
+`/series/{id}/provider-links`, `/issues/{id}/provider-links` and
+`/story-arcs/{id}/provider-links`, relative to `/api/v2`. A GET with `read`
+returns current identities and available sources without a live lookup.
+All POSTs require both `read` and `metadata:write`. **Unlink confirmation
+also requires `library:write`**, even when no files need changing.
+
+Append the following paths to the appropriate base:
+
+| POST | Request |
+| --- | --- |
+| `/search` (Series or Story Arc) | One available `source`, `query` and optional one-based `page`. |
+| `/candidates` (Issue) | One available `source` and optional `page`. The verified Series link supplies the parent. |
+| `/locg/search` (Series) | `query`; use `outcome.next_offset` as `offset`, or `more_ticket` to request more results. Choose an edition group via `selected` and use `check_single` only when offered. |
+| `/locg/candidates` (Issue) | Verified `parent_id` and optional `page`. Honor `catalog_progress.wait_seconds` and request its `next_page` before reviewing candidates. |
+| `/locg/details` (Issue) | `parent_id` and `external_id` for an optional detail lookup. |
+| `/preview` | `source` and the selected `external_id` as a string. LOCG Series selections also need the search `query`, and editions need `edition_parent_id`. LOCG Issues require `parent_id`. Include `release_revision` when provided. |
+| `/confirm` | The preview's `confirmation` and `confirm_link: true`. Only when `edition_conflict` is true, also send `confirm_edition: true` after reviewing the printing, binding and dates. |
+| `/unlink/preview` | An existing `namespace` and exact `external_id`, e.g. `{"namespace":"metron","external_id":"42"}`. |
+| `/unlink/confirm` | The removal's `confirmation` and `confirm_unlink: true`. Include `confirm_write: true` only when `requires_file_write` is true and the listed file changes are approved. |
+
+Search and preview can use providers and save observations. They do not bind
+an identity. Compare the current record with the candidate and inspect
+`additional_links` before confirming. A null confirmation is not actionable.
+Issue confirmation may fill eligible missing library values. A conflicting
+GCD edition confirmation authorizes only the link, not a date replacement.
+Linking does not start a series-wide refresh, synchronize comic files, or
+replace a Story Arc reading order.
+
+Review dependent removals, cleared fields, replacements, preserved values,
+affected issue documents, sidecar count and cached artwork before unlinking.
+Standalone LOCG editions display the parent on the Series; unlink the Issue
+using `edition_issue_id` as its local ID and `edition_external_id` as its
+provider ID. Removing an arc catalog preserves its chapters and reading order.
+Manual relinking requires a fresh preview.
+
+Confirmations expire after 15 minutes and are specific to the reviewing
+user, key, operation and record. Do not log them or pass them in URLs.
+A 409 requires rechecking the review. Series file changes are journaled
+individually: after interruption check completed work before previewing
+again. Never assume a failed request undid earlier file changes.
+
 ## Background metadata jobs
 
 All operations below require both `read` and `metadata:write`, **including

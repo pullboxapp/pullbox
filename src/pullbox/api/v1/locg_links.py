@@ -155,7 +155,12 @@ async def search(
     session: DbSession,
     _user: InteractiveOperatorUser,
 ) -> dict[str, object]:
-    reader = discovery(request)
+    return await search_cards(discovery(request), local_id, body, session)
+
+
+async def search_cards(
+    reader: LocgDiscovery, local_id: int, body: Search, session: DbSession
+) -> dict[str, object]:
     if body.more_ticket and (body.selected or body.check_single):
         raise HTTPException(422, "Choose just one LOCG search action.")
     try:
@@ -245,7 +250,18 @@ async def candidates(
     session: DbSession,
     _user: InteractiveOperatorUser,
 ) -> dict[str, object]:
-    reader = discovery(request)
+    return await candidate_cards(
+        discovery(request),
+        local_id,
+        body,
+        session,
+        stepwise=request.headers.get("X-Pullbox-Catalog-Steps") == "1",
+    )
+
+
+async def candidate_cards(
+    reader: LocgDiscovery, local_id: int, body: Browse, session: DbSession, *, stepwise: bool
+) -> dict[str, object]:
     try:
         issue, parent, _ = await linked_parent(session, local_id, body.parent_id)
         if body.page == 1 and reader.store:
@@ -257,9 +273,7 @@ async def candidates(
                 page_url = publication_page(str(row["external_id"]), release_slug)
                 return dict(next_page=None, results=[{**row, "page_url": page_url}])
         await session.rollback()
-        next_page = await reader.linked_catalog(
-            parent, body.page, stepwise=request.headers.get("X-Pullbox-Catalog-Steps") == "1"
-        )
+        next_page = await reader.linked_catalog(parent, body.page, stepwise=stepwise)
         if next_page is not None:
             return dict(next_page=next_page, results=[])
         options = await issue_options(session, reader, parent, issue, local_id)
@@ -280,7 +294,12 @@ async def issue_details(
     session: DbSession,
     _user: InteractiveOperatorUser,
 ) -> dict[str, object]:
-    reader = discovery(request)
+    return await candidate_details(discovery(request), local_id, body, session)
+
+
+async def candidate_details(
+    reader: LocgDiscovery, local_id: int, body: DetailRequest, session: DbSession
+) -> dict[str, object]:
     try:
         issue, parent, _ = await linked_parent(session, local_id, body.parent_id)
         number = issue_designation(issue.current)
