@@ -36,12 +36,12 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 FOLLOW_UP_JOB_STATUSES = (ImportJobStatus.COMPLETED, ImportJobStatus.FAILED)
-_FOLLOW_UP_SERIES_STATUSES = (
+FOLLOW_UP_SERIES_STATUSES = (
     ImportSeriesStatus.NO_MATCH,
     ImportSeriesStatus.RECOVERY_PENDING,
     ImportSeriesStatus.FAILED,
 )
-_FOLLOW_UP_FILE_STATUSES = (
+FOLLOW_UP_FILE_STATUSES = (
     ImportedFileStatus.NO_MATCH,
     ImportedFileStatus.FAILED,
     ImportedFileStatus.SAFETY_BLOCKED,
@@ -53,14 +53,35 @@ _VERIFIED_CROSS_FOLDER_METHODS = (
 )
 
 
-def follow_up_job_filter() -> ColumnElement[bool]:
+def misplaced_file_filter() -> ColumnElement[bool]:
     misplaced = ImportedFile.diagnostics["mylar3_cross_folder_reconciliation"]
     cleanup = ImportedFile.diagnostics["misplaced_source_cleanup"]
+    return and_(
+        misplaced["method"].as_string().in_(_VERIFIED_CROSS_FOLDER_METHODS),
+        or_(
+            and_(
+                ImportedFile.status == ImportedFileStatus.IMPORTED,
+                misplaced["role"].as_string() == "canonical",
+                misplaced["restored_at"].as_string().is_(None),
+                ImportedFile.library_file_id.is_not(None),
+            ),
+            and_(
+                ImportedFile.status == ImportedFileStatus.DUPLICATE_FILE,
+                misplaced["role"].as_string() == "identical_duplicate",
+                cleanup["action"].as_string().is_(None),
+                ImportedFile.duplicate_of_file_id.is_not(None),
+                ImportedFile.content_hash.is_not(None),
+            ),
+        ),
+    )
+
+
+def follow_up_job_filter() -> ColumnElement[bool]:
     unresolved_series = (
         select(ImportedSeries.id)
         .where(
             ImportedSeries.import_job_id == ImportJob.id,
-            ImportedSeries.status.in_(_FOLLOW_UP_SERIES_STATUSES),
+            ImportedSeries.status.in_(FOLLOW_UP_SERIES_STATUSES),
         )
         .exists()
     )
@@ -68,31 +89,13 @@ def follow_up_job_filter() -> ColumnElement[bool]:
         select(ImportedFile.id)
         .where(
             ImportedFile.import_job_id == ImportJob.id,
-            ImportedFile.status.in_(_FOLLOW_UP_FILE_STATUSES),
+            ImportedFile.status.in_(FOLLOW_UP_FILE_STATUSES),
         )
         .exists()
     )
     misplaced_files = (
         select(ImportedFile.id)
-        .where(
-            ImportedFile.import_job_id == ImportJob.id,
-            misplaced["method"].as_string().in_(_VERIFIED_CROSS_FOLDER_METHODS),
-            or_(
-                and_(
-                    ImportedFile.status == ImportedFileStatus.IMPORTED,
-                    misplaced["role"].as_string() == "canonical",
-                    misplaced["restored_at"].as_string().is_(None),
-                    ImportedFile.library_file_id.is_not(None),
-                ),
-                and_(
-                    ImportedFile.status == ImportedFileStatus.DUPLICATE_FILE,
-                    misplaced["role"].as_string() == "identical_duplicate",
-                    cleanup["action"].as_string().is_(None),
-                    ImportedFile.duplicate_of_file_id.is_not(None),
-                    ImportedFile.content_hash.is_not(None),
-                ),
-            ),
-        )
+        .where(ImportedFile.import_job_id == ImportJob.id, misplaced_file_filter())
         .exists()
     )
     unresolved_story_arcs = (
@@ -130,7 +133,12 @@ def follow_up_job_filter() -> ColumnElement[bool]:
 
 
 def history_filters(
-    *, search: str = "", status: str = "", handling: str = "", archived: bool = False
+    *,
+    search: str = "",
+    status: str = "",
+    handling: str = "",
+    archived: bool = False,
+    include_private: bool = True,
 ) -> list[ColumnElement[bool]]:
     """Match a job only once, even if many of its original rows match."""
     filters: list[ColumnElement[bool]] = [
@@ -151,10 +159,8 @@ def history_filters(
         return filters
 
     conditions = [
-        ImportJob.source_path.icontains(term, autoescape=True),
         cast(ImportJob.status, String).icontains(term.replace(" ", "_"), autoescape=True),
         cast(ImportJob.source_type, String).icontains(term, autoescape=True),
-        ImportJob.error_message.icontains(term, autoescape=True),
         select(ImportedSeries.id)
         .where(
             ImportedSeries.import_job_id == ImportJob.id,
@@ -171,6 +177,13 @@ def history_filters(
         )
         .exists(),
     ]
+    if include_private:
+        conditions.extend(
+            [
+                ImportJob.source_path.icontains(term, autoescape=True),
+                ImportJob.error_message.icontains(term, autoescape=True),
+            ]
+        )
     if re.fullmatch(r"\d{1,18}", term):
         conditions.append(cast(ImportJob.id, String) == str(int(term)))
     filters.append(or_(*conditions))
@@ -185,15 +198,8 @@ class HistoryScope:
     revision: str
 
 
-async def history_cleanup_scope(
-    session: AsyncSession,
-    *,
-    search: str = "",
-    status: str = "",
-    handling: str = "",
-    lock: bool = False,
-) -> HistoryScope:
-    """Skip open work. Permanent cleanup is limited to jobs with no recoverable imports."""
+def archive_eligible_filter() -> ColumnElement[bool]:
+    """Never hide pending work, unresolved reviews or incomplete rollbacks."""
     pending_writes = (
         select(ImportedFile.id)
         .where(
@@ -235,7 +241,7 @@ async def history_cleanup_scope(
     needs_review = case(
         (ImportJob.status.in_(FOLLOW_UP_JOB_STATUSES), follow_up_job_filter()), else_=False
     )
-    can_archive = and_(
+    return and_(
         ImportJob.status.in_(ARCHIVABLE_STATUSES),
         ImportJob.control_request == ImportControlRequest.NONE,
         ~needs_review,
@@ -246,6 +252,18 @@ async def history_cleanup_scope(
         func.coalesce(ImportJob.progress_snapshot["phase"].as_string(), "")
         != "rollback_incomplete",
     )
+
+
+async def history_cleanup_scope(
+    session: AsyncSession,
+    *,
+    search: str = "",
+    status: str = "",
+    handling: str = "",
+    lock: bool = False,
+) -> HistoryScope:
+    """Skip open work. Permanent cleanup is limited to jobs with no recoverable imports."""
+    can_archive = archive_eligible_filter()
     keep_evidence = or_(
         select(ImportJobAction.id).where(ImportJobAction.import_job_id == ImportJob.id).exists(),
         select(StoryArcSyncWork.id)

@@ -413,6 +413,58 @@ write embedded metadata.
 These operations do not replace a download, cancel a transfer, delete
 history or acquire a new copy.
 
+## Import review
+
+Use `read` for existing import workspaces. These GETs read the local
+database, not source folders, providers or download clients.
+
+| GET | Result |
+| --- | --- |
+| `/imports/collection` | Active jobs, including paused jobs and those awaiting review. |
+| `/imports/follow-up` | Unarchived completed or failed jobs with outstanding work. |
+| `/imports/history` | All unarchived jobs. Pass `archived=true` for archived jobs instead. |
+| `/imports/{job_id}` | Status, handling mode, saved progress, counts by status and available history actions. |
+| `/imports/{job_id}/series` | Staged groups, matched series, file counts and catalog outcomes. |
+| `/imports/{job_id}/files` | Staged files, original issue numbers, match IDs, edition conflicts and outstanding metadata or misplaced-source reviews. |
+| `/imports/{job_id}/story-arcs` | Staged arcs with entry counts by resolution state. |
+
+Lists accept `limit` and `offset`. Job lists support `handling`, `status` and
+`q` (job ID, series, filename, status or source type, not source paths or
+private errors). Child lists support `follow_up_only=true`. Series and files
+also accept `status`; files accept `series_id` for one **staged** group.
+Always use the returned import row IDs, not provider or library IDs.
+
+Both POSTs require `read` and `library:write`. Choose one advertised
+`actions` value and POST to `/imports/{job_id}/preview`:
+
+| Action | Additional fields | Effect |
+| --- | --- | --- |
+| `select_series` | `series_id`, `selected` | Set a matched group choice without resetting file exclusions. |
+| `select_file` | `file_id`, `selected` | Set one eligible file choice without selecting its parent. |
+| `select_arc` | `arc_id`, `selected` | Select or skip a staged arc and its entries. No merge, materialization or placement. |
+| `dismiss_file` | `file_id` | Skip one unmatched file, keeping the source. |
+| `dismiss` | `series_id` | Dismiss an unmatched group or its single remaining unmatched file, as shown in the preview. |
+| `archive` or `restore` | None | Hide an eligible finished job or return it to normal history, retaining rollback evidence. |
+
+For ordinary matched files, `selected` defaults to true unless explicitly
+excluded. It describes the file choice, not whether the parent is selected.
+Existing-series duplicates require an explicit file selection. A Follow-up
+item without actions still needs attention in Pullbox.
+
+Inspect the effect and target. Within ten minutes, repeat the request at
+`/imports/{job_id}/confirm` with the same key, the returned `confirmation`
+and `"confirm":true`, for example:
+
+```json
+{"action":"select_file","file_id":42,"selected":false,"confirmation":"<preview token>","confirm":true}
+```
+
+Confirmation returns the updated job. Reload the child list for its current
+choices. A changed target or expired preview returns HTTP 409; preview again.
+Review never starts a scan or import, changes a match to another issue, writes
+comic files, retries metadata, approves a safety exception, deletes history
+or runs rollback.
+
 ## Shared contracts
 
 - Register public operations before building the integration contract. Use

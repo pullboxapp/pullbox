@@ -1,0 +1,158 @@
+"""Public import workspace data. No paths, source signatures or raw worker diagnostics."""
+
+from datetime import datetime
+from typing import Literal, Self
+
+from pydantic import BaseModel, Field, StrictBool, model_validator
+
+from pullbox.api.v2.contracts import Input, Page
+from pullbox.models.import_job import (
+    ImportControlRequest,
+    ImportedFileStatus,
+    ImportFileHandlingMode,
+    ImportJobStatus,
+    ImportSeriesStatus,
+    ImportSourceType,
+)
+from pullbox.models.story_arc import ImportedStoryArcStatus
+
+type ReviewAction = Literal[
+    "select_series", "select_file", "select_arc", "dismiss", "dismiss_file", "archive", "restore"
+]
+type CountMap = dict[str, int]
+
+
+class ImportPage(Page):
+    q: str | None = Field(default=None, min_length=1, max_length=256)
+    handling: ImportFileHandlingMode | None = None
+    status: ImportJobStatus | None = None
+
+
+class HistoryPage(ImportPage):
+    archived: bool = False
+
+
+class ChildPage(Page):
+    follow_up_only: bool = False
+
+
+class SeriesPage(ChildPage):
+    status: ImportSeriesStatus | None = None
+
+
+class FilePage(ChildPage):
+    series_id: int | None = Field(default=None, ge=1, le=2**31 - 1)
+    status: ImportedFileStatus | None = None
+
+
+class ImportRecord(BaseModel):
+    id: int
+    source_type: ImportSourceType
+    handling: ImportFileHandlingMode
+    status: ImportJobStatus
+    control_request: ImportControlRequest
+    target_library_root_id: int | None
+    created_at: datetime
+    updated_at: datetime
+    archived_at: datetime | None
+    mode: str
+    progress: int | None
+    progress_revision: int
+    follow_up: bool
+    series_counts: CountMap
+    file_counts: CountMap
+    story_arc_counts: CountMap
+    actions: list[ReviewAction]
+
+
+class SeriesRecord(BaseModel):
+    id: int
+    job_id: int
+    name: str
+    year: int | None
+    status: ImportSeriesStatus
+    library_series_id: int | None
+    comicvine_id: int | None
+    matched_title: str | None
+    catalog: str | None
+    selected: bool
+    file_counts: CountMap
+    follow_up: bool
+    actions: list[ReviewAction]
+
+
+class FileRecord(BaseModel):
+    id: int
+    job_id: int
+    series_id: int
+    file_name: str
+    size_bytes: int
+    status: ImportedFileStatus
+    issue_number_text: str | None
+    matched_issue_id: int | None
+    matched_issue_cv_id: int | None
+    library_file_id: int | None
+    conflict_group_id: int | None
+    edition_reason: str | None
+    editions: list[str]
+    selected: bool
+    follow_up: bool
+    metadata_write_failed: bool
+    misplaced_source: bool
+    actions: list[ReviewAction]
+
+
+class ArcRecord(BaseModel):
+    entry_counts: CountMap
+    actions: list[ReviewAction]
+    id: int
+    job_id: int
+    name: str | None
+    status: ImportedStoryArcStatus
+    selected: bool
+    library_story_arc_id: int | None
+    follow_up: bool
+
+
+class ReviewRequest(Input):
+    action: ReviewAction
+    arc_id: int | None = Field(default=None, strict=True, ge=1, le=2**31 - 1)
+    series_id: int | None = Field(default=None, strict=True, ge=1, le=2**31 - 1)
+    file_id: int | None = Field(default=None, strict=True, ge=1, le=2**31 - 1)
+    selected: StrictBool | None = None
+
+    @model_validator(mode="after")
+    def exact_target(self) -> Self:
+        if (
+            (self.series_id is not None) != (self.action in {"select_series", "dismiss"})
+            or (self.file_id is not None) != (self.action in {"select_file", "dismiss_file"})
+            or (self.arc_id is not None) != (self.action == "select_arc")
+            or (self.selected is not None)
+            != (self.action in {"select_series", "select_file", "select_arc"})
+        ):
+            raise ValueError("Specify exactly the fields required by the selected action")
+        return self
+
+
+class ConfirmReview(ReviewRequest):
+    confirmation: str = Field(min_length=1, max_length=1024)
+    confirm: StrictBool
+
+    @model_validator(mode="after")
+    def approved(self) -> Self:
+        if not self.confirm:
+            raise ValueError("Explicit approval required")
+        return self
+
+
+class ImportReview(BaseModel):
+    job_id: int
+    job: ImportRecord | None = None
+    action: ReviewAction
+    effect: str
+    selected: bool | None
+    affected_files: int
+    series: SeriesRecord | None = None
+    file: FileRecord | None = None
+    arc: ArcRecord | None = None
+    confirmation: str
