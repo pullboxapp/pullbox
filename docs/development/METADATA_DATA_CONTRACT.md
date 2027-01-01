@@ -127,7 +127,7 @@ must be explainable from persisted library state without contacting a provider.
 | Open editor or fetch comparisons | Read current accepted values and labeled defaults. Show alternatives separately. Fetch may update observations, never silently accept them. |
 | Edit, save, clear or reset | Validate the selected fields or links, persist the exact decision, then reopen from committed state. Preserve untouched fields and protections. |
 | Link or refresh | Verify identities. Evaluate eligible managed fields in configured order. Linking need not requery every existing provider. Preserve stronger saved evidence and deliberate exclusions. |
-| Enrich | Fill eligible missing values only; do not replace accepted data. |
+| Refresh library metadata | Default to Missing values only. Refresh existing metadata may also update eligible provider-managed values in the selected groups. Preview and revalidate each change. Protect edits, locks and deliberate clears. Never authorize file writes, new links or catalog expansion here. |
 | Reconcile or upgrade | Preview exact differences. Distinguish harmless equivalence, missing values, disputed facts and protected values. Revalidate before Apply. Do not silently convert historical guesses into evidence. |
 | Synchronize | Project approved values to eligible destinations. Respect file identity, safety, locks and conflicts. Preserve unsupported information and nested XML. Retry independently of provider access. |
 | Remove, unlink or delete | Distinguish removing a relationship, unlinking its provider, deleting a file and deleting an entity. Show affected dependents and never resurrect excluded associations on refresh. |

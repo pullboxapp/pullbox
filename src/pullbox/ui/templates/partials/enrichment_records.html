@@ -38,7 +38,7 @@
     <table class="table-base" aria-label="{{ 'Saved metadata' if applied else 'Metadata preview' }}">
       <thead class="table-head">
         <tr class="table-head-row">
-          {% for header in ["Record", "Field", "Saved value" if applied else "Proposed value", "Source"] %}
+          {% for header in ["Record", "Field"] + (["Previous value" if applied else "Current value"] if fields.managed else []) + ["Saved value" if applied else "Proposed value", "Source"] %}
             <th scope="col" class="table-head-cell">{{ header }}</th>
           {% endfor %}
         </tr>
@@ -49,6 +49,15 @@
             <tr class="table-row">
               <th scope="row" class="table-cell text-left {{ 'break-words' if record.series_title is defined else 'table-cell-nowrap' }}">{{ record_link(record) }}</th>
               <td class="table-cell">{{ change.field }}</td>
+              {% if fields.managed %}
+                <td class="table-cell whitespace-pre-wrap break-words">
+                  {%- if not change.previous -%}Empty
+                  {%- elif change.field in ("Cover date", "Store date") -%}{{ change.previous|publication_date }}
+                  {%- elif change.previous|length > 180 -%}
+                    <details><summary class="cursor-pointer">{{ change.previous|truncate(150) }}</summary>{{ change.previous }}</details>
+                  {%- else -%}{{ change.previous }}{%- endif -%}
+                </td>
+              {% endif %}
               <td class="table-cell whitespace-pre-wrap break-words">
                 {%- if change.field in ("Cover date", "Store date") -%}
                   {{ change.value|publication_date }}

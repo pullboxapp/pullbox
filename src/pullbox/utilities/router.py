@@ -193,7 +193,7 @@ async def create_job(
     if body.job_type == JobType.SERIES_METADATA_SYNC:
         raise ValidationError("Link a provider or refresh metadata from the series page.")
     if body.job_type == JobType.METADATA_ENRICHMENT:
-        raise ValidationError("Preview this series in Enrich library metadata before applying.")
+        raise ValidationError("Preview this series in Refresh library metadata before applying.")
     if body.job_type == JobType.STORY_ARC_CLEANUP:
         raise ValidationError("Review and confirm selected files on the Story Arc page.")
     projection = body.config.get("series_propagation")

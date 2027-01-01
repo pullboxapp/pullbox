@@ -201,6 +201,7 @@ async def queue_collection_preview(
             "series_titles": titles,
             "owned_only": owned_only,
             "groups": fields.value,
+            **fields.config,
             "catalog": catalog.value,
             "targets": targets,
         },
@@ -280,6 +281,7 @@ async def queue_preview(
             **online,
             "owned_only": owned_only,
             "groups": fields.value,
+            **fields.config,
             "catalog": catalog.value,
             "targets": targets,
             # Apply narrows targets to proposals. Preview again needs the original selection.
@@ -597,6 +599,7 @@ async def queue_recheck(
             "title": title,
             "owned_only": config.get("owned_only", False),
             "groups": config.get("groups", "all"),
+            "refresh_mode": config.get("refresh_mode"),
             "catalog": config.get("catalog", "all"),
             "targets": targets,
             "recheck": source,
@@ -622,19 +625,21 @@ async def queue_apply(
     existing = await db.get(UtilityJob, key)
     if existing:
         return existing
-    label = "Enrich owned issues" if config.get("owned_only") else "Enrich metadata"
+    label = "Refresh owned issues" if config.get("owned_only") else "Refresh metadata"
     if config.get("recheck"):
-        label = "Enrich records" if "items" in config["recheck"] else "Enrich record"
+        label = "Refresh records" if "items" in config["recheck"] else "Refresh record"
     elif config.get("publisher_id"):
-        label = "Enrich publisher"
+        label = "Refresh publisher"
     elif config.get("selected_ids"):
-        label = "Enrich selected issues"
+        label = "Refresh selected issues"
     config.pop("online_source", None)
     config.pop("online_revision", None)
     return await manager.create_job(
         db,
         JobType.METADATA_ENRICHMENT,
-        "Enrich library metadata" if config.get("whole_library") else f"{label}: {config['title']}",
+        "Refresh library metadata"
+        if config.get("whole_library")
+        else f"{label}: {config['title']}",
         {**config, "mode": "apply", "targets": review.targets, "preview_id": job.id},
         name,
         job_id=key,
@@ -702,7 +707,7 @@ async def queue_deferred_preview(
         name,
         issue_ids=review.deferred_ids,
         owned_only=config["owned_only"],
-        fields=EnrichmentFields.parse(config["groups"]),
+        fields=EnrichmentFields.parse(config["groups"], mode=config.get("refresh_mode")),
         catalog=EnrichmentCatalog.LOCAL_CACHED,
         online_source=config["online_source"],
         retry_of=job,
@@ -863,7 +868,9 @@ async def job_view(
         "online_label": SOURCE_LABELS[MetadataSource(config["online_source"])]
         if config.get("online_source")
         else None,
-        "fields": EnrichmentFields.parse(config.get("groups", "all")),
+        "fields": EnrichmentFields.parse(
+            config.get("groups", "all"), mode=config.get("refresh_mode")
+        ),
         "catalog": EnrichmentCatalog(config.get("catalog", "all")),
         "series_id": config.get("series_id"),
         "publisher_id": config.get("publisher_id"),

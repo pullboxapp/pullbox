@@ -349,10 +349,9 @@ automatically. During an LOCG access hold a complete unexpired catalog
 can still be used with a notice, without contacting LOCG. A reference-only
 comparison from an earlier failure is not evidence for a refresh.
 
-**Enrich library metadata** keeps the default local catalogs offline and
+**Refresh library metadata** keeps the default local catalogs offline and
 unchanged. With experimental LOCG enabled, **Local catalogs + cached API
-results** can fill remaining gaps from verified LOCG links after configured
-providers. A matching cached series can supply publisher and start year.
+results** rank verified LOCG evidence alongside the other configured sources. A matching cached series can supply publisher and start year.
 An exact linked issue can supply its store date from the active catalog or
 summary, store date, catalog page count, creator credits and characters from
 cached issue details that include those fields.
@@ -360,8 +359,8 @@ Catalog and search evidence expires after 24 hours; issue details after
 30 days. Retained addresses and old editor comparisons are not evidence.
 Preview and Apply never request LOCG pages, link records or write files.
 Apply rechecks the reviewed values before saving them to the library.
-Creator credits are one field. Never append to or replace an existing
-list or repopulate a deliberate clear. Only use a single verified issue
+Creator credits are one field. Never append to an existing list or
+repopulate a deliberate clear. Missing values only never replaces a list. Only use a single verified issue
 roster, excluding variant billing and ambiguous names. No person pages
 are requested and no story records are created.
 
@@ -376,7 +375,7 @@ are requested and no story records are created.
 | M4 | Independent LOCG provider with offline search, pagination, fallback, throttling and proxy tests; separate authorization before live qualification. |
 | M5 | Typed contents, credits, appearances, arc and reprint references survive refresh. No story UI. |
 | M6 | Shared editors expose appropriate library values. Reconcile only representable, approved file projections and preserve unmapped content. |
-| M7 | Explicit, resumable **Enrich library metadata** utility, as specified below. |
+| M7 | Explicit, resumable **Refresh library metadata** utility, as specified below. |
 | M8 | Populated upgrades, fresh installs, SQLite-to-PostgreSQL transfer, performance, recovery and release qualification. |
 
 ### M1 acceptance on a test library
@@ -861,13 +860,23 @@ edit files or initiate acquisitions from these references.
 
 ### M7 utility contract
 
-First checkpoint: **Utilities > Library Records > Enrich library metadata** is a
+**Utilities > Library Records > Refresh library metadata** replaces Enrich.
+**Missing values only** is the default. **Refresh existing metadata** also
+allows updates to unchanged provider-managed fields. Show the current and
+proposed values and provider before Apply. Never substitute a lower-priority
+source just because a higher-priority one is outside the selected catalogs.
+Protect manual edits, locks, deliberate clears and unresolved archive conflicts.
+The mode and field groups are part of the signed review, background job,
+recheck and resume. Older saved jobs retain their original missing-only scope.
+File synchronization, linking, artwork and catalog changes are separate actions.
+
+The single-page option is a
 read-only preview for one explicitly selected series. It inspects the series
 and up to 25 of its library issues per page, using only verified links to
 enabled Comic Vine Local and GCD Local catalogs in configured field priority.
 It checks descriptive fields (including dates, catalog page counts, creator
 credits and GCD content ratings), not identity, artwork, lifecycle or catalog
-membership. Existing values, locks and intentional clears are not suggestions.
+membership.
 It never fetches remote data or promotes editor-only comparisons. No job or
 write is created by previewing.
 
@@ -883,15 +892,16 @@ without adding newly owned issues. Preserve scope on resume and Preview again.
 Older jobs with no ownership filter retain their original scope.
 
 **Field groups** defaults to all eligible fields. Choose any combination of
-Titles and summaries (including series sort title and description), Publication
-details (publisher, years, volume, language, cover and store dates), Catalog
-page count, Creator credits, Appearances and Content rating (GCD Local only). Filter before
-catalog lookups or provider-link suggestions. The last four groups apply
-only to issues; selecting just these never includes the series record.
+Titles and summaries, Publication details, Genres and keywords, Physical
+details, Catalog page count, Creator credits, Appearances, Content rating
+and community rating, Story titles, Verified edition details, Verified
+edition identifiers and Cover prices. Only the first four groups include
+series fields. Require independent printing evidence before accepting edition
+fields, identifiers or prices. A verified issue alone is insufficient.
 
 **Appearances** checks Characters, Teams, Locations and Universes independently.
-Fill a missing list from one verified source in priority order. Never merge,
-replace or extend existing lists or repopulate deliberate clears. Keep provider
+Choose one verified list in priority order, never merge lists. Missing values
+only skips existing lists. Both modes respect deliberate clears. Keep provider
 provenance, supplied resource IDs where supported, and universe designations.
 Metron can supply all four lists, Comic Vine API the first three, and GCD Local
 characters, teams and universes from structured story records. Experimental
@@ -961,8 +971,8 @@ configuration revision of enabled, configured providers. Respect the GCD API
 feature flag. Require verified native and parent links, matching designations
 and configured field priority. A cached unnumbered GCD issue alone cannot
 prove a standalone. When Local is unavailable, require both the exact cached
-parent and issue to pass the shared standalone checks. Automatic content
-ratings in enrichment still require GCD Local.
+parent and issue to pass the shared standalone checks. Content ratings
+require GCD Local or eligible cached GCD API or Metron evidence.
 
 Mark cached sources in the preview and receipt, but save ordinary provider
 provenance. Estimates count distinct eligible links, not cache hits. Recheck
@@ -1004,9 +1014,9 @@ Do not propose a match or expand catalog reads. Open the picker in a new tab
 with the requested local source only if it is still available. Linking is
 explicit and requires a fresh preview to incorporate its results.
 
-**Apply missing values** fills only the reviewed page, in one library transaction.
+**Apply** saves only the reviewed page, in one library transaction.
 The signed confirmation expires after 15 minutes and is specific to the operator,
-series, page, library state and proposed values and sources. Apply reads the local
+series, page, mode, groups, catalog, library state and proposed values and sources. Apply reads the local
 catalogs again, then rechecks the library under the metadata write lock. If the
 selection or proposals changed, nothing is saved; preview again. Preserve existing
 credits and ratings, including a classification without a rating label. Save
@@ -1071,7 +1081,7 @@ finished changes and requires a fresh preview for further work. Recent runs
 are available from the utility and background activity. Whole-series and
 larger previews remain offline.
 
-**Enrichment runs** pages through the operator's saved jobs, eight at a time,
+**Refresh runs** pages through the operator's saved jobs, eight at a time,
 newest first. Filter by Previews, Rechecks or Apply before paging. Count an
 Apply receipt as Apply even if it came from a recheck. Use the saved owner ID
 and job configuration, not a username or display name. Show the creation time

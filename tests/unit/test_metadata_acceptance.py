@@ -146,3 +146,136 @@ def test_only_contradictions_are_conflicts(status, expected):
     from pullbox.services.metadata_acceptance import source_decision
 
     assert source_decision(status) == expected
+
+
+def test_refresh_groups_are_complete_and_do_not_expand_prior_authorizations():
+    from pullbox.services.library_refresh import ISSUE_LABELS, SERIES_FIELD_LABELS
+    from pullbox.services.metadata_acceptance import (
+        ISSUE_DESCRIPTIVE,
+        ISSUE_SUPPLEMENTAL,
+        SERIES_DESCRIPTIVE,
+    )
+    from pullbox.services.metadata_editions import EDITION_FIELDS
+    from pullbox.services.metadata_enrichment import EnrichmentFields
+
+    assert ISSUE_LABELS.keys() == ISSUE_DESCRIPTIVE | ISSUE_SUPPLEMENTAL | EDITION_FIELDS
+    assert SERIES_FIELD_LABELS.keys() == SERIES_DESCRIPTIVE
+    legacy = EnrichmentFields.parse("all")
+    assert legacy.mode is None and not (legacy.allowed & EDITION_FIELDS)
+    assert "country" not in EnrichmentFields.parse("publication").allowed
+    for mode in ("managed", "missing"):
+        fields = EnrichmentFields.parse("all", mode=mode)
+        assert fields.allowed == ISSUE_LABELS.keys() | SERIES_FIELD_LABELS.keys()
+        assert not fields.allowed & {"status", "issue_count", "image_url", "issue_number_text"}
+        assert "country" in EnrichmentFields.parse("publication", mode=mode).allowed
+
+
+async def test_managed_refresh_respects_unselected_provider_and_local_edits():
+    from dataclasses import replace
+
+    from pullbox.core.metadata_identity_state import IdentityVerificationState
+    from pullbox.services.metadata_enrichment import EnrichmentFields
+    from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
+
+    links = [identity(s) for s in (GCD, METRON)]
+    policies = [runtime(METRON, priority=1).policy, runtime(GCD, priority=2).policy]
+    before = assemble_metadata(
+        Kind.SERIES, links, [row(METRON, title="Preferred")], policies, now=NOW
+    )
+    parent = RefreshEntityState(
+        1,
+        before.values,
+        before,
+        1,
+        tuple((i, IdentityVerificationState.VERIFIED, 1) for i in links),
+        0,
+        None,
+    )
+    selected = EnrichmentFields.parse("titles", mode="managed")
+
+    async def preview(record, gcd_priority):
+        source = ReadAdapter(
+            result=MetadataFetch(status=SourceStatus.OK, data=row(GCD, title="Second"))
+        )
+        source.source = GCD
+        local = runtime(GCD, priority=gcd_priority)
+        reader = MetadataSourceRegistry(
+            [local], factories={GCD: registration(source, capabilities=list(SourceCapability))}
+        )
+        return await _preview_record(
+            reader,
+            record,
+            None,
+            allowed=selected.allowed,
+            only_issue=False,
+            fields=selected,
+            state=SeriesRefreshState(record, (), (policies[0], local.policy)),
+        )
+
+    assert not (await preview(parent, 2)).proposals
+    updated = await preview(parent, 0)
+    assert [(p.previous, p.value) for p in updated.proposals] == [("Preferred", "Second")]
+    assert not (await preview(replace(parent, overrides=frozenset({"title"})), 0)).proposals
+    for value in ("Mine", None):
+        edited = replace(parent, values=parent.values.model_copy(update={"title": value}))
+        assert not (await preview(edited, 0)).proposals
+
+
+async def test_refresh_edition_only_requires_printing_evidence_and_does_not_write_codes():
+    from dataclasses import replace
+
+    from pullbox.core.metadata_identity_state import IdentityVerificationState as Verification
+    from pullbox.schemas.metadata_sources import EditionChoices
+    from pullbox.services.metadata_enrichment import EnrichmentFields
+    from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
+    from tests.unit.test_metadata_edition_refresh import CODE
+
+    parent = RefreshEntityState(
+        1,
+        MetadataValues(title="Parent"),
+        None,
+        0,
+        ((identity(GCD), Verification.VERIFIED, 1),),
+        0,
+        None,
+    )
+    issue = RefreshEntityState(
+        2,
+        MetadataValues(issue_number_text="1"),
+        None,
+        0,
+        ((identity(GCD, Kind.ISSUE, "123"), Verification.VERIFIED, 1),),
+        0,
+        None,
+    )
+    details = issue_row(
+        source=GCD,
+        identity_namespace=GCD.identity_namespace,
+        issue_number_text="1",
+        issue_number_key="1",
+        edition_choices=EditionChoices(upc=CODE, label="Direct edition", prices="4.99 USD"),
+    )
+    adapter = ReadAdapter(result=MetadataFetch(status=SourceStatus.OK, data=details))
+    adapter.source = GCD
+    reader = MetadataSourceRegistry(
+        [runtime(GCD)], factories={GCD: registration(adapter, capabilities=list(SourceCapability))}
+    )
+    fields = EnrichmentFields.parse("edition", mode="missing")
+
+    async def preview(member):
+        return await _preview_record(
+            reader,
+            member,
+            parent,
+            allowed=fields.allowed,
+            only_issue=True,
+            fields=fields,
+            state=SeriesRefreshState(parent, (member,), (runtime(GCD).policy,)),
+        )
+
+    assert not (await preview(issue)).proposals
+    review = await preview(replace(issue, values=issue.values.model_copy(update={"upc": CODE})))
+    assert [(p.key, p.value) for p in review.proposals] == [("variant_name", "Direct edition")]
+    assert review.write.snapshot.values.prices is None
+    assert review.write.snapshot.values.upc == CODE
+    assert {o.field for o in review.write.snapshot.origins} == {"variant_name"}

@@ -13,6 +13,7 @@ from pullbox.core.metadata_identity import (
     MetadataSource,
 )
 from pullbox.core.metadata_scheduling import ordered_reads
+from pullbox.core.publisher_names import PublisherNames
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues, field_domain
 from pullbox.schemas.metadata_sources import (
     MetadataFetch,
@@ -21,6 +22,7 @@ from pullbox.schemas.metadata_sources import (
     ProviderStoryArcRead,
     SourceCapability,
     SourceOutcome,
+    SourcePolicyRead,
     SourceStatus,
 )
 from pullbox.services.gcd_edition_fallback import MissingEditionEvidenceError
@@ -89,6 +91,10 @@ async def fetch_metadata_snapshot(
     edition_witnesses: tuple[EditionWitness, ...] = (),
     gcd_edition: ReviewedEdition | None = None,
     include_issue_contents: bool = False,
+    supplemental_only: bool = False,
+    edition_evidence: bool = False,
+    ranking: Sequence[SourcePolicyRead] = (),
+    publisher_names: PublisherNames | None = None,
     cache_first: bool = False,
     only_sources: frozenset[str] | None = None,
     excluded_crosslinks: frozenset[ExternalIdentityRef] = frozenset(),
@@ -108,7 +114,9 @@ async def fetch_metadata_snapshot(
         | ISSUE_PUBLICATION,
         MetadataEntityKind.STORY_ARC: ProviderStoryArcRead.model_fields.keys(),
     }[kind]
-    if not requested_fields or requested_fields - (fields & MetadataValues.model_fields.keys()):
+    if (
+        not requested_fields and not (supplemental_only and kind is MetadataEntityKind.ISSUE)
+    ) or requested_fields - (fields & MetadataValues.model_fields.keys()):
         raise ValueError("Choose supported metadata fields for this entity kind.")
     # Refresh must not mistake a fresh preview cache entry for an upstream check.
     reader = MetadataSourceRegistry(
@@ -123,6 +131,8 @@ async def fetch_metadata_snapshot(
         include_issue_contents=include_issue_contents,
     )
     policies = [runtime.policy for runtime in reader.runtime.values()]
+    # Filtering the readers must not demote the provider of an existing value.
+    policies.extend(policy for policy in ranking if policy.source not in reader.runtime)
     priority = FieldPriority(policies)
     candidates: list[MetadataCandidate] = []
     unnumbered: dict[MetadataSource, ProviderIssueRead] = {}
@@ -141,6 +151,7 @@ async def fetch_metadata_snapshot(
             replace_managed=replace_managed,
             parent_identities=parent_identities,
             fields=requested_fields,
+            publisher_names=publisher_names,
             offers=offers if local else None,
         )
 
@@ -280,7 +291,9 @@ async def fetch_metadata_snapshot(
         except TimeoutError:
             return MetadataFetch(status=SourceStatus.TIMEOUT)
 
-    while remaining and needed and asyncio.get_running_loop().time() < deadline:
+    while (
+        remaining and (needed or edition_evidence) and asyncio.get_running_loop().time() < deadline
+    ):
         offered = assemble(local=False)
         winners = {origin.field: origin.managed_source for origin in offered.origins}
         choices = []
@@ -305,6 +318,8 @@ async def fetch_metadata_snapshot(
             if eligible:
                 source = min(eligible, key=lambda source: rank(source, field))
                 choices.append((rank(source, field), source))
+        if edition_evidence and MetadataSource.GCD_LOCAL in remaining:
+            choices.append((rank(MetadataSource.GCD_LOCAL, "title"), MetadataSource.GCD_LOCAL))
         if not choices:
             break
         # Only leaders for still-needed fields can overlap. Fallbacks must wait

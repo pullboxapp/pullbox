@@ -5,7 +5,7 @@
 {% from "components/chip_bars.html" import workspace_tabs %}
 {% from "components/dropdown_select.html" import dropdown_select %}
 
-{% block title %}Enrich library metadata | {{ instance_name() }}{% endblock %}
+{% block title %}Refresh library metadata | {{ instance_name() }}{% endblock %}
 {% block page_title %}Utilities{% endblock %}
 {% block content_container_classes %}px-4 sm:px-6 pt-4 sm:pt-5{% endblock %}
 
@@ -13,6 +13,7 @@
 {% set url = "/utilities/enrich-metadata" %}
 {% set collection = by_publisher or whole_library %}
 {% set unfiltered = url ~ "?q=" ~ (query|urlencode) ~ ("&groups=" ~ fields.value if fields.value != "all" else "") %}
+{% if fields.managed %}{% set unfiltered = unfiltered ~ "&refresh_mode=managed" %}{% endif %}
 {% if catalog.value != "all" %}{% set unfiltered = unfiltered ~ "&catalog=" ~ catalog.value %}{% endif %}
 {% if by_publisher %}{% set unfiltered = unfiltered ~ "&by=publisher" %}{% endif %}
 {% if whole_library %}{% set unfiltered = unfiltered ~ "&by=library" %}{% endif %}
@@ -27,10 +28,11 @@
        keys: {{ field_groups|list|tojson }},
        chosen: {{ fields.keys|tojson }},
        catalog: {{ catalog.value|tojson }},
+       refreshMode: {{ fields.mode.value|tojson }},
        get groups() {
          return this.chosen.length === this.keys.length ? "all" : this.keys.filter(k => this.chosen.includes(k)).join(",");
        },
-       get changed() { return this.groups !== {{ fields.value|tojson }} || this.catalog !== {{ catalog.value|tojson }}; },
+       get changed() { return this.refreshMode !== {{ fields.mode.value|tojson }} || this.groups !== {{ fields.value|tojson }} || this.catalog !== {{ catalog.value|tojson }}; },
        get needsCastOrRatings() { return this.chosen.every(k => ["ratings", "appearances"].includes(k)); },
        get ready() { return this.chosen.length > 0 && !(this.catalog === "comicvine_local" && this.needsCastOrRatings); },
        {% if matches %}
@@ -39,9 +41,12 @@
        {% endif %}
        syncLinks(container) {
          const groups = this.groups;
+         const mode = this.refreshMode;
          const catalog = this.catalog;
          for (const link of container.querySelectorAll("a")) {
            const url = new URL(link.href);
+           if (mode === "managed") url.searchParams.set("refresh_mode", mode);
+           else url.searchParams.delete("refresh_mode");
            if (groups === "all") url.searchParams.delete("groups");
            else url.searchParams.set("groups", groups);
            if (catalog === "all") url.searchParams.delete("catalog");
@@ -51,8 +56,8 @@
        }
      }'>
   {{ utility_workflow_header(
-    "utilities-enrichment-header", "utilities-enrichment-back-link", "ENRICH",
-    "Fill missing fields from verified provider links. Offline by default. Comic files and series.json stay unchanged.",
+    "utilities-enrichment-header", "utilities-enrichment-back-link", "REFRESH",
+    "Review selected fields from verified provider links. Offline by default. Comic files and series.json stay unchanged.",
     "Library only", "db-check", accent="LIBRARY METADATA"
   ) }}
 
@@ -64,7 +69,7 @@
         <span class="text-sm text-pb-text-sec">Check for missing series details before previewing cached results.</span>
       </div>
     {% endif %}
-    <nav aria-label="Enrichment scope" hx-boost="true" hx-target="#enrichment" hx-select="#enrichment"
+    <nav aria-label="Refresh scope" hx-boost="true" hx-target="#enrichment" hx-select="#enrichment"
          x-effect="syncLinks($el)" :inert="!ready"
          hx-swap="outerHTML" hx-sync="#enrichment:drop" {% if preview %}hx-indicator="#enrich-loading"{% endif %}>
       {{ workspace_tabs("enrichment-scope", [
@@ -75,6 +80,19 @@
     {% if owned_only %}
       <p class="text-sm text-pb-text-sec">Only issues marked Owned are included. The series record stays unchanged.</p>
     {% endif %}
+    <fieldset class="space-y-2">
+      <legend class="utility-tool-section-label">Refresh mode</legend>
+      <div class="flex flex-wrap gap-3">
+        {% for value, label in [("missing","Missing values only"), ("managed","Refresh existing metadata")] %}
+          <label class="flex cursor-pointer items-center gap-2 text-sm">
+            <input type="radio" name="refresh-choice" value="{{ value }}" x-model="refreshMode" {% if fields.mode.value == value %}checked{% endif %}>
+            {{ label }}
+          </label>
+        {% endfor %}
+      </div>
+      <p class="text-sm text-pb-text-sec" x-show="refreshMode === 'missing'">Fill empty fields only. Saved values and intentional blanks stay unchanged.</p>
+      <p class="text-sm text-pb-text-sec" x-cloak x-show="refreshMode === 'managed'">Fill gaps and update provider-managed values using Metadata priority. Manual edits, locks and intentional blanks stay unchanged.</p>
+    </fieldset>
     <div class="space-y-2">
       <label class="utility-tool-section-label block" for="enrichment-catalog">Local catalog</label>
       {{ dropdown_select(
@@ -85,7 +103,7 @@
       <p class="text-sm text-pb-text-sec" x-cloak x-show="catalog === 'all'">Uses the provider priority for each field in Metadata settings.</p>
       <p class="text-sm text-pb-text-sec" x-cloak x-show="catalog === 'local_cached'">
         Includes unexpired Comic Vine, Metron and GCD API results in your configured priority.
-        {% if locg_cache_enabled %}LOCG (experimental) fills remaining gaps from verified links and fresh cached results only. No requests are sent to LOCG.{% endif %}
+        {% if locg_cache_enabled %}LOCG (experimental) contributes from verified links and fresh cached results only. No requests are sent to LOCG.{% endif %}
         {% if online_options %}Use Choose issues to check one API for remaining gaps.{% else %}Missing or expired results are not fetched.{% endif %}
         Content rating uses GCD Local and verified cached GCD API or Metron values.
       </p>
@@ -103,7 +121,7 @@
               data-label="{{ fields.label }}">{{ fields.label }}</span>
       </summary>
       <fieldset class="mt-3 space-y-3">
-        <legend class="sr-only">Fields to check for missing values</legend>
+        <legend class="sr-only">Fields to check</legend>
         <div class="flex flex-wrap gap-2">
           <button type="button" class="btn-ghost btn-sm" @click="chosen = [...keys]" :disabled="chosen.length === keys.length">Select all</button>
           <button type="button" class="btn-ghost btn-sm" @click="chosen = []" :disabled="!chosen.length">Clear all</button>
@@ -117,7 +135,7 @@
           {% endfor %}
         </div>
         <p class="text-sm text-pb-text-sec" x-show="chosen.includes('appearances')">
-          Characters, Teams, Locations and Universes are checked separately. Existing lists are never replaced or extended.
+          Characters, Teams, Locations and Universes are checked separately. <span x-show="refreshMode === 'missing'">Existing lists are never replaced or extended.</span>
         </p>
       </fieldset>
     </details>
@@ -127,6 +145,7 @@
             hx-get="{{ url }}" hx-target="#enrichment" hx-select="#enrichment" hx-swap="outerHTML"
             hx-push-url="true" hx-sync="#enrichment:drop" hx-indicator="#enrich-loading">
         <input type="hidden" name="groups" :value="groups">
+        <input type="hidden" name="refresh_mode" value="{{ fields.mode.value if fields.mode else 'missing' }}" :value="refreshMode">
         <input type="hidden" name="catalog" :value="catalog">
         <input type="hidden" name="q" value="{{ query }}">
         <input type="hidden" name="series_id" value="{{ series_id }}">
@@ -147,6 +166,7 @@
     <form action="{{ url }}" method="get" role="search">
       {% if by_publisher %}<input type="hidden" name="by" value="publisher">{% endif %}
       <input type="hidden" name="groups" value="{{ fields.value }}" :value="groups">
+      <input type="hidden" name="refresh_mode" value="{{ fields.mode.value if fields.mode else 'missing' }}" :value="refreshMode">
       <input type="hidden" name="catalog" value="{{ catalog.value }}" :value="catalog">
       {% if owned_only %}<input type="hidden" name="owned_only" value="true">{% endif %}
       <label class="utility-tool-section-label block" for="enrich-title">{{ "Publisher name" if by_publisher else "Series title" }}</label>
@@ -219,6 +239,7 @@
                 <input type="hidden" name="{{ 'publisher_id' if by_publisher else 'series_id' }}" value="{{ match.id }}">
                 {% endif %}
                 <input type="hidden" name="groups" value="{{ fields.value }}" :value="groups">
+                <input type="hidden" name="refresh_mode" value="{{ fields.mode.value if fields.mode else 'missing' }}" :value="refreshMode">
                 <input type="hidden" name="catalog" value="{{ catalog.value }}" :value="catalog">
                 {% if owned_only or whole_library %}<input type="hidden" name="owned_only" value="{{ owned_only|lower }}">{% endif %}
                 <button class="btn-primary btn-sm" type="submit">{{ "Preview library" if whole_library else "Preview publisher" if by_publisher else "Preview all owned issues" if owned_only else "Preview whole series" }}</button>
@@ -258,7 +279,7 @@
         <p class="text-sm text-pb-text-sec" role="status">No library issues in this series. The selected fields apply only to issues.</p>
       {% elif applied %}
       <p role="status" class="text-sm text-pb-success">
-        Filled {{ preview.proposal_count }} missing value{{ '' if preview.proposal_count == 1 else 's' }} in the library. Comic files and series.json were not changed.
+        {{ "Updated" if fields.managed else "Filled" }} {{ preview.proposal_count }} {{ "value" if fields.managed else "missing value" }}{{ '' if preview.proposal_count == 1 else 's' }} in the library. Comic files and series.json were not changed.
       </p>
       {% else %}
       {% set first = (page - 1) * page_size + 1 %}
@@ -271,7 +292,7 @@
           {{ "for the series and" if not owned_only and fields.includes_series else "for" }}
           {% if preview.issue_count > page_size %}{{ first }}{% if last != first %}&ndash;{{ last }}{% endif %} of {% endif %}{{ preview.issue_count }} {{ "owned " if owned_only else "" }}issue{{ "" if preview.issue_count == 1 else "s" }}.
         {% endif %}
-        <span class="text-pb-text-dim">Existing values, locks and intentional clears are excluded.</span>
+        <span class="text-pb-text-dim">{{ "Manual edits" if fields.managed else "Existing values" }}, locks and intentional clears are excluded.</span>
       </p>
       {% endif %}
       {% with records=preview.records, has_proposals=preview.proposal_count %}
@@ -284,13 +305,14 @@
               class="flex flex-wrap items-center justify-between gap-3">
           <input type="hidden" name="preview_token" value="{{ preview_token }}">
           <input type="hidden" name="groups" value="{{ fields.value }}">
+          <input type="hidden" name="refresh_mode" value="{{ fields.mode.value if fields.mode else 'missing' }}">
           <input type="hidden" name="catalog" value="{{ catalog.value }}">
           {% if owned_only %}<input type="hidden" name="owned_only" value="true">{% endif %}
           <input type="hidden" name="series_id" value="{{ series_id }}">
           <input type="hidden" name="page" value="{{ page }}">
           <input type="hidden" name="q" value="{{ query }}">
           <p class="text-sm text-pb-text-sec">Only the values shown on this page will be saved. Comic files and series.json stay unchanged.</p>
-          <button class="btn-primary" type="submit">Apply {{ preview.proposal_count }} missing value{{ '' if preview.proposal_count == 1 else 's' }}</button>
+          <button class="btn-primary" type="submit">Apply {{ preview.proposal_count }} {{ "change" if fields.managed else "missing value" }}{{ '' if preview.proposal_count == 1 else 's' }}</button>
         </form>
       {% endif %}
     {% endcall %}
@@ -306,8 +328,8 @@
     </nav>
   {% endif %}
   <div class="fixed inset-0 z-50 pointer-events-none">
-    {{ comicvine_search_loading("enrich-loading", "enrich-loading", label="Checking local catalogs", detail="Comparing missing fields for this series and its issues.") }}
-    {{ comicvine_search_loading("enrich-saving", "enrich-saving", label="Applying missing values", detail="Rechecking the preview before saving to the library.") }}
+    {{ comicvine_search_loading("enrich-loading", "enrich-loading", label="Checking local catalogs", detail="Comparing selected fields for this series and its issues.") }}
+    {{ comicvine_search_loading("enrich-saving", "enrich-saving", label="Applying reviewed values", detail="Rechecking the preview before saving to the library.") }}
   </div>
 </div>
 {% endblock %}

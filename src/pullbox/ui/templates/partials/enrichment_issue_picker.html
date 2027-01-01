@@ -20,6 +20,7 @@
         hx-disabled-elt="find button[type=submit]" hx-sync="this:drop" hx-target="#enrich-error-{{ match.id }}">
     <input type="hidden" name="series_id" value="{{ match.id }}">
     <input type="hidden" name="groups" value="{{ fields.value }}" :value="groups">
+    <input type="hidden" name="refresh_mode" value="{{ fields.mode.value if fields.mode else 'missing' }}" :value="refreshMode">
     <input type="hidden" name="catalog" value="{{ catalog.value }}" :value="catalog">
     {% if owned_only %}<input type="hidden" name="owned_only" value="true">{% endif %}
     <template x-for="id in picked" :key="id">

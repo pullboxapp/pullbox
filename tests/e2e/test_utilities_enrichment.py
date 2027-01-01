@@ -164,7 +164,18 @@ def test_field_groups_replace_stale_preview_before_apply(
     page = authed_page
     page.set_viewport_size({"width": 390, "height": 844})
     page.goto(f"{seeded_server}/utilities/enrich-metadata?series_id={sid}&owned_only=true")
+    missing = page.get_by_role("radio", name="Missing values only")
+    managed = page.get_by_role("radio", name="Refresh existing metadata")
+    expect(missing).to_be_checked()
     original = page.get_by_role("button", name="Apply 2 missing values")
+    expect(original).to_be_visible()
+    managed.check()
+    expect(original).to_be_hidden()
+    page.get_by_role("button", name="Update preview").click()
+    expect(page.get_by_role("columnheader", name="Current value")).to_be_visible()
+    expect(managed).to_be_checked()
+    missing.check()
+    page.get_by_role("button", name="Update preview").click()
     expect(original).to_be_visible()
     picker = page.locator("#enrichment summary", has_text="Field groups")
     expect(picker).to_be_visible()
@@ -874,7 +885,7 @@ def test_entire_library_owned_preview_and_apply(
     page.get_by_role("button", name="Preview again").click()
     expect(job).to_contain_text("0 suggested values")
     expect(job).to_contain_text(f"{owned} of {owned} records processed")
-    page.get_by_role("link", name="Enrich library metadata", exact=True).click()
+    page.get_by_role("link", name="Refresh library metadata", exact=True).click()
     expect(page.get_by_role("button", name="Preview library", exact=True)).to_be_visible()
     expect(page.get_by_test_id("enrichment-work-estimate")).to_contain_text(
         f"Records to check: {owned}"
@@ -995,7 +1006,7 @@ def test_run_history_filters_and_reopens_saved_results(authed_page, seeded_serve
     seeded_server.run_on_server(newer_runs())
     page.set_viewport_size({"width": 390, "height": 844})
     page.goto(base)
-    history = page.get_by_role("region", name="Enrichment runs")
+    history = page.get_by_role("region", name="Refresh runs")
     expect(history).to_be_visible()
     posts = []
     page.on(

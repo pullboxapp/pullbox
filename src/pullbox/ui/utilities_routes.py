@@ -43,7 +43,6 @@ from pullbox.services import (
 from pullbox.services.library_artwork import CoverQueue
 from pullbox.services.metadata_baselines import MetadataBaselineConflictError
 from pullbox.services.metadata_enrichment import (
-    FIELD_GROUPS,
     PAGE_SIZE,
     EnrichmentCatalog,
     EnrichmentFields,
@@ -671,12 +670,15 @@ async def _enrichment_filters(request: Request) -> tuple[EnrichmentFields, Enric
         values = data.getlist(key)
         if not values:
             return "all"
-        if len(values) != 1 or not isinstance(values[0], str) or len(values[0]) > 90:
+        if len(values) != 1 or not isinstance(values[0], str) or len(values[0]) > 180:
             raise HTTPException(422, "Invalid enrichment selection.")
         return values[0]
 
     try:
-        fields = EnrichmentFields.parse(selection("groups"))
+        fields = EnrichmentFields.parse(
+            selection("groups"),
+            mode=selection("refresh_mode") if "refresh_mode" in data else "missing",
+        )
         catalog = EnrichmentCatalog(selection("catalog"))
     except ValueError as exc:
         raise HTTPException(
@@ -810,7 +812,12 @@ async def utilities_enrichment(
             series_id=series_id,
             owned_only=owned_only,
             fields=fields,
-            field_groups=FIELD_GROUPS,
+            field_groups=fields.groups,
+            series_groups=[
+                key
+                for key in fields.groups
+                if EnrichmentFields((key,), fields.mode).includes_series
+            ],
             catalog=catalog,
             catalog_options=[(c.value, c.label) for c in EnrichmentCatalog],
             locg_cache_enabled=locg_cache_enabled(),
@@ -827,7 +834,6 @@ async def utilities_enrichment(
                 owned_only=owned_only,
                 by=by,
             ),
-            series_groups=[key for key in FIELD_GROUPS if EnrichmentFields((key,)).includes_series],
             run_history=history,
             run_timestamp=_utility_history_timestamp_label,
             preview=preview,
@@ -1988,6 +1994,8 @@ async def preview_whole_series(
         url = f"{_ENRICHMENT}?series_id={series_id}"
         if owned_only:
             url += "&owned_only=true"
+        if fields.managed:
+            url += "&refresh_mode=managed"
         if fields.value != "all":
             url += f"&groups={fields.value}"
         if catalog != EnrichmentCatalog.ALL:
@@ -2138,7 +2146,12 @@ async def apply_utilities_enrichment(
             series_id=series_id,
             owned_only=owned_only,
             fields=fields,
-            field_groups=FIELD_GROUPS,
+            field_groups=fields.groups,
+            series_groups=[
+                key
+                for key in fields.groups
+                if EnrichmentFields((key,), fields.mode).includes_series
+            ],
             catalog=catalog,
             catalog_options=[(c.value, c.label) for c in EnrichmentCatalog],
             locg_cache_enabled=locg_cache_enabled(),

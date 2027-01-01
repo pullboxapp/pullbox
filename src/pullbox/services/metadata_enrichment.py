@@ -1,4 +1,4 @@
-"""Fill missing library values from exact provider links, never files."""
+"""Preview and update library fields from exact provider links, never files."""
 
 import hashlib
 import json
@@ -33,7 +33,7 @@ from pullbox.schemas.metadata_sources import (
     SourcePolicyRead,
     SourceStatus,
 )
-from pullbox.services import locg_enrichment
+from pullbox.services import library_refresh, locg_enrichment
 from pullbox.services.character_registry import index_issue_cast, issue_credits
 from pullbox.services.gcd_edition_fallback import LOCAL_MISSES, MissingEditionEvidenceError
 from pullbox.services.gcd_unnumbered import (
@@ -41,8 +41,16 @@ from pullbox.services.gcd_unnumbered import (
     recheck_standalone_issue,
     verify_standalone_issue,
 )
+from pullbox.services.library_refresh import FieldGroup, RefreshMode
 from pullbox.services.metadata_acceptance import (
     ISSUE_LABELS as _ISSUE,
+)
+from pullbox.services.metadata_acceptance import (
+    ISSUE_SUPPLEMENTAL,
+    Decision,
+    accepted_fields,
+    project_fields,
+    source_decision,
 )
 from pullbox.services.metadata_acceptance import (
     ISSUE_WITH_APPEARANCES as _ENRICH_ISSUE,
@@ -54,15 +62,10 @@ from pullbox.services.metadata_acceptance import (
     SERIES_SUPPLEMENTAL as SUPPLEMENTAL_SERIES_FIELDS,
 )
 from pullbox.services.metadata_acceptance import (
-    Decision,
-    accepted_fields,
-    project_missing,
-    source_decision,
-)
-from pullbox.services.metadata_acceptance import (
     missing_fields as _missing_fields,
 )
 from pullbox.services.metadata_assembly import (
+    RATING_REVIEW,
     assemble_metadata,
     fill_issue_title,
     missing_metadata_value,
@@ -71,6 +74,13 @@ from pullbox.services.metadata_assembly import (
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
+from pullbox.services.metadata_edition_refresh import (
+    PRICE_REVIEW,
+    EditionOffer,
+    apply_verified_editions,
+    provider_offers,
+)
+from pullbox.services.metadata_editions import EDITION_FIELDS
 from pullbox.services.metadata_issue_collection import matches_identity
 from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_refresh_snapshot import (
@@ -140,12 +150,7 @@ def cached_policies(policies: Sequence[SourcePolicyRead]) -> list[SourcePolicyRe
     ]
 
 
-@dataclass(frozen=True)
-class FieldGroup:
-    label: str
-    fields: tuple[str, ...]
-
-
+# Persisted pre-Refresh runs and automatic linking have a narrower approval scope.
 FIELD_GROUPS = {
     "titles": FieldGroup("Titles and summaries", ("sort_title", "description", "title")),
     "publication": FieldGroup(
@@ -174,33 +179,65 @@ FIELD_GROUPS = {
 class EnrichmentFields:
     keys: tuple[str, ...] = tuple(FIELD_GROUPS)
 
+    mode: RefreshMode | None = None
+
     @classmethod
-    def parse(cls, value: str) -> "EnrichmentFields":
-        if value == "all":
-            return cls()
-        selected = value.split(",")
-        keys = tuple(k for k in FIELD_GROUPS if k in selected)
+    def parse(cls, value: str, *, mode: str | None = None) -> "EnrichmentFields":
+        selected_mode = RefreshMode(mode) if mode is not None else None
+        groups = library_refresh.GROUPS if selected_mode else FIELD_GROUPS
+        selected = list(groups) if value == "all" else value.split(",")
+        keys = tuple(k for k in groups if k in selected)
         if len(keys) != len(selected):
             raise ValueError("Choose at least one valid field group.")
-        return cls(keys)
+        return cls(keys, selected_mode)
+
+    @property
+    def groups(self) -> dict[str, FieldGroup]:
+        return library_refresh.GROUPS if self.mode else FIELD_GROUPS
+
+    @property
+    def managed(self) -> bool:
+        return self.mode == RefreshMode.MANAGED
+
+    @property
+    def config(self) -> dict[str, str]:
+        return {"refresh_mode": self.mode.value} if self.mode else {}
 
     @property
     def value(self) -> str:
-        return "all" if self.keys == tuple(FIELD_GROUPS) else ",".join(self.keys)
+        return "all" if self.keys == tuple(self.groups) else ",".join(self.keys)
 
     @property
     def label(self) -> str:
         if self.value == "all":
             return "All fields"
-        return ", ".join(FIELD_GROUPS[key].label for key in self.keys)
+        return ", ".join(self.groups[key].label for key in self.keys)
 
     @property
     def allowed(self) -> frozenset[str]:
-        return frozenset(field for key in self.keys for field in FIELD_GROUPS[key].fields)
+        return frozenset(field for key in self.keys for field in self.groups[key].fields)
 
     @property
     def includes_series(self) -> bool:
-        return not self.allowed.isdisjoint(_SERIES)
+        return not self.allowed.isdisjoint(
+            library_refresh.SERIES_FIELD_LABELS if self.mode else _SERIES
+        )
+
+    def eligible(
+        self,
+        state: SeriesRefreshState,
+        record: RefreshEntityState,
+        parent: RefreshEntityState | None,
+        classified: bool,
+    ) -> frozenset[str]:
+        if self.mode:
+            return library_refresh.selection(
+                record, parent, self.allowed, self.mode, classified=classified, state=state
+            )
+        return (
+            _missing_fields(record, _ENRICH_ISSUE if parent else _SERIES, classified=classified)
+            & self.allowed
+        )
 
 
 ALL_FIELDS = EnrichmentFields()
@@ -212,6 +249,7 @@ class Proposal:
     field: str
     value: str
     source: str
+    previous: str | None = None
 
 
 @dataclass(frozen=True)
@@ -270,6 +308,8 @@ def _signer(
     owned_only: bool, fields: EnrichmentFields, catalog: EnrichmentCatalog
 ) -> URLSafeTimedSerializer:
     salt = "metadata-enrichment-owned-page-v1" if owned_only else "metadata-enrichment-page-v1"
+    if fields.mode:
+        salt += "-refresh-" + fields.mode.value
     if fields.value != "all":
         salt += "-" + fields.value
     if catalog != EnrichmentCatalog.ALL:
@@ -306,6 +346,7 @@ class EnrichmentPreview:
         # Bind the native values (not truncated display strings) and their sources.
         # Fresh observation times change on every read and are not part of consent.
         state = _SELECTION.dump_python(self.selection, mode="json")
+        state.update(self.fields.config)
         if self.fields.value != "all":
             state["groups"] = self.fields.value
         if self.catalog != EnrichmentCatalog.ALL:
@@ -358,11 +399,14 @@ def _fill_snapshot(
     changes: list[Proposal],
     *,
     classified: bool = False,
+    managed: bool = False,
     offers: dict[str, dict[str, int]] | None = None,
 ) -> MetadataBaselineWrite:
     """Merge only reviewed fields; do not adopt new crosswalks or relabel other edits."""
     keys = frozenset(item.key for item in changes)
-    snapshot = project_missing(record, proposed, keys, classified=classified)
+    snapshot = project_fields(
+        record, proposed, keys, classified=classified, missing_only=not managed
+    )
     if offers is not None:
         offers = {k: v for k, v in offers.items() if k in keys}
     return MetadataBaselineWrite(record.local_id, snapshot, record.baseline_revision, offers=offers)
@@ -373,7 +417,11 @@ def _display(key: str, value: object) -> str:
         return language_label(value)
     if isinstance(value, ContentRating):
         return value.label
+    if isinstance(value, bool):
+        return "Yes" if value else "No"
     if isinstance(value, tuple):
+        if key == "prices":
+            return "; ".join(p.label() for p in value)
         if value and isinstance(value[0], str):
             return "; ".join(value)
         if value and isinstance(value[0], IssueUniverseEntry):
@@ -388,11 +436,12 @@ def _proposals(
     allowed: frozenset[MetadataSource],
     *,
     cached: bool = False,
+    labels: dict[str, str] | None = None,
 ) -> list[Proposal]:
     sources = {origin.field: origin.managed_source for origin in snapshot.origins}
     changes = []
     fields = _ENRICH_ISSUE if snapshot.entity_kind == MetadataEntityKind.ISSUE else _SERIES
-    for key, name in fields.items():
+    for key, name in (labels or fields).items():
         source = sources.get(key)
         value = getattr(snapshot.values, key)
         if key not in missing or source not in allowed or missing_metadata_value(value):
@@ -500,6 +549,9 @@ async def _preview_record(
     only_issue: bool,
     classified: bool = False,
     locg: locg_enrichment.Evidence | None = None,
+    fields: EnrichmentFields = ALL_FIELDS,
+    state: SeriesRefreshState | None = None,
+    locg_edition: EditionOffer | None = None,
     db: AsyncSession | None = None,
 ) -> RecordPreview:
     number = record.values.issue_number_text
@@ -508,6 +560,8 @@ async def _preview_record(
         _missing_fields(record, _ENRICH_ISSUE if parent else _SERIES, classified=classified)
         & allowed
     )
+    if state and fields.mode:
+        missing = fields.eligible(state, record, parent, classified) & allowed
     if not parent:
         # Local catalogs cannot supply series genres. An absent Metron cache
         # should not turn that optional field into an unrelated link request.
@@ -530,16 +584,20 @@ async def _preview_record(
     # An optional list alone shouldn't turn an otherwise complete issue into
     # a new provider-link task in the default workflow.
     link_gaps = (
-        missing.difference(APPEARANCE_GROUP, {"keywords"})
-        if allowed == ALL_FIELDS.allowed
-        else missing
+        missing.difference(APPEARANCE_GROUP, {"keywords"}) if fields.value == "all" else missing
     )
+    if fields.mode and fields.value == "all":
+        # Optional printing and publication facts alone should not prompt relinking.
+        link_gaps = link_gaps.intersection(_ISSUE if parent else _SERIES)
+    if fields.managed:
+        link_gaps = _missing_fields(record, link_gaps, classified=classified)
     links = {ref.namespace for ref in record.identities}
     if parent:
         links.intersection_update(ref.namespace for ref in parent.identities)
     cached = await _cached_details(reader, record, parent, only_issue=only_issue)
     if (
         not cached
+        and not (locg_edition and missing & EDITION_FIELDS)
         and not (locg and missing.intersection(locg))
         and not any(
             source in _LOCAL and source.identity_namespace in links for source in reader.runtime
@@ -606,12 +664,18 @@ async def _preview_record(
             outcome=decision,
         )
     try:
+        native = missing.difference(ISSUE_SUPPLEMENTAL, EDITION_FIELDS) if parent else missing
         fetched = await fetch_metadata_snapshot(
             reader,
             MetadataEntityKind.ISSUE if parent else MetadataEntityKind.SERIES,
             record.identities,
             now=datetime.now(UTC),
-            requested_fields=missing,
+            requested_fields=native,
+            supplemental_only=not native,
+            edition_evidence=bool(parent and missing & EDITION_FIELDS),
+            ranking=state.policies if state and fields.mode else (),
+            publisher_names=state.publisher_names if state and fields.mode else None,
+            replace_managed=fields.managed,
             initial_candidates=cached,
             current=record.values,
             previous=record.baseline,
@@ -656,12 +720,18 @@ async def _preview_record(
 
     snapshot = fetched.snapshot
     policies = [runtime.policy for runtime in reader.runtime.values()]
+    if state and fields.mode:
+        policies.extend(p for p in state.policies if p.source not in reader.runtime)
     offers = {field: ranks.copy() for field, ranks in fetched.offers.items()}
     if locg:
         note_locg_offers(
             offers,
             snapshot.entity_kind,
-            {key: value for key, (_, value) in locg.items() if key in missing and key != "title"},
+            {
+                key: value
+                for key, (_, value) in locg.items()
+                if key in missing and (not parent or key != "title")
+            },
             policies,
         )
         # The parent synopsis is only a fallback for a standalone book.
@@ -671,8 +741,8 @@ async def _preview_record(
             else missing
         )
         snapshot = locg_enrichment.fill(snapshot, locg, permitted, policies)
+    profiles = [p for p in fetched.candidates if isinstance(p, ProviderIssueRead)]
     if parent and "title" in missing and not snapshot.values.title:
-        profiles = [p for p in fetched.candidates if isinstance(p, ProviderIssueRead)]
         story = (locg or {}).get("title")
         snapshot = fill_issue_title(
             snapshot,
@@ -682,15 +752,45 @@ async def _preview_record(
             locg_checked=story[0] if story else None,
             inferred=await gcd_inferences(db, record.local_id, profiles) if db else frozenset(),
         )
+    if parent and missing & EDITION_FIELDS:
+        editions = provider_offers(
+            profiles, datetime.now(UTC), reviewed_gcd=record.gcd_edition is not None
+        )
+        if locg_edition:
+            editions.append(locg_edition)
+        snapshot = apply_verified_editions(snapshot, editions, policies)
+    if (
+        state
+        and parent
+        and "imprint" in missing
+        and parent.values.publisher
+        and snapshot.values.imprint
+    ):
+        imprint = state.publisher_names.imprint(parent.values.publisher, snapshot.values.imprint)
+        snapshot = snapshot.model_copy(
+            update={"values": snapshot.values.model_copy(update={"imprint": imprint})}
+        )
+    notices = []
+    if fields.mode:
+        if "prices" in missing and PRICE_REVIEW in snapshot.diagnostics:
+            notices.append("Conflicting cover prices. Review the edition in Edit metadata.")
+        if "content_rating" in missing and RATING_REVIEW in snapshot.diagnostics:
+            notices.append("Review the content rating in Edit metadata.")
     missing = accepted_fields(
-        record, snapshot, selected=missing, missing_only=True, classified=classified
+        record, snapshot, selected=missing, missing_only=not fields.managed, classified=classified
     )
-    changes = _proposals(snapshot, missing, frozenset(reader.runtime), cached=bool(cached))
-    if locg:
-        labels = _ENRICH_ISSUE if parent else _SERIES
+    labels = library_refresh.ISSUE_LABELS if parent else library_refresh.SERIES_FIELD_LABELS
+    changes = _proposals(
+        snapshot,
+        missing,
+        frozenset(reader.runtime),
+        cached=bool(cached),
+        labels=labels if fields.mode else None,
+    )
+    if locg or locg_edition:
         for origin in snapshot.origins:
             key = origin.field
-            if key in missing and key in locg and origin.copied_from == "locg":
+            if key in missing and origin.copied_from == "locg":
                 changes.append(
                     Proposal(
                         key,
@@ -699,7 +799,13 @@ async def _preview_record(
                         "LOCG (cached)",
                     )
                 )
-    notices = []
+    if fields.managed:
+        changes = [
+            replace(p, previous=_display(p.key, value))
+            if not missing_metadata_value(value := getattr(record.values, p.key))
+            else p
+            for p in changes
+        ]
     decisions = set()
     api_verified = any(c.source == MetadataSource.GCD_API_V2 for c in fetched.candidates)
     for outcome in fetched.outcomes:
@@ -726,7 +832,9 @@ async def _preview_record(
         label,
         tuple(changes),
         " ".join(notices),
-        _fill_snapshot(record, snapshot, changes, offers=offers, classified=classified)
+        _fill_snapshot(
+            record, snapshot, changes, offers=offers, classified=classified, managed=fields.managed
+        )
         if changes
         else None,
         next(
@@ -744,7 +852,7 @@ async def _preview_record(
             for item in fetched.candidates
             if isinstance(item, ProviderIssueRead) and issue_credits(item)
         )
-        if changes and "characters" in allowed
+        if changes and ("characters" in missing if fields.mode else "characters" in allowed)
         else (),
     )
 
@@ -855,6 +963,7 @@ async def preview_series_enrichment(
     members = {issue.local_id: issue for issue in selected.state.issues}
     allowed = fields.allowed
     locg = {}
+    editions: dict[int, EditionOffer] = {}
     if (
         use_cache
         and locg_cache_enabled()
@@ -864,20 +973,28 @@ async def preview_series_enrichment(
         )
     ):
         gaps = {
-            pk: _missing_fields(member, _ENRICH_ISSUE, classified=pk in selected.classified_ids)
-            & allowed
+            pk: fields.eligible(selected.state, member, parent, pk in selected.classified_ids)
             for pk, member in members.items()
         }
         if include_parent and not target:
-            gaps[0] = _missing_fields(parent, _SERIES, classified=False) & allowed
-        locg = await locg_enrichment.read_cached(session, selected.state, gaps)
+            gaps[0] = fields.eligible(selected.state, parent, None, False)
+        locg = await locg_enrichment.read_cached(
+            session, selected.state, gaps, editions=editions if fields.mode else None
+        )
     await session.rollback()
     if catalog == EnrichmentCatalog.COMICVINE:
         allowed = allowed.difference(APPEARANCE_GROUP, {"content_rating"})
     records = []
     if include_parent and not target:
         series = await _preview_record(
-            reader, parent, None, allowed=allowed, only_issue=False, locg=locg.get(0)
+            reader,
+            parent,
+            None,
+            allowed=allowed,
+            only_issue=False,
+            locg=locg.get(0),
+            fields=fields,
+            state=selected.state,
         )
         records.append(replace(series, library_target=0))
     # Comic Vine Local admits only two reads. Leave a slot for normal browsing.
@@ -890,6 +1007,9 @@ async def preview_series_enrichment(
             only_issue=selected.total == 1,
             classified=pk in selected.classified_ids,
             locg=locg.get(pk),
+            fields=fields,
+            state=selected.state,
+            locg_edition=editions.get(pk),
             db=session,
         )
         records.append(replace(issue, library_target=pk))
@@ -923,7 +1043,11 @@ async def preview_online_gaps(
         raise ValueError("Online lookup requires a selected issue and cached results.")
     (record,) = offline.records
     (issue,) = selected.state.issues
-    missing = _missing_fields(issue, _ENRICH_ISSUE, classified=bool(selected.classified_ids))
+    missing = _missing_fields(
+        issue,
+        library_refresh.ISSUE_LABELS if offline.fields.mode else _ENRICH_ISSUE,
+        classified=bool(selected.classified_ids),
+    )
     remaining = (
         (missing & offline.fields.allowed) - {"content_rating"} - {p.key for p in record.proposals}
     )
@@ -1160,7 +1284,7 @@ async def save_reviewed_enrichment(
         ):
             raise ValueError("The library changed during the catalog check.")
 
-        await _save_records(session, series, issues, preview.records)
+        await _save_records(session, series, issues, preview.records, mode=preview.fields.mode)
 
 
 async def _save_records(
@@ -1168,6 +1292,8 @@ async def _save_records(
     series: Series,
     issues: dict[int, Issue],
     records: tuple[RecordPreview, ...],
+    *,
+    mode: RefreshMode | None = None,
 ) -> None:
     writes = []
     credits = {}
@@ -1177,7 +1303,10 @@ async def _save_records(
             continue
         fields = {p.key for p in record.proposals}
         if write.snapshot.entity_kind == MetadataEntityKind.SERIES:
-            await _fill_series(session, series, write.snapshot, fields)
+            if mode:
+                await library_refresh.apply_series(session, series, write.snapshot.values, fields)
+            else:
+                await _fill_series(session, series, write.snapshot, fields)
         else:
             for profile in record.cast_profiles:
                 await index_issue_cast(session, write.local_id, profile)
@@ -1190,12 +1319,15 @@ async def _save_records(
                 await recheck_standalone_issue(
                     session, reader, series.id, write.local_id, record.unnumbered
                 )
-            _fill_issue(issues[write.local_id], write.snapshot, fields)
+            if mode:
+                library_refresh.apply_issue(issues[write.local_id], write.snapshot.values, fields)
+            else:
+                _fill_issue(issues[write.local_id], write.snapshot, fields)
             if "credits" in fields:
                 credits[write.local_id] = write.snapshot.values.credits
         writes.append(write)
     await write_issue_credits(session, credits)
-    await save_metadata_baselines(session, writes, workflow="enrich")
+    await save_metadata_baselines(session, writes, workflow="refresh" if mode else "enrich")
     await session.flush()
 
 

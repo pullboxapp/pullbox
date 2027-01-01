@@ -315,7 +315,7 @@ async def test_gcd_credit_and_rating_fill_is_atomic(
         original = metadata_enrichment.save_metadata_baselines
 
         async def fail_after_write(session, writes, *, workflow):
-            assert workflow == "enrich"
+            assert workflow == "refresh"
             await original(session, writes, workflow=workflow)
             raise ValueError("Synthetic failure after a flush")
 
@@ -352,3 +352,16 @@ async def test_gcd_credit_and_rating_fill_is_atomic(
             assert {
                 o.field for o in snapshot.snapshot.origins if o.source == MetadataSource.GCD_LOCAL
             } == ({"credits"} if classified else {"credits", "content_rating"})
+
+
+@pytest.mark.parametrize(("original", "forged"), [("missing", "managed"), ("managed", "missing")])
+async def test_refresh_page_approval_cannot_change_mode(
+    authenticated_client, sec_db, original, forged
+):
+    sid = await seed(sec_db)
+    data = await preview(authenticated_client, sid, groups="pages", refresh_mode=original)
+    response = await submit(authenticated_client, {**data, "refresh_mode": forged})
+    assert "Nothing was saved" in response.text
+    async with sec_db() as db:
+        assert (await db.scalar(select(Issue))).page_count is None
+        assert await db.scalar(select(IssueMetadataBaseline)) is None

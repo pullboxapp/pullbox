@@ -81,6 +81,61 @@ async def whole(client, sid):
     return await post(client, URL + "/whole", series_id=sid)
 
 
+async def test_library_refresh_default_and_explicit_managed_apply(
+    authenticated_client, sec_db, manager, monkeypatch
+):
+    client = authenticated_client
+    sid = await seed(sec_db)
+    home = await client.get(URL)
+    assert "Refresh library metadata" in home.text and "Missing values only" in home.text
+    assert "Refresh existing metadata" in home.text and "Verified edition" in home.text
+    form = {"series_id": sid, "groups": "pages", "catalog": "all"}
+    job = await post(client, URL + "/whole", **form)
+    await manager.dispatch_next()
+    receipt = await apply(client, job)
+    await manager.dispatch_next()
+    assert "Filled 1 missing value" in (await client.get(receipt)).text
+    old = ComicVineLocalSource.issue
+
+    async def newer(self, identifier, **kw):
+        result = await old(self, identifier, **kw)
+        return result.model_copy(update={"data": result.data.model_copy(update={"page_count": 41})})
+
+    monkeypatch.setattr(ComicVineLocalSource, "issue", newer)
+    missing = await post(client, URL + "/whole", **form, refresh_mode="missing")
+    await manager.dispatch_next()
+    assert 'name="preview_token"' not in (await client.get(missing)).text
+    refresh = await post(client, URL + "/whole", **form, refresh_mode="managed")
+    await manager.dispatch_next()
+    preview = await client.get(refresh)
+    assert "Refresh existing metadata" in preview.text and "Current value" in preview.text
+    assert "Apply 1 change" in preview.text
+    async with sec_db() as db:
+        assert (await db.scalar(select(Issue))).page_count == 37
+    applied = await apply(client, refresh)
+    await manager.dispatch_next()
+    assert "Updated 1 value" in (await client.get(applied)).text
+    async with sec_db() as db:
+        issue = await db.scalar(select(Issue))
+        assert issue.page_count == 41 and issue.description is None and issue.title == "Already set"
+        assert (await db.get(Series, sid)).description is None
+        assert all(
+            j.job_type == "metadata_enrichment" for j in await db.scalars(select(UtilityJob))
+        )
+
+
+@pytest.mark.parametrize("mode", ["", "replace", ["managed", "missing"]])
+async def test_library_refresh_rejects_ambiguous_modes(authenticated_client, sec_db, manager, mode):
+    sid = await seed(sec_db)
+    client = authenticated_client
+    response = await client.post(
+        URL + "/whole", data={"series_id": sid, "refresh_mode": mode}, headers=headers(client)
+    )
+    assert response.status_code == 422
+    async with sec_db() as db:
+        assert not await db.scalar(select(UtilityJob))
+
+
 async def apply(client, path):
     response = await client.get(path)
     proof = re.search(r'name="preview_token" value="([^"]+)"', response.text)

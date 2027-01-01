@@ -27,13 +27,13 @@
 {% set selection = path ~ ("?scope=library" if whole_library else "?series_id=" ~ series_id if series_id else "?q=" ~ (query|urlencode)) %}
 <div id="profile-enrichment" class="utilities-tool-page space-y-6" hx-boost="false">
   {{ utility_workflow_header(
-    "utilities-enrichment-header", "utilities-enrichment-back-link", "ENRICH",
+    "utilities-enrichment-header", "utilities-enrichment-back-link", "REFRESH",
     "Find missing creator credits on verified issue links. Previewing never contacts providers." if creator_credits else
     "Fetch missing creator profiles or refresh saved ones from GCD Local or Metron. Previewing uses only your library." if creator_profiles else
     "Compare creator profiles using saved credits only. Review each provider separately." if creator_matches else
     "Compare LOCG characters with other providers using saved library credits only." if character_matches else
     "Find character credits missing from verified issue links. Previewing never contacts providers." if character_appearances else "Fetch missing Metron profiles or refresh saved ones. Previewing uses only your library.",
-    heading, "db-check", accent="LIBRARY METADATA", back_href=url, back_label="Enrich library metadata"
+    heading, "db-check", accent="LIBRARY METADATA", back_href=url, back_label="Refresh library metadata"
   ) }}
   {% call section_card(class_name="utility-workspace-shell", body_class="utility-workspace-body utility-tool-body") %}
     {% include "partials/enrichment_modes.html" %}

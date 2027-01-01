@@ -254,7 +254,9 @@ class EnrichmentExecutor(JobExecutor):
                     series_id,
                     target=target["id"],
                     owned_only=job_config.get("owned_only", False),
-                    fields=EnrichmentFields.parse(job_config.get("groups", "all")),
+                    fields=EnrichmentFields.parse(
+                        job_config.get("groups", "all"), mode=job_config.get("refresh_mode")
+                    ),
                     catalog=EnrichmentCatalog(job_config.get("catalog", "all")),
                 )
                 if (

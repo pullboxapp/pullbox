@@ -2,12 +2,13 @@
 {% set run_url = url ~ "?" %}
 {% if owned_only %}{% set run_url = run_url ~ "owned_only=true&" %}{% endif %}
 {% if catalog.value != "all" %}{% set run_url = run_url ~ "catalog=" ~ catalog.value ~ "&" %}{% endif %}
+{% if fields.managed %}{% set run_url = run_url ~ "refresh_mode=managed&" %}{% endif %}
 {% if fields.value != "all" %}{% set run_url = run_url ~ "groups=" ~ fields.value ~ "&" %}{% endif %}
 {% set run_url = run_url ~ "runs=" %}
 {% set labels = {"all": "All runs", "preview": "Previews", "recheck": "Rechecks", "apply": "Apply"} %}
 <section id="enrichment-runs" aria-labelledby="enrichment-runs-title">
   {% call section_card(class_name="utility-workspace-shell", body_class="utility-workspace-body utility-tool-body") %}
-    <h2 id="enrichment-runs-title" class="section-title-plain">Enrichment runs</h2>
+    <h2 id="enrichment-runs-title" class="section-title-plain">Refresh runs</h2>
     {% set tabs = [] %}
     {% for key, label in labels.items() %}
       {% set _ = tabs.append({
@@ -16,7 +17,7 @@
         "count_active_class": "count-badge-neutral"
       }) %}
     {% endfor %}
-    <nav aria-label="Filter enrichment runs" hx-boost="true" hx-target="#enrichment-runs"
+    <nav aria-label="Filter refresh runs" hx-boost="true" hx-target="#enrichment-runs"
          hx-select="#enrichment-runs" hx-swap="outerHTML settle:0ms show:none" hx-sync="#enrichment-runs:replace">
       {{ workspace_tabs("enrichment-run-filters", tabs, classes="flex flex-wrap items-center gap-2") }}
     </nav>

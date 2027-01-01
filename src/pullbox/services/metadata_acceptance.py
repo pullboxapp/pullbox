@@ -125,14 +125,29 @@ def project_missing(
     *,
     classified: bool = False,
 ) -> MetadataSnapshot:
+    return project_fields(record, proposed, keys, missing_only=True, classified=classified)
+
+
+def project_fields(
+    record: RefreshEntityState,
+    proposed: MetadataSnapshot,
+    keys: frozenset[str],
+    *,
+    missing_only: bool,
+    classified: bool,
+) -> MetadataSnapshot:
     """Only reviewed fields cross the write boundary, not new identities or artwork."""
     if keys != accepted_fields(
-        record, proposed, selected=keys, missing_only=True, classified=classified
+        record, proposed, selected=keys, missing_only=missing_only, classified=classified
     ):
-        raise ValueError("The selected metadata is no longer missing.")
+        raise ValueError(
+            "The selected metadata is no longer missing."
+            if missing_only
+            else "The metadata changed."
+        )
     old = record.baseline
     values = old.values if old else record.values
-    origins = old.origins if old else ()
+    origins = tuple(o for o in old.origins if o.field not in keys) if old else ()
     observed = old.observed_identities if old else ()
     verified = {ref.namespace for ref in record.identities}
     return MetadataSnapshot(

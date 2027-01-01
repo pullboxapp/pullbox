@@ -11,6 +11,7 @@ from pullbox.services.locg_cache import LocgStore
 from pullbox.services.metadata_credits import read_issue_credits
 from pullbox.services.metadata_enrichment import (
     EnrichmentCatalog,
+    EnrichmentFields,
     preview_series_enrichment,
     save_reviewed_enrichment,
 )
@@ -51,7 +52,12 @@ async def test_cached_siblings_during_hold(identity_probe_db, monkeypatch):
     )
     await store.save_page(CatalogPage(series_id=70, offset=0, total=3, items=rows), "active")
     for n, row in enumerate(rows, 1):
-        detail = IssueDetails(page_count=20 + n, credits=[{"name": "A. Writer", "role": "Writer"}])
+        detail = IssueDetails(
+            story_titles=("A Story",),
+            upc="75960621641300111",
+            page_count=20 + n,
+            credits=[{"name": "A. Writer", "role": "Writer"}],
+        )
         await store.save_detail(70, row, detail, datetime.now(UTC))
     await store.finish(await store.reserve("Catalog"), 403, hold=True)
     before = await store.diagnostics()
@@ -75,4 +81,21 @@ async def test_cached_siblings_during_hold(identity_probe_db, monkeypatch):
         )
         credits = await read_issue_credits(db, ids)
         assert credits == {pk: detail.credits for pk in ids[:2]}
+    async with factory() as db:
+        preview = await preview_series_enrichment(
+            db,
+            sid,
+            fields=EnrichmentFields.parse("stories,codes", mode="missing"),
+            catalog=EnrichmentCatalog.LOCAL_CACHED,
+        )
+        # The uncorroborated printing and the stale identity must not be promoted.
+        assert [
+            (r.library_target, p.key, p.value) for r in preview.records for p in r.proposals
+        ] == [(pk, "story_titles", "A Story") for pk in ids[:2]]
+        await save_reviewed_enrichment(db, preview)
+        await db.commit()
+        again = await preview_series_enrichment(
+            db, sid, fields=preview.fields, catalog=preview.catalog
+        )
+        assert not again.proposal_count
     assert await store.diagnostics() == before
