@@ -440,8 +440,11 @@ async def test_refresh_collects_verified_cache_without_requesting_lower_priority
     # Leave only appearance gaps the API can't supply. Its index is not a field winner.
     async with factory.begin() as db:
         (await db.get(Issue, issue_id)).content_rating = "Teen"
-    monkeypatch.setattr(metadata_issue_refresh, "ISSUE_FIELDS", frozenset())
-    monkeypatch.setattr(metadata_issue_refresh, "ISSUE_PUBLICATION", frozenset())
+    from pullbox.core.featured_names import APPEARANCE_GROUP
+
+    monkeypatch.setattr(
+        metadata_issue_refresh, "ISSUE_REFRESH", frozenset({"content_rating", *APPEARANCE_GROUP})
+    )
     async with factory() as db:
         await refresh_issue_from_sources(db, issue_id, registry=client, gcd_api_enabled=True)
         await db.commit()

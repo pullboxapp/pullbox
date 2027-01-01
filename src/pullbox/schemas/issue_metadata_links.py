@@ -83,6 +83,10 @@ class IssueLinkPreview(BaseModel):
     review: IdentityReviewRead
 
 
+RATING_REVIEW_NOTICE = (
+    "The provider's Content rating has no equivalent classification. "
+    "Your existing rating was kept. Compare the labels in Edit metadata."
+)
 PRICE_REVIEW_NOTICE = (
     "Cover prices need review. Compare the verified editions in Edit metadata. "
     "Saved prices were kept."
@@ -94,6 +98,8 @@ class IssueRefreshRead(BaseModel):
     source_results: tuple[SourceOutcome, ...] = Field(default=(), exclude=True)
     locg_deferral: LocgAccess | None = Field(default=None, exclude=True)
     price_review: bool = Field(default=False, exclude=True)
+    rating_review: bool = Field(default=False, exclude=True)
+    changed_fields: frozenset[str] = Field(default_factory=frozenset, exclude=True)
     file_sync: Literal["queued", "review", "current"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

@@ -294,6 +294,7 @@ class EnrichmentExecutor(JobExecutor):
             label=record.label,
             proposals=[asdict(p) for p in record.proposals],
             notice=notice,
+            outcome=(lookup.outcome if lookup and lookup.outcome else record.outcome).value,
             fingerprint=fingerprint,
         )
         if not applying and record.link_options:

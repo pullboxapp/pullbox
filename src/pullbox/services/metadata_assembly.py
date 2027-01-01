@@ -51,6 +51,12 @@ from pullbox.services.provider_artwork import allowed_artwork_url
 type MetadataCandidate = ProviderSeriesRead | ProviderIssueRead | ProviderStoryArcRead
 
 
+RATING_SOURCES = frozenset(
+    {MetadataSource.GCD_LOCAL, MetadataSource.GCD_API_V2, MetadataSource.METRON_API}
+)
+RATING_REVIEW = "review:issue:content_rating"
+
+
 class MetadataAssemblyError(ValueError):
     """Evidence cannot safely describe one canonical entity."""
 
@@ -277,11 +283,13 @@ def _candidate_values(
     }
     if isinstance(candidate, ProviderIssueRead):
         values["cover_date"] = candidate.confirmed_cover_date
-    if isinstance(candidate, ProviderIssueRead) and candidate.content_rating:
+    if isinstance(candidate, ProviderIssueRead):
         # A provider placeholder is not a rating. Keep the raw offer for comparison.
         values["content_rating"] = (
             None
-            if candidate.content_rating.casefold() == "unknown"
+            if not candidate.content_rating
+            or candidate.content_rating.casefold() == "unknown"
+            or candidate.source not in RATING_SOURCES
             else ContentRating(label=candidate.content_rating)
         )
     if isinstance(candidate, ProviderIssueRead) and candidate.publication_frequency:
@@ -623,12 +631,14 @@ def assemble_metadata(
                     source, prior, locg_linked=IdentityNamespace.LOCG in verified or parent_labels
                 )
                 if missing_metadata_value(existing) or may_replace:
-                    if (
-                        isinstance(existing, ContentRating)
-                        and isinstance(value, ContentRating)
-                        and existing.label == value.label
-                    ):
-                        value = existing
+                    if isinstance(existing, ContentRating) and isinstance(value, ContentRating):
+                        if existing.label == value.label:
+                            value = existing
+                        elif existing.normalized and not value.normalized:
+                            # Never attach an old classification to new, ambiguous wording.
+                            # Keep the accepted label and origin together pending review.
+                            diagnostics.add(RATING_REVIEW)
+                            break
                     values[field] = value
                     # Ordered lists have their own relational projections and need
                     # the same managed provenance as a provider choice in the editor.

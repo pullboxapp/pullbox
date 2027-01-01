@@ -681,19 +681,21 @@ async def test_gcd_rating_decisions_follow_exact_label_and_lock(
             )
         )
         async with factory() as session:
-            await refresh_issue_from_sources(
+            result = await refresh_issue_from_sources(
                 session,
                 issue_id,
                 gcd_api_enabled=api_enabled,
                 registry=reader(gcd, gcd_api_enabled=api_enabled),
             )
+            assert result.rating_review == (value == "Ages 15+")
             await session.commit()
         return await read(factory, issue_id)
 
     assert (await refresh(label)).age_classification == "Mature"
     different = await refresh("Ages 15+")
-    assert different.values["content_rating"] == "Ages 15+"
-    assert different.age_classification is None
+    assert different.values["content_rating"] == label
+    assert different.age_classification == "Mature"
+    assert different.source_labels["content_rating"] == source_label
     async with factory.begin() as session:
         await save_issue_library(
             session,

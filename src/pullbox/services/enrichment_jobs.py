@@ -21,6 +21,7 @@ from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExtern
 from pullbox.models.metadata_source_account import MetadataSourceAccount
 from pullbox.models.publisher import Publisher
 from pullbox.schemas.metadata_sources import SourceStatus
+from pullbox.services.metadata_acceptance import Decision
 from pullbox.services.metadata_enrichment import (
     ALL_FIELDS,
     NO_ELIGIBLE_GAPS,
@@ -409,7 +410,11 @@ def _categories(state: str, record: dict[str, Any], applying: bool) -> list[str]
         categories.append("updated" if applying else "suggestions")
     if not applying and record.get("link_options"):
         categories.append("links")
-    elif record.get("notice") in (NO_ELIGIBLE_GAPS, NO_LOCAL_VALUES, NO_OFFLINE_VALUES):
+    elif record.get("outcome") == Decision.UNCHANGED or (
+        # Historical receipts predate typed field decisions.
+        "outcome" not in record
+        and record.get("notice") in (NO_ELIGIBLE_GAPS, NO_LOCAL_VALUES, NO_OFFLINE_VALUES)
+    ):
         categories.append("unchanged")
     elif record.get("notice") or not categories:
         categories.append("attention")

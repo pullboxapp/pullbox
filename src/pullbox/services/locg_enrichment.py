@@ -10,15 +10,23 @@ from pullbox.core.metadata_identity import IdentityNamespace
 from pullbox.models.series import SeriesType
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.schemas.metadata_sources import SourcePolicyRead
-from pullbox.services import locg_cache, locg_editions, locg_refresh, locg_series_editor
+from pullbox.services import locg_cache, locg_refresh, locg_series_editor
 from pullbox.services.editor_observations import issue_bindings_for
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState, SeriesRefreshState
 
 if TYPE_CHECKING:
     from collections.abc import Hashable
 
+    from pullbox.providers.metadata.locg import IssueDetails
+
 _LOCG = IdentityNamespace.LOCG
 type Evidence = dict[str, tuple[datetime, object]]
+CACHE_FIELDS = locg_refresh.AUTOMATIC_DETAIL_FIELDS | {"title"}
+
+
+def _details(checked: datetime, detail: "IssueDetails") -> Evidence:
+    values = locg_refresh.detail_values(detail, include_story_title=True)
+    return {key: (checked, value) for key, value in values.items()}
 
 
 def _verified(record: RefreshEntityState) -> str | None:
@@ -54,7 +62,7 @@ async def read_cached(
         if (
             not member
             or not member.values.issue_number_text
-            or not gaps.get(member.local_id, frozenset()) & locg_refresh.AUTOMATIC_DETAIL_FIELDS
+            or not gaps.get(member.local_id, frozenset()) & CACHE_FIELDS
         ):
             return evidence
         details = await locg_cache.peek_details(
@@ -66,9 +74,7 @@ async def read_cached(
         )
         if cached := details.get(edition.external_id):
             checked, detail = cached
-            evidence[member.local_id] = {
-                k: (checked, v) for k, v in locg_refresh.detail_values(detail).items()
-            }
+            evidence[member.local_id] = _details(checked, detail)
         return evidence
     external_id = _verified(series)
     if not external_id:
@@ -93,15 +99,14 @@ async def read_cached(
                 if key in gaps[0] and key != "title"
             }
 
-    if collected and not (await locg_editions.target(db, series.local_id)).collected:
-        return results
-
+    # Nonstandard publications may also have an ordinary, verified parent.
+    # Require the exact current binding, never a catalog-only date for these.
     members = {
         identifier: issue
         for issue in state.issues
         if (identifier := _verified(issue))
         and issue.values.issue_number_text
-        and gaps[issue.local_id] & locg_refresh.AUTOMATIC_DETAIL_FIELDS
+        and gaps[issue.local_id] & CACHE_FIELDS
     }
     if not members:
         return results
@@ -119,9 +124,7 @@ async def read_cached(
         pk = members[identifier].local_id
         if identifier in details:
             checked, detail = details[identifier]
-            results[pk] = {
-                key: (checked, value) for key, value in locg_refresh.detail_values(detail).items()
-            }
+            results[pk] = _details(checked, detail)
         if not collected and "store_date" in gaps[pk] and "store_date" not in results.get(pk, {}):
             dates[identifier] = number
     for identifier, observation in (await locg_cache.peek_dates(db, parent, dates, now)).items():
@@ -136,8 +139,9 @@ def fill(
     policies: Sequence[SourcePolicyRead],
 ) -> MetadataSnapshot:
     """Rank proposals for original gaps only, never replace existing library values."""
+    # Story fallback is ranked after every explicit title, not as a direct offer.
     for key, (checked, value) in evidence.items():
-        if key not in missing:
+        if key not in missing or key == "title":
             continue
         if (
             key == "year_start"

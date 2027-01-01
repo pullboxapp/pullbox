@@ -31,7 +31,9 @@ from pullbox.services.gcd_unnumbered import (
     needs_edition_check,
     verify_standalone_issue,
 )
+from pullbox.services.metadata_acceptance import SERIES_SUPPLEMENTAL as SUPPLEMENTAL_SERIES_FIELDS
 from pullbox.services.metadata_assembly import (
+    RATING_SOURCES,
     FieldPriority,
     FieldRank,
     MetadataAssemblyError,
@@ -57,16 +59,9 @@ class MetadataRefreshSnapshot(BaseModel):
     offers: dict[str, dict[str, int]] = Field(default_factory=dict, exclude=True)
 
 
-SUPPLEMENTAL_SERIES_FIELDS = frozenset({"archive_format"})
-
-
 def can_supply_issue_field(source: MetadataSource, field: str) -> bool:
     if field == "content_rating":
-        return source in {
-            MetadataSource.GCD_LOCAL,
-            MetadataSource.GCD_API_V2,
-            MetadataSource.METRON_API,
-        }
+        return source in RATING_SOURCES
     if field in APPEARANCE_GROUP:
         # The local CV catalog omits cast. GCD API story text mixes people and groups.
         if source == MetadataSource.GCD_LOCAL:

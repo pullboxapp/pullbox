@@ -51,6 +51,12 @@ from pullbox.services.gcd_unnumbered import (
 )
 from pullbox.services.import_metadata_progress import refresh_existing_catalog_activity
 from pullbox.services.locg_issue_linking import link_refresh_siblings
+from pullbox.services.metadata_acceptance import (
+    SERIES_REFRESH,
+    Decision,
+    accepted_fields,
+    source_decision,
+)
 from pullbox.services.metadata_assembly import assemble_metadata, note_locg_offers
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_catalog_checkpoints import (
@@ -77,7 +83,6 @@ from pullbox.services.metadata_locg_enrichment import (
     read_series_release_facts,
 )
 from pullbox.services.metadata_provider_pages import remember_metron_series_page
-from pullbox.services.metadata_publication_refresh import SERIES_PUBLICATION
 from pullbox.services.metadata_read_cache import comparison_times, source_read_cache
 from pullbox.services.metadata_refresh_snapshot import fetch_metadata_snapshot
 from pullbox.services.metadata_series_adoption import (
@@ -89,7 +94,6 @@ from pullbox.services.metadata_series_adoption import (
 )
 from pullbox.services.metadata_series_artwork import with_representative_cover
 from pullbox.services.metadata_series_refresh_state import (
-    SERIES_FIELDS,
     SeriesRefreshState,
     read_series_refresh_state,
 )
@@ -146,6 +150,7 @@ class SeriesCatalogRefresh:
     notices: tuple[str, ...] = ()
     locg_linked_count: int = 0
     matches: tuple[ProviderMatch, ...] = ()
+    changed_fields: frozenset[str] = frozenset()
 
 
 def _series_refresh_notices(
@@ -176,7 +181,7 @@ def _series_refresh_notices(
             and outcome.source not in previously_used
         ):
             continue
-        if outcome.status in {SourceStatus.EMPTY, SourceStatus.NOT_FOUND}:
+        if source_decision(outcome.status) == Decision.NEEDS_RETRIEVAL:
             action = "linked series or catalog not found; review the provider match"
         elif outcome.status is SourceStatus.INCOMPATIBLE_RESPONSE:
             action = "catalog data was inconsistent; review the issue list and retry"
@@ -386,7 +391,7 @@ async def refresh_series_catalog_from_sources(
                 MetadataEntityKind.SERIES,
                 before.series.identities,
                 now=now,
-                requested_fields=SERIES_FIELDS | SERIES_PUBLICATION,
+                requested_fields=SERIES_REFRESH,
                 only_sources=(
                     frozenset(
                         s.value for s in registry.runtime if s.identity_namespace in only_providers
@@ -521,7 +526,7 @@ async def refresh_series_catalog_from_sources(
             overrides=before.series.overrides,
             replace_managed=replace_managed,
             verified_edition_parent=before.series.edition is not None,
-            fields=SERIES_FIELDS | SERIES_PUBLICATION,
+            fields=SERIES_REFRESH,
             publisher_names=before.publisher_names,
             offers=field_offers,
         )
@@ -1380,6 +1385,7 @@ async def _apply(
     return SeriesCatalogRefresh(
         series,
         created,
+        changed_fields=accepted_fields(state.series, snapshot),
         matches=tuple(
             ProviderMatch(issue_id=iid, number=n, source="locg", external_id=eid)
             for iid, n, eid in reviews

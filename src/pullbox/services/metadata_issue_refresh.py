@@ -9,20 +9,29 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.exceptions import NotFoundError
-from pullbox.core.featured_names import APPEARANCE_GROUP
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind, MetadataSource
 from pullbox.core.operation_logging import committed_event
 from pullbox.models import Issue, Series
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.providers.metadata.locg import LocgDeniedError, LocgDiscovery, LocgPausedError
-from pullbox.schemas.issue_metadata_links import PRICE_REVIEW_NOTICE, IssueRefreshRead
+from pullbox.schemas.issue_metadata_links import (
+    PRICE_REVIEW_NOTICE,
+    RATING_REVIEW_NOTICE,
+    IssueRefreshRead,
+)
 from pullbox.schemas.metadata_sources import ProviderIssueRead, SourceStatus
 from pullbox.services import editor_observations, gcd_variants, locg_refresh
 from pullbox.services.gcd_edition_fallback import LOCAL_MISSES
 from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, recheck_standalone_issue
 from pullbox.services.locg_budget import DetailTiming, access_kind
-from pullbox.services.metadata_assembly import fill_issue_title, note_locg_offers
+from pullbox.services.metadata_acceptance import (
+    ISSUE_REFRESH,
+    Decision,
+    accepted_fields,
+    source_decision,
+)
+from pullbox.services.metadata_assembly import RATING_REVIEW, fill_issue_title, note_locg_offers
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
@@ -39,10 +48,9 @@ from pullbox.services.metadata_locg_enrichment import (
     read_issue_release_facts,
     read_series_release_facts,
 )
-from pullbox.services.metadata_publication_refresh import ISSUE_PUBLICATION
 from pullbox.services.metadata_read_cache import comparison_times, source_read_cache
 from pullbox.services.metadata_refresh_snapshot import fetch_metadata_snapshot
-from pullbox.services.metadata_series_refresh_state import ISSUE_FIELDS, read_series_refresh_state
+from pullbox.services.metadata_series_refresh_state import read_series_refresh_state
 from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.metadata_sources import load_source_runtime
 from pullbox.services.metadata_story_titles import gcd_inferences
@@ -113,7 +121,7 @@ async def refresh_issue_from_sources(
                 "changed_link", "LOCG is unavailable or its link changed."
             )
     await session.rollback()
-    fields = ISSUE_FIELDS | ISSUE_PUBLICATION | {"content_rating", *APPEARANCE_GROUP}
+    fields = ISSUE_REFRESH
     if not before.series.values.publisher:
         fields = fields - {"imprint"}
     try:
@@ -215,7 +223,7 @@ async def refresh_issue_from_sources(
             continue
         action = source_access_detail(outcome) or (
             "linked issue not found; review the provider match"
-            if outcome.status in {SourceStatus.EMPTY, SourceStatus.NOT_FOUND}
+            if source_decision(outcome.status) == Decision.NEEDS_RETRIEVAL
             else "could not refresh this issue; check Metadata settings"
         )
         notices.append(f"{SOURCE_LABELS[outcome.source]}: {action}.")
@@ -404,6 +412,9 @@ async def refresh_issue_from_sources(
             inferred=await gcd_inferences(session, issue_id, catalogs),
         )
         snapshot = apply_verified_editions(snapshot, offers, current.policies)
+        if RATING_REVIEW in snapshot.diagnostics:
+            result.rating_review = True
+            result.notices.insert(len(result.outcomes), RATING_REVIEW_NOTICE)
         if PRICE_REVIEW in snapshot.diagnostics:
             result.price_review = True
             result.notices.insert(len(result.outcomes), PRICE_REVIEW_NOTICE)
@@ -434,6 +445,7 @@ async def refresh_issue_from_sources(
             snapshot = snapshot.model_copy(
                 update={"values": snapshot.values.model_copy(update={"imprint": imprint})}
             )
+        result.changed_fields = accepted_fields(member, snapshot)
         apply_issue_metadata_values(issue, snapshot.values)
         await write_issue_credits(session, {issue_id: snapshot.values.credits})
         await save_metadata_baselines(

@@ -683,7 +683,7 @@ async def _enrichment_filters(request: Request) -> tuple[EnrichmentFields, Enric
             422, "Choose a local catalog and at least one valid field group."
         ) from exc
     if catalog == EnrichmentCatalog.COMICVINE and fields.keys == ("ratings",):
-        raise HTTPException(422, "Content rating requires GCD Local.")
+        raise HTTPException(422, "Choose GCD Local or include cached results for Content rating.")
     if catalog == EnrichmentCatalog.COMICVINE and set(fields.keys) <= {"ratings", "appearances"}:
         raise HTTPException(422, "Choose GCD Local or include cached results for appearances.")
     return fields, catalog

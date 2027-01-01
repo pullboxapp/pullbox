@@ -14,7 +14,7 @@ from pullbox.models import Issue
 from pullbox.models.metadata_identity import IssueExternalIdentity as Link
 from pullbox.models.metadata_identity import IssueProviderObservation as Observation
 from pullbox.providers.metadata.locg import SeriesHit
-from pullbox.schemas.issue_metadata_links import PRICE_REVIEW_NOTICE
+from pullbox.schemas.issue_metadata_links import PRICE_REVIEW_NOTICE, RATING_REVIEW_NOTICE
 from pullbox.schemas.metadata_sources import SourceStatus
 from pullbox.schemas.series_metadata_links import LookupFailure
 from pullbox.services.locg_addresses import linked_address
@@ -100,6 +100,16 @@ def failures(
                 code=outcome.status.value,
                 message=notice.removeprefix(f"{label}: "),
                 retryable=source.value in target.sources,
+            )
+        )
+    if result.rating_review:
+        problems.append(
+            LookupFailure(
+                issue_id=result.issue_id,
+                number=number,
+                provider="Pullbox",
+                code="rating_review",
+                message=RATING_REVIEW_NOTICE,
             )
         )
     if result.price_review:

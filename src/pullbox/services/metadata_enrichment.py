@@ -41,8 +41,30 @@ from pullbox.services.gcd_unnumbered import (
     recheck_standalone_issue,
     verify_standalone_issue,
 )
+from pullbox.services.metadata_acceptance import (
+    ISSUE_LABELS as _ISSUE,
+)
+from pullbox.services.metadata_acceptance import (
+    ISSUE_WITH_APPEARANCES as _ENRICH_ISSUE,
+)
+from pullbox.services.metadata_acceptance import (
+    SERIES_LABELS as _SERIES,
+)
+from pullbox.services.metadata_acceptance import (
+    SERIES_SUPPLEMENTAL as SUPPLEMENTAL_SERIES_FIELDS,
+)
+from pullbox.services.metadata_acceptance import (
+    Decision,
+    accepted_fields,
+    project_missing,
+    source_decision,
+)
+from pullbox.services.metadata_acceptance import (
+    missing_fields as _missing_fields,
+)
 from pullbox.services.metadata_assembly import (
     assemble_metadata,
+    fill_issue_title,
     missing_metadata_value,
     note_locg_offers,
 )
@@ -52,7 +74,6 @@ from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_issue_collection import matches_identity
 from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_refresh_snapshot import (
-    SUPPLEMENTAL_SERIES_FIELDS,
     can_supply_issue_field,
     fetch_metadata_snapshot,
 )
@@ -64,6 +85,7 @@ from pullbox.services.metadata_series_refresh_state import (
 from pullbox.services.metadata_service import MetadataService
 from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.metadata_sources import SourceRuntime, load_source_runtime
+from pullbox.services.metadata_story_titles import gcd_inferences
 from pullbox.services.metadata_writer_identity import metadata_write_scope
 from pullbox.services.series_metadata_links import SOURCE_LABELS
 
@@ -75,28 +97,6 @@ _LOCAL = frozenset({MetadataSource.COMICVINE_LOCAL, MetadataSource.GCD_LOCAL})
 _API = frozenset(
     {MetadataSource.COMICVINE_API, MetadataSource.METRON_API, MetadataSource.GCD_API_V2}
 )
-_SERIES = {
-    "sort_title": "Sort title",
-    "genres": "Genres",
-    "keywords": "Keywords",
-    "archive_format": "Publication format",
-    "description": "Description",
-    "publisher": "Publisher",
-    "year_start": "Start year",
-    "year_end": "End year",
-    "volume": "Volume",
-    "language": "Language",
-}
-_ISSUE = {
-    "title": "Title",
-    "description": "Summary",
-    "cover_date": "Cover date",
-    "store_date": "Store date",
-    "page_count": "Catalog page count",
-    "credits": "Creator credits",
-    "content_rating": "Content rating",
-}
-_ENRICH_ISSUE = {**_ISSUE, **{key: key.capitalize() for key in APPEARANCE_GROUP}}
 
 
 class EnrichmentCatalog(StrEnum):
@@ -240,6 +240,7 @@ class RecordPreview:
     match_review: MatchReview | None = None
     library_target: int | None = None
     cast_profiles: tuple[ProviderIssueRead, ...] = ()
+    outcome: Decision = Decision.UNCHANGED
 
 
 class IssueNoLongerOwnedError(ValueError):
@@ -325,6 +326,10 @@ class EnrichmentPreview:
                 evidence.update(json.dumps([(p.key, p.source) for p in record.proposals]).encode())
                 # The same display names can represent different provider resources.
                 for origin in snapshot.origins:
+                    if origin.story_title_fallback and any(
+                        p.key == "title" for p in record.proposals
+                    ):
+                        evidence.update(b"story_title_fallback")
                     if origin.resource_ids and any(p.key == origin.field for p in record.proposals):
                         evidence.update(json.dumps((origin.field, origin.resource_ids)).encode())
             evidence.update(record.notice.encode())
@@ -352,23 +357,14 @@ def _fill_snapshot(
     proposed: MetadataSnapshot,
     changes: list[Proposal],
     *,
+    classified: bool = False,
     offers: dict[str, dict[str, int]] | None = None,
 ) -> MetadataBaselineWrite:
     """Merge only reviewed fields; do not adopt new crosswalks or relabel other edits."""
-    keys = {item.key for item in changes}
-    old = record.baseline
-    values = old.values if old else record.values
-    origins = old.origins if old else ()
-    observed = old.observed_identities if old else ()
-    verified = {ref.namespace for ref in record.identities}
-    snapshot = MetadataSnapshot(
-        entity_kind=proposed.entity_kind,
-        identities=record.identities,
-        values=values.model_copy(update={key: getattr(proposed.values, key) for key in keys}),
-        origins=origins + tuple(o for o in proposed.origins if o.field in keys),
-        observed_identities=tuple(ref for ref in observed if ref.namespace not in verified),
-        diagnostics=old.diagnostics if old else (),
-    )
+    keys = frozenset(item.key for item in changes)
+    snapshot = project_missing(record, proposed, keys, classified=classified)
+    if offers is not None:
+        offers = {k: v for k, v in offers.items() if k in keys}
     return MetadataBaselineWrite(record.local_id, snapshot, record.baseline_revision, offers=offers)
 
 
@@ -386,24 +382,6 @@ def _display(key: str, value: object) -> str:
     return str(value)
 
 
-def _missing_fields(
-    record: RefreshEntityState, fields: dict[str, str], *, classified: bool
-) -> frozenset[str]:
-    # An origin on a blank field can represent a deliberate clear even when unlocked.
-    reserved = {o.field for o in record.baseline.origins} if record.baseline else set()
-    # A classification can be saved independently of its display label.
-    if classified:
-        reserved.add("content_rating")
-    return frozenset(
-        key
-        for key in fields
-        if key not in reserved
-        and key not in record.overrides
-        and missing_metadata_value(getattr(record.values, key))
-        and (not record.baseline or getattr(record.baseline.values, key) is None)
-    )
-
-
 def _proposals(
     snapshot: MetadataSnapshot,
     missing: frozenset[str],
@@ -419,7 +397,7 @@ def _proposals(
         value = getattr(snapshot.values, key)
         if key not in missing or source not in allowed or missing_metadata_value(value):
             continue
-        if key == "content_rating" and source != MetadataSource.GCD_LOCAL:
+        if key == "content_rating" and not can_supply_issue_field(source, key):
             continue
         label = SOURCE_LABELS[source] + (" (cached)" if cached and source in _API else "")
         changes.append(Proposal(key, name, _display(key, value), label))
@@ -505,7 +483,7 @@ async def _cached_details(
             if issue and is_gcd_unnumbered(issue[1]) and (not only_issue or record.gcd_edition):
                 continue
             if issue:
-                candidates.append(issue[1].model_copy(update={"content_rating": None}))
+                candidates.append(issue[1])
         else:
             series = await cache.peek_series(source, revision, ids[namespace])
             if series:
@@ -522,6 +500,7 @@ async def _preview_record(
     only_issue: bool,
     classified: bool = False,
     locg: locg_enrichment.Evidence | None = None,
+    db: AsyncSession | None = None,
 ) -> RecordPreview:
     number = record.values.issue_number_text
     label = f"#{number}" if parent else "Series"
@@ -541,22 +520,24 @@ async def _preview_record(
             )
         ):
             missing = missing.difference({"genres"})
-        missing = missing.difference(
-            (SUPPLEMENTAL_SERIES_FIELDS | {"keywords"}).difference(locg or {})
-        )
+        missing = missing.difference(SUPPLEMENTAL_SERIES_FIELDS.difference(locg or {}))
+        if "keywords" not in (locg or {}) and not any(
+            ref.namespace == IdentityNamespace.GCD for ref in record.identities
+        ):
+            missing = missing.difference({"keywords"})
     if not missing:
         return RecordPreview(label, notice=NO_ELIGIBLE_GAPS)
     # An optional list alone shouldn't turn an otherwise complete issue into
     # a new provider-link task in the default workflow.
-    link_gaps = missing.difference(APPEARANCE_GROUP) if allowed == ALL_FIELDS.allowed else missing
+    link_gaps = (
+        missing.difference(APPEARANCE_GROUP, {"keywords"})
+        if allowed == ALL_FIELDS.allowed
+        else missing
+    )
     links = {ref.namespace for ref in record.identities}
     if parent:
         links.intersection_update(ref.namespace for ref in parent.identities)
-    cached = (
-        await _cached_details(reader, record, parent, only_issue=only_issue)
-        if missing != {"content_rating"}
-        else []
-    )
+    cached = await _cached_details(reader, record, parent, only_issue=only_issue)
     if (
         not cached
         and not (locg and missing.intersection(locg))
@@ -564,6 +545,19 @@ async def _preview_record(
             source in _LOCAL and source.identity_namespace in links for source in reader.runtime
         )
     ):
+        # A verified detail can legitimately contain none of the requested fields.
+        # An empty evidence map is different from a cache miss (None).
+        if locg is not None or (
+            parent
+            and reader.read_cache is not None
+            and links == {IdentityNamespace.LOCG}
+            and missing.isdisjoint(locg_enrichment.CACHE_FIELDS)
+        ):
+            return RecordPreview(
+                label,
+                notice=NO_OFFLINE_VALUES,
+                link_options=_link_options(reader, record, parent, link_gaps),
+            )
         capability = SourceCapability.ISSUE_DETAILS if parent else SourceCapability.SERIES_DETAILS
         if len(reader.runtime) == 1:
             source = next(iter(reader.runtime))
@@ -571,7 +565,11 @@ async def _preview_record(
             status = reader.source_availability(source, capability)
             if status is not None:
                 reason = source_access_detail(SourceOutcome(source=source, status=status))
-                return RecordPreview(label, notice=f"{source_label}: {reason or 'unavailable'}.")
+                return RecordPreview(
+                    label,
+                    notice=f"{source_label}: {reason or 'unavailable'}.",
+                    outcome=source_decision(status),
+                )
             if parent and any(
                 ref.namespace == source.identity_namespace for ref in parent.identities
             ):
@@ -590,18 +588,22 @@ async def _preview_record(
             notice = "No verified provider link."
         review = None
         # Missing cached data is not evidence that an existing link is wrong.
-        if not (links and reader.read_cache is not None):
+        if not ((links or record.edition) and reader.read_cache is not None):
             available = {
                 source.identity_namespace
                 for source in reader.runtime
                 if source in _LOCAL and reader.source_availability(source, capability) is None
             }
             review = _missing_link_review(record, parent, available)
+        decision = Decision.NEEDS_RETRIEVAL if links or record.edition else Decision.UNLINKED
+        if review:
+            decision = Decision.CONFLICT if review.kind == "check_match" else Decision.UNLINKED
         return RecordPreview(
             label,
             notice=notice,
             link_options=_link_options(reader, record, parent, link_gaps),
             match_review=review,
+            outcome=decision,
         )
     try:
         fetched = await fetch_metadata_snapshot(
@@ -618,6 +620,7 @@ async def _preview_record(
             reviewed_issue_year=parent.values.year_start if parent and only_issue else None,
             edition_witnesses=record.witnesses,
             gcd_edition=record.gcd_edition,
+            include_issue_contents=bool(parent and "title" in missing),
         )
         for candidate in fetched.candidates:
             if isinstance(candidate, ProviderIssueRead) and not (
@@ -633,6 +636,7 @@ async def _preview_record(
                     label,
                     notice="Review the provider issue number.",
                     identity_conflict=True,
+                    outcome=Decision.CONFLICT,
                     match_review=MatchReview(
                         "check_match",
                         detail=(
@@ -646,21 +650,41 @@ async def _preview_record(
             label,
             notice="Review the provider match and saved metadata.",
             identity_conflict=True,
+            outcome=Decision.CONFLICT,
             match_review=MatchReview("check_match", series=parent is None),
         )
 
     snapshot = fetched.snapshot
+    policies = [runtime.policy for runtime in reader.runtime.values()]
     offers = {field: ranks.copy() for field, ranks in fetched.offers.items()}
     if locg:
         note_locg_offers(
             offers,
             snapshot.entity_kind,
-            {key: value for key, (_, value) in locg.items()},
-            [runtime.policy for runtime in reader.runtime.values()],
+            {key: value for key, (_, value) in locg.items() if key in missing and key != "title"},
+            policies,
         )
-        snapshot = locg_enrichment.fill(
-            snapshot, locg, missing, [runtime.policy for runtime in reader.runtime.values()]
+        # The parent synopsis is only a fallback for a standalone book.
+        permitted = (
+            missing - {"description"}
+            if record.edition and not parent and snapshot.values.description
+            else missing
         )
+        snapshot = locg_enrichment.fill(snapshot, locg, permitted, policies)
+    if parent and "title" in missing and not snapshot.values.title:
+        profiles = [p for p in fetched.candidates if isinstance(p, ProviderIssueRead)]
+        story = (locg or {}).get("title")
+        snapshot = fill_issue_title(
+            snapshot,
+            profiles,
+            policies,
+            locg_title=story[1] if story and isinstance(story[1], str) else None,
+            locg_checked=story[0] if story else None,
+            inferred=await gcd_inferences(db, record.local_id, profiles) if db else frozenset(),
+        )
+    missing = accepted_fields(
+        record, snapshot, selected=missing, missing_only=True, classified=classified
+    )
     changes = _proposals(snapshot, missing, frozenset(reader.runtime), cached=bool(cached))
     if locg:
         labels = _ENRICH_ISSUE if parent else _SERIES
@@ -676,6 +700,7 @@ async def _preview_record(
                     )
                 )
     notices = []
+    decisions = set()
     api_verified = any(c.source == MetadataSource.GCD_API_V2 for c in fetched.candidates)
     for outcome in fetched.outcomes:
         if (
@@ -685,16 +710,25 @@ async def _preview_record(
         ):
             continue
         if outcome.status not in {SourceStatus.OK, SourceStatus.NOT_QUERIED}:
+            decisions.add(source_decision(outcome.status))
             reason = source_access_detail(outcome) or "no matching record"
             notices.append(f"{SOURCE_LABELS[outcome.source]}: {reason}.")
     if not changes and not notices:
         notices.append(NO_OFFLINE_VALUES if reader.read_cache is not None else NO_LOCAL_VALUES)
-    queried = {o.status for o in fetched.outcomes if o.status != SourceStatus.NOT_QUERIED}
+    decision = Decision.PROPOSED if changes else Decision.UNCHANGED
+    if Decision.CONFLICT in decisions:
+        decision = Decision.CONFLICT
+    elif Decision.UNAVAILABLE in decisions:
+        decision = Decision.UNAVAILABLE
+    elif Decision.NEEDS_RETRIEVAL in decisions and not changes:
+        decision = Decision.NEEDS_RETRIEVAL
     return RecordPreview(
         label,
         tuple(changes),
         " ".join(notices),
-        _fill_snapshot(record, snapshot, changes, offers=offers) if changes else None,
+        _fill_snapshot(record, snapshot, changes, offers=offers, classified=classified)
+        if changes
+        else None,
         next(
             (
                 c
@@ -704,9 +738,7 @@ async def _preview_record(
             None,
         ),
         _link_options(reader, record, parent, link_gaps.difference(p.key for p in changes)),
-        match_review=MatchReview("unmatched", series=parent is None)
-        if queried == {SourceStatus.NOT_FOUND}
-        else None,
+        outcome=decision,
         cast_profiles=tuple(
             item
             for item in fetched.candidates
@@ -858,8 +890,11 @@ async def preview_series_enrichment(
             only_issue=selected.total == 1,
             classified=pk in selected.classified_ids,
             locg=locg.get(pk),
+            db=session,
         )
         records.append(replace(issue, library_target=pk))
+        if session.in_transaction():
+            await session.rollback()
     return EnrichmentPreview(selected, tuple(records), fields, catalog)
 
 
@@ -869,6 +904,7 @@ class OnlineGapResult:
     notice: str = ""
     deferred_until: datetime | None = None
     match_review: MatchReview | None = None
+    outcome: Decision | None = None
 
 
 async def preview_online_gaps(
@@ -903,20 +939,24 @@ async def preview_online_gaps(
     parent = selected.state.series
     parents = {ref.namespace: ref.external_id for ref in parent.identities}
     if namespace not in ids or namespace not in parents:
+        review = _missing_link_review(issue, parent, {namespace})
         return OnlineGapResult(
             offline,
             f"{label}: needs verified issue and series links.",
-            match_review=_missing_link_review(issue, parent, {namespace}),
+            match_review=review,
+            outcome=Decision.CONFLICT
+            if review and review.kind == "check_match"
+            else Decision.UNLINKED,
         )
     eligible = {p.source: p for p in cached_policies(selected.state.policies)}
     changed = f"{label} settings changed. Select the provider again."
     if source not in eligible or eligible[source].revision != revision:
-        return OnlineGapResult(offline, changed)
+        return OnlineGapResult(offline, changed, outcome=Decision.UNAVAILABLE)
 
     cache = source_read_cache(session)
     unavailable = f"{label}: could not retain the result for offline review. Try again."
     if cache is None:
-        return OnlineGapResult(offline, unavailable)
+        return OnlineGapResult(offline, unavailable, outcome=Decision.UNAVAILABLE)
     identifier = ids[namespace]
     hit = await cache.peek_issue(source, eligible[source].cache_revision, identifier)
     if hit and not is_gcd_unnumbered(hit[1]):
@@ -933,7 +973,7 @@ async def preview_online_gaps(
     await session.rollback()
     reader = MetadataSourceRegistry(runtime, read_cache=cache, gcd_api_enabled=gcd_enabled)
     if source not in reader.runtime or reader.runtime[source].policy.revision != revision:
-        return OnlineGapResult(offline, changed)
+        return OnlineGapResult(offline, changed, outcome=Decision.UNAVAILABLE)
     result = await reader.issue(source, identifier)
     if result.data and (
         result.data.series_external_id != parents[namespace]
@@ -943,6 +983,7 @@ async def preview_online_gaps(
             offline,
             f"{label}: review the provider issue and series links.",
             match_review=MatchReview("check_match"),
+            outcome=Decision.CONFLICT,
         )
     if result.data and is_gcd_unnumbered(result.data):
         try:
@@ -964,7 +1005,10 @@ async def preview_online_gaps(
             )
         except ValueError:
             return OnlineGapResult(
-                offline, f"{label}: review the edition.", match_review=MatchReview("check_match")
+                offline,
+                f"{label}: review the edition.",
+                match_review=MatchReview("check_match"),
+                outcome=Decision.CONFLICT,
             )
     if result.status != SourceStatus.OK or result.data is None:
         reason = source_access_detail(
@@ -985,9 +1029,12 @@ async def preview_online_gaps(
             f"{label}: {reason or 'no matching issue'}.",
             due,
             MatchReview("unmatched") if result.status == SourceStatus.NOT_FOUND else None,
+            source_decision(result.status)
+            if result.status != SourceStatus.OK
+            else Decision.NEEDS_RETRIEVAL,
         )
     if not await cache.peek_issue(source, eligible[source].cache_revision, identifier):
-        return OnlineGapResult(offline, unavailable)
+        return OnlineGapResult(offline, unavailable, outcome=Decision.UNAVAILABLE)
     refreshed = await preview_series_enrichment(
         session,
         parent.local_id,
@@ -1161,8 +1208,11 @@ def _linked_record(
 ) -> RecordPreview | None:
     issue = isinstance(candidate, ProviderIssueRead)
     missing = _missing_fields(record, _ISSUE if issue else _SERIES, classified=classified)
+    # Linking is not consent to the broader cached comparison scope.
     if not issue:
         missing = missing.difference(SUPPLEMENTAL_SERIES_FIELDS, {"keywords"})
+    elif candidate.source != MetadataSource.GCD_LOCAL:
+        missing = missing.difference({"content_rating"})
     if not missing:
         return None
     try:
@@ -1190,7 +1240,10 @@ def _linked_record(
     if not proposals:
         return None
     return RecordPreview(
-        candidate.external_id, tuple(proposals), write=_fill_snapshot(record, snapshot, proposals)
+        candidate.external_id,
+        tuple(proposals),
+        write=_fill_snapshot(record, snapshot, proposals, classified=classified),
+        outcome=Decision.PROPOSED,
     )
 
 

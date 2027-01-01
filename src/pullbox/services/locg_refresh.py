@@ -87,10 +87,12 @@ async def refresh_values(
     )
 
 
-def detail_values(detail: IssueDetails) -> dict[str, object]:
+def detail_values(detail: IssueDetails, *, include_story_title: bool = False) -> dict[str, object]:
     """General issue facts only. Printing evidence is checked separately on refresh."""
     choices = locg_issue_editor.locg_choices(detail)
     values = {k: custom_issue_value(k, choices[k]) for k in _DETAIL_FIELDS if k in choices}
+    if include_story_title and "title" in choices:
+        values["title"] = choices["title"]
     # An absent story index is not a reason to schedule another detail lookup.
     for field in (*_RELATIONSHIPS, "story_titles"):
         if selected := getattr(detail, field):

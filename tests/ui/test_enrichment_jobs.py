@@ -332,17 +332,21 @@ async def test_cached_details_are_opt_in_verified_and_rechecked_across_library(
     result = await client.get(path)
     assert "Saved issue summary" in result.text and "Saved series summary" in result.text
     assert label + " (cached)" in result.text and "Saved title" not in result.text
-    assert "3 suggested values" in result.text
+    rating = source != MetadataSource.COMICVINE_API
+    expected = 4 if rating else 3
+    assert f"{expected} suggested values" in result.text
     applied = await apply(client, path)
     await manager.dispatch_next()
     receipt = await client.get(applied)
-    assert "Filled 3 missing values" in receipt.text
+    assert f"Filled {expected} missing values" in receipt.text
     assert 'name="catalog" value="local_cached"' in receipt.text
     async with sec_db() as db:
         assert (await db.get(Series, sid)).description == "Saved series summary"
         issue = await db.get(Issue, iid)
         assert issue.title == "Already set" and issue.description == "Saved issue summary"
-        assert issue.page_count == 48 and issue.content_rating is None
+        assert issue.page_count == 48
+        assert issue.content_rating == ("Mature" if rating else None)
+        assert issue.age_classification == ("Mature" if rating else None)
         saved = await load_metadata_baseline(db, MetadataEntityKind.ISSUE, iid)
         assert {o.source for o in saved.snapshot.origins} == {source}
 
@@ -903,7 +907,7 @@ async def test_match_filters_use_the_right_parent_and_leave_old_results_alone(
 
 
 @pytest.mark.parametrize("status", [SourceStatus.NOT_FOUND, SourceStatus.UNAVAILABLE])
-async def test_match_filters_separate_missing_catalog_ids_from_catalog_errors(
+async def test_local_miss_needs_evidence_not_relinking_and_differs_from_unavailability(
     authenticated_client, sec_db, manager, monkeypatch, status
 ):
     from pullbox.services.metadata_discovery import MetadataSourceError
@@ -916,7 +920,14 @@ async def test_match_filters_separate_missing_catalog_ids_from_catalog_errors(
     path = await post(authenticated_client, URL + "/whole", series_id=sid, groups="pages")
     await manager.dispatch_next()
     counts = result_counts(await authenticated_client.get(path))
-    assert ("Unmatched 1" in counts) == (status == SourceStatus.NOT_FOUND)
+    assert "Unmatched" not in counts and "Needs attention 1" in counts
+    async with sec_db() as db:
+        receipts = [
+            json.loads(item.after_state) for item in await db.scalars(select(UtilityJobItem))
+        ]
+    assert {r["outcome"] for r in receipts if r["target"]} == {
+        "needs_retrieval" if status == SourceStatus.NOT_FOUND else "unavailable"
+    }
     assert "Check match" not in counts and "Suggestions 0" in counts
     if status == SourceStatus.UNAVAILABLE:
         assert "unavailable" in (await authenticated_client.get(path + "?result=attention")).text
