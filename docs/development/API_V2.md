@@ -315,6 +315,57 @@ POST `/metadata/{workflow}/{run_id}/control` with `{"action":"pause"}`,
 `{"action":"resume"}` or `{"action":"cancel"}` when allowed by the job state.
 Cancellation does not undo completed changes.
 
+## Search, downloads and Intervention
+
+Use `read` for the local snapshots below. They never contact a source or
+poll a download client. All four POST operations require **both** `read`
+and `acquisition:write`.
+
+| GET | Result |
+| --- | --- |
+| `/search/history` | Paged search counts and the issue number and publication recorded at search time. Older logs may have no publication snapshot. |
+| `/downloads/queue` and `/downloads/history` | Paged active and past client transfers, respectively. Post-processing history is separate. |
+| `/downloads/{download_id}` | Current library identity, client, protocol, state, safe recovery status and recovery events. |
+| `/downloads/direct/{attempt_id}` | State of a direct acquisition, including before it has a download history row. |
+| `/intervention` and `/intervention/{match_id}` | Paged matches or one match. The list defaults to pending. Use `status=approved`, `rejected` or `expired` for past decisions. A recovery or a held submission has no decision actions. |
+
+**Search does not download.** POST `{}` to `/issues/{issue_id}/search` for the
+interactive indexer and direct-source search. Pass `{"include_dc":true}` to
+also check enabled AirDC++ search clients. The response includes a search
+log ID when recorded, up to 200 matches and 200 rejections, and a `partial`
+flag for unavailable sources, incomplete searches or truncated results.
+Only a selectable match includes a non-null `confirmation`. If
+`acquisition_blocked` is present, check the issue and pending transfers first.
+
+To request **one new acquisition**, POST the chosen match to
+`/issues/{issue_id}/acquire`:
+
+```json
+{"confirmation":"<opaque choice>","confirm_acquisition":true}
+```
+
+Never supply a download URL, title or route. The response identifies the
+download or direct attempt. A rejected result cannot be overridden.
+
+For **Intervention**, POST `{"action":"approve"}`, `{"action":"reject"}` or
+`{"action":"blocklist"}` to `/intervention/{match_id}/preview`. Check the
+returned issue, release and effect. POST its `confirmation` and exactly one
+matching true flag to `/intervention/{match_id}/confirm`:
+
+| Action | Flag | Effect |
+| --- | --- | --- |
+| approve | `confirm_acquisition` | Request a new download, never replace an owned copy. |
+| reject | `confirm_reject` | Reject the match for this issue only. |
+| blocklist | `confirm_blocklist` | Block this release across the library. |
+
+Choices are single-use, scoped to the issuing key and exact selection, and
+valid for at most ten minutes. They live in a bounded process-local store.
+Use the same worker for confirmation. A restart, eviction or changed target
+requires a new search or preview. On a conflict, check current state first.
+**Do not resubmit** after a timeout or HTTP 202 (`unconfirmed`). Check the
+queue, recovery status and history. Replacement, retries, cancellations and
+clearing holds are not API v2 operations.
+
 ## Shared contracts
 
 - Register public operations before building the integration contract. Use

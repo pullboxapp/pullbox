@@ -14,6 +14,8 @@ from pullbox.models.pending_match import InterventionDecision, PendingMatch, Pen
 from pullbox.services.direct_artifact_pack import RECOVERABLE_PACK_FAILURES
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from sqlalchemy.sql.selectable import Exists
 
 
@@ -95,6 +97,25 @@ _DIRECT_RECOVERY_CODES = RECOVERABLE_PACK_FAILURES | {
     "direct_file_identity",
     "artifact_resource_safety_review",
 }
+
+
+def intervention_review_reason_codes(match_details: Mapping[str, object] | None) -> list[str]:
+    """Return ordered review reasons derived from pending-match details."""
+    details = match_details or {}
+    reasons: list[str] = []
+
+    if str(details.get("series_match_type") or "").strip().lower() == "fuzzy":
+        reasons.append("fuzzy_series")
+    if details.get("issue_match") is False:
+        reasons.append("issue_mismatch")
+    if details.get("year_match") is False:
+        reasons.append("year_mismatch")
+    if details.get("type_match") is False:
+        reasons.append("type_mismatch")
+    if details.get("size_warning"):
+        reasons.append("size_warning")
+
+    return reasons or ["needs_review"]
 
 
 def is_intervention_recovery(details: dict[str, object]) -> bool:

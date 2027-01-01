@@ -13,6 +13,9 @@ from pullbox.models.issue import Issue
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.services.direct_artifact_pack import RECOVERABLE_PACK_FAILURES
 from pullbox.services.issue_acquisition import intervention_lane_clause as intervention_lane_clause
+from pullbox.services.issue_acquisition import (
+    intervention_review_reason_codes as intervention_review_reason_codes,
+)
 from pullbox.services.issue_acquisition import is_intervention_recovery
 
 if TYPE_CHECKING:
@@ -147,25 +150,6 @@ def intervention_source_expr() -> ColumnElement[str]:
             "Unknown",
         ),
     )
-
-
-def intervention_review_reason_codes(match_details: Mapping[str, object] | None) -> list[str]:
-    """Return ordered review reasons derived from pending-match details."""
-    details = match_details or {}
-    reasons: list[str] = []
-
-    if str(details.get("series_match_type") or "").strip().lower() == "fuzzy":
-        reasons.append("fuzzy_series")
-    if details.get("issue_match") is False:
-        reasons.append("issue_mismatch")
-    if details.get("year_match") is False:
-        reasons.append("year_mismatch")
-    if details.get("type_match") is False:
-        reasons.append("type_mismatch")
-    if details.get("size_warning"):
-        reasons.append("size_warning")
-
-    return reasons or ["needs_review"]
 
 
 def intervention_review_reason_summary(reason_codes: Sequence[str]) -> str:
