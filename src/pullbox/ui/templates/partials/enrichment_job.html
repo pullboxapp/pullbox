@@ -194,6 +194,11 @@
         </form>
         {% endif %}
         {% if applying and not character_path and job.state == "COMPLETED" and job.completed_items %}
+          <form method="post" action="/utilities/synchronize-metadata/preview"
+                hx-post="/utilities/synchronize-metadata/preview" hx-sync="this:drop" hx-disabled-elt="find button">
+            <input type="hidden" name="refresh_run" value="{{ job.id }}">
+            <button type="submit" class="btn-ghost btn-sm">Preview synchronization of updated records</button>
+          </form>
           <form method="post" action="/utilities/reconcile-metadata/conflicts/preview"
                 hx-post="/utilities/reconcile-metadata/conflicts/preview" hx-sync="this:drop" hx-disabled-elt="find button">
             <input type="hidden" name="refresh_run" value="{{ job.id }}">

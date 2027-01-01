@@ -75,6 +75,7 @@ class ArchivePublicationPlan(BaseModel):
         default=None, gt=0, strict=True, exclude_if=lambda v: v is None
     )
     include_rescan: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
+    projection_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     issue_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     creator_assignments: CreatorAssignments | None = Field(default=None, exclude_if=lambda v: not v)
     subject_assignments: dict[str, SubjectAssignments] = Field(
@@ -104,6 +105,16 @@ class ArchivePublicationPlan(BaseModel):
 
     @model_validator(mode="after")
     def validate_projection(self) -> "ArchivePublicationPlan":
+        if self.projection_only and (
+            not self.metadata_job_id
+            or self.import_owner
+            or self.unlink
+            or self.identity_only
+            or self.propagation_fields is not None
+            or self.issue_only
+            or self.remember_sync_size_limit
+        ):
+            raise ValueError("Invalid library synchronization scope")
         if self.subject_assignments and (
             not self.issue_only
             or self.import_owner
@@ -556,6 +567,16 @@ async def load_archive_publication(
     return _receipt(row) if row else None
 
 
+async def _verify_projection_digest(session: AsyncSession, plan: ArchivePublicationPlan) -> None:
+    if plan.projection_only:
+        from pullbox.models import LibraryFile
+        from pullbox.services.rescan_checksums import current_digest
+
+        file = await session.get(LibraryFile, plan.target.binding.library_file_id)
+        if file is None or await current_digest(session, file) != plan.source_digest:
+            raise ArchivePublicationError("approval_changed")
+
+
 async def _lock_binding(session: AsyncSession, plan: ArchivePublicationPlan) -> None:
     from pullbox.services.import_archive_publication import lock_import_archive_owner
     from pullbox.services.import_file_edit_history import lock_import_file_history
@@ -611,6 +632,7 @@ async def record_archive_publication(
                 raise ArchivePublicationError("publication_busy")
             await require_import_archive_owner(session, plan)
             await revalidate_archive_metadata_target(session, plan.target)
+            await _verify_projection_digest(session, plan)
             row = ArchiveMetadataPublication(
                 operation_id=str(operation_id),
                 library_file_id=plan.target.binding.library_file_id,
@@ -679,6 +701,7 @@ async def publish_archive_publication(
 
             await require_unowned_metadata_file(session, plan.target.binding.library_file_id)
         await revalidate_archive_metadata_target(session, plan.target)
+        await _verify_projection_digest(session, plan)
         if plan.binding_proof:
             from pullbox.services.registered_binding import still_verified
 

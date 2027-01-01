@@ -244,7 +244,7 @@ async def _inspect(db: AsyncSession, target: int, parent: int | None) -> dict[st
     return receipt
 
 
-class ConflictExecutor(AnalysisExecutor):
+class ManagedMetadataExecutor(AnalysisExecutor):
     # Checkpoint after each archive, including unreadable files.
     batch_size = 1
 
@@ -253,7 +253,7 @@ class ConflictExecutor(AnalysisExecutor):
 
     async def build_job_context(self, session: Any, job_config: dict[str, Any]) -> dict[str, Any]:
         context = await super().build_job_context(session, job_config)
-        if "options" in job_config:
+        if "records" in job_config.get("options", {}):
             records = job_config["options"]["records"]
             self._parents = {iid or -sid: sid for sid, iid in records}
             if not records or len(self._parents) != len(records):
@@ -280,6 +280,8 @@ class ConflictExecutor(AnalysisExecutor):
             targets[iid] = None
         return targets
 
+
+class ConflictExecutor(ManagedMetadataExecutor):
     async def analyze(self, session: AsyncSession, targets: list[int]) -> dict[int, dict[str, Any]]:
         return {
             target: await _inspect(
@@ -299,7 +301,7 @@ CONFLICTS = Analysis(
 )
 
 
-async def from_refresh(db: AsyncSession, owner: int, name: str, run: str) -> UtilityJob:
+async def refresh_records(db: AsyncSession, owner: int, run: str) -> list[tuple[int, int]]:
     from pullbox.services.enrichment_jobs import owned_job
 
     source = await owned_job(db, run, owner)
@@ -335,6 +337,11 @@ async def from_refresh(db: AsyncSession, owner: int, name: str, run: str) -> Uti
         records.append((sid, iid))
     if len(set(records)) != source.completed_items:
         raise ValueError(UNAVAILABLE)
+    return records
+
+
+async def from_refresh(db: AsyncSession, owner: int, name: str, run: str) -> UtilityJob:
+    records = await refresh_records(db, owner, run)
     return await CONFLICTS.enqueue(
         db, owner, name, "Updated by Refresh", options={"refresh": run, "records": records}
     )
@@ -493,6 +500,10 @@ async def resolve(
             ready=False,
             choices=[],
             decisions=selected,
+            # Evidence for a later, independent Synchronize preview, not write permission.
+            series_id=original.target.binding.metadata.series.local_id,
+            source_digest=digest,
+            accepted_revision=member.baseline_revision + 1,
         )
         item.after_state = json.dumps(row)
         await db.flush()

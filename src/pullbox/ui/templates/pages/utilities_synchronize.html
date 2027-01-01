@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+{% from "components/utility_workflow.html" import utility_workflow_header %}
+{% from "components/settings_shell.html" import section_card %}
+{% block title %}Synchronize library metadata | {{ instance_name() }}{% endblock %}
+{% block page_title %}Utilities{% endblock %}
+{% block content_container_classes %}px-4 sm:px-6 pt-4 sm:pt-5{% endblock %}
+
+{% block content %}
+{% set job = snapshot.job if snapshot else none %}
+{% set link = base ~ "?run=" ~ job.id if job else base %}
+<div id="synchronize-metadata" class="space-y-4" hx-boost="false">
+  {{ utility_workflow_header("sync-header", "sync-back", "SYNCHRONIZE",
+      "Write approved library values to series.json and the XML files in managed comics.",
+      "Preview first", "db-check", accent="LIBRARY METADATA") }}
+  <section id="sync-results" aria-label="Synchronization preview"
+    {% if job and ((not job.is_terminal and job.state != "PAUSED") or (live and result == "applied")) %}
+      hx-get="{{ link }}&amp;result={{ result }}&amp;page={{ page }}" hx-trigger="every 2s [!document.hidden]"
+      hx-select="#sync-results" hx-target="this" hx-swap="outerHTML settle:0ms" hx-sync="this:drop"
+    {% endif %}>
+    {% call section_card(title="Synchronize library metadata", eyebrow="Library to files", title_style="plain",
+        description="Previewing does not change files. Manual writes do not change automatic synchronization settings or replace library metadata.") %}
+      {% if not job %}
+        <form method="post" action="{{ base }}/preview" hx-post="{{ base }}/preview" hx-sync="this:drop"
+              hx-disabled-elt="find button" class="space-y-3">
+          <label for="sync-query" class="utility-tool-section-label block">Series title</label>
+          <input class="input-pb w-full" id="sync-query" name="query" type="search" maxlength="500" placeholder="All managed series">
+          <label for="sync-files" class="utility-tool-section-label block">Files to preview</label>
+          <select class="input-pb w-full" id="sync-files" name="destination">
+            <option value="both">Series and comic files</option>
+            <option value="series">Series only (series.json)</option>
+            <option value="comics">Comics only (CBZ)</option>
+          </select>
+          <div class="flex flex-wrap gap-2">
+            <button class="btn-primary" type="submit">Preview synchronization</button>
+            {% if recent %}<a class="btn-ghost btn-sm" href="{{ base }}?run={{ recent.id }}">Latest preview</a>{% endif %}
+          </div>
+        </form>
+      {% else %}
+        <div class="flex flex-wrap gap-2 items-center text-sm">
+          <strong class="break-words">{{ query or "All managed series" }} &middot; {{ job.state|title }} &middot;
+            {{ job.processed_items }}{% if job.total_items is not none %} of {{ job.total_items }}{% endif %} records checked</strong>
+          <a class="btn-ghost btn-sm" href="{{ base }}">New preview</a>
+          <a class="btn-ghost btn-sm" href="{{ progress_link }}">{{ "View history" if job.is_terminal else "View queue" }}</a>
+        </div>
+        {% if not token %}
+          <p class="text-sm" role="status">
+            {% if job.is_terminal %}Incomplete preview. Check the job in History before trying again.
+            {% elif job.state == "PAUSED" %}Resume from the queue, then <a href="{{ link }}" class="underline">refresh this preview</a>.
+            {% else %}You can leave this page and return to the saved preview later.{% endif %}
+          </p>
+        {% else %}
+          <nav class="flex flex-wrap gap-2" aria-label="Filter synchronization records">
+            {% for key,label in [('all','All records'),('ready','Ready'),('review','Needs review'),('applied','Submitted')] %}
+              <a class="btn-ghost btn-sm" {% if result == key %}aria-current="page"{% endif %}
+                 href="{{ link }}&amp;result={{ key }}#sync-results">{{ label }}</a>
+            {% endfor %}
+          </nav>
+          <form method="post" action="{{ base }}/apply" hx-post="{{ base }}/apply" hx-target="#sync-error"
+                hx-swap="innerHTML" hx-disabled-elt="find button" hx-sync="this:drop" class="space-y-3">
+            <input type="hidden" name="run" value="{{ job.id }}">
+            <input type="hidden" name="token" value="{{ token }}">
+            <input type="hidden" name="result" value="{{ result }}">
+            <input type="hidden" name="page" value="{{ page }}">
+            {% if rows|selectattr("ready")|list %}
+              <p class="text-sm">Select files on this page only. Each comic updates ComicInfo.xml and MetronInfo.xml together. Selecting a series includes all listed folders.</p>
+            {% endif %}
+            {% for row in rows %}
+              <div class="space-y-1 border-t border-pb-border pt-3 text-sm break-words">
+                <a href="/{{ 'series' if row.target < 0 else 'issues' }}/{{ row.target|abs }}" class="text-pb-accent hover:underline">{{ row.title }}</a>
+                {% if row.ready %}<label class="block">
+                  <input type="checkbox" name="selected" value="{{ row.target }}" aria-label="Select {{ row.title }}: {{ row.file or 'series.json' }}">{% endif %}
+                  {{ row.file or ('series.json' if row.target < 0 else 'Comic file') }}
+                {% if row.ready %}</label>{% endif %}
+                {% if row.applied %}
+                  <p>{{ row.status }} {% if row.url %}<a class="underline" href="{{ row.url }}">View write job</a>{% endif %}</p>
+                {% elif row.current %}<p>Already current</p>
+                {% elif row.review %}<p>Needs review</p>{% endif %}
+                {% if row.reason %}<p>{{ row.reason }}</p>{% endif %}
+                {% for folder in row.folders %}
+                  <p>{{ folder.name }}: {{ folder.action }}</p>
+                  {% if folder.changes %}
+                    <ul class="list-disc pl-5">
+                      {% for change in folder.changes %}<li>{{ change }}</li>{% endfor %}
+                    </ul>
+                  {% endif %}
+                {% endfor %}
+                {% if row.changes %}
+                  <details>
+                    <summary class="cursor-pointer">Review changes ({{ row.changes|length }})</summary>
+                    {% for change in row.changes %}
+                      <p class="mt-2"><strong>{{ change.document }}: {{ change.field }}</strong><br>
+                        {{ change.before or "Empty" }} &rarr; {{ change.after or "Empty" }}</p>
+                    {% endfor %}
+                  </details>
+                {% endif %}
+              </div>
+            {% else %}<p class="text-sm">No matching records in this preview.</p>{% endfor %}
+            <p id="sync-error" role="alert" class="text-sm"></p>
+            {% if rows|selectattr("ready")|list %}<button class="btn-primary" type="submit">Write selected files</button>{% endif %}
+          </form>
+          <nav aria-label="Synchronization pages" class="flex gap-2 flex-wrap items-center text-sm">
+            {% if page > 1 %}<a class="btn-ghost btn-sm" href="{{ link }}&amp;result={{ result }}&amp;page={{ page-1 }}#sync-results">Previous</a>{% endif %}
+            {{ snapshot.total }} records
+            {% if page*size < snapshot.total %}<a class="btn-ghost btn-sm" href="{{ link }}&amp;result={{ result }}&amp;page={{ page+1 }}#sync-results">Next</a>{% endif %}
+          </nav>
+        {% endif %}
+      {% endif %}
+    {% endcall %}
+  </section>
+</div>
+{% endblock %}

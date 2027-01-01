@@ -152,6 +152,13 @@ must be explainable from persisted library state without contacting a provider.
 
 ### Issue file reconciliation
 
+- Manual Synchronize approval is independent of automatic write settings.
+  Refresh and Reconcile cannot grant write permission. A saved conflict
+  decision can settle only its own field on the same verified file and
+  library revision. Recheck destinations, source checksums, size protection
+  and the reviewed values before publication. Never convert a comic or
+  accept file metadata into the library during this projection, including
+  recovery. Record the new file facts and preserve ownership.
 - Group identical choices and verified publisher aliases, keeping the original
   sources visible. A recommendation is not a selection. Show the resulting
   library and XML values before applying a decision. A file-specific publisher

@@ -44,3 +44,14 @@ def test_review_conflicts(authed_page, seeded_server, tmp_path):
 
     assert seeded_server.run_on_server(saved()) == "File summary"
     assert path.read_bytes() == before
+    panel.get_by_role(
+        "button", name="Preview synchronization of all saved decisions in this run"
+    ).click()
+    preview = page.locator("#sync-results")
+    expect(preview).to_contain_text("Decisions saved in Reconcile", timeout=15000)
+    expect(preview.get_by_role("link", name="Example #50-X")).to_have_attribute(
+        "href", f"/issues/{iid}", timeout=20000
+    )
+    expect(preview.get_by_role("checkbox", checked=True)).to_have_count(0)
+    expect(preview).not_to_contain_text("series.json:")
+    assert path.read_bytes() == before

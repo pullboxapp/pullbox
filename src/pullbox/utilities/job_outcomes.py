@@ -1,6 +1,7 @@
 """Shared utility outcomes and controls, distinct from the worker lifecycle state."""
 
 import json
+import re
 from urllib.parse import quote
 
 from sqlalchemy import ColumnElement, and_, func
@@ -37,6 +38,15 @@ def result_url(job: UtilityJob) -> str | None:
         return analysis.result_path.format(job_id=quote(job.id, safe=""))
     if job.job_type == JobType.METADATA_ENRICHMENT:
         return f"/utilities/enrich-metadata/jobs/{quote(job.id, safe='')}"
+    if job.job_type == JobType.FILE_METADATA:
+        try:
+            config = json.loads(job.config or "{}")
+        except ValueError:
+            return None
+        if isinstance(config, dict) and config.get("library_sync"):
+            preview = config.get("preview_id")
+            if isinstance(preview, str) and re.fullmatch("[0-9a-f]{32}", preview):
+                return f"/utilities/synchronize-metadata?run={preview}&result=applied"
     if job.job_type == JobType.SERIES_RESCAN:
         sid = json.loads(job.config).get("series_id")
         if type(sid) is int and sid > 0:

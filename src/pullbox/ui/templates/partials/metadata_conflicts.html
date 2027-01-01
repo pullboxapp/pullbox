@@ -41,6 +41,13 @@
           {% else %}You can leave this page and return to the saved preview later.{% endif %}
         </p>
       {% else %}
+        {% if conflict_rows|selectattr("applied")|list %}
+          <form method="post" action="/utilities/synchronize-metadata/preview"
+                hx-post="/utilities/synchronize-metadata/preview" hx-sync="this:drop" hx-disabled-elt="find button">
+            <input type="hidden" name="reconcile_run" value="{{ job.id }}">
+            <button type="submit" class="btn-ghost btn-sm">Preview synchronization of all saved decisions in this run</button>
+          </form>
+        {% endif %}
         <nav class="flex flex-wrap gap-2" aria-label="Filter metadata conflicts">
           {% for key, label in [('all','All records'), ('review','Needs review'), ('ready','Verified missing values'), ('applied','Saved decisions')] %}
             <a class="btn-ghost btn-sm" {% if key == conflict_result %}aria-current="page"{% endif %}

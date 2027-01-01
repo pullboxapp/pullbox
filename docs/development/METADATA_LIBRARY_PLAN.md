@@ -884,6 +884,20 @@ Summary cleanup and checks on series.json separate. Use the existing publication
 publisher, imprint, language and relationship reviews for their respective
 decisions. No archive or sidecar is written, queued or authorized.
 
+**Synchronize library metadata** runs a separate, offline preview. Choose
+series.json, managed CBZ files, or both. Start with a title filter, the whole
+managed library, the records successfully updated by a Refresh Apply job, or
+the issues with saved decisions in one conflict review. Never expand those
+handoffs to siblings or parent records. Show current records, review items,
+eligible changes and submitted jobs separately.
+
+An operator selects specific rows on the current page (up to ten). A series
+row covers its listed folders; a comic row covers ComicInfo.xml and
+MetronInfo.xml together. No rows are preselected. A signed selection can
+queue work once. Follow the write job in Queue and History; submitting a
+selection is not evidence that the files were written. Preview again after
+an interruption or a change to the approved evidence.
+
 The single-page Refresh option is a
 read-only preview for one explicitly selected series. It inspects the series
 and up to 25 of its library issues per page, using only verified links to

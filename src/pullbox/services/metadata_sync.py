@@ -513,17 +513,23 @@ def change_review(changes: list[FileMetadataChange], library: tuple[str, ...] = 
 
 
 def pair_review(
-    prepared: PreparedFileMetadata, *, allow_conversion: bool = False
+    prepared: PreparedFileMetadata,
+    *,
+    allow_conversion: bool = False,
+    reviewed_fields: frozenset[str] = frozenset(),
 ) -> SyncReview | None:
     """Filling an absent XML document must not pick a winner between existing values."""
     preview = prepared.preview
-    if preview.conflicts:
+    conflicts = [
+        c for c in preview.conflicts if not (c.selected == "library" and c.key in reviewed_fields)
+    ]
+    if conflicts:
         fields = ", ".join(
-            "Summary" if c.key == "issue.description" else c.label for c in preview.conflicts
+            "Summary" if c.key == "issue.description" else c.label for c in conflicts
         )
         return SyncReview(
             f"Review {fields} in Edit metadata. The existing file was not changed.",
-            tuple(c.key for c in preview.conflicts),
+            tuple(c.key for c in conflicts),
         )
     if preview.converts_to_cbz and not allow_conversion:
         return SyncReview("Convert this file to CBZ before synchronizing its metadata.")
@@ -593,6 +599,8 @@ def pair_review(
     )
     blocked = []
     for change in preview.changes:
+        if reviewed_fields and _sync_key(change) in reviewed_fields:
+            continue
         if safe_sync_correction(prepared, change):
             continue
         if not missing_document:

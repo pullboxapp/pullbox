@@ -45,6 +45,20 @@ class FileMetadataExecutor(JobExecutor):
     execution_mode = ExecutionMode.ASYNC
 
     def validate_config(self, job_config: dict[str, Any]) -> list[str]:
+        if "library_sync" in job_config:
+            from pullbox.services.library_sync import Projection
+
+            try:
+                targets = [Projection.model_validate(t) for t in job_config["library_sync"]]
+                if (
+                    set(job_config) != {"library_sync", "owner", "preview_id"}
+                    or not targets
+                    or len({t.target for t in targets}) != len(targets)
+                ):
+                    raise ValueError
+            except (TypeError, ValueError):
+                return ["Review a new synchronization preview."]
+            return []
         if "series_propagation" in job_config:
             from pullbox.services.series_metadata_propagation import read_plan
 
@@ -115,6 +129,11 @@ class FileMetadataExecutor(JobExecutor):
     async def generate_items(
         self, job_config: dict[str, Any], job_context: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
+        if "library_sync" in job_config:
+            return [
+                {"operation": "library_sync", "target_index": i}
+                for i in range(len(job_config["library_sync"]))
+            ]
         if "series_propagation" in job_config:
             from pullbox.services.series_metadata_propagation import read_plan
 
@@ -245,7 +264,7 @@ class FileMetadataExecutor(JobExecutor):
                     if stage == "verifying"
                     else 90
                 )
-                if "series_propagation" in job_config:
+                if "series_propagation" in job_config or "library_sync" in job_config:
                     total_items = max(job.total_items or 1, 1)
                     finished = (
                         (job.completed_items or 0)
@@ -281,6 +300,12 @@ class FileMetadataExecutor(JobExecutor):
                 run_direct_metadata_recovery,
             )
 
+            if "library_sync" in job_config:
+                from pullbox.services.library_sync import run_projection
+
+                return await run_projection(
+                    item_data, job_config, context, check_control, progress, job_id
+                )
             if "series_propagation" in job_config:
                 from pullbox.utilities.executors.series_metadata_propagation import (
                     process_projection,

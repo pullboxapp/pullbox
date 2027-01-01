@@ -188,7 +188,9 @@ async def create_job(
 ) -> JobResponse:
     """Submit a new utility job to the queue."""
     valid_types = {t.value for t in JobType}
-    if {"preview_kind", "preview_owner", "preview_version"}.intersection(body.config):
+    if {"preview_kind", "preview_owner", "preview_version", "library_sync"}.intersection(
+        body.config
+    ):
         raise ValidationError("Start the preview from the corresponding utility.")
     if body.job_type == JobType.SERIES_METADATA_SYNC:
         raise ValidationError("Link a provider or refresh metadata from the series page.")

@@ -33,6 +33,7 @@ from pullbox.services import (
     enrichment_jobs,
     imprint_reconciliation,
     language_reconciliation,
+    library_sync,
     metadata_cache_admin,
     metadata_conflicts,
     publication_apply,
@@ -854,6 +855,118 @@ async def utilities_enrichment(
 
 
 _ARTWORK = "/utilities/rebuild-cover-cache"
+
+
+_SYNC_URL = "/utilities/synchronize-metadata"
+
+
+@page_router.get(_SYNC_URL, response_class=HTMLResponse, include_in_schema=False)
+async def synchronize_metadata(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    run: str | None = Query(None, pattern="^[0-9a-f]{32}$"),
+    page: int = Query(1, ge=1, lt=2**31),
+    result: PreviewResult = "all",
+) -> Response:
+    snapshot = recent = None
+    rows: list[dict[str, Any]] = []
+    live = False
+    if run:
+        try:
+            snapshot = await library_sync.open_page(session, user.id, run, page=page, result=result)
+            rows, live = await library_sync.results(session, snapshot)
+        except ValueError as exc:
+            raise HTTPException(404, "Preview unavailable. Start a new preview.") from exc
+    else:
+        recent = await library_sync.SYNC.find(session, user.id)
+    return _templates().TemplateResponse(
+        request,
+        "pages/utilities_synchronize.html",
+        _ctx(
+            request,
+            user,
+            base=_SYNC_URL,
+            recent=recent,
+            snapshot=snapshot,
+            rows=rows,
+            query=json.loads(snapshot.job.config)["query"] if snapshot else "",
+            progress_link=job_url(snapshot.job) if snapshot else "",
+            live=live,
+            token=snapshot.confirmation() if snapshot and snapshot.digest else "",
+            page=page,
+            size=library_sync.PAGE_SIZE,
+            result=result,
+        ),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@page_router.post(_SYNC_URL + "/preview", include_in_schema=False)
+async def preview_synchronization(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    query: Annotated[str, Form(max_length=500)] = "",
+    destination: Annotated[library_sync.Destination, Form()] = "both",
+    refresh_run: Annotated[str | None, Form(pattern="^[0-9a-f]{32}$")] = None,
+    reconcile_run: Annotated[str | None, Form(pattern="^[0-9a-f]{32}$")] = None,
+) -> Response:
+    from pullbox.utilities.router import _get_manager, _schedule_dispatch
+
+    manager = _get_manager()
+    try:
+        job = await library_sync.enqueue(
+            session,
+            user.id,
+            user.username,
+            query,
+            destination=destination,
+            refresh_run=refresh_run,
+            reconcile_run=reconcile_run,
+        )
+    except ValueError as exc:
+        raise HTTPException(404, "Saved records unavailable. Start a new preview.") from exc
+    url = result_url(job)
+    assert url
+    await session.commit()
+    _schedule_dispatch(manager)
+    if request.headers.get("HX-Request"):
+        return Response(headers={"HX-Redirect": url})
+    return RedirectResponse(url, status_code=303)
+
+
+@page_router.post(_SYNC_URL + "/apply", include_in_schema=False)
+async def apply_synchronization(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    run: Annotated[str, Form(pattern="^[0-9a-f]{32}$")],
+    token: Annotated[str, Form(max_length=1024)],
+    selected: Annotated[list[str] | None, Form()] = None,
+    page: Annotated[int, Form(ge=1, lt=2**31)] = 1,
+    result: Annotated[PreviewResult, Form()] = "all",
+) -> Response:
+    from pullbox.utilities.router import _get_manager, _schedule_dispatch
+
+    manager = _get_manager()
+    try:
+        await library_sync.queue_writes(
+            session, user.id, user.username, run, token, selected or [], page=page, result=result
+        )
+        await session.commit()
+    except (ValueError, ValidationError, IntegrityError):
+        await session.rollback()
+        return HTMLResponse(
+            "Nothing was queued. Select eligible files from a current preview "
+            "and check for an active import.",
+            headers={"Cache-Control": "no-store"},
+        )
+    _schedule_dispatch(manager)
+    url = f"{_SYNC_URL}?run={run}&result=applied"
+    if request.headers.get("HX-Request"):
+        return Response(headers={"HX-Redirect": url})
+    return RedirectResponse(url, status_code=303)
 
 
 _RECONCILE_URL = "/utilities/reconcile-metadata"

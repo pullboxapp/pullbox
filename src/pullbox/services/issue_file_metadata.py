@@ -2670,6 +2670,7 @@ async def write_file_metadata(
     series_sync: bool = False,
     remember_size_limit: int | None = None,
     include_rescan: bool = False,
+    projection_digest: str | None = None,
 ) -> str:
     """Approval is checked again before staging and under the publication lock."""
     from uuid import uuid5
@@ -2677,6 +2678,16 @@ async def write_file_metadata(
     from pullbox.services.metadata_sync_exemption import checked_sync_limit, require_exemption
     from pullbox.services.native_file_metadata import write_native_file_metadata
 
+    if projection_digest is not None and (
+        not automatic_pair
+        or not job_id
+        or editor
+        or propagation_fields
+        or series_sync
+        or remember_size_limit is not None
+        or include_rescan
+    ):
+        raise ArchivePublicationError("approval_changed")
     if acquisition and (editor or propagation_fields or automatic_pair or series_sync or job_id):
         raise ArchivePublicationError("approval_changed")
     async with factory() as reader:
@@ -2727,7 +2738,14 @@ async def write_file_metadata(
                 check_catalog_count=automatic_pair,
                 automatic_pair=automatic_pair,
             )
-        if automatic_pair:
+        if projection_digest is not None:
+            from pullbox.services.library_sync import projection_review
+
+            if any(v != "library" for v in (choices or {}).values()) or projection_review(
+                prepared, tuple(choices or {})
+            ):
+                raise ArchivePublicationError("approval_changed")
+        elif automatic_pair:
             from pullbox.services.metadata_sync import enabled, pair_review_reason
 
             if (
@@ -2839,6 +2857,8 @@ async def write_file_metadata(
                 legacy_artist_projection=prepared.legacy_artist_projection,
                 identity_only=identity_only,
             )
+            if projection_digest is not None and projection_digest != plan.source_digest:
+                raise ArchivePublicationError("approval_changed")
             if prepared.gap_digest and plan.source_digest != prepared.gap_digest:
                 raise ArchivePublicationError("approval_changed")
             if prepared.registered_count_digest:
@@ -2851,7 +2871,9 @@ async def write_file_metadata(
                 plan = plan.model_copy(
                     update={"legacy_series_title": prepared.verified_series_title}
                 )
-            if (
+            if projection_digest is not None:
+                plan = plan.model_copy(update={"projection_only": True})
+            elif (
                 acquisition
                 or automatic_pair
                 or (isinstance(editor, ManagedIssueReview) and editor.library_revision)

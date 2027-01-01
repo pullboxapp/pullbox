@@ -88,9 +88,12 @@ def analysis_for(job_type: str, config: dict[str, Any]) -> Analysis | None:
     """Choose an internal adapter, never an executor or a URL supplied by the client."""
     kind = config.get("preview_kind")
     if kind is not None and job_type == JobType.METADATA_ENRICHMENT:
+        from pullbox.services.library_sync import SYNC
         from pullbox.services.metadata_conflicts import CONFLICTS
         from pullbox.services.publication_previews import PUBLICATIONS
 
+        if kind == SYNC.kind:
+            return SYNC
         if kind == CONFLICTS.kind:
             return CONFLICTS
 

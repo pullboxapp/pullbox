@@ -182,7 +182,9 @@ async def finalize_archive_publication(
             from pullbox.services.issue_unlink_library import apply_unlink
 
             await apply_unlink(session, plan.target.binding.metadata, plan.unlink, plan.issue)
-        elif plan.propagation_fields is None and not plan.identity_only:
+        elif (
+            plan.propagation_fields is None and not plan.identity_only and not plan.projection_only
+        ):
             await apply_bound_archive_metadata(
                 session,
                 plan.target.binding,
