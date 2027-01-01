@@ -56,14 +56,14 @@ class ArcPage(SeriesPage):
     lifecycle: StoryArcLifecycle = StoryArcLifecycle.ACTIVE
 
 
-async def _page[T](db: AsyncSession, query: Select[T], page: Page) -> tuple[list[T], int]:
+async def select_page[T](db: AsyncSession, query: Select[T], page: Page) -> tuple[list[T], int]:
     count = select(func.count()).select_from(query.order_by(None).subquery())
     total = await db.scalar(count) or 0
     rows = await db.scalars(query.offset(page.offset).limit(page.limit))
     return list(rows), total
 
 
-def _conflict() -> PullboxError:
+def metadata_conflict() -> PullboxError:
     return PullboxError("Review this record in Pullbox before retrying.", "METADATA_CONFLICT", 409)
 
 
@@ -96,7 +96,7 @@ async def list_series(
         query = query.where(Series.monitored == page.monitored)
     if page.q:
         query = query.where(Series.title.icontains(page.q, autoescape=True))
-    rows, total = await _page(session, query, page)
+    rows, total = await select_page(session, query, page)
     return page.result(await series_summaries(session, rows), total)
 
 
@@ -106,7 +106,7 @@ async def get_series(session: DbSession, series_id: RecordId) -> SeriesDetail:
     try:
         return await series_detail(session, row)
     except ValueError as exc:
-        raise _conflict() from exc
+        raise metadata_conflict() from exc
 
 
 async def _issues(
@@ -139,7 +139,7 @@ async def _issues(
         query = query.where(Issue.series_id == series_id)
     if page.status is not None:
         query = query.where(Issue.status == page.status)
-    rows, total = await _page(session, query, page)
+    rows, total = await select_page(session, query, page)
     return page.result(await issue_summaries(session, rows), total)
 
 
@@ -163,7 +163,7 @@ async def get_issue(session: DbSession, issue_id: RecordId) -> IssueDetail:
     try:
         return await issue_detail(session, row)
     except ValueError as exc:
-        raise _conflict() from exc
+        raise metadata_conflict() from exc
 
 
 @router.get("/story-arcs", openapi_extra=read.schema)
@@ -189,7 +189,7 @@ async def list_arcs(
         query = query.where(StoryArc.monitored == page.monitored)
     if page.q:
         query = query.where(StoryArc.name.icontains(page.q, autoescape=True))
-    rows, total = await _page(session, query, page)
+    rows, total = await select_page(session, query, page)
     return page.result(await arc_summaries(session, rows), total)
 
 
@@ -199,7 +199,7 @@ async def get_arc(session: DbSession, arc_id: RecordId) -> ArcDetail:
     try:
         return await arc_detail(session, row)
     except ValueError as exc:
-        raise _conflict() from exc
+        raise metadata_conflict() from exc
 
 
 @router.get("/story-arcs/{arc_id}/memberships", openapi_extra=read.schema)
@@ -212,5 +212,5 @@ async def memberships(
         .where(IssueStoryArc.story_arc_id == arc_id)
         .order_by(IssueStoryArc.sequence_number, IssueStoryArc.source_ordinal, IssueStoryArc.id)
     )
-    rows, total = await _page(session, query, page)
+    rows, total = await select_page(session, query, page)
     return page.result([StoryArcMembershipResponse.model_validate(row) for row in rows], total)

@@ -12,6 +12,7 @@ from pullbox.api.v2.access import Require
 from pullbox.api.v2.catalog import router as catalog_router
 from pullbox.api.v2.catalog_edits import router as edits_router
 from pullbox.api.v2.contracts import ERRORS, PREFIX
+from pullbox.api.v2.relationships import router as relationships_router
 from pullbox.core.api_keys import ApiScope
 from pullbox.schemas.auth import APIKeyCreatedResponse, ScopedKeyCreate
 from pullbox.schemas.library import LibraryStats
@@ -81,4 +82,5 @@ def integration_contract(router: APIRouter) -> dict[str, frozenset[ApiScope]]:
 
 v2_router.include_router(catalog_router)
 v2_router.include_router(edits_router)
+v2_router.include_router(relationships_router)
 INTEGRATIONS = integration_contract(v2_router)

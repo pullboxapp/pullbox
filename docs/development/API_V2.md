@@ -49,6 +49,43 @@ the catalog count and `library_issue_count` counts issue records. On Issues,
 `catalog_page_count` is independent of `files[].page_count`. File paths and
 checksums are not part of these responses.
 
+## Reading relationships
+
+These are paged GETs under `/api/v2` requiring only `read`. They use the local
+library. No request refreshes a provider profile, downloads artwork, changes
+membership or selects a digital cover.
+
+| Path | Contents and optional filters |
+| --- | --- |
+| `/issues/{issue_id}/creators` | Saved bylines grouped by resolved profile, retaining each credited name, role and scope. |
+| `/issues/{issue_id}/characters` | Saved cast and verified roles in library order. |
+| `/issues/{issue_id}/subjects` | Saved appearances. Filter by `kind=teams`, `locations` or `universes`. |
+| `/issues/{issue_id}/contents` | Provider entries in sequence order. Filter by `kind=story`, `preview`, `supplement` or `unclassified`. |
+| `/issues/{issue_id}/variants` | Current registry covers, provider listings, cover credits and identifier confidence. |
+| `/issues/{issue_id}/ownership` | Registered digital files, primary first, and each file's cover decision. |
+| `/creators/{profile_id}/issues` | Issues with saved creator credits. Optional `role`, e.g. `penciller`. |
+| `/characters/{character_id}/issues` | Saved issue appearances with consolidated counts. Optional `role`. |
+| `/subjects/{subject_id}/issues` | Issues with a current saved link to that team, location or universe. |
+
+For a non-null `profile_id`, GET `/creators/{profile_id}`,
+`/characters/{character_id}` or `/subjects/{subject_id}` for its profile.
+Use the returned library ID for navigation, not an external ID. A merged
+profile returns its canonical ID and the contributing identities. Provider
+namespaces such as `gcd` are distinct from data sources such as `gcd_local`.
+An unresolved label can remain in the library without a profile. A profile
+that no longer resolves returns 404. Malformed saved credits return 409.
+
+Content entries require both a verified issue and its matching parent.
+Different providers can describe the same story; each observation keeps its
+original `type`, nullable title, credits, appearances and external references.
+`inferred_story` reports corroborating evidence without rewriting the original
+classification. Preview-only names do not create main issue memberships.
+
+Variant IDs describe the catalog, not ownership. Match an ownership row's
+`id` to an issue file ID. A `manual` decision supplies a `variant_id`; an
+`unidentified` or `review` decision does not. An empty collection of digital
+copies makes no claim about physical ownership.
+
 ## Editing library metadata
 
 PATCH the same detail path with both `read` and `metadata:write`. Copy the
