@@ -311,9 +311,50 @@ approval does not change automatic synchronization settings. Poll the write
 job for progress and the original preview for per-target outcomes. A changed
 file can still require review after approval.
 
-POST `/metadata/{workflow}/{run_id}/control` with `{"action":"pause"}`,
-`{"action":"resume"}` or `{"action":"cancel"}` when allowed by the job state.
-Cancellation does not undo completed changes.
+## Background Activity and Utilities
+
+The following local snapshots require `read`. They show shared progress, not
+private job results. They omit paths, free-text messages, configuration,
+credentials and operator details. Reading a snapshot never starts work or
+acknowledges attention items.
+
+| GET | Result |
+| --- | --- |
+| `/activity` | Visible operations, attention and spinner counts, and a suggested refresh interval in milliseconds. The default limit is 20, maximum 100. |
+| `/utilities/queue` | Queued, running and paused jobs, plus queue statistics. |
+| `/utilities/history` | Finished jobs, newest first. Filter by `job_type` or `status` (completed, partial, failed, cancelled, rolled_back). |
+| `/utilities/jobs/{job_id}` | One utility job, including progress, available controls and any restore hold. |
+
+Activity embeds a `job` for utility work. Timing, provider waits and resume
+times are reported when known. Queue and History paginate utility jobs only.
+Their separate `scheduled` list appears on the first page without a job-type
+filter. Running scheduled tasks count towards queue statistics, not the
+paginated `total`. Scheduled tasks are read-only.
+
+### Review a job action
+
+Use the job's `workflow` (refresh, reconcile or synchronize) and `id` (run ID).
+An empty `controls` list means there is no available action for this key.
+Only the same user and API key that started the run may control it. Both
+steps require `read` and `metadata:write`, plus `library:write` for Synchronize.
+Browser jobs, other keys' jobs and jobs held after a restore cannot be
+controlled here.
+
+1. POST `/metadata/{workflow}/{run_id}/control/preview` with
+   `{"action":"pause"}`, `{"action":"resume"}` or `{"action":"cancel"}`.
+   Review the returned `job` and `effect`. This does not change the queue.
+2. POST `/metadata/{workflow}/{run_id}/control` with the same action, the
+   returned `confirmation` and explicit approval, for example:
+
+```json
+{"action":"pause","confirmation":"<token from the preview>","confirm":true}
+```
+
+All three v2 control routes now reject action-only requests (422). The
+confirmation expires after ten minutes and is specific to this job, key,
+action and progress checkpoint. On 409, reload and review again. Resuming
+a Synchronize write can continue previously approved file changes. Cancelling
+does not undo completed changes. There is no rollback or history removal here.
 
 ## Search, downloads and Intervention
 

@@ -51,26 +51,57 @@ def _workflow(job: UtilityJob, config: dict[str, Any]) -> Workflow | None:
     return None
 
 
-async def owned(db: AsyncSession, key: ApiPrincipal, workflow: Workflow, run: str) -> UtilityJob:
-    job = await db.get(UtilityJob, run)
-    if job and job.created_by == actor(key):
-        config = json.loads(job.config)
-        if _workflow(job, config) != workflow:
-            raise NotFoundError("MetadataRun", run)
+def _bound(config: dict[str, Any], key: ApiPrincipal) -> bool:
+    owner = config.get("owner", config.get("preview_owner"))
+    issuer = config.get("api_v2_key_id")
+    return (
+        type(issuer) is int and issuer == key.key_id and type(owner) is int and owner == key.user_id
+    )
+
+
+async def owned_workflows(
+    db: AsyncSession, key: ApiPrincipal, jobs: list[UtilityJob], *, lock: bool = False
+) -> dict[str, Workflow]:
+    """Use the same ownership checks for a page of controls and a single result."""
+    result: dict[str, Workflow] = {}
+    writers: dict[str, str] = {}
+    for job in jobs:
+        if job.created_by != actor(key):
+            continue
+        try:
+            config = json.loads(job.config)
+        except ValueError:
+            continue
+        if not isinstance(config, dict) or not (workflow := _workflow(job, config)):
+            continue
         if job.job_type == JobType.FILE_METADATA:
-            # The file executor only accepts the exact approved plan. Keep its
-            # allowlist intact and resolve the key via the originating preview.
-            if workflow != "synchronize" or config.get("owner") != key.user_id:
-                raise NotFoundError("MetadataRun", run)
-            preview = await sync.SYNC.find(db, key.user_id, config["preview_id"])
-            if preview is None or preview.created_by != actor(key):
-                raise NotFoundError("MetadataRun", run)
-            config = json.loads(preview.config)
-        if (
-            config.get("api_v2_key_id") == key.key_id
-            and config.get("owner", config.get("preview_owner")) == key.user_id
-        ):
-            return job
+            # File writers inherit the key from the approved preview, not a
+            # client-supplied field in the executor's restricted configuration.
+            source = config.get("preview_id")
+            owner = config.get("owner")
+            if type(owner) is int and owner == key.user_id and isinstance(source, str):
+                writers[job.id] = source
+        elif _bound(config, key):
+            result[job.id] = workflow
+    if writers:
+        query = sync.SYNC.owned_query(key.user_id).where(
+            UtilityJob.id.in_(set(writers.values())), UtilityJob.created_by == actor(key)
+        )
+        if lock:
+            query = query.with_for_update().execution_options(populate_existing=True)
+        valid = {p.id for p in await db.scalars(query) if _bound(json.loads(p.config), key)}
+        for job_id, source in writers.items():
+            if source in valid:
+                result[job_id] = "synchronize"
+    return result
+
+
+async def owned(
+    db: AsyncSession, key: ApiPrincipal, workflow: Workflow, run: str, *, lock: bool = False
+) -> UtilityJob:
+    job = await db.get(UtilityJob, run, with_for_update=lock, populate_existing=lock)
+    if job and (await owned_workflows(db, key, [job], lock=lock)).get(run) == workflow:
+        return job
     raise NotFoundError("MetadataRun", run)
 
 

@@ -189,6 +189,14 @@ async def test_three_distinct_approvals(access, sec_db, monkeypatch, tmp_path):
     await call(preview + "/apply", {**approve, "confirmation": report["confirmation"]}, status=409)
     await call(preview + "/apply", {**approve, "issue_ids": [iid + 1]}, status=409)
     write = await call(preview + "/apply", approve, status=202)
+    job_url = "/utilities/jobs/" + write["id"]
+    assert (await call(job_url))["controls"] == ["cancel"]
+    assert not (await call(job_url, key="other"))["controls"]
+    writer_control = "/metadata/synchronize/" + write["id"] + "/control/preview"
+    plan = await call(writer_control, {"action": "cancel"})
+    assert plan["job"]["operation"] == "apply"
+    await call(writer_control, {"action": "cancel"}, key="other", status=404)
+    await call(writer_control, {"action": "cancel"}, key="edit", status=403)
     await call("/metadata/synchronize/" + write["id"], key="other", status=404)
     await call(
         "/metadata/synchronize/" + write["id"] + "/control",
@@ -261,10 +269,14 @@ async def test_controls_only_affect_current_keys_metadata_jobs(access, sec_db, t
         "/metadata/refresh/preview", {"series_id": sid, "mode": "managed"}, key="edit", status=202
     )
     base = "/metadata/refresh/" + task["id"]
-    await call(base + "/control", {"action": "cancel"}, key="other", status=404)
-    await call(base + "/control", {"action": "rollback"}, key="edit", status=422)
-    await call(base + "/control", {"action": "resume"}, key="edit", status=409)
-    result = await call(base + "/control", {"action": "cancel"}, key="edit")
+    preview = base + "/control/preview"
+    await call(preview, {"action": "cancel"}, key="other", status=404)
+    await call(preview, {"action": "rollback"}, key="edit", status=422)
+    await call(preview, {"action": "resume"}, key="edit", status=409)
+    plan = await call(preview, {"action": "cancel"}, key="edit")
+    confirmed = {"action": "cancel", "confirmation": plan["confirmation"], "confirm": True}
+    await call(base + "/control", confirmed, key="other", status=404)
+    result = await call(base + "/control", confirmed, key="edit")
     assert result["state"] == "CANCELLED"
     assert not (await call(base, key="edit"))["confirmation"]
     async with sec_db.begin() as db:

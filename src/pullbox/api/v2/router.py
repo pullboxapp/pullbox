@@ -11,6 +11,7 @@ from pullbox.api.key_management import issue_key
 from pullbox.api.v2.access import Require
 from pullbox.api.v2.acquisition import router as acquisition_router
 from pullbox.api.v2.acquisition_reads import router as acquisition_reads_router
+from pullbox.api.v2.activity import router as activity_router
 from pullbox.api.v2.additions import router as additions_router
 from pullbox.api.v2.catalog import router as catalog_router
 from pullbox.api.v2.catalog_edits import router as edits_router
@@ -107,4 +108,5 @@ v2_router.include_router(processing_router)
 v2_router.include_router(import_reads_router)
 v2_router.include_router(import_router)
 v2_router.include_router(library_router)
+v2_router.include_router(activity_router)
 INTEGRATIONS = integration_contract(v2_router)

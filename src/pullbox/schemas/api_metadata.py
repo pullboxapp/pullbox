@@ -113,8 +113,22 @@ class WriteSelection(ReviewPage):
         return self
 
 
+type ControlAction = Literal["pause", "resume", "cancel"]
+
+
 class MetadataControl(Command):
-    action: Literal["pause", "resume", "cancel"]
+    action: ControlAction
+
+
+class ControlApproval(MetadataControl):
+    confirmation: WorkflowApproval
+    confirm: StrictBool
+
+    @model_validator(mode="after")
+    def approved(self) -> Self:
+        if not self.confirm:
+            raise ValueError("Explicit approval required")
+        return self
 
 
 class MetadataRun(BaseModel):
@@ -130,6 +144,13 @@ class MetadataRun(BaseModel):
     created_at: str | None
     started_at: str | None
     completed_at: str | None
+
+
+class ControlPreview(BaseModel):
+    job: MetadataRun
+    action: ControlAction
+    effect: str
+    confirmation: str
 
 
 class MetadataProposal(BaseModel):

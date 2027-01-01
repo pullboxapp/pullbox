@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import Field
 from sqlalchemy.exc import IntegrityError
 
@@ -15,6 +15,8 @@ from pullbox.api.v2.contracts import Input
 from pullbox.core.api_keys import ApiScope
 from pullbox.core.exceptions import PullboxError, ValidationError
 from pullbox.schemas.api_metadata import (
+    ControlApproval,
+    ControlPreview,
     MetadataControl,
     MetadataPage,
     MetadataRun,
@@ -32,6 +34,7 @@ from pullbox.schemas.api_metadata import (
     Workflow,
     WriteSelection,
 )
+from pullbox.services import api_job_controls
 from pullbox.services import api_workflows as runs
 from pullbox.services import enrichment_jobs as refresh
 from pullbox.services import library_sync as sync
@@ -211,11 +214,46 @@ async def write_selection(
         return await _submit(session, job, "synchronize")
 
 
+async def _preview_control(
+    session: DbSession,
+    key: ApiPrincipal,
+    workflow: Workflow,
+    run_id: str,
+    body: MetadataControl,
+    response: Response,
+) -> ControlPreview:
+    response.headers["Cache-Control"] = "no-store"
+    with _review():
+        _, preview = await api_job_controls.review(session, key, workflow, run_id, body)
+        return preview
+
+
+@router.post("/synchronize/{run_id}/control/preview", openapi_extra=publish.schema)
+async def preview_sync_control(
+    session: DbSession, key: Publisher, run_id: RunId, body: MetadataControl, response: Response
+) -> ControlPreview:
+    return await _preview_control(session, key, "synchronize", run_id, body, response)
+
+
+@router.post("/refresh/{run_id}/control/preview", openapi_extra=write.schema)
+async def preview_refresh_control(
+    session: DbSession, key: Editor, run_id: RunId, body: MetadataControl, response: Response
+) -> ControlPreview:
+    return await _preview_control(session, key, "refresh", run_id, body, response)
+
+
+@router.post("/reconcile/{run_id}/control/preview", openapi_extra=write.schema)
+async def preview_reconcile_control(
+    session: DbSession, key: Editor, run_id: RunId, body: MetadataControl, response: Response
+) -> ControlPreview:
+    return await _preview_control(session, key, "reconcile", run_id, body, response)
+
+
 async def _control(
-    session: DbSession, key: ApiPrincipal, workflow: Workflow, run_id: str, body: MetadataControl
+    session: DbSession, key: ApiPrincipal, workflow: Workflow, run_id: str, body: ControlApproval
 ) -> MetadataRun:
     with _review():
-        job = await runs.owned(session, key, workflow, run_id)
+        job, _ = await api_job_controls.review(session, key, workflow, run_id, body)
         mgr = _queue()
         action = {"pause": mgr.pause_job, "resume": mgr.resume_job, "cancel": mgr.cancel_job}[
             body.action
@@ -226,20 +264,20 @@ async def _control(
 
 @router.post("/synchronize/{run_id}/control", openapi_extra=publish.schema)
 async def control_sync(
-    session: DbSession, key: Publisher, run_id: RunId, body: MetadataControl
+    session: DbSession, key: Publisher, run_id: RunId, body: ControlApproval
 ) -> MetadataRun:
     return await _control(session, key, "synchronize", run_id, body)
 
 
 @router.post("/refresh/{run_id}/control", openapi_extra=write.schema)
 async def control_refresh(
-    session: DbSession, key: Editor, run_id: RunId, body: MetadataControl
+    session: DbSession, key: Editor, run_id: RunId, body: ControlApproval
 ) -> MetadataRun:
     return await _control(session, key, "refresh", run_id, body)
 
 
 @router.post("/reconcile/{run_id}/control", openapi_extra=write.schema)
 async def control_reconcile(
-    session: DbSession, key: Editor, run_id: RunId, body: MetadataControl
+    session: DbSession, key: Editor, run_id: RunId, body: ControlApproval
 ) -> MetadataRun:
     return await _control(session, key, "reconcile", run_id, body)
