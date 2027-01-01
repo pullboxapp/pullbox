@@ -34,6 +34,7 @@ from pullbox.services import (
     imprint_reconciliation,
     language_reconciliation,
     metadata_cache_admin,
+    metadata_conflicts,
     publication_apply,
     publication_previews,
     publication_reconciliation,
@@ -876,6 +877,9 @@ async def _reconciliation_page(
     applied_checksums: int | None = None,
     applied_publications: int | None = None,
     publication_error: str = "",
+    conflict_run: str | None = None,
+    conflict_page: int = 1,
+    conflict_result: PreviewResult = "all",
     publication_page: int | None = None,
     publication_q: str = "",
     publication_run: str | None = None,
@@ -912,6 +916,18 @@ async def _reconciliation_page(
             checksum_error = (
                 "An import is writing to the library. Review checksums after it finishes."
             )
+    conflicts = recent_conflicts = None
+    conflict_rows = []
+    if conflict_run:
+        try:
+            conflicts = await metadata_conflicts.open_page(
+                session, user.id, conflict_run, page=conflict_page, result=conflict_result
+            )
+            conflict_rows = metadata_conflicts.receipts(conflicts)
+        except ValueError as exc:
+            raise HTTPException(404, "Preview unavailable. Start a new preview.") from exc
+    else:
+        recent_conflicts = await metadata_conflicts.CONFLICTS.find(session, user.id)
     publications = saved = recent = None
     publication_token = ""
     if publication_run:
@@ -954,6 +970,14 @@ async def _reconciliation_page(
             imprints=imprints,
             publications=publications,
             saved_publication=saved,
+            conflicts=conflicts,
+            recent_conflicts=recent_conflicts,
+            conflict_rows=conflict_rows,
+            conflict_scope=json.loads(conflicts.job.config)["query"] if conflicts else "",
+            conflict_token=conflicts.confirmation() if conflicts and conflicts.digest else "",
+            conflict_page=conflict_page,
+            conflict_size=metadata_conflicts.PAGE_SIZE,
+            conflict_result=conflict_result,
             recent_publication=recent,
             publication_token=publication_token,
             applied_publications=applied_publications,
@@ -993,6 +1017,9 @@ async def reconcile_metadata(
     user: InteractiveOperatorUser,
     session: DbSession,
     preview: Literal["publishers", "languages"] | None = None,
+    conflict_run: str | None = Query(None, pattern="^[0-9a-f]{32}$"),
+    conflict_page: int = Query(1, ge=1, lt=2**31),
+    conflict_result: PreviewResult = "all",
     publication_page: int | None = Query(None, ge=1, lt=2**31),
     publication_q: str = Query("", max_length=500),
     publication_run: str | None = Query(None, pattern="^[0-9a-f]{32}$"),
@@ -1007,6 +1034,9 @@ async def reconcile_metadata(
         user,
         session,
         preview=preview,
+        conflict_run=conflict_run,
+        conflict_page=conflict_page,
+        conflict_result=conflict_result,
         publication_page=publication_page,
         publication_q=publication_q,
         publication_run=publication_run,
@@ -1170,6 +1200,88 @@ async def apply_languages(
     return await _reconciliation_page(
         request, user, session, preview="languages", applied_languages=count
     )
+
+
+@page_router.post(_RECONCILE_URL + "/conflicts/preview", include_in_schema=False)
+async def preview_metadata_conflicts(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    conflict_q: Annotated[str, Form(max_length=500)] = "",
+    refresh_run: Annotated[str | None, Form(pattern="^[0-9a-f]{32}$")] = None,
+) -> Response:
+    from pullbox.utilities.router import _get_manager, _schedule_dispatch
+
+    manager = _get_manager()
+    if refresh_run:
+        try:
+            job = await metadata_conflicts.from_refresh(
+                session, user.id, user.username, refresh_run
+            )
+        except ValueError as exc:
+            raise HTTPException(404, "Refresh results unavailable. Start a new preview.") from exc
+    else:
+        job = await metadata_conflicts.CONFLICTS.enqueue(
+            session, user.id, user.username, conflict_q
+        )
+    url = result_url(job)
+    assert url
+    await session.commit()
+    _schedule_dispatch(manager)
+    if request.headers.get("HX-Request"):
+        return Response(headers={"HX-Redirect": url})
+    return RedirectResponse(url, status_code=303)
+
+
+@page_router.post(_RECONCILE_URL + "/conflicts/resolve", include_in_schema=False)
+async def resolve_metadata_conflicts(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    conflict_run: Annotated[str, Form(pattern="^[0-9a-f]{32}$")],
+    conflict_token: Annotated[str, Form(max_length=1024)],
+    selected: Annotated[list[str] | None, Form()] = None,
+    conflict_page: Annotated[int, Form(ge=1, lt=2**31)] = 1,
+    conflict_result: Annotated[PreviewResult, Form()] = "all",
+) -> Response:
+    choices = [code for code in selected or [] if code]
+    try:
+        if not choices:
+            raise ValueError("No choices")
+        receipt_page, target = await metadata_conflicts.resolve(
+            session,
+            user.id,
+            conflict_run,
+            conflict_token,
+            choices,
+            page=conflict_page,
+            result=conflict_result,
+        )
+        await session.commit()
+    except (ValueError, ValidationError, IntegrityError, NotFoundError, OSError):
+        await session.rollback()
+        await session.refresh(user)
+        return await _reconciliation_page(
+            request,
+            user,
+            session,
+            conflict_run=conflict_run,
+            conflict_page=conflict_page,
+            conflict_result=conflict_result,
+            error="Library decision not saved. Choose at least one field."
+            if not choices
+            else (
+                "Library decision not saved. The selection expired or the evidence changed. "
+                "Start a new preview."
+            ),
+        )
+    url = (
+        f"{_RECONCILE_URL}?conflict_run={conflict_run}&conflict_page={receipt_page}"
+        f"#metadata-conflict-{target}"
+    )
+    if request.headers.get("HX-Request"):
+        return Response(headers={"HX-Redirect": url})
+    return RedirectResponse(url, status_code=303)
 
 
 @page_router.post(_RECONCILE_URL + "/publications/preview", include_in_schema=False)

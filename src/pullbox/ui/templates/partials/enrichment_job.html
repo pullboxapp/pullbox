@@ -193,6 +193,13 @@
           <button class="btn-ghost btn-sm" type="submit">Preview again</button>
         </form>
         {% endif %}
+        {% if applying and not character_path and job.state == "COMPLETED" and job.completed_items %}
+          <form method="post" action="/utilities/reconcile-metadata/conflicts/preview"
+                hx-post="/utilities/reconcile-metadata/conflicts/preview" hx-sync="this:drop" hx-disabled-elt="find button">
+            <input type="hidden" name="refresh_run" value="{{ job.id }}">
+            <button type="submit" class="btn-ghost btn-sm">Review conflicts on {{ job.completed_items }} updated record{{ "" if job.completed_items == 1 else "s" }}</button>
+          </form>
+        {% endif %}
         {% if applied_id %}
           <a class="btn-primary btn-sm" href="{{ base }}/jobs/{{ applied_id }}">View Apply run</a>
         {% elif preview_token %}

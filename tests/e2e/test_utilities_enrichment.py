@@ -882,6 +882,12 @@ def test_entire_library_owned_preview_and_apply(
     expect(job).to_contain_text("Example & Friends " + name)
     page.get_by_role("button", name="Apply 1 missing value across the library").click()
     expect(job).to_contain_text("Filled 1 missing value")
+    original = page.url
+    job.get_by_role("button", name="Review conflicts on 1 updated record").click()
+    conflicts = page.locator("#metadata-conflicts")
+    expect(conflicts).to_contain_text("1 of 1 records checked")
+    expect(conflicts).to_contain_text("No managed comic to compare.")
+    page.goto(original)
     page.get_by_role("button", name="Preview again").click()
     expect(job).to_contain_text("0 suggested values")
     expect(job).to_contain_text(f"{owned} of {owned} records processed")

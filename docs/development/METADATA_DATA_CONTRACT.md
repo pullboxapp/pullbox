@@ -132,6 +132,24 @@ must be explainable from persisted library state without contacting a provider.
 | Synchronize | Project approved values to eligible destinations. Respect file identity, safety, locks and conflicts. Preserve unsupported information and nested XML. Retry independently of provider access. |
 | Remove, unlink or delete | Distinguish removing a relationship, unlinking its provider, deleting a file and deleting an entity. Show affected dependents and never resurrect excluded associations on refresh. |
 
+### Reconcile library metadata
+
+- Reconcile is offline and library-only. Start a background comparison explicitly.
+  A Refresh Apply handoff uses only its completed records; never expand an issue
+  to its siblings. Reopening a saved preview must not read the files again.
+- Separate verified gaps from disagreements, protected fields, optional cleanup
+  and differences which only require a later file update. Do not treat an absent
+  library file as a missing registered file.
+- Verify the owner, page, original file, current checksum, library revision,
+  locks and source choices before saving a decision. A manual choice (including
+  keeping the library) is a protected override. A verified missing-value fill
+  retains its embedded source, not a manual lock. Save the selected fields,
+  provenance and receipt together. Require a new comparison for any remaining
+  fields on that record.
+- No decision here permits writing a comic, series.json, linking providers or
+  changing relationships. Use the corresponding identity or metadata editor
+  where additional confirmation is required.
+
 ### Issue file reconciliation
 
 - Group identical choices and verified publisher aliases, keeping the original

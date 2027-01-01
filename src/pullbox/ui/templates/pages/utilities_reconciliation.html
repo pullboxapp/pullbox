@@ -28,6 +28,7 @@
     <p class="text-sm text-pb-success" role="status">Updated {{ applied }} record{{ '' if applied == 1 else 's' }}. No files were changed.</p>
   {% endif %}
 
+  {% include "partials/metadata_conflicts.html" %}
   {% if not plan %}
     {% call section_card(title="Publishers and imprints", eyebrow="Library preview", title_style="plain",
         description="Compare publisher names, verified publisher relationships and imprints.") %}

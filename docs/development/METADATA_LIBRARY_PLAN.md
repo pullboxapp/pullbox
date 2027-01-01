@@ -870,7 +870,21 @@ The mode and field groups are part of the signed review, background job,
 recheck and resume. Older saved jobs retain their original missing-only scope.
 File synchronization, linking, artwork and catalog changes are separate actions.
 
-The single-page option is a
+**Reconcile library metadata > Metadata conflicts** compares managed series
+folders and their issues, optionally filtered by series title. The alternative
+entry point after Refresh Apply uses the successfully updated records only.
+Both use the saved analysis queue. Previewing is read-only; the queue controls
+pause, resume and cancellation. Only complete previews allow decisions.
+
+Review Title, Summary, Cover date and Store date by source. Keep library and
+explicit XML choices are protected; incoming missing summaries and cover prices
+require the shared verified file evidence and retain their original provenance.
+Keep protected values, disagreements requiring specialist controls, optional
+Summary cleanup and checks on series.json separate. Use the existing publication,
+publisher, imprint, language and relationship reviews for their respective
+decisions. No archive or sidecar is written, queued or authorized.
+
+The single-page Refresh option is a
 read-only preview for one explicitly selected series. It inspects the series
 and up to 25 of its library issues per page, using only verified links to
 enabled Comic Vine Local and GCD Local catalogs in configured field priority.

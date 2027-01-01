@@ -1,0 +1,137 @@
+{% from "components/settings_shell.html" import section_card %}
+{% set job = conflicts.job if conflicts else none %}
+{% set link = url ~ "?conflict_run=" ~ job.id if job else url %}
+<section id="metadata-conflicts" aria-label="Metadata conflicts" class="scroll-mt-20"
+  {% if job and not job.is_terminal and job.state != "PAUSED" %}
+    hx-get="{{ link }}" hx-trigger="every 2s [!document.hidden]" hx-select="#metadata-conflicts"
+    hx-target="this" hx-swap="outerHTML settle:0ms" hx-sync="this:drop"
+  {% endif %}>
+  {% call section_card(title="Metadata conflicts", eyebrow="Library preview", title_style="plain",
+      description="Compare managed comics and series.json with your library. Only the library can change here. Synchronizing files is a separate step.") %}
+    {% if not job %}
+      <form role="search" aria-label="Metadata conflicts" method="post" class="space-y-2"
+            action="{{ url }}/conflicts/preview" hx-post="{{ url }}/conflicts/preview"
+            hx-sync="this:drop" hx-disabled-elt="find button">
+        <label for="conflict-query" class="utility-tool-section-label block">Filter conflicts by series title</label>
+        <div class="flex flex-col gap-2 sm:flex-row">
+          <input class="input-pb min-w-0 flex-1" id="conflict-query" name="conflict_q" type="search"
+                 maxlength="500" placeholder="All managed series">
+          <button class="btn-primary" type="submit">Preview metadata conflicts</button>
+        </div>
+      </form>
+      <div class="flex flex-wrap gap-2">
+        {% if recent_conflicts %}
+          <a class="btn-ghost btn-sm" href="{{ url }}?conflict_run={{ recent_conflicts.id }}#metadata-conflicts">Latest conflict preview ({{ recent_conflicts.state|title }})</a>
+        {% endif %}
+        <a class="btn-ghost btn-sm" href="/utilities/enrich-metadata/creator-matches?scope=library">Review creator matches</a>
+        <a class="btn-ghost btn-sm" href="/utilities/enrich-metadata/character-matches?scope=library">Review character matches</a>
+      </div>
+    {% else %}
+      <div class="flex flex-wrap items-center gap-2 text-sm">
+        <strong class="break-words">{{ conflict_scope or "All managed series" }} &middot; {{ job.state|title }} &middot; {{ job.processed_items }}{% if job.total_items is not none %} of {{ job.total_items }}{% endif %} records checked</strong>
+        <a class="btn-ghost btn-sm" href="{{ url }}#metadata-conflicts">New conflict preview</a>
+        <a class="btn-ghost btn-sm" href="/utilities?tab={{ 'history' if job.is_terminal else 'queue' }}&amp;job_id={{ job.id }}#utility-job-{{ job.id }}">
+          {{ "View history" if job.is_terminal else "View queue" }}
+        </a>
+      </div>
+      {% if not conflict_token %}
+        <p class="text-sm" role="status">
+          {% if job.is_terminal %}Incomplete preview. Check the job in History before trying again.
+          {% elif job.state == "PAUSED" %}Resume from the queue, then <a class="text-pb-accent hover:underline" href="{{ link }}#metadata-conflicts">refresh this preview</a>.
+          {% else %}You can leave this page and return to the saved preview later.{% endif %}
+        </p>
+      {% else %}
+        <nav class="flex flex-wrap gap-2" aria-label="Filter metadata conflicts">
+          {% for key, label in [('all','All records'), ('review','Needs review'), ('ready','Verified missing values'), ('applied','Saved decisions')] %}
+            <a class="btn-ghost btn-sm" {% if key == conflict_result %}aria-current="page"{% endif %}
+               href="{{ link }}&amp;conflict_result={{ key }}#metadata-conflicts">{{ label }}</a>
+          {% endfor %}
+        </nav>
+        <p class="text-sm text-pb-text-sec">{{ conflicts.total }} matching records. This is a saved comparison. Run a new preview after editing a record.</p>
+        <div class="divide-y divide-pb-border text-sm">
+          {% for row in conflict_rows %}
+            <article id="metadata-conflict-{{ row.target }}" class="min-w-0 scroll-mt-20 space-y-2 break-words py-3">
+              {% if row.detached %}<strong>{{ row.title }}</strong>
+              {% else %}<a class="font-medium text-pb-accent hover:underline" href="/{{ 'series' if row.target < 0 else 'issues' }}/{{ row.target|abs }}">{{ row.title }}</a>{% endif %}
+              {% if row.applied %}
+                <p class="text-pb-success">Library decision saved. No files changed.</p>
+                {% if row.remaining %}<p>Still needs review: {{ row.remaining|join(", ") }}. Start a new preview for this issue.</p>{% endif %}
+                {% if row.reason %}<p>{{ row.reason }}</p>{% endif %}
+                {% for decision in row.decisions %}
+                  {% set _, key, source = decision.split(':') %}
+                  {% if key == "fill" %}
+                    {% for f in row.fills if f.key == source %}
+                      <p>{{ f.label }} from {{ f.source }}: {{ f.value }}</p>
+                    {% endfor %}
+                  {% else %}
+                    {% for f in row.fields if f.key == key %}
+                      <p>{{ f.label }}: {{ "Keep library" if source == "library" else source }} (protected)</p>
+                      {% for option in f.options if option.source == source %}
+                        <p class="whitespace-pre-wrap">{{ option.value }}</p>
+                      {% endfor %}
+                    {% endfor %}
+                  {% endif %}
+                {% endfor %}
+              {% else %}
+                {% if row.no_file %}<p>No managed comic to compare.</p>
+                {% elif row.review and not row.ready %}<p class="text-pb-warning">{{ row.reason if not row.choices else "Choose which values to keep in the library. Selected decisions are protected from future refreshes." }}</p>
+                {% elif row.ready %}{% if row.reason %}<p>{{ row.reason }}</p>{% endif %}<p>Verified file evidence can fill these missing values without locking them.</p>
+                {% elif row.sync %}<p>File updates available separately. No library decision needed.</p>
+                {% else %}<p>No library conflict found.</p>{% endif %}
+                {% if row.optional %}<p class="text-pb-text-sec">Optional Summary cleanup is available in Edit metadata.</p>{% endif %}
+                {% if row.fields or row.fills %}
+                  {% if row.choices %}
+                    <form method="post" action="{{ url }}/conflicts/resolve" hx-post="{{ url }}/conflicts/resolve"
+                          hx-target="#reconcile-metadata" hx-select="#reconcile-metadata" hx-swap="outerHTML show:top"
+                          hx-sync="this:drop" hx-disabled-elt="find button" class="space-y-2">
+                      <input type="hidden" name="conflict_token" value="{{ conflict_token }}">
+                      <input type="hidden" name="conflict_run" value="{{ job.id }}">
+                      <input type="hidden" name="conflict_page" value="{{ conflict_page }}">
+                      <input type="hidden" name="conflict_result" value="{{ conflict_result }}">
+                  {% endif %}
+                  {% for f in row.fills %}
+                    <label class="block"><input type="checkbox" class="checkbox-pb" name="selected" value="{{ row.target }}:fill:{{ f.key }}">
+                      {{ f.label }} from {{ f.source }}: {{ f.value }}</label>
+                  {% endfor %}
+                  {% for f in row.fields %}
+                    <details class="min-w-0 py-1" {% if row.choices %}open{% endif %}>
+                      <summary class="cursor-pointer font-medium">{{ f.label }}{% if f.protected %} (protected){% endif %}</summary>
+                      {% if f.note %}<p>{{ f.note }}</p>{% endif %}
+                      {% set prefix = row.target ~ ':' ~ f.key ~ ':' %}
+                      {% set eligible = [] %}
+                      {% for option in f.options %}
+                        {% if prefix ~ option.source in row.choices %}{% set _ = eligible.append(option.source) %}{% endif %}
+                        <p class="whitespace-pre-wrap break-words"><span class="text-pb-text-sec">{{ "Library" if option.source == "library" else option.source }}{% if option.also %}, {{ option.also|join(", ") }}{% endif %}:</span> {{ option.value or "Not set" }}</p>
+                      {% endfor %}
+                      {% if eligible %}
+                        <label class="block">Source for {{ f.label }}
+                          <select class="input-pb max-w-full" name="selected">
+                            <option value="">Leave unchanged</option>
+                            {% for source in eligible %}<option value="{{ prefix }}{{ source }}">{{ "Keep library" if source == "library" else source }}</option>{% endfor %}
+                          </select>
+                        </label>
+                      {% else %}
+                        <p class="text-pb-text-sec">Use Edit metadata on the linked record to review this field.</p>
+                      {% endif %}
+                    </details>
+                  {% endfor %}
+                  {% if row.choices %}
+                      <button class="btn-primary btn-sm" type="submit">Save library decision</button>
+                    </form>
+                  {% endif %}
+                {% endif %}
+              {% endif %}
+            </article>
+          {% endfor %}
+        </div>
+        <nav class="flex flex-wrap gap-2" aria-label="Metadata conflict pages">
+          {% for page, label in [(conflict_page-1,'Previous'),(conflict_page+1,'Next')] %}
+            {% if page > 0 and (page-1)*conflict_size < conflicts.total %}
+              <a class="btn-ghost btn-sm" href="{{ link }}&amp;conflict_result={{ conflict_result }}&amp;conflict_page={{ page }}#metadata-conflicts">{{ label }}</a>
+            {% endif %}
+          {% endfor %}
+        </nav>
+      {% endif %}
+    {% endif %}
+  {% endcall %}
+</section>
