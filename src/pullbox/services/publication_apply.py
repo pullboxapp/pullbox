@@ -29,7 +29,9 @@ def _signer() -> URLSafeTimedSerializer:
 
 
 def _fingerprint(plan: Preview) -> str:
-    return hashlib.sha256(json.dumps(asdict(plan), sort_keys=True).encode()).hexdigest()
+    data = asdict(plan)
+    data.pop("applied")
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
 def confirmation(plan: Preview, user_id: int) -> str:
@@ -56,12 +58,21 @@ async def apply(
     plan = await review.preview(db, query=query, page=page)
     if proof[1] != _fingerprint(plan) or not wanted.issubset(plan.ready_codes):
         raise ValueError("The publication preview changed.")
+    return await apply_verified(db, plan, wanted)
+
+
+async def apply_verified(db: AsyncSession, plan: Preview, wanted: set[str]) -> int:
+    """Use the selected page only as evidence. Publish the live, locked comparison."""
+    if not wanted or not wanted.issubset(plan.ready_codes):
+        raise ValueError("Invalid publication selection.")
     changes = [item for item in plan.changes if item.code in wanted]
     groups = {g.series.id: g for g in plan.groups}
+    verified: list[Change] = []
     catalogs = await Catalogs.open(db, await read_source_policies(db))
     async with metadata_write_scope(db):
         # Recheck just the affected families after taking the write locks. A series
         # default can change the evidence for a child, so check all before writing.
+        locked = []
         for sid in sorted({item.series_id for item in changes}):
             series = await db.scalar(
                 select(Series)
@@ -78,12 +89,22 @@ async def apply(
                 if edition := groups[sid].edition:
                     issue_ids.add(edition.issue_id)
                 await _lock_evidence(db, sid, sorted(issue_ids))
-            if await review._group(db, series, catalogs) != groups[sid]:
+            locked.append(series)
+        for current in await review._groups(db, locked, catalogs):
+            if current != groups[current.series.id]:
                 raise ValueError("Publication evidence changed while saving.")
+            verified.extend(
+                field.change
+                for record in (current.series, *current.issues)
+                for field in record.verified_fields
+                if field.change and field.change.code in wanted
+            )
         if catalogs.notices.difference(plan.notices):
             raise ValueError("A catalog could not be verified.")
-        await _publish(db, changes)
-    return len(changes)
+        if len(verified) != len(wanted):
+            raise ValueError("Invalid publication selection.")
+        await _publish(db, verified)
+    return len(verified)
 
 
 async def _lock_evidence(db: AsyncSession, sid: int, issue_ids: list[int]) -> None:

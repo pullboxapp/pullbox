@@ -1,5 +1,5 @@
 {% from "components/settings_shell.html" import section_card %}
-{% macro publication_record(record, issue=false) %}
+{% macro publication_record(record, issue=false, readonly=false) %}
   <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
     <a class="min-w-0 break-words font-medium text-pb-accent hover:underline"
        href="/{{ 'issues' if issue else 'series' }}/{{ record.id }}">{{ record.title }}</a>
@@ -15,7 +15,7 @@
         {% for field in record.fields %}
           <div class="grid min-w-0 gap-1 py-2 sm:grid-cols-3">
             <dt class="font-medium">
-              {% if publication_token and field.change %}
+              {% if publication_token and field.change and not readonly %}
                 <label class="flex items-center gap-2">
                   <input type="checkbox" class="checkbox-pb" name="selected" value="{{ field.change.code }}"
                          aria-label="{{ field.label }}: {{ field.proposed }} for {{ record.title }}" x-model="selected">
@@ -49,11 +49,21 @@
     </details>
   {% endif %}
 {% endmacro %}
-<section id="publication-preview" aria-label="Publication details" class="scroll-mt-20">
+{% set run = saved_publication.snapshot.job if saved_publication else none %}
+{% set path = url ~ "?publication_run=" ~ run.id if run else url %}
+<section id="publication-preview" aria-label="Publication details" class="scroll-mt-20"
+  {% if run and not run.is_terminal and run.state != "PAUSED" %}
+    hx-get="{{ path }}" hx-trigger="every 2s [!document.hidden]" hx-select="#publication-preview"
+    hx-target="this" hx-swap="outerHTML settle:0ms" hx-sync="this:drop"
+  {% endif %}>
   {% call section_card(title="Publication details", eyebrow="Library preview", title_style="plain",
       description="Fill missing publication details from verified links, local catalogs and saved provider data. No live lookups. Changes stay in the library and do not update comic files or series.json.") %}
-    <form action="{{ url }}#publication-preview" method="get" role="search" aria-label="Publication details" class="space-y-2">
-      <input type="hidden" name="publication_page" value="1">
+    {% if not run %}
+    <form role="search" aria-label="Publication details" class="space-y-2"
+          {% if publications %}action="{{ url }}#publication-preview" method="get"
+          {% else %}action="{{ url }}/publications/preview" method="post" hx-post="{{ url }}/publications/preview"
+          hx-sync="this:drop" hx-disabled-elt="find button"{% endif %}>
+      {% if publications %}<input type="hidden" name="publication_page" value="1">{% endif %}
       <label for="publication-query" class="utility-tool-section-label block">Series title</label>
       <div class="flex flex-col gap-2 sm:flex-row">
         <input type="search" id="publication-query" name="publication_q" maxlength="500"
@@ -61,6 +71,38 @@
         <button type="submit" class="btn-primary">Preview publication details</button>
       </div>
     </form>
+    {% if recent_publication %}
+      <a class="btn-ghost btn-sm" href="{{ url }}?publication_run={{ recent_publication.id }}#publication-preview">
+        Open latest preview ({{ recent_publication.state|title }})
+      </a>
+    {% endif %}
+    {% else %}
+      <div class="flex flex-wrap items-center gap-2 text-sm">
+        <strong class="break-words">{{ saved_publication.plan.query or "All series" }}</strong>
+        <a class="btn-ghost btn-sm" href="{{ url }}#publication-preview">New preview</a>
+        <a class="btn-ghost btn-sm" href="/utilities?tab={{ 'history' if run.is_terminal else 'queue' }}&amp;job_id={{ run.id }}#utility-job-{{ run.id }}">
+          {{ "View history" if run.is_terminal else "View queue" }}
+        </a>
+      </div>
+      {% if not publications %}
+        <p role="status" class="text-sm">
+          {{ run.state|title }} &middot; {{ run.processed_items }}{% if run.total_items is not none %} of {{ run.total_items }}{% endif %} series checked.
+          {% if run.is_terminal %}This preview is incomplete. Review the job history and start a new preview.
+          {% elif run.state == "PAUSED" %}Resume from the queue, then <a class="text-pb-accent hover:underline" href="{{ path }}#publication-preview">refresh this preview</a>.
+          {% else %}You can leave this page and reopen the preview later.{% endif %}
+        </p>
+      {% else %}
+        <nav class="flex flex-wrap items-center gap-2" aria-label="Filter saved publication preview">
+          {% for key, label in [('all','All series'), ('ready','Ready'), ('review','Needs review'), ('applied','Applied')] %}
+            <a class="btn-ghost btn-sm" {% if key == saved_publication.result %}aria-current="page"{% endif %}
+              href="{{ path }}&amp;publication_result={{ key }}&amp;publication_order={{ saved_publication.order }}#publication-preview">{{ label }}</a>
+          {% endfor %}
+          <a class="btn-ghost btn-sm" href="{{ path }}&amp;publication_result={{ saved_publication.result }}&amp;publication_order={{ 'desc' if saved_publication.order == 'asc' else 'asc' }}#publication-preview">
+            Sort {{ "Z to A" if saved_publication.order == "asc" else "A to Z" }}
+          </a>
+        </nav>
+      {% endif %}
+    {% endif %}
     {% if publications %}
       {% if publication_error %}
         <p class="text-sm text-pb-warning" role="alert">{{ publication_error }}</p>
@@ -82,6 +124,11 @@
               hx-sync="this:drop" hx-disabled-elt="find button[type='submit']"
               x-data='{ selected: [], codes: {{ publications.ready_codes|tojson }} }'>
           <input type="hidden" name="preview_token" value="{{ publication_token }}">
+          {% if run %}
+            <input type="hidden" name="publication_run" value="{{ run.id }}">
+            <input type="hidden" name="publication_result" value="{{ saved_publication.result }}">
+            <input type="hidden" name="publication_order" value="{{ saved_publication.order }}">
+          {% endif %}
           <input type="hidden" name="publication_page" value="{{ publications.page }}">
           <input type="hidden" name="publication_q" value="{{ publications.query }}">
           <div class="flex flex-wrap items-center gap-2">
@@ -91,8 +138,12 @@
         {% endif %}
         <ul class="divide-y divide-pb-border text-sm">
           {% for group in publications.groups %}
+            {% set readonly = group.series.id in publications.applied %}
             <li class="min-w-0 space-y-1 py-3">
-              {{ publication_record(group.series) }}
+              {% if readonly %}
+                <p class="text-pb-text-sec">Already applied. This is the original comparison. Start a new preview to check remaining fields for this series.</p>
+              {% endif %}
+              {{ publication_record(group.series, false, readonly) }}
               {% for notice in group.notices %}
                 <p class="{{ 'text-pb-warning' if notice.reason == 'conflict' else 'text-pb-text-sec' }}">{{ notice.message }}</p>
               {% endfor %}
@@ -104,7 +155,7 @@
                   <summary class="cursor-pointer text-pb-text-sec">{{ group.checked }} issue{{ '' if group.checked == 1 else 's' }} checked &middot; {{ group.issues|length }} with separate details</summary>
                   <ul class="ml-2 divide-y divide-pb-border border-l border-pb-border pl-3">
                     {% for issue in group.issues %}
-                      <li class="min-w-0 space-y-1 py-2">{{ publication_record(issue, true) }}</li>
+                      <li class="min-w-0 space-y-1 py-2">{{ publication_record(issue, true, readonly) }}</li>
                     {% endfor %}
                   </ul>
                 </details>
@@ -128,7 +179,11 @@
         <nav class="flex flex-wrap justify-end gap-2" aria-label="Publication preview pages">
           {% for label, page in [('Previous', publications.page-1), ('Next', publications.page+1)] %}
             {% if 1 <= page <= publications.pages %}
-              <a class="btn-ghost btn-sm" href="{{ url }}?publication_page={{ page }}&amp;publication_q={{ publications.query|urlencode }}#publication-preview">{{ label }}</a>
+              {% if run %}
+                <a class="btn-ghost btn-sm" href="{{ path }}&amp;publication_page={{ page }}&amp;publication_result={{ saved_publication.result }}&amp;publication_order={{ saved_publication.order }}#publication-preview">{{ label }}</a>
+              {% else %}
+                <a class="btn-ghost btn-sm" href="{{ url }}?publication_page={{ page }}&amp;publication_q={{ publications.query|urlencode }}#publication-preview">{{ label }}</a>
+              {% endif %}
             {% endif %}
           {% endfor %}
         </nav>

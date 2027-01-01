@@ -188,6 +188,7 @@ class Preview:
     page: int
     query: str
     notices: tuple[str, ...]
+    applied: frozenset[int] = frozenset()
 
     @property
     def pages(self) -> int:
@@ -198,6 +199,7 @@ class Preview:
         return tuple(
             field.change
             for group in self.groups
+            if group.series.id not in self.applied
             for record in (group.series, *group.issues)
             for field in record.verified_fields
             if field.change is not None
@@ -222,6 +224,13 @@ class Preview:
             0,
         )
         for group in self.groups:
+            if group.series.id in self.applied:
+                counts["Already applied"] = counts.get("Already applied", 0) + 1
+                counts["Needs review"] += sum(
+                    item.status in ("Needs review", "Partially verified")
+                    for item in (group.series, *group.issues)
+                )
+                continue
             for item in (group.series, *group.issues):
                 counts[item.status] += 1
         return counts
@@ -231,6 +240,7 @@ class Preview:
         return sum(
             len(record.verified_fields)
             for group in self.groups
+            if group.series.id not in self.applied
             for record in (group.series, *group.issues)
         )
 
@@ -471,11 +481,6 @@ async def _record(
         baseline.revision if baseline else 0,
         tuple(sorted(targets.values())),
     )
-
-
-async def _group(db: AsyncSession, series: Series, catalogs: Catalogs) -> Group:
-    # Apply must read fresh inputs under the write lock, never reuse a preview.
-    return (await _groups(db, [series], catalogs))[0]
 
 
 async def _groups(db: AsyncSession, page: list[Series], catalogs: Catalogs) -> list[Group]:

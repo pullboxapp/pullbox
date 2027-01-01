@@ -34,6 +34,7 @@ from pullbox.services import (
     language_reconciliation,
     metadata_cache_admin,
     publication_apply,
+    publication_previews,
     publication_reconciliation,
     publisher_reconciliation,
     publisher_relationships,
@@ -58,6 +59,8 @@ from pullbox.utilities.job_outcomes import job_url, result_url
 from pullbox.utilities.job_queue_state import TERMINAL_STATES as _UTILITY_HISTORY_TERMINAL_STATES
 from pullbox.utilities.job_responses import active_queue, job_to_response, queue_stats
 from pullbox.utilities.models import JobState, UtilityJob
+from pullbox.utilities.saved_previews import Order as PreviewOrder
+from pullbox.utilities.saved_previews import Result as PreviewResult
 
 page_router = APIRouter()
 htmx_router = APIRouter()
@@ -865,6 +868,9 @@ async def _reconciliation_page(
     publication_error: str = "",
     publication_page: int | None = None,
     publication_q: str = "",
+    publication_run: str | None = None,
+    publication_result: PreviewResult = "all",
+    publication_order: PreviewOrder = "asc",
     error: str = "",
 ) -> Response:
     plan = relationships = imprints = None
@@ -892,13 +898,33 @@ async def _reconciliation_page(
             checksum_error = (
                 "An import is writing to the library. Review checksums after it finishes."
             )
-    publications = (
-        await publication_reconciliation.preview(
+    publications = saved = recent = None
+    publication_token = ""
+    if publication_run:
+        try:
+            saved = await publication_previews.open_page(
+                session,
+                user.id,
+                publication_run,
+                page=publication_page or 1,
+                result=publication_result,
+                order=publication_order,
+            )
+        except ValueError as exc:
+            raise HTTPException(404, "Preview unavailable. Start a new preview.") from exc
+        job = saved.snapshot.job
+        if job.state == JobState.COMPLETED and not job.failed_items and not job.skipped_items:
+            publications = saved.plan
+            publication_token = saved.token
+    elif publication_page:
+        # Existing bookmarks keep their read-only, page-scoped preview.
+        publications = await publication_reconciliation.preview(
             session, page=publication_page, query=publication_q
         )
-        if publication_page
-        else None
-    )
+        if publications.ready_codes:
+            publication_token = publication_apply.confirmation(publications, user.id)
+    else:
+        recent = await publication_previews.latest(session, user.id)
     return _templates().TemplateResponse(
         request,
         "pages/utilities_reconciliation.html",
@@ -909,9 +935,9 @@ async def _reconciliation_page(
             relationships=relationships,
             imprints=imprints,
             publications=publications,
-            publication_token=publication_apply.confirmation(publications, user.id)
-            if publications and publications.ready_codes
-            else "",
+            saved_publication=saved,
+            recent_publication=recent,
+            publication_token=publication_token,
             applied_publications=applied_publications,
             publication_error=publication_error,
             imprint_token=imprints.confirmation(user.id)
@@ -951,6 +977,9 @@ async def reconcile_metadata(
     preview: Literal["publishers", "languages"] | None = None,
     publication_page: int | None = Query(None, ge=1, lt=2**31),
     publication_q: str = Query("", max_length=500),
+    publication_run: str | None = Query(None, pattern="^[0-9a-f]{32}$"),
+    publication_result: PreviewResult = "all",
+    publication_order: PreviewOrder = "asc",
     character_page: int | None = Query(None, ge=1, lt=2**31),
     checksums: bool = False,
     baselines: bool = False,
@@ -962,6 +991,9 @@ async def reconcile_metadata(
         preview=preview,
         publication_page=publication_page,
         publication_q=publication_q,
+        publication_run=publication_run,
+        publication_result=publication_result,
+        publication_order=publication_order,
         character_page=character_page,
         checksums=checksums,
         baselines=baselines,
@@ -1122,6 +1154,26 @@ async def apply_languages(
     )
 
 
+@page_router.post(_RECONCILE_URL + "/publications/preview", include_in_schema=False)
+async def preview_publications(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    publication_q: Annotated[str, Form(max_length=500)] = "",
+) -> Response:
+    from pullbox.utilities.router import _get_manager, _schedule_dispatch
+
+    manager = _get_manager()
+    job = await publication_previews.enqueue(session, user.id, user.username, publication_q)
+    url = result_url(job)
+    assert url is not None
+    await session.commit()
+    _schedule_dispatch(manager)
+    if request.headers.get("HX-Request"):
+        return Response(headers={"HX-Redirect": url})
+    return RedirectResponse(url, status_code=303)
+
+
 @page_router.post(
     _RECONCILE_URL + "/publications", response_class=HTMLResponse, include_in_schema=False
 )
@@ -1133,22 +1185,42 @@ async def apply_publications(
     selected: Annotated[list[str], Form()],
     publication_page: Annotated[int, Form(ge=1, lt=2**31)],
     publication_q: Annotated[str, Form(max_length=500)] = "",
+    publication_run: Annotated[str | None, Form(pattern="^[0-9a-f]{32}$")] = None,
+    publication_result: Annotated[PreviewResult, Form()] = "all",
+    publication_order: Annotated[PreviewOrder, Form()] = "asc",
 ) -> Response:
     if user in session:
         session.expunge(user)
     error = ""
     applied = None
     try:
-        count = await publication_apply.apply(
-            session, user.id, preview_token, selected, query=publication_q, page=publication_page
-        )
+        if publication_run:
+            count = await publication_previews.apply(
+                session,
+                user.id,
+                publication_run,
+                preview_token,
+                selected,
+                page=publication_page,
+                result=publication_result,
+                order=publication_order,
+            )
+        else:
+            count = await publication_apply.apply(
+                session,
+                user.id,
+                preview_token,
+                selected,
+                query=publication_q,
+                page=publication_page,
+            )
         await session.commit()
         applied = count
     except (ValueError, IntegrityError):
         await session.rollback()
         error = (
             "Nothing was changed. The preview expired or Pullbox could not verify the selection. "
-            "Review the current publication details and select the fields again."
+            "Start a new preview and review the current publication details."
         )
     return await _reconciliation_page(
         request,
@@ -1158,6 +1230,9 @@ async def apply_publications(
         publication_q=publication_q,
         applied_publications=applied,
         publication_error=error,
+        publication_run=publication_run,
+        publication_result=publication_result,
+        publication_order=publication_order,
     )
 
 

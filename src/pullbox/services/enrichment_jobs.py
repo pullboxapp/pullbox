@@ -328,7 +328,7 @@ async def owned_job(db: AsyncSession, job_id: str, owner: int) -> UtilityJob | N
     if (
         job
         and job.job_type == JobType.METADATA_ENRICHMENT
-        and json.loads(job.config)["owner"] == owner
+        and json.loads(job.config).get("owner") == owner
     ):
         return job
     return None

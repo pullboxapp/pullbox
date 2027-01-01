@@ -78,6 +78,7 @@ from pullbox.utilities.models import (
     UtilityJob,
     UtilityJobItem,
 )
+from pullbox.utilities.saved_previews import analysis_for
 from pullbox.utilities.worker_pool import WorkerPool
 
 logger = structlog.get_logger(__name__)
@@ -398,6 +399,8 @@ class JobQueueManager:
                     executor = started_job.executor
                     raw_config = started_job.raw_config
                     config = json.loads(raw_config) if isinstance(raw_config, str) else raw_config
+                    if analysis := analysis_for(job_type, config):
+                        executor = analysis.executor()
                     job_context: dict[str, Any] | None = None
 
                     async with self._session_factory() as session:

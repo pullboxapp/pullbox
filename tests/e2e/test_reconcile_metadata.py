@@ -282,6 +282,16 @@ def test_preview_publications(authed_page, seeded_server, imprint_records, width
     expect(panel.locator("form[method=post], input[type=checkbox]")).to_have_count(0)
     assert panel.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
     assert_no_axe_violations(page, name=f"publications-{theme}", include=["#publication-preview"])
+    run = page.url.split("publication_run=")[1].split("#")[0]
+    panel.get_by_role("link", name="Sort Z to A").click()
+    expect(panel.get_by_role("link", name="Sort A to Z")).to_be_visible()
+    page.reload()
+    expect(panel.get_by_role("link", name="Persephone")).to_be_visible()
+    panel.get_by_role("link", name="View history").click()
+    row = page.locator(f"#utility-job-{run}")
+    row.get_by_role("link", name="Preview publication details").click()
+    expect(panel.get_by_role("link", name="Persephone")).to_be_visible()
+    assert f"publication_run={run}" in page.url
 
 
 @pytest.mark.parametrize("width,theme", [(1280, "light"), (320, "dark")])

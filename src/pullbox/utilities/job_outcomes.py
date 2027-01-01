@@ -6,6 +6,7 @@ from urllib.parse import quote
 from sqlalchemy import ColumnElement, and_, func
 
 from pullbox.utilities.models import JobState, JobType, UtilityJob
+from pullbox.utilities.saved_previews import analysis_for
 
 _REVIEW_JOBS = (JobType.FILE_METADATA, JobType.SERIES_RESCAN)
 _PARTIAL_ON_WARNING = (*_REVIEW_JOBS, JobType.SERIES_METADATA_SYNC)
@@ -33,6 +34,12 @@ def job_url(job: UtilityJob) -> str:
 
 def result_url(job: UtilityJob) -> str | None:
     if job.job_type == JobType.METADATA_ENRICHMENT:
+        if (
+            job.config
+            and '"preview_kind"' in job.config
+            and (analysis := analysis_for(job.job_type, json.loads(job.config)))
+        ):
+            return analysis.result_path.format(job_id=quote(job.id, safe=""))
         return f"/utilities/enrich-metadata/jobs/{quote(job.id, safe='')}"
     if job.job_type == JobType.SERIES_RESCAN:
         sid = json.loads(job.config).get("series_id")

@@ -19,6 +19,59 @@ pytest_plugins = ["conftest_security"]
 URL = "/utilities/reconcile-metadata"
 
 
+async def test_saved_publication_preview_reopens_and_checks_selection(
+    authenticated_client, sec_db, monkeypatch
+):
+    from pullbox.utilities import router
+    from pullbox.utilities.executors.metadata_enrichment import EnrichmentExecutor
+    from pullbox.utilities.job_queue import JobQueueManager
+
+    manager = JobQueueManager(sec_db)
+    manager.register_executor("metadata_enrichment", EnrichmentExecutor)
+    monkeypatch.setattr(router, "_queue_manager", manager)
+    monkeypatch.setattr(router, "_schedule_dispatch", lambda queue: None)
+    async with sec_db.begin() as db:
+        series, _, _ = await seed(db)
+        sid = series.id
+    client = authenticated_client
+    cookie = client.cookies[SESSION_COOKIE_NAME]
+    headers = {
+        "HX-Request": "true",
+        "Origin": "http://testserver",
+        "X-CSRF-Token": AuthService.get_csrf_token_from_session(cookie),
+    }
+    endpoint = URL + "/publications/preview"
+    assert (await client.post(endpoint, data={"publication_q": "Collection"})).status_code == 403
+    response = await client.post(endpoint, headers=headers, data={"publication_q": "Collection"})
+    assert response.status_code == 200
+    path = response.headers["HX-Redirect"]
+    run = path.split("publication_run=")[1].split("#")[0]
+    assert "Queued" in (await client.get(path)).text
+    await manager.dispatch_next()
+    assert run in (await client.get(URL)).text
+    review = await client.get(path)
+    assert "no-store" in review.headers["cache-control"]
+    assert "A Collection" in review.text
+    token = re.search(r'name="preview_token" value="([^"]+)"', review.text).group(1)
+    data = {
+        "publication_run": run,
+        "publication_page": "1",
+        "preview_token": token,
+        "selected": f"series:{sid}:publication_type",
+    }
+    stale = await client.post(
+        URL + "/publications", headers=headers, data={**data, "publication_order": "desc"}
+    )
+    assert "Nothing was changed" in stale.text
+    applied = await client.post(URL + "/publications", headers=headers, data=data)
+    assert "Updated 1 publication field." in applied.text
+    assert "Already applied" in (await client.get(path)).text
+    replay = await client.post(URL + "/publications", headers=headers, data=data)
+    assert "Nothing was changed" in replay.text
+    missing = await client.get(URL + "?publication_run=" + "a" * 32)
+    assert missing.status_code == 404
+
+
 async def test_publications_are_opt_in_searchable_and_never_post(authenticated_client, sec_db):
     async with sec_db.begin() as db:
         series = Series(title="Trade <One>", sort_title="Trade One", series_type=SeriesType.TPB)

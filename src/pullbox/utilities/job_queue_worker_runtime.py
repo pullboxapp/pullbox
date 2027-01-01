@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from pullbox.utilities.base_executor import ExecutionMode, ItemResult, ProcessedItem
 from pullbox.utilities.models import JobType
+from pullbox.utilities.saved_previews import AnalysisExecutor
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -38,6 +39,9 @@ def build_worker_runtime(
     batch_size = worker_count
     if execution_mode == ExecutionMode.SERIAL:
         batch_size = 1
+    elif isinstance(executor, AnalysisExecutor):
+        # One database read, not one concurrent worker per result.
+        batch_size = executor.batch_size
     elif execution_mode == ExecutionMode.ASYNC:
         batch_size = min(2, worker_count) if executor.independent_reads(config) else 1
     factory_signature = signature(worker_pool_factory)
@@ -83,6 +87,10 @@ async def _iter_async_processed_items(
     config: dict[str, Any],
     job_context: dict[str, Any] | None,
 ) -> Any:
+    if isinstance(executor, AnalysisExecutor):
+        for result in await executor.analyze_batch(payloads, job_context):
+            yield result
+        return
     if len(payloads) > 1 and executor.independent_reads(config):
         # Drain the readers before committing, so no read session holds up a writer.
         # Keep result order stable for receipts, signatures and deterministic resume.
