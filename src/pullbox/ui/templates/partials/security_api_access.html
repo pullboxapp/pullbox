@@ -47,7 +47,7 @@
           </label>
           <fieldset class="mt-4" x-show="keyVersion === 'v2'" :disabled="keyGenerating">
             <legend class="text-sm font-medium text-pb-text">Permissions</legend>
-            <p class="mt-1 text-xs text-pb-text-sec">Choose at least one. Only library statistics and key capabilities are available in v2 today. Additional permissions will apply as operations become available.</p>
+            <p class="mt-1 text-xs text-pb-text-sec">Choose at least one. To edit Series, Issue or Story Arc metadata, select both Read library and Edit metadata. Edits stay in the library and do not write files. Other permissions apply as operations become available.</p>
             <div class="mt-2 grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
               {% for scope, label in [('read', 'Read library'), ('metadata:write', 'Edit metadata'), ('acquisition:write', 'Acquire downloads'), ('library:write', 'Manage library'), ('admin', 'Administration')] %}
               <label class="flex items-center gap-2">

@@ -56,10 +56,15 @@ async def test_versions_and_revocation(authenticated_client, unauthenticated_cli
     key, kid = await issue_key(browser, ["read"])
     assert (await browser.get(STATS)).status_code == 401
     assert (await browser.get("/api/v1/library/stats", headers=key)).status_code == 401
-    assert (await client.get(CAPABILITIES, headers=key)).json()["operations"] == [
+    operations = (await client.get(CAPABILITIES, headers=key)).json()["operations"]
+    assert {
         f"GET {CAPABILITIES}",
         f"GET {STATS}",
-    ]
+        "GET /api/v2/series",
+        "GET /api/v2/issues",
+        "GET /api/v2/story-arcs",
+    } <= set(operations)
+    assert all(operation.startswith("GET ") for operation in operations)
     assert (await client.get("/api/v1/library/stats", headers=key)).status_code == 401
     stats = await client.get(STATS, headers=key)
     assert stats.status_code == 200 and stats.json() == old.json()

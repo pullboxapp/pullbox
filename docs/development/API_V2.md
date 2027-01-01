@@ -9,19 +9,9 @@ and revokes keys for either version. The raw key appears only at creation.
 
 Send a scoped key in the `X-API-Key` header over HTTPS, never in the URL.
 `GET /api/v2/capabilities` returns the scopes granted to that key and the
-implemented operations it can use. For example, the default read key returns:
-
-```json
-{
-  "version": "v2",
-  "scopes": ["read"],
-  "operations": ["GET /api/v2/capabilities", "GET /api/v2/library/stats"]
-}
-```
-
-`GET /api/v2/library/stats` uses the same library counts as v1. It does not
-start a scan or contact providers. This is the first read operation, not a
-promise of metadata editing or job support in the current version.
+implemented operations it can use. Check the returned `operations` list for
+the method and path template, such as `PATCH /api/v2/issues/{issue_id}`.
+`GET /api/v2/library/stats` uses the same library counts as v1.
 
 | Scope | Intended access |
 | --- | --- |
@@ -36,6 +26,63 @@ cannot mint keys. Choose only the permissions needed. Reserved permissions
 will apply to future operations as they become available. Revoke and replace
 a key to change its grants. Revocation, expiry and inactive accounts take
 effect on the next authentication.
+
+## Reading the catalog
+
+All paths below are relative to `/api/v2`. GET requires `read`. Use Pullbox
+record IDs in the path, not provider IDs.
+
+| Paged GET | Optional filters |
+| --- | --- |
+| `/series` | `q` (literal title substring), `monitored` |
+| `/issues` | `series_id`, `status` |
+| `/series/{series_id}/issues` | `status` |
+| `/story-arcs` | `q`, `monitored`, `lifecycle` (defaults to `active`; use `archived` for archived arcs) |
+| `/story-arcs/{arc_id}/memberships` | None. Includes unresolved chapters in reading order. |
+
+GET `/series/{series_id}`, `/issues/{issue_id}` or `/story-arcs/{arc_id}`
+for the accepted metadata, protected fields, source labels and revision.
+`provider_ids` reports verified identities at the resource's own level.
+An LOCG edition ID is not a parent series ID. On Series, `issue_count` is
+the catalog count and `library_issue_count` counts issue records. On Issues,
+`number` is text, `inherited_fields` identifies inherited values, and
+`catalog_page_count` is independent of `files[].page_count`. File paths and
+checksums are not part of these responses.
+
+## Editing library metadata
+
+PATCH the same detail path with both `read` and `metadata:write`. Copy the
+latest GET's `revision` string unchanged into `expected_revision`. Send only
+the fields to change. For example, to edit an issue:
+
+```json
+{
+  "expected_revision": "<revision from the issue response>",
+  "edits": {
+    "title": {"action": "set", "value": "Night Shift"},
+    "notes": {"action": "clear"},
+    "keywords": {"action": "reset"}
+  }
+}
+```
+
+The existing editors validate and normalize the changes. `set` and `clear`
+protect the value or intentional blank from refresh unless `"protect": false`
+is supplied. `reset` releases protection under the editor's rules, allowing
+inheritance where applicable. It does not fetch data. Only `set` accepts
+`value`. Pass genres, keywords, story titles, reprints and cover brands as
+arrays of strings; publication titles, story arcs and web links as arrays
+of objects. Issue prices use one amount and currency per line, e.g. `3.99 USD`.
+
+Use the PATCH schema for writable field names, not the entire GET response.
+Story Arc edits are limited to title, description and publisher on active arcs.
+Descriptive issue story arcs do not change tracked memberships. These edits
+cannot relink providers, change creator or appearance relationships, start
+acquisitions, delete records, contact providers or write comic files or sidecars.
+
+A successful PATCH returns the updated detail. On 409, read the record again
+and review the conflict before resubmitting. Do not blindly replay edits with
+a new revision. Unknown fields and invalid values return 422.
 
 ## Shared contracts
 
