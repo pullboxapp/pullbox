@@ -253,9 +253,12 @@ async def process_dispatch_batches(
     logger: Any,
     timestamp_factory: Callable[[], str],
     project_progress: Callable[[str, str | None], Awaitable[None]] | None = None,
+    before_batch: Callable[[], Awaitable[None]] | None = None,
 ) -> bool:
     """Return whether dispatch may fetch another window after this one."""
     for batch_start in range(0, len(pending_items), batch_size):
+        if before_batch is not None:
+            await before_batch()
         async with session_factory() as session:
             checkpoint = await prepare_batch_checkpoint(
                 session,

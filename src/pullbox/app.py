@@ -845,6 +845,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     queue_mgr.register_executor("export_library", ExportLibraryExecutor)
     queue_mgr.register_executor("rollback", RollbackExecutor)
     set_queue_manager(queue_mgr)
+    _app.state.utility_foreground = queue_mgr.foreground
     logger.debug("utility_queue_manager_initialized")
 
     if recover_jobs:

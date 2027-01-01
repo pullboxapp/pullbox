@@ -13,6 +13,7 @@ from __future__ import annotations
 import secrets
 import time
 import uuid
+from contextlib import nullcontext
 from typing import TYPE_CHECKING
 
 import structlog
@@ -185,7 +186,16 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
             try:
                 if database_maintenance_reason() == "restore_restart":
                     return _restart_required_response()
-                response = await call_next(request)
+                # Navigation and mutations get a head start; recurring HTMX/JSON polls do not.
+                state = getattr(request.scope.get("app"), "state", None)
+                foreground = getattr(state, "utility_foreground", None)
+                interactive = (
+                    request.method in {"POST", "PUT", "PATCH", "DELETE"}
+                    or request.headers.get("sec-fetch-dest") == "document"
+                    or request.headers.get("hx-boosted") == "true"
+                )
+                with foreground.request() if foreground and interactive else nullcontext():
+                    response = await call_next(request)
             except DatabaseMaintenanceBusyError:
                 if database_maintenance_reason() != "restore_restart":
                     raise

@@ -126,7 +126,10 @@ class _FakeQueueManager:
     instances: ClassVar[list[_FakeQueueManager]] = []
 
     def __init__(self, *, session_factory: object) -> None:
+        from pullbox.utilities.job_queue_scheduling import ForegroundActivity
+
         self.session_factory = session_factory
+        self.foreground = ForegroundActivity()
         self.executors: dict[str, object] = {}
         self.__class__.instances.append(self)
 
@@ -351,7 +354,8 @@ async def test_lifespan_starts_background_services_and_shuts_down_cleanly(
 ) -> None:
     app_module = patched_lifespan.app
 
-    async with app_module.lifespan(FastAPI()):
+    app = FastAPI()
+    async with app_module.lifespan(app):
         await asyncio.sleep(0)
         await asyncio.sleep(0)
 
@@ -366,6 +370,7 @@ async def test_lifespan_starts_background_services_and_shuts_down_cleanly(
         assert _FakeDirectRunner.registered[-1] is _FakeDirectRunner.instances[-1]
         assert _FakeAirDcppRegistry.instances
         assert _FakeQueueManager.instances
+        assert app.state.utility_foreground is _FakeQueueManager.instances[-1].foreground
         assert set(_FakeQueueManager.instances[-1].executors) == {
             "db_check_cleanup",
             "export_library",

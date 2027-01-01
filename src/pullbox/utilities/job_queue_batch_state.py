@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select, update
 
-from pullbox.utilities.job_queue_state import transition_job_state
 from pullbox.utilities.models import ItemState, JobState, UtilityJob, UtilityJobItem
 
 if TYPE_CHECKING:
@@ -36,14 +35,10 @@ async def prepare_batch_checkpoint(
     utility_log_level = await get_utility_log_level(session)
     summary.metadata["utility_log_level"] = utility_log_level
 
-    if current_job and current_job.state == JobState.PAUSING:
-        transition_job_state(current_job, JobState.PAUSED)
-        await session.commit()
-        return BatchCheckpoint(
-            should_continue=False,
-            utility_log_level=utility_log_level,
-        )
+    # Finalization publishes PAUSED together with the counters after pool shutdown.
+    # An earlier commit would allow another dispatcher to resume the same job.
     if current_job and current_job.state in (
+        JobState.PAUSING,
         JobState.CANCELLING,
         JobState.CANCELLED,
     ):

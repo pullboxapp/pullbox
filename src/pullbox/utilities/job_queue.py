@@ -2,7 +2,7 @@
 
 Central singleton that manages job creation, state transitions,
 startup recovery, batch dispatch, checkpointing, and job controls
-(pause/resume/cancel/rollback). Runs one job at a time (serial queue).
+(pause/resume/cancel/rollback). Only compatible readers may overlap.
 
 State machine follows the DownloadState pattern from models/download.py
 for cross-sprint consistency.
@@ -13,12 +13,14 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import ExitStack
+from contextvars import copy_context
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import structlog
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: TC002
+from sqlalchemy.pool import StaticPool
 
 from pullbox.core.log_sanitizer import sanitize_log_string
 from pullbox.core.operation_logging import committed_event, job_scope
@@ -54,6 +56,7 @@ from pullbox.utilities.job_queue_ordering import (
 from pullbox.utilities.job_queue_runtime_state import (
     load_dispatch_runtime_state,
 )
+from pullbox.utilities.job_queue_scheduling import MAX_READ_JOBS, ForegroundActivity
 from pullbox.utilities.job_queue_state import (
     CANCELLABLE_STATES as _CANCELLABLE_STATES,
 )
@@ -101,7 +104,10 @@ class JobQueueManager:
     ) -> None:
         self._session_factory = session_factory
         self._registry: dict[str, type[JobExecutor]] = {}
-        self._dispatch_lock = asyncio.Lock()
+        bind = getattr(session_factory, "kw", {}).get("bind")
+        single_connection = isinstance(getattr(bind, "pool", None), StaticPool)
+        self._lanes = asyncio.Semaphore(1 if single_connection else MAX_READ_JOBS)
+        self.foreground = ForegroundActivity()
 
     # ── Executor Registry ──────────────────────────────────────
 
@@ -345,15 +351,21 @@ class JobQueueManager:
     # ── Dispatch ──────────────────────────────────────────────
 
     async def dispatch_next(self) -> None:
-        """Drain queued jobs until the serial queue becomes idle.
+        """Drain runnable jobs and join any cooperating reader before returning."""
+        try:
+            async with asyncio.TaskGroup() as group:
+                await self._dispatch_lane(group)
+        except BaseExceptionGroup as failures:
+            # Keep the original dispatch failure contract after joining all lanes.
+            if len(failures.exceptions) == 1:
+                raise failures.exceptions[0] from None
+            raise
 
-        Finds the next QUEUED job, transitions it to RUNNING,
-        processes it to a terminal or paused state, then immediately
-        advances to the next QUEUED job if the execution slot is free.
-        Runs one job at a time (serial queue).
-        """
-        async with self._dispatch_lock:
+    async def _dispatch_lane(self, group: asyncio.TaskGroup) -> None:
+        async with self._lanes:
             while True:
+                await self.foreground.checkpoint()
+                parent = copy_context()
                 with ExitStack() as scope:
                     async with self._session_factory() as session:
                         start_result = await start_next_dispatch_job(
@@ -398,6 +410,11 @@ class JobQueueManager:
                         )
                     summary = runtime.summary
                     worker_count = runtime.worker_count
+                    if start_result.shareable and worker_count >= MAX_READ_JOBS:
+                        # Reserve a fixed share so a later admission cannot oversubscribe.
+                        worker_count //= MAX_READ_JOBS
+                        if not self._lanes.locked():
+                            group.create_task(self._dispatch_lane(group), context=parent)
 
                     try:
                         prepared_items = await prepare_dispatch_items(
@@ -454,6 +471,7 @@ class JobQueueManager:
                                 get_utility_log_level=get_utility_log_level,
                                 persist_log=self._persist_utility_log,
                                 project_progress=self._project_dispatch_progress,
+                                before_batch=self.foreground.checkpoint,
                                 logger=logger,
                                 timestamp_factory=lambda: datetime.now(UTC).isoformat(),
                             )

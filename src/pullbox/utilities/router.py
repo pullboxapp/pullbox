@@ -119,7 +119,7 @@ def _get_manager() -> JobQueueManager:
 
 
 def _schedule_dispatch(mgr: JobQueueManager) -> None:
-    """Kick the serial utility queue after the current response completes."""
+    """Check for runnable utility jobs after the current response completes."""
 
     async def _deferred_dispatch() -> None:
         try:

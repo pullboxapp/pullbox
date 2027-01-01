@@ -134,7 +134,7 @@ async def test_prepare_batch_checkpoint_continues_running_job_and_refreshes_log_
 
 
 @pytest.mark.asyncio
-async def test_prepare_batch_checkpoint_pauses_pausing_job() -> None:
+async def test_checkpoint_stops_work_but_leaves_pause_for_atomic_finalization() -> None:
     job = _job(JobState.PAUSING)
     summary = JobRunSummary()
     session = FakeSession(job)
@@ -151,8 +151,8 @@ async def test_prepare_batch_checkpoint_pauses_pausing_job() -> None:
 
     assert checkpoint.should_continue is False
     assert checkpoint.utility_log_level == "INFO"
-    assert job.state == JobState.PAUSED
-    assert session.commit_count == 1
+    assert job.state == JobState.PAUSING
+    assert session.commit_count == 0
 
 
 @pytest.mark.asyncio
