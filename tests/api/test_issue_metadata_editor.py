@@ -176,7 +176,7 @@ async def test_cover_colorist_survives_paired_save_and_reopen(
             ]
 
 
-async def test_unrepresentable_creator_role_can_be_reviewed_without_changing_the_comic(
+async def test_library_only_creator_roles_survive_preview_sync_and_reopen(
     authenticated_client, sec_db, tmp_path
 ):
     from pullbox.schemas.metadata_credits import MetadataCredit
@@ -184,41 +184,50 @@ async def test_unrepresentable_creator_role_can_be_reviewed_without_changing_the
 
     async with prepared(sec_db, tmp_path) as (path, _, plan):
         issue = plan.target.binding.metadata.issues[0].local_id
-        stored = (MetadataCredit(name="Creator", role="art director, writer"),)
+        stored = (
+            MetadataCredit(name="Creator", role="art director, writer"),
+            MetadataCredit(name="Director", role="art director"),
+        )
         async with sec_db.begin() as session:
             await write_issue_credits(session, {issue: stored})
         before = path.read_bytes(), path.stat().st_mtime_ns
         base = f"/api/v1/issues/{issue}/metadata-editor"
         headers = csrf(authenticated_client)
-        for edits in ({}, {"description": {"source": "custom", "value": "Reviewed summary"}}):
+
+        async def preview(edits):
             response = await authenticated_client.post(
                 base + "/preview", json={"edits": edits}, headers=headers
             )
             assert response.status_code == 200, response.text
             review = response.json()
-            assert not review["ready"] and not review["changes"]
+            assert review["ready"] and not review["conflicts"]
             field = next(f for f in review["editor_fields"] if f["key"] == "issue.credits")
-            assert field["editable"] and field["differs"] and "art director" in field["reason"]
-            assert any(
-                c["key"] == "issue.credits" and not c["selected"] for c in review["conflicts"]
-            )
-            refused = await authenticated_client.post(
-                base + "/write",
-                json={"edits": edits, "review_key": review["review_key"]},
-                headers=headers,
-            )
-            assert refused.status_code == 409
-        corrected = {"credits": {"source": "custom", "value": "Creator | other, writer"}}
-        response = await authenticated_client.post(
-            base + "/preview", json={"edits": corrected}, headers=headers
-        )
-        assert response.status_code == 200 and response.json()["ready"]
+            assert field["editable"] and not field["differs"]
+            assert field["current"] == "Creator | art director, writer\nDirector | art director"
+            return review
+
+        changes = {"description": {"source": "custom", "value": "Reviewed summary"}}
+        await preview({})
+        assert (await preview(changes))["changes"]
         assert (path.read_bytes(), path.stat().st_mtime_ns) == before
-        async with sec_db() as session:
-            assert (await read_issue_credits(session, [issue]))[issue] == stored
         assert (
             await authenticated_client.get(f"/api/v1/issues/{issue}/file-metadata/job")
         ).json() == {"job": None}
+
+        assert await edit(sec_db, issue, changes) == "written"
+        with ZipFile(path) as archive:
+            ci = ET.fromstring(archive.read("ComicInfo.xml"))
+            assert ci.findtext("Summary") == "Reviewed summary"
+            assert ci.findtext("Writer") == "Creator"
+            assert "Director" not in set(ci.itertext())
+            mi = ET.fromstring(archive.read("MetronInfo.xml"))
+            assert [
+                (c.findtext("Creator"), [role.text for role in c.findall("Roles/Role")])
+                for c in mi.findall("Credits/Credit")
+            ] == [("Creator", ["Writer"]), ("Director", [])]
+        async with sec_db() as session:
+            assert (await read_issue_credits(session, [issue]))[issue] == stored
+        assert not (await preview({}))["changes"]
 
 
 async def test_editor_adds_a_credit_beside_an_identified_creator(

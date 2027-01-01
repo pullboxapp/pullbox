@@ -207,13 +207,19 @@ async def test_network_race_rejects_all_metadata_and_membership_writes(
                     .values(priority=9, revision=2)
                 )
             else:
-                await session.execute(update(StoryArcMetadataBaseline).values(revision=2))
+                # Verifying a second provider can already have advanced this baseline.
+                await session.execute(
+                    update(StoryArcMetadataBaseline)
+                    .where(StoryArcMetadataBaseline.story_arc_id == arc_id)
+                    .values(revision=StoryArcMetadataBaseline.revision + 1)
+                )
 
     adapter._call = mutate
     async with factory() as session:
-        with pytest.raises(StoryArcCatalogError, match="changed"):
+        with pytest.raises(StoryArcCatalogError, match="changed") as rejected:
             async with source_arc_refresh_transaction(session, arc_id, preview, decision):
                 pytest.fail("Stale descriptive reads must not update membership either")
+        assert rejected.value.code == "metadata_changed"
         assert not session.in_transaction()
     async with factory() as session:
         assert (await session.get(StoryArc, arc_id)).revision == decision.expected_revision
