@@ -22,7 +22,8 @@
     {% for match in matches %}
     <div class="flex flex-wrap items-center justify-between gap-2 border-b border-pb-border py-2">
       <span class="text-sm font-medium text-pb-text">{{ match.title }}{% if match.year_start %} ({{ match.year_start }}){% endif %}</span>
-      <a class="btn-ghost btn-sm" href="{{ url }}?series_id={{ match.id }}&amp;q={{ query|urlencode }}&amp;page={{ page }}">Preview</a>
+      <a class="btn-ghost btn-sm" href="{{ url }}?series_id={{ match.id }}&amp;q={{ query|urlencode }}&amp;page={{ page }}"
+         hx-post="/utilities/analysis/covers" hx-vals='{{ {"series_id": match.id, "q": query, "page": page}|tojson }}'>Preview</a>
     </div>
     {% else %}
       <p role="status" class="text-sm text-pb-text-sec">No matching series. Try a different title.</p>
@@ -51,7 +52,7 @@
       {% set skipped = plan.include_skipped|tojson %}
       <div class="space-y-4" x-data="{ online: {{ online }}, skipped: {{ skipped }},
              get changed() { return this.online !== {{ online }} || this.skipped !== {{ skipped }} } }">
-        <form method="get" action="{{ url }}" class="space-y-3">
+        <form method="get" action="{{ url }}" hx-post="/utilities/analysis/covers" hx-disabled-elt="find button" class="space-y-3">
           <input type="hidden" name="series_id" value="{{ series_id }}">
           <input type="hidden" name="q" value="{{ query }}">
           <input type="hidden" name="page" value="{{ page }}">

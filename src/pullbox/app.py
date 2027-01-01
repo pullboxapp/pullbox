@@ -938,6 +938,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         discovery.library_cover if discovery else None,
         portrait_fetch=discovery.character_portrait if discovery else None,
         creator_portrait_fetch=discovery.creator_portrait if discovery else None,
+        foreground=queue_mgr.foreground,
     )
     _app.state.cover_queue = artwork
     artwork.start()
@@ -948,7 +949,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     series_sync.start()
     from pullbox.services.locg_overviews import OverviewQueue
 
-    overviews = OverviewQueue(get_session_factory(), discovery)
+    overviews = OverviewQueue(get_session_factory(), discovery, foreground=queue_mgr.foreground)
     _app.state.locg_overviews = overviews
     overviews.start()
     logger.info(

@@ -26,6 +26,7 @@ from pullbox.services.locg_budget import MAX_INTERVAL, MIN_INTERVAL
 from pullbox.services.locg_overview_plan import Batch, Group, Profile, current, plan, save
 from pullbox.services.utility_operation_progress import project_utility_operation_progress
 from pullbox.utilities.job_outcomes import history_status_key
+from pullbox.utilities.job_queue_scheduling import ForegroundActivity
 from pullbox.utilities.logging_config import persist_runtime_utility_log
 from pullbox.utilities.models import JobState, JobType, UtilityJob
 
@@ -84,7 +85,14 @@ async def _project(
 class OverviewQueue:
     """Use the existing LOCG request lane, without occupying the serial utility worker."""
 
-    def __init__(self, factory: async_sessionmaker[AsyncSession], reader: LocgDiscovery | None):
+    def __init__(
+        self,
+        factory: async_sessionmaker[AsyncSession],
+        reader: LocgDiscovery | None,
+        *,
+        foreground: ForegroundActivity | None = None,
+    ):
+        self.foreground = foreground or ForegroundActivity()
         self.factory = factory
         self.reader = reader
         self._lock = asyncio.Lock()
@@ -181,6 +189,7 @@ class OverviewQueue:
                     await asyncio.wait_for(self._changed.wait(), timeout=delay)
 
     async def tick(self) -> float | None:
+        await self.foreground.checkpoint()
         async with self.factory() as db:
             job = await latest(db, active=True)
             if not job or job.state != JobState.RUNNING:

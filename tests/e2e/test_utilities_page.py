@@ -1042,89 +1042,8 @@ class TestUtilitiesPage:
                 ],
             )
         )
-        authed_page.route(
-            "**/api/v1/utilities/queue/jobs",
-            lambda route: route.fulfill(
-                status=200,
-                content_type="application/json",
-                body=json.dumps(
-                    {
-                        "stats": {
-                            "running": 0,
-                            "queued": 0,
-                            "paused": 0,
-                            "total_completed": 1,
-                        },
-                        "jobs": [
-                            {
-                                "id": "job-log-download",
-                                "job_type": "mass_convert_pipeline",
-                                "display_name": "Downloadable Utility Job",
-                                "state": "COMPLETED",
-                                "total_items": 2,
-                                "completed_items": 2,
-                                "failed_items": 0,
-                                "skipped_items": 0,
-                                "warning_count": 0,
-                                "queue_position": None,
-                                "created_at": "2026-04-05T08:00:00Z",
-                                "started_at": "2026-04-05T08:05:00Z",
-                                "completed_at": "2026-04-05T08:10:00Z",
-                                "created_by": "admin",
-                                "error_message": None,
-                                "parent_job_id": None,
-                                "progress_pct": 100.0,
-                            }
-                        ],
-                        "total": 1,
-                    }
-                ),
-            ),
-        )
-        authed_page.route(
-            "**/api/v1/utilities/jobs/job-log-download/logs**",
-            lambda route: route.fulfill(
-                status=200,
-                content_type="application/json",
-                body=json.dumps(
-                    {
-                        "entries": [
-                            {
-                                "id": 3,
-                                "job_id": "job-log-download",
-                                "item_id": None,
-                                "timestamp": "2026-04-05T08:10:00Z",
-                                "level": "INFO",
-                                "message": "Finished export",
-                                "extra": "{}",
-                                "file_path": "/tmp/output.cbz",
-                            }
-                        ],
-                        "total_count": 1,
-                    }
-                ),
-            ),
-        )
-        authed_page.route(
-            "**/api/v1/utilities/jobs/job-log-download/logs/download*",
-            lambda route: route.fulfill(
-                status=200,
-                content_type="application/json",
-                headers={
-                    "Content-Disposition": 'attachment; filename="utility_job_20260405_080000.json"'
-                },
-                body=json.dumps(
-                    {
-                        "job": {"id": "job-log-download"},
-                        "filters": {"level": None, "search": None},
-                        "total_count": 1,
-                        "entries": [{"message": "Finished export"}],
-                    },
-                    indent=2,
-                )
-                + "\n",
-            ),
-        )
+        # Exercise the real attachment from the seeded job. WebKit does not
+        # reliably emit a download event for a route.fulfill response.
 
         utilities = UtilitiesPage(authed_page, seeded_server)
         utilities.goto("history")
@@ -1144,6 +1063,9 @@ class TestUtilitiesPage:
         body = target.read_text()
         assert body.startswith("{\n  ")
         assert '\n  "job": {' in body
+        payload = json.loads(body)
+        assert payload["job"]["id"] == "job-log-download"
+        assert payload["entries"][0]["message"] == "Finished export"
         authed_page.wait_for_function(
             """
             () => {

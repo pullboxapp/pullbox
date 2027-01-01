@@ -32,7 +32,7 @@
           <button class="btn-ghost" type="submit" aria-describedby="cache-expired" {% if not metadata_cache.expired %}disabled{% endif %}>Clear expired</button>
         </form>
       </div>
-    {% else %}
+    {% elif not summary_only|default(false) %}
       <a class="btn-ghost" href="{{ url }}">Manage metadata cache</a>
     {% endif %}
   </div>

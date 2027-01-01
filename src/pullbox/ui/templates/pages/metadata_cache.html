@@ -11,7 +11,11 @@
       "Maintenance", "db-check", accent="METADATA CACHE") }}
   {% if notice %}<p role="status" class="text-sm text-pb-success">{{ notice }}</p>{% endif %}
   {% call section_card(class_name="utility-workspace-shell", body_class="utility-workspace-body utility-tool-body") %}
-    {% with managing=true %}{% include "partials/metadata_cache_usage.html" %}{% endwith %}
+    <form action="/utilities/analysis/metadata-cache" method="post" hx-post="/utilities/analysis/metadata-cache" hx-disabled-elt="find button">
+      <button class="btn-ghost" type="submit">Analyze cache</button>
+      {% if summary_only %}<p class="text-sm text-pb-text-sec">Analyze responses to review retained and obsolete entries and open cleanup controls.</p>{% endif %}
+    </form>
+    {% with managing=not summary_only|default(false) %}{% include "partials/metadata_cache_usage.html" %}{% endwith %}
   {% endcall %}
 </div>
 {% endblock %}

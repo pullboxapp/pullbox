@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal
 
 import structlog
 from fastapi import APIRouter, Header, Query, Request
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlalchemy import func as sa_func
 from sqlalchemy import select
 
@@ -76,6 +77,8 @@ from pullbox.utilities.sse import subscribe
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Sequence
+
+    from pydantic import BaseModel
 
 logger = structlog.get_logger(__name__)
 
@@ -185,6 +188,8 @@ async def create_job(
 ) -> JobResponse:
     """Submit a new utility job to the queue."""
     valid_types = {t.value for t in JobType}
+    if {"preview_kind", "preview_owner", "preview_version"}.intersection(body.config):
+        raise ValidationError("Start the preview from the corresponding utility.")
     if body.job_type == JobType.SERIES_METADATA_SYNC:
         raise ValidationError("Link a provider or refresh metadata from the series page.")
     if body.job_type == JobType.METADATA_ENRICHMENT:
@@ -350,7 +355,11 @@ async def get_job(
 ) -> JobDetailResponse:
     """Get full details for a specific job."""
     job = await session.get(UtilityJob, job_id)
-    if not job:
+    if not job or (
+        job.config
+        and '"preview_owner"' in job.config
+        and json.loads(job.config).get("preview_owner") != _user.id
+    ):
         raise NotFoundError("UtilityJob", job_id)
     return job_detail_to_response(job)
 
@@ -633,11 +642,50 @@ async def get_active_queue(
 # ── Converter Preview ──────────────────────────────────────────
 
 
+@router.get("/previews/{kind}/{job_id}")
+async def saved_utility_preview(
+    kind: str,
+    job_id: str,
+    _user: InteractiveOperatorUser,
+    session: DbSession,
+    offset: int = Query(0, ge=0, le=2**31 - 1),
+) -> Response:
+    from pullbox.utilities.utility_previews import open_snapshot
+
+    return await open_snapshot(session, _user.id, kind, job_id, offset)
+
+
+async def _queue_preview(
+    kind: str,
+    body: BaseModel,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+) -> JSONResponse:
+    from pullbox.utilities.utility_previews import PLANS
+
+    manager = _get_manager()
+    plan = PLANS[kind]
+    job = await plan.enqueue(session, user.id, user.username, options=body.model_dump(mode="json"))
+    key = job.id
+    await session.commit()
+    _schedule_dispatch(manager)
+    return JSONResponse({"job_id": key}, status_code=202)
+
+
 @router.post("/convert/preview", response_model=ConvertPreviewResponse)
 async def convert_preview(
     body: ConvertPreviewRequest,
     _user: InteractiveOperatorUser,
     session: DbSession,
+    prefer: Annotated[str, Header()] = "",
+) -> ConvertPreviewResponse | JSONResponse:
+    if prefer == "respond-async":
+        return await _queue_preview("convert", body, _user, session)
+    return await _build_file_preview(body, session)
+
+
+async def _build_file_preview(
+    body: ConvertPreviewRequest, session: DbSession
 ) -> ConvertPreviewResponse:
     """Preview files that would be converted without submitting a job."""
     from pullbox.utilities.executors.file_converter import FileConverterExecutor
@@ -656,8 +704,11 @@ async def mass_convert_preview(
     body: MassConvertPreviewRequest,
     _user: InteractiveOperatorUser,
     session: DbSession,
-) -> MassConvertPreviewResponse:
+    prefer: Annotated[str, Header()] = "",
+) -> MassConvertPreviewResponse | JSONResponse:
     """Preview files that would be queued by the mass-convert workflow."""
+    if prefer == "respond-async":
+        return await _queue_preview("mass-convert", body, _user, session)
     return await build_mass_convert_preview(
         body,
         session=session,
@@ -670,8 +721,11 @@ async def library_permissions_preview(
     body: LibraryPermissionsPreviewRequest,
     _user: InteractiveOperatorUser,
     session: DbSession,
-) -> LibraryPermissionsPreviewResponse:
+    prefer: Annotated[str, Header()] = "",
+) -> LibraryPermissionsPreviewResponse | JSONResponse:
     """Preview recursive chmod scope before queueing the permissions job."""
+    if prefer == "respond-async":
+        return await _queue_preview("permissions", body, _user, session)
     return await build_library_permissions_preview(body, session=session)
 
 
@@ -680,8 +734,11 @@ async def mass_rename_preview(
     body: MassRenamePreviewRequest,
     _user: InteractiveOperatorUser,
     session: DbSession,
-) -> MassRenamePreviewResponse:
+    prefer: Annotated[str, Header()] = "",
+) -> MassRenamePreviewResponse | JSONResponse:
     """Preview proposed Mass Rename results using current naming settings."""
+    if prefer == "respond-async":
+        return await _queue_preview("rename", body, _user, session)
     return await build_mass_rename_preview(body, session=session)
 
 
@@ -690,6 +747,15 @@ async def db_check_preview(
     body: DBCheckPreviewRequest,
     _user: InteractiveOperatorUser,
     session: DbSession,
+    prefer: Annotated[str, Header()] = "",
+) -> DBCheckPreviewResponse | JSONResponse:
+    if prefer == "respond-async":
+        return await _queue_preview("db-check", body, _user, session)
+    return await _build_db_preview(body, session)
+
+
+async def _build_db_preview(
+    body: DBCheckPreviewRequest, session: DbSession
 ) -> DBCheckPreviewResponse:
     """Preview DB cleanup findings before the execute step is queued."""
     from pullbox.utilities.db_check_plan import plan

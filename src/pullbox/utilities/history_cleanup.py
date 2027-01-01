@@ -155,6 +155,7 @@ async def history_policies(
         elif (
             job.state in ROLLBACKABLE_STATES
             and job.id in receipts
+            and '"preview_kind"' not in (job.config or "")
             and job.id not in blocked_rollbacks
         ):
             policy = HistoryPolicy("Rollback is available.", can_rollback=True)

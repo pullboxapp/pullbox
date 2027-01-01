@@ -84,6 +84,8 @@ def build_utility_operation_update(
     recovered: bool = False,
 ) -> OperationProgressUpdate:
     """Build a shared progress snapshot from the utility queue's durable state."""
+    from pullbox.utilities.saved_previews import saved_analysis
+
     job_state = JobState(job.state)
     state, tone, attention = _shared_state(job_state)
     total = job.total_items
@@ -152,6 +154,13 @@ def build_utility_operation_update(
             if job.warning_count:
                 parts.append(f"Warnings: {job.warning_count}")
             message = " · ".join(parts)
+    if analysis := saved_analysis(job):
+        unit = analysis.unit
+        if job_state == JobState.RUNNING and not total:
+            message = "Preparing preview"
+        if job_state == JobState.COMPLETED and not (job.failed_items or job.skipped_items):
+            message = "Preview ready. No changes applied."
+            detail_url = result_url(job) or detail_url
     return OperationProgressUpdate(
         operation_type=OperationProgressType.UTILITY,
         operation_key=job.id,

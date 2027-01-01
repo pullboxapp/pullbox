@@ -69,7 +69,7 @@
                       <span class="mt-0.5 block text-xs text-pb-text-dim">{{ job.status_message }}</span>
                     {% elif job.result_url %}
                       <a href="{{ job.result_url }}" class="block truncate text-pb-interactive hover:underline">{{ job.display_name }}</a>
-                      <span class="mt-0.5 block text-xs text-pb-text-dim">{{ job.job_type }}</span>
+                      <span class="mt-0.5 block text-xs text-pb-text-dim">{{ "Read-only preview" if job.is_preview else job.job_type }}</span>
                     {% else %}
                       <span class="block truncate text-pb-text">{{ job.display_name }}</span>
                       <span class="mt-0.5 block text-xs text-pb-text-dim">{{ job.job_type }}</span>

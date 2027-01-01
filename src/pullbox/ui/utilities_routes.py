@@ -1,6 +1,7 @@
 """Utilities UI routes and tab partials."""
 
 import asyncio
+import json
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
@@ -52,7 +53,7 @@ from pullbox.services.metadata_enrichment import (
 )
 from pullbox.services.scheduled_activity import SWEEPS, task_url
 from pullbox.ui.metadata_job_details import metadata_exceptions
-from pullbox.utilities import export_catalog
+from pullbox.utilities import export_catalog, report_previews
 from pullbox.utilities.history_cleanup import history_policies
 from pullbox.utilities.job_outcomes import history_partial_clause as _utility_history_partial_clause
 from pullbox.utilities.job_outcomes import job_url, result_url
@@ -61,6 +62,7 @@ from pullbox.utilities.job_responses import active_queue, job_to_response, queue
 from pullbox.utilities.models import JobState, UtilityJob
 from pullbox.utilities.saved_previews import Order as PreviewOrder
 from pullbox.utilities.saved_previews import Result as PreviewResult
+from pullbox.utilities.saved_previews import saved_analysis
 
 page_router = APIRouter()
 htmx_router = APIRouter()
@@ -273,6 +275,7 @@ def _utility_job_payload(job: UtilityJob, *, can_rollback: bool = False) -> dict
     return {
         **summary.model_dump(),
         "result_url": result_url(job),
+        "is_preview": saved_analysis(job) is not None,
         "completed_at_label": _utility_history_timestamp_label(job.completed_at),
         "history_status_key": status_key,
         "history_status_label": _utility_history_status_label(status_key, job.state),
@@ -855,6 +858,7 @@ async def _reconciliation_page(
     session: DbSession,
     *,
     preview: Literal["publishers", "languages"] | None = None,
+    report: report_previews.Publishers | report_previews.Languages | None = None,
     applied: int | None = None,
     applied_relationships: int | None = None,
     applied_imprints: int | None = None,
@@ -874,12 +878,16 @@ async def _reconciliation_page(
     error: str = "",
 ) -> Response:
     plan = relationships = imprints = None
-    if preview == "publishers":
+    if isinstance(report, report_previews.Publishers):
+        plan, relationships, imprints = report.names, report.relationships, report.imprints
+    elif preview == "publishers":
         # Imprint proposals depend on the relationship report for the same selection.
         plan = await publisher_reconciliation.preview(session)
         relationships = await publisher_relationships.preview(session)
         imprints = await imprint_reconciliation.preview(session, relationships)
     languages = await language_reconciliation.preview(session) if preview == "languages" else None
+    if isinstance(report, report_previews.Languages):
+        languages = report.languages
     characters = None
     character_error = ""
     if character_page:
@@ -925,6 +933,10 @@ async def _reconciliation_page(
             publication_token = publication_apply.confirmation(publications, user.id)
     else:
         recent = await publication_previews.latest(session, user.id)
+    headers = {"Cache-Control": "no-store"}
+    if preview and request.method == "POST" and request.headers.get("HX-Request"):
+        # Apply returns the current library, not the original historical snapshot.
+        headers["HX-Replace-Url"] = f"{_RECONCILE_URL}?preview={preview}"
     return _templates().TemplateResponse(
         request,
         "pages/utilities_reconciliation.html",
@@ -965,7 +977,7 @@ async def _reconciliation_page(
             applied=applied,
             error=error,
         ),
-        headers={"Cache-Control": "no-store"},
+        headers=headers,
     )
 
 
@@ -1239,13 +1251,115 @@ async def apply_publications(
 _CACHE_URL = "/utilities/metadata-cache"
 
 
+@page_router.post("/utilities/analysis/{kind}", include_in_schema=False)
+async def start_analysis(
+    kind: str,
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    series_id: Annotated[int | None, Form(gt=0, lt=2**63)] = None,
+    online: Annotated[bool, Form()] = False,
+    include_skipped: Annotated[bool, Form()] = False,
+    q: Annotated[str, Form(max_length=500)] = "",
+    page: Annotated[int, Form(gt=0, lt=2**31)] = 1,
+) -> Response:
+    from pullbox.utilities.router import _get_manager, _schedule_dispatch
+
+    spec = report_previews.REPORTS.get(kind)
+    if not spec:
+        raise HTTPException(404, "Unknown preview.")
+    options = {}
+    if kind == "covers":
+        if not series_id:
+            raise HTTPException(422, "Select a series.")
+        _cover_queue(request)
+        options = dict(
+            series_id=series_id, online=online, include_skipped=include_skipped, q=q, page=page
+        )
+    manager = _get_manager()
+    job = await spec.enqueue(session, user.id, user.username, options=options)
+    url = result_url(job)
+    assert url is not None
+    await session.commit()
+    _schedule_dispatch(manager)
+    if request.headers.get("HX-Request"):
+        return Response(headers={"HX-Redirect": url})
+    return RedirectResponse(url, status_code=303)
+
+
+@page_router.get("/utilities/analysis/{kind}/{key}", include_in_schema=False)
+async def view_analysis(
+    kind: str,
+    key: str,
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    poll: bool = False,
+) -> Response:
+    spec = report_previews.REPORTS.get(kind)
+    job = await spec.find(session, user.id, key) if spec else None
+    if job is None:
+        raise HTTPException(404, "Preview unavailable. Start a new preview.")
+    if poll:
+        return (
+            Response(headers={"HX-Refresh": "true"})
+            if job.is_terminal
+            else Response(status_code=204)
+        )
+    if not job.is_terminal or job.state != JobState.COMPLETED or job.failed_items:
+        return _templates().TemplateResponse(
+            request,
+            "pages/utility_analysis.html",
+            _ctx(request, user, job=job, detail_url=job_url(job)),
+        )
+    try:
+        report = await report_previews.read(session, job)
+    except ValueError as exc:
+        raise HTTPException(409, "Preview unavailable. Start a new preview.") from exc
+    if isinstance(report, (report_previews.Publishers, report_previews.Languages)):
+        return await _reconciliation_page(request, user, session, report=report)
+    if isinstance(report, report_previews.Cache):
+        return _templates().TemplateResponse(
+            request,
+            "pages/metadata_cache.html",
+            _ctx(
+                request,
+                user,
+                metadata_cache=report.cache,
+                notice="Saved cache analysis. Clearing uses the current cache.",
+            ),
+        )
+    assert isinstance(report, report_previews.Covers)
+    options = json.loads(job.config)["options"]
+    status = await _cover_queue(request).status(report.sid)
+    return _templates().TemplateResponse(
+        request,
+        "pages/rebuild_covers.html",
+        _ctx(
+            request,
+            user,
+            plan=report,
+            status=status,
+            query=options["q"],
+            page=options["page"],
+            url=_ARTWORK,
+            changed=False,
+            matches=[],
+            has_next=False,
+        ),
+    )
+
+
 @page_router.get(_CACHE_URL, response_class=HTMLResponse, include_in_schema=False)
 async def manage_metadata_cache(
     request: Request, user: InteractiveOperatorUser, session: DbSession, cleared: str = ""
 ) -> Response:
-    report = await metadata_cache_admin.report(
-        session, locg=get_settings().metadata_locg_experimental_enabled
-    )
+    enabled = get_settings().metadata_locg_experimental_enabled
+    report = await metadata_cache_admin.report(session, locg=enabled, detailed=False)
+    # For larger caches avoid streaming every request key on page load.
+    summary_only = report.count > 400
+    if not summary_only:
+        report = await metadata_cache_admin.report(session, locg=enabled)
     notice = ""
     if cleared == "expired":
         notice = "Expired metadata responses cleared."
@@ -1256,7 +1370,7 @@ async def manage_metadata_cache(
     return _templates().TemplateResponse(
         request,
         "pages/metadata_cache.html",
-        _ctx(request, user, metadata_cache=report, notice=notice),
+        _ctx(request, user, metadata_cache=report, notice=notice, summary_only=summary_only),
     )
 
 

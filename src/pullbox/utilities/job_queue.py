@@ -399,8 +399,6 @@ class JobQueueManager:
                     executor = started_job.executor
                     raw_config = started_job.raw_config
                     config = json.loads(raw_config) if isinstance(raw_config, str) else raw_config
-                    if analysis := analysis_for(job_type, config):
-                        executor = analysis.executor()
                     job_context: dict[str, Any] | None = None
 
                     async with self._session_factory() as session:
@@ -420,6 +418,11 @@ class JobQueueManager:
                             group.create_task(self._dispatch_lane(group), context=parent)
 
                     try:
+                        if "preview_kind" in config:
+                            analysis = analysis_for(job_type, config)
+                            if not analysis:
+                                raise ValueError("Unsupported preview. Start a new preview.")
+                            executor = analysis.executor()
                         prepared_items = await prepare_dispatch_items(
                             self._session_factory,
                             job_id=job_id,
@@ -755,6 +758,8 @@ class JobQueueManager:
             raise ValueError(f"Job not found: {job_id}")
 
         current = JobState(job.state)
+        if rollback and "preview_kind" in json.loads(job.config or "{}"):
+            raise ValueError("Cannot roll back a read-only preview.")
         if current in {JobState.CANCELLING, JobState.CANCELLED}:
             # Retrying the same request must neither restart work nor duplicate rollback.
             if rollback:
@@ -816,6 +821,8 @@ class JobQueueManager:
 
         if job.job_type == JobType.ROLLBACK:
             raise ValueError("Cannot queue rollback for a rollback job")
+        if "preview_kind" in json.loads(job.config or "{}"):
+            raise ValueError("Cannot roll back a read-only preview.")
 
         current = JobState(job.state)
         if current not in _ROLLBACKABLE_STATES:

@@ -36,6 +36,7 @@ from pullbox.services.artwork_jobs import project_artwork, stop_artwork
 from pullbox.services.character_artwork import PORTRAIT_BASE
 from pullbox.services.locg_budget import ArtworkDeferredError, ArtworkLedger
 from pullbox.services.provider_artwork import issue_cover_stem
+from pullbox.utilities.job_queue_scheduling import ForegroundActivity
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -352,7 +353,9 @@ class CoverQueue:
         *,
         portrait_fetch: LocgFetch | None = None,
         creator_portrait_fetch: LocgFetch | None = None,
+        foreground: ForegroundActivity | None = None,
     ):
+        self.foreground = foreground or ForegroundActivity()
         self.portrait_fetch = portrait_fetch
         self.creator_portrait_fetch = creator_portrait_fetch
         self.factory = factory
@@ -703,6 +706,7 @@ class CoverQueue:
     async def _next(
         self, *, paused: bool
     ) -> tuple[int, int, str, str, artwork_repair.Guard | None] | None:
+        await self.foreground.checkpoint()
         async with self._changes, self.factory.begin() as db:
             stmt = select(Entry).where(
                 Entry.provider_name == "artwork",

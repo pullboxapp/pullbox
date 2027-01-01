@@ -35,10 +35,19 @@ class Analysis:
     kind: str
     job_type: JobType
     title: str
-    executor: type[AnalysisExecutor]
+    executor: type[JobExecutor]
     result_path: str
+    unit: str = "series"
 
-    async def enqueue(self, db: AsyncSession, owner: int, name: str, query: str) -> UtilityJob:
+    async def enqueue(
+        self,
+        db: AsyncSession,
+        owner: int,
+        name: str,
+        query: str = "",
+        *,
+        options: dict[str, Any] | None = None,
+    ) -> UtilityJob:
         from pullbox.utilities.job_queue import JobQueueManager
 
         return await JobQueueManager.create_job(
@@ -51,6 +60,7 @@ class Analysis:
                 "preview_version": _VERSION,
                 "preview_owner": owner,
                 "query": query.strip(),
+                **({"options": options} if options is not None else {}),
             },
             name,
         )
@@ -82,13 +92,56 @@ def analysis_for(job_type: str, config: dict[str, Any]) -> Analysis | None:
 
         if kind == PUBLICATIONS.kind:
             return PUBLICATIONS
+        if isinstance(kind, str):
+            from pullbox.utilities.report_previews import REPORTS
+
+            return REPORTS.get(kind)
+    if isinstance(kind, str):
+        from pullbox.utilities.utility_previews import PLANS
+
+        if (plan := PLANS.get(kind)) and job_type == plan.job_type:
+            return plan
     return None
 
 
-class AnalysisExecutor(JobExecutor):
-    """Adapters provide ordered targets and one bounded read for each batch."""
+def saved_analysis(job: UtilityJob) -> Analysis | None:
+    if not isinstance(job.config, str) or '"preview_kind"' not in job.config:
+        return None
+    return analysis_for(job.job_type, json.loads(job.config))
+
+
+class PreviewExecutor(JobExecutor):
+    """Only async read-only adapters can publish saved analyses."""
 
     execution_mode = ExecutionMode.ASYNC
+
+    async def build_job_context(self, session: Any, job_config: dict[str, Any]) -> dict[str, Any]:
+        from sqlalchemy.ext.asyncio import async_sessionmaker
+
+        if job_config.get("preview_version") != _VERSION or job_config.get("mode") != "preview":
+            raise ValueError(UNAVAILABLE)
+        return {"sessions": async_sessionmaker(session.bind, expire_on_commit=False)}
+
+    def process_item(
+        self,
+        item_data: dict[str, Any],
+        job_config: dict[str, Any],
+        job_context: dict[str, Any] | None = None,
+    ) -> ProcessedItem:
+        raise RuntimeError("Analysis requires the asynchronous queue.")
+
+    def rollback_item(
+        self,
+        item_data: dict[str, Any],
+        job_config: dict[str, Any],
+        job_context: dict[str, Any] | None = None,
+    ) -> ProcessedItem:
+        raise ValueError("Read-only analysis cannot be rolled back.")
+
+
+class AnalysisExecutor(PreviewExecutor):
+    """Adapters provide ordered targets and one bounded read for each batch."""
+
     batch_size = 20
 
     @abstractmethod
@@ -98,13 +151,6 @@ class AnalysisExecutor(JobExecutor):
     async def analyze(
         self, session: AsyncSession, targets: list[int]
     ) -> dict[int, dict[str, Any]]: ...
-
-    async def build_job_context(self, session: Any, job_config: dict[str, Any]) -> dict[str, Any]:
-        from sqlalchemy.ext.asyncio import async_sessionmaker
-
-        if job_config.get("preview_version") != _VERSION or job_config.get("mode") != "preview":
-            raise ValueError(UNAVAILABLE)
-        return {"sessions": async_sessionmaker(session.bind, expire_on_commit=False)}
 
     async def generate_items(
         self, job_config: dict[str, Any], job_context: dict[str, Any] | None = None
@@ -131,22 +177,6 @@ class AnalysisExecutor(JobExecutor):
             )
             for item in payloads
         ]
-
-    def process_item(
-        self,
-        item_data: dict[str, Any],
-        job_config: dict[str, Any],
-        job_context: dict[str, Any] | None = None,
-    ) -> ProcessedItem:
-        raise RuntimeError("Analysis requires the asynchronous queue.")
-
-    def rollback_item(
-        self,
-        item_data: dict[str, Any],
-        job_config: dict[str, Any],
-        job_context: dict[str, Any] | None = None,
-    ) -> ProcessedItem:
-        raise ValueError("Read-only analysis cannot be rolled back.")
 
 
 def _signer() -> URLSafeTimedSerializer:

@@ -587,6 +587,7 @@ class SeriesSyncQueue:
 
     async def _worker(self, sid: int) -> None:
         try:
+            await self.manager.foreground.checkpoint()
             with background_sync():
                 await self.step(sid)
         except Exception as exc:

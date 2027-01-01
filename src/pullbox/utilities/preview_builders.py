@@ -143,6 +143,7 @@ async def build_library_permissions_preview(
     body: LibraryPermissionsPreviewRequest,
     *,
     session: Any,
+    all_pages: bool = False,
 ) -> LibraryPermissionsPreviewResponse:
     """Review eligible managed items, with changes first, before submitting a job."""
     from pullbox.utilities.executors.library_permissions import LibraryPermissionsExecutor
@@ -190,7 +191,7 @@ async def build_library_permissions_preview(
                 current_mode=i["previous_mode"],
                 target_mode=i["requested_mode"],
             )
-            for i in items[body.offset : body.offset + 100]
+            for i in (items if all_pages else items[body.offset : body.offset + 100])
         ],
     )
 

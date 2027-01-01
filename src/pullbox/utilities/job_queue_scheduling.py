@@ -20,11 +20,12 @@ FOREGROUND_GRACE_SECONDS = 0.1
 
 def shared_reader(job: UtilityJob) -> bool:
     """Allow only known non-mutating plans, never a caller-supplied priority flag."""
-    if job.job_type not in {
-        JobType.EXPORT_LIBRARY,
-        JobType.METADATA_ENRICHMENT,
-        JobType.LIBRARY_PERMISSIONS,
-    }:
+    if (
+        job.job_type
+        not in {JobType.EXPORT_LIBRARY, JobType.LIBRARY_PERMISSIONS, JobType.METADATA_ENRICHMENT}
+        and isinstance(job.config, str)
+        and '"preview_kind"' not in job.config
+    ):
         return False
     try:
         config = json.loads(job.config) if isinstance(job.config, str) else job.config
@@ -32,10 +33,16 @@ def shared_reader(job: UtilityJob) -> bool:
         return False
     if not isinstance(config, dict):
         return False
+    if "preview_kind" in config:
+        from pullbox.utilities.saved_previews import analysis_for
+
+        return config.get("mode") == "preview" and analysis_for(job.job_type, config) is not None
     if job.job_type == JobType.EXPORT_LIBRARY:
         return True
     if job.job_type == JobType.LIBRARY_PERMISSIONS:
         return config.get("run_mode") == "dry_run"
+    if job.job_type != JobType.METADATA_ENRICHMENT:
+        return False
 
     from pullbox.utilities.executors.metadata_enrichment import EnrichmentExecutor
 

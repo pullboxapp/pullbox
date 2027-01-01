@@ -82,7 +82,9 @@ async def test_managed_permission_round_trip(
 ):
     _, factory, _ = identity_probe_db
     if suffix == ".cbr":
+        # The shared stored RAR4 fixture needs no external decompressor.
         monkeypatch.setattr("pullbox.core.rar_backend.configure_rarfile_backend", lambda: None)
+        monkeypatch.setattr("pullbox.core.archive.configure_rarfile_backend", lambda: None)
     home = tmp_path.resolve() / "library"
     folder = home / "Test"
     folder.mkdir(parents=True)

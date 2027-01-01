@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}{{ job.display_name }} | {{ instance_name() }}{% endblock %}
+{% block page_title %}Utilities{% endblock %}
+{% block content %}
+<section class="space-y-4" hx-boost="false">
+  <h2 class="section-title-plain">{{ job.display_name }}</h2>
+  {% if job.is_terminal %}
+    <p role="alert">{{ job.error_message or "No complete preview was saved. Check History before retrying." }}</p>
+    <a class="btn-ghost" href="{{ detail_url }}">View in History</a>
+  {% else %}
+    <p role="status" hx-get="?poll=true" hx-trigger="every 1s" hx-swap="none">
+      You can leave this page. Reopen the completed preview from History.
+    </p>
+    <a class="btn-ghost" href="{{ detail_url }}">View in Queue</a>
+  {% endif %}
+</section>
+{% endblock %}

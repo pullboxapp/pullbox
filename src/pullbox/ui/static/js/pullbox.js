@@ -10596,6 +10596,117 @@ function utilitiesSelectedFilesMixin(config) {
   });
 }
 
+// Only the utility workspaces opt into saved previews. Existing API callers can
+// still request an immediate response without creating a queue entry.
+async function readUtilityPreview(page, kind, key, seq, offset) {
+  var url = "/api/v1/utilities/previews/" + kind + "/" + encodeURIComponent(key);
+  if (offset) url += "?offset=" + offset;
+  var delay = 230;
+  while (page._previewRequestSeq === seq && page.$root?.isConnected !== false) {
+    if (!document.hidden) {
+      var response = await fetch(url, { cache: "no-store" });
+      if (response.status !== 202) return response;
+    }
+    await new Promise(function (resolve) { window.setTimeout(resolve, delay); });
+    delay = Math.min(2000, delay * 2);
+  }
+  throw new Error("Preview superseded");
+}
+
+async function requestUtilityPreview(page, kind, request, offset) {
+  var seq = page._previewRequestSeq;
+  var key = page._savedPreview;
+  if (!key || offset === undefined) {
+    page._savedPreview = "";
+    request.headers.Prefer = "respond-async";
+    var response = await fetch("/api/v1/utilities/" + kind + "/preview", request);
+    if (response.status !== 202) return response;
+    key = (await response.json()).job_id;
+    if (page._previewRequestSeq === seq) {
+      page._savedPreview = key;
+      var url = new URL(window.location.href);
+      if (url.searchParams.has("preview_run")) {
+        url.searchParams.set("preview_run", key);
+        window.history.replaceState(window.history.state, "", url);
+      }
+    }
+  }
+  var result = await readUtilityPreview(page, kind, key, seq, offset);
+  if (!result.ok) return result;
+  var saved = await result.json();
+  return { ok: true, json: async function () { return saved.preview; } };
+}
+
+async function restoreUtilityPreview(page, kind) {
+  var key = new URLSearchParams(window.location.search).get("preview_run");
+  if (!key) return;
+  var seq = ++page._previewRequestSeq;
+  page.previewLoading = true;
+  try {
+    var response = await readUtilityPreview(page, kind, key, seq, 0);
+    var data = await response.json();
+    if (seq !== page._previewRequestSeq) return;
+    if (!response.ok) {
+      page.validationError = data.error?.message || "Start a new preview.";
+      return;
+    }
+    var options = data.options;
+    var entries = (options.file_paths || []).map(function (path) {
+      return { path: path, name: path.split(/[\\/]/).pop() };
+    });
+    page._restoringPreview = true;
+    page._savedPreview = key;
+    if (kind === "db-check") {
+      Object.keys(page.checks).forEach(function (check) {
+        page.checks[check] = options.checks.includes(check);
+      });
+      page.libraryRoot = options.library_root || "";
+      page.findings = page.hydrateFindings(data.preview.findings);
+    } else {
+      page.scope = kind === "mass-convert" && options.scope === "manual" ? "files" : options.scope;
+      if (page.scope === "folder") {
+        page.selectedFolders = entries;
+        page.selectedFolder = entries[0]?.path || "";
+      } else if (kind === "rename") {
+        page.selectedEntries = entries;
+      } else {
+        page.selectedFiles = entries;
+      }
+      if (kind === "rename") page.target = options.target;
+      if (kind === "convert") {
+        page.sourceFormat = options.source_format;
+        page.targetFormat = options.target_format;
+        page.syncMetadata = options.sync_metadata;
+        page.pdfQuality = options.pdf_quality;
+      }
+      if (kind === "mass-convert") {
+        page.steps.metadata = options.embed_metadata;
+        page.repackCbz = options.repack_cbz;
+        page.trashFolder = options.trash_folder || page.defaultTrashFolder;
+      }
+      if (kind === "permissions") {
+        page.folderMode = options.folder_mode;
+        page.fileMode = options.file_mode;
+        page.includeFiles = options.include_files;
+        page.includeFolders = options.include_folders;
+        page.includeArtwork = options.include_artwork;
+        page.includeArcCopies = options.include_arc_copies;
+        page.runMode = "dry_run";
+        page.confirmApply = false;
+      }
+      page.preview = data.preview;
+    }
+    page.previewLoaded = true;
+    page.syncFooterDock?.();
+    await page.$nextTick();
+  } catch (_) {
+    if (seq === page._previewRequestSeq) page.validationError = "Could not open this preview. Start a new preview.";
+  } finally {
+    page._restoringPreview = false;
+    if (seq === page._previewRequestSeq) page.previewLoading = false;
+  }
+}
+
 function utilitiesConverterPage(config) {
   var cfg = config || {};
   return Object.assign(utilitiesSelectedFilesMixin(cfg), {
@@ -10609,6 +10720,8 @@ function utilitiesConverterPage(config) {
     preview: null,
     previewLoading: false,
     _previewRequestSeq: 0,
+
+    init: function () { restoreUtilityPreview(this, "convert"); },
 
     onSelectedFilesChanged: function () {
       if (this.getFilePaths().length === 0) {
@@ -10666,7 +10779,7 @@ function utilitiesConverterPage(config) {
       var requestSeq = ++this._previewRequestSeq;
       this.previewLoading = true;
       try {
-        var response = await fetch("/api/v1/utilities/convert/preview", {
+        var response = await requestUtilityPreview(this, "convert", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -10787,11 +10900,13 @@ function utilitiesMassConvertPage(config) {
         });
         ["steps.metadata", "repackCbz", "trashFolder"].forEach(function (field) {
           self.$watch(field, function () {
+            if (self._restoringPreview) return;
             self.scheduleAutoPreview({ delay: field === "trashFolder" ? 300 : 0 });
           });
         });
       }
       this.syncFooterDock();
+      restoreUtilityPreview(this, "mass-convert");
     },
 
     onSelectedFilesChanged: function () {
@@ -11031,7 +11146,7 @@ function utilitiesMassConvertPage(config) {
       this.previewLoading = true;
       this.validationError = "";
       try {
-        var response = await fetch("/api/v1/utilities/mass-convert/preview", {
+        var response = await requestUtilityPreview(this, "mass-convert", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -11169,6 +11284,7 @@ function utilitiesMassRenamePage(config) {
     init: function () {
       this.syncFooterDock();
       this.scheduleAutoPreview({ delay: 0, preserveVisible: false });
+      restoreUtilityPreview(this, "rename");
     },
 
     setTarget: function (value) {
@@ -11415,7 +11531,7 @@ function utilitiesMassRenamePage(config) {
       this.previewLoading = true;
       this.validationError = "";
       try {
-        var response = await fetch("/api/v1/utilities/rename/preview", {
+        var response = await requestUtilityPreview(this, "rename", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -13033,12 +13149,16 @@ function utilitiesDbCheckPage(config) {
     previewLoading: false,
     validationError: "",
     optimizationResult: "",
+    _previewRequestSeq: 0,
     submitting: false,
 
     init: function () {
       var self = this;
       if (typeof this.$watch === "function") {
         var resetPreview = function () {
+          if (self._restoringPreview) return;
+          self._previewRequestSeq += 1;
+          self.previewLoading = false;
           self.validationError = "";
           self.optimizationResult = "";
           self.findings = [];
@@ -13049,6 +13169,7 @@ function utilitiesDbCheckPage(config) {
         this.$watch("libraryRoot", resetPreview);
       }
       this.syncFooterDock();
+      restoreUtilityPreview(this, "db-check");
     },
 
     selectedChecks: function () {
@@ -13184,8 +13305,9 @@ function utilitiesDbCheckPage(config) {
       this.previewLoaded = false;
       this.resultPage = 1;
       this.resultFilter = "all";
+      var requestSeq = ++this._previewRequestSeq;
       try {
-        var response = await fetch("/api/v1/utilities/db-check/preview", {
+        var response = await requestUtilityPreview(this, "db-check", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -13196,6 +13318,7 @@ function utilitiesDbCheckPage(config) {
             library_root: this.libraryRoot.trim() || undefined,
           }),
         });
+        if (requestSeq !== this._previewRequestSeq) return;
         if (!response.ok) {
           var error = await response.json();
           this.validationError = (error.error && error.error.message) || "Preview failed.";
@@ -13203,14 +13326,16 @@ function utilitiesDbCheckPage(config) {
           return;
         }
         var data = await response.json();
+        if (requestSeq !== this._previewRequestSeq) return;
         this.findings = this.hydrateFindings(data.findings);
         this.previewLoaded = true;
         this.syncFooterDock();
       } catch (_) {
+        if (requestSeq !== this._previewRequestSeq) return;
         this.validationError = "Failed to run DB check preview.";
         this.previewLoaded = false;
       } finally {
-        this.previewLoading = false;
+        if (requestSeq === this._previewRequestSeq) this.previewLoading = false;
       }
     },
 
@@ -13377,6 +13502,7 @@ function utilitiesPermissionsPage(config) {
     initPermissionsPage: function () {
       this.syncFooterDock();
       this.schedulePreview({ delay: 0, preserveVisible: false });
+      restoreUtilityPreview(this, "permissions");
     },
 
     setScope: function (value) {
@@ -13572,7 +13698,7 @@ function utilitiesPermissionsPage(config) {
       this.previewLoading = true;
       this.validationError = "";
       try {
-        var response = await fetch("/api/v1/utilities/permissions/preview", {
+        var response = await requestUtilityPreview(this, "permissions", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -13589,7 +13715,7 @@ function utilitiesPermissionsPage(config) {
             include_folders: !!this.includeFolders,
             include_files: !!this.includeFiles,
           }),
-        });
+        }, opts.offset);
         if (requestSeq !== this._previewRequestSeq) {
           return;
         }
