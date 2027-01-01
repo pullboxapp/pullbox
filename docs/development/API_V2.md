@@ -356,6 +356,43 @@ action and progress checkpoint. On 409, reload and review again. Resuming
 a Synchronize write can continue previously approved file changes. Cancelling
 does not undo completed changes. There is no rollback or history removal here.
 
+## System Tasks and Health
+
+These seven GET endpoints require `read`. They return local snapshots only.
+They never start tasks, trigger probes, change schedules, clear history or
+contact a provider. Use the normal `limit` and `offset` parameters for lists.
+
+| GET | Result |
+| --- | --- |
+| `/system/tasks` | Scheduler running flag and visible registered tasks, ordered by task ID. |
+| `/system/tasks/{task_id}` | One task's effective schedule, next run, queue and execution state, last result, missed runs, overlaps, exclusive blocks and available sweep progress. |
+| `/system/tasks/{task_id}/history` | Up to eight saved runs, most recent first, with outcome, completion time and duration. |
+| `/health` | Overall status, counts by severity, latest check time and current component summaries. |
+| `/health/{component}` | Current summary and paged checks. Without a filter, includes subject summaries and their checks. |
+| `/health/{component}/history` | Saved component checks, newest first. A run's summary appears only if it has no detailed checks for that same component and subject. |
+| `/health/incidents` | Incident spans, occurrence counts and resolution times. Filter by `component` or set `include_resolved=false` for open incidents only. |
+
+Task schedules reflect runtime overrides. Interval schedules use
+`schedule.interval_seconds`; cron schedules use `schedule.cron` and
+`schedule.timezone`. A waiting sweep can have a `resume_at` without a running
+worker. A saved result requiring review is reported as `partial`, consistent
+with Utilities history. LOCG metadata and artwork are separate tasks and checks.
+
+For example, read `/health/download_clients`, then use an item's non-null
+`subject_key` with both the current and history endpoints, such as
+`/health/download_clients/history?subject_key=direct-provider%3A23`.
+Without a subject filter, history returns component-level observations only.
+Subject keys are scoped to their component. Use IDs returned by the API, not
+display names, URLs or paths.
+
+Health returns HTTP 200 for a successful read, even if the reported status is
+`unhealthy`. Check `status` and `last_checked` rather than treating the HTTP
+response as a fresh probe. An unobserved component has `unknown` status and
+no summary. Current observations use the same stale-data and neutral-state
+rules as Health; history preserves the original observations. Dynamic check
+names return `null`. Raw messages, labels, settings and task arguments are
+not included.
+
 ## Search, downloads and Intervention
 
 Use `read` for the local snapshots below. They never contact a source or
