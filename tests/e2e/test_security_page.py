@@ -248,6 +248,32 @@ class TestSecurityPage:
             timeout=5000,
         )
 
+    def test_scoped_and_legacy_key_creation(self, authed_page, seeded_server, browser_name):
+        security = SecurityPage(authed_page, seeded_server)
+        security.goto("api_access")
+        panel = security.panel("api_access")
+        for version in ("v2", "v1"):
+            panel.get_by_role("button", name="Generate key", exact=True).click()
+            form = panel.get_by_test_id("security-api-key-create-form")
+            name = f"Registry test {browser_name} {version}"
+            form.get_by_placeholder("e.g. Home Server").fill(name)
+            submit = form.get_by_role("button", name="Generate", exact=True)
+            assert form.get_by_label("API version").input_value() == "v2"
+            if version == "v2":
+                form.get_by_label("Read library").uncheck()
+                assert submit.is_disabled()
+                form.get_by_label("Read library").check()
+                form.get_by_label("Edit metadata").check()
+            else:
+                form.get_by_label("API version").select_option("v1")
+            submit.click()
+            panel.get_by_test_id("security-api-key-created-panel").wait_for()
+            panel.get_by_test_id("security-api-key-dismiss-btn").click()
+            authed_page.reload()
+            row = panel.get_by_role("row").filter(has_text=name)
+            row.wait_for()
+            assert ("read, metadata:write" if version == "v2" else "Legacy v1") in row.inner_text()
+
     def test_security_tab_switches_emit_no_password_form_warnings(
         self,
         authed_page,

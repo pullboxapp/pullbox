@@ -38,8 +38,29 @@
               <input type="date" x-model="newKeyExpiry" :min="todayDate()" class="input-pb">
             </div>
           </div>
+          <label class="mt-4 block text-xs text-pb-text-sec">
+            API version
+            <select class="input-pb mt-1" x-model="keyVersion" :disabled="keyGenerating">
+              <option value="v2">API v2 (scoped)</option>
+              <option value="v1">Legacy v1</option>
+            </select>
+          </label>
+          <fieldset class="mt-4" x-show="keyVersion === 'v2'" :disabled="keyGenerating">
+            <legend class="text-sm font-medium text-pb-text">Permissions</legend>
+            <p class="mt-1 text-xs text-pb-text-sec">Choose at least one. Only library statistics and key capabilities are available in v2 today. Additional permissions will apply as operations become available.</p>
+            <div class="mt-2 grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
+              {% for scope, label in [('read', 'Read library'), ('metadata:write', 'Edit metadata'), ('acquisition:write', 'Acquire downloads'), ('library:write', 'Manage library'), ('admin', 'Administration')] %}
+              <label class="flex items-center gap-2">
+                <input type="checkbox" x-model="keyScopes" value="{{ scope }}"> {{ label }}
+              </label>
+              {% endfor %}
+            </div>
+          </fieldset>
+          <p x-show="keyVersion === 'v1'" class="mt-2 text-xs text-pb-text-sec">
+            For existing integrations only. Legacy keys have all v1 automation permissions and cannot access v2.
+          </p>
           <div class="mt-4 flex flex-wrap items-center gap-2">
-            <button @click="generateKey()" :disabled="!newKeyName.trim() || keyGenerating" class="btn-primary btn-sm">
+            <button @click="generateKey()" :disabled="!canGenerate()" class="btn-primary btn-sm">
               <span x-show="!keyGenerating">Generate</span>
               <span x-show="keyGenerating">Generating...</span>
             </button>
@@ -142,7 +163,10 @@
             <tbody>
               <template x-for="key in sortedApiKeys" :key="key.id">
                 <tr>
-                  <td class="font-medium text-pb-text" x-text="key.name"></td>
+                  <td class="font-medium text-pb-text">
+                    <span x-text="key.name"></span>
+                    <span class="block text-xs text-pb-text-sec" x-text="key.scopes ? 'v2: ' + key.scopes.join(', ') : 'Legacy v1'"></span>
+                  </td>
                   <td class="downloads-mono-cell" x-text="formatDate(key.created_at)"></td>
                   <td class="downloads-mono-cell" x-text="key.last_used_at ? formatDate(key.last_used_at) : '—'"></td>
                   <td class="downloads-mono-cell" x-text="key.expires_at ? formatDate(key.expires_at) : 'Never'"></td>
@@ -187,6 +211,8 @@ function apiAccessTab() {
     showNewKeyForm: false,
     newKeyName: "",
     newKeyExpiry: "",
+    keyVersion: "v2",
+    keyScopes: ["read"],
     keyGenerating: false,
     createdKey: null,
     keyCopied: false,
@@ -247,6 +273,8 @@ function apiAccessTab() {
 
     openNewKeyForm() {
       this.showNewKeyForm = true;
+      this.keyVersion = "v2";
+      this.keyScopes = ["read"];
       this.newKeyName = "";
       this.newKeyExpiry = "";
       this.createdKey = null;
@@ -284,8 +312,12 @@ function apiAccessTab() {
         || "Failed to generate key.";
     },
 
+    canGenerate() {
+      return !this.keyGenerating && !!this.newKeyName.trim() && (this.keyVersion === "v1" || this.keyScopes.length > 0);
+    },
+
     generateKey() {
-      if (!this.newKeyName.trim()) return;
+      if (!this.canGenerate()) return;
       if (this.newKeyExpiry && this.newKeyExpiry < this.todayDate()) {
         if (typeof showToast === "function") {
           showToast({
@@ -298,9 +330,10 @@ function apiAccessTab() {
 
       this.keyGenerating = true;
       const body = { name: this.newKeyName.trim() };
+      if (this.keyVersion === "v2") body.scopes = [...this.keyScopes];
       if (this.newKeyExpiry) body.expires_at = this.expiryDateToEndOfDayIso(this.newKeyExpiry);
 
-      fetch("/api/v1/auth/apikeys", {
+      fetch(this.keyVersion === "v2" ? "/api/v2/auth/apikeys" : "/api/v1/auth/apikeys", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

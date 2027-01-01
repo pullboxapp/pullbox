@@ -173,6 +173,41 @@ def _get_indexes(sync_url: str, table: str) -> dict[str, list[str]]:
         engine.dispose()
 
 
+def test_upgrade_preserves_legacy_keys_and_guards_scopes(alembic_cfg):
+    cfg, url = alembic_cfg
+    command.upgrade(cfg, "d15a890ba123")
+    engine = create_engine(url)
+    try:
+        with engine.begin() as db:
+            db.execute(
+                text(
+                    "INSERT INTO users (username,password_hash,is_active) "
+                    "VALUES ('test','unused',1)"
+                )
+            )
+            db.execute(
+                text(
+                    "INSERT INTO api_keys (user_id,key_hash,name,is_active) "
+                    "SELECT id,'original','test',1 FROM users"
+                )
+            )
+        command.upgrade(cfg, "head")
+        with engine.begin() as db:
+            assert db.execute(text("SELECT key_hash,scopes FROM api_keys")).one() == (
+                "original",
+                None,
+            )
+        command.downgrade(cfg, "d15a890ba123")
+        assert "scopes" not in _get_columns(url, "api_keys")
+        command.upgrade(cfg, "head")
+        with engine.begin() as db:
+            db.execute(text("UPDATE api_keys SET scopes = :scopes"), {"scopes": '["read"]'})
+        with pytest.raises(RuntimeError, match="discard API key scopes"):
+            command.downgrade(cfg, "d15a890ba123")
+    finally:
+        engine.dispose()
+
+
 def test_intervention_decisions_upgrade_and_downgrade(alembic_cfg):
     cfg, sync_url = alembic_cfg
     command.upgrade(cfg, "a60534bc5678")
@@ -4413,7 +4448,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["d15a890ba123"]
+        assert script.get_heads() == ["e26b901cb234"]
+        assert script.get_revision("e26b901cb234").down_revision == "d15a890ba123"
         assert script.get_revision("d15a890ba123").down_revision == "c04978fa9012"
         assert script.get_revision("c04978fa9012").down_revision == "b93867ef8901"
         assert script.get_revision("b93867ef8901").down_revision == "b82756de7890"

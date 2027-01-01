@@ -987,6 +987,11 @@ not suppress failures in those checks.
 
 ## 6. Migration Standards
 
+Revision `e26b901cb234` adds nullable JSON `api_keys.scopes`. SQL NULL is the
+legacy v1 layout, not a grant. Preserve both NULL and explicit grant lists on
+transfer. Downgrade refuses to discard any scoped records, even revoked keys.
+Use the verified pre-upgrade backup if reverting after issuing v2 keys.
+
 For the operator-facing, read-only source check, see
 [Check a SQLite backup before a PostgreSQL migration](../sqlite-postgresql-migration.md).
 

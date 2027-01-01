@@ -885,19 +885,4 @@ async def library_stats(
     """Get library statistics overview."""
     from pullbox.services.library_service import LibraryService
 
-    stats = await LibraryService.get_stats(session)
-
-    roots_count = (await session.execute(select(func.count(LibraryRoot.id)))).scalar_one()
-
-    return LibraryStats(
-        total_files=stats["total_files"],
-        matched_files=stats["matched"],
-        unmatched_files=stats["unmatched"],
-        total_size_bytes=stats["total_size_bytes"],
-        roots_count=roots_count,
-        format_counts={
-            k: v
-            for k, v in stats.items()
-            if k not in ("total_files", "matched", "unmatched", "total_size_bytes")
-        },
-    )
+    return await LibraryService.overview(session)

@@ -5,14 +5,24 @@ from __future__ import annotations
 import hashlib
 import hmac
 from datetime import UTC, datetime
+from enum import StrEnum
 
 from pullbox.core.config_resolver import get_application_secret
 
 API_KEY_HASH_PREFIX = "pb_kh2_"
 API_KEY_PREFIX = "pb_k1_"
+SCOPED_KEY_PREFIX = "pb_k2_"
 API_KEY_RANDOM_HEX_CHARS = 64
 API_KEY_LENGTH = len(API_KEY_PREFIX) + API_KEY_RANDOM_HEX_CHARS
 MAX_API_KEY_NAME_LENGTH = 100
+
+
+class ApiScope(StrEnum):
+    READ = "read"
+    METADATA = "metadata:write"
+    ACQUISITION = "acquisition:write"
+    LIBRARY = "library:write"
+    ADMIN = "admin"
 
 
 def hash_api_key(raw_key: str) -> str:

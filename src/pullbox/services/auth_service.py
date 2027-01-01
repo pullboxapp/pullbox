@@ -1,6 +1,7 @@
 """Authentication service — password hashing, session tokens, and API key management."""
 
 import secrets
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 import bcrypt
@@ -10,7 +11,10 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.api_keys import (
+    API_KEY_LENGTH,
     API_KEY_PREFIX,
+    SCOPED_KEY_PREFIX,
+    ApiScope,
     api_key_expiration_is_before_today,
     api_key_hash_candidates,
     hash_api_key,
@@ -18,7 +22,7 @@ from pullbox.core.api_keys import (
     is_well_formed_api_key,
 )
 from pullbox.core.config_resolver import get_application_secret
-from pullbox.core.exceptions import AuthenticationError, ValidationError
+from pullbox.core.exceptions import AuthenticationError, PullboxError, ValidationError
 from pullbox.core.password_policy import MAX_PASSWORD_BYTES
 from pullbox.models.user import APIKey, User
 
@@ -26,6 +30,13 @@ logger = structlog.get_logger(__name__)
 
 SESSION_COOKIE_NAME = "pullbox_session"
 BCRYPT_ROUNDS = 12
+
+
+@dataclass(frozen=True)
+class ApiPrincipal:
+    user_id: int
+    key_id: int
+    scopes: tuple[ApiScope, ...]
 
 
 class AuthService:
@@ -114,24 +125,34 @@ class AuthService:
         user_id: int,
         name: str,
         expires_at: datetime | None = None,
+        *,
+        scopes: list[ApiScope] | None = None,
     ) -> tuple[str, APIKey]:
         """Generate a new API key. Returns (raw_key, api_key_model)."""
         if expires_at is not None and api_key_expiration_is_before_today(expires_at):
             raise ValidationError("API key expiration date cannot be in the past.")
 
-        raw_key = f"{API_KEY_PREFIX}{secrets.token_hex(32)}"
+        if scopes is not None and (
+            not scopes
+            or not all(isinstance(s, ApiScope) for s in scopes)
+            or len(set(scopes)) != len(scopes)
+        ):
+            raise ValidationError("Choose one or more distinct API permissions.")
+        prefix = API_KEY_PREFIX if scopes is None else SCOPED_KEY_PREFIX
+        raw_key = f"{prefix}{secrets.token_hex(32)}"
         key_hash = hash_api_key(raw_key)
 
         api_key = APIKey(
             user_id=user_id,
             key_hash=key_hash,
+            scopes=None if scopes is None else [s.value for s in scopes],
             name=name,
             expires_at=expires_at,
         )
         session.add(api_key)
         await session.flush()
 
-        logger.info("api_key_generated", user_id=user_id, key_name=name)
+        logger.info("api_key_generated", user_id=user_id, key_id=api_key.id, scopes=api_key.scopes)
         return raw_key, api_key
 
     @staticmethod
@@ -145,6 +166,7 @@ class AuthService:
         result = await session.execute(
             select(APIKey).where(
                 APIKey.key_hash.in_(api_key_hash_candidates(raw_key)),
+                APIKey.scopes.is_(None),
                 APIKey.is_active.is_(True),
             )
         )
@@ -169,6 +191,43 @@ class AuthService:
             select(User).where(User.id == api_key.user_id, User.is_active.is_(True))
         )
         return user_result.scalar_one_or_none()
+
+    @staticmethod
+    async def authorize_scoped_key(
+        session: AsyncSession, raw_key: str | None, required: tuple[ApiScope, ...]
+    ) -> ApiPrincipal:
+        """Resolve grants from the active key on every request, never from a cached user."""
+        denied = AuthenticationError("A valid API v2 key is required.")
+        if (
+            not raw_key
+            or len(raw_key) != API_KEY_LENGTH
+            or not raw_key.startswith(SCOPED_KEY_PREFIX)
+        ):
+            raise denied
+        key = await session.scalar(
+            select(APIKey)
+            .join(User, User.id == APIKey.user_id)
+            .where(
+                APIKey.key_hash == hash_api_key(raw_key),
+                APIKey.is_active.is_(True),
+                User.is_active.is_(True),
+            )
+        )
+        now = datetime.now(UTC)
+        if key is None or (key.expires_at is not None and key.expires_at <= now):
+            raise denied
+        if not isinstance(key.scopes, list) or not key.scopes:
+            raise denied
+        try:
+            granted = tuple(ApiScope(value) for value in key.scopes)
+        except (TypeError, ValueError):
+            raise denied from None
+        if len(set(granted)) != len(granted):
+            raise denied
+        if not set(required).issubset(granted):
+            raise PullboxError("This key lacks a required permission.", "INSUFFICIENT_SCOPE", 403)
+        key.last_used_at = now
+        return ApiPrincipal(key.user_id, key.id, granted)
 
     @staticmethod
     async def create_user(session: AsyncSession, username: str, password: str) -> User:

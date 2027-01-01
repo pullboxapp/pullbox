@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from pullbox.config import PullboxSettings, get_settings
+from pullbox.core.api_keys import SCOPED_KEY_PREFIX
 from pullbox.core.config_resolver import get_int_setting, load_system_config_values
 from pullbox.core.exceptions import AuthenticationError
 from pullbox.core.local_auth_bypass import (
@@ -165,6 +166,9 @@ async def get_current_user(
 
     Returns None if no valid credentials are provided.
     """
+    # A scoped credential cannot become a legacy user via a session or LAN bypass.
+    if x_api_key and x_api_key.startswith(SCOPED_KEY_PREFIX):
+        return None
     auth_start = time.monotonic()
     auth_config = await load_system_config_values(
         session,

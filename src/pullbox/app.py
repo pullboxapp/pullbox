@@ -1163,9 +1163,13 @@ def create_app() -> FastAPI:
 
     # ── Routes ─────────────────────────────────────────────────────
     from pullbox.api.v1.router import v1_router
+    from pullbox.api.v2.contracts import register_errors
+    from pullbox.api.v2.router import v2_router
     from pullbox.ui.routes import router as ui_router
 
+    register_errors(app)
     app.include_router(v1_router)
+    app.include_router(v2_router)
     app.include_router(ui_router)
 
     return app

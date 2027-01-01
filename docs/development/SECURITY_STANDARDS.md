@@ -22,7 +22,7 @@ that lock down important behavior.
 - The production Docker image uses Docker Hardened Images through
   `docker/Dockerfile`.
 - Browser sessions use signed cookies with per-session CSRF tokens.
-- API keys are generated once, shown once, and stored only as SHA-256 hashes.
+- API keys are generated once, shown once, and stored only as keyed hashes.
 - Provider and integration credentials are encrypted at rest with Fernet derived
   from `PULLBOX_SECRET_KEY`.
 - CSRF protection is enforced for unsafe session-authenticated requests.
@@ -169,9 +169,11 @@ that lock down important behavior.
 
 **Current Pullbox implementation**
 
-- API keys use the prefix `pb_k1_`.
+- Existing `pb_k1_` keys remain v1 only. [API v2](API_V2.md) credentials
+  use `pb_k2_` and require explicit grants. Never treat missing grants as full access.
 - Raw key material is generated with `secrets.token_hex(32)` and then prefixed.
-- Only the SHA-256 hash is stored in the database.
+- New credentials use HMAC-SHA-256. Older v1 SHA-256 hashes upgrade after
+  successful authentication without changing the raw credential.
 - `expires_at`, `is_active`, and `last_used_at` are enforced or updated during
   authentication.
 - API key auth skips CSRF because it is header-based bearer-style auth.

@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 
 from pullbox.models.config import SystemConfig
 from pullbox.models.library import FileFormat, LibraryFile, LibraryRoot
+from pullbox.schemas.library import LibraryStats
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,6 +41,18 @@ class LibraryService:
             .offset(offset)
         )
         return list(result.scalars().all())
+
+    @staticmethod
+    async def overview(session: AsyncSession) -> LibraryStats:
+        stats = await LibraryService.get_stats(session)
+        return LibraryStats(
+            total_files=stats["total_files"],
+            matched_files=stats["matched"],
+            unmatched_files=stats["unmatched"],
+            total_size_bytes=stats["total_size_bytes"],
+            roots_count=await session.scalar(select(func.count(LibraryRoot.id))) or 0,
+            format_counts={fmt.value: stats[fmt.value] for fmt in FileFormat},
+        )
 
     @staticmethod
     async def get_stats(session: AsyncSession) -> dict[str, int]:

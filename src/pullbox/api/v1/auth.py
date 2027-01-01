@@ -15,6 +15,7 @@ from pullbox.api.deps import (
     InteractiveOperatorUser,
     is_secure_request,
 )
+from pullbox.api.key_management import issue_key
 from pullbox.api.middleware import mark_setup_complete
 from pullbox.core.config_resolver import get_int_setting, load_system_config_values
 from pullbox.core.exceptions import AuthenticationError, LoginRateLimitError
@@ -329,21 +330,7 @@ async def create_api_key(
     session: DbSession,
 ) -> APIKeyCreatedResponse:
     """Generate a new API key. The raw key is returned only once."""
-    raw_key, api_key = await AuthService.generate_api_key(
-        session, user.id, body.name, body.expires_at
-    )
-    await _audit(
-        session,
-        AuditEventType.API_KEY_CREATED,
-        source_ip=source_ip_from_request(request),
-        user_id=user.id,
-        username=user.username,
-        detail=f"API key '{body.name}' created",
-    )
-    return APIKeyCreatedResponse(
-        key=raw_key,
-        api_key=APIKeyResponse.model_validate(api_key),
-    )
+    return await issue_key(request, body, user, session)
 
 
 @router.delete("/auth/apikeys/{key_id}", status_code=204, include_in_schema=False)
