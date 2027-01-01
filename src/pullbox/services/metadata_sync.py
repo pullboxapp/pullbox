@@ -265,6 +265,7 @@ def _verified_file_projection(prepared: PreparedFileMetadata, change: FileMetada
 def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataChange) -> bool:
     if (
         change.field in prepared.verified_id_fields
+        or (prepared.gap_digest is not None and change.field in prepared.verified_gap_fields)
         or change.field in prepared.verified_spacing_fields
     ):
         return True

@@ -94,6 +94,7 @@ from pullbox.services.archive_metadata_publication import (
     publish_archive_publication,
     reconcile_archive_publication,
     record_archive_publication,
+    verified_source_digest,
 )
 from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
 from pullbox.services.archive_metadata_rendering import (
@@ -514,6 +515,8 @@ class PreparedFileMetadata:
     comicinfo_corrections: frozenset[str] = frozenset()
     equivalent_alias_changes: frozenset[str] = frozenset()
     verified_id_fields: frozenset[str] = frozenset()
+    verified_gap_fields: frozenset[str] = frozenset()
+    gap_digest: str | None = None
     verified_story_fields: frozenset[str] = frozenset()
     verified_spacing_fields: frozenset[str] = frozenset()
     verified_reference_fields: frozenset[str] = frozenset()
@@ -1148,6 +1151,16 @@ async def prepare_file_metadata(
             binding.metadata.issues[0].values.credits,
             prepared.issue.values.credits,
         )
+    if prepared.verified_gap_fields:
+        from pullbox.services.rescan_checksums import current_digest
+
+        file = await session.get(LibraryFile, file_id)
+        digest = await current_digest(session, file) if file and file.issue_id == issue_id else None
+        await session.commit()
+        if digest and digest == await verified_source_digest(target):
+            prepared = replace(prepared, gap_digest=digest)
+        else:
+            prepared = replace(prepared, verified_gap_fields=frozenset())
     await asyncio.to_thread(target.check_unchanged)
     return prepared
 
@@ -2395,6 +2408,18 @@ def _prepare(
         pair.metron_root, saved_issue.identities, id_changes
     ):
         verified_ids = frozenset(c.field for c in id_changes)
+    gap_fields: frozenset[str] = frozenset()
+    if (
+        automatic_pair
+        and not converts
+        and not conflicts
+        and 0 < len(changes) < 200
+        and files.comicinfo.payload
+        and files.metroninfo.payload
+    ):
+        from pullbox.services.metadata_gap_sync import library_gap_fields
+
+        gap_fields = library_gap_fields(binding.metadata, archive, series, issue, changes, outputs)
     replacing_protected_rating = (
         effective
         and "age_rating" in effective.edits
@@ -2512,6 +2537,7 @@ def _prepare(
         equivalent_alias_changes=equivalent_alias_changes,
         verified_reference_fields=verified_urls,
         verified_id_fields=verified_ids,
+        verified_gap_fields=gap_fields,
         verified_story_fields=verified_stories,
         verified_spacing_fields=(
             _verified_list_spacing(binding.metadata, archive, issue, changes, mi_values)
@@ -2726,6 +2752,8 @@ async def write_file_metadata(
                 legacy_artist_projection=prepared.legacy_artist_projection,
                 identity_only=identity_only,
             )
+            if prepared.gap_digest and plan.source_digest != prepared.gap_digest:
+                raise ArchivePublicationError("approval_changed")
             if prepared.registered_count_digest:
                 if plan.source_digest != prepared.registered_count_digest:
                     raise ArchivePublicationError("approval_changed")

@@ -381,6 +381,15 @@ list. The queued write rechecks the file and links. If a change needs review,
 the synchronization warning identifies the affected fields without logging
 their values.
 
+For an existing XML pair, a full Series or Issue refresh can fill a missing
+ComicInfo title, MetronInfo store date or series volume, or a Summary or
+creator list absent from both files. The saved value must still match its
+verified provider baseline. Pullbox checks the registered checksum, the
+original XML identities, the series title and issue number before writing.
+Existing creator billing is not replaced by this rule. A verified Comic Vine
+issue marker may follow existing Notes only if the original text stays intact.
+This does not import file values into the library or broaden a Series edit.
+
 When creating MetronInfo.xml for an exactly identified issue, Pullbox can
 normalize spaces around commas in a plain ComicInfo **Characters** or
 **Teams** list. Both documents must retain every distinct name in order.
