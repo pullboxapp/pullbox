@@ -363,8 +363,55 @@ valid for at most ten minutes. They live in a bounded process-local store.
 Use the same worker for confirmation. A restart, eviction or changed target
 requires a new search or preview. On a conflict, check current state first.
 **Do not resubmit** after a timeout or HTTP 202 (`unconfirmed`). Check the
-queue, recovery status and history. Replacement, retries, cancellations and
+queue, recovery status and history. Replacement, transfer retries, cancellations and
 clearing holds are not API v2 operations.
+
+## Post-Processing Queue and History
+
+Use `read` for these local snapshots. No GET inspects an archive or polls
+a source or download client.
+
+| GET | Result |
+| --- | --- |
+| `/post-processing/queue` | Pending imports and active processing, with the latest recorded phase and transfer measurements when available. |
+| `/post-processing/history` | Imported and failed processing attempts. Filter with `result=all`, `failed` or `imported`. |
+| `/post-processing/{download_id}` | One queue or history item, including the exact Intervention ID when matched, recovery events and available actions. |
+
+Both lists support `limit`, `offset`, `client` and `q` (series, issue or
+release). Use the download ID, not the issue ID. A failed item can stay
+in history after dismissal. An empty `actions` list is not permission to
+retry a transfer.
+
+All commands below are POSTs relative to `/post-processing/{download_id}`.
+They require `read`, `acquisition:write` and `library:write` together.
+File actions additionally require `metadata:write` because processing can
+write embedded metadata.
+
+| Preview | Action | Effect on confirmation |
+| --- | --- | --- |
+| `/recovery/preview` | `dismiss` | Close only this recovery and its matching Intervention review. Preserve the error, files and release eligibility. |
+| `/recovery/preview` | `finish` | Verify the published file and finalize interrupted registration without rewriting it. |
+| `/files/preview` | `retry` | Process retained client files again under current import settings. Never request a new transfer. |
+| `/files/preview` | `allow_size` | Process the reviewed oversized archive once. The configured limit stays unchanged. |
+| `/files/preview` | `metadata` | Resolve conflicts and write reviewed metadata to the retained library copy. |
+
+1. Preview one advertised action, for example `{"action":"metadata"}`.
+   Inspect the returned download, effect, conflicts, changes and size.
+   Resolve conflicts by previewing again with `choices`, for example
+   `{"action":"metadata","choices":{"series.issue_count":"library"}}`.
+   Only a ready preview returns a confirmation.
+2. Repeat the action and choices with the returned `confirmation` at the
+   matching `/recovery/confirm` or `/files/confirm` endpoint. Include
+   `"confirm":true` for recovery or `"confirm_write":true` for files.
+   Only when `requires_size_approval` is true, also include
+   `"confirm_size":true`. Never send paths or file identities.
+3. Confirm with the same key within 15 minutes. A changed review requires
+   a fresh preview. HTTP 200 means dismissed or imported. HTTP 202 means
+   queued, not imported. Direct metadata jobs also return a `job_id`.
+   Check the download again rather than resubmitting on timeout.
+
+These operations do not replace a download, cancel a transfer, delete
+history or acquire a new copy.
 
 ## Shared contracts
 

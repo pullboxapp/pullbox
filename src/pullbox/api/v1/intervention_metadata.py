@@ -14,6 +14,7 @@ from pullbox.services.archive_metadata_binding import ArchiveMetadataBindingErro
 from pullbox.services.direct_metadata_recovery import (
     DirectMetadataRecoveryError,
     DirectMetadataRecoveryPreview,
+    PreparedRecovery,
     dismiss_incomplete_recovery,
     prepare_direct_metadata_recovery,
     record_incomplete_recovery,
@@ -97,61 +98,68 @@ async def write(
             raise DirectMetadataRecoveryError(
                 "Review each conflicting field and update the preview before recovering this file."
             )
-        await lock_file_mutation_admission(session)
-        await ensure_no_active_import_file_mutation(session)
-        document = JSON().with_variant(Text(), "sqlite")
-        existing = await session.scalar(
-            select(UtilityJob)
-            .where(
-                UtilityJob.job_type == JobType.FILE_METADATA,
-                UtilityJob.state.in_(
-                    (
-                        JobState.QUEUED,
-                        JobState.RUNNING,
-                        JobState.PAUSING,
-                        JobState.PAUSED,
-                        JobState.CANCELLING,
-                    )
-                ),
-                type_coerce(cast(UtilityJob.config, document), JSON)["issue_id"].as_integer()
-                == prepared.owner.issue_id,
-            )
-            .limit(1)
-        )
-        if existing is not None:
-            config = json.loads(existing.config)
-            if (
-                config.get("recovery_pending_id") != pending_id
-                or config.get("review_key") != body.review_key
-            ):
-                raise DirectMetadataRecoveryError(
-                    "A metadata job already owns this issue. "
-                    "Wait for it to finish or cancel it before retrying."
-                )
-            return {"job_id": existing.id, "state": existing.state}
-        manager = _get_manager()
-        job = await manager.create_job(
-            session,
-            JobType.FILE_METADATA,
-            f"Recover file metadata: {prepared.preview.file_name}",
-            {
-                "issue_id": prepared.owner.issue_id,
-                "recovery_pending_id": pending_id,
-                "review_key": body.review_key,
-                "choices": body.choices,
-                **(
-                    {"editor": body.editor.model_dump(mode="json")}
-                    if body.editor is not None
-                    else {}
-                ),
-            },
-            created_by=user.username,
-        )
-        await session.commit()
-        _schedule_dispatch(manager)
-        return {"job_id": job.id, "state": job.state}
+        return await queue_prepared(session, pending_id, body, prepared, user.username)
     except (ValueError, OSError) as exc:
         raise _error(exc) from exc
+
+
+async def queue_prepared(
+    session: DbSession,
+    pending_id: int,
+    body: RecoveryApproval,
+    prepared: PreparedRecovery,
+    created_by: str,
+) -> dict[str, str]:
+    """Schedule the reviewed write, coalescing duplicate submissions for the same recovery."""
+    await lock_file_mutation_admission(session)
+    await ensure_no_active_import_file_mutation(session)
+    document = JSON().with_variant(Text(), "sqlite")
+    existing = await session.scalar(
+        select(UtilityJob)
+        .where(
+            UtilityJob.job_type == JobType.FILE_METADATA,
+            UtilityJob.state.in_(
+                (
+                    JobState.QUEUED,
+                    JobState.RUNNING,
+                    JobState.PAUSING,
+                    JobState.PAUSED,
+                    JobState.CANCELLING,
+                )
+            ),
+            type_coerce(cast(UtilityJob.config, document), JSON)["issue_id"].as_integer()
+            == prepared.owner.issue_id,
+        )
+        .limit(1)
+    )
+    if existing is not None:
+        config = json.loads(existing.config)
+        if (
+            config.get("recovery_pending_id") != pending_id
+            or config.get("review_key") != body.review_key
+        ):
+            raise DirectMetadataRecoveryError(
+                "A metadata job already owns this issue. "
+                "Wait for it to finish or cancel it before retrying."
+            )
+        return {"job_id": existing.id, "state": existing.state}
+    manager = _get_manager()
+    job = await manager.create_job(
+        session,
+        JobType.FILE_METADATA,
+        f"Recover file metadata: {prepared.preview.file_name}",
+        {
+            "issue_id": prepared.owner.issue_id,
+            "recovery_pending_id": pending_id,
+            "review_key": body.review_key,
+            "choices": body.choices,
+            **({"editor": body.editor.model_dump(mode="json")} if body.editor is not None else {}),
+        },
+        created_by=created_by,
+    )
+    await session.commit()
+    _schedule_dispatch(manager)
+    return {"job_id": job.id, "state": job.state}
 
 
 @router.get("/{pending_id}/file-metadata/job")

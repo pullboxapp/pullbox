@@ -65,6 +65,18 @@ def cancelled_download_clause() -> ColumnElement[bool]:
     )
 
 
+def post_processing_active_clause() -> ColumnElement[bool]:
+    """Match downloads actively being post-processed."""
+    return or_(
+        DownloadHistory.state == DownloadState.POST_PROCESSING,
+        and_(
+            DownloadHistory.state == DownloadState.COMPLETED,
+            DownloadHistory.imported_at.is_(None),
+            DownloadHistory.downloaded_path.is_not(None),
+        ),
+    )
+
+
 def post_processing_success_clause() -> ColumnElement[bool]:
     """Match rows that completed download and imported into the library."""
     return or_(

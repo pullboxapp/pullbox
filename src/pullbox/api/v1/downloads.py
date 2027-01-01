@@ -57,8 +57,8 @@ from pullbox.services.post_processing_metadata_review import (
 )
 from pullbox.services.post_processing_recovery import (
     dismiss_recovery,
-    dismissed_recovery,
     history_cleanup_allowed,
+    queue_retained_processing,
     retry_candidate,
     retry_target_changed,
 )
@@ -614,24 +614,7 @@ async def retry_post_processing(
             status_code=409,
             detail="The registered library copy changed. Check the current file on the issue.",
         )
-    queued = await session.scalar(
-        update(DownloadHistory)
-        .where(
-            DownloadHistory.id == download.id,
-            DownloadHistory.issue_id == download.issue_id,
-            DownloadHistory.state == DownloadState.FAILED,
-            DownloadHistory.downloaded_path == download.downloaded_path,
-            DownloadHistory.final_path == download.final_path,
-            DownloadHistory.error_message == download.error_message,
-            DownloadHistory.imported_at.is_(None),
-            DownloadHistory.post_processing_claimed_at.is_(None),
-            DownloadHistory.post_processing_claim_token.is_(None),
-            ~dismissed_recovery(session),
-        )
-        .values(state=DownloadState.COMPLETED, post_processing_size_approval=None)
-        .returning(DownloadHistory.id)
-    )
-    if queued is None:
+    if not await queue_retained_processing(session, download):
         raise HTTPException(status_code=409, detail="Recovery changed. Refresh History.")
 
     # Trigger post-processing immediately

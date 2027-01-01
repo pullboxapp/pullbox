@@ -28,6 +28,9 @@ from pullbox.services.download_history_classification import (
     post_processing_success_clause,
 )
 from pullbox.services.download_history_classification import (
+    post_processing_active_clause as post_processing_active_clause,
+)
+from pullbox.services.download_history_classification import (
     post_processing_failure_clause as shared_post_processing_failure_clause,
 )
 from pullbox.services.history_identity import download_publications
@@ -252,18 +255,6 @@ def get_post_processing_history_order_by(sort: str) -> list[ColumnElement[object
         order_by.append(column.desc().nullslast() if sort_desc else column.asc().nullslast())
     order_by.append(DownloadHistory.id.desc())  # type: ignore[arg-type]
     return order_by
-
-
-def post_processing_active_clause() -> ColumnElement[bool]:
-    """Match downloads actively being post-processed."""
-    return or_(
-        DownloadHistory.state == DownloadState.POST_PROCESSING,
-        and_(
-            DownloadHistory.state == DownloadState.COMPLETED,
-            DownloadHistory.imported_at.is_(None),
-            DownloadHistory.downloaded_path.is_not(None),
-        ),
-    )
 
 
 def get_recent_post_processing_completion_ids() -> set[int]:

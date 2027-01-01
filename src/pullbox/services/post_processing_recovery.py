@@ -97,6 +97,28 @@ def registration_changed(download: DownloadHistory, file: LibraryFile | None) ->
     return file.file_path != download.final_path or not matches_registration(download, file)
 
 
+async def queue_retained_processing(session: AsyncSession, download: DownloadHistory) -> bool:
+    """Move only the reviewed, still unclaimed failure back to the import queue."""
+    queued = await session.scalar(
+        update(DownloadHistory)
+        .where(
+            DownloadHistory.id == download.id,
+            DownloadHistory.issue_id == download.issue_id,
+            DownloadHistory.state == DownloadState.FAILED,
+            DownloadHistory.downloaded_path == download.downloaded_path,
+            DownloadHistory.final_path == download.final_path,
+            DownloadHistory.error_message == download.error_message,
+            DownloadHistory.imported_at.is_(None),
+            DownloadHistory.post_processing_claimed_at.is_(None),
+            DownloadHistory.post_processing_claim_token.is_(None),
+            ~dismissed_recovery(session),
+        )
+        .values(state=DownloadState.COMPLETED, post_processing_size_approval=None)
+        .returning(DownloadHistory.id)
+    )
+    return queued is not None
+
+
 async def retry_target_changed(session: AsyncSession, download: DownloadHistory) -> bool:
     from pullbox.models.library import LibraryFile
 

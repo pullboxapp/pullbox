@@ -24,6 +24,8 @@ from pullbox.core.library_file_ownership import (
 from pullbox.models.download import DownloadHistory, DownloadState
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from sqlalchemy.ext.asyncio import AsyncSession
 
 _SIZE_FAILURE = re.compile(
@@ -130,7 +132,13 @@ def build_archive_size_approval(path: Path, expanded: int) -> dict[str, object]:
     return approval
 
 
-async def queue_approved_post_processing(session: AsyncSession, download: DownloadHistory) -> int:
+async def queue_approved_post_processing(
+    session: AsyncSession,
+    download: DownloadHistory,
+    *,
+    expected: dict[str, object] | None = None,
+    before_queue: Callable[[], Awaitable[None]] | None = None,
+) -> int:
     """Validate before taking the writer lock; a stale or duplicate click cannot requeue."""
     from pullbox.tasks.download_post_processing_sources import _resolve_local_path
 
@@ -156,6 +164,10 @@ async def queue_approved_post_processing(session: AsyncSession, download: Downlo
         raise PostProcessingSizeApprovalError("The completed download path could not be resolved.")
     await session.rollback()
     approval = await asyncio.to_thread(build_archive_size_approval, Path(resolved), expanded)
+    if expected is not None and expected != approval:
+        raise PostProcessingSizeApprovalError("The approved archive changed. Preview again.")
+    if before_queue:
+        await before_queue()
     from pullbox.services.post_processing_recovery import dismissed_recovery
 
     result = await session.execute(

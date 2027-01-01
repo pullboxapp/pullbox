@@ -17,6 +17,8 @@ from pullbox.api.v2.catalog_edits import router as edits_router
 from pullbox.api.v2.contracts import ERRORS, PREFIX
 from pullbox.api.v2.metadata_editor import router as editor_router
 from pullbox.api.v2.metadata_workflows import router as workflows_router
+from pullbox.api.v2.post_processing import router as processing_router
+from pullbox.api.v2.post_processing_reads import router as processing_reads_router
 from pullbox.api.v2.provider_discovery import router as discovery_router
 from pullbox.api.v2.provider_links import router as links_router
 from pullbox.api.v2.relationships import router as relationships_router
@@ -97,4 +99,6 @@ v2_router.include_router(links_router)
 v2_router.include_router(additions_router)
 v2_router.include_router(acquisition_reads_router)
 v2_router.include_router(acquisition_router)
+v2_router.include_router(processing_reads_router)
+v2_router.include_router(processing_router)
 INTEGRATIONS = integration_contract(v2_router)
